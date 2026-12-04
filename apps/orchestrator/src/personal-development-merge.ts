@@ -24,7 +24,7 @@ const invalid = () => new PersonalDevelopmentError("INVALID_ARGUMENT");
 /** The package owns the candidate and its source-use pin. This owner only
  * supplies a normal visible Session/Queue and exact native retirement proof. */
 export class PersonalDevelopmentMergeCoordinator {
-  readonly #flights = new Set<Promise<void>>();
+  #flight: Promise<void> | undefined;
   #closed = false;
   constructor(readonly options: { readonly store: OperationalStore; readonly owner: PersonalDevelopmentOwner; readonly host: MergeHost;
     readonly ownerId: string; readonly assertAvailable: () => void; readonly closeTerminals: (sessionId: string) => Promise<void>;
@@ -78,6 +78,7 @@ export class PersonalDevelopmentMergeCoordinator {
     const inputHash = operationBodyHash(input);
     const previous = this.operations().find(item => item.id === input.operationId);
     if (previous !== undefined) { if (previous.inputHash !== inputHash) throw invalid(); return previous.id; }
+    this.#assertIdle();
     const merge = this.options.owner.snapshot().merge;
     if (input.action !== "start" && (merge === undefined || !["ready", "conflict"].includes(merge.status))) throw invalid();
     let backendId: string | undefined;
@@ -88,15 +89,34 @@ export class PersonalDevelopmentMergeCoordinator {
       backendId = target.backendId;
     }
     const operation: PersonalMergeOperation = { id: input.operationId, inputHash, kind: "source-merge-session", status: "running", stage: "admitted", startedAt: Date.now() };
-    this.#save("merge-operation", operation.id, operation);
-    const flight = this.#execute(input, backendId, merge?.id).then(() => {
-      this.#save("merge-operation", operation.id, { ...operation, status: "succeeded", stage: "completed", finishedAt: Date.now() });
-    }).catch(error => {
-      this.#save("merge-operation", operation.id, { ...operation, status: error instanceof PersonalDevelopmentError
-        ? error.code === "PROCESS_UNKNOWN" ? "unknown" : error.code === "CANCELLED" ? "cancelled" : "failed" : "unknown",
-        stage: "failed", error: error instanceof PersonalDevelopmentError ? error.code : "PROCESS_UNKNOWN", finishedAt: Date.now() });
-    }).finally(() => this.#flights.delete(flight));
-    this.#flights.add(flight); return operation.id;
+    this.#launch(operation, "failed", () => this.#execute(input, backendId, merge?.id));
+    return operation.id;
+  }
+  #assertIdle(): void {
+    if (this.#closed) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    if (this.#flight !== undefined) throw new PersonalDevelopmentError("BUSY");
+  }
+  #runExclusive(action: () => Promise<void>): Promise<void> {
+    this.#assertIdle();
+    const flight = Promise.resolve().then(action).finally(() => { this.#flight = undefined; });
+    this.#flight = flight;
+    return flight;
+  }
+  #launch(operation: PersonalMergeOperation, failedStage: string, action: () => Promise<void>): void {
+    this.#assertIdle();
+    this.#save("merge-operation", operation.id, operation, false);
+    const flight = this.#runExclusive(async () => {
+      try {
+        await action();
+        this.#save("merge-operation", operation.id, { ...operation, status: "succeeded", stage: "completed", finishedAt: Date.now() });
+      } catch (error) {
+        const code = error instanceof PersonalDevelopmentError ? error.code : "PROCESS_UNKNOWN";
+        this.#save("merge-operation", operation.id, { ...operation, status: code === "PROCESS_UNKNOWN" ? "unknown" : code === "CANCELLED" ? "cancelled" : "failed",
+          stage: failedStage, error: code, finishedAt: Date.now() });
+      }
+    });
+    void flight.catch(() => undefined);
+    this.options.publish();
   }
   async #execute(input: { readonly action: "start" | "resolve" | "adopt" | "cancel"; readonly targetId?: string; readonly operationId: string }, backendId?: string, mergeId?: string,
     completedRun?: { readonly runId: string; readonly generation: number }): Promise<void> {
@@ -117,7 +137,7 @@ export class PersonalDevelopmentMergeCoordinator {
         await this.options.closeTerminals(session.sessionId);
         const after = this.options.store.getSession(session.sessionId), afterCleanup = this.options.store.getSessionLifecycleCleanup(cleanup.operationId);
         if (after.revision !== stored.revision || afterCleanup.revision !== cleanup.revision) throw new PersonalDevelopmentError("OWNER_CHANGED");
-        await this.settleSessionLifecycle(cleanup);
+        await this.#settleSessionLifecycle(cleanup);
         session = this.sessions().find(item => item.mergeId === mergeId);
       }
     }
@@ -126,37 +146,66 @@ export class PersonalDevelopmentMergeCoordinator {
       if (merge === undefined || merge.id !== mergeId || !["ready", "conflict"].includes(merge.status)) throw new PersonalDevelopmentError("OWNER_CHANGED");
       if (session?.status === "unknown") throw new PersonalDevelopmentError("PROCESS_UNKNOWN");
       if (session?.status === "editing") return;
-      const purpose = session?.sessionId === undefined ? undefined : readPersonalDevelopmentPurpose(this.options.store, session.sessionId);
-      const existing = session?.sessionId === undefined ? undefined : this.options.store.listSessions({ includeArchived: true, includeDeleted: true })
-        .find(item => item.descriptor.id === session.sessionId)?.descriptor;
-      if (session?.status === "retired" && purpose?.phase === "adopted" && existing !== undefined && !existing.archived && existing.deletedAt === undefined) {
-        const target = this.options.store.getTarget(existing.targetId);
-        if (purpose.targetRevision !== target.revision.toString() || purpose.backendGeneration !== this.options.store.getBackend(existing.backendId).descriptor.instanceGeneration
-          || purpose.binding?.opaqueRef !== existing.binding.opaqueRef || purpose.binding.nativeSessionId !== existing.binding.nativeSessionId
-          || target.descriptor.remoteWorkspace !== undefined || resolve(target.descriptor.workspaceRoot) !== resolve(merge.candidate)) throw new PersonalDevelopmentError("OWNER_CHANGED");
-        const { value: lease } = await this.options.owner.acquireMergeResolution({ mergeId: session.mergeId, sessionId: existing.id });
-        savePersonalDevelopmentPurpose(this.options.store, { ...purpose, editing: "editing", merge: { id: merge.id, directory: lease.directory, leaseId: lease.leaseId } });
-        this.#save("merge", merge.id, { ...session, leaseId: lease.leaseId, status: "editing" });
-        this.options.host.enqueueServiceInput({ operationId: `merge-resume-input-${hash(input.operationId)}`, sessionId: existing.id, source: "system",
+      const resumed = await this.#reopenRetiredEditor(session, merge.candidate);
+      if (resumed !== undefined) {
+        this.options.host.enqueueServiceInput({ operationId: `merge-resume-input-${hash(input.operationId)}`, sessionId: resumed, source: "system",
           prompt: { text: "Continue resolving the existing source merge conflicts. Inspect the retained Git state; do not restart the merge or create a commit. Verify the resolution and explain the result.", images: [], files: [], mentions: [], disposition: "prompt" } });
       } else await this.#create(merge.id, merge.candidate, backendId!, input.operationId);
       return;
     }
-    if (session !== undefined && session.status !== "retired" && session.status !== "ended") await this.#retire(session, completedRun);
+    if (session !== undefined && session.status !== "retired" && session.status !== "ended") {
+      await this.#retire(session, completedRun);
+      session = this.sessions().find(item => item.mergeId === mergeId);
+    }
     try {
       await this.options.owner.mergeSource({ action: input.action, expectedMergeId: mergeId!, operationId: input.operationId });
     } catch (error) {
       // An unresolved merge is still editable after its known writer retires.
-      if (session?.sessionId !== undefined && error instanceof PersonalDevelopmentError && error.code !== "PROCESS_UNKNOWN") {
-        const { value: lease } = await this.options.owner.acquireMergeResolution({ mergeId: session.mergeId, sessionId: session.sessionId });
-        const purpose = readPersonalDevelopmentPurpose(this.options.store, session.sessionId);
-        if (purpose?.merge?.id !== session.mergeId || resolve(purpose.merge.directory) !== resolve(lease.directory)) throw new PersonalDevelopmentError("OWNER_CHANGED");
-        savePersonalDevelopmentPurpose(this.options.store, { ...purpose, editing: "editing", merge: { ...purpose.merge, leaseId: lease.leaseId } });
-        this.#save("merge", session.mergeId, { ...session, leaseId: lease.leaseId, status: "editing" });
+      const merge = this.options.owner.snapshot().merge;
+      if (input.action === "adopt" && error instanceof PersonalDevelopmentError && error.code === "CONFLICT"
+        && merge?.status === "conflict" && merge.id === mergeId) {
+        await this.#reopenRetiredEditor(session, merge.candidate);
       }
       throw error;
     }
     if (session?.sessionId !== undefined) this.#archive(session);
+  }
+  async #reopenRetiredEditor(session: PersonalMergeSession | undefined, candidate: string): Promise<string | undefined> {
+    if (session?.status !== "retired" || session.sessionId === undefined) return undefined;
+    const sessionId = session.sessionId, store = this.options.store;
+    const verify = () => {
+      const purpose = readPersonalDevelopmentPurpose(store, sessionId);
+      const stored = store.getSession(sessionId).descriptor;
+      if (store.findPendingSessionLifecycleCleanup(sessionId) !== undefined) throw new PersonalDevelopmentError("BUSY");
+      if (purpose?.phase !== "adopted" || purpose.editing === "ended" || stored.archived || stored.deletedAt !== undefined) return undefined;
+      const target = store.getTarget(stored.targetId);
+      if (purpose.ownerId !== this.options.ownerId || purpose.merge?.id !== session.mergeId || purpose.merge.leaseId !== session.leaseId
+        || purpose.targetId !== session.targetId || target.descriptor.id !== session.targetId || target.revision.toString() !== purpose.targetRevision
+        || stored.backendId !== session.backendId || purpose.backendId !== stored.backendId
+        || purpose.backendGeneration !== store.getBackend(stored.backendId).descriptor.instanceGeneration
+        || purpose.binding?.opaqueRef !== stored.binding.opaqueRef || purpose.binding.nativeSessionId !== stored.binding.nativeSessionId
+        || stored.remoteWorkspace !== undefined || stored.worktree !== undefined || target.descriptor.remoteWorkspace !== undefined
+        || !target.descriptor.trusted || resolve(purpose.merge.directory) !== resolve(candidate)
+        || resolve(target.descriptor.workspaceRoot) !== resolve(candidate) || this.options.host.isSessionActive(sessionId)) {
+        throw new PersonalDevelopmentError("OWNER_CHANGED");
+      }
+      return purpose;
+    };
+    if (verify() === undefined) return undefined;
+    const { value: lease } = await this.options.owner.acquireMergeResolution({ mergeId: session.mergeId, sessionId });
+    try {
+      store.transaction(() => {
+        const purpose = verify();
+        if (purpose === undefined || resolve(lease.directory) !== resolve(candidate)) throw new PersonalDevelopmentError("OWNER_CHANGED");
+        savePersonalDevelopmentPurpose(store, { ...purpose, editing: "editing", merge: { id: session.mergeId, directory: lease.directory, leaseId: lease.leaseId } });
+        this.#save("merge", session.mergeId, { ...session, leaseId: lease.leaseId, status: "editing" }, false);
+      });
+    } catch (error) {
+      await this.options.owner.releaseMergeResolution({ mergeId: session.mergeId, sessionId, leaseId: lease.leaseId, outcome: "retired" });
+      throw error;
+    }
+    this.options.publish();
+    return sessionId;
   }
   async #create(mergeId: string, directory: string, backendId: string, requestOperationId: string): Promise<void> {
     const targetId = `personal-merge-target-${hash(`${this.options.ownerId}:${mergeId}:${backendId}`)}`;
@@ -234,6 +283,10 @@ export class PersonalDevelopmentMergeCoordinator {
   }
   onRunSettled(input: { readonly sessionId: string; readonly runId: string; readonly outcome: "completed" | "aborted" | "failed" }): void {
     if (this.#closed || input.outcome !== "completed") return;
+    if (this.#flight !== undefined) {
+      void this.#flight.then(() => this.onRunSettled(input)).catch(() => undefined);
+      return;
+    }
     const session = this.sessions().find(item => item.sessionId === input.sessionId && item.status === "editing");
     if (session === undefined) return;
     const run = this.options.store.getRun(input.runId).descriptor;
@@ -245,19 +298,17 @@ export class PersonalDevelopmentMergeCoordinator {
     const id = `merge-complete-${hash(`${session.mergeId}:${input.runId}`)}`;
     if (this.operations().some(item => item.id === id)) return;
     const operation: PersonalMergeOperation = { id, inputHash: operationBodyHash(input), kind: "source-merge-session", status: "running", stage: "checking-resolution", startedAt: Date.now() };
-    this.#save("merge-operation", id, operation);
-    const flight = this.#execute({ action: "adopt", operationId: id }, undefined, session.mergeId, { runId: input.runId, generation }).then(() => {
-      this.#save("merge-operation", id, { ...operation, status: "succeeded", stage: "completed", finishedAt: Date.now() });
-    }).catch(error => {
-      this.#save("merge-operation", id, { ...operation, status: error instanceof PersonalDevelopmentError && error.code !== "PROCESS_UNKNOWN" ? "failed" : "unknown",
-        stage: "resolution-retained", error: error instanceof PersonalDevelopmentError ? error.code : "PROCESS_UNKNOWN", finishedAt: Date.now() });
-    }).finally(() => this.#flights.delete(flight));
-    this.#flights.add(flight);
+    this.#launch(operation, "resolution-retained", () => this.#execute({ action: "adopt", operationId: id }, undefined, session.mergeId, { runId: input.runId, generation }));
   }
   #archive(session: PersonalMergeSession): void {
     const sessionId = session.sessionId!; const operationId = `personal-merge-end-${hash(session.mergeId)}`;
     const purpose = readPersonalDevelopmentPurpose(this.options.store, sessionId);
     if (purpose?.merge?.id !== session.mergeId) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    const stored = this.options.store.getSession(sessionId).descriptor;
+    if (purpose.editing === "ended" && (stored.archived || stored.deletedAt !== undefined)) {
+      this.#save("merge", session.mergeId, { ...session, status: "ended" });
+      return;
+    }
     if (purpose.phase === "creating") {
       savePersonalDevelopmentPurpose(this.options.store, { ...purpose, editing: "ended" });
       this.#save("merge", session.mergeId, { ...session, status: "ended" }); return;
@@ -271,6 +322,9 @@ export class PersonalDevelopmentMergeCoordinator {
     this.#save("merge", session.mergeId, { ...session, status: "ended" });
   }
   async settleSessionLifecycle(cleanup: SessionLifecycleCleanupRecord): Promise<void> {
+    await this.#runExclusive(() => this.#settleSessionLifecycle(cleanup));
+  }
+  async #settleSessionLifecycle(cleanup: SessionLifecycleCleanupRecord): Promise<void> {
     const session = this.sessions().find(item => item.sessionId === cleanup.sessionId);
     const purpose = readPersonalDevelopmentPurpose(this.options.store, cleanup.sessionId);
     const stored = this.options.store.getSession(cleanup.sessionId).descriptor;
@@ -285,7 +339,7 @@ export class PersonalDevelopmentMergeCoordinator {
     this.#save("merge", session.mergeId, { ...session, status: "retired" });
   }
   async dispose(): Promise<void> {
-    this.#closed = true; await Promise.allSettled([...this.#flights]);
+    this.#closed = true; await this.#flight?.catch(() => undefined);
     await Promise.allSettled(this.sessions().filter(session => session.status === "editing").map(session => this.#retire(session)));
   }
 }
