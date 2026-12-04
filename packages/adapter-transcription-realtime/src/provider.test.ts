@@ -119,29 +119,33 @@ describe("RealtimeTranscriptionProvider", () => {
     const server = await testServer();
     let activeSocket: WebSocket | undefined;
     let connections = 0;
-    let now = 0;
+    const audioByConnection: number[] = [];
     server.on("connection", socket => {
       activeSocket = socket;
       const generation = ++connections;
       socket.on("message", raw => {
         const { type } = JSON.parse(raw.toString()) as { type: string };
         if (type === "session.update") socket.send(JSON.stringify({ type: "session.updated" }));
-        if (type === "input_audio_buffer.append" && generation === 2) socket.send(JSON.stringify({
-          type: "conversation.item.input_audio_transcription.delta", item_id: "reused-item", delta: "Later"
-        }));
-        if (type === "input_audio_buffer.commit") socket.send(JSON.stringify({
-          type: "conversation.item.input_audio_transcription.completed", item_id: "reused-item", transcript: generation === 1 ? "Earlier. " : "Later."
-        }));
+        if (type === "input_audio_buffer.append") {
+          audioByConnection.push(generation);
+          if (generation === 2) socket.send(JSON.stringify({
+            type: "conversation.item.input_audio_transcription.delta", item_id: "reused-item", delta: "Later"
+          }));
+        }
+        if (type === "input_audio_buffer.commit") {
+          socket.send(JSON.stringify({ type: "input_audio_buffer.committed", item_id: "reused-item" }));
+          socket.send(JSON.stringify({ type: "conversation.item.input_audio_transcription.completed", item_id: "reused-item",
+            transcript: generation === 1 ? "Earlier. " : "Later." }));
+        }
       });
     });
     const events: AsrEvent[] = [];
-    const provider = new RealtimeTranscriptionProvider({ protocol: "openaiRealtime", endpoint: endpoint(server), model: "model", now: () => now });
+    const provider = new RealtimeTranscriptionProvider({ protocol: "openaiRealtime", endpoint: endpoint(server), model: "model" });
     provider.onEvent(event => events.push(event));
     try {
       await provider.start({ runId: "realtime-replacement", mimeType: "audio/pcm" });
       const chunk = { data: pcmArrayBuffer(1_600), durationMs: 100, voiced: true };
       provider.appendAudio(chunk);
-      now += 2_000;
       await provider.flushAudio();
       expect(events).toContainEqual({ type: "stable", text: "Earlier." });
       activeSocket!.terminate();
@@ -151,6 +155,55 @@ describe("RealtimeTranscriptionProvider", () => {
       await provider.flushAudio();
       expect(events).toContainEqual({ type: "partial", text: "Earlier. Later" });
       expect(events).toContainEqual({ type: "stable", text: "Earlier. Later." });
+      expect(audioByConnection).toEqual([1, 2]);
+    } finally { await provider.stop(); }
+  });
+
+  it("replays Qwen audio after the confirmed sample boundary without keeping an overlapping preview", async () => {
+    const server = await testServer(), replayed: number[] = [];
+    let activeSocket: WebSocket | undefined;
+    let connections = 0;
+    server.on("connection", socket => {
+      activeSocket = socket;
+      const generation = ++connections;
+      let parts = 0;
+      const send = (value: object) => socket.send(JSON.stringify(value));
+      socket.on("message", raw => {
+        const { type, audio } = JSON.parse(raw.toString()) as { type: string; audio?: string };
+        if (type === "session.update") send({ type: "session.updated" });
+        if (type === "input_audio_buffer.append" && generation === 1 && ++parts === 1) {
+          send({ type: "input_audio_buffer.speech_started", item_id: "first", audio_start_ms: 0 });
+          send({ type: "input_audio_buffer.speech_stopped", item_id: "first", audio_end_ms: 80 });
+          send({ type: "conversation.item.input_audio_transcription.completed", item_id: "first", transcript: "Earlier. " });
+        } else if (type === "input_audio_buffer.append" && generation === 1) {
+          send({ type: "input_audio_buffer.speech_started", item_id: "second", audio_start_ms: 90 });
+          send({ type: "conversation.item.input_audio_transcription.text", item_id: "second", text: "Later", stash: "…" });
+        } else if (type === "input_audio_buffer.append" && generation === 2) {
+          replayed.push(Buffer.from(audio!, "base64").byteLength / 2);
+        }
+        if (type === "session.finish" && generation === 2) {
+          send({ type: "input_audio_buffer.speech_stopped", item_id: "first", audio_end_ms: 120 });
+          send({ type: "conversation.item.input_audio_transcription.completed", item_id: "first", transcript: "Later." });
+          send({ type: "session.finished" });
+        }
+      });
+    });
+    const provider = new RealtimeTranscriptionProvider({ protocol: "qwenRealtime", endpoint: endpoint(server), model: "model" });
+    const events: AsrEvent[] = [];
+    provider.onEvent(event => events.push(event));
+    try {
+      await provider.start({ runId: "replay-confirmed-audio", mimeType: "audio/pcm" });
+      const chunk = { data: pcmArrayBuffer(1_600), durationMs: 100, voiced: true };
+      provider.appendAudio(chunk); provider.appendAudio(chunk);
+      await vi.waitFor(() => expect(events).toContainEqual({ type: "partial", text: "Earlier. Later…" }));
+      activeSocket!.terminate();
+      await vi.waitFor(() => expect(events).toContainEqual({ type: "disconnected", recoverable: true }));
+      await provider.recover();
+      await provider.flushAudio();
+      expect(replayed).toEqual([320, 1600]);
+      expect(events.filter(event => event.type === "stable")).toEqual([
+        { type: "stable", text: "Earlier." }, { type: "stable", text: "Earlier. Later." }
+      ]);
     } finally { await provider.stop(); }
   });
 
