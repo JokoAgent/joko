@@ -116,7 +116,8 @@ import type {
 } from "@joko/store";
 import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
-import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
+import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
+  samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -5997,6 +5998,56 @@ export class SessionHost {
     const cleanup = this.#store.findPendingSessionLifecycleCleanup(sessionId);
     return purpose?.phase === "adopted" && purpose.editing === "ending"
       && cleanup !== undefined && cleanup.operationId === purpose.endingOperationId && cleanup.disposition === "archive";
+  }
+
+  /** Re-adopt a persisted workspace only after the current Adapter confirms the original native reference. */
+  async recoverPersonalDevelopmentBackend(purpose: PersonalDevelopmentPurpose, signal?: AbortSignal): Promise<void> {
+    this.#assertOpen(); signal?.throwIfAborted();
+    const stored = this.#store.getSession(purpose.sessionId), session = stored.descriptor;
+    const target = this.#store.getTarget(session.targetId);
+    const backend = this.#store.getBackend(session.backendId).descriptor;
+    if (purpose.backendGeneration === backend.instanceGeneration) return;
+    const changed = () => new StoreError("The original Personal Development runtime authority changed.");
+    const metadata = target.metadata;
+    if (purpose.phase !== "adopted" || purpose.binding === undefined || backend.instanceGeneration <= purpose.backendGeneration
+      || purpose.backendId !== session.backendId || target.descriptor.backendId !== session.backendId || purpose.targetId !== session.targetId
+      || purpose.targetRevision !== target.revision.toString() || isTargetDeleted(target) || !target.descriptor.trusted
+      || !isPersonalDevelopmentTarget(target) || metadata === null || typeof metadata !== "object" || !("ownerId" in metadata) || metadata.ownerId !== purpose.ownerId
+      || target.descriptor.remoteWorkspace !== undefined || session.remoteWorkspace !== undefined || session.archived || session.deletedAt !== undefined
+      || purpose.binding.opaqueRef !== session.binding.opaqueRef || purpose.binding.nativeSessionId !== session.binding.nativeSessionId
+      || session.binding.generation < purpose.binding.generation) throw changed();
+    const workspace = this.targetForSession(stored);
+    if (!workspace.trusted || workspace.remoteWorkspace !== undefined) throw changed();
+    const verifyWorkspace = (): void => {
+      if (purpose.merge !== undefined) {
+        if (session.worktree !== undefined || purpose.worktree !== undefined || !purpose.merge.leaseId
+          || resolve(workspace.workspaceRoot) !== resolve(purpose.merge.directory)) throw changed();
+      } else if (session.worktree === undefined || purpose.worktree === undefined
+        || !samePersonalWorktree(purpose.worktree, session.worktree)
+        || this.#worktrees?.activeWorkspacePath(session.id, session.worktree) !== workspace.workspaceRoot) throw changed();
+    };
+    const adapter = this.requireAdapter(session.backendId), inspect = adapter.resolveNativeSessionReference;
+    if (inspect === undefined) throw changed();
+    const expectedPurpose = operationBodyHash(purpose);
+    const assertCurrent = () => {
+      this.#assertOpen(); signal?.throwIfAborted();
+      this.assertCurrentAdapterGeneration(backend.id, adapter, backend.instanceGeneration);
+      if (this.#store.getSession(session.id).revision !== stored.revision || this.#store.getTarget(target.descriptor.id).revision !== target.revision
+        || operationBodyHash(readPersonalDevelopmentPurpose(this.#store, session.id)) !== expectedPurpose
+        || this.#store.findPendingSessionLifecycleCleanup(session.id) !== undefined || this.#sessionLifecycleFences.has(session.id)
+        || this.#runtimeRestartFences.has(session.id) || this.#closeIfActiveFlights.has(session.id)) throw changed();
+      verifyWorkspace();
+    };
+    const release = this.beginBackendAdmissionEffect(backend.id);
+    try {
+      assertCurrent();
+      const observed = await inspect.call(adapter, session.binding.opaqueRef, workspace, session.binding.generation);
+      if (!sameNativeBinding(observed, session.binding)) throw changed();
+      this.#store.transaction(store => {
+        assertCurrent();
+        savePersonalDevelopmentPurpose(store, { ...purpose, binding: session.binding, backendGeneration: backend.instanceGeneration });
+      });
+    } finally { release(); }
   }
 
   /** Uses the normal shell/effect/native/drain retirement order while the
@@ -15666,6 +15717,7 @@ export class SessionHost {
     const resourceCatalogEpoch = this.#resourceCatalogEpoch;
     const previousBinding = stored.descriptor.binding;
     const originalPairedWorker = this.#pairedWorkerRuntimeHandoffs?.coldAttachment(stored) === true;
+    const ownPersonalBinding = readPersonalDevelopmentPurpose(this.#store, sessionId)?.phase === "adopted";
     const sourceRevision = stored.revision;
     const previousUsage = this.#runtimeUsageReadings.get(sessionId);
     const previousUsageKey = JSON.stringify([stored.descriptor.backendId, previousBinding.generation, nativeBindingFingerprint(previousBinding.opaqueRef)]);
@@ -15690,7 +15742,7 @@ export class SessionHost {
           providerAuthenticationRouteId
         );
       } catch (error) {
-        if (originalPairedWorker || !blankContinuityGapWithoutSideEffects(error)
+        if (originalPairedWorker || ownPersonalBinding || !blankContinuityGapWithoutSideEffects(error)
           || !this.#store.nativeBlankRecoveryEligible(sessionId)) throw error;
         const recovered = await this.reprovisionBlankNativeSession(
           stored,
@@ -15703,6 +15755,9 @@ export class SessionHost {
       }
       if (originalPairedWorker && (state.binding.opaqueRef !== previousBinding.opaqueRef || state.binding.nativeSessionId !== previousBinding.nativeSessionId)) {
         throw new StoreError("The original Worker native Session could not be resumed.");
+      }
+      if (ownPersonalBinding && (state.binding.opaqueRef !== previousBinding.opaqueRef || state.binding.nativeSessionId !== previousBinding.nativeSessionId)) {
+        throw new StoreError("The original Personal Development native Session could not be resumed.");
       }
       if (immutableSideChat && !sameNativeBinding(state.binding, stored.descriptor.binding)) {
         throw new StoreError("The native Side Chat did not confirm its original runtime binding.");

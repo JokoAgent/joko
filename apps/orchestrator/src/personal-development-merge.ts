@@ -8,7 +8,7 @@ import { PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose, savePersona
 import type { SessionHost } from "./session-host.js";
 
 type MergeHost = Pick<SessionHost, "registerTarget" | "createServiceSession" | "enqueueServiceInput" | "preparePersonalDevelopmentClose" | "isSessionActive"
-  | "isPrivateSessionCreationClosed" | "releasePrivateSessionCreationReceipt" | "preparePersonalDevelopmentMergeCompletion">;
+  | "isPrivateSessionCreationClosed" | "releasePrivateSessionCreationReceipt" | "preparePersonalDevelopmentMergeCompletion" | "recoverPersonalDevelopmentBackend">;
 export interface PersonalMergeSession {
   readonly format: 1; readonly ownerId: string; readonly mergeId: string; readonly targetId: string; readonly backendId: string;
   readonly creationOperationId: string; readonly sessionId?: string; readonly leaseId?: string;
@@ -173,7 +173,7 @@ export class PersonalDevelopmentMergeCoordinator {
   async #reopenRetiredEditor(session: PersonalMergeSession | undefined, candidate: string): Promise<string | undefined> {
     if (session?.status !== "retired" || session.sessionId === undefined) return undefined;
     const sessionId = session.sessionId, store = this.options.store;
-    const verify = () => {
+    const verify = (requireCurrentBackend = true) => {
       const purpose = readPersonalDevelopmentPurpose(store, sessionId);
       const stored = store.getSession(sessionId).descriptor;
       if (store.findPendingSessionLifecycleCleanup(sessionId) !== undefined) throw new PersonalDevelopmentError("BUSY");
@@ -182,7 +182,7 @@ export class PersonalDevelopmentMergeCoordinator {
       if (purpose.ownerId !== this.options.ownerId || purpose.merge?.id !== session.mergeId || purpose.merge.leaseId !== session.leaseId
         || purpose.targetId !== session.targetId || target.descriptor.id !== session.targetId || target.revision.toString() !== purpose.targetRevision
         || stored.backendId !== session.backendId || purpose.backendId !== stored.backendId
-        || purpose.backendGeneration !== store.getBackend(stored.backendId).descriptor.instanceGeneration
+        || requireCurrentBackend && purpose.backendGeneration !== store.getBackend(stored.backendId).descriptor.instanceGeneration
         || purpose.binding?.opaqueRef !== stored.binding.opaqueRef || purpose.binding.nativeSessionId !== stored.binding.nativeSessionId
         || stored.remoteWorkspace !== undefined || stored.worktree !== undefined || target.descriptor.remoteWorkspace !== undefined
         || !target.descriptor.trusted || resolve(purpose.merge.directory) !== resolve(candidate)
@@ -191,12 +191,25 @@ export class PersonalDevelopmentMergeCoordinator {
       }
       return purpose;
     };
-    if (verify() === undefined) return undefined;
+    const previous = verify(false);
+    if (previous === undefined) return undefined;
+    const retained = this.options.owner.snapshot().merge;
+    if (retained?.id !== session.mergeId || retained.resolution?.status !== "retired" || retained.resolution.leaseId !== session.leaseId
+      || retained.resolution.sessionId !== sessionId || resolve(retained.candidate) !== resolve(candidate)) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    if (previous.backendGeneration !== store.getBackend(previous.backendId).descriptor.instanceGeneration) {
+      try { await this.options.host.recoverPersonalDevelopmentBackend(previous); }
+      catch { throw new PersonalDevelopmentError("OWNER_CHANGED"); }
+      if (verify() === undefined) return undefined;
+    }
     const { value: lease } = await this.options.owner.acquireMergeResolution({ mergeId: session.mergeId, sessionId });
     try {
       store.transaction(() => {
         const purpose = verify();
-        if (purpose === undefined || resolve(lease.directory) !== resolve(candidate)) throw new PersonalDevelopmentError("OWNER_CHANGED");
+        const current = this.options.owner.snapshot().merge;
+        if (purpose === undefined || resolve(lease.directory) !== resolve(candidate) || current?.id !== session.mergeId
+          || current.resolution?.status !== "active" || current.resolution.sessionId !== sessionId || current.resolution.leaseId !== lease.leaseId) {
+          throw new PersonalDevelopmentError("OWNER_CHANGED");
+        }
         savePersonalDevelopmentPurpose(store, { ...purpose, editing: "editing", merge: { id: session.mergeId, directory: lease.directory, leaseId: lease.leaseId } });
         this.#save("merge", session.mergeId, { ...session, leaseId: lease.leaseId, status: "editing" }, false);
       });

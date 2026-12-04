@@ -5,7 +5,7 @@ import { PersonalDevelopmentError, type DevelopmentWorktreeAuthority, type Devel
 import type { OperationalStore } from "@joko/store";
 import { acquireWorktreeSourceUse, releaseRetiredWorktreeSourceUse, type WorktreeSourceUse, type WorktreeSourceUseReceipt } from "@joko/worktree";
 
-import { PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose, samePersonalWorktree } from "./personal-development-purpose.js";
+import { PERSONAL_DEVELOPMENT_SCOPE, readPersonalDevelopmentPurpose, samePersonalWorktree, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 
 interface PersonalSourceUse {
@@ -23,6 +23,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
   readonly worktrees: SessionWorktreeCoordinator;
   readonly ownerId: string;
   readonly sourceRoot: string;
+  readonly recoverBackend?: (purpose: PersonalDevelopmentPurpose, signal?: AbortSignal) => Promise<void>;
 }): DevelopmentWorktreeAuthority {
   type WorktreeIdentity = Pick<DevelopmentWorktreeLease, "taskId" | "sessionId" | "leaseId">;
   const boundOwner = (lease: WorktreeIdentity) => {
@@ -53,8 +54,17 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
     }
     return owner;
   };
+  const recover = async (lease: WorktreeIdentity, signal?: AbortSignal, requireActive = true) => {
+    const { purpose } = boundOwner(lease);
+    if (options.store.getBackend(purpose.backendId).descriptor.instanceGeneration !== purpose.backendGeneration) {
+      try { await options.recoverBackend?.(purpose, signal); }
+      catch { signal?.throwIfAborted(); throw new PersonalDevelopmentError("OWNER_CHANGED"); }
+    }
+    signal?.throwIfAborted();
+    return current(lease, requireActive);
+  };
   const assertCurrent = async (lease: DevelopmentWorktreeLease): Promise<void> => {
-    const { binding } = current(lease);
+    const { binding } = await recover(lease);
     if (binding.path !== lease.path || binding.branch !== lease.branch || binding.sourceCommit !== lease.baseCommit) {
       throw new PersonalDevelopmentError("OWNER_CHANGED");
     }
@@ -81,7 +91,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
       }
       const purpose = readPersonalDevelopmentPurpose(options.store, input.sessionId);
       if (purpose?.worktree === undefined) throw new PersonalDevelopmentError("OWNER_CHANGED");
-      const { binding } = current({ taskId: input.taskId, sessionId: input.sessionId, leaseId: purpose.worktree.leaseId });
+      const { binding } = await recover({ taskId: input.taskId, sessionId: input.sessionId, leaseId: purpose.worktree.leaseId }, input.signal);
       return { taskId: input.taskId, sessionId: input.sessionId, leaseId: binding.leaseId,
         path: binding.path, branch: binding.branch, baseCommit: binding.sourceCommit };
     },
@@ -140,7 +150,7 @@ export function createPersonalDevelopmentWorktreeAuthority(options: {
     },
     release: async (lease, signal) => {
       signal.throwIfAborted();
-      const { binding, purpose } = current(lease, false);
+      const { binding, purpose } = await recover(lease, signal, false);
       if (purpose.editing !== "ending") throw new PersonalDevelopmentError("BUSY");
       try { await options.worktrees.release(lease.sessionId, binding,
         purpose.endingOperationId === undefined ? undefined : { retiredCleanupOperationId: purpose.endingOperationId }); return "released"; }

@@ -16,7 +16,7 @@ import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.
 
 type PersonalHost = Pick<SessionHost, "registerTarget" | "createServiceSession" | "enqueueServiceInput" | "getSessionRuntimeControl"
   | "isSessionActive" | "preparePersonalDevelopmentClose" | "preparePersonalDevelopmentCompletion" | "preparePersonalDevelopmentMergeCompletion"
-  | "isPrivateSessionCreationClosed" | "releasePrivateSessionCreationReceipt">;
+  | "isPrivateSessionCreationClosed" | "releasePrivateSessionCreationReceipt" | "recoverPersonalDevelopmentBackend">;
 
 export interface PersonalDevelopmentAvailability { readonly available: boolean; readonly reason: string }
 export interface PersonalDevelopmentStartInput {
@@ -283,29 +283,42 @@ export class PersonalDevelopmentCoordinator {
     this.#saveIntent({ ...this.#intent(intent.taskId), status: "succeeded", stage: "editing" });
   }
 
-  #purpose(taskId: string): PersonalDevelopmentPurpose {
+  #purpose(taskId: string, requireCurrentBackend = true): PersonalDevelopmentPurpose {
     const intent = this.#intent(taskId);
     if (intent.sessionId === undefined) throw new PersonalDevelopmentError("OWNER_CHANGED");
     const purpose = readPersonalDevelopmentPurpose(this.#store, intent.sessionId);
     const session = this.#store.getSession(intent.sessionId).descriptor;
     const target = this.#store.getTarget(session.targetId);
     if (purpose?.taskId !== taskId || purpose.ownerId !== this.ownerId || purpose.phase !== "adopted"
+      || purpose.targetId !== intent.sourceTargetId || purpose.targetId !== session.targetId || purpose.backendId !== session.backendId
       || purpose.binding === undefined || purpose.worktree === undefined || session.worktree === undefined
       || !samePersonalWorktree(purpose.worktree, session.worktree) || session.binding.opaqueRef !== purpose.binding.opaqueRef
-      || session.binding.nativeSessionId !== purpose.binding.nativeSessionId || session.deletedAt !== undefined || session.archived
-      || target.revision.toString() !== purpose.targetRevision || target.descriptor.remoteWorkspace !== undefined
-      || this.#store.getBackend(purpose.backendId).descriptor.instanceGeneration !== purpose.backendGeneration) throw new PersonalDevelopmentError("OWNER_CHANGED");
+      || session.binding.nativeSessionId !== purpose.binding.nativeSessionId || session.binding.generation < purpose.binding.generation
+      || session.deletedAt !== undefined || session.archived || session.remoteWorkspace !== undefined
+      || target.revision.toString() !== purpose.targetRevision || isTargetDeleted(target) || !target.descriptor.trusted
+      || target.descriptor.backendId !== session.backendId || target.descriptor.remoteWorkspace !== undefined
+      || requireCurrentBackend && this.#store.getBackend(purpose.backendId).descriptor.instanceGeneration !== purpose.backendGeneration) throw new PersonalDevelopmentError("OWNER_CHANGED");
     return purpose;
+  }
+  async #recoverPurpose(taskId: string, signal?: AbortSignal): Promise<PersonalDevelopmentPurpose> {
+    const purpose = this.#purpose(taskId, false);
+    if (this.#store.getBackend(purpose.backendId).descriptor.instanceGeneration === purpose.backendGeneration) return purpose;
+    try { await this.#host.recoverPersonalDevelopmentBackend(purpose, signal); }
+    catch { signal?.throwIfAborted(); throw new PersonalDevelopmentError("OWNER_CHANGED"); }
+    return this.#purpose(taskId);
   }
   includeForSession(sessionId: string, targetId: string): boolean {
     try { const purpose = readPersonalDevelopmentPurpose(this.#store, sessionId);
       return purpose?.ownerId === this.ownerId && purpose.merge === undefined && purpose.targetId === targetId && purpose.editing !== "ended"; }
     catch { return false; }
   }
-  reportComplete(context: BridgeToolCallContext): { readonly completionId: string; readonly state: "requested" } {
+  async reportComplete(context: BridgeToolCallContext, signal?: AbortSignal): Promise<{ readonly completionId: string; readonly state: "requested" }> {
     this.#assertAvailable();
     const purpose = readPersonalDevelopmentPurpose(this.#store, context.sessionId);
-    if (purpose?.taskId === undefined) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    if (purpose?.taskId === undefined || purpose.merge !== undefined || context.targetId !== purpose.targetId || context.providerGeneration !== 1
+      || context.generation !== this.#store.getSession(context.sessionId).descriptor.binding.generation) throw new PersonalDevelopmentError("OWNER_CHANGED");
+    await this.#recoverPurpose(purpose.taskId, signal);
+    this.#assertAvailable(); signal?.throwIfAborted();
     const current = this.#purpose(purpose.taskId), session = this.#store.getSession(context.sessionId).descriptor;
     if (context.targetId !== current.targetId || context.generation !== session.binding.generation
       || context.providerGeneration !== 1 || current.editing !== "editing" && current.editing !== "completing") throw new PersonalDevelopmentError("OWNER_CHANGED");
@@ -350,7 +363,9 @@ export class PersonalDevelopmentCoordinator {
     this.#publish();
   }
   async controlTask(input: { readonly operationId: string; readonly taskId: string; readonly action: "continue" | "end" | "start_test" | "stop_test" | "retry_preparation"; readonly message?: string }): Promise<string> {
-    this.#assertAvailable(); personalDevelopmentIdentity(input.operationId); const purpose = this.#purpose(input.taskId);
+    this.#assertAvailable(); personalDevelopmentIdentity(input.operationId);
+    await this.#recoverPurpose(input.taskId);
+    this.#assertAvailable(); const purpose = this.#purpose(input.taskId);
     if (input.action === "retry_preparation") {
       const intent = this.#intent(input.taskId);
       const previous = intent.preparationOperationId === undefined ? undefined : this.#owner.snapshot().operations[intent.preparationOperationId];
