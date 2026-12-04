@@ -46,6 +46,7 @@ interface GoalDraft {
   readonly objective: string;
   readonly maximumWorkers: string;
 }
+const EMPTY_GOAL_DRAFT: GoalDraft = { title: "", objective: "", maximumWorkers: "" };
 
 interface WorkerDraft {
   readonly label: string;
@@ -111,18 +112,23 @@ export function CollaborationGoalPanel({
   const [pendingAction, setPendingAction] = useState<string>();
   const [actionError, setActionError] = useState<string>();
   const [actionNotice, setActionNotice] = useState<string>();
-  const [goalDraft, setGoalDraft] = useState<GoalDraft>({ title: "", objective: "", maximumWorkers: "" });
+  const [goalDraft, setGoalDraft] = useState<GoalDraft>(EMPTY_GOAL_DRAFT);
   const targets = controller.state.snapshot.targets.filter((candidate) => candidate.trusted && !candidate.archived);
   const [workerDraft, setWorkerDraft] = useState<WorkerDraft>(() => initialWorkerDraft(session, targets, models));
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
   const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
-  useEffect(() => { pairedOperations.current.clear(); }, [ownerKey]);
   const [workerEdit, setWorkerEdit] = useState<WorkerEditDraft>();
   const [message, setMessage] = useState("");
-  const [editingDispatchId, setEditingDispatchId] = useState<string>();
-  const [editedMessage, setEditedMessage] = useState("");
+  const [dispatchEdit, setDispatchEdit] = useState<{ dispatchId: string; message: string }>();
   const [selectedDispatchIds, setSelectedDispatchIds] = useState<ReadonlySet<string>>(() => new Set());
   const [stopConfirmation, setStopConfirmation] = useState<CollaborationGoalView>();
+
+  useEffect(() => {
+    pairedOperations.current.clear();
+    setGoalDraft(EMPTY_GOAL_DRAFT);
+    setMessage("");
+    setDestination(undefined);
+  }, [ownerKey]);
 
   selectedGoalIdRef.current = selectedGoalId;
 
@@ -180,13 +186,18 @@ export function CollaborationGoalPanel({
   };
 
   useEffect(() => {
+    const retireAction = (): void => {
+      const current = actionAbortRef.current;
+      actionAbortRef.current = undefined;
+      current?.abort();
+    };
     loadRevisionRef.current += 1;
     loadAbortRef.current?.abort();
     loadAbortRef.current = undefined;
     loadInFlightRef.current = false;
     goalSelectionAbortRef.current?.abort();
     goalSelectionAbortRef.current = undefined;
-    actionAbortRef.current?.abort();
+    retireAction();
     setGoals([]);
     setTree(undefined);
     setSelectedGoalIdState(undefined);
@@ -197,7 +208,7 @@ export function CollaborationGoalPanel({
     setActionNotice(undefined);
     setPendingAction(undefined);
     setWorkerEdit(undefined);
-    setEditingDispatchId(undefined);
+    setDispatchEdit(undefined);
     setStopConfirmation(undefined);
     setWorkerDraft(initialWorkerDraft(session, targets, models));
     if (!open) return;
@@ -220,6 +231,7 @@ export function CollaborationGoalPanel({
       }
       goalSelectionAbortRef.current?.abort();
       goalSelectionAbortRef.current = undefined;
+      retireAction();
     };
   }, [open, ownerKey]);
 
@@ -248,8 +260,10 @@ export function CollaborationGoalPanel({
       }
       return false;
     } finally {
-      if (actionAbortRef.current === abort) actionAbortRef.current = undefined;
-      if (expectedOwner === ownerRef.current) setPendingAction(undefined);
+      if (actionAbortRef.current === abort) {
+        actionAbortRef.current = undefined;
+        if (expectedOwner === ownerRef.current) setPendingAction(undefined);
+      }
     }
   };
 
@@ -327,7 +341,7 @@ export function CollaborationGoalPanel({
       objective,
       maximumWorkers,
       signal
-    )).then((succeeded) => { if (succeeded) setGoalDraft({ title: "", objective: "", maximumWorkers: "" }); });
+    )).then((succeeded) => { if (succeeded) setGoalDraft(current => current === goalDraft ? EMPTY_GOAL_DRAFT : current); });
   };
 
   const createWorker = (event: FormEvent): void => {
@@ -339,7 +353,7 @@ export function CollaborationGoalPanel({
     if (label === "" || role === "") return;
     if (remote !== undefined) {
       if (remote) void runPaired({ kind: "open", ...remote, label, role, initialTask: assignment }).then(ok => {
-        if (ok) setWorkerDraft(current => ({ ...current, label: "", role: "", assignment: "" }));
+        if (ok) setWorkerDraft(current => current === workerDraft ? { ...current, label: "", role: "", assignment: "" } : current);
       });
       return;
     }
@@ -362,7 +376,10 @@ export function CollaborationGoalPanel({
       } })
     };
     void runMutation("create-worker", (signal) => latestControllerRef.current.createCollaborationWorker(tree.goal, draft, signal))
-      .then((succeeded) => { if (succeeded) setWorkerDraft((current) => ({ ...current, label: "", role: "", assignment: "", parentWorkerId: "" })); });
+      .then((succeeded) => {
+        if (succeeded) setWorkerDraft(current => current === workerDraft
+          ? { ...current, label: "", role: "", assignment: "", parentWorkerId: "" } : current);
+      });
   };
 
   return <section
@@ -446,7 +463,7 @@ export function CollaborationGoalPanel({
               type="button"
               className={cx("collaboration-worker", selectedWorker?.id === worker.id && "is-selected", worker.focused && "is-focused")}
               style={{ "--worker-depth": Math.min(depth, 4) } as React.CSSProperties}
-              onClick={() => { setSelectedWorkerId(worker.id); setWorkerEdit(undefined); setEditingDispatchId(undefined); setSelectedDispatchIds(new Set()); }}
+              onClick={() => { setSelectedWorkerId(worker.id); setWorkerEdit(undefined); setDispatchEdit(undefined); setSelectedDispatchIds(new Set()); }}
             >
               {depth > 0 && <ChevronRight aria-hidden="true" />}
               <StatusDot state={worker.status === "dispatchUnknown" ? "waiting" : worker.status} label={t(`collaboration.workerState.${worker.status}`)} />
@@ -510,7 +527,7 @@ export function CollaborationGoalPanel({
               if (edit.label.trim() === "" || edit.role.trim() === "") return;
               void runMutation(`update-worker:${selectedWorker.id}`, (signal) => latestControllerRef.current.updateCollaborationWorker(tree.goal, selectedWorker, {
                 label: edit.label.trim(), role: edit.role.trim(), assignment: edit.assignment.trim()
-              }, signal)).then((succeeded) => { if (succeeded) setWorkerEdit(undefined); });
+              }, signal)).then((succeeded) => { if (succeeded) setWorkerEdit(current => current === edit ? undefined : current); });
             }}>
               <label>{t("collaboration.workerLabel")}<input maxLength={64} value={workerEdit.label} onChange={(event) => { const value = event.currentTarget.value; setWorkerEdit((current) => current === undefined ? current : ({ ...current, label: value })); }} /></label>
               <label>{t("collaboration.workerRole")}<input maxLength={128} value={workerEdit.role} onChange={(event) => { const value = event.currentTarget.value; setWorkerEdit((current) => current === undefined ? current : ({ ...current, role: value })); }} /></label>
@@ -544,31 +561,23 @@ export function CollaborationGoalPanel({
               event.preventDefault();
               const nextMessage = message.trim();
               if (nextMessage === "") return;
-              void runMutation(`send:${selectedWorker.id}`, (signal) => latestControllerRef.current.sendCollaborationWorkerMessage(tree.goal, selectedWorker, nextMessage, signal)).then((succeeded) => { if (succeeded) setMessage(""); });
+              void runMutation(`send:${selectedWorker.id}`, (signal) => latestControllerRef.current.sendCollaborationWorkerMessage(tree.goal, selectedWorker, nextMessage, signal))
+                .then((succeeded) => { if (succeeded) setMessage(current => current === message ? "" : current); });
             }}>
               <label>{t("collaboration.message")}<textarea maxLength={32_000} rows={3} placeholder={t("collaboration.messagePlaceholder")} value={message} onChange={(event) => setMessage(event.currentTarget.value)} /></label>
               <div><Button tone="primary" type="submit" disabled={collaborationReadOnly || pendingAction !== undefined || message.trim() === ""}><Send aria-hidden="true" />{t("collaboration.send")}</Button><Button tone="danger" disabled={collaborationReadOnly || pendingAction !== undefined || message.trim() === ""} onClick={() => {
-                if (actionAbortRef.current !== undefined || collaborationReadOnly) return;
                 const nextMessage = message.trim();
                 if (nextMessage === "") return;
-                const expectedOwner = ownerRef.current;
-                const expectedGoalId = selectedGoalIdRef.current;
-                const abort = new AbortController();
-                actionAbortRef.current = abort;
-                loadRevisionRef.current += 1;
-                setPendingAction(`interrupt:${selectedWorker.id}`);
-                setActionError(undefined);
-                void latestControllerRef.current.interruptCollaborationWorker(tree.goal, selectedWorker, nextMessage, abort.signal).then((result) => {
-                  if (abort.signal.aborted || expectedOwner !== ownerRef.current
-                    || expectedGoalId !== selectedGoalIdRef.current) return;
-                  adoptTree(result.tree);
-                  setMessage("");
-                  setActionNotice(t(`collaboration.interruptOutcome.${result.stopOutcome}`));
-                }).catch((error: unknown) => {
-                  if (!abort.signal.aborted && expectedOwner === ownerRef.current) setActionError(errorMessage(error, t("collaboration.actionFailed")));
-                }).finally(() => {
-                  if (actionAbortRef.current === abort) actionAbortRef.current = undefined;
-                  if (expectedOwner === ownerRef.current) setPendingAction(undefined);
+                let notice: string | undefined;
+                void runMutation(`interrupt:${selectedWorker.id}`, async (signal) => {
+                  const result = await latestControllerRef.current.interruptCollaborationWorker(tree.goal, selectedWorker, nextMessage, signal);
+                  notice = t(`collaboration.interruptOutcome.${result.stopOutcome}`);
+                  return result.tree;
+                }).then(succeeded => {
+                  if (succeeded) {
+                    setMessage(current => current === message ? "" : current);
+                    setActionNotice(notice);
+                  }
                 });
               }}><CircleStop aria-hidden="true" />{t("collaboration.interrupt")}</Button></div>
             </form>}
@@ -578,7 +587,7 @@ export function CollaborationGoalPanel({
               {selectedQueue.length === 0 && <p>{t("collaboration.queueEmpty")}</p>}
               {selectedQueue.map((entry) => {
                 const mutable = goalActive && canMutateQueueEntry(entry);
-                const editing = editingDispatchId === entry.dispatch.id;
+                const edit = dispatchEdit?.dispatchId === entry.dispatch.id ? dispatchEdit : undefined;
                 return <article key={entry.dispatch.id} className="collaboration-queue-item">
                   <CheckboxControl aria-label={t("collaboration.queueSelect")} checked={selectedDispatchIds.has(entry.dispatch.id)} disabled={!mutable || collaborationReadOnly} onChange={(event) => { const checked = event.currentTarget.checked; setSelectedDispatchIds((current) => toggled(current, entry.dispatch.id, checked)); }} />
                   <div className="collaboration-queue-item__content">
@@ -586,13 +595,18 @@ export function CollaborationGoalPanel({
                       <time>{formatTime(entry.dispatch.updatedAt, locale)}</time>
                       <Pill tone={entry.dispatch.status === "dispatchUnknown" || entry.queueItem?.state === "dispatchUnknown" ? "warning" : "neutral"}>{queueEntryStateLabel(entry, t)}</Pill>
                     </header>
-                    {editing ? <textarea maxLength={32_000} rows={3} value={editedMessage} onChange={(event) => setEditedMessage(event.currentTarget.value)} /> : <p>{entry.dispatch.message}</p>}
+                    {edit ? <textarea maxLength={32_000} rows={3} value={edit.message} onChange={(event) => {
+                      const message = event.currentTarget.value;
+                      setDispatchEdit({ dispatchId: edit.dispatchId, message });
+                    }} /> : <p>{entry.dispatch.message}</p>}
                   </div>
-                  <div>{editing ? <><IconButton label={t("common.save")} disabled={editedMessage.trim() === "" || pendingAction !== undefined} onClick={() => {
+                  <div>{edit ? <><IconButton label={t("common.save")} disabled={edit.message.trim() === "" || pendingAction !== undefined} onClick={() => {
                     if (entry.queueItem === undefined) return;
-                    void runMutation(`edit-dispatch:${entry.dispatch.id}`, (signal) => latestControllerRef.current.editCollaborationDispatch(entry.dispatch, entry.queueItem!, editedMessage.trim(), signal)).then((succeeded) => { if (succeeded) setEditingDispatchId(undefined); });
-                  }}><Save aria-hidden="true" /></IconButton><IconButton label={t("common.cancel")} onClick={() => setEditingDispatchId(undefined)}><X aria-hidden="true" /></IconButton></> : <>
-                    <IconButton label={t("collaboration.queueEdit")} disabled={!mutable || collaborationReadOnly || pendingAction !== undefined} onClick={() => { setEditingDispatchId(entry.dispatch.id); setEditedMessage(entry.dispatch.message); }}><Pencil aria-hidden="true" /></IconButton>
+                    void runMutation(`edit-dispatch:${entry.dispatch.id}`, (signal) => latestControllerRef.current.editCollaborationDispatch(entry.dispatch, entry.queueItem!, edit.message.trim(), signal))
+                      .then((succeeded) => { if (succeeded) setDispatchEdit(current => current === edit ? undefined : current); });
+                  }}><Save aria-hidden="true" /></IconButton><IconButton label={t("common.cancel")} onClick={() => setDispatchEdit(undefined)}><X aria-hidden="true" /></IconButton></> : <>
+                    <IconButton label={t("collaboration.queueEdit")} disabled={!mutable || collaborationReadOnly || pendingAction !== undefined}
+                      onClick={() => setDispatchEdit({ dispatchId: entry.dispatch.id, message: entry.dispatch.message })}><Pencil aria-hidden="true" /></IconButton>
                     <IconButton label={t("collaboration.queueCancel")} disabled={!mutable || collaborationReadOnly || pendingAction !== undefined} onClick={() => {
                       if (entry.queueItem === undefined) return;
                       void runMutation(`cancel-dispatch:${entry.dispatch.id}`, (signal) => latestControllerRef.current.cancelCollaborationDispatch(entry.dispatch, entry.queueItem!, signal));
