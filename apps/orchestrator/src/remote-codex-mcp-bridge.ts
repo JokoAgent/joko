@@ -52,6 +52,8 @@ interface ProtocolSession {
   readonly transport: StreamableHTTPServerTransport;
 }
 
+const MAXIMUM_PROTOCOL_SESSIONS = 128;
+
 interface ActiveRoute {
   readonly lease: CodexMcpRuntimeLease;
   release(): Promise<void>;
@@ -69,6 +71,7 @@ export class CodexMcpBridgeManager {
   readonly #grantTtlMs: number;
   readonly #routes = new Set<ActiveRoute>();
   #closed = false;
+  #shutdownFlight: Promise<void> | undefined;
 
   constructor(options: CodexMcpBridgeManagerOptions) {
     this.#router = options.router;
@@ -132,10 +135,12 @@ export class CodexMcpBridgeManager {
     let http: HttpServer | undefined;
     let forward: RemoteReverseForwardHandle | undefined;
     const sessions = new Map<string, ProtocolSession>();
+    const allocatedSessions = new Set<ProtocolSession>();
     const pathServers = new Map<string, FrozenServer>();
     const routeAbort = new AbortController();
     let active: ActiveRoute | undefined;
     let released = false;
+    let releaseFlight: Promise<void> | undefined;
     let renewalTimer: NodeJS.Timeout | undefined;
 
     const assertCurrent = (): void => {
@@ -148,18 +153,25 @@ export class CodexMcpBridgeManager {
       snapshot.assertCurrent();
     };
 
-    const release = async (): Promise<void> => {
-      if (released) return;
+    const release = (): Promise<void> => {
+      if (releaseFlight !== undefined) return releaseFlight;
       released = true;
-      if (active !== undefined) this.#routes.delete(active);
-      if (renewalTimer !== undefined) clearInterval(renewalTimer);
-      snapshot.revoke();
-      routeAbort.abort();
-      const currentSessions = [...sessions.values()];
-      sessions.clear();
-      await Promise.allSettled(currentSessions.map((session) => session.server.close()));
-      await forward?.close().catch(() => undefined);
-      if (http !== undefined) await closeHttpServer(http);
+      releaseFlight = Promise.resolve().then(async () => {
+        try {
+          if (renewalTimer !== undefined) clearInterval(renewalTimer);
+          snapshot.revoke();
+          routeAbort.abort();
+          const currentSessions = [...allocatedSessions];
+          sessions.clear();
+          allocatedSessions.clear();
+          await Promise.allSettled(currentSessions.map((session) => session.server.close()));
+          await forward?.close().catch(() => undefined);
+          if (http !== undefined) await closeHttpServer(http);
+        } finally {
+          if (active !== undefined) this.#routes.delete(active);
+        }
+      });
+      return releaseFlight;
     };
 
     try {
@@ -176,6 +188,7 @@ export class CodexMcpBridgeManager {
           snapshot,
           pathServers,
           sessions,
+          allocatedSessions,
           routeAbort: routeAbort.signal,
           assertCurrent
         });
@@ -234,12 +247,12 @@ export class CodexMcpBridgeManager {
     }
   }
 
-  async shutdown(): Promise<void> {
-    if (this.#closed) return;
+  shutdown(): Promise<void> {
+    if (this.#shutdownFlight !== undefined) return this.#shutdownFlight;
     this.#closed = true;
     const routes = [...this.#routes];
-    this.#routes.clear();
-    await Promise.allSettled(routes.map((route) => route.release()));
+    this.#shutdownFlight = Promise.allSettled(routes.map((route) => route.release())).then(() => undefined);
+    return this.#shutdownFlight;
   }
 
   async #handleRequest(input: {
@@ -249,6 +262,7 @@ export class CodexMcpBridgeManager {
     readonly snapshot: PiMcpBridgeSnapshot;
     readonly pathServers: ReadonlyMap<string, FrozenServer>;
     readonly sessions: Map<string, ProtocolSession>;
+    readonly allocatedSessions: Set<ProtocolSession>;
     readonly routeAbort: AbortSignal;
     readonly assertCurrent: () => void;
   }): Promise<void> {
@@ -264,15 +278,18 @@ export class CodexMcpBridgeManager {
       const sessionId = singleHeader(request.headers["mcp-session-id"]);
       let parsedBody: unknown;
       if (request.method === "POST") parsedBody = await readJsonBody(request);
+      input.assertCurrent();
       let session = sessionId === undefined ? undefined : input.sessions.get(sessionId);
       if (session !== undefined && session.serverId !== route.serverId) return end(response, 404);
       if (session === undefined) {
         if (sessionId !== undefined || request.method !== "POST" || !isInitializeRequest(parsedBody)) {
           return end(response, sessionId === undefined ? 400 : 404);
         }
-        session = await this.#createProtocolSession(route, input.input, input.snapshot, input.routeAbort, input.assertCurrent, input.sessions);
+        if (input.allocatedSessions.size >= MAXIMUM_PROTOCOL_SESSIONS) return end(response, 429);
+        session = await this.#createProtocolSession(route, input.input, input.snapshot, input.routeAbort, input.assertCurrent, input.sessions, input.allocatedSessions);
         transientSession = session;
       }
+      input.assertCurrent();
       await session.transport.handleRequest(request, response, parsedBody);
     } catch {
       if (!response.headersSent) end(response, 500);
@@ -280,6 +297,7 @@ export class CodexMcpBridgeManager {
     } finally {
       if (transientSession !== undefined && transientSession.transport.sessionId === undefined) {
         await transientSession.server.close().catch(() => undefined);
+        input.allocatedSessions.delete(transientSession);
       }
     }
   }
@@ -290,7 +308,8 @@ export class CodexMcpBridgeManager {
     snapshot: PiMcpBridgeSnapshot,
     routeAbort: AbortSignal,
     assertCurrent: () => void,
-    sessions: Map<string, ProtocolSession>
+    sessions: Map<string, ProtocolSession>,
+    allocatedSessions: Set<ProtocolSession>
   ): Promise<ProtocolSession> {
     const callTool = async (request: CallToolRequest, extra: McpModelRequestExtra, connection?: AppConnection): Promise<CallToolResult | CreateTaskResult> => {
       assertCurrent();
@@ -345,11 +364,15 @@ export class CodexMcpBridgeManager {
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: randomUUID,
       enableJsonResponse: !modelProxy,
-      onsessioninitialized: (sessionId) => { sessions.set(sessionId, session); },
-      onsessionclosed: (sessionId) => { sessions.delete(sessionId); }
+      onsessioninitialized: (sessionId) => { assertCurrent(); sessions.set(sessionId, session); },
+      onsessionclosed: (sessionId) => {
+        if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+        allocatedSessions.delete(session);
+      }
     });
     session = { serverId: route.serverId, server, transport };
     transport.onclose = () => {
+      allocatedSessions.delete(session);
       if (transport.sessionId !== undefined && sessions.get(transport.sessionId) === session) {
         sessions.delete(transport.sessionId);
       }
@@ -366,11 +389,14 @@ export class CodexMcpBridgeManager {
       };
     });
     if (!modelProxy) (server as ProtocolServer).setRequestHandler(CallToolRequestSchema, callTool);
+    allocatedSessions.add(session);
     try {
       await server.connect(transport);
+      assertCurrent();
       return session;
     } catch (error) {
       await server.close().catch(() => undefined);
+      allocatedSessions.delete(session);
       throw error;
     }
   }

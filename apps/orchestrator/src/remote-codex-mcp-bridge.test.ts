@@ -255,6 +255,43 @@ describe("CodexMcpBridgeManager", () => {
     expect(() => bridge.assertCurrent()).toThrow();
   });
 
+  it("joins release and manager shutdown while the original reverse forward is closing", async () => {
+    const fixture = await createFixture();
+    fixture.router.registerBridgeToolProvider(provider([]));
+    let startClose!: () => void;
+    let finishClose!: () => void;
+    const entered = new Promise<void>(resolve => { startClose = resolve; });
+    const closing = new Promise<void>(resolve => { finishClose = resolve; });
+    const close = vi.fn(() => { startClose(); return closing; });
+    const bridge = await fixture.manager.open({
+      forwarding: {
+        open: async () => { throw new Error("Unexpected forward stream."); },
+        listen: async request => ({ remoteHost: "127.0.0.1", remotePort: request.localDestinationPort, close })
+      },
+      assertCurrent: () => undefined,
+      assertForwardingCurrent: () => undefined
+    }, {
+      sessionId: "session-remote", targetId: "target-remote", generation: 1, threadId: "native-root",
+      assertSessionCurrent: () => undefined,
+      beginToolCall: () => { throw new Error("No tool call expected."); }
+    });
+    const settled = vi.fn();
+    try {
+      const first = bridge.release();
+      await entered;
+      const second = bridge.release();
+      const shutdown = fixture.manager.shutdown();
+      void second.then(settled);
+      void shutdown.then(settled);
+      await Promise.resolve();
+      expect(settled).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+      finishClose();
+      await Promise.all([first, second, shutdown]);
+      expect(settled).toHaveBeenCalledTimes(2);
+    } finally { finishClose(); }
+  });
+
   it("serves a standard private route while preserving the frozen product and native-turn authority", async () => {
     const fixture = await createFixture();
     fixture.router.setNativeToolAdmission(async () => ({ assertCurrent: () => {} }), () => true);

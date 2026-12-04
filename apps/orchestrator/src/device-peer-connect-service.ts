@@ -38,6 +38,7 @@ const MAXIMUM_RECENT_DIRECTORIES = 100;
 const MAXIMUM_DIRECTORY_ENTRIES = 200;
 const MAXIMUM_ROUTE_REQUEST_IDS = 8_192;
 const MAXIMUM_PENDING_COMMANDS = 256;
+const MAXIMUM_REVERSE_FORWARD_CONNECTIONS = 256;
 const MAXIMUM_OUTBOUND_FRAMES = 512;
 const MAXIMUM_STREAM_FRAME_BYTES = 1024 * 1024;
 const MAXIMUM_IDENTIFIER_LENGTH = 256;
@@ -465,7 +466,6 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
   readonly #listeners = new Set<(frame: DevicePeerStreamEventFrame) => void>();
   readonly #requests = new Map<string, PendingRequest>();
   readonly #requestIds = new Set<string>();
-  readonly #streamSequences = new Map<string, number>();
   readonly #closedController = new AbortController();
   #lease: DevicePeerRouteAcceptedFrame | undefined;
   #closed = false;
@@ -529,6 +529,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
       dispatchTerminal: false,
       streamTerminal: false,
       sequence: 0,
+      streamSequence: 0,
       resolve: pending.resolve,
       reject: pending.reject
     };
@@ -724,7 +725,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: payload.value.stream === contract.DevicePeerProcessOutputStream.STANDARD_OUTPUT
             ? "process_stdout" : "process_stderr",
           data: payload.value.data
@@ -738,7 +739,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "process_exit",
           exitCode: payload.value.exitCode ?? null,
           signal: payload.value.signalName ?? null
@@ -756,7 +757,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "terminal_data",
           data
         };
@@ -772,7 +773,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "terminal_exit",
           exitCode: payload.value.exitCode,
           signal: payload.value.signal ?? null,
@@ -789,7 +790,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "forward_data",
           data: payload.value.data
         };
@@ -802,7 +803,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "forward_close",
           errorCode: null
         };
@@ -816,7 +817,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: this.#reverseForwardSequence(request, streamId, "open"),
           channel: "reverse_forward_open"
         };
       }
@@ -830,7 +831,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: this.#reverseForwardSequence(request, streamId, "data"),
           channel: "reverse_forward_data",
           data: payload.value.data
         };
@@ -844,7 +845,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: this.#reverseForwardSequence(request, streamId, "close"),
           channel: "reverse_forward_close",
           errorCode: null
         };
@@ -857,7 +858,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
         return {
           ...identity,
           streamId,
-          sequence: this.#nextStreamSequence(request.requestId, streamId),
+          sequence: ++request.streamSequence,
           channel: "forward_close",
           errorCode: null
         };
@@ -867,11 +868,20 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
     }
   }
 
-  #nextStreamSequence(requestId: string, streamId: string): number {
-    const key = `${requestId}\u0000${streamId}`;
-    const sequence = (this.#streamSequences.get(key) ?? 0) + 1;
-    this.#streamSequences.set(key, sequence);
-    return sequence;
+  #reverseForwardSequence(request: PendingRequest, streamId: string, event: "open" | "data" | "close"): number {
+    const connections = request.reverseConnections ??= new Map();
+    const previous = connections.get(streamId);
+    if (event === "open") {
+      if (previous !== undefined || connections.size >= MAXIMUM_REVERSE_FORWARD_CONNECTIONS) {
+        throw protocolViolation("The Device peer reverse forward connection budget or identity is invalid.");
+      }
+      connections.set(streamId, 1);
+      return 1;
+    }
+    if (previous === undefined) throw protocolViolation("The Device peer reverse connection is closed.");
+    if (event === "close") connections.delete(streamId);
+    else connections.set(streamId, previous + 1);
+    return previous + 1;
   }
 
   #assertStreamOwner(request: PendingRequest, ownerId: string): void {
@@ -934,6 +944,7 @@ class ConnectDevicePeerRouteTransport implements DevicePeerRouteTransport {
       if (!request.dispatchTerminal) request.reject(error);
     }
     this.#requests.clear();
+    this.#requestIds.clear();
     this.#listeners.clear();
     this.#responses.close();
     this.#closedController.abort();
@@ -950,6 +961,8 @@ interface PendingRequest {
   streamTerminal: boolean;
   streamOwnerId?: string;
   sequence: number;
+  streamSequence: number;
+  reverseConnections?: Map<string, number>;
   readonly resolve: (value: DevicePeerResponseFrame) => void;
   readonly reject: (error: unknown) => void;
 }
