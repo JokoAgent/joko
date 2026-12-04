@@ -1652,6 +1652,32 @@ describe("PiBackendAdapter", () => {
     }
   });
 
+  it.each(["switch_session", "set_session_name"])("retires the Pi process after creation rejects at %s", async command => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-create-retirement-"));
+    const workspace = join(root, "workspace"), agentHome = join(root, "agent-home");
+    await mkdir(workspace); await mkdir(agentHome);
+    const processes: ScriptedPiProcess[] = [];
+    const adapter = createPiAdapter({ agentHome, sessionRoot: agentHome, versionProbe: async () => "pi 99.1.0",
+      processFactory: spec => {
+        const process = new ScriptedPiProcess(spec, processes.length === 0 ? { failResponsesFor: [command] } : {});
+        processes.push(process);
+        return process as unknown as PiProcessHandle;
+      }
+    });
+    const target: TargetDescriptor = { id: "create-target", backendId: "pi", displayName: "Create task", workspaceRoot: workspace, managed: true, trusted: true };
+    const context = makeContext(target, []);
+    const input = { target, name: "Draft name", fastMode: false, permissionMode: "ask" } as const;
+    try {
+      await expect(adapter.createSession(input, context)).rejects.toThrow();
+      expect(processes[0]?.signalCode).toBe("SIGTERM");
+      expect(await readdir(join(agentHome, "runtime"))).toEqual([]);
+      const binding = await adapter.createSession(input, context);
+      expect(binding.generation).toBe(context.generation);
+      expect(processes).toHaveLength(2);
+      await adapter.closeSession(binding, { ...context, binding });
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
+  });
+
   it("captures compaction memory for the runtime and keeps compaction best-effort", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-memory-compaction-workspace-"));

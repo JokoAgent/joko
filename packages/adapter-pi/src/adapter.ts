@@ -851,6 +851,7 @@ export class PiBackendAdapter implements
   readonly #nativePreviewCatalog: PiNativePreviewCatalog;
   readonly #runtimes = new Map<string, PiRuntime>();
   readonly #runtimeStarts = new Map<string, Promise<PiRuntime>>();
+  readonly #sessionCreations = new Set<string>();
   readonly #terminalPublication = new AsyncLocalStorage<{ readonly runtime: PiRuntime; pending: boolean }>();
   readonly #spawnProfiles = new Map<string, SessionSpawnProfile>();
   readonly #workingContextRecoveries = new Map<string, { readonly binding: NativeSessionBinding; readonly profile: SessionSpawnProfile;
@@ -1115,7 +1116,8 @@ export class PiBackendAdapter implements
         recovery: "Retry with the same authorized target descriptor in both the create input and adapter context."
       });
     }
-    if (this.#runtimes.has(context.sessionId) || this.#runtimeStarts.has(context.sessionId)) {
+    const { sessionId } = context;
+    if (this.#runtimes.has(sessionId) || this.#runtimeStarts.has(sessionId) || this.#sessionCreations.has(sessionId)) {
       throw piError("PI_SESSION_ALREADY_ACTIVE", "A Pi runtime already exists for this product session", "session");
     }
     const profile: SessionSpawnProfile = {
@@ -1128,45 +1130,60 @@ export class PiBackendAdapter implements
       initialFastMode: input.fastMode,
       runtimePolicy
     };
-    this.#spawnProfiles.set(context.sessionId, profile);
-    const start = requestedStart;
-    const attachedBinding = start.kind === "attach"
-      ? await this.resolveNativeSessionReference(start.nativeReference, input.target, context.generation)
-      : undefined;
-    const parentBinding = start.kind === "new" && start.parentNativeReference
-      ? await this.resolveNativeSessionReference(start.parentNativeReference, input.target, context.generation)
-      : undefined;
-    // A parented new_session starts by resuming the parent JSONL, avoiding the
-    // otherwise unavoidable throwaway fresh JSONL before the RPC transition.
-    let runtime = await this.#startRuntime(attachedBinding ?? parentBinding, profile, context, input.assertNativeCreationCurrent);
-    if (
-      start.kind === "new"
-      && start.parentNativeReference === undefined
-      && context.target.remoteWorkspace === undefined
-    ) {
-      const materialized = await this.#sessionStore.materializeFreshSession({
-        binding: runtime.binding,
-        workspaceRoot: runtimeWorkspaceRoot(context.target)
-      });
-      // A fresh upstream SessionManager intentionally delays its first JSONL
-      // write until an assistant message exists. Materializing that prospective
-      // path externally makes the native manager's later exclusive create fail
-      // unless it reloads the now-durable header first.
-      runtime = await this.#confirmNativeSessionSwitch(runtime, materialized, context, false);
-    }
-    if (start.kind === "attach" && attachedBinding !== undefined) {
-      try {
+    const previousProfile = this.#spawnProfiles.get(sessionId);
+    const previousObserver = this.#subagentObservers.get(sessionId);
+    const previousArtifacts = this.#artifactRefsBySession.get(sessionId);
+    this.#sessionCreations.add(sessionId);
+    this.#spawnProfiles.set(sessionId, profile);
+    let runtime: PiRuntime | undefined;
+    try {
+      const start = requestedStart;
+      const attachedBinding = start.kind === "attach"
+        ? await this.resolveNativeSessionReference(start.nativeReference, input.target, context.generation)
+        : undefined;
+      const parentBinding = start.kind === "new" && start.parentNativeReference
+        ? await this.resolveNativeSessionReference(start.parentNativeReference, input.target, context.generation)
+        : undefined;
+      // Starting with the parent avoids an extra fresh JSONL before the native transition.
+      runtime = await this.#startRuntime(attachedBinding ?? parentBinding, profile, context, input.assertNativeCreationCurrent);
+      if (start.kind === "new" && start.parentNativeReference === undefined && context.target.remoteWorkspace === undefined) {
+        const materialized = await this.#sessionStore.materializeFreshSession({
+          binding: runtime.binding,
+          workspaceRoot: runtimeWorkspaceRoot(context.target)
+        });
+        // Pi must reload the durable header before it tries its first exclusive JSONL write.
+        runtime = await this.#confirmNativeSessionSwitch(runtime, materialized, context, false);
+      } else if (start.kind === "attach" && attachedBinding !== undefined) {
         runtime = await this.#confirmNativeSessionSwitch(runtime, attachedBinding, context);
-      } catch (error) {
-        await this.#stopRuntime(context.sessionId, runtime.transport.generation).catch(() => undefined);
-        throw error;
+      } else if (start.kind === "new" && start.parentNativeReference) {
+        const binding = await this.newNativeSession(start.parentNativeReference, context);
+        runtime = this.#runtime({ ...context, binding });
       }
-    } else if (start.kind === "new" && start.parentNativeReference) {
-      const binding = await this.newNativeSession(start.parentNativeReference, context);
-      runtime = this.#runtime({ ...context, binding });
+      if (input.name && start.kind !== "attach") await this.setName(input.name, { ...context, binding: runtime.binding });
+      return runtime.binding;
+    } catch (error) {
+      try {
+        if (runtime !== undefined && this.#runtimes.get(sessionId) === runtime) await this.#stopRuntime(sessionId, runtime.transport.generation);
+        if (!this.#runtimes.has(sessionId) && this.#spawnProfiles.get(sessionId) === profile) {
+          if (previousProfile === undefined) this.#spawnProfiles.delete(sessionId);
+          else this.#spawnProfiles.set(sessionId, previousProfile);
+          if (previousArtifacts === undefined) this.#artifactRefsBySession.delete(sessionId);
+          const observer = this.#subagentObservers.get(sessionId);
+          if (observer !== undefined && observer !== previousObserver && observer.generation === context.generation) {
+            await observer.stopAndDrain();
+            await observer.durableStore?.dispose();
+            if (this.#subagentObservers.get(sessionId) === observer) this.#subagentObservers.delete(sessionId);
+          }
+        }
+      } catch (cleanup) {
+        throw piError("PI_SESSION_CREATE_CLEANUP_FAILED", "Pi session creation failed and its original runtime could not be fully retired", "shutdown", {
+          retryable: true, stateMayHaveChanged: true, cause: new AggregateError([error, cleanup], "Pi session creation and cleanup failed")
+        });
+      }
+      throw error;
+    } finally {
+      this.#sessionCreations.delete(sessionId);
     }
-    if (input.name && start.kind !== "attach") await this.setName(input.name, { ...context, binding: runtime.binding });
-    return runtime.binding;
   }
 
   async resumeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
@@ -1174,6 +1191,9 @@ export class PiBackendAdapter implements
       throw piError("PI_STALE_GENERATION", "Native binding belongs to a newer runtime generation", "session");
     }
     await this.validateTarget(context.target);
+    if (this.#sessionCreations.has(context.sessionId)) {
+      throw piError("PI_RUNTIME_NOT_READY", "Pi session creation has not yet confirmed its binding", "dispatch", { retryable: true });
+    }
     const profile = this.#spawnProfiles.get(context.sessionId) ?? restoredSpawnProfile(context);
     this.#spawnProfiles.set(context.sessionId, profile);
     const active = this.#runtimes.get(context.sessionId);
@@ -5150,6 +5170,9 @@ export class PiBackendAdapter implements
 
   async #ensureRuntime(binding: NativeSessionBinding, profile: SessionSpawnProfile, context: AdapterContext,
     assertStartupCurrent?: () => void): Promise<PiRuntime> {
+    if (this.#sessionCreations.has(context.sessionId)) {
+      throw piError("PI_RUNTIME_NOT_READY", "Pi session creation has not yet confirmed its binding", "dispatch", { retryable: true });
+    }
     const active = this.#runtimes.get(context.sessionId);
     if (active) {
       this.#touchRuntime(active, context);
