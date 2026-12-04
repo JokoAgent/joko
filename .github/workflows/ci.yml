@@ -542,7 +542,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native settlement and service recovery
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ inputs.platform == 'windows' && 45 || 30 }}
+    timeout-minutes: ${{ (inputs.platform == 'windows' || inputs.platform == 'macos') && 45 || 30 }}
     steps:
       - *regression_checkout
       - *regression_pnpm
@@ -571,8 +571,16 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'rejects reuse of an operation ID'
-          pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts
+          pnpm --filter @joko/runtime-governance exec vitest run --reporter=verbose src/worker-capacity.test.ts src/command-gate.test.ts
           pnpm --filter @joko/git-safety exec vitest run --reporter=verbose src/project-bootstrap.test.ts
+      - name: Verify native process and account authority
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery'
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document'
@@ -636,16 +644,16 @@ jobs:
           src/artifact-store.test.ts src/browser-automation-node.test.ts src/collaboration-worker-workspace.test.ts
           src/mobile-push.test.ts src/apns-mobile-push-provider.test.ts
           src/connect-services.audit.test.ts src/connect-services.extension-catalog.test.ts src/connect-services.workspace-write.test.ts
-          src/connect-services.features.test.ts src/connect-services.git-review.test.ts src/connect-services.test.ts src/extension-cards/oauth-flow.test.ts
+          src/connect-services.features.test.ts src/connect-services.git-review.test.ts src/connect-services.test.ts src/extension-cards/oauth-flow.test.ts src/project-automation-config.test.ts
           src/extension-catalog.test.ts src/extension-device-sync.test.ts src/extension-package-lifecycle.test.ts
-          src/hosted-agent-executor.test.ts src/hosted-agent-host.test.ts src/hosted-agent-peer-port.test.ts src/hosted-agent-sources.test.ts
+          src/hosted-agent-executor.test.ts src/hosted-agent-host.test.ts src/hosted-agent-peer-port.test.ts src/hosted-agent-peer-workspace.test.ts src/hosted-agent-sources.test.ts
           src/hosted-agent-codex-mapping.test.ts src/hosted-agent-source-instructions.test.ts
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts
           src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-home-runtime.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts
           src/hosted-agent-guest-peer-workflow.test.ts src/provider-group-hosted-lifecycle.test.ts src/provider-group-session-host.test.ts src/provider-group-source-native.test.ts src/provider-sharing-service.test.ts
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/scheduler.test.ts
-          src/remote-skill-input-system.test.ts
+          src/remote-skill-input-system.test.ts src/remote-terminal-runtime.test.ts src/skill-market-manager.test.ts
           src/session-lifecycle.test.ts src/session-task-activity.test.ts src/session-worktree-coordinator.test.ts
           src/voice-conversation/dashscope-voices.test.ts src/voice-conversation/manager.test.ts
           src/workspace-html-snapshot.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/service.log"
