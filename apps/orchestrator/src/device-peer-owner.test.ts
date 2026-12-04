@@ -70,7 +70,15 @@ describe("DevicePeerOwner", () => {
     connections.confirmTrustedDesktopConnection(managed.connection.id, managed.authKey);
     const authenticated = connections.authenticateDevicePeerAgent(`Bearer ${hostKey}`);
     const first = owner.registerRoute(authenticated, transport(authenticated.deviceId)); expect(owner.isLocalDesktopRoute(first)).toBe(true);
-    const second = owner.registerRoute(authenticated, transport(authenticated.deviceId)); expect(owner.isLocalDesktopRoute(first)).toBe(false); expect(owner.isLocalDesktopRoute(second)).toBe(true);
+    const pending = owner.registerRoute(authenticated, transport(authenticated.deviceId), { deferredActivation: true });
+    expect(owner.localDesktopRouteConnectionId(first)).toBe(authenticated.id);
+    expect(owner.isLocalDesktopRoute(pending)).toBe(false);
+    expect(owner.retireRoute(pending, "connection_closed")).toBe(true);
+    expect(owner.localDesktopRouteConnectionId(first)).toBe(authenticated.id);
+    const second = owner.registerRoute(authenticated, transport(authenticated.deviceId), { deferredActivation: true });
+    expect(owner.localDesktopRouteConnectionId(first)).toBe(authenticated.id);
+    owner.activateRoute(second);
+    expect(owner.isLocalDesktopRoute(first)).toBe(false); expect(owner.isLocalDesktopRoute(second)).toBe(true);
     connections.revoke(authenticated.id); expect(owner.isLocalDesktopRoute(second)).toBe(false); owner.shutdown();
   });
   it("keeps Remote Desktop-only routes out of the existing catalog and exposes the exact Desktop capability catalog", () => {
