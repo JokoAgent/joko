@@ -22,12 +22,13 @@ import {
   type MobileComposerDraft
 } from "./mobile-composer-document";
 import type { MobileComposerDraftStore } from "./composer-draft-store";
-import type {
-  MobileNewTaskDraft,
-  MobileNewTaskDraftIdentity,
-  MobileNewTaskDraftSnapshot,
-  MobileNewTaskDraftStore,
-  MobileNewTaskEditableDraft
+import {
+  editableMobileNewTaskDraft,
+  type MobileNewTaskDraft,
+  type MobileNewTaskDraftIdentity,
+  type MobileNewTaskDraftSnapshot,
+  type MobileNewTaskDraftStore,
+  type MobileNewTaskEditableDraft
 } from "./new-task-draft-store";
 import { mobileIncomingShareStorageId } from "./mobile-incoming-share-order";
 
@@ -510,7 +511,7 @@ export async function commitMobileIncomingShare(
     await assertIncomingShareAuthority(request, controls);
     await request.acknowledge();
     return destination.kind === "new_task"
-      ? { destinationKind: "new_task", draft: editableDraft(durableNewTask!), plan, replayed: true }
+      ? { destinationKind: "new_task", draft: editableMobileNewTaskDraft(durableNewTask!), plan, replayed: true }
       : { destinationKind: "existing_task", draft: durable, plan, replayed: true };
   }
   if (existing === "partial-or-mismatch") {
@@ -601,7 +602,7 @@ export async function commitMobileIncomingShare(
     await assertIncomingShareAuthority(request, controls);
     await request.acknowledge();
     return destination.kind === "new_task"
-      ? { destinationKind: "new_task", draft: editableDraft(retained as MobileNewTaskDraft), plan, replayed: false }
+      ? { destinationKind: "new_task", draft: editableMobileNewTaskDraft(retained as MobileNewTaskDraft), plan, replayed: false }
       : { destinationKind: "existing_task", draft: durable, plan, replayed: false };
   } catch (failure) {
     if (!draftCommitted) {
@@ -619,11 +620,7 @@ function requiredEditableDraft(snapshot: MobileNewTaskDraftSnapshot, targetId: s
   if (!draft || draft.submission !== undefined || draft.targetId !== targetId || !targetId) {
     throw new Error("The retained new-task project changed before the shared files could be added.");
   }
-  return editableDraft(draft);
-}
-
-function editableDraft(draft: MobileNewTaskDraft): MobileNewTaskEditableDraft {
-  return { targetId: draft.targetId, name: draft.name, input: draft.input };
+  return editableMobileNewTaskDraft(draft);
 }
 
 async function assertIncomingShareAuthority(

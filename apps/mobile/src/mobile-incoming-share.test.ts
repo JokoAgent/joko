@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { PermissionMode } from "@joko/contracts";
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("expo", () => ({ requireOptionalNativeModule: vi.fn(() => null) }));
@@ -18,7 +19,7 @@ import {
   type MobileIncomingShareNativeDriver,
   type MobileIncomingShareReadyBatch
 } from "./mobile-incoming-share";
-import { MobileNewTaskDraftStore } from "./new-task-draft-store";
+import { MobileNewTaskDraftStore, type MobileNewTaskEditableDraft } from "./new-task-draft-store";
 import { MobileComposerDraftStore } from "./composer-draft-store";
 import { emptyMobileComposerDraft, mobileComposerInput, normalizeMobileComposerDraft, plainTextMobileComposerDraft } from "./mobile-composer-document";
 import type {
@@ -36,6 +37,11 @@ const itemTwo = "40000000-0000-4000-8000-000000000004";
 const itemThree = "50000000-0000-4000-8000-000000000005";
 const claimOne = "60000000-0000-4000-8000-000000000006";
 const profileId = "profile-one";
+const draftChoices = {
+  taskModelGroup: { groupId: "work", revision: "3", targetId: "target-one", serverId: "server-one" },
+  worktree: { sourceRef: "refs/heads/review", refreshRemote: true },
+  collaboration: { role: "reviewer", targetId: "target-one", permissionMode: PermissionMode.ASK, initialTask: "Review the changes" }
+};
 const controls: MobileAttachmentControls = {
   profileId,
   surfaceOwnerKey: "profile-one\u001ftarget-one\u001fattachments\u001fmodel-one",
@@ -227,7 +233,7 @@ describe("mobile incoming-share plan and durable commit", () => {
   });
 
   it("copies in order, compares the native SHA, commits one draft CAS, flushes, then acknowledges", async () => {
-    const store = await draftStore();
+    const store = await draftStore([], draftChoices);
     const batch = claimedBatch(batchOne);
     const files = attachmentFiles();
     const acknowledge = vi.fn(async () => undefined);
@@ -248,6 +254,8 @@ describe("mobile incoming-share plan and durable commit", () => {
     expect(result.replayed).toBe(false);
     if (result.destinationKind !== "new_task") throw new Error("expected new task result");
     expect(result.draft.input.attachments).toHaveLength(1);
+    expect(result.draft).toMatchObject(draftChoices);
+    expect(await store.store.readDurable({ profileId })).toMatchObject(draftChoices);
     expect(files.stageCandidates).toHaveBeenCalledTimes(1);
     expect(acknowledge).toHaveBeenCalledTimes(1);
     const persisted = JSON.parse([...store.memory.values()][0] ?? "null") as { draft?: { input?: { attachments?: unknown[] } } };
@@ -257,7 +265,7 @@ describe("mobile incoming-share plan and durable commit", () => {
   it("treats a durable deterministic attachment as an idempotent reentry and only retries native acknowledgement", async () => {
     const batch = claimedBatch(batchOne);
     const storageId = mobileIncomingShareTesting.incomingShareStorageId(batchOne, itemOne, 0);
-    const store = await draftStore([localAttachment(storageId)]);
+    const store = await draftStore([localAttachment(storageId)], draftChoices);
     const files = attachmentFiles();
     const acknowledge = vi.fn(async () => undefined);
 
@@ -275,6 +283,9 @@ describe("mobile incoming-share plan and durable commit", () => {
     });
 
     expect(result.replayed).toBe(true);
+    if (result.destinationKind !== "new_task") throw new Error("expected new task result");
+    expect(result.draft).toMatchObject(draftChoices);
+    expect(await store.store.readDurable({ profileId })).toMatchObject(draftChoices);
     expect(files.stageCandidates).not.toHaveBeenCalled();
     expect(acknowledge).toHaveBeenCalledTimes(1);
   });
@@ -686,7 +697,8 @@ function localAttachment(attachmentId: string): MobileLocalComposerAttachment {
   };
 }
 
-async function draftStore(attachments: readonly MobileLocalComposerAttachment[] = []) {
+async function draftStore(attachments: readonly MobileLocalComposerAttachment[] = [],
+  choices: Pick<MobileNewTaskEditableDraft, "taskModelGroup" | "worktree" | "collaboration"> = {}) {
   const memory = new Map<string, string>();
   const store = new MobileNewTaskDraftStore({
     getItem: async (key) => memory.get(key) ?? null,
@@ -696,7 +708,8 @@ async function draftStore(attachments: readonly MobileLocalComposerAttachment[] 
   store.save({ profileId }, {
     targetId: "target-one",
     name: "New task",
-    input: { ...emptyMobileComposerDraft(), attachments: [...attachments] }
+    input: { ...emptyMobileComposerDraft(), attachments: [...attachments] },
+    ...choices
   });
   await store.flush({ profileId });
   return { store, memory };

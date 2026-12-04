@@ -99,6 +99,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
   const speakerNoticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const transportRef = useRef(options.transport);
   const enabledRef = useRef(options.enabled);
+  const handheldRef = useRef(options.handheld);
   const draftOwnerKeyRef = useRef(options.draftOwnerKey);
   const readDraftRef = useRef(options.readDraft);
   const readSelectionRef = useRef(options.readSelection);
@@ -135,6 +136,7 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
   }, [ownerKey, options.draftOwnerKey]);
   transportRef.current = options.transport;
   enabledRef.current = options.enabled;
+  handheldRef.current = options.handheld;
   draftOwnerKeyRef.current = options.draftOwnerKey;
   readDraftRef.current = options.readDraft;
   readSelectionRef.current = options.readSelection;
@@ -458,6 +460,8 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
       else void run.cancel();
     };
     const listener = native.addListener("onVoiceKey", ({ phase }) => {
+      if (!handheldRef.current || !enabledRef.current || draftOwnerKeyRef.current !== options.draftOwnerKey
+        || transportRef.current?.surfaceOwnerKey !== ownerKey) return release("cancel");
       if (phase === "tap") return;
       if (phase === "end" || phase === "cancel") return release(phase);
       if (AppState.currentState !== "active" || !enabledRef.current || transportRef.current?.isCurrent() !== true) return;

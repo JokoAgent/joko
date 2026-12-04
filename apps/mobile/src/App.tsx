@@ -128,9 +128,10 @@ import {
   type MobileComposerDraftIdentity,
   type MobileComposerDraftSnapshot
 } from "./composer-draft-store";
-import type {
-  MobileNewTaskDraftSnapshot,
-  MobileNewTaskEditableDraft
+import {
+  editableMobileNewTaskDraft,
+  type MobileNewTaskDraftSnapshot,
+  type MobileNewTaskEditableDraft
 } from "./new-task-draft-store";
 import {
   emptyMobileComposerDraft,
@@ -1108,6 +1109,7 @@ export function App() {
               onConnected={() => { setDeviceInvitation(undefined); setPage("home"); }} /> :
             <SafeAreaView style={styles.fill} edges={["top", "left", "right", "bottom"]}>
               {page === "new" ? <NewTaskScreen {...common} showIncomingShareEmpty={incomingShareRequestRevision > 0}
+                voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
                 onBack={() => {
                   openedIncomingShareRef.current = mobileIncomingShare.snapshot.batch
                     ? `${mobileIncomingShare.snapshot.batch.batchId}\u001f0` : undefined;
@@ -1128,7 +1130,7 @@ export function App() {
                   setFocusTaskComposer(true);
                   setPage("task");
                 }} /> :
-                page === "task" ? <TaskScreen {...common}
+                page === "task" ? <TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
                   readingPosition={homeReadingPosition} onReadingPositionHandled={handleReadingPosition}
                   onTaskSharing={() => {
                     setSharingSessionId(state.taskSource?.kind === "joined" ? undefined : state.selectedId);
@@ -2434,9 +2436,10 @@ function SavedPendingOperations({ profile, colors, locale }: {
 }
 
 export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImportedExistingTask,
-  showIncomingShareEmpty }: ScreenProps & {
+  showIncomingShareEmpty, voiceSurfaceActive = true }: ScreenProps & {
   onBack: () => void; onCreated: () => void; onImportedExistingTask: () => void;
   showIncomingShareEmpty: boolean;
+  voiceSurfaceActive?: boolean;
 }) {
   const incomingShareState = useSyncExternalStore(
     (listener) => mobileIncomingShare.subscribe(listener),
@@ -2507,10 +2510,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     if (previous.sessionId && state.selectedId === previous.sessionId) { onCreated(); return; }
     // A definitive create failure returns all local messages to the editable form.
     if (retainedDraft && !retained) {
-      const restored = { targetId: retainedDraft.targetId, name: retainedDraft.name, input: retainedDraft.input,
-        ...(retainedDraft.worktree ? { worktree: retainedDraft.worktree } : {}),
-        ...(retainedDraft.taskModelGroup ? { taskModelGroup: retainedDraft.taskModelGroup } : {}),
-        ...(retainedDraft.collaboration ? { collaboration: retainedDraft.collaboration } : {}) };
+      const restored = editableMobileNewTaskDraft(retainedDraft);
       draftRef.current = restored; setDraft(restored);
       setComposerSelection({ start: restored.input.text.length, end: restored.input.text.length });
     }
@@ -2723,12 +2723,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }, [closeImageEditor, draft.targetId, profileId, state.status]);
   const ownerReady = identity !== undefined && loadedProfileId === profileId && draftReady;
   const collaborationForm = client.newTaskCollaborationDraft?.(draft.collaboration);
+  const incomingShareBatch = incomingShareState.batch;
+  const existingShareDestination = incomingShareBatch?.status === "ready"
+    && (incomingDestinationKind === "existing_task" || incomingShareBatch.claim?.destinationKind === "existing_task");
   const voice = useMobileVoiceInput({
     transport: voiceTransport,
-    handheld: true,
+    handheld: Platform.OS === "android" && voiceSurfaceActive && !existingShareDestination,
     speakerFilter: true,
     draftOwnerKey: profileId === undefined ? undefined : `new-task\u001f${profileId}`,
-    enabled: ownerReady && targetAvailable && state.status === "connected" && !state.busy
+    enabled: voiceSurfaceActive && ownerReady && targetAvailable && state.status === "connected" && !state.busy
       && !partnerCallActive && !mentionBusy && !attachmentBusy && retained === undefined,
     readDraft: () => draftRef.current.input,
     readSelection: () => selectionRef.current,
@@ -2761,7 +2764,6 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const referencesEditable = ownerReady && !state.busy && !mentionBusy && !attachmentBusy && !voice.busy
     && retained === undefined;
   referencesEditableRef.current = referencesEditable;
-  const incomingShareBatch = incomingShareState.batch;
   const requestLeave = (): void => {
     const leave = (): void => { if (identity) void mobileNewTaskDrafts.flush(identity).catch(() => undefined); onBack(); };
     if (!uploadingSubmissionRef.current || !uploadLeaveDecisionRef.current) { leave(); return; }
@@ -3105,11 +3107,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       if (mountedRef.current && profileIdRef.current === lease.profileId) {
         const retainedDraft = mobileNewTaskDrafts.readSync({ profileId: lease.profileId });
         if (retainedDraft !== null && retainedDraft.submission === undefined) {
-          const recovered = {
-            targetId: retainedDraft.targetId,
-            name: retainedDraft.name,
-            input: retainedDraft.input
-          };
+          const recovered = editableMobileNewTaskDraft(retainedDraft);
           const selection = boundedComposerSelection(selectionRef.current, recovered.input.text.length);
           draftRef.current = recovered;
           selectionRef.current = selection;
@@ -3389,9 +3387,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         return;
       }
       if (result.destinationKind === "new_task") {
-        const next = { targetId: result.draft.targetId, name: result.draft.name, input: result.draft.input };
-        draftRef.current = next;
-        setDraft(next);
+        draftRef.current = result.draft;
+        setDraft(result.draft);
       } else {
         setIncomingExistingDraft(result.draft);
         onImportedExistingTask();
@@ -3413,9 +3410,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     } catch {
       if (destination.kind === "new_task") {
         const retainedDraft = mobileNewTaskDrafts.readSync({ profileId: ownerProfileId });
-        if (mountedRef.current && profileIdRef.current === ownerProfileId && retainedDraft
+        if (mountedRef.current && profileIdRef.current === ownerProfileId && attachmentGenerationRef.current === generation && retainedDraft
           && retainedDraft.submission === undefined) {
-          const next = { targetId: retainedDraft.targetId, name: retainedDraft.name, input: retainedDraft.input };
+          const next = editableMobileNewTaskDraft(retainedDraft);
           draftRef.current = next;
           setDraft(next);
         }
@@ -4087,7 +4084,7 @@ interface MobileTaskTimelineFollow {
 }
 
 export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFiles, onOpenPartnerThread, onRemoteDesktop, focusComposer, onComposerFocused, onTaskSharing,
-  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation }: ScreenProps & {
+  messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation, voiceSurfaceActive = true }: ScreenProps & {
   onBack: () => void; onHome: () => void; onNew: () => void; onFiles: (source?: MobileFilesComposerSource) => void;
   onOpenPartnerThread: (preview: NonNullable<TimelineRow["partnerPrivatePreview"]>) => void;
   onRemoteDesktop: (targetDeviceId: string) => void;
@@ -4101,6 +4098,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   partnerSettingsEntry?: { readonly profileId: string; readonly sessionId: string; readonly partnerId: string };
   onPartnerSettingsEntryConsumed?: () => void;
   homeNavigation?: TaskHomeNavigationProps;
+  voiceSurfaceActive?: boolean;
 }) {
   useMobileTaskActivityView(state.taskSource?.kind === "joined" ? undefined : state.selectedId);
   const taskDraftProfileId = client.taskDraftProfileId();
@@ -5479,12 +5477,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   };
   const voice = useMobileVoiceInput({
     transport: voiceTransport,
-    handheld: true,
+    handheld: Platform.OS === "android" && voiceSurfaceActive && state.taskSource?.kind !== "joined"
+      && ordinaryReadingTask && !drawerMounted && !messageActionsVisible && !taskActionsVisible && !quoteSelection,
     speakerFilter: useTaskSpeakerFilter,
     draftOwnerKey: draftIdentityKey,
     permissionPromptConnection: Platform.OS === "android" && state.taskSource?.kind !== "joined"
       && (state.status === "connected" || state.status === "connecting") ? state.status : undefined,
-    enabled: composerOwnerReady && !partnerCall?.active && queueEdit === undefined && interactions.length === 0 && !conversationShare.active
+    enabled: voiceSurfaceActive && !workerReadOnly && composerOwnerReady && !partnerCall?.active && queueEdit === undefined && interactions.length === 0 && !conversationShare.active
       && state.status === "connected" && !state.busy && !composerOperationPending && !attachmentBusy,
     readDraft: () => composerDraftRef.current,
     readSelection: () => composerSelectionRef.current,

@@ -118,8 +118,8 @@ it("routes an Android voice-key hold to the live task once and retires it on a c
     cancel: vi.fn(async () => session({ state: "done", outcome: "cancelled" }))
   };
   let voice: MobileVoiceInputBinding;
-  function Harness({ owner }: { owner: string }) {
-    voice = useMobileVoiceInput({ transport, capture, preferencesStore: preferences, draftOwnerKey: owner, handheld: true,
+  function Harness({ owner, keysEnabled = true }: { owner: string; keysEnabled?: boolean }) {
+    voice = useMobileVoiceInput({ transport, capture, preferencesStore: preferences, draftOwnerKey: owner, handheld: keysEnabled,
       enabled: true, readDraft: () => plainTextMobileComposerDraft(""), readSelection: () => ({ start: 0, end: 0 }),
       writeDraft: () => undefined, onError: () => undefined, requestId: () => "handheld-voice" });
     return null;
@@ -139,6 +139,13 @@ it("routes an Android voice-key hold to the live task once and retires it on a c
   await act(async () => handheld.send("end"));
   expect(transport.cancel).toHaveBeenCalledOnce();
   expect(transport.stop).toHaveBeenCalledOnce();
+  await act(async () => handheld.send("start"));
+  expect(transport.start).toHaveBeenCalledTimes(3);
+  await act(async () => root!.render(<Harness owner="task-two" keysEnabled={false} />));
+  await act(async () => { handheld.send("end"); handheld.send("start"); });
+  expect(transport.cancel).toHaveBeenCalledTimes(2);
+  expect(transport.stop).toHaveBeenCalledOnce();
+  expect(transport.start).toHaveBeenCalledTimes(3);
 });
 
 describe("useMobileVoiceInput dictionary integration", () => {
