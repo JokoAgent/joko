@@ -46,6 +46,20 @@ describe('trusted endpoint inputs', () => {
       expect(() => pairingVerificationOrigin(value)).toThrow();
     }
   });
+
+  it('reports the same pinned identity when the failure omits the key or supplies its original casing', () => {
+    const origin = 'https://normalized-trust-observer.example';
+    const owner = { origin, endpointPublicKey: first };
+    rememberEndpointTrust(owner);
+    for (const input of [{ origin }, { ...owner, endpointPublicKey: ` ${first.toUpperCase()} ` }]) {
+      const failures: Error[] = [];
+      const stop = observeEndpointTrustFailure(owner, error => failures.push(error));
+      try {
+        reportEndpointTrustFailure(input, new EndpointTrustError());
+        expect(failures).toHaveLength(1);
+      } finally { stop(); }
+    }
+  });
   it('rejects a certificate/address-only remote path before any connection can start', () => {
     expect(() => requireEndpointTrust({ origin: 'https://no-pin.example' })).toThrow(/public key/u);
     expect(() => requireEndpointTrust({ origin: 'https://192.168.10.20:4318' })).toThrow(/public key/u);

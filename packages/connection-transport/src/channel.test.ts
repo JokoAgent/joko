@@ -45,7 +45,8 @@ it('reports a rejected handshake to its current owner before any application cha
   const stop = observeEndpointTrustFailure(owner, failed);
   try {
     connect.mockRejectedValueOnce(new LinkspanError('identity_mismatch', 'wrong key'));
-    await expect(endpointConnector(owner.origin, key)({})).rejects.toMatchObject({ code: 'identity_mismatch' });
+    await expect(endpointConnector(owner.origin, ` ${key.toUpperCase()} `)({})).rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect(connect).toHaveBeenLastCalledWith(expect.objectContaining({ expectedPublicKey: key }));
     expect(failed).toHaveBeenCalledOnce();
   } finally { stop(); }
 });
