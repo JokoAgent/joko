@@ -66,6 +66,27 @@ const target: TargetDescriptor = {
 };
 
 describe("ClaudeCodeAdapter", () => {
+  test("starts hosted subscription discovery and queries with only the scoped proxy credential", async () => {
+    const runtime = new FakeSdkRuntime();
+    const readSerialized = vi.fn(async () => { throw new Error("The SDK must use the scoped proxy."); });
+    const adapter = adapterFor(runtime, {
+      hostedSubscriptionTransport: { endpoint: "http://127.0.0.1:32123", bearer: "b".repeat(43), assertCurrent: () => undefined },
+      credentialPort: { readSerialized, compareAndSet: async () => false, deleteExact: async () => false, restoreExact: async () => false },
+      environment: { CLAUDE_CODE_OAUTH_TOKEN: "discarded-fixture-token" },
+      settingSources: []
+    });
+    try {
+      await adapter.describe();
+      await adapter.createSession(createInput(), contextFor().context);
+      expect(readSerialized).not.toHaveBeenCalled();
+      for (const options of [runtime.probeInputs[0]!, runtime.queries[0]!.params.options]) {
+        expect(options.env.ANTHROPIC_BASE_URL).toBe("http://127.0.0.1:32123");
+        expect(options.env.ANTHROPIC_AUTH_TOKEN).toBe("b".repeat(43));
+        expect(options.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+        expect(options.getOAuthToken).toBeUndefined();
+      }
+    } finally { await adapter.dispose(); }
+  });
   test("keeps askpass in the original local task Query and refreshes its private route on resume", async () => {
     const sdk = new FakeSdkRuntime(); let route = "route-first";
     const taskShellEnv = vi.fn((context: AdapterContext) => ({ JOKO_INPUT_HANDOFF_ROUTE: `${context.sessionId}:${route}`, SUDO_ASKPASS: "/private/askpass" }));
@@ -5014,7 +5035,7 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
-  test("settles a completed workflow when its automatic continuation never arrives", async () => {
+  test.each([false, true])("settles a completed workflow without an automatic continuation (notification before result: %s)", async (earlyNotification) => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime, { nativeContinuationGraceMs: 10 });
     const binding = await adapter.createSession(createInput(), contextFor().context);
@@ -5033,17 +5054,21 @@ describe("ClaudeCodeAdapter", () => {
       taskType: "local_workflow",
       description: "Workflow"
     }));
-    query.push(resultMessage(binding.nativeSessionId!, { result: "Workflow is running", totalCostUsd: 0.1 }));
-    await eventually(() => active.events.some((event) => event.type === "usage"));
-    expect(active.events.some((event) => event.type === "done")).toBe(false);
-    query.push(taskNotification(binding.nativeSessionId!, rawTaskId, toolUseId, {
+    const notification = taskNotification(binding.nativeSessionId!, rawTaskId, toolUseId, {
       status: "completed",
       summary: "Workflow completed",
       outputFile: "C:\\private\\workflow.txt",
       totalTokens: 20,
       toolUses: 1,
       durationMs: 200
-    }));
+    });
+    if (earlyNotification) query.push(notification);
+    query.push(resultMessage(binding.nativeSessionId!, { result: "Workflow is running", totalCostUsd: 0.1 }));
+    if (!earlyNotification) {
+      await eventually(() => active.events.some((event) => event.type === "usage"));
+      expect(active.events.some((event) => event.type === "done")).toBe(false);
+      query.push(notification);
+    }
 
     await eventually(() => active.events.some((event) => event.type === "done"));
     expect(active.events.filter((event) => event.type === "done")).toEqual([{ type: "done", outcome: "completed" }]);
@@ -5067,7 +5092,16 @@ describe("ClaudeCodeAdapter", () => {
     await eventually(() => active.events.some((event) => event.type === "usage"));
     expect(active.events.some((event) => event.type === "done")).toBe(false);
 
-    await adapter.abort(active.context);
+    let confirmInterrupt!: (receipt: { readonly still_queued: readonly string[] }) => void;
+    query.interruptHandler = async () => new Promise(resolve => { confirmInterrupt = resolve; });
+    const stopping = adapter.abort(active.context);
+    await eventually(() => query.interruptCalls === 1);
+    query.push(assistantMessage(binding.nativeSessionId!, "late-workflow-frame", [{ type: "text", text: "Buffered continuation" }]));
+    query.push(resultMessage(binding.nativeSessionId!, { result: "Late reply", totalCostUsd: 0.1 }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(active.events.some(event => event.type === "done")).toBe(false);
+    confirmInterrupt({ still_queued: [] });
+    await stopping;
 
     expect(query.stopTaskCalls).toEqual([rawTaskId]);
     expect(query.interruptCalls).toBe(1);

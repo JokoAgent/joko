@@ -264,7 +264,21 @@ describe("remote Claude manager protocol", () => {
     });
 
     const sdk = new FakeSdk();
-    const managerState = createManagerState(sdk as never);
+    let provideQuery!: () => void;
+    let observedStart!: () => void;
+    const provisioning = new Promise<void>(resolve => { provideQuery = resolve; });
+    const startedQuery = new Promise<void>(resolve => { observedStart = resolve; });
+    const managerState = createManagerState(new Proxy(sdk, {
+      get(target, key, receiver) {
+        if (key !== "query") return Reflect.get(target, key, receiver);
+        return async (params: Parameters<FakeSdk["query"]>[0]) => {
+          const query = sdk.query(params);
+          observedStart();
+          await provisioning;
+          return query;
+        };
+      }
+    }) as never);
     const server = net.createServer((socket) => new ManagerConnection(socket, managerState));
     const socketPath = await listen(server);
 
@@ -284,9 +298,18 @@ describe("remote Claude manager protocol", () => {
       ownerKey: "a".repeat(64),
       ownerGeneration: "target:host:ssh:one",
       afterSeq: 0,
-      options: queryOptions()
+      options: { ...queryOptions(), env: {
+        CLAUDE_CODE_OAUTH_TOKEN: "startup-token",
+        SystemRoot: "controller-system-root",
+        no_proxy: "localhost"
+      } }
     };
-    const started = await first.request("query.start", startParams, QUERY_ID) as Record<string, unknown>;
+    const opening = first.request("query.start", startParams, QUERY_ID);
+    await startedQuery;
+    const competingRequest = { ...startParams, requestId: randomUUID() };
+    try { await expect(first.request("query.start", competingRequest)).rejects.toThrow("query_exists"); }
+    finally { provideQuery(); }
+    const started = await opening as Record<string, unknown>;
     expect(started).toMatchObject({ queryId: QUERY_ID, sessionId: SESSION_ID });
     const firstAttachment = String(started["attachmentId"]);
     await first.waitForEvent((frame) => frame["event"] === "message");
@@ -298,12 +321,15 @@ describe("remote Claude manager protocol", () => {
     expect(sdk.managedServerCalls).toHaveLength(1);
     expect(sdk.queries[0]?.options).toMatchObject({
       agent: "general-purpose",
+      env: { CLAUDE_CODE_OAUTH_TOKEN: "startup-token" },
       toolAliases: {
         Agent: "mcp__joko_managed_subagent__delegate",
         Task: "mcp__joko_managed_subagent__delegate"
       },
       mcpServers: { joko_managed_subagent: expect.any(Object) }
     });
+    expect(sdk.queries[0]?.options["env"]).not.toHaveProperty("SystemRoot");
+    expect(sdk.queries[0]?.options["env"]).not.toHaveProperty("no_proxy");
 
     const message = userMessage(INPUT_ID, "first input");
     await expect(first.request("query.input", {

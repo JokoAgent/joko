@@ -182,7 +182,8 @@ describe("Claude SDK owned custom spawn", () => {
     })).toThrow("must be disjoint");
     const runtime = new DefaultClaudeSdkRuntime({
       processOwner: { rootDirectory: root, instanceId: "query-owner", generation: 1,
-        recoverStale: false, supervisor: { capture: async (pid) => `fixture-${pid}`, captureSync: (pid) => `fixture-${pid}`, terminate } },
+        recoverStale: false, supervisor: { capture: async (pid) => `fixture-${pid}`, captureSync: (pid) => `fixture-${pid}`, terminate,
+          inspect: async roots => roots.map(({ pid }) => ({ pid, cpuPercent: 0, memoryKb: 1, processCount: 1 })) } },
       sessionStoreRootDirectory: sessionStoreRoot
     });
     try {
@@ -251,9 +252,12 @@ describe("Claude SDK owned custom spawn", () => {
       expect(await firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId })).toHaveLength(1);
       expect(await readdir(join(root, "1"))).toHaveLength(2);
       unconfirmed = false;
+      const [process] = await runtime.inspectQueryProcesses(first);
+      expect(process?.pid).toBe(children[0]!.pid);
       const firstExit = new Promise<void>((resolvePromise) => children[0]!.once("exit", () => resolvePromise()));
-      await runtime.retireQuery(first, 1_000);
+      await runtime.terminateQueryProcess(first, { pid: process!.pid, processInstanceId: process!.ownerToken }, 1_000);
       await firstExit;
+      await runtime.retireQuery(first, 1_000);
       await expect(firstSessionStore.load({ projectKey: targetProjectKey, sessionId: childSessionId }))
         .rejects.toMatchObject({ code: "STORAGE_UNAVAILABLE" });
       expect(children[1]!.exitCode).toBeNull();

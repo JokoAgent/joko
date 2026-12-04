@@ -60,6 +60,7 @@ export function createManagerState(runtimeSdk = nativeSdk, options = {}) {
     sdk: runtimeSdk,
     queries: new Map(),
     starts: new Map(),
+    startingQueries: new Set(),
     terminalOrder: [],
     sessionStoreModule: options.sessionStoreModule,
     sessionStoreModulePromise: undefined,
@@ -642,15 +643,17 @@ async function startQuery(connection, params) {
   if (!record(params)) throw fault("invalid_request", false);
   const requestId = boundedString(params.requestId, "start request id", 512);
   const queryId = uuid(params.queryId);
+  const afterSeq = boundedInteger(params.afterSeq ?? 0, "event cursor", 0, Number.MAX_SAFE_INTEGER);
   const fingerprint = digest(params);
   const managerState = connection.state;
   const prior = managerState.starts.get(requestId);
   if (prior) {
     if (prior.fingerprint !== fingerprint || prior.queryId !== queryId) throw fault("request_reused", true);
+    await prior.ready;
     const existing = requiredQuery(managerState, queryId);
-    return attach(existing, connection, boundedInteger(params.afterSeq ?? 0, "event cursor", 0, Number.MAX_SAFE_INTEGER));
+    return attach(existing, connection, afterSeq);
   }
-  if (managerState.queries.has(queryId)) throw fault("query_exists", true);
+  if (managerState.queries.has(queryId) || managerState.startingQueries.has(queryId)) throw fault("query_exists", true);
   const sessionId = uuid(params.sessionId);
   const ownerKey = ownerIdentity(params.ownerKey);
   const ownerGeneration = boundedString(params.ownerGeneration, "owner generation", 256);
@@ -683,24 +686,34 @@ async function startQuery(connection, params) {
     retired: false,
     retiring: undefined
   };
-  const options = await queryOptions(params.options, queryRecord);
-  managerState.queries.set(queryId, queryRecord);
-  managerState.starts.set(requestId, { fingerprint, queryId });
-  try {
-    queryRecord.query = await Promise.resolve(managerState.sdk.query({ prompt: queue, options }));
-  } catch (error) {
-    queryRecord.queue.close();
-    queryRecord.abortController.abort();
-    closeQueryStore(queryRecord);
-    if (queryRecord.processes.length > 0) {
-      try { await retireExactQuery(queryRecord, 5_000); }
-      catch { throw fault("query_start_unknown", true); }
+  managerState.startingQueries.add(queryId);
+  const ready = Promise.resolve().then(async () => {
+    let options;
+    try { options = await queryOptions(params.options, queryRecord); }
+    catch (error) {
+      queue.close(); abortController.abort(); closeQueryStore(queryRecord);
+      managerState.starts.delete(requestId);
+      throw error;
     }
-    managerState.queries.delete(queryId);
-    managerState.starts.delete(requestId);
-    throw fault("query_start_failed", false);
-  }
-  const response = attach(queryRecord, connection, boundedInteger(params.afterSeq ?? 0, "event cursor", 0, Number.MAX_SAFE_INTEGER));
+    try {
+      queryRecord.query = await Promise.resolve(managerState.sdk.query({ prompt: queue, options }));
+      managerState.queries.set(queryId, queryRecord);
+    } catch {
+      queue.close(); abortController.abort(); closeQueryStore(queryRecord);
+      if (queryRecord.processes.length > 0) {
+        try { await retireExactQuery(queryRecord, 5_000); }
+        catch {
+          managerState.queries.set(queryId, queryRecord);
+          throw fault("query_start_unknown", true);
+        }
+      }
+      managerState.starts.delete(requestId);
+      throw fault("query_start_failed", false);
+    }
+  }).finally(() => { managerState.startingQueries.delete(queryId); });
+  managerState.starts.set(requestId, { fingerprint, queryId, ready });
+  await ready;
+  const response = attach(queryRecord, connection, afterSeq);
   queueMicrotask(() => {
     queryRecord.consumeLoop = pumpQuery(queryRecord);
   });
@@ -1349,6 +1362,7 @@ function spawnOwned(query, options) {
     detached: process.platform !== "win32",
     windowsHide: true
   });
+  child.stderr.resume();
   const owned = { child, exited: child.exitCode !== null || child.signalCode !== null, exit: undefined, birth: undefined };
   owned.exit = new Promise((resolvePromise) => child.once("exit", () => {
     owned.exited = true;
@@ -1678,11 +1692,12 @@ function remoteEnvironment(value, configRoot, tmpRoot) {
     if (typeof item === "string" && Buffer.byteLength(item, "utf8") <= 4096) output[name] = item;
   }
   for (const [key, raw] of Object.entries(value)) {
-    if (!/^[A-Z_][A-Z0-9_]{0,127}$/u.test(key)) throw fault("invalid_environment", false);
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key)) throw fault("invalid_environment", false);
     if (raw === undefined || raw === null) continue;
     if (typeof raw !== "string" || Buffer.byteLength(raw, "utf8") > 1024 * 1024) throw fault("invalid_environment", false);
-    if (PATH_BACKED_CREDENTIALS.has(key) && raw.length > 0) throw fault("path_credential_unsupported", false);
-    if (ENVIRONMENT_PREFIXES.some((prefix) => key.startsWith(prefix))) output[key] = raw;
+    const upperKey = key.toUpperCase();
+    if (PATH_BACKED_CREDENTIALS.has(upperKey) && raw.length > 0) throw fault("path_credential_unsupported", false);
+    if (key === upperKey && ENVIRONMENT_PREFIXES.some((prefix) => key.startsWith(prefix))) output[key] = raw;
   }
   delete output.CLAUDE_CODE_GIT_BASH_PATH;
   output.HOME = configRoot;
