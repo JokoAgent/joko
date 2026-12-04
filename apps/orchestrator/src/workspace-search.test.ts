@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +33,7 @@ async function projectRoot(prefix: string): Promise<string> {
 describe("workspace ripgrep contracts", () => {
   it("uses fixed-string/index flags and the complete text whitelist", () => {
     expect(workspaceFileIndexArguments()).toEqual([
-      "--files", "--hidden", "--no-messages", "--", "."
+      "--files", "--hidden", "--no-messages", "--iglob", "!.git", "--iglob", "!**/.git/**", "--", "."
     ]);
     const insensitive = workspaceTextSearchArguments("[literal", false);
     expect(insensitive.slice(0, 3)).toEqual(["--json", "-F", "--hidden"]);
@@ -41,7 +41,7 @@ describe("workspace ripgrep contracts", () => {
     expect(insensitive.slice(-4)).toEqual(["-i", "--", "[literal", "."]);
     expect(insensitive).not.toContain("--regexp");
     expect(insensitive.filter((value) => value === "--glob")).toHaveLength(textFileExtensions.length);
-    expect(insensitive.filter((value) => value === "--iglob")).toHaveLength(textFileNames.length);
+    expect(insensitive.filter((value) => value === "--iglob")).toHaveLength(textFileNames.length + 2);
     expect(workspaceTextSearchArguments("Needle", true)).not.toContain("-i");
   });
 
@@ -142,6 +142,28 @@ describe("WorkspaceService search/index projection", () => {
       matches: [{ path: ".notes/report.txt", line: 1, revision: expect.stringMatching(/^sha256:/u) }],
       totalResults: 1, totalFiles: 1, truncated: false
     });
+    const index = await service.listFiles("project");
+    expect(index.paths).toContain(".notes/report.txt");
+    expect(index.paths.some(path => path.startsWith(".git/"))).toBe(false);
+    const streamed: string[] = [];
+    for await (const event of service.searchStream("project", "hidden search phrase", false)) {
+      if (event.kind === "match") streamed.push(event.match.path);
+    }
+    expect(streamed).toContain(".notes/report.txt");
+    expect(streamed.some(path => path.startsWith(".git/"))).toBe(false);
+  });
+
+  it("rejects indexing and searching after the registered project directory is moved", async () => {
+    const root = await projectRoot("joko-workspace-moved-");
+    const moved = `${root}-moved`;
+    const service = new WorkspaceService();
+    await service.register({ id: "project", root, displayName: "Project", trusted: true });
+    await rename(root, moved);
+    try {
+      await expect(service.listFiles("project")).rejects.toThrow("workspace root changed");
+      await expect(service.searchPage("project", "notes")).rejects.toMatchObject({ kind: "result_changed" });
+      await expect(service.searchStream("project", "notes", false).next()).resolves.toMatchObject({ value: { kind: "error" } });
+    } finally { await rename(moved, root); }
   });
 
   it.each([

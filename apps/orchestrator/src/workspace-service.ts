@@ -24,9 +24,11 @@ import {
   type WorkspaceWatcherProvider
 } from "./workspace-change-stream.js";
 import {
+  hasReservedGitSegment,
   isWorkspaceRipgrepMatch,
   runWorkspaceFileIndex,
   streamWorkspaceTextSearch,
+  WORKSPACE_GIT_EXCLUSION,
   type WorkspaceRipgrepMatch
 } from "./workspace-search.js";
 
@@ -1111,15 +1113,38 @@ export class WorkspaceService {
     }
     const workspace = this.requireWorkspace(workspaceId);
     try {
-      return await runWorkspaceFileIndex({
+      const assertRootCurrent = await this.#captureWorkspaceScanRoot(workspace);
+      const result = await runWorkspaceFileIndex({
         executable: this.#ripgrepExecutable,
         cwd: workspace.root,
         ...(signal === undefined ? {} : { signal })
       });
+      await assertRootCurrent();
+      return result;
     } catch (error) {
       if (isAbortError(error)) throw error;
       throw new WorkspaceScanError(`Workspace file index failed: ${errorMessage(error)}`, "scan_failed");
     }
+  }
+
+  async #captureWorkspaceScanRoot(workspace: WorkspaceRegistration): Promise<() => Promise<void>> {
+    const readRoot = async (): Promise<Stats> => {
+      const changed = () => new WorkspaceSearchError("The registered workspace root changed.", "result_changed");
+      if (this.requireWorkspace(workspace.id) !== workspace) throw changed();
+      try {
+        const info = await lstat(workspace.root);
+        if (!info.isDirectory() || await realpath(workspace.root) !== workspace.root) throw changed();
+        if (this.requireWorkspace(workspace.id) !== workspace) throw changed();
+        return info;
+      } catch { throw changed(); }
+    };
+    const original = await readRoot();
+    return async () => {
+      const current = await readRoot();
+      if (current.dev !== original.dev || current.ino !== original.ino || current.birthtimeMs !== original.birthtimeMs || current.ctimeMs !== original.ctimeMs) {
+        throw new WorkspaceSearchError("The registered workspace root changed.", "result_changed");
+      }
+    };
   }
 
   async writeTextFile(workspaceId: string, input: WorkspaceTextFileWriteInput, request?: WorkspaceFileRequestAuthority): Promise<WorkspaceTextFileWriteResult> {
@@ -1505,6 +1530,7 @@ export class WorkspaceService {
     const parsedMatches: ParsedWorkspaceSearchResult[] = [];
     const revisions = new Map<string, string>();
     try {
+      const assertRootCurrent = await this.#captureWorkspaceScanRoot(workspace);
       for await (const event of streamWorkspaceTextSearch({
         executable: this.#ripgrepExecutable,
         cwd: workspace.root,
@@ -1513,6 +1539,7 @@ export class WorkspaceService {
         ...(signal === undefined ? {} : { signal })
       })) {
         if (event.kind === "end") {
+          await assertRootCurrent();
           yield {
             kind: "end",
             truncated: event.truncated,
@@ -1524,11 +1551,13 @@ export class WorkspaceService {
         }
         if (event.match.data.submatches.length === 0) continue;
         const parsed = workspaceSearchResultFromRipgrep(event.match);
+        if (hasReservedGitSegment(parsed.path)) continue;
         let revision = revisions.get(parsed.path);
         if (revision === undefined) {
           revision = (await this.#workspaceSearchResultRevision(workspace, parsed.path)).revision;
           revisions.set(parsed.path, revision);
         }
+        await assertRootCurrent();
         parsedMatches.push(parsed);
         yield { kind: "match", match: { ...parsed, revision } };
       }
@@ -1576,9 +1605,12 @@ export class WorkspaceService {
     if (options?.caseSensitive !== true) args.push("--ignore-case");
     if (options?.regularExpression !== true) args.push("--fixed-strings");
     if (options?.glob !== undefined) args.push("--glob", options.glob);
-    args.push("--glob", "!.git/**", "--", query, ".");
+    args.push(...WORKSPACE_GIT_EXCLUSION, "--", query, ".");
     try {
+      const assertRootCurrent = await this.#captureWorkspaceScanRoot(workspace);
+      assertCurrent();
       const result = await runProcess(this.#ripgrepExecutable, args, workspace.root, 30_000, 16 * 1024 * 1024, new Set([0, 1, 2]));
+      await assertRootCurrent();
       assertCurrent();
       if (result.exitCode === 2) {
         throw new WorkspaceSearchError(
@@ -1599,7 +1631,8 @@ export class WorkspaceService {
         }
         if (!isWorkspaceRipgrepMatch(parsed)) continue;
         if (parsed.data.submatches.length === 0) continue;
-        parsedMatches.push(workspaceSearchResultFromRipgrep(parsed));
+        const match = workspaceSearchResultFromRipgrep(parsed);
+        if (!hasReservedGitSegment(match.path)) parsedMatches.push(match);
       }
       parsedMatches.sort(compareWorkspaceSearchResults);
       const selected = parsedMatches.slice(offset, offset + pageSize);
@@ -1619,6 +1652,8 @@ export class WorkspaceService {
         matches.push({ ...match, revision: version.revision,
           ...(options?.includeEntryRevisions ? { entryRevision: version.entryRevision } : {}) });
       }
+      await assertRootCurrent();
+      assertCurrent();
       const truncated = parsedMatches.length > offset + matches.length;
       return {
         matches,
@@ -3235,6 +3270,7 @@ export class WorkspaceService {
     workspace: WorkspaceRegistration,
     canonicalPath: string
   ): Promise<{ readonly absolute: string; readonly info: Stats }> {
+    if (hasReservedGitSegment(canonicalPath)) throw new WorkspaceTextFileWriteError("Reserved workspace control paths are unavailable.", "invalid");
     const absolute = resolve(workspace.root, ...canonicalPath.split("/"));
     if (!isWithin(absolute, workspace.root) || toSlash(relative(workspace.root, absolute)) !== canonicalPath) {
       throw new WorkspaceTextFileWriteError("Workspace path is not a canonical relative path.", "invalid");
@@ -3902,10 +3938,6 @@ interface WorkspaceMutationBudget {
   bytes: number;
   readonly maximumEntries: number;
   readonly maximumBytes: number;
-}
-
-function hasReservedGitSegment(canonicalPath: string): boolean {
-  return canonicalPath.split("/").some((part) => part.toLowerCase() === ".git");
 }
 
 function canonicalWorkspacePreviewPath(value: string): string {
