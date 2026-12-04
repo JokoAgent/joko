@@ -23,7 +23,7 @@ export function createOutboundStreamingFetch(options: OutboundStreamingFetchOpti
       throw new Error("The outbound proxy protocol is unsupported.");
     }
     const dispatcher: Dispatcher = protocol === "socks5:" || protocol === "socks5h:"
-      ? createSocks5Dispatcher(proxy)
+      ? createSocks5Dispatcher(proxy, signal == null ? undefined : { signal })
       : new ProxyAgent(proxy);
     let upstream: Awaited<ReturnType<typeof proxyFetch>>;
     try {

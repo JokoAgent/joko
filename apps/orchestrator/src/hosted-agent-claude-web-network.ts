@@ -118,7 +118,7 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
     const host = address.includes(":") ? `[${address}]` : address;
     const port = input.url.port ? `:${input.url.port}` : "";
     const origin = new URL(`${input.url.protocol}//${host}${port}`).origin;
-    const pinned = createPinnedTransport(input.url, input.proxy, address, assertCurrent);
+    const pinned = createPinnedTransport(input.url, input.proxy, address, assertCurrent, input.init.signal ?? undefined);
     let requestStarted = false;
     let failedBeforeRequest = false;
     const dispatcher = new class extends Dispatcher {
@@ -170,7 +170,7 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
   throw connectionError ?? new HostedAgentWebFetchBlockedError();
 }
 
-function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void): Dispatcher {
+function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
   const originalHost = url.hostname.replace(/^\[|\]$/gu, "");
   const tls = { ...(isIP(originalHost) === 0 ? { servername: originalHost } : {}), timeout: 15_000 };
   if (!proxyUrl) return new Agent({ connect: buildConnector(tls) });
@@ -183,7 +183,7 @@ function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, ad
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   return new Agent({ connect: (options, callback) => {
     assertCurrent();
-    void connectSocks5Tunnel(proxy.href, address, port).then(socket => {
+    void connectSocks5Tunnel(proxy.href, address, port, signal).then(socket => {
       try { assertCurrent(); } catch (error) { socket.destroy(); callback(error as Error, null); return; }
       if (url.protocol === "http:") callback(null, socket);
       else connectTls({ ...options, servername: tls.servername, httpSocket: socket }, callback);

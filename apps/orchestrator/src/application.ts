@@ -4500,7 +4500,7 @@ function createOutboundFetch(
     }
     const protocol = new URL(proxyValue).protocol;
     const dispatcher: Dispatcher = protocol === "socks5:" || protocol === "socks5h:"
-      ? createSocks5Dispatcher(proxyValue)
+      ? createSocks5Dispatcher(proxyValue, requestSignal === undefined ? undefined : { signal: requestSignal })
       : new ProxyAgent(proxyValue);
     try {
       assertBeforeDispatch?.();

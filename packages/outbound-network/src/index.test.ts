@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -52,11 +53,42 @@ describe("SOCKS5 dispatcher", () => {
     expect(String(failure)).not.toContain("proxy-user");
     expect(String(failure)).not.toContain("proxy-secret");
   });
+
+  it("preserves application data received with the final handshake reply", async () => {
+    const server = createServer(socket => acceptAnonymousTunnel(socket, () => {}, Buffer.from("ready")));
+    servers.push(server);
+    const port = await listen(server);
+    const socket = await connectSocks5Tunnel(`socks5://127.0.0.1:${port}`, "fixture.example", 443);
+    try {
+      const [data] = await once(socket, "data");
+      expect(data.toString()).toBe("ready");
+    } finally { socket.destroy(); }
+  });
+
+  it("closes a pending tunnel before the proxy selects its authentication method", async () => {
+    let receivedGreeting!: () => void, observedClose!: () => void;
+    const greeting = new Promise<void>(resolve => { receivedGreeting = resolve; });
+    const closed = new Promise<void>(resolve => { observedClose = resolve; });
+    const server = createServer(socket => {
+      socket.once("data", () => receivedGreeting());
+      socket.once("close", observedClose);
+    });
+    servers.push(server);
+    const port = await listen(server);
+    const cancellation = new AbortController();
+    const connection = connectSocks5Tunnel(`socks5://127.0.0.1:${port}`, "fixture.example", 443, cancellation.signal);
+    await greeting;
+    const cancelled = expect(connection).rejects.toMatchObject({ name: "AbortError" });
+    cancellation.abort();
+    await cancelled;
+    await closed;
+  });
 });
 
 function acceptAnonymousTunnel(
   socket: Socket,
-  onRequest: (hostname: string, port: number) => void
+  onRequest: (hostname: string, port: number) => void,
+  applicationData = Buffer.alloc(0)
 ): void {
   socket.once("data", () => {
     socket.write(Buffer.from([0x05, 0x00]));
@@ -66,7 +98,7 @@ function acceptAnonymousTunnel(
         request.subarray(5, 5 + domainLength).toString("utf8"),
         request.readUInt16BE(5 + domainLength)
       );
-      socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+      socket.write(Buffer.concat([Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]), applicationData]));
     });
   });
 }

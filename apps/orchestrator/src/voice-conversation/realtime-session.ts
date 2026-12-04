@@ -13,7 +13,8 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
     const target = new URL(binding.url); target.protocol = target.protocol === "wss:" ? "https:" : "http:";
     const proxy = await resolveProxy?.(target.href, signal); signal.throwIfAborted(); assertCurrent();
     const webSocket = { maxFragments: 131_072, maxPayloadSize: 2 * 1024 * 1024 };
-    const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy) ? createSocks5Dispatcher(proxy, { webSocket }) : new ProxyAgent({ uri: proxy, webSocket });
+    const dispatcher = !proxy ? new Agent({ webSocket }) : /^socks5h?:/.test(proxy)
+      ? createSocks5Dispatcher(proxy, { webSocket, signal }) : new ProxyAgent({ uri: proxy, webSocket });
     try {
       const observed = handshakeStatus ? dispatcher.compose(dispatch => (options, handler) => dispatch(options, {
         ...handler, onHeaders(status, headers, resume, statusText) {

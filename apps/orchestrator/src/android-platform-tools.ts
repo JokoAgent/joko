@@ -175,7 +175,7 @@ async function downloadOfficialArchive(
       if (proxyUrl !== undefined) {
         const protocol = new URL(proxyUrl).protocol;
         dispatcher = protocol === "socks5:" || protocol === "socks5h:"
-          ? createSocks5Dispatcher(proxyUrl)
+          ? createSocks5Dispatcher(proxyUrl, { signal: input.signal })
           : new ProxyAgent(proxyUrl);
       }
       const request = {

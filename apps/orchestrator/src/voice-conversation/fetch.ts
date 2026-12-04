@@ -5,10 +5,11 @@ import { ProxyAgent, fetch as proxyFetch, type Dispatcher } from 'undici';
  * reaches EOF or is cancelled. Credentials never follow redirects. */
 export function createSpeechFetch(resolveProxy: (url: string, signal?: AbortSignal) => Promise<string | null | undefined>): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = input instanceof Request ? input.url : input.toString(), signal = init?.signal ?? undefined;
+    const url = input instanceof Request ? input.url : input.toString(), signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     const proxy = await abortable(resolveProxy(url, signal), signal); signal?.throwIfAborted();
     let dispatcher: Dispatcher | undefined;
-    if (proxy) dispatcher = ['socks5:', 'socks5h:'].includes(new URL(proxy).protocol) ? createSocks5Dispatcher(proxy) : new ProxyAgent(proxy);
+    if (proxy) dispatcher = ['socks5:', 'socks5h:'].includes(new URL(proxy).protocol)
+      ? createSocks5Dispatcher(proxy, signal === undefined ? undefined : { signal }) : new ProxyAgent(proxy);
     let response: Response;
     try {
       response = dispatcher ? await proxyFetch(input as Parameters<typeof proxyFetch>[0], { ...(init as Parameters<typeof proxyFetch>[1]), redirect: 'error', dispatcher }) as unknown as Response

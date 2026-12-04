@@ -19,27 +19,31 @@ interface Socks5ProxyTarget {
 
 export interface Socks5DispatcherOptions {
   readonly webSocket?: { readonly maxPayloadSize?: number; readonly maxFragments?: number };
+  readonly signal?: AbortSignal;
 }
 
 /** Create an undici dispatcher whose SOCKS5 CONNECT request always carries the upstream hostname. */
 export function createSocks5Dispatcher(proxyUrl: string, options?: Socks5DispatcherOptions): Dispatcher {
   const proxy = parseSocks5Proxy(proxyUrl);
+  const signal = options?.signal;
   const tlsConnector = buildConnector({ timeout: HANDSHAKE_TIMEOUT_MS });
-  const connect: buildConnector.connector = (options, callback) => {
-      const protocol = options.protocol === "https:" ? "https:" : "http:";
-      const port = Number(options.port) || (protocol === "https:" ? 443 : 80);
-      connectSocks5Target(proxy, stripIpv6Brackets(options.hostname), port)
-        .then((socket) => {
-          if (protocol === "http:") {
-            callback(null, socket);
-            return;
-          }
-          tlsConnector({ ...options, httpSocket: socket }, callback);
-        })
-        .catch((error: unknown) => callback(
-          error instanceof Error ? error : new Error("The SOCKS5 connection failed."),
-          null
-        ));
+  const connect: buildConnector.connector = (target, callback) => {
+    const protocol = target.protocol === "https:" ? "https:" : "http:";
+    const port = Number(target.port) || (protocol === "https:" ? 443 : 80);
+    const fail = (error: unknown): void => callback(
+      error instanceof Error ? error : new Error("The SOCKS5 connection failed."), null
+    );
+    void connectSocks5Target(proxy, stripIpv6Brackets(target.hostname), port, signal).then(socket => {
+      if (signal?.aborted) {
+        socket.destroy();
+        fail(abortedHandshake());
+      } else if (protocol === "http:") {
+        callback(null, socket);
+      } else {
+        try { tlsConnector({ ...target, httpSocket: socket }, callback); }
+        catch (error) { socket.destroy(); fail(error); }
+      }
+    }, fail);
   };
   return new Agent({ connect, ...(options?.webSocket === undefined ? {} : { webSocket: options.webSocket }) });
 }
@@ -48,16 +52,19 @@ export function createSocks5Dispatcher(proxyUrl: string, options?: Socks5Dispatc
 export async function connectSocks5Tunnel(
   proxyUrl: string,
   destinationHostname: string,
-  destinationPort: number
+  destinationPort: number,
+  signal?: AbortSignal
 ): Promise<Socket> {
-  return connectSocks5Target(parseSocks5Proxy(proxyUrl), destinationHostname, destinationPort);
+  return connectSocks5Target(parseSocks5Proxy(proxyUrl), destinationHostname, destinationPort, signal);
 }
 
 async function connectSocks5Target(
   proxy: Socks5ProxyTarget,
   destinationHostname: string,
-  destinationPort: number
+  destinationPort: number,
+  signal: AbortSignal | undefined
 ): Promise<Socket> {
+  if (signal?.aborted) throw abortedHandshake();
   const destination = encodeDestination(destinationHostname, destinationPort, proxy.safeUrl);
   const socket = netConnect({
     host: proxy.hostname,
@@ -66,6 +73,13 @@ async function connectSocks5Target(
   } as TcpNetConnectOpts & { autoSelectFamilyAttemptTimeout: number });
   socket.setNoDelay(true);
   const reader = socketReader(socket, proxy.safeUrl);
+  const abort = (): void => {
+    const error = abortedHandshake();
+    reader.fail(error);
+    socket.destroy(error);
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   const timeout = setTimeout(() => {
     const error = new Error(`SOCKS5 proxy ${proxy.safeUrl} handshake timed out.`);
     reader.fail(error);
@@ -122,15 +136,18 @@ async function connectSocks5Target(
       default:
         throw protocolError(proxy.safeUrl);
     }
-    clearTimeout(timeout);
-    reader.release();
+    if (signal?.aborted) throw abortedHandshake();
+    if (socket.destroyed) throw new Error(`SOCKS5 proxy ${proxy.safeUrl} closed during handshake.`);
     return socket;
   } catch (error) {
-    clearTimeout(timeout);
-    reader.release();
-    socket.on("error", () => undefined);
     socket.destroy();
+    if (signal?.aborted) throw abortedHandshake();
     throw error instanceof Error ? error : new Error(`SOCKS5 proxy ${proxy.safeUrl} failed.`);
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener("abort", abort);
+    if (!socket.closed) guardSocketHandoff(socket);
+    reader.release();
   }
 }
 
@@ -186,7 +203,6 @@ function socketReader(socket: Socket, safeProxyUrl: string): {
   readonly fail: (error: Error) => void;
   readonly release: () => void;
 } {
-  let buffered: Buffer<ArrayBufferLike> = Buffer.alloc(0);
   let terminalError: Error | undefined;
   let waiter: {
     readonly bytes: number;
@@ -194,16 +210,13 @@ function socketReader(socket: Socket, safeProxyUrl: string): {
     readonly reject: (error: Error) => void;
   } | undefined;
   const settle = (): void => {
-    if (waiter === undefined || buffered.byteLength < waiter.bytes) return;
+    if (waiter === undefined) return;
     const pending = waiter;
+    const value = socket.read(pending.bytes) as Buffer | null;
+    if (value === null) return;
     waiter = undefined;
-    const value = buffered.subarray(0, pending.bytes);
-    buffered = buffered.subarray(pending.bytes);
-    pending.resolve(value);
-  };
-  const onData = (chunk: Buffer): void => {
-    buffered = buffered.byteLength === 0 ? chunk : Buffer.concat([buffered, chunk]);
-    settle();
+    if (value.byteLength === pending.bytes) pending.resolve(value);
+    else pending.reject(protocolError(safeProxyUrl));
   };
   const fail = (error: Error): void => {
     terminalError ??= error;
@@ -213,8 +226,9 @@ function socketReader(socket: Socket, safeProxyUrl: string): {
   };
   const onError = (): void => fail(new Error(`SOCKS5 proxy ${safeProxyUrl} connection failed.`));
   const onClose = (): void => fail(new Error(`SOCKS5 proxy ${safeProxyUrl} closed during handshake.`));
-  socket.on("data", onData);
+  socket.on("readable", settle);
   socket.on("error", onError);
+  socket.on("end", onClose);
   socket.on("close", onClose);
   return {
     read: (bytes) => new Promise<Buffer>((resolve, reject) => {
@@ -222,7 +236,7 @@ function socketReader(socket: Socket, safeProxyUrl: string): {
         reject(terminalError);
         return;
       }
-      if (!Number.isSafeInteger(bytes) || bytes < 1 || waiter !== undefined) {
+      if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > 257 || waiter !== undefined) {
         reject(protocolError(safeProxyUrl));
         return;
       }
@@ -231,15 +245,16 @@ function socketReader(socket: Socket, safeProxyUrl: string): {
     }),
     fail,
     release: () => {
-      socket.off("data", onData);
+      socket.off("readable", settle);
       socket.off("error", onError);
+      socket.off("end", onClose);
       socket.off("close", onClose);
-      if (buffered.byteLength > 0 && !socket.destroyed) socket.unshift(buffered);
     }
   };
 }
 
 function waitForConnect(socket: Socket, safeProxyUrl: string): Promise<void> {
+  if (socket.destroyed) return Promise.reject(new Error(`SOCKS5 proxy ${safeProxyUrl} is unreachable.`));
   if (!socket.connecting) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
     const onConnect = (): void => finish();
@@ -254,6 +269,25 @@ function waitForConnect(socket: Socket, safeProxyUrl: string): Promise<void> {
     socket.once("error", onFailure);
     socket.once("close", onFailure);
   });
+}
+
+function guardSocketHandoff(socket: Socket): void {
+  const absorbError = (): void => {};
+  const adopted = (event: string | symbol): void => {
+    if (event === "error") queueMicrotask(cleanup);
+  };
+  const cleanup = (): void => {
+    socket.off("error", absorbError);
+    socket.off("newListener", adopted);
+    socket.off("close", cleanup);
+  };
+  socket.on("error", absorbError);
+  socket.once("close", cleanup);
+  socket.on("newListener", adopted);
+}
+
+function abortedHandshake(): DOMException {
+  return new DOMException("The SOCKS5 handshake was aborted.", "AbortError");
 }
 
 function decodeUserInfo(value: string): string {
