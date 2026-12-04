@@ -117,7 +117,7 @@ it("releases the original tool scope after its HTTP operation is cancelled", asy
     return Response.json({ format: 1, ok: true, value: {} });
   });
   await expect(executor.createTools("interrupted-read", abort.signal).read.execute("interrupted-read", { path: "test.txt" },
-    abort.signal, undefined, context)).rejects.toMatchObject({ name: "AbortError" });
+    abort.signal, undefined, context)).rejects.toThrow("Operation aborted");
   expect(requests.map(request => request.operation)).toMatchObject(["tool.begin", expect.stringMatching(/^fs\./u), "tool.end"]);
   expect(new Set(requests.map(request => request.callId)).size).toBe(1);
 });

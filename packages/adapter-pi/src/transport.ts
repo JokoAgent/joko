@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { once } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import type { RemoteWorkspaceBinding } from "@joko/core";
 import { asPiError, piError, redactManagedSecrets, type PiAdapterError } from "./errors.js";
@@ -114,6 +113,7 @@ export class PiRpcTransport {
   readonly #redactValues: readonly string[];
   readonly #protocolTerminationGraceMs: number;
   readonly #pending = new Map<string, PendingRequest>();
+  readonly #pendingWrites = new Set<(error?: Error | null) => void>();
   /**
    * Requests rejected locally can still be accepted by Pi and acknowledged
    * later. Keep their correlation ids until that acknowledgement arrives so a
@@ -180,7 +180,9 @@ export class PiRpcTransport {
     this.#process.stdout.on("error", (error) => this.#failProtocol(error));
     this.#process.stderr.on("data", (chunk: Buffer | string) => this.#captureStderr(chunk));
     this.#process.stderr.on("error", () => undefined);
-    this.#process.stdin.on("error", () => undefined);
+    this.#process.stdin.on("error", error => this.#failWrites(error));
+    this.#process.stdin.on("close", () => this.#failWrites(this.#closedError("Pi stdin closed")));
+    this.#process.stdin.on("finish", () => this.#failWrites(this.#closedError("Pi stdin ended")));
     this.#process.on("error", (error) => {
       if (this.#closed) return;
       const syscall = (error as NodeJS.ErrnoException).syscall;
@@ -398,11 +400,24 @@ export class PiRpcTransport {
   }
 
   async #write(value: PiRpcCommand): Promise<void> {
-    if (this.#closed || this.#terminating || this.#fatalError) throw this.#closedError("Pi stdin is failed or closed");
+    const { stdin } = this.#process;
+    if (this.#closed || this.#terminating || this.#fatalError || !stdin.writable) throw this.#closedError("Pi stdin is failed or closed");
     const encoded = encodeJsonLine(value);
     this.#reserveRuntimeRecord(value, encoded.byteLength - 1);
-    const accepted = this.#process.stdin.write(encoded);
-    if (!accepted) await once(this.#process.stdin, "drain");
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error | null): void => {
+        if (!this.#pendingWrites.delete(finish)) return;
+        if (error) reject(error);
+        else resolve();
+      };
+      this.#pendingWrites.add(finish);
+      try { stdin.write(encoded, finish); }
+      catch (error) { this.#pendingWrites.delete(finish); reject(error); }
+    });
+  }
+
+  #failWrites(error: Error): void {
+    for (const finish of this.#pendingWrites) finish(error);
   }
 
   #reserveRuntimeRecord(value: PiRpcCommand, outboundRecordBytes: number): void {
@@ -675,8 +690,9 @@ export class PiRpcTransport {
             stateMayHaveChanged: true,
             recovery: "Resume the native JSONL session and reconcile the last durable entry cursor."
           }));
-    if (error) this.#rejectAll(error);
-    else this.#rejectAll(this.#closedError("Pi runtime closed"));
+    const transportError = error ?? this.#closedError("Pi runtime closed");
+    this.#rejectAll(transportError);
+    this.#failWrites(transportError);
     const exit: PiProcessExit = { code, signal, expected: this.#expectedExit, stderr: this.stderrTail, error };
     this.#resolveExit(exit);
     for (const listener of this.#exitListeners) listener(exit);

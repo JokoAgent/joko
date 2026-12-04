@@ -798,7 +798,9 @@ async function main() {
   let nativeLeaseBusy = false;
   let child;
   let childClosed = false;
+  let abortFlight;
   let abortForceTimer;
+  let timeoutTimer;
   let stderr = "";
   let nextRpcId = 1;
   let settledResolve;
@@ -1017,9 +1019,7 @@ async function main() {
     try { refreshNativeCredentialRedaction(nativeLease, nativeLeaseInstalled, nativeCredentialRedactionValues); }
     catch (_) {
       nativeLeaseFailure = true;
-      abortReason = "credential snapshot verification failed";
-      terminateOwnedTree(child, false);
-      settledResolve({ closed: true, error: abortReason });
+      void stopChild("credential snapshot verification failed").catch(function () {});
       return;
     }
     let event;
@@ -1038,7 +1038,7 @@ async function main() {
     if (event.type === "extension_ui_request") {
       const approval = boundedApproval(event);
       if (!approval) return;
-      if (approval.unsupported) {
+      if (approval.unsupported || abortReason) {
         sendNotification({ type: "extension_ui_response", id: approval.id, cancelled: true });
         return;
       }
@@ -1082,6 +1082,27 @@ async function main() {
     });
   }
 
+  function stopChild(reason) {
+    abortReason = abortReason || reason;
+    if (!child || childClosed) {
+      settledResolve({ closed: childClosed });
+      return Promise.resolve();
+    }
+    if (abortFlight) return abortFlight;
+    const ownedChild = child;
+    abortForceTimer = setTimeout(function () {
+      if (!childClosed) terminateOwnedTree(ownedChild, true);
+    }, EXIT_GRACE_MS);
+    for (const approval of pendingApprovals.splice(0)) {
+      sendNotification({ type: "extension_ui_response", id: approval.id, cancelled: true });
+    }
+    abortFlight = sendRpc({ type: "abort" }, RPC_TIMEOUT_MS + EXIT_GRACE_MS).catch(function (error) {
+      if (!childClosed) terminateOwnedTree(ownedChild, true);
+      throw error;
+    });
+    return abortFlight;
+  }
+
   async function applyControl(control) {
     if (
       !control || control.format !== FORMAT || !Number.isSafeInteger(control.seq) || control.seq <= lastControlSeq
@@ -1093,15 +1114,7 @@ async function main() {
     const receipt = { requestId: control.requestId, action: control.action, accepted: false, observedAt: Date.now() };
     try {
       if (control.action === "stop") {
-        abortReason = "cancelled";
-        if (child) {
-          const ownedChild = child;
-          abortForceTimer = setTimeout(function () {
-            if (!endedAt && !childClosed) terminateOwnedTree(ownedChild, true);
-          }, EXIT_GRACE_MS);
-          await sendRpc({ type: "abort" }, RPC_TIMEOUT_MS + EXIT_GRACE_MS);
-        }
-        else settledResolve({ closed: false });
+        await stopChild("cancelled");
         receipt.accepted = true;
       } else if (control.action === "steer" || control.action === "follow_up") {
         if (state !== "running" || typeof control.message !== "string" || control.message.length < 1 || control.message.length > 32000) {
@@ -1274,8 +1287,7 @@ async function main() {
       try { refreshNativeCredentialRedaction(nativeLease, nativeLeaseInstalled, nativeCredentialRedactionValues); }
       catch (_) {
         nativeLeaseFailure = true;
-        abortReason = "credential snapshot verification failed";
-        terminateOwnedTree(child, false);
+        void stopChild("credential snapshot verification failed").catch(function () {});
         return;
       }
       if (stderr.length < 4096) stderr += redact(String(chunk));
@@ -1291,6 +1303,10 @@ async function main() {
       rejectPending(closeError);
       settledResolve({ closed: true, error: closeError });
     });
+    const remainingTimeout = Math.max(1, startedAt + config.timeoutMs - Date.now());
+    timeoutTimer = setTimeout(function () {
+      void stopChild("timeout").catch(function () {});
+    }, remainingTimeout);
     const initial = await sendRpc({ type: "get_state" });
     if (!initial || initial.sessionId !== config.nativeSessionId || initial.isStreaming !== false) {
       throw new Error("child returned invalid initial state");
@@ -1305,20 +1321,15 @@ async function main() {
           if (result.active !== true) throw new Error("native credential lease is invalid, expired, or revoked");
         }).catch(function () {
           nativeLeaseFailure = true;
-          abortReason = "credential lease revoked";
-          void sendRpc({ type: "abort" }, RPC_TIMEOUT_MS + EXIT_GRACE_MS).catch(function () { terminateOwnedTree(child, false); });
+          void stopChild("credential lease revoked").catch(function () {});
         }).finally(function () { nativeLeaseBusy = false; });
       }, NATIVE_AUTH_VALIDATE_INTERVAL_MS);
       if (nativeLeaseTimer && typeof nativeLeaseTimer.unref === "function") nativeLeaseTimer.unref();
     }
     appendTranscript({ type: "joko.subagent.parent", message: redact(config.initialMessage), at: Date.now() });
     flushStatus();
+    if (abortReason) throw new Error(abortReason);
     await sendRpc({ type: "prompt", message: config.initialMessage });
-    const remainingTimeout = Math.max(1, startedAt + config.timeoutMs - Date.now());
-    const timeoutTimer = setTimeout(function () {
-      abortReason = "timeout";
-      void sendRpc({ type: "abort" }, RPC_TIMEOUT_MS + EXIT_GRACE_MS).catch(function () { terminateOwnedTree(child, false); });
-    }, remainingTimeout);
     const outcome = await settled;
     clearTimeout(timeoutTimer);
     if (outcome && outcome.closed && !abortReason) throw new Error(outcome.error || "child closed before settlement");
@@ -1377,6 +1388,7 @@ async function main() {
   } finally {
     clearInterval(controlTimer);
     clearInterval(heartbeatTimer);
+    if (timeoutTimer) clearTimeout(timeoutTimer);
     if (nativeLeaseTimer) clearInterval(nativeLeaseTimer);
     await closeChild();
     if (abortForceTimer) clearTimeout(abortForceTimer);

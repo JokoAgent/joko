@@ -70,6 +70,13 @@ export function createDefaultManagedProcessSupervisor(
   const scan = options.scan ?? (() => scanProcessTable(platform));
   const scanSync = options.scanSync ?? (() => scanProcessTableSync(platform));
   const signal = options.signal ?? ((pid, processSignal) => process.kill(pid, processSignal));
+  const confirmAfterFailedTermination = async (pid: number, expectedIdentity: string): Promise<ManagedProcessTermination> => {
+    try {
+      const identity = await capture(pid);
+      if (identity === undefined) return "terminated";
+      return identity === expectedIdentity ? "unconfirmed" : "identity_mismatch";
+    } catch { return "unconfirmed"; }
+  };
   const killWindowsTree = options.killWindowsTree ?? ((pid, timeoutMs) => {
     try {
       execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
@@ -189,12 +196,10 @@ export function createDefaultManagedProcessSupervisor(
       if (platform === "win32") {
         // The synchronous identity check and tree termination run in one JS
         // turn. The owning Node child handle cannot be reaped in between.
-        if (captureSync(pid) !== expectedIdentity) return "identity_mismatch";
-        if (!killWindowsTree(pid, timeoutMs)) {
-          const afterFailure = await capture(pid).catch(() => undefined);
-          if (afterFailure === undefined) return "terminated";
-          return afterFailure === expectedIdentity ? "unconfirmed" : "identity_mismatch";
-        }
+        try {
+          if (captureSync(pid) !== expectedIdentity) return "identity_mismatch";
+          if (!killWindowsTree(pid, timeoutMs)) return await confirmAfterFailedTermination(pid, expectedIdentity);
+        } catch { return await confirmAfterFailedTermination(pid, expectedIdentity); }
       } else {
         let outcome: ManagedProcessTermination;
         try {
@@ -205,11 +210,7 @@ export function createDefaultManagedProcessSupervisor(
             scan: scanSync,
             signal
           });
-        } catch {
-          const afterFailure = await capture(pid).catch(() => undefined);
-          if (afterFailure === undefined) return "terminated";
-          return afterFailure === expectedIdentity ? "unconfirmed" : "identity_mismatch";
-        }
+        } catch { return await confirmAfterFailedTermination(pid, expectedIdentity); }
         if (outcome !== "terminated") return outcome;
       }
 
@@ -575,8 +576,11 @@ async function waitForIdentityToDisappear(
 ): Promise<boolean> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   do {
-    const identity = await capture(pid);
-    if (identity === undefined || identity !== expectedIdentity) return true;
+    try {
+      const identity = await capture(pid);
+      if (identity === undefined || identity !== expectedIdentity) return true;
+    } catch { /* Retry the unavailable identity observation until the deadline. */ }
+    if (Date.now() >= deadline) break;
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, 25);
       timer.unref?.();
