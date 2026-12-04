@@ -3171,7 +3171,7 @@ export async function createOrchestratorApplication(
     } });
   const partnerImportRuntime = new PartnerImportRuntime({ partners, storage: partnerImportStorage, store, host: sessionHost,
     imports: partnerImports, auxiliary: auxiliaryText, routines: partnerRoutines, assertServiceOwner: assertImportService,
-    groupHomeTarget: privateHomeTarget, isGroupSession: sessionId => partnerStore.getSessionLink(sessionId)?.role === "group" });
+    groupHomeTarget: privateHomeTarget });
   startupPartnerImports = partnerImports; startupPartnerImportRuntime = partnerImportRuntime;
   const unregisterPartnerImportTools = mcpRouter.registerBridgeToolProvider(partnerImportRuntime);
   const unregisterPartnerImportCommand = mcpRouter.registerBridgeToolProvider(new PartnerImportCommandTools({

@@ -7,7 +7,7 @@ import {
   reserveSnapshotItems, retainedImportRedactions, selectedImportRedactions, serializeImportSnapshotAsync, emptyImportedEnvironment, importSubmissionFingerprint,
   transferPartnerImport, validateImportRequestIdentity, validateImportSelection, importFailureCode, changeSourceAutomationState,
   type AgentImportEntry, type AgentImportPreview, type AgentImportResult, type AgentImportSelection, type AgentImportSource,
-  type ImportItem, type ImportReceipt, type ImportSnapshot, type ImportSource, type TransferDeps,
+  type ImportedEnvironment, type ImportItem, type ImportReceipt, type ImportSnapshot, type ImportSource, type TransferDeps,
 } from "@joko/agent-import";
 import { PartnerStoreError, type PartnerProfileRecord } from "@joko/store";
 import { parseRoutineInput } from "./partner-routine-definition.js";
@@ -486,10 +486,12 @@ export class PartnerImportManager {
       receipt.cancelled = true; receipt.result.status = "needs-attention";
       receipt.result.checks = [...receipt.result.checks.filter(check => check.entryId !== "import"), { entryId: "import", status: "needs-attention", message: "IMPORT_CANCELLED" }];
       this.options.storage.saveReceipt(receipt);
-      const environment = await this.options.storage.environment.read(partnerId, assertOwner);
+      let environment: ImportedEnvironment | undefined;
       for (const [entryId, milestone] of Object.entries(receipt.routines)) {
         if (milestone.sourceRestored || !["pausing-source", "source-paused", "complete"].includes(milestone.phase)) continue;
         if (milestone.phase === "complete" && !receipt.result.checks.some(check => check.entryId === entryId && check.status === "taken-over")) continue;
+        // A retry after environment retirement still owns directory and runtime cleanup.
+        environment ??= await this.options.storage.environment.read(partnerId, assertOwner);
         const binding = environment?.automations[milestone.id]; if (!environment || !binding) throw new AgentImportError("CREDENTIAL_STORAGE_UNAVAILABLE");
         await this.options.storage.environment.update(partnerId, assertOwner, value => { value.automations[milestone.id]!.handover = "pending"; });
         await changeSourceAutomationState(environment.source, { automation: { sourceId: binding.sourceId, original: binding.original } }, true,

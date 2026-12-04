@@ -137,6 +137,39 @@ function observedImportEffect<Args extends unknown[], Result>(phase: string, act
   };
 }
 describe("native import service and owning effects", () => {
+  it("keeps imported tools on the local home and reserves setup changes for the canonical task", async () => {
+    const f = await fixture(), signal = new AbortController().signal;
+    const preview = await f.api.preview((await f.api.sources(signal))[0]!.id, signal);
+    const requestId = "owner_import_local_tools_0001";
+    await f.api.start({ previewId: preview.id, requestId, name: "Local tools fixture",
+      entryIds: preview.entries.filter(entry => entry.category === PartnerImportCategory.PERSONALITY).map(entry => entry.id),
+      takeover: false, deferSetup: true }, signal);
+    const saved = await f.imports.waitForRequest(requestId);
+    const canonical = f.store.getSession(saved.canonicalSessionId!).descriptor;
+    const routine = await f.partners.ensureRoutineSession({ partnerId: saved.partnerId, key: "local-scope", title: "Background task", assertCurrent: () => undefined });
+    const runtime = new PartnerImportRuntime({ partners: f.partners, store: f.store, host: f.host,
+      routines: f.routines, storage: f.storage, imports: f.imports, assertServiceOwner: () => undefined,
+      auxiliary: { capture: () => ({ models: [], revision: 0n, runtimeRevision: "fixture" }), run: async () => ({ status: "ok", text: "" }) } });
+    const callContext = (task: typeof canonical) => ({ sessionId: task.id, targetId: task.targetId, generation: task.binding.generation });
+    expect(runtime.toolsForSession(canonical.id).map(tool => tool.name)).toContain("continue_setup");
+    expect(runtime.includeForSession(routine.id, routine.targetId)).toBe(true);
+    expect(runtime.toolsForSession(routine.id).map(tool => tool.name)).not.toContain("continue_setup");
+    expect(await runtime.callTool("continue_setup", {}, signal, callContext(routine))).toMatchObject({ isError: true,
+      content: [{ text: "IMPORT_OWNER_CHANGED" }] });
+    const getTarget = f.store.getTarget.bind(f.store);
+    const remote = vi.spyOn(f.store, "getTarget").mockImplementation(id => {
+      const target = getTarget(id);
+      return id !== canonical.targetId ? target : { ...target, descriptor: { ...target.descriptor,
+        remoteWorkspace: { kind: "device_peer", controllerDeviceId: "local-device", targetDeviceId: "peer-device", workspaceRoot: "/peer/workspace" } } };
+    });
+    try {
+      expect(runtime.includeForTarget(canonical.targetId)).toBe(false);
+      expect(runtime.includeForSession(canonical.id, canonical.targetId)).toBe(false);
+      expect(await runtime.callTool("setup_status", {}, signal, callContext(canonical))).toMatchObject({ isError: true,
+        content: [{ text: "IMPORT_OWNER_CHANGED" }] });
+    } finally { remote.mockRestore(); }
+  }, 20_000);
+
   it.skipIf(process.platform !== "win32")("runs an imported command with a quoted executable path and arguments on Windows", async () => {
     const f = await fixture();
     const signal = new AbortController().signal;
@@ -856,8 +889,11 @@ describe("native import service and owning effects", () => {
     const unrelated = join(otherOwner.directory, "keep.txt");
     await writeFile(unrelated, "Other owner");
     phase = "delete";
+    vi.spyOn(f.host, "retirePartnerSession").mockRejectedValueOnce(new Error("The original runtime is still closing."));
     const deletion = await f.partners.deletePartner({ requestId: "owner_import_delete_0002", partnerId: partner.id, expectedRevision: partner.revision, confirmName: partner.displayName });
-    expect(deletion.phase).toBe("completed");
+    expect(deletion).toMatchObject({ phase: "closing", failure: "runtime_close_pending" });
+    await expect(f.storage.environment.read(partner.id, () => {})).rejects.toMatchObject({ code: "IMPORT_OWNER_RETIRED" });
+    expect((await f.partners.retryDeletion(deletion.requestId)).phase).toBe("completed");
     await expect(readFile(abandonedScript)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(sourceScript)).toEqual(bytes);
     expect(await readFile(unrelated, "utf8")).toBe("Other owner");

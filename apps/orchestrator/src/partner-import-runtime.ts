@@ -5,7 +5,7 @@ import {
   importedProcessEnvironment, runImportedProcess, createEnvironmentRedactor, verifyImportedDelivery,
   type ImportedEnvironment, type ImportProbeAction, type ImportVerificationDeps,
 } from "@joko/agent-import";
-import type { OperationalStore } from "@joko/store";
+import { isTargetDeleted, NotFoundError, type OperationalStore } from "@joko/store";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { BridgeToolProvider, BridgeToolCallContext, McpToolDescriptor } from "./mcp-router.js";
 import type { PartnerManager } from "./partner-manager.js";
@@ -38,19 +38,45 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
   ];
   constructor(private readonly options: { partners: PartnerManager; storage: PartnerImportStorage; store: OperationalStore;
     host: SessionHost; imports: PartnerImportManager; auxiliary: Pick<AuxiliaryTextRouting, "capture" | "run">; routines: PartnerRoutineManager; assertServiceOwner(): void;
-    groupHomeTarget?: (sessionId: string, targetId: string) => string | undefined;
-    isGroupSession?: (sessionId: string) => boolean }) {}
+    groupHomeTarget?: (sessionId: string, targetId: string) => string | undefined }) {}
   close(): Promise<void> { return closeInvalidImportedConnections(); }
+  #localTarget(targetId: string): boolean {
+    try {
+      const target = this.options.store.getTarget(targetId);
+      return !isTargetDeleted(target) && target.descriptor.trusted && target.descriptor.remoteWorkspace === undefined;
+    } catch (error) {
+      if (error instanceof NotFoundError) return false;
+      throw error;
+    }
+  }
   includeForTarget(targetId: string): boolean {
+    if (!this.#localTarget(targetId)) return false;
     const partner = this.options.partners.partnerForHomeTarget(targetId);
     return partner?.lifecycle === "active" && this.options.storage.listReceipts().some(receipt => receipt.result.partnerId === partner.id && !receipt.cancelled);
   }
-  includeForSession(sessionId: string, targetId: string): boolean { return this.includeForTarget(this.options.groupHomeTarget?.(sessionId, targetId) ?? targetId); }
-  toolsForSession(sessionId: string) {
-    return this.options.isGroupSession?.(sessionId) === true ? this.tools.filter(tool => tool.name !== "continue_setup" && tool.name !== "use_current_settings") : this.tools;
+  includeForSession(sessionId: string, targetId: string): boolean {
+    const task = this.options.store.findSession(sessionId)?.descriptor;
+    const groupHome = this.options.groupHomeTarget?.(sessionId, targetId);
+    const home = groupHome ?? targetId;
+    if (!this.#localTarget(targetId) || !this.includeForTarget(home)) return false;
+    if (!task) return true;
+    const partner = this.options.partners.partnerForHomeTarget(home);
+    return task.targetId === targetId && task.remoteWorkspace === undefined && !task.archived && task.deletedAt === undefined
+      && partner !== undefined && this.#link(partner.id, sessionId, groupHome !== undefined) !== undefined;
   }
-  #scope(context: BridgeToolCallContext, signal?: AbortSignal) {
-    const homeTargetId = this.options.groupHomeTarget?.(context.sessionId, context.targetId) ?? context.targetId;
+  #link(partnerId: string, sessionId: string, authorizedGroup: boolean) {
+    return this.options.partners.listSessions(partnerId, true).find(row => row.available && row.link.sessionId === sessionId
+      && (!row.readOnly || authorizedGroup && row.link.role === "group"));
+  }
+  toolsForSession(sessionId: string) {
+    const task = this.options.store.findSession(sessionId)?.descriptor;
+    const partner = task === undefined ? undefined : this.options.partners.partnerForHomeTarget(task.targetId);
+    const canonical = partner !== undefined && partner.canonicalSessionId === sessionId && this.#link(partner.id, sessionId, false)?.link.role === "canonical";
+    return canonical ? this.tools : this.tools.filter(tool => tool.name !== "continue_setup" && tool.name !== "use_current_settings");
+  }
+  #scope(context: BridgeToolCallContext, writesSetup: boolean, signal?: AbortSignal) {
+    const groupHome = this.options.groupHomeTarget?.(context.sessionId, context.targetId);
+    const homeTargetId = groupHome ?? context.targetId;
     const profile = this.options.partners.partnerForHomeTarget(homeTargetId);
     const session = this.options.store.getSession(context.sessionId).descriptor;
     const backendGeneration = this.options.store.getBackend(session.backendId).descriptor.instanceGeneration;
@@ -58,13 +84,14 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
       this.options.assertServiceOwner(); signal?.throwIfAborted();
       const current = profile && this.options.partners.getPartner(profile.id);
       const task = this.options.store.getSession(context.sessionId).descriptor;
+      const link = current && this.#link(current.id, task.id, groupHome !== undefined);
       if (!current || current.lifecycle !== "active" || current.initializationState !== "ready" || current.revision !== profile?.revision
-        || task.targetId !== context.targetId || task.archived || task.deletedAt !== undefined || task.binding.generation !== context.generation
+        || task.targetId !== context.targetId || task.archived || task.deletedAt !== undefined || task.binding.generation !== context.generation || task.remoteWorkspace !== undefined
         || context.providerGeneration !== undefined && context.providerGeneration !== this.generation
-        || !this.options.store.getTarget(context.targetId).descriptor.trusted
+        || !this.#localTarget(context.targetId) || !this.#localTarget(homeTargetId)
         || this.options.store.getBackend(task.backendId).descriptor.instanceGeneration !== backendGeneration
-        || homeTargetId !== context.targetId && this.options.groupHomeTarget?.(context.sessionId, context.targetId) !== homeTargetId
-        || !this.options.partners.listSessions(current.id, true).some(link => link.available && link.link.sessionId === context.sessionId)) throw new AgentImportError("IMPORT_OWNER_CHANGED");
+        || this.options.groupHomeTarget?.(context.sessionId, context.targetId) !== groupHome || link === undefined
+        || writesSetup && (groupHome !== undefined || link.link.role !== "canonical" || current.canonicalSessionId !== task.id)) throw new AgentImportError("IMPORT_OWNER_CHANGED");
     }; assertOwner(); return { partnerId: profile!.id, assertOwner };
   }
   #receipt(partnerId: string) {
@@ -77,7 +104,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
   }
   async #call(name: string, input: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext) {
     if (!this.toolsForSession(context.sessionId).some(tool => tool.name === name)) throw new AgentImportError("IMPORT_OWNER_CHANGED");
-    const scope = this.#scope(context, signal); const { partnerId, assertOwner } = scope;
+    const scope = this.#scope(context, name === "continue_setup" || name === "use_current_settings", signal); const { partnerId, assertOwner } = scope;
     const environment = await this.options.storage.environment.read(partnerId, assertOwner); if (!environment) throw new AgentImportError("CREDENTIAL_STORAGE_UNAVAILABLE");
     const redact = createEnvironmentRedactor(importedContentRedactions(environment));
     const success = (value: unknown) => { assertOwner(); return { content: [{ type: "text" as const, text: JSON.stringify(value) }], isError: false }; };
