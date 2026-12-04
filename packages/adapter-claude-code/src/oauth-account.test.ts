@@ -81,6 +81,7 @@ describe("ClaudeCodeOAuthAccount secret projection", () => {
       refreshToken: "refresh-before-refresh",
       expiresAt: 2_000_000,
       scopes: ["user:inference"],
+      subscriptionPrincipal: "a".repeat(64),
       subscriptionType: null,
       rateLimitTier: null
     } as const;
@@ -126,6 +127,7 @@ describe("ClaudeCodeOAuthAccount secret projection", () => {
       expiryMarginMs: 60_000
     });
 
+    const identity = await account.readUsageIdentity();
     const snapshot = await account.readAccount(true);
     const stored = JSON.parse(serialized ?? "null") as Record<string, unknown>;
 
@@ -134,6 +136,27 @@ describe("ClaudeCodeOAuthAccount secret projection", () => {
     expect(stored["refreshToken"]).toBe("refresh-after-refresh");
     expect(stored["subscriptionType"]).toBe("max");
     expect(stored["rateLimitTier"]).toBe("default_max");
+    expect(stored["subscriptionPrincipal"]).toBe(original.subscriptionPrincipal);
+    expect(await account.readUsageIdentity()).toBe(identity);
+  });
+
+  it("adopts the current credential when another account owner refreshed first", async () => {
+    const original = { format: 1, type: "oauth", accessToken: "fixture-expired", refreshToken: "fixture-original-refresh",
+      expiresAt: 999, scopes: ["user:inference"], subscriptionPrincipal: "b".repeat(64), subscriptionType: null, rateLimitTier: null };
+    const newer = { ...original, accessToken: "fixture-current", refreshToken: "fixture-current-refresh", expiresAt: 2_000_000 };
+    let serialized = JSON.stringify(original);
+    const compareAndSet = vi.fn(async () => false);
+    const account = new ClaudeCodeOAuthAccount({ credentials: {
+      readSerialized: async () => serialized, compareAndSet, deleteExact: async () => false, restoreExact: async () => false
+    }, now: () => 1_000, fetch: async () => {
+      serialized = JSON.stringify(newer);
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    } });
+    expect(await account.readAccount(true)).toMatchObject({ authenticated: true, authenticationState: "authenticated" });
+    expect(compareAndSet).not.toHaveBeenCalled();
+    const current = await account.runtimeAuthorization();
+    try { expect(current?.environment["CLAUDE_CODE_OAUTH_TOKEN"]).toBe(newer.accessToken); }
+    finally { current?.release(); await account.dispose(); }
   });
 
   it("does not finish replacement quiescence before an entered credential mutation settles", async () => {
@@ -187,6 +210,7 @@ describe("ClaudeCodeOAuthAccount secret projection", () => {
     releaseCas.resolve(undefined);
     await Promise.all([refreshing, quiescing]);
     expect(quiesced).toBe(true);
+    expect(await refreshing).toMatchObject({ authenticated: false });
   });
 
   it("rejects a browser authorization without inference scope before credential commit", async () => {
