@@ -3794,10 +3794,14 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       throw new Error("Native text inference produced no answer.");
     } finally {
-      query?.close(); owner.abort();
+      try { query?.close(); } catch { /* Still abort and ask the runtime to retire the Query. */ }
+      owner.abort();
       try { if (query) await this.#runtime.retireQuery(query, this.#teardownTimeoutMs); }
-      finally { authorization?.release(); this.#nativeTextFlights.delete(owner); signal.removeEventListener("abort", stopped); }
-      if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+      catch { /* The owning runtime retains responsibility for an unconfirmed Query. */ }
+      try { authorization?.release(); } catch { /* Preserve the original inference result. */ }
+      this.#nativeTextFlights.delete(owner);
+      signal.removeEventListener("abort", stopped);
+      if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
     }
   }
 

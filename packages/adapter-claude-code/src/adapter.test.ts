@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -253,6 +253,23 @@ describe("ClaudeCodeAdapter", () => {
         backendInstanceGeneration: INSTANCE_GENERATION, signal: owner.signal, timeoutMs: 10_000, assertCurrent: () => owner.signal.throwIfAborted(), assertModelAllowed: () => {} });
       await eventually(() => sdk.queries.length === 1); owner.abort(); await expect(result).rejects.toThrow();
       expect(sdk.retiredQueries).toContain(sdk.queries[0]);
+    } finally { await adapter.dispose(); }
+  });
+  test("removes the original text inference directory even when native retirement throws", async () => {
+    const sdk = new FakeSdkRuntime(), adapter = adapterFor(sdk);
+    try {
+      const result = adapter.inferNativeText({ system: "Review", user: "Action", providerId: "claude-code", modelId: "model-a",
+        backendInstanceGeneration: INSTANCE_GENERATION, signal: new AbortController().signal, timeoutMs: 10_000,
+        assertCurrent: () => undefined, assertModelAllowed: () => undefined });
+      await eventually(() => sdk.queries.length === 1);
+      const query = sdk.queries[0]!;
+      const close = vi.spyOn(query, "close").mockImplementation(() => { throw new Error("Native close failed."); });
+      sdk.retirementFailure = true;
+      query.push(resultMessage(query.params.options.sessionId!, { result: "", totalCostUsd: 0 }));
+      await expect(result).rejects.toThrow("Native text inference produced no bounded answer.");
+      expect(close).toHaveBeenCalledOnce();
+      expect(sdk.retiredQueries).toContain(query);
+      await expect(access(query.params.options.cwd!)).rejects.toMatchObject({ code: "ENOENT" });
     } finally { await adapter.dispose(); }
   });
   test("projects native system compaction and retry facts once without dispatching another input", async () => {
