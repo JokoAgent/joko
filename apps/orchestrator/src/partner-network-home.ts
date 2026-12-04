@@ -133,7 +133,8 @@ export class PartnerNetworkHome {
     const row = this.#room(request.joinId, request.roomId);
     if (request.mentionAllPartners && !contract.supportsNetworkMentionAudiences(this.#public(row))) throw new ConnectError("This room authority has not advertised companion broadcasts.", Code.FailedPrecondition);
     const response = await this.#client(row, auth).client.sendPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);
-    if (!response.message) throw invalid(); return response.message;
+    if (!response.message) throw new ConnectError("The group send receipt is unavailable.", Code.Unavailable);
+    return response.message;
   }
   async plan(request: contract.PlanPartnerNetworkRequest, auth: PartnerNetworkAuthority): Promise<contract.PlanPartnerNetworkResponse> {
     const row = this.#room(request.joinId, request.roomId), result = await this.#client(row, auth).client.planPartnerNetwork({ ...request, $typeName: undefined }, { signal: auth.signal }); this.#check(auth);

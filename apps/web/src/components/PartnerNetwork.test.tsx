@@ -289,6 +289,44 @@ describe("Shared conversation UI receipts", () => {
     const original = f.api.sendPartnerNetwork.mock.calls[0]![0]; expect(original).toMatchObject({ mentionAll: true, forcePlan: true });
     await act(async () => { button("Edit", view.element).click(); await settle(); button("Send", view.element).click(); await settle(); }); expect(f.api.sendPartnerNetwork.mock.calls[1]![0]).toEqual(original);
   });
+  it("replaces a confirmed rejection after reopening and leaves only the edited message", async () => {
+    const f = setup(), page = () => <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
+    f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("Invalid draft", Code.InvalidArgument));
+    const initial = await mount(page());
+    await fill(initial.element.querySelector("textarea")!, "Rejected input");
+    await act(async () => { button("Send", initial.element).click(); await settle(); });
+    const original = f.api.sendPartnerNetwork.mock.calls[0]![0];
+    await act(async () => initial.root.unmount()); roots.splice(roots.indexOf(initial.root), 1); initial.element.remove();
+    const resumed = await mount(page());
+    expect(resumed.element.textContent).toContain("Send rejected");
+    expect(() => button("Retry", resumed.element)).toThrow();
+    await act(async () => { button("Edit", resumed.element).click(); await settle(); });
+    await fill(resumed.element.querySelector("textarea")!, "Corrected message");
+    await act(async () => { button("Send", resumed.element).click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls[1]![0].operationId).not.toBe(original.operationId);
+    expect(f.rows.map(row => row.text)).toEqual(["Corrected message"]);
+    expect(resumed.element.textContent).not.toContain("Rejected input");
+    const outbox = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-outbox.v1:"))!;
+    expect(JSON.parse(localStorage.getItem(outbox)!).entries).toEqual([]);
+  });
+  it("coalesces rapid retries and confirms removal when a previous delivery is uncertain", async () => {
+    const f = setup(), view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    f.api.sendPartnerNetwork.mockRejectedValueOnce(new ConnectError("Reply lost", Code.Unavailable))
+      .mockRejectedValueOnce(new ConnectError("Precondition changed", Code.FailedPrecondition));
+    await fill(view.element.querySelector("textarea")!, "Unconfirmed message");
+    await act(async () => { button("Send", view.element).click(); await settle(); });
+    await act(async () => { const retry = button("Retry", view.element); retry.click(); retry.click(); await settle(); });
+    expect(f.api.sendPartnerNetwork.mock.calls.map(([request]) => request)).toEqual(Array(2).fill(f.api.sendPartnerNetwork.mock.calls[0]![0]));
+    expect(view.element.textContent).toContain("Send result unconfirmed");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    await act(async () => { button("Discard", view.element).click(); await settle(); });
+    expect(view.element.textContent).toContain("Unconfirmed message");
+    await act(async () => { button("Discard", view.element).click(); await settle(); });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(view.element.textContent).not.toContain("Unconfirmed message");
+    const outbox = Object.keys(localStorage).find(key => key.startsWith("joko.conversation-outbox.v1:"))!;
+    expect(JSON.parse(localStorage.getItem(outbox)!).entries).toEqual([]);
+  });
   it("keeps a picked recipient when resubmitting an unchanged message whose text also names an audience", async () => {
     const f = setup();
     const member = create(wire.PartnerNetworkActorSchema, { id: "person", name: "all", kind: "human", state: "joined" });
