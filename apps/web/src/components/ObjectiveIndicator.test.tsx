@@ -200,7 +200,8 @@ describe("ObjectiveIndicator", () => {
       getObjective: vi.fn(async () => current),
       updateObjective: vi.fn(async (_original, patch) => {
         await new Promise<void>(resolve => { complete = resolve; });
-        current = { ...current, ...patch, revision: 2n };
+        current = { ...current, text: patch.text ?? current.text, maximumTurns: patch.maximumTurns ?? undefined,
+          tokenBudget: patch.tokenBudget ?? undefined, noProgressTurnLimit: patch.noProgressTurnLimit ?? undefined, revision: 2n };
         return current;
       })
     });
