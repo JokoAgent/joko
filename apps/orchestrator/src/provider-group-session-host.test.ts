@@ -27,7 +27,8 @@ import * as contract from "@joko/contracts";
 import { createProviderGroupConnectService } from "./provider-group-connect-service.js";
 import { isOfficialOpenAiKeyModel, localOpenAiPoolKey, type LocalOpenAiAccountIdentity } from "./local-openai-pool.js";
 import { ProviderGroupRemoteRouter } from "./provider-group-remote.js";
-import { toProtoQueueItem } from "./proto-mapper.js";
+import { toProtoModelDescriptor, toProtoQueueItem } from "./proto-mapper.js";
+import { modelSourceFavoriteUnavailableReason, projectModelSource } from "./model-source-catalog.js";
 import { taskProviderRoutes } from "./task-model-group-provider-routes.js";
 import { configuredPublicProviderFamily } from "./public-provider-family.js";
 import { mkdtemp } from "./test-paths.js";
@@ -175,6 +176,24 @@ it("keeps a bound OpenAI subscription on a full plan until another subscription 
   expect(f.groups.store.binding(sessionId)?.backendId).toBe(spare);
   expect(f.store.getSession(sessionId).descriptor.binding.opaqueRef).not.toBe(original.opaqueRef);
   expect(firstSend).toHaveBeenCalledOnce(); expect(keySend).not.toHaveBeenCalled();
+});
+
+it("keeps private OpenAI pool accounts selectable and dissolves a pool without both account kinds", async () => {
+  const third = { backendId: "group-spare-subscription", providerId: "test" };
+  const f = await fixture(false, (backend, provider, model) => provider === "test" && model === "text"
+    ? { kind: backend === "group-second" ? "key" : "subscription", generation: backend } : undefined, third.backendId);
+  const keyConnection = { backendId: f.second.id, providerId: "test" };
+  const pair = f.groups.localOpenAiPools.set(f.key, keyConnection, true, 0n);
+  const mixed = f.groups.localOpenAiPools.set(f.key, third, true, pair.revision);
+  const dependencies = { store: f.store, providerGroups: f.groups };
+  for (const { backendId, providerId } of [f.key, keyConnection, third]) {
+    const model = f.store.getBackend(backendId).descriptor.models.find(row => row.providerId === providerId && row.modelId === "text")!;
+    const projected = projectModelSource(dependencies, { ...toProtoModelDescriptor(backendId, model), available: true });
+    expect(projected).toMatchObject({ available: true, source: { kind: contract.ModelSourceKind.LOCAL, grouped: false } });
+    expect(modelSourceFavoriteUnavailableReason(dependencies, backendId, providerId, model.modelId)).toBeUndefined();
+  }
+  f.groups.localOpenAiPools.set(f.key, keyConnection, false, mixed.revision);
+  expect(f.groups.store.snapshot(localOpenAiPoolKey(f.key)).config).toBeUndefined();
 });
 
 it("keeps account priority, settings and task bindings when the owner confirms the same local pool membership again", async () => {

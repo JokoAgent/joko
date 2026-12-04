@@ -6,6 +6,7 @@ import type { HostedAgentSources } from "./hosted-agent-sources.js";
 import type { ProviderCatalogManager } from "./credential-manager.js";
 import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
+import { isLocalOpenAiPool } from "./local-openai-pool.js";
 
 export interface ModelSourceCatalogDependencies {
   readonly store: OperationalStore;
@@ -13,6 +14,12 @@ export interface ModelSourceCatalogDependencies {
   readonly providerGroups?: Pick<ProviderGroupRuntime, "store" | "sharedProvider">;
   readonly providers?: Pick<ProviderCatalogManager, "modelCatalogDisplay">;
   readonly localModelCatalogSettings?: LocalModelCatalogSettings;
+}
+
+function selectedThroughProviderGroup(dependencies: ModelSourceCatalogDependencies, backendId: string, providerId: string): boolean {
+  return dependencies.providerGroups?.store.list().some(group => !isLocalOpenAiPool(group)
+    && (group.backendId !== backendId || group.providerId !== providerId)
+    && group.config?.members.some(member => member.backendId === backendId && member.providerId === providerId)) === true;
 }
 
 /** Public source facts are composed from authenticated source identities and
@@ -29,9 +36,7 @@ export function projectModelSource(
   const provider = entry?.catalog.providers.find(row => row.providerId === providerId);
   const group = dependencies.providerGroups?.store.snapshot({ backendId: model.backendId, providerId }).config;
   const remoteGroup = provider?.group;
-  const grouped = dependencies.providerGroups?.store.list().some(row =>
-    (row.backendId !== model.backendId || row.providerId !== providerId)
-      && row.config?.members.some(member => member.backendId === model.backendId && member.providerId === providerId)) === true;
+  const grouped = selectedThroughProviderGroup(dependencies, model.backendId, providerId);
   const kind = entry?.received ? contract.ModelSourceKind.SHARE : group || remoteGroup ? contract.ModelSourceKind.GROUP
     : entry ? contract.ModelSourceKind.DEVICE : contract.ModelSourceKind.LOCAL;
   const source = create(contract.ModelSourceDescriptorSchema, {
@@ -78,8 +83,7 @@ export function modelSourceFavoriteUnavailableReason(
       ? "" : "The Provider group has no available source for this model.";
   }
   if (dependencies.hostedAgentSources?.modelAvailable(backendId, providerId, modelId) === false) return "Model source is unavailable.";
-  if (dependencies.providerGroups?.store.list().some(group => (group.backendId !== backendId || group.providerId !== providerId)
-    && group.config?.members.some(member => member.backendId === backendId && member.providerId === providerId))) {
+  if (selectedThroughProviderGroup(dependencies, backendId, providerId)) {
     return "This model source is now selected through its Provider group.";
   }
   return dependencies.hostedAgentSources?.modelAvailable(backendId, providerId, modelId) === true ? "" : undefined;
