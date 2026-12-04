@@ -7717,7 +7717,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     </View>}
     {partnerRead.failed && <View accessibilityLiveRegion="polite" style={styles.connectionNotice}>
       <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.readFailed")}</Text>
-      <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={partnerRead.retry} />
+      <Action label={mobileMessage(locale, "common.retry")} colors={colors} onPress={partnerRead.retry} testID="task.partner-read.retry" />
     </View>}
     {fileShareBusy && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <ActivityIndicator color={colors.accent} />
@@ -9457,11 +9457,11 @@ function MobileVoiceAction({ voice, colors, locale, disabled }: {
   </View>;
 }
 
-function Action({ label, accessibilityLabel = label, onPress, colors, disabled, compact, danger }: {
+function Action({ label, accessibilityLabel = label, onPress, colors, disabled, compact, danger, testID }: {
   label: string; accessibilityLabel?: string; onPress: () => void; colors: Colors;
-  disabled?: boolean; compact?: boolean; danger?: boolean;
+  disabled?: boolean; compact?: boolean; danger?: boolean; testID?: string;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
     style={[styles.button, compact && styles.compact, { backgroundColor: disabled ? colors.border : danger ? colors.negative : colors.accent }]}>
     <Text style={[styles.buttonText, { color: disabled ? colors.muted : danger ? "#fff" : mobileAccentInk }]}>{label}</Text>
   </Pressable>;

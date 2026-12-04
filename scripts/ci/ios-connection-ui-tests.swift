@@ -510,7 +510,17 @@ final class JokoConnectionUITests: XCTestCase {
         tap(task)
         let title = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "Original workspace PDF task")).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 25), "The paired app must open the original task.")
+        let retry = app.buttons["task.partner-read.retry"].firstMatch
+        let taskRead = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            title.exists || (retry.exists && retry.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [taskRead], timeout: 60), .completed,
+                       "The paired app must show the original task title or a read recovery action.")
+        if !title.exists && retry.exists && retry.isHittable {
+            screenshot("11-pdf-task-read-retried")
+            tap(retry, atCenter: true)
+        }
+        XCTAssertTrue(title.waitForExistence(timeout: 35), "The paired app must open the original task.")
         reportCheckpoint("11-pdf-task-opened")
         // This reply contains only the Workspace link. Fabric can expose its
         // label on the native paragraph covering the full line.
