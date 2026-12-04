@@ -35,7 +35,8 @@ describe("HistoryMaintenance", () => {
     createTask(fixture.store, "archived-old", "archived", OLD, visible("archived private history"));
     createTask(fixture.store, "deleted-old", "deleted", OLD, visible("deleted private history"));
     createTask(fixture.store, "archived-recent", "archived", RECENT, visible("recent retained history"));
-    addTerminalTurn(fixture.store, "active-old");
+    fixture.store.putObjective({ sessionId: "active-old", text: "private objective", updatedAt: OLD });
+    addTerminalTurn(fixture.store, "active-old", () => bindObjectiveToAcceptedTurn(fixture.store, "active-old"));
     const retainedDerivation = reserveDerivedBinding(fixture.store, "active-old", "retained-derivation", {
       opaqueRef: "native/unadopted.jsonl", nativeSessionId: "unadopted", generation: 1
     });
@@ -44,7 +45,6 @@ describe("HistoryMaintenance", () => {
       operationId: retainedDerivation.operationId, generation: 0, emittedAt: OLD,
       traceId: "derived-receipt-history", payload: { type: "session_changed" }
     });
-    fixture.store.putObjective({ sessionId: "active-old", text: "private objective", updatedAt: OLD });
     fixture.store.putArtifact({
       id: "artifact-retained",
       sha256: "a".repeat(64),
@@ -261,6 +261,39 @@ describe("HistoryMaintenance", () => {
     });
     for (const id of ["channel", "ordinary"]) expect(store.listEvents({ sessionId: id }).map(event => event.payload.type)).toEqual(["history_pruned"]);
     expect(store.createMessagingInboundRequest(message)).toMatchObject({ created: false, request: { id: inbound.id, status: "completed", queueItemId: "queue-channel" } });
+  });
+
+  it("prunes archived transcripts while retaining an Objective admission and a portable replacement receipt", async () => {
+    const { store, connection } = createFixture();
+    createTask(store, "objective", "active", OLD, visible("old objective conversation"));
+    createTask(store, "imported", "archived", OLD, visible("old imported conversation"));
+    createTask(store, "replaced", "deleted", OLD, visible("old replaced conversation"));
+    store.putObjective({ sessionId: "objective", text: "Retain the original objective", updatedAt: OLD });
+    addTerminalTurn(store, "objective", () => bindObjectiveToAcceptedTurn(store, "objective"));
+    store.updateSession("objective", { archived: true }, store.getSession("objective").revision, OLD);
+    const pending = store.getObjective("objective").pending;
+    expect(pending).toBeDefined();
+
+    const operationId = "imported-replacement";
+    store.runOperation({ id: operationId, kind: "import_portable_session", body: { sessionId: "imported" } }, owner => {
+      owner.preparePortableReplacementCleanup({ operationId, importedSessionId: "imported", replacedSessionId: "replaced", at: OLD });
+      owner.appendEvent({ backendId: "runtime", targetId: "target-1", sessionId: "imported", operationId,
+        generation: 0, emittedAt: OLD, traceId: "portable-replacement", payload: { type: "session_changed" } });
+      return { sessionId: "imported" };
+    });
+    const maintenance = new HistoryMaintenance({ store, now: () => NOW,
+      activeSessions: { prepare: async () => [], release: () => undefined }, workDatabase: async input => cleanHistoryMaintenanceCopy(input) });
+    const scan = maintenance.scan({ retention: "7-days", includeActiveTasks: false });
+    expect(await maintenance.cleanup(scan.scanId, false, connection)).toMatchObject({
+      outcome: "completed", result: { archivedTaskCount: 2, deletedTaskCount: 1, messageCount: 3, skippedTaskCount: 0 }
+    });
+    for (const id of ["objective", "imported", "replaced"]) {
+      expect(store.listEvents({ sessionId: id }).map(event => event.payload.type)).toEqual(["history_pruned"]);
+    }
+    expect(store.getObjective("objective").pending).toEqual(pending);
+    expect(store.getQueueItem(pending!.queueItemId)).toMatchObject({ state: "completed", runId: pending!.runId, attemptId: pending!.attemptId });
+    expect(store.getPortableReplacementCleanup(operationId)).toMatchObject({ importedSessionId: "imported", replacedSessionId: "replaced" });
+    expect(store.getOperation(operationId).status).toBe("completed");
   });
 
   it("discards a skipped replacement while finalizing the adopted one only once across recovery", async () => {
@@ -602,6 +635,13 @@ function addTerminalTurn(store: OperationalStore, sessionId: string, afterAdmiss
   for (const state of ["backend_accepted", "completed"] as const) {
     store.updateQueueState({ queueItemId, state, attemptId, traceId: `test:${queueItemId}:${state}`, at: OLD + 1 });
   }
+}
+
+function bindObjectiveToAcceptedTurn(store: OperationalStore, sessionId: string): void {
+  const objective = store.getObjective(sessionId);
+  store.updateObjective({ sessionId, expectedRevision: objective.revision, expectedOwnerGeneration: objective.ownerGeneration,
+    pending: { ownerGeneration: objective.ownerGeneration, operationId: `operation-${sessionId}`, runId: `run-${sessionId}`,
+      attemptId: `attempt-${sessionId}`, queueItemId: `queue-${sessionId}` }, updatedAt: OLD });
 }
 
 function reserveDerivedBinding(
