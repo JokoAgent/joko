@@ -16,6 +16,8 @@ import { buildFeishuMarkdownCard } from './cards.js';
 
 export const FEISHU_MAXIMUM_FILE_BYTES = 30 * 1024 * 1024;
 export const FEISHU_MAXIMUM_IMAGE_BYTES = 10 * 1024 * 1024;
+const quietSdkLog = () => undefined;
+const quietSdkLogger: Lark.Logger = { error: quietSdkLog, warn: quietSdkLog, info: quietSdkLog, debug: quietSdkLog, trace: quietSdkLog };
 
 export interface FeishuApiOptions {
   readonly appId: string;
@@ -66,7 +68,10 @@ export class FeishuApi implements FeishuApiPort {
     this.#client = options.client ?? new Lark.Client({
       appId: this.#appId,
       appSecret: requiredSecret(options.appSecret),
-      domain: options.service === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu
+      domain: options.service === "lark" ? Lark.Domain.Lark : Lark.Domain.Feishu,
+      // SDK diagnostics can include raw HTTP request bodies. The adapter reports sanitized failures.
+      logger: quietSdkLogger,
+      loggerLevel: Lark.LoggerLevel.fatal
     });
   }
 

@@ -25476,16 +25476,15 @@ function messagingConfigurationJson(value: unknown): string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new StoreError("Messaging configuration must be an object.");
   }
-  return messagingPayloadJson(value, 65_536, "configuration");
+  const serialized = messagingPayloadJson(value, 65_536, "configuration");
+  if (serialized.includes("[REDACTED]")) throw new StoreError("Messaging configuration contains credential-like material.");
+  return serialized;
 }
 
 function messagingPayloadJson(value: unknown, maximumBytes: number, label: string): string {
   const serialized = serializeJson(value);
-  if (
-    serialized.includes("[REDACTED]") || serialized.length < 2 ||
-    Buffer.byteLength(serialized, "utf8") > maximumBytes
-  ) {
-    throw new StoreError(`Messaging ${label} contains credential-like material or exceeds its durable bound.`);
+  if (serialized.length < 2 || Buffer.byteLength(serialized, "utf8") > maximumBytes) {
+    throw new StoreError(`Messaging ${label} exceeds its durable bound.`);
   }
   return serialized;
 }

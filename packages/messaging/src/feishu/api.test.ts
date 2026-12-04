@@ -6,6 +6,17 @@ import { describe, expect, it, vi } from "vitest";
 import type { MessagingAddress } from "../types.js";
 import { FeishuApi } from "./api.js";
 
+const sdkOptions = vi.hoisted(() => vi.fn<(options: ConstructorParameters<typeof Lark.Client>[0]) => void>());
+vi.mock("@larksuiteoapi/node-sdk", async (importOriginal) => {
+  const sdk = await importOriginal<typeof import("@larksuiteoapi/node-sdk")>();
+  return { ...sdk, Client: class extends sdk.Client {
+    constructor(options: ConstructorParameters<typeof sdk.Client>[0]) {
+      super(options);
+      sdkOptions(options);
+    }
+  } };
+});
+
 const APP_SECRET = "private-feishu-app-secret";
 const topicAddress: MessagingAddress = {
   channel: "feishu",
@@ -16,6 +27,20 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it("keeps diagnostics from the default SDK client off the console", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu" });
+      const options = sdkOptions.mock.lastCall?.[0];
+      expect(options?.logger).toBeDefined();
+      options!.logger!.error("Fixture SDK diagnostic");
+      options!.logger!.warn("Fixture SDK warning");
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally { log.mockRestore(); error.mockRestore(); }
+  });
+
   it("binds identity, topic history, replies, media, and reactions to the official client surface", async () => {
     const messageList = vi.fn(async (input: any) => input.params.page_size === 1
       ? { code: 0, data: { items: [{ message_id: "om_anchor", deleted: false }] } }

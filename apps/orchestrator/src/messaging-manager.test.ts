@@ -3375,6 +3375,51 @@ describe("MessagingManager", () => {
     expect(fixture.store.getMessagingDelivery(answer.id).payload).toMatchObject({ address: { providerConversationId: 'oc_group', providerThreadId: 'omt_topic' } });
   });
 
+  it("recovers redacted terminal replies even when another startup receipt cannot be read", async () => {
+    const batch = directMessageBatch(), first = batch.events[0]!;
+    if (first.kind !== "message") throw new Error("Expected a messaging fixture.");
+    const transport = new FakeTelegramTransport({ ...batch, events: [first,
+      { ...first, providerRequestIds: ["telegram-update:10"], messageId: "78", text: "Follow-up" }] });
+    const adapter = new AttachmentFakeAdapter();
+    adapter.blocks = [{ kind: "text", text: "Authorization summary [REDACTED]" }];
+    const fixture = await createFixture(() => transport, () => adapter);
+    vi.spyOn(fixture.manager, "onRunSettled").mockResolvedValue(undefined);
+    await enableTelegramReply(fixture, "redacted-startup-receipt");
+    const queued = () => fixture.store.listMessagingInboundRequests({ statuses: ["queued"] });
+    await vi.waitFor(() => {
+      expect(queued()).toHaveLength(2);
+      expect(queued().every(request => fixture.store.findRun(request.runId!)?.descriptor.state === "completed")).toBe(true);
+    }, { timeout: 5000 });
+    const broken = queued()[0]!;
+    const readQueue = fixture.store.getQueueItem.bind(fixture.store);
+    const unreadable = vi.spyOn(fixture.store, "getQueueItem").mockImplementation(id => {
+      if (id === broken.queueItemId) throw new Error("One interrupted receipt is unavailable.");
+      return readQueue(id);
+    });
+    try { await fixture.restartManager(); } finally { unreadable.mockRestore(); }
+    await vi.waitFor(() => expect(transport.sentText.some(entry => entry.text === "Authorization summary [REDACTED]")).toBe(true));
+    expect(queued().map(request => request.id)).toEqual([broken.id]);
+    expect(fixture.store.listDiagnostics({ component: "messaging" })).toContainEqual(expect.objectContaining({ code: "STARTUP_RUN_RECEIPT_FAILED" }));
+  });
+
+  it("keeps Feishu progress silent for partial NO_REPLY and sanitizes streaming text before patching", async () => {
+    const transport = new FakeFeishuTransport(feishuInitialBatch()), adapter = new ControlledReplyAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
+    await enableFeishuReply(fixture);
+    await vi.waitFor(() => expect(adapter.context).toBeDefined());
+    await vi.waitFor(() => expect(fixture.store.listMessagingDeliveries({ statuses: ["sent"] })
+      .some(row => row.dedupeKey.endsWith(":progress:start"))).toBe(true));
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "NO_" });
+    await new Promise(resolve => setTimeout(resolve, 1550));
+    expect(transport.progressUpdates).toEqual([]);
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "wait. See [the file](artifact:fixture-file). Authorization: " });
+    await adapter.emit({ type: "text_delta", blockId: "answer", delta: "fixture-only value" });
+    await vi.waitFor(() => expect(transport.progressUpdates).toEqual([expect.objectContaining({
+      messageId: "feishu-progress-1", text: expect.stringMatching(/^NO_wait\. See the file\. Authorization:\s*\[REDACTED\]$/u)
+    })]), { timeout: 4000 });
+    await adapter.finish("Final response.");
+  }, 10_000);
+
   it('keeps a Feishu final with a lost ACK under the original recipient and never recalls its known progress lease', async () => {
     const transport = new FakeFeishuTransport(feishuInitialBatch()); transport.answerUnknown = true;
     const adapter = new AttachmentFakeAdapter(), fixture = await createFixture(undefined, () => adapter, undefined, undefined, () => transport);
