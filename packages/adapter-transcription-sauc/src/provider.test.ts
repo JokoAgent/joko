@@ -271,7 +271,7 @@ describe("SAUC native transcription", () => {
     const owners: Buffer[] = [];
     vi.spyOn(Buffer, "alloc").mockImplementation((size, fill, encoding) => {
       const buffer = allocate(size, fill, encoding);
-      if (size >= 1024 * 1024) owners.push(buffer);
+      if (size >= 32 * 1024) owners.push(buffer);
       return buffer;
     });
     const sockets: WebSocket[] = []; const sent: Packet[][] = [];
@@ -283,13 +283,16 @@ describe("SAUC native transcription", () => {
     expect(owners.length).toBe(0);
     instance.appendAudio(audio(200, 9));
     expect(owners).toHaveLength(1);
-    expect(owners[0]).toHaveLength(MAXIMUM_AUDIO_BYTES);
+    expect(owners[0]!.byteLength).toBeLessThan(MAXIMUM_AUDIO_BYTES);
+    instance.appendAudio(audio(1_000, 8));
+    expect(owners).toHaveLength(2);
+    expect(owners[0]!.every(byte => byte === 0)).toBe(true);
     sockets[1]!.terminate();
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe("disconnected"));
     await instance.recover();
-    expect(owners).toHaveLength(1);
+    expect(owners).toHaveLength(2);
     await flushWithResult(instance, sent[2]!, sockets[2]!, "complete");
-    expect(owners[0]!.every(byte => byte === 0)).toBe(true);
+    expect(owners[1]!.every(byte => byte === 0)).toBe(true);
     await unused.instance.stop();
   });
 
@@ -331,7 +334,7 @@ describe("SAUC native transcription", () => {
     let capture: Buffer | undefined;
     vi.spyOn(Buffer, "alloc").mockImplementation((size, fill, encoding) => {
       const buffer = allocate(size, fill, encoding);
-      if (size === MAXIMUM_AUDIO_BYTES) capture = buffer;
+      if (size === 32 * 1024) capture = buffer;
       return buffer;
     });
     const sockets: WebSocket[] = []; const sent: Packet[][] = [];
