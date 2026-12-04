@@ -576,9 +576,10 @@ export class PersonalDevelopmentOwner {
       if (pending && ["conflict", "ready"].includes(pending.status)) throw new PersonalDevelopmentError("BUSY");
       await repo.git(["fetch", "--tags", "--force", "origin"], repo.source, signal);
       let upstreamRef = "origin/main";
-      if (this.#state.source.channel !== "dev") {
+      const channel = this.#state.source.channel ?? "release";
+      if (channel !== "dev") {
         const tags = (await repo.git(["tag", "--list"], repo.source, signal)).split(/\r?\n/u);
-        const selected = latestDevelopmentSourceTag(tags, this.#state.source.channel);
+        const selected = latestDevelopmentSourceTag(tags, channel);
         if (selected === undefined) throw new PersonalDevelopmentError("TAG_NOT_FOUND");
         upstreamRef = `refs/tags/${selected}`;
       }
