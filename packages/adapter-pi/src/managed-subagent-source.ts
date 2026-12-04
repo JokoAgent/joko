@@ -984,9 +984,11 @@ function durableStatusOf(runDirectory) {
   const runnerScriptSha256 = runnerInfo.isFile() && !runnerInfo.isSymbolicLink() && runnerInfo.size <= MAX_DURABLE_JSON_BYTES
     ? createHash("sha256").update(readFileSync(runnerScript)).digest("hex")
     : "";
+  const retiredReservation = owner && owner.state === "reserved" && status && status.state === "failed"
+    && status.runnerPid === 0 && claim && claim.runnerPid === 0 && claim.runnerInstanceId === "orphan-gc-" + runId;
   const claimValid = claim && claim.format === RUN_FORMAT && claim.runId === runId
     && claim.launchToken === config.launchToken && claim.runnerScriptSha256 === runnerScriptSha256
-    && Number.isSafeInteger(claim.runnerPid) && claim.runnerPid > 0 && typeof claim.runnerInstanceId === "string";
+    && (retiredReservation || Number.isSafeInteger(claim.runnerPid) && claim.runnerPid > 0 && typeof claim.runnerInstanceId === "string");
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(runId)
     || !status || status.format !== RUN_FORMAT || status.runId !== runId || status.productSessionId !== productSessionId

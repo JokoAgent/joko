@@ -1154,6 +1154,11 @@ function isActivePhysicalRun(status: Readonly<Record<string, unknown>>): boolean
   return status["state"] === "queued" || status["state"] === "running";
 }
 
+function retiredReservationClaim(claim: Record<string, unknown>, runId: string, ownerState: unknown, status: Record<string, unknown>): boolean {
+  return ownerState === "reserved" && status["state"] === "failed" && status["runnerPid"] === 0
+    && claim["runnerPid"] === 0 && claim["runnerInstanceId"] === `orphan-gc-${runId}`;
+}
+
 function runtimePolicyOwner(run: PhysicalRun): string {
   return JSON.stringify([run.runId, run.config["launchToken"], run.config["runnerInstanceId"], run.config["runnerScriptSha256"]]);
 }
@@ -1311,7 +1316,9 @@ async function readPhysicalRun(
     : owner["runnerInstanceId"];
   const claimValid = isRecord(claim) && claim["format"] === FORMAT && claim["runId"] === runId
     && claim["launchToken"] === config["launchToken"] && claim["runnerScriptSha256"] === runnerScriptSha256
-    && claim["runnerPid"] === claimedRunnerPid && claim["runnerInstanceId"] === claimedRunnerInstanceId;
+    && (retiredReservationClaim(claim, runId, ownerState, status)
+      || (safeInteger(claim["runnerPid"]) ?? 0) > 0 && claim["runnerPid"] === claimedRunnerPid
+        && claim["runnerInstanceId"] === claimedRunnerInstanceId);
   if (runnerPid === undefined || !(
     ownerState === "reserved" && runnerPid === 0
     || ownerState === "running" && (runnerPid === 0
@@ -1429,7 +1436,9 @@ async function readDurablePhysicalRun(
     : owner["runnerInstanceId"];
   const claimValid = claim !== undefined && claim["format"] === FORMAT && claim["runId"] === runId
     && claim["launchToken"] === launchToken && claim["runnerScriptSha256"] === runnerScriptSha256
-    && claim["runnerPid"] === claimedRunnerPid && claim["runnerInstanceId"] === claimedRunnerInstanceId;
+    && (retiredReservationClaim(claim, runId, ownerState, status)
+      || (safeInteger(claim["runnerPid"]) ?? 0) > 0 && claim["runnerPid"] === claimedRunnerPid
+        && claim["runnerInstanceId"] === claimedRunnerInstanceId);
   if (runnerPid === undefined || !(
     ownerState === "reserved" && runnerPid === 0
     || ownerState === "running" && (runnerPid === 0
