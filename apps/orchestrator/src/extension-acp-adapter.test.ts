@@ -1,4 +1,4 @@
-import { StdioJsonRpcTransport, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
+import { StdioJsonRpcTransport, TransportFault, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
 import type { AdapterContext, HostedExecution } from "@joko/core";
 import { expect, it, vi } from "vitest";
 import { ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
@@ -127,4 +127,82 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
     vi.useRealTimers();
     await adapter.dispose();
   }
+});
+
+function acpLifecycleFixture() {
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  const methods: string[] = [];
+  const lifetime = new AbortController();
+  const root = process.cwd();
+  const execution: HostedExecution = { trust: "guest", guestHome: root, providerId: "engine", modelIds: ["default"],
+    workspace: { root, platform: "linux", shell: "bash", isGitRepository: false, additionalRoots: [] },
+    source: { sessionId: "source", targetId: "project", generation: 1 },
+    channel: { endpoint: "http://127.0.0.1:1234/hosted-agent", bearer: "x".repeat(48) }, assertCurrent() {} };
+  const emit = vi.fn<AdapterContext["emit"]>(async () => { lifetime.signal.throwIfAborted(); });
+  const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, hostedExecution: execution,
+    target: { id: "virtual", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: true, trusted: false },
+    emit, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
+    storeArtifact: async () => { throw new Error("Unexpected artifact"); } };
+  const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
+  const idle = vi.fn(), releaseProcess = vi.fn(async () => {}), releaseHosted = vi.fn(async () => {});
+  const closeProcess = vi.fn(async () => { running = false; });
+  const open = async () => ({ transport: new StdioJsonRpcTransport({ channelFactory: () => ({
+    get running() { return running; }, async start(handlers) { peer = handlers; running = true; }, close: closeProcess,
+    async write(bytes, admission) {
+      if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+      const { id, method } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string };
+      methods.push(method);
+      if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
+      else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native" } });
+    }
+  }) }), assertCurrent() {}, release: releaseProcess,
+    account: { id: "default", providerId: "engine", startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
+      idle, release() {}, cool() {}, clearRefusedStart: () => false } });
+  const adapter = new ExtensionAcpAdapter({ id: "engine", name: "Engine", generation: 1, approved: () => true,
+    remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open,
+    hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted },
+    catalogChanged() {}, sessionCatalogChanged() {}, emitBackground: async () => { lifetime.signal.throwIfAborted(); },
+    readBlob: async () => new Uint8Array() });
+  const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
+  const send = () => adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+  const loseWriter = () => { running = false; };
+  const emitExit = () => peer.onExit(new TransportFault("process_exited", "Fixture engine exited."));
+  return { adapter, context, emit, lifetime, start, send, receive, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted };
+}
+
+it("keeps a resumable ACP session idle when its writer vanishes before prompt dispatch", async () => {
+  const f = acpLifecycleFixture();
+  try {
+    const binding = await f.start();
+    f.idle.mockClear();
+    f.loseWriter();
+    await expect(f.send()).rejects.toThrow("could not accept the prompt");
+    expect(f.idle).toHaveBeenCalledOnce();
+    expect(f.emit).not.toHaveBeenCalled();
+    await f.emitExit();
+    await vi.waitFor(() => expect(f.adapter.hasConfirmedIdleSessionExit(f.context.sessionId, binding)).toBe(true));
+    await f.adapter.resumeSession(binding, f.context);
+    await f.send();
+    expect(f.methods).toEqual(["initialize", "session/new", "initialize", "session/load", "session/prompt"]);
+  } finally { await f.adapter.dispose(); }
+});
+
+it("releases hosted ACP routes after projection authority is retired and the process confirms exit", async () => {
+  const f = acpLifecycleFixture();
+  await f.start();
+  await f.send();
+  f.receive({ method: "session/update", params: { sessionId: "native", update: {
+    sessionUpdate: "tool_call", toolCallId: "live", title: "Build", status: "in_progress"
+  } } });
+  await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start", callId: "live" })));
+  f.lifetime.abort();
+  f.closeProcess.mockRejectedValueOnce(new Error("Process exit is unconfirmed."));
+  await expect(f.adapter.dispose()).rejects.toThrow("has not confirmed exit");
+  expect(f.releaseProcess).not.toHaveBeenCalled();
+  expect(f.releaseHosted).not.toHaveBeenCalled();
+  await Promise.all([f.adapter.dispose(), f.adapter.dispose()]);
+  expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_result", callId: "live", aborted: true }));
+  expect(f.releaseProcess).toHaveBeenCalledOnce();
+  expect(f.releaseHosted).toHaveBeenCalledOnce();
 });

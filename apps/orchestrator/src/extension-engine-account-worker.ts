@@ -12,6 +12,8 @@ type Method = "accountStatus" | "usage" | "accountLogin" | "accountLoginCancel";
 export class ExtensionEngineAccountWorker {
   private readonly lifetime = new AbortController();
   private opening?: Promise<ExtensionAcpProcess>;
+  private owner?: ExtensionAcpProcess;
+  private retiring?: { readonly owner: ExtensionAcpProcess; stopped: boolean };
   private cleanup?: Promise<void>;
   private readonly identities = new WeakMap<ExtensionAcpProcess, symbol>();
 
@@ -21,14 +23,18 @@ export class ExtensionEngineAccountWorker {
     expectedWorker?: symbol): ReturnType<RpcTransport["request"]> {
     const active = AbortSignal.any([this.lifetime.signal, signal]);
     active.throwIfAborted(); guard();
-    await this.cleanup;
+    if (this.retiring) await this.retire(this.retiring.owner);
     active.throwIfAborted(); guard();
     if (!this.opening && expectedWorker) throw new Error("The original account worker exited.");
     if (!this.opening) this.opening = this.start();
     const owner = await this.opening;
     const identity = this.identities.get(owner)!;
     if (expectedWorker && expectedWorker !== identity) throw new Error("The original account worker exited.");
-    const current = () => { active.throwIfAborted(); guard(); owner.assertCurrent(); };
+    const current = () => {
+      active.throwIfAborted(); guard();
+      if (this.owner !== owner) throw new Error("The original account worker exited.");
+      owner.assertCurrent();
+    };
     current();
     const result = await owner.transport.request(method, params, {
       beforeDispatch: current, onDispatch: () => dispatched?.(identity), signal: active,
@@ -43,6 +49,7 @@ export class ExtensionEngineAccountWorker {
     try {
       process = await this.launch(this.lifetime.signal);
       const owner = process;
+      this.owner = owner;
       this.identities.set(owner, Symbol());
       this.lifetime.signal.throwIfAborted(); owner.assertCurrent();
       await owner.transport.start({
@@ -51,6 +58,7 @@ export class ExtensionEngineAccountWorker {
         onExit: () => { void this.retire(owner).catch(() => undefined); }
       });
       this.lifetime.signal.throwIfAborted(); owner.assertCurrent();
+      if (this.owner !== owner) throw new Error("The original account worker exited.");
       return owner;
     } catch (error) {
       if (process) await this.retire(process);
@@ -60,22 +68,28 @@ export class ExtensionEngineAccountWorker {
   }
 
   private retire(owner: ExtensionAcpProcess): Promise<void> {
-    if (!this.cleanup) {
+    if (this.owner === owner) {
+      this.owner = undefined;
       this.opening = undefined;
-      this.cleanup = Promise.resolve().then(async () => {
-        if (owner.transport.forceClose) await owner.transport.forceClose(); else await owner.transport.close();
-        await owner.release();
-        this.cleanup = undefined;
-      });
+      this.retiring = { owner, stopped: false };
     }
+    const retirement = this.retiring;
+    if (retirement?.owner !== owner) return Promise.resolve();
+    this.cleanup ??= Promise.resolve().then(async () => {
+      if (!retirement.stopped) {
+        if (owner.transport.forceClose) await owner.transport.forceClose(); else await owner.transport.close();
+        retirement.stopped = true;
+      }
+      await owner.release();
+      this.retiring = undefined;
+    }).finally(() => { this.cleanup = undefined; });
     return this.cleanup;
   }
 
   async close(): Promise<void> {
     this.lifetime.abort();
-    const owner = await this.opening?.catch(() => undefined);
+    const owner = (await this.opening?.catch(() => undefined)) ?? this.retiring?.owner;
     if (owner) await this.retire(owner);
-    await this.cleanup;
   }
 }
 

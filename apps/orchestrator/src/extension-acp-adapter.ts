@@ -92,6 +92,7 @@ interface AcpTurn extends AcpReply {
   readonly context: AdapterContext;
   readonly controller: AbortController;
   cancelTimer?: ReturnType<typeof setTimeout>;
+  dispatched: boolean;
   cancelled: boolean;
 }
 
@@ -117,6 +118,7 @@ interface AcpLiveSession {
   needsWorkspaceNote?: boolean;
   config: readonly ConfigOption[];
   usage?: UsageSnapshot;
+  preparingPrompt?: boolean;
   turn?: AcpTurn;
   openToolTimer?: ReturnType<typeof setTimeout>;
   backgroundReply?: AcpReply;
@@ -130,6 +132,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   private readonly sessions = new Map<string, AcpLiveSession>();
   private readonly opening = new Map<string, { readonly controller: AbortController; readonly result: Promise<AcpLiveSession> }>();
   private readonly pendingCleanup = new Set<ExtensionAcpProcess>();
+  private disposal?: Promise<void>;
   private readonly confirmedIdleExits = new Set<string>();
   private version: string;
   private capabilityState = { resume: false, images: false, model: false, effort: false, modes: ["ask", "bypassPermissions"] as readonly PermissionMode[] };
@@ -306,33 +309,43 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     this.assertReportedModel(session);
     if (session.turn !== undefined || input.disposition !== "prompt" || input.files.length > 0 || input.mentions.length > 0 ||
       input.images.length > 0 && !session.canUseImages) throw acpError("ACP_INPUT_UNAVAILABLE", "The task engine cannot accept this input.");
+    if (session.preparingPrompt) throw acpError("ACP_TASK_BUSY", "The task engine is already preparing a prompt.");
+    session.preparingPrompt = true;
+    try { await this.sendPrompt(session, input, context); }
+    finally { session.preparingPrompt = false; }
+  }
+
+  private async sendPrompt(session: AcpLiveSession, input: PromptInput, context: AdapterContext): Promise<void> {
+    const assertSending = () => {
+      context.signal.throwIfAborted();
+      if (this.exactSession(context) !== session) throw acpError("ACP_SESSION_UNAVAILABLE", "The exact task engine session is unavailable.");
+    };
     const prompt = await this.promptContent(input, context);
+    assertSending();
     if (session.needsWorkspaceNote && this.options.hosted) {
       prompt.unshift({ type: "text", text: hostedExecutionEnvironmentNote(this.options.hosted.execution) +
         "\nUse the joko_source_exec MCP server for all project file and shell operations." });
     }
     await this.flushBackgroundReply(session);
-    context.signal.throwIfAborted();
-    session.owner.assertCurrent();
+    assertSending();
     const turn: AcpTurn = {
       context, controller: new AbortController(), blockId: randomUUID(),
-      blocks: [], totalCharacters: 0, cancelled: false
+      blocks: [], totalCharacters: 0, dispatched: false, cancelled: false
     };
-    if (session.turn !== undefined) throw acpError("ACP_TASK_BUSY", "The task engine is already processing a prompt.");
     const model = config(session, "model")?.value;
     await session.owner.account?.startPrompt(model, context.signal);
-    if (session.turn !== undefined) throw acpError("ACP_TASK_BUSY", "The task engine is already processing a prompt.");
+    try { assertSending(); }
+    catch (error) { session.owner.account?.idle(); throw error; }
     session.turn = turn;
     clearTimeout(session.openToolTimer);
     await new Promise<void>((resolve, reject) => {
-      let dispatched = false;
-      const request = session.owner.transport.request("session/prompt", {
+      const request = Promise.resolve().then(() => session.owner.transport.request("session/prompt", {
         sessionId: session.binding.nativeSessionId!, prompt
       }, {
         signal: context.signal, mutation: true, timeoutMs: null,
-        beforeDispatch: () => { session.owner.assertCurrent(); this.assertReportedModel(session); session.owner.account?.assertDispatchable(model); },
-        onDispatch: () => { session.needsWorkspaceNote = false; context.onNativeTurnDispatch?.(); dispatched = true; resolve(); }
-      });
+        beforeDispatch: () => { assertSending(); this.assertReportedModel(session); session.owner.account?.assertDispatchable(model); },
+        onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; turn.dispatched = true; resolve(); }
+      }));
       void request.then(async result => {
         await session.drainNotifications();
         const response = record(result);
@@ -343,11 +356,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
         await this.finishTurn(session, turn, "completed", undefined, stopReason, usage);
       }).catch(async failure => {
-        if (!dispatched) {
-          if (session.turn === turn) session.turn = undefined;
-          session.owner.account?.idle();
-          this.armOpenToolTimer(session);
-          turn.controller.abort();
+        if (!turn.dispatched) {
+          if (this.clearTurn(session, turn)) this.armOpenToolTimer(session);
           reject(acpError("ACP_PROMPT_REJECTED", "The task engine could not accept the prompt."));
           return;
         }
@@ -356,8 +366,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           await session.drainNotifications();
           return this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine rejected the prompt.");
         }
-        await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection.");
-        await this.stop(context.sessionId, session, true);
+        try { await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine lost the prompt connection."); }
+        finally { await this.stop(context.sessionId, session, true); }
       }).catch(() => undefined);
     });
   }
@@ -384,7 +394,8 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     for (const flight of opening) flight.controller.abort();
     const results = await Promise.allSettled([...this.sessions].map(([sessionId, session]) => this.stop(sessionId, session, true)));
     await Promise.allSettled(opening.map(flight => flight.result));
-    const pending = await Promise.allSettled([...this.pendingCleanup].map(owner => this.release(owner, true)));
+    const liveOwners = new Set([...this.sessions.values()].map(session => session.owner));
+    const pending = await Promise.allSettled([...this.pendingCleanup].filter(owner => !liveOwners.has(owner)).map(owner => this.release(owner, true)));
     if ([...results, ...pending].some(result => result.status === "rejected")) {
       throw acpError("ACP_ENGINE_STOP_UNCONFIRMED", "A task engine process has not confirmed exit.");
     }
@@ -392,8 +403,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    await this.revoke();
-    await this.options.hosted?.release();
+    return this.disposal ??= (async () => {
+      await this.revoke();
+      await this.options.hosted?.release();
+    })().catch(error => { this.disposal = undefined; throw error; });
   }
 
   private async open(context: AdapterContext, nativeId: string | undefined, permissionMode: PermissionMode, assertCreation?: () => void, modelId?: string, providerId?: string, handoff?: EngineAccountHandoff): Promise<AcpLiveSession> {
@@ -513,31 +526,33 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
 
   private async stop(id: string, session: AcpLiveSession, force: boolean): Promise<void> {
     if (session.closing !== undefined) return session.closing;
-    const plan = (async () => {
+    const plan = Promise.resolve().then(async () => {
       const turn = session.turn;
       try {
-        await this.flushBackgroundReply(session);
-        if (turn !== undefined) {
-          turn.controller.abort();
-          await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.");
+        if (turn !== undefined && !turn.dispatched) this.clearTurn(session, turn);
+        // Output authority may already be retired. Native cleanup still owns the process.
+        await this.flushBackgroundReply(session).catch(() => undefined);
+        if (turn?.dispatched) {
+          await this.finishTurn(session, turn, turn.cancelled ? "aborted" : "failed", "The task engine exited.").catch(() => undefined);
         }
-        await Promise.all([...session.tools].map(([key, tool]) => this.settleTool(session, key, tool, "interrupted")));
+        await Promise.allSettled([...session.tools].map(([key, tool]) => this.settleTool(session, key, tool, "interrupted")));
       } finally {
         clearTimeout(session.openToolTimer);
         await this.release(session.owner, force);
         if (this.sessions.get(id) === session) {
           this.sessions.delete(id);
-          if (turn === undefined && session.canResume !== undefined) this.confirmedIdleExits.add(JSON.stringify([id, session.binding.opaqueRef, session.binding.generation]));
+          if (!turn?.dispatched && session.canResume !== undefined) this.confirmedIdleExits.add(JSON.stringify([id, session.binding.opaqueRef, session.binding.generation]));
         }
       }
-    })();
+    });
     session.closing = plan;
     try { await plan; } finally { if (session.closing === plan) session.closing = undefined; }
   }
 
   private async release(owner: ExtensionAcpProcess, force: boolean): Promise<void> {
+    const retrying = this.pendingCleanup.has(owner);
     this.pendingCleanup.add(owner);
-    if (force && owner.transport.forceClose !== undefined) await owner.transport.forceClose();
+    if ((force || retrying) && owner.transport.forceClose !== undefined) await owner.transport.forceClose();
     else await owner.transport.close();
     await owner.release();
     this.pendingCleanup.delete(owner);
@@ -834,12 +849,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     } catch { await transport.respond(request.id, cancelled).catch(() => undefined); }
   }
 
-  private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string, usage?: UsageSnapshot): Promise<void> {
-    if (session.turn !== turn) return;
+  private clearTurn(session: AcpLiveSession, turn: AcpTurn): boolean {
+    if (session.turn !== turn) return false;
     session.turn = undefined;
     session.owner.account?.idle();
     turn.controller.abort();
     if (turn.cancelTimer !== undefined) clearTimeout(turn.cancelTimer);
+    return true;
+  }
+
+  private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string, usage?: UsageSnapshot): Promise<void> {
+    if (!this.clearTurn(session, turn)) return;
     for (const [id, tool] of session.tools) {
       if (tool.turn !== turn) continue;
       if (outcome === "completed" && stopReason === "end_turn") tool.turn = undefined;

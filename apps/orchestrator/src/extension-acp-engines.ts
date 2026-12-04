@@ -120,22 +120,15 @@ export class ExtensionAcpEngines {
   private async applyCatalog(): Promise<void> {
     if (this.closed) return;
     this.fenceLostApprovals();
-    for (const slot of this.slots.values()) {
-      if (!slot.mustStop) continue;
-      await slot.adapter?.revoke();
-      await Promise.all([...slot.hostedAdapters].map(adapter => adapter.dispose()));
-      await slot.accounts?.close();
-      slot.accounts = undefined;
-      if (slot.adapter !== undefined) await this.options.registry.refresh(slot.id);
-      slot.mustStop = false;
-    }
+    const retired = await Promise.allSettled([...this.slots.values()].filter(slot => slot.mustStop).map(slot => this.stopSlot(slot)));
+    if (retired.some(result => result.status === "rejected")) this.reportUnavailable();
     const approved = this.options.catalog.approvedTaskEngines();
     for (const grant of approved) {
       if (this.closed || !current(grant)) continue;
       const id = engineId(grant);
       if (this.recoveryFailures.has(id)) continue;
       const existing = this.slots.get(id);
-      if (existing?.approval !== undefined) continue;
+      if (existing?.mustStop || existing?.approval !== undefined) continue;
       const slot: EngineSlot = existing ?? { id, name: grant.engine.name, mustStop: false, hostedAdapters: new Set() };
       slot.approval = grant;
       this.slots.set(id, slot);
@@ -212,6 +205,16 @@ export class ExtensionAcpEngines {
         this.reportUnavailable();
       }
     }
+  }
+
+  private async stopSlot(slot: EngineSlot): Promise<void> {
+    const results = await Promise.allSettled([
+      slot.adapter?.revoke(), ...[...slot.hostedAdapters].map(adapter => adapter.dispose()), slot.accounts?.close()
+    ]);
+    if (slot.adapter !== undefined) await this.options.registry.refresh(slot.id);
+    if (results.some(result => result.status === "rejected")) throw new Error("A plugin task engine has not confirmed exit.");
+    slot.accounts = undefined;
+    slot.mustStop = false;
   }
 
   private async refresh(slot: EngineSlot): Promise<void> {

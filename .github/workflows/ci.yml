@@ -378,10 +378,10 @@ jobs:
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'restores a running Git bisect|preserves the detached HEAD|archives an unmerged index'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx
-      - name: Check ACP foreground deadlines and idle tool receipts
+      - name: Check ACP prompt admission, idle tools, and account worker recovery
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-acp-adapter.test.ts src/extension-engine-accounts.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/acp-clock.log"
       - *portable_browser
       - name: Check the packaged ACP engine, task history and account windows
         env: *mounted_env
