@@ -470,14 +470,22 @@ describe("ProviderSettings model visibility", () => {
     const ensure = vi.fn(async () => configuredRuntime);
     const start = vi.fn();
     const install = vi.fn();
-    const controller = { ...controllerFor(initial), ensureManagedModelRuntimeProvider: ensure, refresh: vi.fn(async () => { root.render(view(configured)); }), refreshManagedModelRuntimes: vi.fn(async () => [configuredRuntime]), startManagedModelRuntime: start, installManagedModelRuntime: install } as unknown as AppController;
+    let finishRefresh!: () => void;
+    const refresh = vi.fn(async () => {
+      root.render(view(configured));
+      await new Promise<void>(resolve => { finishRefresh = resolve; });
+    });
+    const controller = { ...controllerFor(initial), ensureManagedModelRuntimeProvider: ensure, refresh, refreshManagedModelRuntimes: vi.fn(async () => [configuredRuntime]), startManagedModelRuntime: start, installManagedModelRuntime: install } as unknown as AppController;
     const container = document.createElement("div"); document.body.append(container);
     const root = createRoot(container); roots.push(root);
-    const view = (snapshot: typeof initial) => <ProviderSettings controller={controller} snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
+    const view = (snapshot: typeof initial) => <ProviderSettings controller={{ ...controller, state: { ...controller.state, snapshot } }} snapshot={snapshot} runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />;
     await act(async () => root.render(view(initial)));
     expect(container.querySelector(".provider-master")?.textContent).not.toContain(runtime.name);
     await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-master__footer button")).click());
     await act(async () => required([...document.body.querySelectorAll<HTMLButtonElement>(".provider-add-wizard__catalog button")].find((button) => button.textContent?.includes(runtime.name))).click());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(document.body.querySelector('.provider-add-wizard [role="status"]')).not.toBeNull();
+    await act(async () => finishRefresh());
     expect(ensure).toHaveBeenCalledOnce();
     expect(ensure).toHaveBeenCalledWith(runtime.id);
     expect(container.querySelector(".provider-detail")?.textContent).toContain("Local repository provider");
@@ -988,19 +996,23 @@ describe("ProviderSettings model visibility", () => {
     document.body.append(container);
     const root = createRoot(container);
     roots.push(root);
-    const render = async (value: typeof snapshot) => act(async () => root.render(<ProviderSettings controller={controller} snapshot={value}
+    const render = async (value: typeof snapshot) => act(async () => root.render(<ProviderSettings controller={{ ...controller, state: { ...controller.state, snapshot: value } }} snapshot={value}
       runAction={() => undefined} t={(key, parameters) => translate("en", key, parameters)} />));
     await render(snapshot);
     expect(save).toHaveBeenCalledExactlyOnceWith(owner, 4n, [{ backendId, providerId: "gamma" }], true);
     expect(providerNames(container)).toEqual(["Alpha", "Beta", "Gamma"]);
-    await render({ ...snapshot, settings: { ...snapshot.settings, providerOrder: { keys: keys(["alpha", "beta", "gamma"]), revision: 5n } } });
+    const current = { ...snapshot, settings: { ...snapshot.settings, providerOrder: { keys: keys(["alpha", "beta", "gamma"]), revision: 5n } } };
+    await render(current);
     const move = () => act(async () => required(container.querySelector<HTMLButtonElement>('[aria-label="Reorder Beta"]'))
       .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
     await move();
     expect(save).toHaveBeenLastCalledWith(owner, 5n, ["beta", "alpha", "gamma"].map(providerId => ({ backendId, providerId })), false);
     expect(readModelPickerOwnerPreferences(owner).providerOrder).toEqual(cache);
-    save.mockRejectedValueOnce(new Error("Owner changed"));
+    let reject!: (reason: Error) => void;
+    save.mockImplementationOnce(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
     await move();
+    await render({ ...current });
+    await act(async () => reject(new Error("Order write rejected")));
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not confirm the Provider order");
     expect(providerNames(container)).toEqual(["Alpha", "Beta", "Gamma"]);
   });
@@ -1738,6 +1750,8 @@ function controllerFor(snapshot: ReturnType<typeof emptySnapshot>): AppControlle
   return {
     refreshProviderModels: vi.fn(async () => undefined),
     state: {
+      connectionState: "connected",
+      connectionGeneration: 1,
       activeProfile: { id: "profile-one", serverId: "orchestrator-one", name: "Orchestrator", origin: "https://orchestrator.invalid" },
       preferences: { locale: "en" },
       effectiveLocale: "en",
