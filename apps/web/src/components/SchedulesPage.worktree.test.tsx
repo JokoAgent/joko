@@ -34,7 +34,7 @@ it("saves installed plugin event types and field conditions from the mounted Sch
       events: [{ type: "change", name: "Changed", fields: ["room"] }, { type: "delete", name: "Deleted", fields: ["room"] }] }],
     saveSchedule
   } as unknown as AppController;
-  const container = await render(controller);
+  const { container } = await render(controller);
   await act(async () => findButton(container, "New schedule").click());
   await act(async () => setValue(findSelectByLabel(container, "Add event source"), "extension:calendar", "change"));
   await act(async () => findInputByLabel(container, "Deleted").click());
@@ -93,7 +93,7 @@ describe("Schedule editor isolated workspace controls", () => {
       listTargetWorktreeSources,
       saveSchedule
     } as unknown as AppController;
-    const container = await render(controller);
+    const { container, rerender } = await render(controller);
 
     await act(async () => findButton(container, "New schedule").click());
     await act(async () => Promise.resolve());
@@ -112,6 +112,10 @@ describe("Schedule editor isolated workspace controls", () => {
     await act(async () => setValue(findSelectByLabel(container, "Model groups"), "work", "change"));
     await act(async () => setValue(findInputByLabel(container, "Name"), "Release review", "input"));
     await act(async () => setValue(container.querySelector<HTMLTextAreaElement>("textarea")!, "Inspect the release branch", "input"));
+    await rerender({ ...controller, state: { ...controller.state, snapshot: { ...controller.state.snapshot, workspaces: [{ ...workspace }] } } });
+    expect(probeTargetWorktree).toHaveBeenCalledOnce();
+    expect(listTargetWorktreeSources).toHaveBeenCalledOnce();
+    expect(source.value).toBe("refs/heads/release");
 
     const submit = container.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
     expect(submit.disabled).toBe(false);
@@ -360,13 +364,13 @@ function required<T>(value: T | null | undefined): T {
   return value;
 }
 
-async function render(controller: AppController): Promise<HTMLDivElement> {
+async function render(controller: AppController): Promise<{ container: HTMLDivElement; rerender: (controller: AppController) => Promise<void> }> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  await act(async () => root.render(<SchedulesPage
-    controller={controller}
+  const rerender = async (value: AppController) => act(async () => root.render(<SchedulesPage
+    controller={value}
     schedules={[]}
     sessions={[]}
     targets={[target]}
@@ -379,7 +383,8 @@ async function render(controller: AppController): Promise<HTMLDivElement> {
     onOpenNavigation={() => undefined}
     prepareSessionRemoval={async (sessions) => ({ clean: sessions.length, dirty: 0, unknown: 0 })}
   />));
-  return container;
+  await rerender(controller);
+  return { container, rerender };
 }
 
 function findButton(container: ParentNode, text: string): HTMLButtonElement {

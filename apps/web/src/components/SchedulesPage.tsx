@@ -98,6 +98,13 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   const [pendingRunNowIds, setPendingRunNowIds] = useState<ReadonlySet<string>>(() => new Set());
   const [runNowDispatchTracker] = useState(() => createScheduleRunNowDispatchTracker(setPendingRunNowIds));
   const connectionOwner = authenticatedConnectionKey(controller.state);
+  const editorOwner = useRef(connectionOwner);
+  useLayoutEffect(() => {
+    if (editorOwner.current === connectionOwner) return;
+    editorOwner.current = connectionOwner;
+    setEditor(undefined);
+    setUsageRecoveryDraft(undefined);
+  }, [connectionOwner]);
   const [runtimeOwner, setRuntimeOwner] = useState<{
     readonly owner: string | undefined;
     readonly snapshot: SchedulerRuntimeView;
@@ -424,13 +431,15 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
         </aside>
         {selectedSchedule === undefined ? <div className="schedule-detail schedule-detail--empty"><EmptyState icon={<CalendarClock />} title={t("scheduler.selectTask")} body={t("scheduler.selectTaskBody")} /></div> : <ScheduleDetail controller={controller} schedule={selectedSchedule} sessions={sessions} session={sessions.find((candidate) => candidate.id === selectedSchedule.sessionId)} target={targets.find((candidate) => candidate.id === selectedSchedule.targetId)} runtime={runtime} runtimeStatus={scheduleRuntimeStatus(runtime, selectedSchedule.id)} locale={locale} t={t} runPending={pendingRunNowIds.has(selectedSchedule.id)} onRun={() => runScheduleOnce(selectedSchedule.id)} onToggle={() => runAction(`schedule-toggle:${selectedSchedule.id}`, () => controller.setScheduleEnabled(selectedSchedule.id, !selectedSchedule.enabled))} onEdit={() => setEditor(selectedSchedule)} onDelete={() => requestScheduleDeletion(selectedSchedule)} />}
       </div>}
-      <ScheduleEditor controller={controller} open={editor !== undefined} schedule={editor === "new" ? undefined : editor} initialDraft={editor === "new" ? usageRecoveryDraft : undefined} targets={targets} sessions={sessions} models={models} backends={backends} extraDirectories={extraDirectories} t={t} onClose={() => { setEditor(undefined); setUsageRecoveryDraft(undefined); }} onSave={(draft) => {
+      <ScheduleEditor key={connectionOwner} controller={controller} open={editor !== undefined} schedule={editor === "new" ? undefined : editor} initialDraft={editor === "new" ? usageRecoveryDraft : undefined} targets={targets} sessions={sessions} models={models} backends={backends} extraDirectories={extraDirectories} t={t} onClose={() => { setEditor(undefined); setUsageRecoveryDraft(undefined); }} onSave={(draft) => {
         const scheduleId = editor === "new" ? undefined : editor?.id;
         const projectOwned = editor !== "new" && editor?.source === "project";
         return runScheduleAction(runAction, scheduleId === undefined ? "schedule-create" : `schedule-update:${scheduleId}`, async () => {
+          if (editorOwner.current !== connectionOwner) return;
           await controller.saveSchedule(scheduleId, draft);
-          if (projectOwned) await controller.refresh();
+          if (projectOwned && editorOwner.current === connectionOwner) await controller.refresh();
         }).then(() => {
+          if (editorOwner.current !== connectionOwner) return;
           setEditor(undefined);
           setUsageRecoveryDraft(undefined);
           if (projectOwned) showProjectNotice(t("scheduler.projectUpdated"));
@@ -800,6 +809,8 @@ function readCollapsedGroups(): ReadonlySet<string> {
 
 function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, t, onClose, onSave }: { readonly controller: AppController; readonly open: boolean; readonly schedule?: ScheduleView; readonly initialDraft?: ScheduleDraft; readonly targets: readonly TargetView[]; readonly sessions: readonly SessionView[]; readonly models: readonly ModelView[]; readonly backends: readonly BackendView[]; readonly extraDirectories: readonly ExtraDirectoryView[]; readonly t: Translator; readonly onClose: () => void; readonly onSave: (draft: ScheduleDraft) => Promise<void> }): JSX.Element {
   const workspaces = controller.state.snapshot.workspaces;
+  const controllerRef = useRef(controller);
+  controllerRef.current = controller;
   const templates = scheduleTemplateCatalog(t);
   const templateCategories = scheduleTemplateCategories(t);
   const [draft, setDraft] = useState<ScheduleDraft>(() => initialDraft ?? scheduleDraft(schedule, targets, sessions, models, backends));
@@ -815,6 +826,12 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
   const [worktreeError, setWorktreeError] = useState<string>();
   const worktreeProbeSequenceRef = useRef(0);
   const projectOwned = schedule?.source === "project";
+  const worktreeTarget = targets.find((candidate) => candidate.id === draft.targetId);
+  const worktreeWorkspace = workspaces.find((candidate) => candidate.id === worktreeTarget?.workspaceId);
+  const worktreeTargetId = open && worktreeWorkspace?.kind === "userProject" && draft.executionMode === "agent" && draft.sessionMode === "fresh"
+    ? worktreeTarget?.id : undefined;
+  const worktreeOwner = JSON.stringify([worktreeTargetId, worktreeTarget?.revision?.toString(), worktreeWorkspace?.id,
+    worktreeWorkspace?.serverPath, worktreeWorkspace?.trusted, worktreeWorkspace?.branch, worktreeWorkspace?.head]);
   useEffect(() => {
     setDraft(initialDraft ?? scheduleDraft(schedule, targets, sessions, models, backends));
     setTemplateId("");
@@ -822,12 +839,9 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
     setSaving(false);
     setSaveError(undefined);
   }, [initialDraft, open, schedule?.id]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sequence = ++worktreeProbeSequenceRef.current;
-    const target = targets.find((candidate) => candidate.id === draft.targetId);
-    const workspace = target === undefined ? undefined : workspaces.find((candidate) => candidate.id === target.workspaceId);
-    if (!open || target === undefined || workspace?.kind !== "userProject"
-      || draft.executionMode !== "agent" || draft.sessionMode !== "fresh") {
+    if (worktreeTargetId === undefined) {
       setWorktreeProbe(undefined);
       setWorktreeSources([]);
       setWorktreeLoading(false);
@@ -839,14 +853,14 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
     setWorktreeSources([]);
     setWorktreeLoading(true);
     setWorktreeError(undefined);
-    void controller.probeTargetWorktree(target.id, abort.signal).then(async (probe) => {
+    void controllerRef.current.probeTargetWorktree(worktreeTargetId, abort.signal).then(async (probe) => {
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeProbe(probe);
       if (!probe.canRefreshRemote) {
         setDraft((current) => ({ ...current, refreshWorktreeRemote: false }));
       }
       if (probe.eligibility !== "eligible") return;
-      const sources = await controller.listTargetWorktreeSources(target.id, abort.signal);
+      const sources = await controllerRef.current.listTargetWorktreeSources(worktreeTargetId, abort.signal);
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeSources(sources);
       setDraft((current) => ({
@@ -862,7 +876,7 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
       if (!abort.signal.aborted && sequence === worktreeProbeSequenceRef.current) setWorktreeLoading(false);
     });
     return () => abort.abort();
-  }, [controller, draft.executionMode, draft.sessionMode, draft.targetId, open, targets, workspaces]);
+  }, [worktreeOwner, worktreeTargetId]);
   const matchingSessions = useMemo(() => sessions.filter((session) => session.targetId === draft.targetId), [draft.targetId, sessions]);
   const selectedTemplate = templates.find((template) => template.id === templateId);
   const templateReady = selectedTemplate !== undefined && selectedTemplate.parameters.every((parameter) =>
