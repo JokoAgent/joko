@@ -70,6 +70,7 @@ export class GitSafetyCoordinator {
   readonly #onGap: ((gap: GitSafetyGap) => Promise<void> | void) | undefined;
   readonly #logger: GitSafetyLogger;
   readonly #records = new Map<string, TurnRecord>();
+  readonly #starting = new Set<TurnRecord>();
   readonly #activeByRepository = new Map<string, Set<TurnRecord>>();
   readonly #sessionRepositories = new Map<string, Set<string>>();
   readonly #closedSessions = new Set<string>();
@@ -98,8 +99,9 @@ export class GitSafetyCoordinator {
       mode,
       startPromise: Promise.resolve({ status: "disabled", gaps: [] })
     };
-    record.startPromise = this.#captureTurnStart(record);
     this.#records.set(key, record);
+    this.#starting.add(record);
+    record.startPromise = this.#captureTurnStart(record).finally(() => { this.#starting.delete(record); });
     return record.startPromise;
   }
 
@@ -117,24 +119,26 @@ export class GitSafetyCoordinator {
         mode,
         startPromise: Promise.resolve({ status: "gap", gaps: [] })
       };
+      this.#records.set(key, record);
       const repositoryRoot = await this.#resolveRepository(input.workspaceRoot).catch(() => null);
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       if (repositoryRoot !== null) {
         record.repositoryRoot = repositoryRoot;
         this.#rememberRepository(input.sessionId, repositoryRoot);
         record.startGap = gapFor(record, "baseline_unavailable", "turn_settled");
       }
-      this.#records.set(key, record);
     }
 
     try {
       await record.startPromise;
-      if (!record.enabled) return { status: "disabled", gaps: [] };
+      if (!record.enabled || !this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       if (record.repositoryRoot === undefined) {
         if (record.startGap !== undefined) return { status: "gap", gaps: [record.startGap] };
         return { status: "not_repository", gaps: [] };
       }
 
       const currentRepository = await this.#resolveRepository(input.workspaceRoot).catch(() => null);
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       if (currentRepository === null || repositoryKey(currentRepository) !== repositoryKey(record.repositoryRoot)) {
         return await this.#finishWithGap(record, gapFor(record, "repository_changed", "turn_settled"));
       }
@@ -156,8 +160,10 @@ export class GitSafetyCoordinator {
           skipIfTreeEquals: record.baselineCommit
         });
       } catch (error) {
+        if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
         return await this.#finishWithGap(record, gapFor(record, reasonForSnapshotError(error), "turn_settled"));
       }
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
 
       const filteredChanges = changedFingerprintPaths(record.baselineFingerprints ?? [], after.skippedFingerprints);
       if (filteredChanges.length > 0) {
@@ -177,11 +183,12 @@ export class GitSafetyCoordinator {
         gaps: []
       };
     } catch {
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       const gap = gapFor(record, "savepoint_failed", "turn_settled");
       await this.#publishGap(record, gap);
       return { status: "gap", gaps: [gap] };
     } finally {
-      this.#records.delete(key);
+      if (this.#records.get(key) === record) this.#records.delete(key);
       this.#unregisterActive(record);
     }
   }
@@ -200,19 +207,21 @@ export class GitSafetyCoordinator {
 
   status(): GitSafetyCoordinatorStatus {
     const repositories = new Set<string>();
+    const pendingTurns = this.#pendingTurns();
     for (const values of this.#sessionRepositories.values()) {
       for (const repository of values) repositories.add(repositoryKey(repository));
     }
     return {
-      pendingTurns: this.#records.size,
+      pendingTurns,
       trackedSessions: this.#sessionRepositories.size,
       trackedRepositories: repositories.size,
-      cleanupAvailable: this.#records.size === 0 && repositories.size > 0
+      cleanupAvailable: pendingTurns === 0 && repositories.size > 0
     };
   }
 
   async cleanupAll(): Promise<GitSafetyCleanupResult> {
-    if (this.#records.size > 0) throw new GitSafetyCleanupBusyError(this.#records.size);
+    const pendingTurns = this.#pendingTurns();
+    if (pendingTurns > 0) throw new GitSafetyCleanupBusyError(pendingTurns);
     const repositories = new Map<string, string>();
     for (const values of this.#sessionRepositories.values()) {
       for (const repository of values) repositories.set(repositoryKey(repository), repository);
@@ -238,7 +247,8 @@ export class GitSafetyCoordinator {
   async closeSession(sessionId: string): Promise<void> {
     this.#closedSessions.add(sessionId);
     const records = [...this.#records.entries()].filter(([, record]) => record.input.sessionId === sessionId);
-    await Promise.allSettled(records.map(([, record]) => record.startPromise));
+    for (const [, record] of records) this.#unregisterActive(record);
+    await Promise.allSettled([...this.#starting].filter(record => record.input.sessionId === sessionId).map(record => record.startPromise));
     for (const [key, record] of records) {
       this.#records.delete(key);
       this.#unregisterActive(record);
@@ -254,10 +264,13 @@ export class GitSafetyCoordinator {
     if (!record.enabled) return { status: "disabled", gaps: [] };
     try {
       let repositoryRoot = await this.#resolveRepository(record.input.workspaceRoot);
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       if (repositoryRoot === null && record.mode === "all-projects" && this.#initializeProjectGit !== undefined) {
         await this.#initializeProjectGit(record.input);
+        if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
         repositoryRoot = await this.#resolveRepository(record.input.workspaceRoot);
       }
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       if (repositoryRoot === null) return { status: "not_repository", gaps: [] };
       record.repositoryRoot = repositoryRoot;
       this.#rememberRepository(record.input.sessionId, repositoryRoot);
@@ -268,6 +281,7 @@ export class GitSafetyCoordinator {
           runId: record.input.runId,
           kind: "turn_start"
         });
+        if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
         if (baseline.commit === null) {
           const gap = gapFor(record, "baseline_unavailable", "turn_start");
           record.startGap = gap;
@@ -282,17 +296,27 @@ export class GitSafetyCoordinator {
         });
         return { status: "captured", commit: baseline.commit, gaps: [] };
       } catch (error) {
+        if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
         const gap = gapFor(record, reasonForSnapshotError(error), "turn_start");
         record.startGap = gap;
         await this.#publishGap(record, gap);
         return { status: "gap", gaps: [gap] };
       }
     } catch {
+      if (!this.#ownsTurn(record)) return { status: "disabled", gaps: [] };
       const gap = gapFor(record, "savepoint_failed", "turn_start");
       record.startGap = gap;
       await this.#publishGap(record, gap);
       return { status: "gap", gaps: [gap] };
     }
+  }
+
+  #ownsTurn(record: TurnRecord): boolean {
+    return !this.#closedSessions.has(record.input.sessionId) && this.#records.get(turnKey(record.input)) === record;
+  }
+
+  #pendingTurns(): number {
+    return new Set([...this.#records.values(), ...this.#starting]).size;
   }
 
   async #finishWithGap(record: TurnRecord, gap: GitSafetyGap): Promise<GitSafetyBoundaryOutcome> {

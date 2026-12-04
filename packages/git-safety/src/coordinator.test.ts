@@ -77,6 +77,26 @@ describe("GitSafetyCoordinator", () => {
     expect(port.appendGap).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps an aborted discovery from attaching a savepoint or blocking a peer turn", async () => {
+    let finishDiscovery!: (path: string) => void;
+    const discovery = new Promise<string>(resolve => { finishDiscovery = resolve; });
+    const repository = "D:\\same-repo";
+    const port = fakePort();
+    const coordinator = new GitSafetyCoordinator({ runner: UNUSED_RUNNER, savepoints: port, readMode: () => "existing-git",
+      resolveRepository: vi.fn(async () => repository).mockReturnValueOnce(discovery) });
+    const first = turn("aborted", "before-discovery"), peer = turn("peer", "after-discovery");
+    const started = coordinator.onTurnStart(first);
+    coordinator.abortTurn(first);
+    const closed = coordinator.closeSession(first.sessionId);
+    finishDiscovery(repository);
+    await expect(started).resolves.toEqual({ status: "disabled", gaps: [] });
+    await closed;
+    expect(port.create).not.toHaveBeenCalled();
+    expect(port.deleteSessionChain).not.toHaveBeenCalled();
+    await expect(coordinator.onTurnStart(peer)).resolves.toMatchObject({ status: "captured" });
+    await expect(coordinator.onTurnSettled(peer)).resolves.toMatchObject({ status: "captured", gaps: [] });
+  });
+
   it("records a typed unsupported-file gap when a filtered path changes across the turn", async () => {
     const before = fingerprint(".env.local", 1);
     const after = fingerprint(".env.local", 2);
