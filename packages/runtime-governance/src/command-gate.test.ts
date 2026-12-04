@@ -28,6 +28,27 @@ describe("command concurrency gate", () => {
     gate.close();
   });
 
+  it("keeps retries under one FIFO lease owned by the original session", async () => {
+    const gate = createCommandConcurrencyGate({ readMaximum: () => 1 });
+    try {
+      await expect(gate.acquire({ commandId: "active", sessionId: "one" })).resolves.toBe("immediate");
+      const input = { commandId: "next", sessionId: "two" };
+      const next = gate.acquire(input);
+      expect(gate.acquire(input)).toBe(next);
+      const last = gate.acquire({ commandId: "last", sessionId: "three" });
+      await expect(gate.acquire({ ...input, sessionId: "one" })).resolves.toBe("aborted");
+      await expect(gate.acquire({ commandId: "active", sessionId: "two" })).resolves.toBe("aborted");
+      expect(gate.snapshot()).toEqual({ running: 1, queued: 2 });
+
+      gate.releaseSession("one", "closed");
+      await expect(next).resolves.toBe("queued");
+      await expect(gate.acquire(input)).resolves.toBe("immediate");
+      gate.release("next", "done");
+      await expect(last).resolves.toBe("queued");
+      expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+    } finally { gate.close(); }
+  });
+
   it("removes aborted waiters and releases all leases for a session", async () => {
     const gate = createCommandConcurrencyGate({ readMaximum: () => 1 });
     await gate.acquire({ commandId: "a", sessionId: "one" });
