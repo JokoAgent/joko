@@ -429,25 +429,39 @@ export class ProviderGroupService {
     await this.options.sessions.continue(sessionId, lease, { cause: "native-handoff-recovered", switched: true, isCurrent: () => isCurrent(current) }); return true;
   }
   async #switchCandidates(session: ProviderGroupSession, group: ProviderGroupKey, current: () => void, beforeSend: boolean, signal: AbortSignal, recovery?: ProviderGroupRecoveryLease): Promise<void> {
-    const unreachable: ProviderGroupAssignment[] = [];
+    const unreachable: ProviderGroupMember[] = [];
+    const pick = () => this.router.pick({ ...session, group, modelId: session.profile.modelId, ownTask: true, fresh: true }, signal);
     for (;;) {
       current(); signal.throwIfAborted();
       let assignment: ProviderGroupAssignment;
-      try { assignment = await this.router.pick({ ...session, group, modelId: session.profile.modelId, ownTask: true, fresh: true }, signal); }
+      try { assignment = await pick(); }
       catch (error) {
         current();
         if (!(error instanceof ProviderGroupUnavailableError)) throw error;
+        let unavailable = error;
         for (const pending of unreachable.splice(0)) {
-          if (!await this.#recoverConnection(session.sessionId, group, pending.member, session, "lost", current, signal)) continue;
-          try { await this.#adopt(session.sessionId, pending, beforeSend, current, signal, recovery); return; }
+          if (!await this.#recoverConnection(session.sessionId, group, pending, session, "lost", current, signal)) continue;
+          this.router.unmarkTried(session.sessionId, pending.key);
+          let recovered: ProviderGroupAssignment | undefined;
+          try {
+            recovered = await pick();
+            await this.#adopt(session.sessionId, recovered, beforeSend, current, signal, recovery);
+            return;
+          }
           catch (targetError) {
+            if (targetError instanceof ProviderGroupUnavailableError) {
+              current(); unavailable = targetError; this.router.markTried(session.sessionId, pending.key); continue;
+            }
             const signals = providerGroupFailureSignals(targetError);
             if (signals.stateMayHaveChanged) throw targetError;
             current();
-            if (decideProviderGroupFailure(signals, "target").action !== "switch") throw targetError;
-          }
+            const decision = decideProviderGroupFailure(signals, "target");
+            if (decision.action !== "switch") throw targetError;
+            this.router.markTried(session.sessionId, recovered?.member.key ?? pending.key);
+            if (recovered) this.router.cool(group, recovered.member, recovered.profile.modelId, signals, decision);
+          } finally { recovered?.release(); }
         }
-        throw error;
+        throw unavailable;
       }
       try { current(); await this.#adopt(session.sessionId, assignment, beforeSend, current, signal, recovery); return; }
       catch (error) {
@@ -457,7 +471,7 @@ export class ProviderGroupService {
         const decision = decideProviderGroupFailure(signals, "target");
         this.options.log?.(describeProviderGroupFailure(signals, decision));
         if (decision.action !== "switch") throw error;
-        if (decision.connection) unreachable.push(assignment);
+        if (decision.connection) unreachable.push(assignment.member);
         this.router.markTried(session.sessionId, assignment.member.key); this.router.cool(group, assignment.member, assignment.profile.modelId, signals, decision);
       } finally { assignment.release(); }
     }

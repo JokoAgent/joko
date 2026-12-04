@@ -152,6 +152,18 @@ export class ProviderGroupStore {
   settleHostedBinding(id: string, phase: ProviderGroupHostedBinding["phase"]): void {
     const previous = this.hostedBinding(id); if (!previous) throw invalid(); this.#saveHosted({ ...previous, phase });
   }
+  updateHostedModel(expected: ProviderGroupHostedBinding, modelId: string, outerModelId: string): ProviderGroupHostedBinding {
+    return this.store.transaction(() => {
+      const current = this.hostedBinding(expected.id);
+      if (!current || current.phase !== "ready" || !sameKey(current.group, expected.group) || current.groupRevision !== expected.groupRevision
+        || current.member.key !== expected.member.key || current.modelId !== expected.modelId || current.outerModelId !== expected.outerModelId) {
+        throw new StoreError("The Provider group native model receipt no longer owns the hosted binding.");
+      }
+      const saved = { ...current, modelId, outerModelId };
+      this.#saveHosted(saved);
+      return saved;
+    });
+  }
   /** An opaque witness of the first admitted native route and its grant. It
    * neither grants model access nor stores workflow or product task state. */
   observeHostedWorkflowAuthority(id: string, authority: string): void {

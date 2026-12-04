@@ -139,6 +139,32 @@ it("opens the owner's prepared native member after the pick request completes", 
   expect(f.leases.count("remote")).toBe(0);
 });
 
+it("keeps paused members out of hosted sends and records the confirmed native model", async () => {
+  const f = fixture();
+  const group = { backendId: f.input.backendId, providerId: f.input.providerId };
+  await f.endpoint.begin(f.principal, f.input);
+  await f.endpoint.call(f.principal, f.input.runId, "initial-model-state", { kind: "state" });
+  const selected = f.binding()!;
+  expect(selected.member.key).toBe("remote");
+  const initial = f.groups.snapshot(group);
+  const config = initial.config!;
+  const paused = f.groups.update(group, { ...config, members: config.members.map(member => member.key === selected.member.key
+    ? { ...member, paused: true } : member) }, initial.revision);
+  await expect(f.endpoint.call(f.principal, f.input.runId, "paused-send", { kind: "send", durableFence: false,
+    input: { text: "Ordinary turn", images: [], files: [], mentions: [], disposition: "prompt" } })).rejects.toMatchObject({ publicError: { code: "HOSTED_AGENT_UNAVAILABLE" } });
+  await expect(f.endpoint.call(f.principal, f.input.runId, "paused-model", { kind: "set_model", providerId: "provider", modelId: "model" }))
+    .rejects.toMatchObject({ publicError: { code: "HOSTED_AGENT_UNAVAILABLE" } });
+  expect(f.called.mock.calls.some(([, , call]) => call.kind === "send" || call.kind === "set_model")).toBe(false);
+
+  f.groups.update(group, config, paused.revision);
+  const source = f.sources[1]!;
+  f.sources[1] = { ...source, models: [...source.models, { ...source.models[0]!, modelId: "second-model", displayName: "Second Model" }] };
+  f.called.mockResolvedValueOnce({ modelId: "second-model", providerId: "provider" });
+  await expect(f.endpoint.call(f.principal, f.input.runId, "accepted-model", { kind: "set_model", providerId: "provider", modelId: "second-model" }))
+    .resolves.toMatchObject({ modelId: "second-model" });
+  expect(f.binding()).toMatchObject({ modelId: "second-model", outerModelId: "second-model", phase: "ready" });
+});
+
 it.each(["model", "codex"])("selects the newly authorized device account for the next ordinary task using the same route and %s bucket", async bucketId => {
   let usedPercent = 100;
   const replies = vi.fn(() => ({ activeTurns: 0, accountUsage: toGroupAccountUsage({ providerId: "provider", observedAt: Date.now(),
