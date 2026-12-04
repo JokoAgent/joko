@@ -19,7 +19,7 @@ test("final helper receipts enter the manifest immediately before the outer App 
       assert.equal(options.identity, "certificate");
       assert.equal(options.ignore, fixture.ignore);
       for (const name of names) {
-        const path = join(fixture.root, name), perFile = await options.optionsForFile(path);
+        const path = join(fixture.root, name), perFile = options.optionsForFile(path);
         assert.equal(perFile.hardenedRuntime, true);
         assert.equal(perFile.signatureFlags, "runtime");
         assert.equal(perFile.entitlements.endsWith(name === names[2] ? "credentials.entitlements.plist" : "Electron.plist"), true);
@@ -27,14 +27,14 @@ test("final helper receipts enter the manifest immediately before the outer App 
         await writeFile(path, bytes);
       }
       for (const { path } of fixture.simple) {
-        await options.optionsForFile(path);
+        options.optionsForFile(path);
         const bytes = await readFile(path); bytes[63] = 0x74;
         await writeFile(path, bytes);
       }
       const before = JSON.parse(await readFile(join(fixture.root, "manifest.json"), "utf8"));
       assert.equal(before.credentialSha256, fixture.original);
-      assert.equal(await options.optionsForFile(fixture.app), defaults);
-      assert.equal(audits, 2);
+      assert.equal(options.optionsForFile(fixture.app), defaults);
+      assert.equal(audits, 1);
       const final = JSON.parse(await readFile(join(fixture.root, "manifest.json"), "utf8"));
       assert.equal(final.credentialSha256, digest(await readFile(join(fixture.root, names[2]))));
       assert.notEqual(final.credentialSha256, fixture.original);
@@ -50,6 +50,7 @@ test("final helper receipts enter the manifest immediately before the outer App 
     await sign({ platform: "darwin", app: fixture.app, identity: "certificate", ignore: fixture.ignore,
       optionsForFile: () => defaults });
     assert.equal(outerSeals, 1);
+    assert.equal(audits, 2);
   } finally { await rm(fixture.directory, { recursive: true, force: true }); }
 });
 
