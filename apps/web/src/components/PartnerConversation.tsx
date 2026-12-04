@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 
 import type { AppController } from "../controller.js";
@@ -315,7 +316,7 @@ export function PartnerConversationProvider({ controller, session, active, t, ch
       || !['user', 'assistant'].includes(item.kind) || topicAction?.owner === conversationOwner && !topicAction.failed) return;
     const root = { sessionId: session.id, generation: session.generation, eventId: item.sourceEventId, messageId: item.messageId ?? item.id };
     const key = JSON.stringify([ownerKey, root.eventId]);
-    const attempt = topicAttempts.current.get(key) ?? { operationId: crypto.randomUUID(), revision: partnerIdentity.partner.revision };
+    const attempt = topicAttempts.current.get(key) ?? { operationId: randomUuid(), revision: partnerIdentity.partner.revision };
     topicAttempts.current.set(key, attempt); setTopicAction({ owner: conversationOwner, messageId: item.id, failed: false });
     void controllerRef.current.ensurePartnerTopic(attempt.operationId, partnerIdentity.partner.id, attempt.revision, root).then(topic => {
       if (conversationOwnerRef.current !== conversationOwner) return;

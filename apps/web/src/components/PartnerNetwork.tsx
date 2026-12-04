@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create, equals } from "@bufbuild/protobuf";
@@ -177,7 +178,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
   const recents = useMemo(() => new wire.PartnerReactionRecents(journal.storage, recentScope, () => refreshReactions(n => n + 1),
     (key, update) => withLocalReceiptLock(window, key, update)), [journal.storage, recentScope]);
-  const reactions = useMemo(() => new wire.PartnerNetworkReactions(room?.selfId ?? "", () => crypto.randomUUID(), () => refreshReactions(n => n + 1), recents),
+  const reactions = useMemo(() => new wire.PartnerNetworkReactions(room?.selfId ?? "", () => randomUuid(), () => refreshReactions(n => n + 1), recents),
     [draftScope, room?.selfId, recents]);
   const [reactionPicker, setReactionPicker] = useState("");
   const [fullPicker, setFullPicker] = useState("");
@@ -226,7 +227,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const planCopy = wire.partnerGroupMessages(controller.state.effectiveLocale), planAttempt = useRef<{ fingerprint: string; request: wire.PlanPartnerNetworkRequest } | undefined>(undefined);
   const actPlan = async (action: string, plan: wire.PartnerNetworkPlan, position = 0, actorId = "") => {
     if (busy || !allowed) return; const fingerprint = JSON.stringify([action, plan.id, plan.revision.toString(), position, actorId]);
-    if (!planAttempt.current) planAttempt.current = { fingerprint, request: create(wire.PlanPartnerNetworkRequestSchema, { ...target, operationId: crypto.randomUUID(), action, planId: plan.id, expectedRevision: plan.revision, position, actorId }) };
+    if (!planAttempt.current) planAttempt.current = { fingerprint, request: create(wire.PlanPartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), action, planId: plan.id, expectedRevision: plan.revision, position, actorId }) };
     else if (planAttempt.current.request.planId !== plan.id || planAttempt.current.request.action !== action || planAttempt.current.request.position !== position || planAttempt.current.request.actorId !== actorId) return;
     setBusy(true); setError(undefined); try {
       await api.planPartnerNetwork(planAttempt.current.request, { signal: lifetime.current.signal });
@@ -275,7 +276,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const markVisible = () => {
     const element = list.current, through = messages.at(-1)?.sequence;
     if (!element || document.visibilityState === "hidden" || !document.hasFocus() || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= lastRead.current || !room) return;
-    lastRead.current = through; void api.managePartnerNetwork({ ...target, operationId: crypto.randomUUID(), action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: lifetime.current.signal }).catch(() => { lastRead.current = 0n; });
+    lastRead.current = through; void api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: lifetime.current.signal }).catch(() => { lastRead.current = 0n; });
   };
   const markRef = useRef(markVisible); markRef.current = markVisible;
   useEffect(() => {
@@ -305,7 +306,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [focusId, messages, snapshot]);
   const manage = async (action: string, actorId = "", value = "") => {
     if (!room || busy) return; setBusy(true); setError(undefined);
-    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : crypto.randomUUID(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
+    try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, ...(action === "stop" ? { threadRootId: thread } : {}) }, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted && result.room) {
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
         setSnapshot(previous => create(wire.PartnerNetworkSnapshotSchema, { ...(previous ?? create(wire.PartnerNetworkSnapshotSchema)), room: result.room }));
@@ -397,7 +398,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         mentionAllPartners: resolved.allPartners, forcePlan: source.forcePlan, quoteId: source.quoteId, threadRootId: thread, attachments: sentAttachments });
       const matching = [original, attempt.current].find(previous => previous && equals(wire.SendPartnerNetworkRequestSchema,
         previous, { ...request, operationId: previous.operationId }));
-      request.operationId = matching?.operationId ?? crypto.randomUUID();
+      request.operationId = matching?.operationId ?? randomUuid();
       attempt.current = request;
       const item: Pending = { request, createdAt: Date.now(), status: "queued" };
       const replaceRejected = original !== undefined && original.operationId !== request.operationId
@@ -421,7 +422,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     assertMediaCurrent();
     if (file.size < 1 || file.size > 100 * 1024 * 1024) throw new Error();
     const bytes = new Uint8Array(await file.arrayBuffer()); assertMediaCurrent();
-    const begun = await api.mediaPartnerNetwork({ ...target, action: "begin", operationId: crypto.randomUUID(), name: file.name, mediaType: file.type || "application/octet-stream", sizeBytes: BigInt(bytes.length) }, { signal: lifetime.current.signal }); assertMediaCurrent(); if (!begun.attachment) throw new Error();
+    const begun = await api.mediaPartnerNetwork({ ...target, action: "begin", operationId: randomUuid(), name: file.name, mediaType: file.type || "application/octet-stream", sizeBytes: BigInt(bytes.length) }, { signal: lifetime.current.signal }); assertMediaCurrent(); if (!begun.attachment) throw new Error();
     for (let offset = Number(begun.offset); offset < bytes.length;) { assertMediaCurrent(); const response = await api.mediaPartnerNetwork({ ...target, action: "write", mediaId: begun.attachment.id, offset: BigInt(offset), data: bytes.slice(offset, offset + 256 * 1024) }, { signal: lifetime.current.signal });
       assertMediaCurrent(); if (response.offset !== BigInt(Math.min(offset + 256 * 1024, bytes.length))) throw new Error(); offset = Number(response.offset); }
     return begun.attachment;
@@ -458,7 +459,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   };
   const followThread = async () => {
     if (!snapshot?.readerStateSupported || !thread || busy) return;
-    followAttempt.current ??= { id: crypto.randomUUID(), following: !snapshot.threadFollowing, through: snapshot.threadReadSequence };
+    followAttempt.current ??= { id: randomUuid(), following: !snapshot.threadFollowing, through: snapshot.threadReadSequence };
     const original = followAttempt.current; setBusy(true);
     try { await api.managePartnerNetwork({ ...target, operationId: original.id, action: "follow-thread", threadRootId: thread, following: original.following, throughSequence: original.through }, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { followAttempt.current = undefined; await read(); } }
@@ -593,12 +594,12 @@ function NetworkSettings({ api, target, room, partners, m, locale, busy, manage,
   const [nicknames, setNicknames] = useState<Record<string, string>>({});
   const lifetime = useRef(new AbortController()); useEffect(() => () => lifetime.current.abort(), []);
   const invite = async () => { if (inviting) return; const lifetimeMs = BigInt(expiry === "0" && !reusable ? "86400000" : expiry);
-    if (!inviteAttempt.current || inviteAttempt.current.reusable !== reusable || inviteAttempt.current.lifetimeMs !== lifetimeMs) inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema, { ...target, operationId: crypto.randomUUID(), expectedRevision: room.revision, reusable, lifetimeMs });
+    if (!inviteAttempt.current || inviteAttempt.current.reusable !== reusable || inviteAttempt.current.lifetimeMs !== lifetimeMs) inviteAttempt.current = create(wire.InvitePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, reusable, lifetimeMs });
     setInviting(true); setError(undefined); try { const result = await api.invitePartnerNetwork(inviteAttempt.current, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { setInvitation(result); inviteAttempt.current = undefined; revokeAttempt.current = undefined; } }
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };
   const revoke = async () => { if (inviting || !invitation?.link || !window.confirm(m.destructive)) return;
-    if (revokeAttempt.current?.value !== invitation.link.id) revokeAttempt.current = create(wire.ManagePartnerNetworkRequestSchema, { ...target, operationId: crypto.randomUUID(), expectedRevision: room.revision, action: "revoke-link", value: invitation.link.id });
+    if (revokeAttempt.current?.value !== invitation.link.id) revokeAttempt.current = create(wire.ManagePartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), expectedRevision: room.revision, action: "revoke-link", value: invitation.link.id });
     setInviting(true); setError(undefined); try { await api.managePartnerNetwork(revokeAttempt.current, { signal: lifetime.current.signal });
       if (!lifetime.current.signal.aborted) { setInvitation(previous => previous?.link ? create(wire.InvitePartnerNetworkResponseSchema, { ...previous, link: { ...previous.link, state: "revoked" } }) : previous); revokeAttempt.current = undefined; } }
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setInviting(false); } };

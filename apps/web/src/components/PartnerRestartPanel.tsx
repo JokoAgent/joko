@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useRef, useState, type JSX } from "react";
 import type { PartnerRestartResult, PartnerRestartView } from "@joko/contracts";
 import type { AppController } from "../controller.js";
@@ -81,7 +82,7 @@ export function PartnerRestartPanel({ controller, ownerKey, foreground, partner,
   };
   const restart = (): void => {
     if (!partner || !available || records.size > 0) return;
-    const id = crypto.randomUUID(); const selected = partner;
+    const id = randomUuid(); const selected = partner;
     act(async (signal) => {
       const controls = await current.current.controller.getPartnerRestartControls(selected.id, signal);
       if (!controls.available || controls.revision !== selected.revision) throw new Error("Refresh the Partner before restarting.");

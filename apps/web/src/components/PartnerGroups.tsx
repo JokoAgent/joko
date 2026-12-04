@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, FileText, FolderOpen, Paperclip, Plus, Send, Settings, Sparkles, Square, Users, X } from "lucide-react";
 import * as groupWire from "@joko/contracts";
@@ -314,7 +315,7 @@ function GroupComposer({ view, group, partners, controller, m, t, running, dropF
   ] : [];
   const activeIndex = candidates.length ? highlight % candidates.length : 0, pickerId = `partner-group-mentions-${group.id}`;
   const syncQuery = (value: string, caret: number) => { const found = findPartnerGroupMentionQuery(value, caret, group.members); setQuery(found ? { ...found, end: caret } : null); setHighlight(0); };
-  const addFiles = (incoming: readonly File[]) => { if (files.length + incoming.length > 20) { setFileError(m.attachmentsLimit); return; } setFileError(undefined); pending.current = undefined; setFiles(current => [...current, ...incoming.map(file => ({ file, id: crypto.randomUUID(), kind: file.type.startsWith("image/") ? "image" as const : "file" as const }))]); };
+  const addFiles = (incoming: readonly File[]) => { if (files.length + incoming.length > 20) { setFileError(m.attachmentsLimit); return; } setFileError(undefined); pending.current = undefined; setFiles(current => [...current, ...incoming.map(file => ({ file, id: randomUuid(), kind: file.type.startsWith("image/") ? "image" as const : "file" as const }))]); };
   useLayoutEffect(() => { dropFiles.current = disabled ? undefined : addFiles; return () => { dropFiles.current = undefined; }; });
   return <div className="partner-group-composer"><div className="partner-group-composer-frame">
     {division && <span className="partner-group-division-tag"><Users aria-hidden="true" />{m.divisionTag}<IconButton label={m.removeDivision} disabled={disabled} onClick={() => { setDivision(false); pending.current = undefined; editor.current?.focus(); }}><X /></IconButton></span>}

@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import type { Transport } from "@connectrpc/connect";
 import {
   PartnerDelegationStatus,
@@ -18,6 +18,21 @@ import { createOrchestratorGateway, mapSnapshot } from "./gateway.js";
 import * as contract from "@joko/contracts";
 
 describe("Partner gateway", () => {
+  it("verifies the original Partner image and constructs import actions over LAN HTTP", async () => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const image = { sha256: createHash("sha256").update(bytes).digest("hex"), mimeType: "image/png" as const, byteLength: bytes.length };
+    const gateway = connectedGateway(partnerTransport(method => method === "readPartnerAvatar"
+      ? { image: { ...image, byteLength: BigInt(bytes.length) }, content: bytes } : partnerResponse(method), []));
+    await gateway.connect();
+    vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+    try {
+      expect(gateway.partnerImportApi("saved-connection")).toBeDefined();
+      await expect(gateway.readPartnerAvatar("partner-one", 1n, image)).resolves.toBe("data:image/png;base64,AQIDBA==");
+    } finally {
+      gateway.disconnect();
+      vi.unstubAllGlobals();
+    }
+  });
   it("keeps the private-input switch independent of tool settings through generated owner requests", async () => {
     const requests: Array<{ method: string; input: any; signal?: AbortSignal }> = []; let inputHandoff: boolean | undefined;
     const gateway = connectedGateway(partnerTransport(method => {

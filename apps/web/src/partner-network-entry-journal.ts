@@ -1,5 +1,6 @@
 import type { PartnerNetworkOutboxStorage } from "@joko/contracts";
 import { withLocalReceiptLock } from "./local-state.js";
+import { randomUuid, sha256Hex } from "./web-crypto.js";
 
 interface EntryReceipt { readonly format: 1; readonly operationId: string; readonly confirmed: boolean; }
 
@@ -7,8 +8,8 @@ interface EntryReceipt { readonly format: 1; readonly operationId: string; reado
 export class PartnerNetworkEntryJournal {
   constructor(readonly storage: PartnerNetworkOutboxStorage, readonly owner: string) {}
   async #key(body: string): Promise<string> {
-    const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([this.owner, body]))));
-    return `joko.conversation-entry.v1:${[...bytes].map(value => value.toString(16).padStart(2, "0")).join("")}`;
+    const bytes = new TextEncoder().encode(JSON.stringify([this.owner, body]));
+    return `joko.conversation-entry.v1:${await sha256Hex(bytes.buffer)}`;
   }
   async #read(key: string): Promise<EntryReceipt | undefined> {
     const saved = await this.storage.getItem(key);
@@ -32,7 +33,7 @@ export class PartnerNetworkEntryJournal {
     return withLocalReceiptLock(window, key, async () => {
       const row = await this.#read(key);
       if (row && !row.confirmed) return row.operationId;
-      const operationId = crypto.randomUUID();
+      const operationId = randomUuid();
       await this.#save(key, { format: 1, operationId, confirmed: false });
       return operationId;
     });

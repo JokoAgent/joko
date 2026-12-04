@@ -15,6 +15,18 @@ it("retains unknown entry identity while storing only a digest and isolates the 
   await restarted.confirm(body, id); expect(await restarted.read(body)).toBeUndefined();
 });
 
+it("reopens the same receipt and prepares a fresh ID without secure-context crypto", async () => {
+  const disk = new Map<string, string>();
+  const storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => { disk.set(key, value); } };
+  const journal = new PartnerNetworkEntryJournal(storage, "paired-owner");
+  const original = await journal.prepare("original");
+  vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto) });
+  expect(await journal.prepare("original")).toBe(original);
+  const fresh = await journal.prepare("fresh");
+  expect(fresh).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u);
+  expect(await journal.prepare("fresh")).toBe(fresh);
+});
+
 it("accepts overlapping confirmations and preserves the next explicit group creation", async () => {
   const disk = new Map<string, string>();
   const storage = { getItem: (key: string) => disk.get(key) ?? null, setItem: (key: string, value: string) => disk.set(key, value) };

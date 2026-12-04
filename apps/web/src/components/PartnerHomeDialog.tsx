@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PermissionMode, PartnerHomeBusyAction, PartnerHomeMovePhase, partnerHomeMessages, partnerHomeDestinationKey,
   type ListPartnerHomeTargetsResponse, type PartnerHomeApi, type PartnerHomeDestination, type PartnerHomeMove, type PartnerHomeModelChoice } from "@joko/contracts";
@@ -52,7 +53,7 @@ export function PartnerHomeDialog({ api, partnerId, revision, inputHandoff = tru
   const submit = async () => {
     if (!catalog?.home?.identity || !target?.destination || !choice?.route || busy || selected === "" || model === "") return;
     setChanging(true); setError(false); const signal = new AbortController().signal;
-    try { const requestId = sent.current ?? crypto.randomUUID(); sent.current = requestId;
+    try { const requestId = sent.current ?? randomUuid(); sent.current = requestId;
       const value = await api.move({ requestId, expectedHome: catalog.home.identity, expectedPartnerRevision: { value: revision }, destination: target.destination,
         capabilities: { modelChain: [choice.route], permissionMode: permission, planMode: plan, inputHandoff }, busyAction, continueWhenSourceOffline: offline }, signal);
       if (alive.current) { setMove(value.move); if (value.move) sent.current = undefined; }

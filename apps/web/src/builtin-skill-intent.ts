@@ -1,3 +1,4 @@
+import { randomUuid } from "./web-crypto.js";
 import type { BuiltinSkillIntent, ComposerDraft, NewSessionLocalDraft, RuntimeCommandView, SessionResourceView } from "./model.js";
 import { emptyComposerDocument, normalizeComposerDocument } from "./composer-quote-document.js";
 import { applyPendingExtensionUse } from "./extension-use-handoff.js";
@@ -49,7 +50,7 @@ export async function resolveBuiltinSkillDraft(input: ComposerDraft, sessionId: 
   const owned = resources.filter(resource => resource.id === command.resourceId && resource.sessionId === sessionId && resource.kind === "skill"
     && BigInt(resource.runtimeGeneration) === generation && resource.discoveredRevision === command.builtinSkill!.revision);
   if (owned.length !== 1 || (input.inlineMentionRanges ?? []).some(range => range.from < invocation.length)) throw new Error("The built-in Skill's exact runtime owner changed. The original draft was preserved.");
-  const resource = owned[0]!, id = crypto.randomUUID();
+  const resource = owned[0]!, id = randomUuid();
   const { builtinSkillIntent: _, ...original } = input;
   return { ...original, mentions: [...input.mentions, { id, kind: "resource", reference: resource.id, label: invocation, token: invocation,
     discoveredRevision: resource.discoveredRevision, resourceVersion: resource.resourceVersion, runtimeGeneration: resource.runtimeGeneration }],

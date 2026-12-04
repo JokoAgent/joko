@@ -6710,7 +6710,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   partnerRoutineApi(partnerId: string, ownerKey: string) {
     const transport = this.requireTransport();
     return createPartnerRoutineApi({ rpc: createClient(PartnerRoutineService, transport), partnerId, ownerKey,
-      newRequestId: () => crypto.randomUUID(), assertCurrent: () => {
+      newRequestId: randomUuid, assertCurrent: () => {
         if (this.#transport !== transport || this.#abort?.signal.aborted) throw new GatewayError("Routine connection owner changed.");
       } });
   }
@@ -6721,18 +6721,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     };
     return createPartnerAutonomyApi({ rpc: createClient(PartnerService, transport), ownerKey, assertCurrent,
       nightlyLearning: partnerId => createPartnerNightlyLearningApi({
-        rpc: createClient(PartnerRoutineService, transport), partnerId, ownerKey, newRequestId: () => crypto.randomUUID(), assertCurrent
+        rpc: createClient(PartnerRoutineService, transport), partnerId, ownerKey, newRequestId: randomUuid, assertCurrent
       }) });
   }
   partnerMessagingApi(ownerKey: string) {
     const transport = this.requireTransport(), owner = this.#abort;
-    return createPartnerMessagingApi({ rpc: createClient(MessagingService, transport), ownerKey, newOperationId: () => crypto.randomUUID(), assertCurrent: signal => {
+    return createPartnerMessagingApi({ rpc: createClient(MessagingService, transport), ownerKey, newOperationId: randomUuid, assertCurrent: signal => {
       signal.throwIfAborted(); if (this.#transport !== transport || this.#abort !== owner || owner?.signal.aborted) throw new GatewayError('Message platform connection changed.');
     } });
   }
   partnerGroupApi(ownerKey: string) {
     const transport = this.requireTransport();
-    return createPartnerGroupApi({ rpc: createClient(PartnerGroupService, transport), ownerKey, newRequestId: () => crypto.randomUUID(), respond: async (interaction, decision, signal) => {
+    return createPartnerGroupApi({ rpc: createClient(PartnerGroupService, transport), ownerKey, newRequestId: randomUuid, respond: async (interaction, decision, signal) => {
       await this.submit({ case: "resolveInteraction", value: { interactionId: interaction.interactionId, interactionGeneration: interaction.generation,
         resolution: { connectionId: this.#profile?.id ?? "", decision } } }, false, [], signal);
     }, assertCurrent: () => {
@@ -7087,8 +7087,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   partnerImportApi(ownerKey: string) {
     const transport = this.requireTransport();
-    return createPartnerImportApi({ rpc: createClient(PartnerImportService, transport), ownerKey, controllerId: crypto.randomUUID(),
-      newRequestId: () => crypto.randomUUID(), assertCurrent: () => {
+    return createPartnerImportApi({ rpc: createClient(PartnerImportService, transport), ownerKey, controllerId: randomUuid(),
+      newRequestId: randomUuid, assertCurrent: () => {
         if (this.#transport !== transport || this.#abort?.signal.aborted) throw new GatewayError("Import connection owner changed.");
       } });
   }
@@ -9999,8 +9999,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       || actual.byteLength !== BigInt(image.byteLength) || response.content.length !== image.byteLength) {
       throw new GatewayError("The Partner image response belongs to another descriptor.");
     }
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(response.content).buffer)))
-      .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const digest = await sha256Hex(Uint8Array.from(response.content).buffer);
     scope.signal.throwIfAborted();
     if (digest !== image.sha256) throw new GatewayError("The Partner image failed content verification.");
     return `data:${image.mimeType};base64,${base64Encode(response.content)}`;
@@ -10174,7 +10173,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     action: "pause" | "resume" | "cancel", signal?: AbortSignal): Promise<import("@joko/contracts").PartnerSessionTaskView> {
     const scope = this.captureActionScope(signal), { partnerSessionTaskAction, projectPartnerSessionTask } = await import("@joko/contracts");
     if (task.partnerId !== partnerId) throw new GatewayError("The independent task belongs to another Partner.");
-    const response = await createClient(PartnerService, scope.transport).controlPartnerSessionTask({ requestId: crypto.randomUUID(), partnerId, taskId: task.id,
+    const response = await createClient(PartnerService, scope.transport).controlPartnerSessionTask({ requestId: randomUuid(), partnerId, taskId: task.id,
       expectedPartnerRevision: { value: partnerRevision }, expectedTaskRevision: { value: task.revision }, action: partnerSessionTaskAction(action) }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (!response.task || response.task.id !== task.id) throw new GatewayError("The task control response is inconsistent.");

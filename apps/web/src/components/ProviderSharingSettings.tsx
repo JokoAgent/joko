@@ -1,3 +1,4 @@
+import { randomUuid } from "../web-crypto.js";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type JSX } from "react";
 import { readRemoteModelAccess, toRemoteModelAccess, type ProviderSharingApi, type GetHostedAgentCatalogResponse, type ListProviderSharesResponse, type ProviderSharingPreview, type ProviderSharingRequest,
   type ProviderSharingOwned, type ProviderSharingMember } from "@joko/contracts";
@@ -51,14 +52,14 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
     finally { owner.writing = false; if (live(owner)) { setBusy(false); void read(true); } }
   };
   const createLink = (event: FormEvent) => { event.preventDefault(); if (!selected || !name.trim()) return;
-    void action(async signal => { const result = await api.createLink({ operationId: crypto.randomUUID(), backendId: selected.backendId, providerId: selected.providerId,
+    void action(async signal => { const result = await api.createLink({ operationId: randomUuid(), backendId: selected.backendId, providerId: selected.providerId,
       providerName: selected.displayName, owner: { name: name.trim() } }, signal); if (current.current?.lifetime.signal === signal) setIssued(result); }); };
   const inspect = (event: FormEvent) => { event.preventDefault(); setPreview(undefined); void action(async signal => {
     const result = await api.preview(link.trim(), signal); if (current.current?.lifetime.signal === signal) setPreview(result.preview); }); };
   const approve = (request: ProviderSharingRequest, allowed: boolean) => { if (allowed && !compared.has(request.requestId)) return;
-    void action(async signal => { await api.decide(crypto.randomUUID(), request.requestId, allowed, signal); setCompared(previous => { const next = new Set(previous); next.delete(request.requestId); return next; }); }); };
+    void action(async signal => { await api.decide(randomUuid(), request.requestId, allowed, signal); setCompared(previous => { const next = new Set(previous); next.delete(request.requestId); return next; }); }); };
   const member = (share: ProviderSharingOwned, row: ProviderSharingMember, kind: string) => void action(async signal => {
-    await api.member({ operationId: crypto.randomUUID(), shareId: share.shareId, memberId: row.memberId, generation: row.generation, action: kind }, signal); });
+    await api.member({ operationId: randomUuid(), shareId: share.shareId, memberId: row.memberId, generation: row.generation, action: kind }, signal); });
   const disabled = busy || loading;
   return <section className="provider-sharing-settings" aria-labelledby="provider-sharing-heading">
     <div className="settings-section-heading"><h3 id="provider-sharing-heading">{text.title}</h3><p>{text.body}</p></div>
@@ -94,22 +95,22 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
           <RemoteModelAccessEditor key={`${row.memberId}:${row.generation}`} member disabled={disabled} language={language}
             models={share.availableModels.flatMap(model => model.key ? [{ id: model.key.modelId, name: model.displayName || model.key.modelId }] : [])}
             selected={readRemoteModelAccess(row.modelAccess)} providerSelected={readRemoteModelAccess(share.providerModelAccess)}
-            onSave={models => action(async signal => { await api.modelAccess({ operationId: crypto.randomUUID(), shareId: share.shareId, memberId: row.memberId,
+            onSave={models => action(async signal => { await api.modelAccess({ operationId: randomUuid(), shareId: share.shareId, memberId: row.memberId,
               expectedRevision: share.revision, memberGeneration: row.generation, access: toRemoteModelAccess(models) }, signal); })} />
         </div>)}
         {share.reshares.map(row => <div className="provider-sharing-person" key={row.id}>
           <p>{text.reshare(share.members.find(member => member.memberId === row.memberId)?.person?.name ?? "", row.person?.name ?? "")}</p><Pill>{text.state(row.state)}</Pill>
-          <div className="settings-actions"><Button tone="primary" disabled={disabled || row.state === "approved"} onClick={() => void action(async signal => { await api.reshare(crypto.randomUUID(), row.id, true, signal); })}>{text.approve}</Button>
-            <Button disabled={disabled || row.state === "rejected"} onClick={() => void action(async signal => { await api.reshare(crypto.randomUUID(), row.id, false, signal); })}>{text.reject}</Button></div>
+          <div className="settings-actions"><Button tone="primary" disabled={disabled || row.state === "approved"} onClick={() => void action(async signal => { await api.reshare(randomUuid(), row.id, true, signal); })}>{text.approve}</Button>
+            <Button disabled={disabled || row.state === "rejected"} onClick={() => void action(async signal => { await api.reshare(randomUuid(), row.id, false, signal); })}>{text.reject}</Button></div>
         </div>)}
         {!share.requests.length && !share.members.length && !share.reshares.length && <p>{text.noMembers}</p>}
         <div className="provider-sharing-person">
           <label><input type="checkbox" checked={share.visibility?.quota === true} disabled={disabled} onChange={event => {
-            const quota = event.target.checked; void action(async signal => { await api.visibility({ operationId: crypto.randomUUID(), shareId: share.shareId,
+            const quota = event.target.checked; void action(async signal => { await api.visibility({ operationId: randomUuid(), shareId: share.shareId,
               expectedRevision: share.revision, visibility: { quota, usage: share.visibility?.usage ?? false } }, signal); });
           }} />{language?.startsWith("zh") ? "允许成员查看账户额度" : "Allow members to view account quota"}</label>
           <label><input type="checkbox" checked={share.visibility?.usage === true} disabled={disabled} onChange={event => {
-            const usage = event.target.checked; void action(async signal => { await api.visibility({ operationId: crypto.randomUUID(), shareId: share.shareId,
+            const usage = event.target.checked; void action(async signal => { await api.visibility({ operationId: randomUuid(), shareId: share.shareId,
               expectedRevision: share.revision, visibility: { quota: share.visibility?.quota ?? false, usage } }, signal); });
           }} />{language?.startsWith("zh") ? "允许成员查看自己的使用明细" : "Allow members to view their own usage details"}</label>
         </div>
@@ -120,21 +121,21 @@ function ProviderSharingPanel({ api, nodeKey, nodeName, catalog, language, initi
         {preview && <div><h4>{preview.providerName}</h4><p>{text.from(preview.owner?.name ?? "", preview.hostServerId)}</p><Pill>{text.state(preview.state)}</Pill>
           <label>{text.name}<input value={name} maxLength={200} onChange={event => setName(event.target.value)} disabled={busy} autoComplete="name" /></label>
           <p>{text.applicationRule}</p><Button tone="primary" disabled={disabled || !name.trim() || preview.state !== "unused" || Number(preview.expiresAtMs) <= now} onClick={() => void action(async signal => {
-            await api.apply({ operationId: crypto.randomUUID(), link: link.trim(), person: { name: name.trim() } }, signal);
+            await api.apply({ operationId: randomUuid(), link: link.trim(), person: { name: name.trim() } }, signal);
             if (current.current?.lifetime.signal === signal) { setLink(""); setPreview(undefined); }
           })}>{text.apply}</Button></div>}
       </form>
       {value?.intents.filter(intent => intent.status !== "approved").map(intent => <article className="settings-card" key={intent.operationId}>
         <h4>{intent.preview?.providerName}</h4><Pill>{text.state(intent.status)}</Pill>
         {intent.request?.pairingCode && <><p>{text.compare}</p><output className="provider-sharing-code" aria-label={text.code}>{intent.request.pairingCode}</output></>}
-        {intent.status === "pending" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.withdraw(crypto.randomUUID(), intent.operationId, signal); })}>{text.withdraw}</Button>}
+        {intent.status === "pending" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.withdraw(randomUuid(), intent.operationId, signal); })}>{text.withdraw}</Button>}
         {intent.status === "unknown" && <p>{text.unknown}</p>}
       </article>)}
       {value?.received.map(row => <article className="settings-card" key={row.joinId}><h4>{row.providerName}</h4><p>{text.from(row.owner?.name ?? "", row.hostServerId)}</p>
         <Pill>{text.state(row.state)}</Pill>{row.state === "active" && <p>{text.models(row.models.length)}</p>}
         <ProviderSharingInsights key={`${row.joinId}:${row.generation}:${row.accessRevision}:${row.state}`} api={api} joinId={row.joinId} language={language}
           disabled={row.state === "removed" || row.state === "paused"} />
-        {row.state !== "removed" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.leave(crypto.randomUUID(), row.joinId, signal); })}>{text.leave}</Button>}
+        {row.state !== "removed" && <Button disabled={disabled} onClick={() => void action(async signal => { await api.leave(randomUuid(), row.joinId, signal); })}>{text.leave}</Button>}
       </article>)}
     </div>}
   </section>;
