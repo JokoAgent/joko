@@ -558,6 +558,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/application.test.ts -t 'dismisses old interactions before probing|reports a stale startup interaction'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'keeps the original Backend waiter when an outer transaction rolls back'
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/operational-store.test.ts -t 'open interaction.*restart|startup recovery when an open interaction'
       - name: Verify task scope and ownership for Computer, Document, LSP and ADB
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
