@@ -62,6 +62,10 @@ const DEDICATED_HARDWARE_SDK_DIRECTORY_DIGEST_DOMAIN = "joko-dedicated-hardware-
 const AUDITED_ELECTRON_VERSION = "43.6.0";
 const AUDITED_ELECTRON_MODULES_ABI = 148;
 const AUDITED_NODE_API_VERSION = 10;
+const PREPARED_LINKSPAN_RESOURCES = Object.freeze(["linkspan-helper", "linkspan-runtime"].map(name => Object.freeze({
+  from: `dist/orchestrator-runtime/dist/${name}`,
+  to: `orchestrator-runtime/dist/${name}`
+})));
 
 // Deliberately empty until an exact artifact has independent installation and
 // redistribution approval. A self-authored lock is not proof of that grant.
@@ -95,7 +99,7 @@ module.exports = async function auditPackaged(context) {
     : resolve(context.appOutDir, "resources");
   const applicationRoot = resolve(resourcesRoot, "app");
   const runtimeRoot = resolve(resourcesRoot, "orchestrator-runtime");
-  await copyPreparedLinkspanRuntimes(context.packager.projectDir, runtimeRoot);
+  await copyPreparedLinkspanRuntimes(context.packager.projectDir, resourcesRoot);
   const nativeVoiceShortcutRoot = resolve(resourcesRoot, "native-voice-shortcut");
   buildNativeGamepad({
     platform: context.electronPlatformName,
@@ -317,16 +321,16 @@ async function auditDedicatedHardwareSdkDirectory(
 // electron-builder's Windows resource transformer signs every copied .exe by
 // default. Copy the prepared SDK and helpers after that pass so their provider
 // receipts continue to name the same bytes across packaging and startup.
-async function copyPreparedLinkspanRuntimes(projectDir, runtimeRoot) {
-  for (const name of ["linkspan-helper", "linkspan-runtime"]) {
-    const source = resolve(projectDir, "dist", "orchestrator-runtime", "dist", name);
+async function copyPreparedLinkspanRuntimes(projectDir, resourcesRoot) {
+  for (const { from, to } of PREPARED_LINKSPAN_RESOURCES) {
+    const source = resolve(projectDir, from);
     try { await lstat(source); }
     catch (error) {
       if (error.code === "ENOENT") continue;
       throw error;
     }
     await auditRegularDistributionTree(source, "prepared Linkspan runtime", { forbidSourceDirectories: false });
-    const destination = join(runtimeRoot, "dist", name);
+    const destination = resolve(resourcesRoot, to);
     await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
   }
 }
@@ -387,6 +391,8 @@ module.exports.auditNativeGamepad = auditNativeGamepad;
 module.exports.auditNativeMenuBar = auditNativeMenuBar;
 module.exports.auditNativeTrackpad = auditNativeTrackpad;
 module.exports.auditDesktopLinkspanRuntime = auditDesktopLinkspanRuntime;
+module.exports.preparedLinkspanResources = PREPARED_LINKSPAN_RESOURCES;
+module.exports.copyPreparedLinkspanRuntimes = copyPreparedLinkspanRuntimes;
 module.exports.createDedicatedHardwareSdkDirectoryIntegrity = createDedicatedHardwareSdkDirectoryIntegrity;
 module.exports.createDedicatedHardwareSdkManifestIntegrity = createDedicatedHardwareSdkManifestIntegrity;
 module.exports.dedicatedHardwareSdkHandshakeBytes = dedicatedHardwareSdkHandshakeBytes;

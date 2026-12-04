@@ -113,18 +113,37 @@ it('keeps the explicit trusted test executable override and rejects invalid sele
   expect(spawnChild.mock.calls[0]?.[0]).toBe(process.execPath);
 });
 
-it('preserves the selected Node and both licenses through the exact Desktop runtime filter', async () => {
+it('preserves the selected Node and both licenses through the Desktop builder and audited copy', async () => {
   const layout = fixture();
   const config = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { extraResources: { to: string; filter: string[] }[] };
   const filter = config.extraResources.find(resource => resource.to === 'orchestrator-runtime')!.filter;
-  const { matchesBuilderFileSet } = await import(new URL('../scripts/smoke-packaged-helpers.mjs', import.meta.url).href) as {
+  const { matchesBuilderFileSet, compareConfiguredExtraResourceMirrors } = await import(new URL('../scripts/smoke-packaged-helpers.mjs', import.meta.url).href) as {
     matchesBuilderFileSet(path: string, patterns: readonly string[]): boolean;
+    compareConfiguredExtraResourceMirrors(input: { applicationRoot: string; artifactResourcesRoot: string;
+      extraResources: readonly { from: string; to: string; filter: readonly string[] }[] }): {
+      missing: readonly string[]; unexpected: readonly string[]; changed: readonly string[];
+    };
   };
+  const { copyPreparedLinkspanRuntimes } = await import(new URL('../scripts/audit-packaged.cjs', import.meta.url).href) as {
+    copyPreparedLinkspanRuntimes(projectDir: string, resourcesRoot: string): Promise<void>;
+  };
+  const project = resolve(layout.directory, 'project');
+  const staged = resolve(project, 'dist/orchestrator-runtime');
+  cpSync(layout.orchestrator, staged, { recursive: true });
   const destination = resolve(layout.directory, 'packaged/orchestrator-runtime');
-  cpSync(layout.orchestrator, destination, { recursive: true, filter: path => lstatSync(path).isDirectory()
-    || matchesBuilderFileSet(relative(layout.orchestrator, path).replaceAll('\\', '/'), filter) });
+  cpSync(staged, destination, { recursive: true, filter: path => lstatSync(path).isDirectory()
+    || matchesBuilderFileSet(relative(staged, path).replaceAll('\\', '/'), filter) });
+  expect(existsSync(resolve(destination, 'dist/linkspan-runtime/selected.json'))).toBe(false);
+  await copyPreparedLinkspanRuntimes(project, dirname(destination));
   await expect(resolveManagedOrchestratorExecutable(resolve(destination, 'dist/main.js'))).resolves.toBe(resolve(destination, relative(layout.orchestrator, layout.executable)));
   expect(existsSync(resolve(destination, 'dist/linkspan-runtime', layout.sdkDirectory, 'LICENSE.pinggy-sdk'))).toBe(true);
+  expect(existsSync(resolve(destination, 'dist/linkspan-runtime', layout.nodeDirectory, 'LICENSE'))).toBe(true);
+  const compare = () => compareConfiguredExtraResourceMirrors({ applicationRoot: project, artifactResourcesRoot: dirname(destination),
+    extraResources: [{ from: 'dist/orchestrator-runtime', to: 'orchestrator-runtime', filter }] });
+  expect(compare()).toEqual({ missing: [], unexpected: [], changed: [] });
+  const nodeLicense = `orchestrator-runtime/dist/linkspan-runtime/${layout.nodeDirectory}/LICENSE`;
+  writeFileSync(resolve(dirname(destination), nodeLicense), 'Changed license');
+  expect(compare().changed).toEqual([nodeLicense]);
 });
 
 const preparedEntry = process.env.JOKO_DESKTOP_PINGGY_PREPARED_ENTRY?.trim();
