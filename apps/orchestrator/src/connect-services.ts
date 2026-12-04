@@ -696,8 +696,6 @@ export interface ConnectServiceDependencies {
   readonly providerLoginEvidence: Map<string, BackendProviderAuthenticationEvidence>;
   readonly backendProviderLoginFlows: Map<string, BackendProviderLoginFlow>;
   readonly backendProviderLoginTails: Map<string, Promise<void>>;
-  readonly diagnosticsArtifacts: Map<string, string>;
-  readonly browserTransferOperations: Map<string, string>;
   readonly nativeMemoryStatuses: Map<string, NativeMemoryStatusObservation>;
   readonly nativeMemoryStatusEpochs: Map<string, bigint>;
   readonly managedWorkspaceRoot?: string;
@@ -1412,8 +1410,6 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const providerLoginEvidence = new Map<string, BackendProviderAuthenticationEvidence>();
   const backendProviderLoginFlows = new Map<string, BackendProviderLoginFlow>();
   const backendProviderLoginTails = new Map<string, Promise<void>>();
-  const diagnosticsArtifacts = new Map<string, string>();
-  const browserTransferOperations = new Map<string, string>();
   const nativeMemoryStatuses = new Map<string, NativeMemoryStatusObservation>();
   const nativeMemoryStatusEpochs = new Map<string, bigint>();
   const projectAutomations = new ProjectAutomationConfigController({ store: application.store });
@@ -1556,8 +1552,6 @@ export function createConnectServices(application: OrchestratorApplication, proj
     providerLoginEvidence,
     backendProviderLoginFlows,
     backendProviderLoginTails,
-    diagnosticsArtifacts,
-    browserTransferOperations,
     nativeMemoryStatuses,
     nativeMemoryStatusEpochs,
     ...(application.config.dataDirectory === undefined ? {} : { managedWorkspaceRoot: join(application.config.dataDirectory, "managed-workspaces") }),
@@ -4960,7 +4954,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
             connectionId: connection.id,
             answer
           });
-        dependencies.providerLoginEvidence.set(submitted.opaqueFlowId, authenticationEvidence);
+        rememberProviderLoginEvidence(dependencies, submitted.opaqueFlowId, authenticationEvidence);
         if (submitted.state === "completed") {
           dependencies.sessionHost.reconcileBackendProviderAuthentication(
             dependencies.providers!.nativeAuthenticationBackendId,
@@ -7919,9 +7913,6 @@ function operationResult(
           payload = { case: "providerLogin", value: mapProviderLoginFlow(outcome.entityId!, current) };
         } else if (outcome.providerLogin !== undefined) {
           payload = { case: "providerLogin", value: mapPersistedProviderLoginFlow(outcome.providerLogin) };
-        } else {
-          const item = dependencies.providerLoginFlows.get(outcome.entityId);
-          if (item !== undefined) payload = { case: "providerLogin", value: mapProviderLoginFlow(outcome.entityId, item) };
         }
         break;
       }
@@ -7958,13 +7949,12 @@ function operationResult(
         break;
       }
       case "diagnosticsBundle": {
-        const artifactId = dependencies.diagnosticsArtifacts.get(outcome.entityId) ?? outcome.entityId;
-        payload = { case: "diagnosticsBundle", value: toProtoArtifact(dependencies.store.getArtifact(artifactId)) };
+        payload = { case: "diagnosticsBundle", value: toProtoArtifact(dependencies.store.getArtifact(outcome.entityId)) };
         break;
       }
       case "browserTransfer": {
         const transfer = outcome.browserTransferBinaryBase64 === undefined
-          ? dependencies.browserTransfers?.get(dependencies.browserTransferOperations.get(outcome.entityId) ?? outcome.entityId)
+          ? dependencies.browserTransfers?.get(outcome.entityId)
           : fromBinary(contract.BrowserTransferSchema, Buffer.from(outcome.browserTransferBinaryBase64, "base64"));
         if (transfer !== undefined) payload = { case: "browserTransfer", value: transfer };
         break;
@@ -12188,11 +12178,22 @@ function currentProviderLoginFlow(
   dependencies: ConnectServiceDependencies,
   loginFlowId: string
 ): NativeProviderLoginFlow | PiProviderAuthFlowRecord | BackendProviderLoginFlow | undefined {
-  const backendFlow = dependencies.backendProviderLoginFlows.get(loginFlowId);
-  if (backendFlow !== undefined) return backendFlow;
-  const projected = dependencies.providerLoginFlows.get(loginFlowId);
-  const nativeFlowId = projected?.opaqueFlowId ?? loginFlowId;
-  return dependencies.providerAuth?.getFlow(nativeFlowId) ?? projected;
+  return dependencies.backendProviderLoginFlows.get(loginFlowId)
+    ?? dependencies.providerAuth?.getFlow(loginFlowId)
+    ?? dependencies.providerLoginFlows.get(loginFlowId);
+}
+
+/** Native flows already have a bounded owner. Keep its process-local proof
+ * only while that same supervisor can still observe the original flow. */
+function rememberProviderLoginEvidence(dependencies: ConnectServiceDependencies, flowId: string,
+  evidence: BackendProviderAuthenticationEvidence): void {
+  const supervisor = dependencies.providerAuth;
+  if (supervisor === undefined) return;
+  const retained = new Set(supervisor.listFlows().map(flow => flow.opaqueFlowId));
+  for (const id of dependencies.providerLoginEvidence.keys()) {
+    if (!retained.has(id)) dependencies.providerLoginEvidence.delete(id);
+  }
+  if (retained.has(flowId)) dependencies.providerLoginEvidence.set(flowId, evidence);
 }
 
 function requireProviderAuth(dependencies: ConnectServiceDependencies): PiProviderAuthSupervisor {
@@ -12207,8 +12208,7 @@ function requireCurrentProviderLoginFlow(
   loginFlowId: string
 ): PiProviderAuthFlowRecord {
   const supervisor = requireProviderAuth(dependencies);
-  const projected = dependencies.providerLoginFlows.get(loginFlowId);
-  const flow = supervisor.getFlow(projected?.opaqueFlowId ?? loginFlowId);
+  const flow = supervisor.getFlow(loginFlowId);
   if (flow === undefined) throw new ConnectError("Provider login flow not found.", Code.NotFound);
   return flow;
 }
@@ -18804,7 +18804,10 @@ async function dispatchMutation(
             return { accepted: true, resultCase: "target", entityId: existing.descriptor.id } satisfies OperationOutcome;
           }
         });
-        if (execution.operation.status === "completed") dependencies.workspaceService.unregister(workspaceId);
+        if (execution.operation.status === "completed") {
+          host.retireDeletedTargetResourceCatalog(existing.descriptor.backendId, existing.descriptor.id);
+          dependencies.workspaceService.unregister(workspaceId);
+        }
         return presented(execution);
       });
     }
@@ -23229,8 +23232,16 @@ async function dispatchMutation(
               providerId
             );
             flow = await dependencies.providers.beginLogin(providerId, method);
-            dependencies.providerLoginFlows.set(flow.opaqueFlowId, flow);
-            dependencies.providerLoginEvidence.set(flow.opaqueFlowId, authenticationEvidence);
+            if (dependencies.providerAuth?.getFlow(flow.opaqueFlowId) === undefined) {
+              const projected = dependencies.providerLoginFlows;
+              projected.delete(flow.opaqueFlowId);
+              projected.set(flow.opaqueFlowId, flow);
+              if (projected.size > BACKEND_PROVIDER_LOGIN_FLOW_LIMIT) {
+                const oldest = projected.keys().next();
+                if (!oldest.done) projected.delete(oldest.value);
+              }
+            }
+            rememberProviderLoginEvidence(dependencies, flow.opaqueFlowId, authenticationEvidence);
           },
           commit: () => {
             if (flow === undefined) throw new Error("Provider login effect completed without a flow.");
@@ -23501,7 +23512,6 @@ async function dispatchMutation(
           diagnosticIds: payload.value.diagnosticIds
           });
           artifactId = artifact.id;
-          dependencies.diagnosticsArtifacts.set(operationId, artifact.id);
         },
         commit: () => {
           if (artifactId === undefined) throw new Error("Diagnostics effect completed without an Artifact.");
@@ -23571,7 +23581,6 @@ async function dispatchMutation(
             ...(humanTakeover === undefined ? {} : { humanTakeover })
           });
           assertEffectCurrent();
-          dependencies.browserTransferOperations.set(operationId, transfer.browserTransferId);
         },
         commit: () => {
           if (transfer === undefined) throw new Error("Browser upload effect completed without a transfer.");

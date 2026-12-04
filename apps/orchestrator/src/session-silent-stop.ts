@@ -66,6 +66,11 @@ export class SessionSilentStop {
     state?.pending?.abort.abort();
   }
 
+  retireSession(sessionId: string): void {
+    this.cancel(sessionId);
+    this.#sessions.delete(sessionId);
+  }
+
   dispose(): void {
     for (const state of this.#sessions.values()) state.pending?.abort.abort();
     this.#sessions.clear();

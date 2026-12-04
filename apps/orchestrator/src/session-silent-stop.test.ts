@@ -56,3 +56,21 @@ it("fences an observed native completion before asynchronous history and usage r
   guard.forget("task", current);
   expect(guard.stopObserved("task", "second")).toBe(false);
 });
+
+it("releases retired task budgets and supersedes only the original pending continuation", async () => {
+  const guard = new SessionSilentStop(() => true, () => 10_000, signal =>
+    new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })));
+  guard.userInput("active");
+  const active = guard.observe("active", "run")!;
+  for (let index = 0; index < 200; index += 1) {
+    const task = `settled-${index}`;
+    guard.userInput(task);
+    const observed = guard.observe(task, "run")!;
+    const decision = guard.decide(task, "run", () => true);
+    guard.retireSession(task);
+    expect(observed.superseded).toBe(true);
+    expect(await decision).toEqual({ action: "skip" });
+    expect(await guard.decide(task, "run", () => true)).toEqual({ action: "skip" });
+  }
+  expect(active.superseded).toBe(false);
+});
