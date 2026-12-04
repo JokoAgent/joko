@@ -496,24 +496,43 @@ class Ssh2AgentAuthConnection implements AgentAuthConnection {
   private async openProcess(request: RemoteProcessStartRequest): Promise<RemoteProcessHandle> {
     this.assertOpen();
     const command = processCommand(request);
-    if (request.signal?.aborted === true) throw abortedError();
+    const signal = request.signal;
+    if (signal?.aborted === true) throw abortedError();
     return new Promise<RemoteProcessHandle>((resolve, reject) => {
-      const fail = (): void => reject(new RemoteSshError(
+      let pending = true;
+      const finish = (): boolean => {
+        if (!pending) return false;
+        pending = false;
+        signal?.removeEventListener("abort", onAbort);
+        return true;
+      };
+      const onAbort = (): void => { if (finish()) reject(abortedError()); };
+      const failure = (): RemoteSshError => new RemoteSshError(
         "EXECUTION_FAILED",
         "The remote process could not be started safely.",
         true
-      ));
+      );
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
         this.#client.exec(command, (error, stream) => {
-          if (error || stream === undefined) {
-            fail();
+          if (!finish()) {
+            closeChannel(stream);
             return;
           }
-          const handle = new Ssh2RemoteProcessHandle(stream, request.signal);
-          resolve(handle);
+          if (error || stream === undefined) {
+            closeChannel(stream);
+            reject(failure());
+            return;
+          }
+          if (signal?.aborted === true) {
+            closeChannel(stream);
+            reject(abortedError());
+            return;
+          }
+          resolve(new Ssh2RemoteProcessHandle(stream, signal));
         });
       } catch {
-        fail();
+        if (finish()) reject(failure());
       }
     });
   }
@@ -742,6 +761,7 @@ class Ssh2RemoteProcessHandle extends EventEmitter implements RemoteProcessHandl
       signal?.removeEventListener("abort", onAbort);
       this.finish();
     });
+    if (signal?.aborted === true) onAbort();
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {

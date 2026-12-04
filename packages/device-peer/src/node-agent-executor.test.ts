@@ -185,6 +185,19 @@ describe("Node Device peer recent project ownership", () => {
     expect(stages.at(-1)).toBe("executor_remote_desktop_retirement_completed");
   });
 
+  it("clears the original retirement deadline when resources settle promptly", async () => {
+    const root = await testRoot();
+    vi.useFakeTimers();
+    const stages: string[] = [];
+    const executor = new NodeDevicePeerAgentExecutor({
+      recentDirectoriesPath: join(root, "recent.json"), observeRetirement: stage => { stages.push(stage); }
+    });
+    await executor.retire();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(stages).not.toContain("executor_resource_deadline_fired");
+  });
+
   it("credentials admit authenticated controller and preserve the signal without a media lease", async () => {
     const root = await testRoot(); const fixture = remoteDesktopHost();
     const executor = new NodeDevicePeerAgentExecutor({ recentDirectoriesPath: join(root, "credentials.json"), remoteDesktop: fixture.port });

@@ -348,30 +348,31 @@ export class NodeDevicePeerAgentExecutor {
     for (const socket of this.#activeForwards.values()) socket.destroy();
     for (const socket of this.#reverseConnections.values()) socket.destroy();
     this.#retirementProgress("executor_resources_started");
-    await Promise.race([
-      Promise.allSettled([
-        ...terminals.map((terminal) => this.#retireResource("terminal", () => terminal.kill())),
-        ...(this.#remoteDesktop === undefined
-          ? []
-          : [Promise.resolve().then(() => this.#retireResource("remote_desktop", () => this.#remoteDesktop!.retire()))]),
-        ...listeners.map((listener) => this.#retireResource("listener", async () => {
-          for (const key of listener.connections) this.#reverseConnections.get(key)?.destroy();
-          await closeServer(listener.server);
-          await Promise.allSettled([...listener.pumps]);
-        })),
-        ...(this.#nativeAgents === undefined ? []
-          : [Promise.resolve().then(() => this.#retireResource("native_agents", () => this.#nativeAgents!.retire()))])
-      ]),
-      new Promise<void>((resolveTimeout) => {
+    const resources = Promise.allSettled([
+      ...terminals.map((terminal) => this.#retireResource("terminal", () => terminal.kill())),
+      ...(this.#remoteDesktop === undefined
+        ? []
+        : [Promise.resolve().then(() => this.#retireResource("remote_desktop", () => this.#remoteDesktop!.retire()))]),
+      ...listeners.map((listener) => this.#retireResource("listener", async () => {
+        for (const key of listener.connections) this.#reverseConnections.get(key)?.destroy();
+        await closeServer(listener.server);
+        await Promise.allSettled([...listener.pumps]);
+      })),
+      ...(this.#nativeAgents === undefined ? []
+        : [Promise.resolve().then(() => this.#retireResource("native_agents", () => this.#nativeAgents!.retire()))])
+    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([resources, new Promise<void>((resolveTimeout) => {
         this.#retirementProgress("executor_resource_deadline_installing");
-        const timer = setTimeout(() => {
+        timer = setTimeout(() => {
           this.#retirementProgress("executor_resource_deadline_fired");
           resolveTimeout();
         }, RESOURCE_RETIRE_TIMEOUT_MS);
         this.#retirementProgress("executor_resource_deadline_installed");
         this.#retirementProgress(timer.hasRef() ? "executor_resource_deadline_ref" : "executor_resource_deadline_unref");
-      })
-    ]);
+      })]);
+    } finally { clearTimeout(timer); }
     this.#retirementProgress("executor_resources_completed");
     for (const process of this.#activeProcesses.values()) process.kill("SIGKILL");
     this.#activeProcesses.clear();
@@ -3501,8 +3502,10 @@ function exactKeys(value: Record<string, unknown>, expected: readonly string[]):
 }
 
 async function settleValueWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<T | undefined> {
-  return Promise.race([
-    promise,
-    new Promise<undefined>((resolveTimeout) => setTimeout(() => resolveTimeout(undefined), timeoutMs))
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<undefined>((resolveTimeout) => {
+      timer = setTimeout(() => resolveTimeout(undefined), timeoutMs);
+    })]);
+  } finally { clearTimeout(timer); }
 }
