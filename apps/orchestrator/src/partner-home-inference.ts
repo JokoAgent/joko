@@ -13,6 +13,10 @@ const KEYS = ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "PI_SKIP_VER
   "JOKO_PI_MCP_TOKEN", "JOKO_PI_SUBAGENT_PRODUCT_SESSION_ID", "JOKO_PI_SUBAGENT_RUN_ROOT", "JOKO_PI_SUBAGENT_NODE_EXECUTABLE"] as const;
 const MODEL_KEYS = ["id", "name", "api", "reasoning", "input", "cost", "contextWindow", "maxTokens", "thinkingLevelMap"];
 
+export class PartnerHomeInferenceError extends Error {
+  constructor(readonly status: 400 | 401 | 502 | 504, message: string) { super(message); }
+}
+
 /** Runtime capability authorization crosses the peer; source Provider keys and native login never do. */
 export class PartnerHomeInference {
   constructor(private readonly options: { readonly store: OperationalStore; readonly providers: ProviderCatalogManager;
@@ -66,20 +70,27 @@ export class PartnerHomeInference {
   async request(input: { readonly authorization: string | undefined; readonly generation: number; readonly sessionId: string;
     readonly providerId: string; readonly path: string; readonly body: unknown; readonly headers: Readonly<Record<string, string | string[] | undefined>>;
     readonly signal: AbortSignal }): Promise<Response> {
-    const session = this.options.store.getSession(input.sessionId).descriptor;
-    if (!this.options.isHome(session.targetId) || session.remoteWorkspace?.kind !== "device_peer") throw new Error("Partner inference owner is unavailable.");
-    const authority = this.options.router.captureBridgeProductScope({ authorization: input.authorization, generation: input.generation,
-      sessionId: session.id, targetId: session.targetId });
-    if (!input.body || typeof input.body !== "object" || Array.isArray(input.body)) throw new Error("Invalid inference request.");
+    const authorize = <T>(operation: () => T): T => {
+      try { return operation(); }
+      catch { throw new PartnerHomeInferenceError(401, "Partner inference authorization or generation is invalid."); }
+    };
+    const session = authorize(() => this.options.store.getSession(input.sessionId).descriptor);
+    if (!this.options.isHome(session.targetId) || session.remoteWorkspace?.kind !== "device_peer") throw new PartnerHomeInferenceError(401, "Partner inference owner is unavailable.");
+    const authority = authorize(() => this.options.router.captureBridgeProductScope({ authorization: input.authorization, generation: input.generation,
+      sessionId: session.id, targetId: session.targetId }));
+    if (!input.body || typeof input.body !== "object" || Array.isArray(input.body)) throw new PartnerHomeInferenceError(400, "Invalid inference request.");
     const body = input.body as Record<string, unknown>;
+    const model = body.model;
+    if (typeof model !== "string" || model === "") throw new PartnerHomeInferenceError(400, "The inference request requires a model.");
     // The managed model catalog also authorizes configured subagent and fallback routes for this exact active turn.
-    if (typeof body.model !== "string" || !this.available(session.backendId, input.providerId, body.model)
-      || !this.options.store.listRuns({ sessionId: session.id, activeOnly: true, limit: 1 }).length) throw new Error("No current Partner turn owns this model request.");
-    const route = this.options.providers.resolveInferenceRoute(session.backendId, input.providerId, body.model);
-    if (!route || !validPath(route.api, input.path)) throw new Error("The selected model route is unavailable.");
+    if (!this.available(session.backendId, input.providerId, model)
+      || !this.options.store.listRuns({ sessionId: session.id, activeOnly: true, limit: 1 }).length) throw new PartnerHomeInferenceError(401, "No current Partner turn owns this model request.");
+    const route = this.options.providers.resolveInferenceRoute(session.backendId, input.providerId, model);
+    if (!route) throw new PartnerHomeInferenceError(401, "The selected model route is unavailable.");
+    if (!validPath(route.api, input.path)) throw new PartnerHomeInferenceError(400, "The inference request path is invalid.");
     const revision = route.generationId;
-    const assertCurrent = () => { input.signal.throwIfAborted(); authority.assertCurrent();
-      if (this.options.providers.describeInferenceRoute(session.backendId, input.providerId, body.model as string)?.generationId !== revision) throw new Error("Model route changed."); };
+    const assertCurrent = () => { input.signal.throwIfAborted(); authorize(() => authority.assertCurrent());
+      if (this.options.providers.describeInferenceRoute(session.backendId, input.providerId, model)?.generationId !== revision) throw new PartnerHomeInferenceError(401, "Model route changed."); };
     assertCurrent();
     const base = new URL(route.baseUrl.endsWith("/") ? route.baseUrl : `${route.baseUrl}/`);
     const suffix = input.path.endsWith("/compact") ? "/compact" : input.path.endsWith("/count_tokens") ? "/count_tokens" : "";
@@ -91,8 +102,16 @@ export class PartnerHomeInference {
     for (const name of ["anthropic-version", "anthropic-beta", "openai-beta"]) { const value = input.headers[name]; if (typeof value === "string") headers.set(name, value); }
     for (const [name, value] of Object.entries(route.headers)) headers.set(name, value);
     if (route.authorization) headers.set("authorization", route.authorization);
-    const response = await this.options.fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body), redirect: "manual", signal: input.signal });
-    assertCurrent();
+    let response: Response;
+    try { response = await this.options.fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body), redirect: "manual", signal: input.signal }); }
+    catch (error) {
+      const cause = error instanceof Error ? error.cause as { readonly code?: string } | undefined : undefined;
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"
+        || cause?.code === "UND_ERR_CONNECT_TIMEOUT" || cause?.code === "UND_ERR_HEADERS_TIMEOUT");
+      throw new PartnerHomeInferenceError(timedOut ? 504 : 502, timedOut ? "The upstream model request timed out." : "The upstream model is unavailable.");
+    }
+    try { assertCurrent(); }
+    catch (error) { await response.body?.cancel().catch(() => undefined); throw error; }
     if (!response.ok || !response.body) { await response.body?.cancel(); return new Response("Model request failed.", { status: response.status >= 400 && response.status <= 599 ? response.status : 502 }); }
     const reader = response.body.getReader();
     const stream = new ReadableStream<Uint8Array>({ async pull(controller) {
