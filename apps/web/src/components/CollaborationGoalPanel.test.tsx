@@ -341,6 +341,43 @@ describe("CollaborationGoalPanel", () => {
     expect(host.textContent).not.toContain("Old owner Goal");
   });
 
+  it("reloads on reopen and preserves live drafts while an old action settles", async () => {
+    let finishPrevious!: (value: CollaborationGoalTreeView) => void;
+    let finishCurrent!: (value: CollaborationGoalTreeView) => void;
+    const previous = new Promise<CollaborationGoalTreeView>(resolve => { finishPrevious = resolve; });
+    const current = new Promise<CollaborationGoalTreeView>(resolve => { finishCurrent = resolve; });
+    const send = vi.fn<AppController["sendCollaborationWorkerMessage"]>()
+      .mockReturnValueOnce(previous).mockReturnValueOnce(current);
+    const view = controller({ sendCollaborationWorkerMessage: send });
+    const form = () => required(host.querySelector<HTMLFormElement>(".collaboration-panel__message"));
+    const draft = () => required(form().querySelector("textarea"));
+    const sendButton = () => button("collaboration.send", form());
+
+    await render(panel(view));
+    await act(async () => changeValue(draft(), "First assignment"));
+    await act(async () => sendButton().click());
+    expect(send.mock.calls[0]?.[3]?.aborted).toBe(false);
+
+    await render(panel(view, undefined, undefined, undefined, false));
+    expect(send.mock.calls[0]?.[3]?.aborted).toBe(true);
+    await render(panel(view));
+    expect(view.listCollaborationGoals).toHaveBeenCalledTimes(2);
+    await act(async () => changeValue(draft(), "Second assignment"));
+    await act(async () => sendButton().click());
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => changeValue(draft(), "New unsent draft"));
+
+    await act(async () => { finishPrevious(tree({ goal: goal({ title: "Retired action" }) })); await settle(); });
+    expect(sendButton().disabled).toBe(true);
+    expect(host.textContent).not.toContain("Retired action");
+    await act(async () => { finishCurrent(tree()); await settle(); });
+    expect(draft().value).toBe("New unsent draft");
+    expect(sendButton().disabled).toBe(false);
+
+    await render(panel(view, "other-owner"));
+    expect(draft().value).toBe("");
+  });
+
   it("uses QueueItem lifecycle authority so completed dispatch history is not shown as pending", async () => {
     const completed = tree({
       workers: [worker({ status: "completed" })],
@@ -462,7 +499,8 @@ function panel(
   value: AppController,
   ownerKey = "owner-one",
   onClose = () => undefined,
-  sessionValue = session()
+  sessionValue = session(),
+  open = true
 ): JSX.Element {
   return <CollaborationGoalPanel
     controller={value}
@@ -470,7 +508,7 @@ function panel(
     models={[]}
     locale="en"
     ownerKey={ownerKey}
-    open
+    open={open}
     readOnly={false}
     onClose={onClose}
     t={t}

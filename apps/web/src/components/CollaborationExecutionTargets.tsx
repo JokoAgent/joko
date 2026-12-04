@@ -109,11 +109,13 @@ export function PairedWorkerRow({ worker, run, disabled, t }: { worker: PairedWo
     {worker.lastInterrupt && worker.lastInterrupt.queueItemId === worker.lastQueueItemId &&
       <p>{t(worker.lastInterrupt.stopOutcome === "notRunning" ? "collaboration.pairedInterruptIdle" : `collaboration.interruptOutcome.${worker.lastInterrupt.stopOutcome}`)}</p>}
     {worker.state === "ready" && <form onSubmit={event => {
-      event.preventDefault(); if (message.trim()) void run({ kind: "send", worker, message: message.trim() }).then(ok => { if (ok) setMessage(""); });
+      event.preventDefault(); if (message.trim()) void run({ kind: "send", worker, message: message.trim() })
+        .then(ok => { if (ok) setMessage(current => current === message ? "" : current); });
     }}><label>{t("collaboration.workerInitialAssignment")}<textarea value={message} maxLength={32_000} required onChange={event => setMessage(event.target.value)} /></label>
       <Button type="submit" disabled={disabled || !message.trim()}>{t("collaboration.send")}</Button>
       {worker.executionDeviceReachable && worker.executionTurnRunning !== undefined && <Button type="button" disabled={disabled || !message.trim()}
-        onClick={() => void run({ kind: "interrupt", worker, message: message.trim() }).then(ok => { if (ok) setMessage(""); })}>{t("collaboration.interrupt")}</Button>}
+        onClick={() => void run({ kind: "interrupt", worker, message: message.trim() })
+          .then(ok => { if (ok) setMessage(current => current === message ? "" : current); })}>{t("collaboration.interrupt")}</Button>}
     </form>}
     {!terminal && <div>
       {worker.state !== "ready" && <Button disabled={disabled} onClick={() => void run({ kind: "retry", worker })}>{t("common.retry")}</Button>}
