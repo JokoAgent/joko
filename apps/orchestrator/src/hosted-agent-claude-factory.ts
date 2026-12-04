@@ -46,7 +46,6 @@ export async function createHostedAgentClaudeAdapter(options: {
     creation.signal.throwIfAborted(); creation.execution.assertCurrent();
     const isolatedHome = creation.execution.trust === "guest" ? creation.execution.guestHome : home;
     return new DedicatedClaudeAdapter({ id: options.backendId, instanceGeneration: 1, managedProviders: managed.runtime,
-      ...(credentials ? { credentialPort: credentials } : {}), ...(options.fetch ? { oauthFetch: options.fetch } : {}),
       ...(nativeTransport ? { hostedSubscriptionTransport: { endpoint: nativeTransport.environment["ANTHROPIC_BASE_URL"]!, bearer: nativeTransport.secret,
         registerModels: nativeTransport.registerModels,
         assertCurrent: () => { creation.signal.throwIfAborted(); creation.execution.assertCurrent(); } } } : {}),
