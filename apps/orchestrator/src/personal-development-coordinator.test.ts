@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
+import { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import { PersonalDevelopmentCoordinator, personalDevelopmentOwnerIdentity } from "./personal-development-coordinator.js";
 import { PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { PersonalDevelopmentReportTools } from "./personal-development-report-tools.js";
@@ -173,6 +174,33 @@ describe("personal development Session authority", () => {
     expect(f.owner.completions).toBe(0); expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.editing).toBe("ended");
   });
 
+  it("requires the original native binding before a new Backend instance can end an existing task", { timeout: 35_000 }, async () => {
+    const f = await fixture();
+    f.owner.preparationError = new PersonalDevelopmentError("COMMAND_FAILED"); f.owner.allowPreparation();
+    const admitted = await f.coordinator.startTask(start());
+    await eventually(() => f.coordinator.snapshot().preparations[0]?.status === "failed");
+    const sessionId = f.coordinator.snapshot().preparations[0]!.sessionId!;
+    const { descriptor: original } = f.store.getSession(sessionId);
+    const saved = readPersonalDevelopmentPurpose(f.store, sessionId)!;
+    const restarted = await restartFixture(f);
+    const generation = f.store.getBackend(original.backendId).descriptor.instanceGeneration;
+    expect(generation).toBeGreaterThan(saved.backendGeneration);
+    const inspect = vi.spyOn(restarted.adapter, "resolveNativeSessionReference")
+      .mockResolvedValueOnce({ ...original.binding, nativeSessionId: "another-native-task" })
+      .mockResolvedValueOnce(original.binding);
+    const end = { operationId: "end-restarted-personal-task", taskId: admitted.taskId, action: "end" as const };
+    await expect(restarted.coordinator.controlTask(end)).rejects.toMatchObject({ code: "OWNER_CHANGED" });
+    expect(readPersonalDevelopmentPurpose(f.store, sessionId)?.backendGeneration).toBe(saved.backendGeneration);
+    expect(f.store.findPendingSessionLifecycleCleanup(sessionId)).toBeUndefined();
+    await expect(restarted.coordinator.controlTask(end)).resolves.toBe(end.operationId);
+    expect(inspect).toHaveBeenLastCalledWith(original.binding.opaqueRef,
+      expect.objectContaining({ id: original.targetId, workspaceRoot: original.worktree?.path }), original.binding.generation);
+    await eventually(() => f.store.getSession(sessionId).descriptor.archived);
+    expect(readPersonalDevelopmentPurpose(f.store, sessionId)).toMatchObject({ backendGeneration: generation,
+      binding: original.binding, editing: "ended" });
+    await expect(lstat(original.worktree!.path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("reconciles an exact released checkout after the package loses its cleanup reply", { timeout: 30_000 }, async () => {
     const f = await fixture(); f.owner.prepareTask = () => { throw new PersonalDevelopmentError("ENVIRONMENT_NOT_READY"); };
     const admitted = await f.coordinator.startTask(start());
@@ -304,15 +332,17 @@ describe("personal development Session authority", () => {
     f.coordinator.mergeSource({ operationId: "retained-merge", action: "start", targetId: "route-target" });
     await eventually(() => f.adapter.context !== undefined);
     const sessionId = f.adapter.context!.sessionId;
-    await f.coordinator.dispose();
+    const { descriptor: original } = f.store.getSession(sessionId);
+    const before = readPersonalDevelopmentPurpose(f.store, sessionId)!;
+    const { adapter, coordinator: resumed } = await restartFixture(f);
     expect(f.coordinator.snapshot().mergeSessions?.[0]?.status).toBe("retired");
     expect(f.owner.state.merge?.resolution?.status).toBe("retired");
-    const resumed = new PersonalDevelopmentCoordinator({ store: f.store, owner: f.owner as unknown as PersonalDevelopmentOwner, host: f.host, worktrees: f.worktrees,
-      availability: () => ({ available: true, reason: "" }), closeTerminals: async id => { f.terminalClosures.push(id); }, sourceTarget: async () => ({ channel: "dev", version: "0.1.0" }) });
-    await resumed.initialize(); cleanups.push(() => resumed.dispose());
+    const inspect = vi.spyOn(adapter, "resolveNativeSessionReference").mockResolvedValueOnce(original.binding);
     resumed.mergeSource({ operationId: "resolve-retained", action: "resolve", targetId: "route-target" });
     await eventually(() => resumed.snapshot().mergeSessions?.[0]?.status === "editing");
     expect(resumed.snapshot().mergeSessions?.[0]).toMatchObject({ sessionId, leaseId: "merge-lease-2" });
+    expect(inspect).toHaveBeenCalledOnce();
+    expect(readPersonalDevelopmentPurpose(f.store, sessionId)!.backendGeneration).toBeGreaterThan(before.backendGeneration);
     expect(f.store.listQueueItems({ sessionId, limit: 10 })).toHaveLength(2);
     resumed.mergeSource({ operationId: "open-existing-merge", action: "resolve", targetId: "route-target" });
     await eventually(() => resumed.snapshot().mergeOperations?.some(operation => operation.id === "open-existing-merge" && operation.status === "succeeded") ?? false);
@@ -471,7 +501,23 @@ async function fixture(unknownCreation = false) {
   await coordinator.initialize();
   cleanups.push(async () => { adapter.finish(); owner.allowPreparation(); await coordinator.dispose(); await host.dispose().catch(() => undefined);
     worktrees.dispose(); await workspaces.close(); store.close(); await rm(root, { recursive: true, force: true, maxRetries: 3 }); });
-  return { root, owner, store, coordinator, adapter, host, worktrees, terminalClosures };
+  return { root, owner, store, artifacts, coordinator, adapter, host, worktrees, terminalClosures };
+}
+
+async function restartFixture(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.coordinator.dispose(); await f.host.dispose();
+  const adapter = new ControlledAdapter(f.store, false), registry = new BackendInstanceRegistry(f.store);
+  await registry.provision([{ instanceId: adapter.id, adapterKind: "fake", displayName: adapter.id, create: () => adapter }]);
+  let coordinator!: PersonalDevelopmentCoordinator;
+  const host = new SessionHost(f.store, f.artifacts, registry.availableAdapters(), { worktrees: f.worktrees,
+    backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true, onServiceRunSettled: event => coordinator?.onRunSettled(event) });
+  f.owner.host = host;
+  await host.initialize();
+  coordinator = new PersonalDevelopmentCoordinator({ store: f.store, owner: f.owner as unknown as PersonalDevelopmentOwner, host, worktrees: f.worktrees,
+    availability: () => ({ available: true, reason: "" }), closeTerminals: async id => { f.terminalClosures.push(id); }, sourceTarget: async () => ({ channel: "dev", version: "0.1.0" }) });
+  cleanups.push(async () => { adapter.finish(); await coordinator.dispose(); await host.dispose(); await registry.dispose(); });
+  await coordinator.initialize();
+  return { adapter, coordinator, host };
 }
 async function git(cwd: string, args: readonly string[]): Promise<void> {
   await new Promise<void>((resolveCommand, reject) => execFile("git", [...args], { cwd, windowsHide: true }, error => error ? reject(error) : resolveCommand()));

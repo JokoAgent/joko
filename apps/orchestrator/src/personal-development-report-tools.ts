@@ -18,7 +18,7 @@ export class PersonalDevelopmentReportTools implements BridgeToolProvider {
     try {
       if (name !== "report_complete" || Object.keys(input).length > 0) throw new PersonalDevelopmentError("INVALID_ARGUMENT");
       const coordinator = this.coordinator(); if (coordinator === undefined) throw new PersonalDevelopmentError("ENVIRONMENT_NOT_READY");
-      const value = coordinator.reportComplete(context);
+      const value = await coordinator.reportComplete(context, signal);
       return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value, isError: false };
     } catch (error) {
       return { content: [{ type: "text", text: error instanceof PersonalDevelopmentError

@@ -2433,7 +2433,8 @@ export async function createOrchestratorApplication(
     rootDirectory: personalDevelopmentRoot,
     process: personalDevelopmentProcess,
     worktrees: createPersonalDevelopmentWorktreeAuthority({ store, worktrees: sessionWorktrees,
-      ownerId: personalDevelopmentOwnerIdentity(personalDevelopmentRoot), sourceRoot: join(personalDevelopmentRoot, "source") }),
+      ownerId: personalDevelopmentOwnerIdentity(personalDevelopmentRoot), sourceRoot: join(personalDevelopmentRoot, "source"),
+      recoverBackend: (purpose, signal) => sessionHost.recoverPersonalDevelopmentBackend(purpose, signal) }),
     nativeVersions: { ...nativeDevelopmentVersions,
       busy: async () => personalDevelopmentCoordinator?.busy() === true || await nativeDevelopmentVersions.busy() },
     fetch: personalDevelopmentFetch
