@@ -733,6 +733,7 @@ export class SkillMarketManager {
         ...source,
         revision: increment(source.revision),
         entries: source.entries.map((candidate) => candidate.id === entry.id ? nextEntry : candidate),
+        entryRevisionHistory: { ...source.entryRevisionHistory, [entry.slug]: nextEntry.revision },
         refreshedAt: this.#now()
       };
       const next = new Map(this.#records).set(source.id, nextSource);
@@ -3406,6 +3407,7 @@ function validateStoredSource(value: unknown): StoredSkillMarketSource {
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length || new Set(entries.map((entry) => entry.slug)).size !== entries.length) {
     throw new Error("Stored Skill market entries contain duplicate identities.");
   }
+  for (const entry of entries) history[entry.slug] = entry.revision;
   return { ...value, source, entries, entryRevisionHistory: history } as unknown as StoredSkillMarketSource;
 }
 
@@ -3417,7 +3419,7 @@ function validateStoredEntry(value: unknown, sourceId: string, history: Readonly
   if (typeof value.slug !== "string" || !SLUG.test(value.slug)
     || typeof value.id !== "string" || value.id !== `skill_market_entry_${createHash("sha256").update(`${sourceId}\0${value.slug}`).digest("hex").slice(0, 32)}`
     || value.sourceId !== sourceId
-    || typeof value.revision !== "string" || value.revision !== history[value.slug]
+    || typeof value.revision !== "string" || !DECIMAL_REVISION.test(value.revision) || value.revision === "0"
     || typeof value.contentRevision !== "string" || !CONTENT_REVISION.test(value.contentRevision)
     || typeof value.name !== "string" || storedBoundedText(value.name, MAXIMUM_NAME_CHARACTERS, false) !== value.name
     || value.author !== undefined && (typeof value.author !== "string" || storedBoundedText(value.author, MAXIMUM_NAME_CHARACTERS, false) !== value.author)
@@ -3442,6 +3444,14 @@ function validateStoredEntry(value: unknown, sourceId: string, history: Readonly
   if (new Set(tags.map((tag) => tag.toLocaleLowerCase("en-US"))).size !== tags.length) throw new Error("Stored Skill market tags are duplicated.");
   const archiveEntries = validateStoredArchiveEntries(value.archiveEntries);
   const access = validateStoredAccess(value.access, sourceId);
+  const recordedRevision = history[value.slug];
+  if (value.revision !== recordedRevision) {
+    // Older visibility edits advanced the entry and access revisions together and left history behind.
+    const missingAccessEdits = recordedRevision === undefined ? 0n : BigInt(value.revision) - BigInt(recordedRevision);
+    if (access.publisher.kind === "external" || missingAccessEdits <= 0n || missingAccessEdits >= BigInt(access.revision)) {
+      throw new Error("Stored Skill market entry revision is invalid.");
+    }
+  }
   const expectedContentRevision = digest({
     slug: value.slug,
     name: value.name,

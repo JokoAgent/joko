@@ -15,7 +15,7 @@ import {
   type SkillMarketGitExecutor,
   type SkillMarketPublicationIntent
 } from "./skill-market-manager.js";
-import type { SkillAccessPolicy } from "./collaboration-manager.js";
+import { CollaborationManager, type SkillAccessPolicy } from "./collaboration-manager.js";
 
 const roots: string[] = [];
 const stores: OperationalStore[] = [];
@@ -37,6 +37,49 @@ afterEach(async () => {
 });
 
 describe("SkillMarketManager", () => {
+  it.each([false, true])("reopens a market after a visibility change with older revision history: %s", async (olderHistory) => {
+    const fixture = await createFixture({ withCollaboration: true });
+    const collaboration = fixture.collaboration!;
+    const sourceRoot = await createMarketSource(fixture.root, "visibility", []);
+    const source = await fixture.manager.add({ kind: "local", path: sourceRoot }, 0n);
+    const selection = { publisher: "personal", visibility: "public", audienceScopeIds: [] } as const;
+    const archive = await createPublicationArchive(fixture.root, "published", {
+      "SKILL.md": "---\nname: writer\nversion: 1.0.0\n---\nWrite clearly.\n"
+    });
+    const { result } = await fixture.manager.commitLocalPublication({
+      jobId: `skill_publication_${"3".repeat(32)}`,
+      sourceId: source.id,
+      expectedSourceRevision: source.revision,
+      expectedSourceContentRevision: source.contentRevision,
+      metadata: { slug: "writer", name: "Writer", description: "Writes clearly.", tags: [], version: "1.0.0" },
+      access: collaboration.authorizePublication(selection),
+      ...archive
+    }, { beforeSwitch: () => undefined, finalize: () => undefined });
+    const changed = await fixture.manager.updateEntryAccess({ identity: entryIdentity(result.entry),
+      expectedAccessRevision: 1n, expectedCollaborationRevision: collaboration.snapshot().revision,
+      selection: { ...selection, visibility: "private" } });
+    const revision = fixture.manager.snapshot().revision;
+    await fixture.manager.close();
+    const stored = fixture.store.findSetting<{ sources: { entryRevisionHistory: Record<string, string> }[] }>(
+      "service", "orchestrator", "skill_market_sources")!.value;
+    expect(stored.sources[0]!.entryRevisionHistory.writer).toBe("2");
+    if (olderHistory) {
+      stored.sources[0]!.entryRevisionHistory.writer = "1";
+      fixture.store.setSetting("service", "orchestrator", "skill_market_sources", stored);
+    }
+    fixture.store.close();
+    const store = new OperationalStore(fixture.databasePath);
+    stores.push(store);
+    const reopenedCollaboration = new CollaborationManager({ store });
+    reopenedCollaboration.initialize();
+    const reopened = new SkillMarketManager({ store, cacheRoot: fixture.cacheRoot, collaboration: reopenedCollaboration });
+    try {
+      await reopened.initialize();
+      expect(reopened.snapshot()).toMatchObject({ revision, sources: [{ id: source.id, entryCount: 1 }] });
+      expect(reopened.getEntry(entryIdentity(changed))).toMatchObject({ revision: 2n, access: { revision: 2n, visibility: "private" } });
+    } finally { await reopened.close(); }
+  });
+
   it("adds a real local source and provides fenced catalog, detail, and connection-private file preview", async () => {
     const fixture = await createFixture();
     const sourceRoot = await createMarketSource(fixture.root, "alpha", [{
@@ -460,6 +503,7 @@ async function createFixture(options: {
   readonly now?: () => number;
   readonly previewTtlMs?: number;
   readonly git?: SkillMarketGitExecutor;
+  readonly withCollaboration?: boolean;
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-skill-market-"));
   roots.push(root);
@@ -467,9 +511,12 @@ async function createFixture(options: {
   const cacheRoot = join(root, "cache");
   const store = new OperationalStore(databasePath);
   stores.push(store);
-  const manager = new SkillMarketManager({ store, cacheRoot, ...options });
+  const { withCollaboration, ...marketOptions } = options;
+  const collaboration = withCollaboration ? new CollaborationManager({ store }) : undefined;
+  collaboration?.initialize();
+  const manager = new SkillMarketManager({ store, cacheRoot, ...marketOptions, collaboration });
   await manager.initialize();
-  return { root, databasePath, cacheRoot, store, manager };
+  return { root, databasePath, cacheRoot, store, manager, collaboration };
 }
 
 async function createMarketSource(root: string, name: string, entries: readonly MarketEntryFixture[], existing?: string): Promise<string> {
