@@ -245,6 +245,26 @@ describe("managed runtime process supervision", () => {
     expect(calls).toEqual(["SIGSTOP:10", "SIGCONT:10"]);
   });
 
+  it.each(["win32", "linux"] as const)("keeps retirement unconfirmed when signal and identity observation fail on %s", async (platform) => {
+    const unavailable = new Error("Process identity is unavailable");
+    const captureIdentity = vi.fn().mockRejectedValue(unavailable);
+    const supervisor = createDefaultManagedProcessSupervisor({ platform, captureIdentity,
+      captureIdentitySync: () => "private-fence",
+      killWindowsTree: () => false,
+      scanSync: () => { throw unavailable; }
+    });
+    await expect(supervisor.terminate(88, "private-fence", 100)).resolves.toBe("unconfirmed");
+    expect(captureIdentity).toHaveBeenCalledWith(88);
+  });
+
+  it("retries a transient identity query after a Windows termination request", async () => {
+    const captureIdentity = vi.fn().mockRejectedValueOnce(new Error("Process identity is unavailable")).mockResolvedValue(undefined);
+    const supervisor = createDefaultManagedProcessSupervisor({ platform: "win32", captureIdentity,
+      captureIdentitySync: () => "private-fence", killWindowsTree: () => true });
+    await expect(supervisor.terminate(88, "private-fence", 250)).resolves.toBe("terminated");
+    expect(captureIdentity).toHaveBeenCalledTimes(2);
+  });
+
   it("rechecks Windows birth identity synchronously before terminating the tree", async () => {
     const killWindowsTree = vi.fn(() => true);
     const reused = createDefaultManagedProcessSupervisor({

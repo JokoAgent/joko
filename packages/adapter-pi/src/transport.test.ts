@@ -15,10 +15,10 @@ class FakeProcess extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
   #pending = Buffer.alloc(0);
 
-  constructor(serviceRecovery = false) {
+  constructor(serviceRecovery = false, stdin?: Writable) {
     super();
     this.serviceRecovery = serviceRecovery ? { required: true } : undefined;
-    this.stdin = new Writable({
+    this.stdin = stdin ?? new Writable({
       write: (chunk: Buffer, _encoding, callback) => {
         this.#pending = Buffer.concat([this.#pending, chunk]);
         let index: number;
@@ -49,6 +49,21 @@ class FakeProcess extends EventEmitter {
 }
 
 describe("PiRpcTransport", () => {
+  it.each(["stdin close", "child exit"] as const)("settles a backpressured notification on %s", async (boundary) => {
+    const write = vi.fn();
+    const stdin = new Writable({ highWaterMark: 1, write });
+    const process = new FakeProcess(false, stdin);
+    const transport = new PiRpcTransport({ process: process as unknown as PiProcessHandle, generation: 3 });
+    const pending = transport.notify({ type: "extension_ui_response", id: "approval", confirmed: true });
+    const outcome = expect(pending).rejects.toMatchObject({ publicError: { stateMayHaveChanged: true } });
+    expect(write).toHaveBeenCalledOnce();
+    if (boundary === "stdin close") stdin.destroy();
+    else process.kill();
+    await outcome;
+    await transport.terminate(50);
+    stdin.destroy();
+  });
+
   it("retains bounded extension startup events until the runtime owner attaches", async () => {
     const process = new FakeProcess();
     const transport = new PiRpcTransport({ process: process as unknown as PiProcessHandle, generation: 3 });
