@@ -99,8 +99,8 @@ export class PartnerHomeFiles {
     for (const file of files) {
       const leaf = contained(destination.root, file.name, paths); await privateDirectory(authority.files, paths.dirname(leaf), paths, assertOwner);
       await authority.files.write({ path: leaf, content: file.bytes, mode: 0o600, atomic: true }); assertOwner();
-      const confirmed = await authority.files.read({ path: leaf, maximumBytes: MAXIMUM_FILE_BYTES }); assertOwner();
-      if (hash(confirmed) !== hash(file.bytes)) throw new PartnerHomeError("preparation-failed", "A managed Partner file could not be confirmed.");
+      const confirmed = await optionalFile(authority.files, leaf, assertOwner);
+      if (!confirmed || hash(confirmed) !== hash(file.bytes)) throw new PartnerHomeError("preparation-failed", "A managed Partner file could not be confirmed.");
     }
   }
 }
@@ -139,11 +139,18 @@ async function privateDirectory(files: RemoteFileTransportPort, value: string, p
 }
 async function optionalFile(files: RemoteFileTransportPort, value: string, assertOwner: () => void): Promise<Uint8Array | undefined> {
   assertOwner();
-  try {
-    const stat = await files.stat(value); assertOwner();
-    if (stat.kind !== "file" || stat.size > MAXIMUM_FILE_BYTES) throw new PartnerHomeError("preparation-failed", "A managed Partner file is unsafe.");
-    const bytes = await files.read({ path: value, maximumBytes: MAXIMUM_FILE_BYTES }); assertOwner(); return bytes;
-  } catch (error) { if (notFound(error)) return undefined; throw error; }
+  const stat = await files.stat(value).catch(error => { if (notFound(error)) return undefined; throw error; });
+  assertOwner();
+  if (!stat) return undefined;
+  if (stat.kind !== "file" || stat.size > MAXIMUM_FILE_BYTES || await files.realpath(value) !== value) {
+    throw new PartnerHomeError("preparation-failed", "A managed Partner file is unsafe.");
+  }
+  assertOwner();
+  const bytes = await files.read({ path: value, maximumBytes: MAXIMUM_FILE_BYTES, expectedVersion: stat.version });
+  assertOwner();
+  if (await files.realpath(value) !== value) throw new PartnerHomeError("preparation-failed", "A managed Partner file changed its path.");
+  assertOwner();
+  return bytes;
 }
 function contained(root: string, name: string, paths: PlatformPath): string {
   if (!name || name.includes("\\") || name.split("/").some(part => !part || part === "." || part === "..") || /[\u0000-\u001f\u007f]/u.test(name)) {

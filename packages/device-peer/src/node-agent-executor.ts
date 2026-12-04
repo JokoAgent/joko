@@ -1678,6 +1678,9 @@ export class LocalDevicePeerFileTransport implements DevicePeerFileTransportPort
     const path = localPath(request.path);
     const maximumBytes = boundedInteger(request.maximumBytes, 1, MAXIMUM_FILE_BYTES, "maximumBytes");
     request.signal?.throwIfAborted();
+    const parent = dirname(path);
+    if (!samePath(await canonicalDirectory(parent), parent)) throw agentError(DevicePeerFailureCode.CONFLICT, false);
+    request.signal?.throwIfAborted();
     const before = await lstat(path);
     if (!before.isFile() || before.isSymbolicLink()) throw agentError(DevicePeerFailureCode.NOT_FOUND, false);
     if (request.expectedVersion !== undefined && (!/^[a-f0-9]{64}$/.test(request.expectedVersion)
@@ -1691,7 +1694,7 @@ export class LocalDevicePeerFileTransport implements DevicePeerFileTransportPort
     const handle = await open(path, constants.O_RDONLY | noFollow);
     try {
       const openedBefore = await handle.stat();
-      if (!openedBefore.isFile() || openedBefore.isSymbolicLink() || !sameFileIdentity(before, openedBefore)) {
+      if (!openedBefore.isFile() || !sameFileIdentity(before, openedBefore) || !samePath(await realpath(path), path)) {
         throw agentError(DevicePeerFailureCode.CONFLICT, true);
       }
       if (request.expectedVersion !== undefined && localFileVersion(path, openedBefore) !== request.expectedVersion) {
@@ -1709,7 +1712,7 @@ export class LocalDevicePeerFileTransport implements DevicePeerFileTransportPort
       const openedAfter = await handle.stat();
       const after = await lstat(path);
       if (offset !== length || !sameStableFile(openedBefore, openedAfter)
-        || !sameStableFile(openedAfter, after)
+        || !after.isFile() || !sameStableFile(openedAfter, after) || !samePath(await realpath(path), path)
         || request.expectedVersion !== undefined && localFileVersion(path, openedAfter) !== request.expectedVersion) {
         throw agentError(DevicePeerFailureCode.CONFLICT, true);
       }

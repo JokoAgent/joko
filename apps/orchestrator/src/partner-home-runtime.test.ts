@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -7,7 +7,7 @@ import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { PartnerHomeService, PartnerHomeBusyAction, PartnerHomeMovePhase, PartnerService, PartnerTodoUiAction, PartnerTodoView,
   PermissionMode, encodeModelSpeed } from "@joko/contracts";
 import { emptyTodoState, type PartnerTodoRecord } from "@joko/core";
-import { createInProcessDevicePeerHarness } from "@joko/device-peer";
+import { createInProcessDevicePeerHarness, LocalDevicePeerFileTransport } from "@joko/device-peer";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { OperationalStore, PartnerStore, PartnerWorkbenchStore, type PartnerCapabilitiesRecord } from "@joko/store";
 import { ArtifactStore } from "./artifact-store.js";
@@ -16,7 +16,7 @@ import { CredentialVault } from "./credential-vault.js";
 import { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 import { PartnerManager } from "./partner-manager.js";
 import { SessionHost } from "./session-host.js";
-import { PartnerHomeOwner, PartnerHomeStorage } from "./partner-home-owner.js";
+import { PartnerHomeOwner, PartnerHomeStorage, type PartnerHomeMoveRecord } from "./partner-home-owner.js";
 import { PartnerHomeRuntimeAdapter } from "./partner-home-runtime.js";
 import { PartnerHomeSnapshots } from "./partner-home-snapshot.js";
 import { PartnerRuntimePromptResolver } from "./partner-runtime-prompt.js";
@@ -28,7 +28,7 @@ import { createPartnerTodoConnectMethods } from "./partner-todo-connect-service.
 import { PartnerTodoManager } from "./partner-todos.js";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
-import type { PartnerHomeFiles } from "./partner-home-files.js";
+import { PartnerHomeFiles } from "./partner-home-files.js";
 import type { PartnerRoutineManager } from "./partner-routine-manager.js";
 import { PiResourceManager } from "./resource-manager.js";
 import type { WorkspaceService } from "./workspace-service.js";
@@ -92,6 +92,33 @@ async function fixture() {
   return { root, store, profiles, storage, artifacts, adapter, host, partners, runtime, owner, capabilities, profile, memoryPreferences, resources, files, routines, failures, workspaces, workbenchStore, workbench, projects, homeRpc, retireWorkbench, peers, peer, connectPeer };
 }
 describe("Partner home native integration", () => {
+  it("backs up managed files against the original canonical file receipts", async () => {
+    const f = await fixture();
+    const root = join(await realpath(f.root), "canonical-managed-home");
+    const files = new LocalDevicePeerFileTransport();
+    const reads = vi.spyOn(files, "read");
+    const remoteExecution: Pick<RemoteExecutionRouter, "workspace"> = { workspace: async binding => ({
+      kind: binding.kind, binding, executionIdentity: "test-execution", authorityIdentity: "test-owner", files,
+      pathStyle: process.platform === "win32" ? "win32" : "posix", processes: { open: async () => { throw new Error("Unexpected process"); } },
+      assertCurrent() {}, assertFilesCurrent() {}, assertForwardingCurrent() {}
+    }) };
+    const homes = new PartnerHomeFiles({ serverId: "authority", peers: f.peers, remoteExecution });
+    const move: PartnerHomeMoveRecord = { version: 1, requestId: "first-home", fingerprint: "a".repeat(64),
+      partnerId: f.profile.id, partnerRevision: f.profile.revision.toString(), source: f.owner.current(f.profile.id), capabilities: f.capabilities,
+      destination: { kind: "device", deviceId: "computer", controllerDeviceId: "phone", name: "Laptop", root },
+      busyAction: "wait", continueWhenSourceOffline: false, sourceSessionId: f.profile.canonicalSessionId!, sourceSessionIds: [f.profile.canonicalSessionId!],
+      createdAt: 1, updatedAt: 1, phase: "preparing", resumePhase: "preparing", committed: false, sourceFenced: true };
+    await homes.prepare(move, [{ name: "memories/notes.md", bytes: Buffer.from("Original notes") }], () => {});
+    const path = join(root, "memories", "notes.md"), version = (await files.stat(path)).version;
+    expect(version).toBeDefined();
+    reads.mockClear();
+    await homes.prepare({ ...move, requestId: "second-home" }, [{ name: "memories/notes.md", bytes: Buffer.from("Updated notes") }], () => {});
+    expect(reads).toHaveBeenCalledWith(expect.objectContaining({ path, expectedVersion: version }));
+    const backups = join(root, ".joko-home-backups"), [backup] = await readdir(backups);
+    expect(await readFile(join(backups, backup!, "memories", "notes.md"), "utf8")).toBe("Original notes");
+    expect(await readFile(path, "utf8")).toBe("Updated notes");
+  });
+
   it("moves the same profile to a fresh immutable execution owner with visible history, same-byte user media, memory and context", async () => {
     const f = await fixture(), original = f.store.getSession(f.profile.canonicalSessionId!).descriptor;
     const rebuild = vi.spyOn(f.adapter, "rebuildContext");
