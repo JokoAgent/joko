@@ -8259,6 +8259,7 @@ describe("SessionHost", () => {
 
   it("cancels the exact queued Run when Pi confirms it stopped before native prompt dispatch", async () => {
     const adapter = new PiStateFakeAdapter();
+    vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
     const fixture = await createFixture(adapter);
     const sessionId = (await fixture.host.createSession({ operationId: "create-pi-preprompt-stop", connection: fixture.connection,
       targetId: "target-one", title: "Stop Pi preflight", fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
@@ -8272,7 +8273,7 @@ describe("SessionHost", () => {
       await cancelled;
       await context.emit({ ...compaction, state: "aborted" });
       throw new JokoError({ code: "PI_PROMPT_ABORTED_BEFORE_DISPATCH", message: "Pi prompt stopped before dispatch", phase: "dispatch",
-        retryable: false, stateMayHaveChanged: false });
+        retryable: false, stateMayHaveChanged: false, recovery: "Submit a new prompt when ready." });
     });
     const abort = vi.spyOn(adapter, "abort").mockImplementationOnce(async context => {
       context.assertRunControlCurrent?.();
