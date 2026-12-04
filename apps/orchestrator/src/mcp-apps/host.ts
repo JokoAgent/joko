@@ -123,6 +123,7 @@ class ViewTransport implements Transport {
 
 interface View {
   lifetime: AbortController;
+  disposal?: Promise<void>;
   openId?: string;
   owner: object;
   caller: string;
@@ -304,7 +305,7 @@ export class McpAppsHost {
       throw new Error('MCP_APP_VIEW_LIMIT');
     let record = await this.deps.readCard(sessionId, clientId);
     signal.throwIfAborted();
-    const config = this.deps.config(record.serverId);
+    const config = this.currentConfig(record.serverId);
     if (!config || this.serverRevision(config) !== record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     const connectionId = (record as McpAppRecord & { connectionId?: string }).connectionId;
@@ -691,7 +692,12 @@ export class McpAppsHost {
     }
   }
 
-  private view(caller: string, sessionId: string, id: string): View {
+  private currentConfig(serverId: string): AppServerConfig | undefined {
+    try { return this.deps.config(serverId); }
+    catch { return undefined; }
+  }
+
+  private ownedView(caller: string, sessionId: string, id: string): View {
     const view = this.views.get(id);
     if (
       !view ||
@@ -700,7 +706,12 @@ export class McpAppsHost {
       view.owner !== this.deps.owner()
     )
       throw new Error('MCP_APP_VIEW_UNAVAILABLE');
-    const config = this.deps.config(view.record.serverId);
+    return view;
+  }
+
+  private view(caller: string, sessionId: string, id: string): View {
+    const view = this.ownedView(caller, sessionId, id);
+    const config = this.currentConfig(view.record.serverId);
     if (!config || this.serverRevision(config) !== view.record.serverRevision)
       throw new Error('MCP_APP_SERVER_CHANGED');
     view.lastUsed = Date.now();
@@ -834,20 +845,19 @@ export class McpAppsHost {
     id: string,
     alreadyNotified = false,
   ): Promise<void> {
-    const view = this.view(caller, sessionId, id);
-    view.lifetime.abort(new Error('MCP_APP_VIEW_UNAVAILABLE'));
+    const view = this.ownedView(caller, sessionId, id);
     // The controller keeps its iframe mounted until this bounded handshake finishes.
-    try {
-      if (view.initialized && !alreadyNotified)
-        await view.bridge.teardownResource({}, { timeout: 1_000 });
-    } catch {
-      /* An unresponsive App must not block leaving a task. */
-    }
-    await this.disposeView(id, view);
+    await this.disposeView(id, view, !alreadyNotified);
   }
 
-  private async disposeView(id: string, view: View, notify = false): Promise<void> {
-    if (this.views.get(id) !== view) return;
+  private disposeView(id: string, view: View, notify = false): Promise<void> {
+    if (view.disposal !== undefined) return view.disposal;
+    if (this.views.get(id) !== view) return Promise.resolve();
+    view.disposal = Promise.resolve().then(() => this.closeView(id, view, notify));
+    return view.disposal;
+  }
+
+  private async closeView(id: string, view: View, notify: boolean): Promise<void> {
     view.lifetime.abort(new Error('MCP_APP_VIEW_UNAVAILABLE'));
     if (notify && view.initialized) {
       try {
@@ -864,9 +874,12 @@ export class McpAppsHost {
     view.links.forEach((link) => link.resolve(false));
     this.deps.disposeDocument?.(id);
     view.unlisten.forEach((remove) => remove());
-    await view.bridge.close();
-    const entry = this.connections.get(this.connectionIds.get(view.connection) ?? '');
-    if (entry?.retired) await this.releaseConnection(view.connection);
+    try { await view.bridge.close(); }
+    finally {
+      const entry = this.connections.get(this.connectionIds.get(view.connection) ?? '');
+      const config = this.currentConfig(view.record.serverId);
+      if (entry?.retired || !config || this.serverRevision(config) !== view.record.serverRevision) await this.releaseConnection(view.connection);
+    }
   }
 
   private async pruneModelContexts(): Promise<void> {
@@ -978,14 +991,14 @@ export class McpAppsHost {
 
   private async sweep(): Promise<void> {
     for (const [id, view] of this.views) {
-      const config = this.deps.config(view.record.serverId);
+      const config = this.currentConfig(view.record.serverId);
+      const serverChanged = !config || this.serverRevision(config) !== view.record.serverRevision;
       if (
         view.owner !== this.deps.owner() || view.connection.isClosed ||
-        !config ||
-        this.serverRevision(config) !== view.record.serverRevision ||
+        serverChanged ||
         Date.now() - view.lastUsed > 60_000
       )
-        await this.disposeView(id, view, true);
+        await this.disposeView(id, view, true).catch(() => undefined);
     }
     for (const [id, entry] of this.connections)
       if (entry.owner !== this.deps.owner() || entry.connection.isClosed) {

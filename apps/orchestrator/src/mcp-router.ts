@@ -980,14 +980,19 @@ export class McpRouter {
   appServerConfig(serverId: string): AppServerConfig | undefined {
     const server = this.#servers.get(serverId);
     if (server === undefined || !server.input.enabled || server.input.transport === "stdio") return;
-    const assertCredentialsCurrent = this.#captureHeaderAuthority(server.input);
-    const headers: Record<string, string> = {};
-    for (const binding of server.input.credentialBindings) {
-      if (binding.target !== "header") return;
-      headers[binding.name] = this.#credentials.resolve(binding.credentialReferenceId);
+    try {
+      const assertCredentialsCurrent = this.#captureHeaderAuthority(server.input);
+      const headers: Record<string, string> = {};
+      for (const binding of server.input.credentialBindings) {
+        if (binding.target !== "header") return;
+        headers[binding.name] = this.#credentials.resolve(binding.credentialReferenceId);
+      }
+      assertCredentialsCurrent?.();
+      return { id: serverId, url: server.input.endpoint, transport: server.input.transport === "sse" ? "sse" : "http", headers,
+        ...(assertCredentialsCurrent === undefined ? {} : { assertCredentialsCurrent }) };
+    } catch {
+      return undefined;
     }
-    return { id: serverId, url: server.input.endpoint, transport: server.input.transport === "sse" ? "sse" : "http", headers,
-      ...(assertCredentialsCurrent === undefined ? {} : { assertCredentialsCurrent }) };
   }
 
   #captureHeaderAuthority(input: McpServerInput): (() => void) | undefined {
