@@ -79,6 +79,20 @@ afterEach(async () => {
 });
 
 describe("MessagingManager", () => {
+  it("releases only the credential of an abandoned and stopped bot import", async () => {
+    const { manager, store } = await createFixture();
+    const prepare = (id: string) => manager.prepareImportedBot({ connectionId: `import_bot_${id.repeat(40)}`,
+      channel: "telegram", ownerProviderUserId: "123456", token: "123456:example-test-fixture-token", assertCurrent: () => {} });
+    const original = (await prepare("a"))!;
+    expect(await prepare("b")).toBeUndefined();
+    const released = await manager.releaseStoppedImportedBotCredential(original, () => {});
+    expect(released.enabled).toBe(false);
+    expect(released.credentialReferenceId).toBeUndefined();
+    const replacement = (await prepare("b"))!;
+    expect(replacement.credentialReferenceId).toBeDefined();
+    await expect(manager.releaseStoppedImportedBotCredential(original, () => {})).rejects.toThrow(/changed/u);
+    expect(store.getMessagingConnection(replacement.id).credentialReferenceId).toBe(replacement.credentialReferenceId);
+  });
   it.each([false, true])("resumes bounded BlueBubbles history across chats and equal timestamps (deleted anchor: %s)", async deletedAnchor => {
     const activation = 1_000_000, backlogTime = activation + 100, caughtUpAt = activation + 600_000;
     let now = caughtUpAt;
@@ -3072,12 +3086,17 @@ describe("MessagingManager", () => {
     ]));
 
     const current = fixture.store.getMessagingConnection(enabled.id);
-    const disabled = await fixture.manager.setEnabled({
+    const disable = {
       connectionId: current.id,
       expectedRevision: current.revision,
       expectedGeneration: current.generation,
       enabled: false
-    });
+    };
+    const rejectTransition = vi.spyOn(fixture.store, "setMessagingConnectionEnabled").mockImplementationOnce(() => { throw new Error("Availability change refused"); });
+    await expect(fixture.manager.setEnabled(disable)).rejects.toThrow("Availability change refused");
+    rejectTransition.mockRestore();
+    expect(transport.sentText.some(entry => entry.text === "Joko's Discord connection is being disabled.")).toBe(false);
+    const disabled = await fixture.manager.setEnabled(disable);
     expect(disabled.enabled).toBe(false);
     expect(transport.sentText.some((entry) => entry.text === "Joko's Discord connection is being disabled.")).toBe(true);
     expect(fixture.store.listMessagingDeliveries().filter((delivery) => delivery.kind === "notice"))
@@ -3114,7 +3133,9 @@ describe("MessagingManager", () => {
     await vi.waitFor(() => expect(delivery()).toMatchObject({ attempts: 1, status: failure === "HTTP 429" ? "pending" : "unknown" }));
     const original = delivery()!;
     if (failure === "HTTP 429") expect(original.availableAt).toBeGreaterThanOrEqual(before + 60_000);
-    await fixture.manager.close();
+    const closing = fixture.manager.close();
+    expect(fixture.manager.close()).toBe(closing);
+    await closing;
     offset = 60_000;
     const poll = vi.spyOn(transport, "poll");
     await fixture.restartManager();

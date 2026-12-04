@@ -93,7 +93,10 @@ export async function takeOverImportedBot(input: {
   const targetState = await target.preflight();
   assertOwner();
   if (targetState === "occupied") return "IMPORT_IM_BOT_IN_USE";
-  if (targetState === "failed") return progress === undefined ? "IMPORT_IM_BOT_CONNECT_FAILED" : restore(progress);
+  if (targetState === "failed") {
+    if (progress !== undefined) return restore(progress);
+    return await target.stop() ? "IMPORT_IM_BOT_CONNECT_FAILED" : "IMPORT_IM_BOT_TARGET_STOP_UNCONFIRMED";
+  }
 
   let current = await read();
   if (progress === undefined) {

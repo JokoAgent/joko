@@ -8656,6 +8656,7 @@ export class SessionHost {
     readonly requireNativeObservation?: boolean;
     /** A cancelled handoff may have advanced desired modes ahead of the old native binding. */
     readonly reconcileNativePolicy?: boolean;
+    readonly assertSettingsAuthority?: (session: StoredSession) => void;
   } = {}): Promise<NativeSessionState | undefined> {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtime settings are immutable.");
     const stored = this.#store.getSession(sessionId);
@@ -8756,6 +8757,7 @@ export class SessionHost {
     try {
       const active = await this.activate(sessionId);
       lease = this.beginActiveBackendSideEffect(sessionId, active);
+      options.assertSettingsAuthority?.(lease.stored);
       const currentBackend = this.#store.getBackend(lease.backendId).descriptor;
       if (currentBackend.instanceGeneration !== backend.instanceGeneration) {
         throw new StoreError("The Backend process instance changed while task settings were being admitted.");

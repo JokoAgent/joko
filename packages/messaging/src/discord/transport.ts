@@ -37,6 +37,7 @@ const DISCORD_MAXIMUM_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
 const DISCORD_MAXIMUM_OUTBOUND_BATCH_BYTES = 25 * 1024 * 1024;
 const DISCORD_MAXIMUM_INBOUND_FILE_BYTES = 50 * 1024 * 1024;
 const DISCORD_MAXIMUM_ATTACHMENT_URL_CACHE = 1_024;
+const DISCORD_MAXIMUM_CHANNEL_CACHE = 512;
 const ACK_REACTION = "👀";
 
 export interface DiscordTransportOptions extends DiscordApiOptions {
@@ -142,7 +143,7 @@ export class DiscordTransport {
     this.#gateway = gateway;
     this.#bot = bot;
     this.#ownerConversationId = channel.id;
-    this.#channels.set(channel.id, channel);
+    this.#rememberChannel(channel.id, channel);
     return {
       channel: "discord",
       connectionId: this.connectionId,
@@ -172,12 +173,14 @@ export class DiscordTransport {
       input.signal?.throwIfAborted();
       if (dispatch.eventType === "MESSAGE_CREATE" && dispatch.message !== undefined) {
         const channel = await this.#channel(dispatch.message.channel_id, dispatch.message.guild_id, input.signal);
+        if (this.#gateway !== gateway) throw invalidInput("The original Discord Gateway session changed.");
         this.#rememberAttachmentUrls(dispatch.message);
         updates.push({ ...dispatch, channel });
       } else if (dispatch.eventType === "INTERACTION_CREATE" && dispatch.interaction !== undefined) {
         const channelId = dispatch.interaction.channel_id ?? dispatch.interaction.message?.channel_id;
         if (channelId === undefined) throw malformed("Discord interaction omitted its channel.");
         const channel = await this.#channel(channelId, dispatch.interaction.guild_id, input.signal);
+        if (this.#gateway !== gateway) throw invalidInput("The original Discord Gateway session changed.");
         if (dispatch.interaction.message !== undefined) this.#rememberAttachmentUrls(dispatch.interaction.message);
         updates.push({ ...dispatch, channel });
       }
@@ -397,7 +400,10 @@ export class DiscordTransport {
     const gateway = this.#requireGateway();
     const failure = gateway.interactionAckFailure(interactionId);
     if (failure !== undefined) throw failure;
-    gateway.consumeInteractionAck(interactionId);
+  }
+
+  releaseInteractionAck(interactionId: string): void {
+    this.#gateway?.consumeInteractionAck(interactionId);
   }
 
   ownerAddress(): MessagingAddress {
@@ -411,19 +417,34 @@ export class DiscordTransport {
   async close(options?: { readonly preserveSession: boolean }): Promise<void> {
     const gateway = this.#gateway;
     this.#gateway = null;
+    this.#channels.clear();
+    this.#attachmentUrls.clear();
     await gateway?.close(options);
   }
 
   async #channel(channelIdValue: string, fallbackGuildId: string | undefined, signal?: AbortSignal): Promise<DiscordChannel> {
     const channelId = discordSnowflake(channelIdValue, "channel identifier");
     const cached = this.#channels.get(channelId);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      this.#rememberChannel(channelId, cached);
+      return cached;
+    }
+    const gateway = this.#gateway;
     const fetched = validChannel(await this.#api.channel(channelId, signal));
     const channel = fetched.guild_id === undefined && fallbackGuildId !== undefined
       ? { ...fetched, guild_id: discordSnowflake(fallbackGuildId, "guild identifier") }
       : fetched;
-    this.#channels.set(channelId, channel);
+    if (gateway !== null && this.#gateway === gateway) this.#rememberChannel(channelId, channel);
     return channel;
+  }
+
+  #rememberChannel(channelId: string, channel: DiscordChannel): void {
+    this.#channels.delete(channelId);
+    this.#channels.set(channelId, channel);
+    if (this.#channels.size > DISCORD_MAXIMUM_CHANNEL_CACHE) {
+      const oldest = this.#channels.keys().next().value;
+      if (oldest !== undefined) this.#channels.delete(oldest);
+    }
   }
 
   #rememberAttachmentUrls(message: DiscordMessage): void {

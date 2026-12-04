@@ -116,6 +116,8 @@ const TELEGRAM_GROUP_MEDIA_LIMIT = 200;
 const TELEGRAM_GROUP_MEDIA_MAX_AGE_MS = 24 * 60 * 60_000;
 const TELEGRAM_GROUP_MEDIA_QUOTA = { image: 6, file: 4 } as const;
 const LIFECYCLE_DRAIN_TIMEOUT_MS = 1_500;
+const MAXIMUM_CREDENTIAL_TICKETS = 128;
+const MAXIMUM_TRACKED_TELEGRAM_SPEAKERS = 1_024;
 const WECOM_EMPTY_REPLY_TEXT = "_(Empty reply)_";
 const WECOM_ATTACHMENT_REPLY_TEXT = "Attachments follow.";
 const WECHAT_EMPTY_REPLY_TEXT = "(No text response.)";
@@ -335,6 +337,14 @@ interface MessagingTransportEffectsPort {
   close?(): Promise<void>;
 }
 
+interface PreparedDisconnectNotice {
+  readonly transport: MessagingTransportEffectsPort;
+  readonly address: MessagingAddress;
+  readonly text: string;
+  readonly deliveryId: string;
+  readonly claimToken: string;
+}
+
 interface TelegramTransportPort extends MessagingTransportEffectsPort {
   readonly channel: "telegram";
   poll(input: {
@@ -355,6 +365,7 @@ interface DiscordTransportPort extends MessagingTransportEffectsPort {
     readonly signal?: AbortSignal;
   }): Promise<DiscordPollResult>;
   normalize(updates: readonly DiscordGatewayUpdate[]): DiscordNormalizationResult;
+  releaseInteractionAck?(interactionId: string): void;
   ownerAddress(): MessagingAddress;
 }
 
@@ -602,6 +613,7 @@ export class MessagingManager {
   #mutationTail: Promise<void> = Promise.resolve();
   #initialized = false;
   #closed = false;
+  #closeFlight?: Promise<void>;
   #partnerRuntime: PartnerMessagingRuntime | undefined;
   #unsubscribeProgress: (() => void) | undefined;
   readonly #feishuProgress = new Map<string, { readonly connectionId: string; readonly generation: number; readonly controller: AbortController;
@@ -923,12 +935,7 @@ export class MessagingManager {
   changeImportedBotConnection(connection: MessagingConnectionRecord, enabled: boolean, assertCurrent: () => void): Promise<MessagingConnectionRecord> {
     return this.#mutate(async () => {
       assertCurrent();
-      const current = this.#store.getMessagingConnection(connection.id);
-      if (!/^import_bot_[a-f0-9]{40}$/u.test(current.id) || current.generation !== connection.generation
-        || current.credentialReferenceId !== connection.credentialReferenceId || current.credentialGeneration !== connection.credentialGeneration
-        || current.channel !== connection.channel || current.ownerProviderUserId !== connection.ownerProviderUserId) {
-        throw invalid("The imported Messaging connection changed.");
-      }
+      const current = this.#requireOriginalImportedBot(connection);
       let updated = current;
       if (current.enabled !== enabled) {
         updated = this.#store.setMessagingConnectionEnabled({ connectionId: current.id, expectedRevision: current.revision,
@@ -939,6 +946,31 @@ export class MessagingManager {
       assertCurrent();
       return updated;
     });
+  }
+
+  releaseStoppedImportedBotCredential(connection: MessagingConnectionRecord, assertCurrent: () => void): Promise<MessagingConnectionRecord> {
+    return this.#mutate(async () => {
+      assertCurrent();
+      await this.#waitForImportedBotStop(connection.id);
+      assertCurrent();
+      const current = this.#requireOriginalImportedBot(connection);
+      if (current.enabled) throw invalid("The imported Messaging connection is still enabled.");
+      if (!current.credentialReferenceId) return current;
+      const updated = this.#store.clearMessagingCredential({ connectionId: current.id, expectedRevision: current.revision,
+        expectedGeneration: current.generation, clearOwner: false, updatedAt: this.#now() });
+      await this.#cleanupCredentials();
+      return updated;
+    });
+  }
+
+  #requireOriginalImportedBot(connection: MessagingConnectionRecord): MessagingConnectionRecord {
+    const current = this.#store.getMessagingConnection(connection.id);
+    if (!/^import_bot_[a-f0-9]{40}$/u.test(current.id) || current.generation !== connection.generation
+      || current.credentialReferenceId !== connection.credentialReferenceId || current.credentialGeneration !== connection.credentialGeneration
+      || current.channel !== connection.channel || current.ownerProviderUserId !== connection.ownerProviderUserId) {
+      throw invalid("The imported Messaging connection changed.");
+    }
+    return current;
   }
 
   async #waitForImportedBotStop(connectionId: string): Promise<void> {
@@ -1147,6 +1179,9 @@ export class MessagingManager {
     if (!isSupportedMessagingChannel(connection.channel)) throw unavailableChannel();
     if (connection.channel === "wechat") throw invalid("WeChat credentials require the connection authorization flow.");
     decodeSupportedConnection(connection);
+    const now = this.#now();
+    for (const [id, binding] of this.#tickets) if (binding.expiresAt <= now) this.#tickets.delete(id);
+    if (this.#tickets.size >= MAXIMUM_CREDENTIAL_TICKETS) throw invalid("Messaging credential upload capacity is exhausted.");
     const ticket = this.#credentials.createUploadTicket({
       maximumBytes: CREDENTIAL_MAXIMUM_BYTES,
       kind: "api_key",
@@ -1172,13 +1207,13 @@ export class MessagingManager {
     return this.#mutate(async () => {
       const ticketId = requiredIdentifier(input.credentialUploadTicketId, "credential upload ticket");
       const binding = this.#tickets.get(ticketId);
-      this.#tickets.delete(ticketId);
       if (
         binding === undefined || binding.expiresAt <= this.#now() ||
         binding.clientConnectionId !== requiredIdentifier(input.clientConnectionId, "client connection")
       ) {
         throw invalid("Credential ticket does not authorize this Messaging connection.");
       }
+      this.#tickets.delete(ticketId);
       const current = this.#store.getMessagingConnection(binding.messagingConnectionId);
       assertConnectionFence(current, binding.expectedRevision, binding.expectedGeneration);
       if (current.channel !== binding.channel) throw unavailableChannel();
@@ -1229,16 +1264,22 @@ export class MessagingManager {
     return this.#mutate(async () => {
       const current = this.#store.getMessagingConnection(requiredIdentifier(input.connectionId, "connection"));
       assertConnectionFence(current, input.expectedRevision, input.expectedGeneration);
-      await this.#announceBeforeDisconnect(current, "credential-cleared");
-      const updated = this.#store.clearMessagingCredential({
-        connectionId: current.id,
-        expectedRevision: current.revision,
-        expectedGeneration: current.generation,
-        clearOwner: current.channel === "dingtalk" || current.channel === "feishu" || current.channel === "lark"
-          || current.channel === "wecom" || current.channel === "wechat",
-        updatedAt: this.#now()
+      const { updated, notice } = this.#store.transaction(store => {
+        const notice = this.#prepareDisconnectNotice(current, "credential-cleared");
+        const updated = store.clearMessagingCredential({
+          connectionId: current.id,
+          expectedRevision: current.revision,
+          expectedGeneration: current.generation,
+          clearOwner: current.channel === "dingtalk" || current.channel === "feishu" || current.channel === "lark"
+            || current.channel === "wecom" || current.channel === "wechat",
+          ...(notice && { disconnectNotice: notice }),
+          updatedAt: this.#now()
+        });
+        return { updated, notice };
       });
+      const announcement = this.#announceAfterDisconnect(updated, notice);
       this.#restartWorker(updated.id);
+      await announcement;
       await this.#cleanupCredentials();
       return updated;
     });
@@ -1254,15 +1295,21 @@ export class MessagingManager {
       const current = this.#store.getMessagingConnection(requiredIdentifier(input.connectionId, "connection"));
       assertConnectionFence(current, input.expectedRevision, input.expectedGeneration);
       decodeSupportedConnection(current);
-      if (current.enabled && !input.enabled) await this.#announceBeforeDisconnect(current, "disabled");
-      const updated = this.#store.setMessagingConnectionEnabled({
-        connectionId: current.id,
-        expectedRevision: current.revision,
-        expectedGeneration: current.generation,
-        enabled: input.enabled,
-        updatedAt: this.#now()
+      const { updated, notice } = this.#store.transaction(store => {
+        const notice = input.enabled ? undefined : this.#prepareDisconnectNotice(current, "disabled");
+        const updated = store.setMessagingConnectionEnabled({
+          connectionId: current.id,
+          expectedRevision: current.revision,
+          expectedGeneration: current.generation,
+          enabled: input.enabled,
+          ...(notice && { disconnectNotice: notice }),
+          updatedAt: this.#now()
+        });
+        return { updated, notice };
       });
+      const announcement = this.#announceAfterDisconnect(updated, notice);
       this.#restartWorker(updated.id);
+      await announcement;
       return updated;
     });
   }
@@ -1544,8 +1591,8 @@ export class MessagingManager {
     if (input.recovering || input.outcome === 'failed' && recovery?.reason === 'context_overflow' && recovery.replaySafe && recovery.sourceRunId === input.runId) return;
     const request = this.#store.findMessagingInboundRequestByRunId(input.runId);
     if (request?.runId === input.runId) this.#workers.get(request.connectionId)?.telegramHistorySelections?.delete(request.id);
-    if (request !== undefined) this.#stopWeChatPresence(request);
-    if (request !== undefined) this.#stopSlackPresence(request);
+    if (request !== undefined) this.#stopWeChatPresence(request.id);
+    if (request !== undefined) this.#stopSlackPresence(request.id);
     if (request !== undefined) this.#stopFeishuProgress(request.id);
     if (request !== undefined) this.#stopReplyStream(request.id);
     if (request === undefined || request.status !== "queued") return;
@@ -1725,8 +1772,13 @@ export class MessagingManager {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
+  close(): Promise<void> {
+    this.#closeFlight ??= Promise.resolve().then(() => this.#closeRuntime());
+    return this.#closeFlight;
+  }
+
+  async #closeRuntime(): Promise<void> {
+    await this.#mutationTail;
     this.#unsubscribeProgress?.(); this.#unsubscribeProgress = undefined;
     for (const requestId of this.#feishuProgress.keys()) this.#stopFeishuProgress(requestId);
     for (const requestId of this.#replyStreams.keys()) this.#stopReplyStream(requestId);
@@ -1744,7 +1796,9 @@ export class MessagingManager {
           && worker.transport?.channel !== "slack")
       ) return;
       await this.#enqueueLifecycleNotice(connection, worker.transport, "shutdown");
-      await this.#drainDeliveries(worker.transport, AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS));
+      const deadline = AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS);
+      await Promise.race([this.#drainDeliveries(worker.transport, deadline),
+        new Promise<void>(resolve => deadline.addEventListener("abort", () => resolve(), { once: true }))]);
     }));
     this.#closed = true;
     this.#tickets.clear();
@@ -1761,7 +1815,7 @@ export class MessagingManager {
   }
 
   #startWorker(connectionId: string, stopOnInitialConflict = false): void {
-    if (this.#closed) return;
+    if (this.#closeFlight !== undefined) return;
     const connection = this.#store.getMessagingConnection(connectionId);
     if (!connection.enabled) return;
     const controller = new AbortController();
@@ -1786,23 +1840,19 @@ export class MessagingManager {
     this.#workers.delete(connectionId);
     const connection = this.#store.getMessagingConnection(connectionId);
     for (const [requestId, state] of this.#replyStreams) if (state.connectionId === connectionId) this.#stopReplyStream(requestId);
-    for (const [requestId, state] of this.#slackPresence) {
-      if (state.connectionId !== connectionId || (connection.enabled && state.generation === connection.generation)) continue;
-      clearTimeout(state.timer);
-      this.#slackPresence.delete(requestId);
-    }
+    for (const [requestId, state] of this.#feishuProgress) if (state.connectionId === connectionId) this.#stopFeishuProgress(requestId);
+    for (const [requestId, state] of this.#weChatPresence) if (state.connectionId === connectionId) this.#stopWeChatPresence(requestId);
+    for (const [requestId, state] of this.#slackPresence) if (state.connectionId === connectionId) this.#stopSlackPresence(requestId);
     const priorRetirement = this.#workerRetirements.get(connectionId);
-    if (connection.channel === "wechat" || (connectionId.startsWith("import_bot_") && (previous !== undefined || priorRetirement !== undefined))) {
-      // The provider's best-effort stop call belongs to the old transport.
-      // Do not let its late close stop a newly authenticated generation.
+    const delivery = this.#deliveryFlights.get(connectionId);
+    if (previous !== undefined || priorRetirement !== undefined || delivery !== undefined) {
       const retirement = (priorRetirement ?? Promise.resolve())
-        .then(async () => { await previous?.task; })
-        .catch(() => undefined);
+        .then(async () => { await Promise.allSettled([previous?.task, delivery]); });
       this.#workerRetirements.set(connectionId, retirement);
       void retirement.then(() => {
         if (this.#workerRetirements.get(connectionId) !== retirement) return;
         this.#workerRetirements.delete(connectionId);
-        if (this.#closed || this.#workers.has(connectionId)) return;
+        if (this.#closeFlight !== undefined || this.#workers.has(connectionId)) return;
         const latest = this.#store.findMessagingConnection(connectionId);
         if (latest?.enabled) this.#startWorker(connectionId, stopOnInitialConflict);
       });
@@ -1970,8 +2020,16 @@ export class MessagingManager {
       // outbound interaction while the parallel delivery flight is still
       // committing its receipt. Fence that flight before matching inbound
       // replies so the durable sent interaction is visible.
-      await this.#deliveryFlights.get(connection.id);
-      await this.#processMessagingBatch(connection, transport, normalized, signal, acknowledge);
+      try {
+        await this.#deliveryFlights.get(connection.id);
+        await this.#processMessagingBatch(connection, transport, normalized, signal, acknowledge);
+      } finally {
+        if (transport.channel === "discord") {
+          for (const event of normalized.events) {
+            if (event.kind === "interaction") transport.releaseInteractionAck?.(event.interactionId);
+          }
+        }
+      }
       const latest = this.#requireWorkerConnection(transport.connectionId, transport.generation);
       this.#store.transaction((store) => {
         if (
@@ -2660,7 +2718,7 @@ export class MessagingManager {
     if (command === "/permission" || command.startsWith("/permission ")) {
       if (conversation.partnerId) return 'Partner channel writes and external actions require confirmation. Manage Partner settings in Joko.';
       if (command !== "/permission" && !event.speaker.isOwner) return "Only the connected account can change this conversation's permissions.";
-      return this.#changeWeChatPermission(conversation, command);
+      return this.#changeWeChatPermission(conversation, command, scope.assertCurrent);
     }
     return "Unknown command. Send /help to see available commands.";
   }
@@ -3022,7 +3080,8 @@ export class MessagingManager {
 
   async #changeWeChatPermission(
     conversation: MessagingConversationRecord,
-    command: string
+    command: string,
+    assertCaller: () => void
   ): Promise<string> {
     if (conversation.sessionId === undefined) throw invalid("WeChat conversation has no task.");
     const session = this.#store.getSession(conversation.sessionId);
@@ -3036,8 +3095,46 @@ export class MessagingManager {
     if (mode === undefined || !available.includes(mode)) return picker;
     if (mode === "bypassPermissions" && choice[2]?.toLowerCase() !== "confirm") return picker;
     if (session.descriptor.permissionMode === mode) return `Permission is already ${mode}.`;
-    await this.#sessionHost.applySessionSettings(session.descriptor.id, { permissionMode: mode });
-    this.#store.updateSession(session.descriptor.id, { permissionMode: mode }, session.revision, this.#now());
+    const sameRuntime = (left: typeof session, right: typeof session) => left.descriptor.id === right.descriptor.id
+      && left.descriptor.targetId === right.descriptor.targetId && left.descriptor.backendId === right.descriptor.backendId
+      && operationBodyHash(left.descriptor.binding) === operationBodyHash(right.descriptor.binding);
+    const assertLane = () => {
+      assertCaller();
+      const current = this.#store.getMessagingConversation(conversation.id);
+      if (current.sessionId !== session.descriptor.id || current.status !== "active" || current.partnerId !== undefined
+        || current.channelGeneration !== conversation.channelGeneration) throw invalid("The original WeChat conversation changed.");
+    };
+    let applied: typeof session | undefined;
+    let backendGeneration: number | undefined;
+    assertLane();
+    try {
+      await this.#sessionHost.applySessionSettings(session.descriptor.id, { permissionMode: mode }, { assertSettingsAuthority: current => {
+        assertLane();
+        if (current.descriptor.targetId !== session.descriptor.targetId || current.descriptor.backendId !== session.descriptor.backendId
+          || current.descriptor.permissionMode !== session.descriptor.permissionMode || current.descriptor.archived
+          || current.descriptor.deletedAt !== undefined || current.descriptor.binding.opaqueRef !== session.descriptor.binding.opaqueRef
+          || session.descriptor.binding.nativeSessionId !== undefined && current.descriptor.binding.nativeSessionId !== session.descriptor.binding.nativeSessionId) {
+          throw invalid("The original WeChat task changed before applying permissions.");
+        }
+        applied = current;
+        backendGeneration = this.#store.getBackend(current.descriptor.backendId).descriptor.instanceGeneration;
+      } });
+      assertLane();
+      if (!applied || !sameRuntime(applied, this.#store.getSession(session.descriptor.id))
+        || this.#store.getBackend(applied.descriptor.backendId).descriptor.instanceGeneration !== backendGeneration) throw invalid("The original WeChat runtime changed.");
+      this.#store.updateSession(session.descriptor.id, { permissionMode: mode }, applied.revision, this.#now());
+    } catch (error) {
+      const current = this.#store.findSession(session.descriptor.id);
+      if (applied && current && sameRuntime(applied, current) && !current.descriptor.archived && current.descriptor.deletedAt === undefined
+        && this.#store.getBackend(applied.descriptor.backendId).descriptor.instanceGeneration === backendGeneration) {
+        await this.#sessionHost.applySessionSettings(current.descriptor.id, { permissionMode: current.descriptor.permissionMode }, {
+          reconcileNativePolicy: true, assertSettingsAuthority: original => {
+            if (!sameRuntime(original, current) || original.revision !== current.revision) throw invalid("WeChat permission recovery lost its original task.");
+          }
+        }).catch(reason => this.#recordFailure("WECHAT_PERMISSION_RECONCILIATION_FAILED", conversation.connectionId, reason));
+      }
+      throw error;
+    }
     return `Permission changed to ${mode}.`;
   }
 
@@ -3505,12 +3602,13 @@ export class MessagingManager {
     const worker = this.#workers.get(connection.id);
     if (worker === undefined || worker.generation !== connection.generation || worker.controller.signal.aborted) return;
     const registered = worker.registeredTelegramSpeakers ??= new Set<string>();
-    if (registered.has(speaker.providerUserId)) return;
+    if (registered.delete(speaker.providerUserId)) { registered.add(speaker.providerUserId); return; }
     try {
       if (this.#contacts.registerTelegramGroupSpeaker({
         providerUserId: telegramUserId(speaker.providerUserId), displayName: speaker.displayName, username: speaker.username
       })) {
         registered.add(speaker.providerUserId);
+        if (registered.size > MAXIMUM_TRACKED_TELEGRAM_SPEAKERS) registered.delete(registered.values().next().value!);
       }
     } catch (error) {
       this.#recordFailure("TELEGRAM_CONTACT_REGISTRATION_FAILED", connection.id, error);
@@ -4320,7 +4418,7 @@ export class MessagingManager {
   }
 
   #startWeChatPresence(request: MessagingInboundRequestRecord): void {
-    if (this.#closed || request.status !== "queued" || request.conversationId === undefined
+    if (this.#closeFlight !== undefined || request.status !== "queued" || request.conversationId === undefined
       || this.#weChatPresence.has(request.id)) return;
     const connection = this.#store.findMessagingConnection(request.connectionId);
     if (connection?.channel !== "wechat" || !connection.enabled
@@ -4338,17 +4436,17 @@ export class MessagingManager {
     this.#weChatPresence.set(request.id, state);
   }
 
-  #stopWeChatPresence(request: MessagingInboundRequestRecord): void {
-    const state = this.#weChatPresence.get(request.id);
+  #stopWeChatPresence(requestId: string): void {
+    const state = this.#weChatPresence.get(requestId);
     if (state === undefined) return;
     clearTimeout(state.timer);
-    this.#weChatPresence.delete(request.id);
+    this.#weChatPresence.delete(requestId);
     const worker = this.#workers.get(state.connectionId);
     const transport = worker?.transport;
     if (worker?.generation !== state.generation || transport?.channel !== "wechat") return;
     const connection = this.#store.findMessagingConnection(state.connectionId);
     const conversation = this.#store.findMessagingConversation(state.conversationId);
-    if (connection?.generation !== state.generation || conversation?.status !== "active") return;
+    if (connection?.generation !== state.generation || !connection.enabled || conversation?.status !== "active") return;
     try {
       const contextToken = this.#openWeChatConversationContext(connection, conversation);
       void transport.stopTyping?.(addressFor(connection, conversation), worker.controller.signal, contextToken)
@@ -4371,16 +4469,18 @@ export class MessagingManager {
     try {
       const request = this.#store.findMessagingInboundRequest(requestId);
       if (request?.status !== "queued") {
-        if (request !== undefined) this.#stopWeChatPresence(request);
+        this.#stopWeChatPresence(requestId);
         return;
       }
       const worker = this.#workers.get(state.connectionId);
       const transport = worker?.transport;
       const connection = this.#store.findMessagingConnection(state.connectionId);
       const conversation = this.#store.findMessagingConversation(state.conversationId);
-      if (worker?.generation !== state.generation || transport?.channel !== "wechat"
-        || connection?.generation !== state.generation || !connection.enabled
-        || conversation?.status !== "active" || conversation.sessionId === undefined) return;
+      if (worker?.generation !== state.generation || connection?.generation !== state.generation || !connection.enabled
+        || conversation?.status !== "active" || conversation.sessionId === undefined || request.conversationId !== conversation.id) {
+        this.#stopWeChatPresence(requestId); return;
+      }
+      if (transport?.channel !== "wechat") return;
       const address = addressFor(connection, conversation);
       const contextToken = this.#openWeChatConversationContext(connection, conversation);
       await transport.sendTyping(address, worker.controller.signal, contextToken);
@@ -4409,7 +4509,7 @@ export class MessagingManager {
       }
     } catch { /* Network presence must never fail the admitted task. */ }
     finally {
-      if (!this.#closed && this.#weChatPresence.get(requestId) === state) {
+      if (this.#closeFlight === undefined && this.#weChatPresence.get(requestId) === state) {
         state.timer = setTimeout(() => void this.#tickWeChatPresence(requestId, state), this.#weChatPresenceTiming.tickMs);
         state.timer.unref?.();
       }
@@ -4442,7 +4542,7 @@ export class MessagingManager {
   }
 
   #startSlackPresence(request: MessagingInboundRequestRecord): void {
-    if (request.status !== "queued" || request.conversationId === undefined
+    if (this.#closeFlight !== undefined || request.status !== "queued" || request.conversationId === undefined
       || this.#slackPresence.has(request.id)) return;
     const connection = this.#store.findMessagingConnection(request.connectionId);
     if (connection?.channel !== "slack" || !connection.enabled
@@ -4459,11 +4559,11 @@ export class MessagingManager {
     this.#slackPresence.set(request.id, state);
   }
 
-  #stopSlackPresence(request: MessagingInboundRequestRecord): void {
-    const state = this.#slackPresence.get(request.id);
+  #stopSlackPresence(requestId: string): void {
+    const state = this.#slackPresence.get(requestId);
     if (state === undefined) return;
     clearTimeout(state.timer);
-    this.#slackPresence.delete(request.id);
+    this.#slackPresence.delete(requestId);
   }
 
   async #tickSlackPresence(
@@ -4480,17 +4580,16 @@ export class MessagingManager {
     try {
       const request = this.#store.findMessagingInboundRequest(requestId);
       if (request?.status !== "queued") {
-        if (request !== undefined) {
-          this.#stopSlackPresence(request);
-          this.#finishSlackProgress(request);
-        }
+        this.#stopSlackPresence(requestId);
+        if (request !== undefined) this.#finishSlackProgress(request);
         return;
       }
-      if (this.#now() < state.nextProgressAt || request.conversationId === undefined) return;
       const connection = this.#store.findMessagingConnection(state.connectionId);
-      const conversation = this.#store.findMessagingConversation(request.conversationId);
+      const conversation = request.conversationId === undefined ? undefined : this.#store.findMessagingConversation(request.conversationId);
       if (connection?.channel !== "slack" || !connection.enabled
-        || connection.generation !== state.generation || conversation?.status !== "active") return;
+        || connection.generation !== state.generation || this.#workers.get(state.connectionId)?.generation !== state.generation
+        || conversation?.status !== "active") { this.#stopSlackPresence(requestId); return; }
+      if (this.#now() < state.nextProgressAt) return;
       const start = this.#store.findMessagingDeliveryByDedupe({
         connectionId: connection.id,
         channelGeneration: state.generation,
@@ -4503,7 +4602,7 @@ export class MessagingManager {
       state.nextProgressAt = this.#now() + this.#slackProgressTiming.repeatProgressMs;
     } catch { /* Progress is best effort and cannot change task authority. */ }
     finally {
-      if (!this.#closed && this.#slackPresence.get(requestId) === state) {
+      if (this.#closeFlight === undefined && this.#slackPresence.get(requestId) === state) {
         state.timer = setTimeout(() => void this.#tickSlackPresence(requestId, state), this.#slackProgressTiming.tickMs);
         state.timer.unref?.();
       }
@@ -4554,23 +4653,31 @@ export class MessagingManager {
   }
 
   #scheduleDeliveryDrain(connectionId: string): void {
-    if (this.#deliveryFlights.has(connectionId)) return;
+    if (this.#closeFlight !== undefined || this.#deliveryFlights.has(connectionId)) return;
     const worker = this.#workers.get(connectionId);
     const transport = worker?.transport;
     const controller = worker?.controller;
     if (transport === undefined || controller === undefined) return;
-    const flight = this.#drainDeliveries(transport, controller.signal)
-      .catch((error: unknown) => this.#recordFailure("DELIVERY_DRAIN_FAILED", connectionId, error))
+    void this.#drainDeliveries(transport, controller.signal)
+      .catch((error: unknown) => this.#recordFailure("DELIVERY_DRAIN_FAILED", connectionId, error));
+  }
+
+  #drainDeliveries(transport: MessagingTransportEffectsPort, signal: AbortSignal): Promise<void> {
+    const { connectionId } = transport;
+    const existing = this.#deliveryFlights.get(connectionId);
+    if (existing) return existing;
+    const flight = Promise.resolve().then(() => this.#drainCurrentDeliveries(transport, signal))
       .finally(() => {
         if (this.#deliveryFlights.get(connectionId) === flight) this.#deliveryFlights.delete(connectionId);
       });
     this.#deliveryFlights.set(connectionId, flight);
+    return flight;
   }
 
-  async #announceBeforeDisconnect(
+  #prepareDisconnectNotice(
     connection: MessagingConnectionRecord,
     phase: "credential-cleared" | "disabled"
-  ): Promise<void> {
+  ): PreparedDisconnectNotice | undefined {
     if (
       !connection.enabled
       || (connection.channel !== "discord" && connection.channel !== "feishu" && connection.channel !== "lark"
@@ -4584,14 +4691,62 @@ export class MessagingManager {
       && transport?.channel !== "lark"
       && transport?.channel !== "slack"
     ) return;
-    await this.#enqueueLifecycleNotice(connection, transport, phase);
-    await this.#drainDeliveries(transport, AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS)).catch(() => undefined);
+    try {
+      if (transport.generation !== connection.generation || transport.channel !== connection.channel) return;
+      const configuration = connection.channel === "discord" ? decodeDiscordConnection(connection)
+        : connection.channel === "slack" ? decodeSlackConnection(connection) : decodeFeishuConnection(connection);
+      if (!configuration.lifecycleAnnouncements || !connection.ownerProviderUserId) return;
+      return this.#store.transaction(store => {
+        const address = transport.ownerAddress(), at = this.#now();
+        if (address.channel !== connection.channel || address.connectionId !== connection.id) return;
+        const conversation = store.findMessagingConversationByAddress({ connectionId: connection.id, channelGeneration: connection.generation,
+          providerConversationId: address.providerConversationId, ...(address.providerThreadId === null ? {} : { providerThreadId: address.providerThreadId }) });
+        if (conversation?.status !== "active") return;
+        const provider = channelDisplayName(connection.channel);
+        const text = phase === "credential-cleared" ? `Joko is disconnecting because its ${provider} credential was cleared.`
+          : `Joko's ${provider} connection is being disabled.`;
+        const payload = { format: 1, address, text };
+        const delivery = store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
+          conversationId: conversation.id, dedupeKey: `lifecycle:${phase}:generation:${connection.generation}`, kind: "notice",
+          partIndex: 0, partCount: 1, payloadHash: operationBodyHash(payload), payload, availableAt: at, createdAt: at });
+        return { transport, address, text, deliveryId: delivery.id, claimToken: this.#idFactory() };
+      });
+    } catch (error) {
+      this.#recordFailure("DISCONNECT_NOTICE_UNCONFIRMED", connection.id, error);
+      return undefined;
+    }
+  }
+
+  async #announceAfterDisconnect(disabled: MessagingConnectionRecord, notice: PreparedDisconnectNotice | undefined): Promise<void> {
+    if (!notice) return;
+    const delivery = this.#store.getMessagingDelivery(notice.deliveryId);
+    const settlement = { deliveryId: delivery.id, expectedRevision: delivery.revision, claimToken: notice.claimToken };
+    const signal = AbortSignal.timeout(LIFECYCLE_DRAIN_TIMEOUT_MS);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      const latest = this.#store.getMessagingConnection(disabled.id), current = this.#store.getMessagingDelivery(delivery.id);
+      if (latest.enabled || latest.generation !== disabled.generation || latest.credentialGeneration !== disabled.credentialGeneration
+        || current.status !== "dispatching" || current.revision !== delivery.revision || current.claimToken !== notice.claimToken) {
+        throw new MessagingTransportError("cancelled", "The Messaging disconnection changed before its notice.", { retryable: false, effect: "none" });
+      }
+    };
+    try {
+      assertCurrent();
+      const receipt = await notice.transport.sendTextPart({ address: notice.address, text: notice.text, signal, assertCurrent });
+      this.#store.settleMessagingDelivery({ ...settlement, status: "sent", providerMessageId: receipt.providerMessageId, settledAt: this.#now() });
+    } catch (error) {
+      try {
+        const status = error instanceof MessagingTransportError && error.options.effect === "none" ? "failed" : "unknown";
+        this.#store.settleMessagingDelivery({ ...settlement, status, errorCode: "disconnect_notice_unconfirmed", settledAt: this.#now() });
+      } catch { /* The original receipt may already have settled. */ }
+      this.#recordFailure("DISCONNECT_NOTICE_UNCONFIRMED", disabled.id, error);
+    }
   }
 
   async #enqueueLifecycleNotice(
     connection: MessagingConnectionRecord,
     transport: DiscordTransportPort | FeishuTransportPort | SlackTransportPort,
-    phase: "connected" | "credential-cleared" | "disabled" | "shutdown"
+    phase: "connected" | "shutdown"
   ): Promise<void> {
     if (transport.channel !== connection.channel) return;
     const configuration = connection.channel === "discord"
@@ -4632,13 +4787,7 @@ export class MessagingManager {
         replyContext: null
       });
     }
-    const text = phase === "connected"
-      ? `Joko is connected and ready on ${providerName}.`
-      : phase === "credential-cleared"
-        ? `Joko is disconnecting because its ${providerName} credential was cleared.`
-        : phase === "disabled"
-          ? `Joko's ${providerName} connection is being disabled.`
-          : `Joko is disconnecting from ${providerName}.`;
+    const text = phase === "connected" ? `Joko is connected and ready on ${providerName}.` : `Joko is disconnecting from ${providerName}.`;
     const payload = { format: 1, address, text };
     const lifecycleKey = `lifecycle:${phase}:generation:${connection.generation}`;
     const serviceLifecycle = connection.channel === "discord" && (phase === "connected" || phase === "shutdown");
@@ -4657,7 +4806,7 @@ export class MessagingManager {
     });
   }
 
-  async #drainDeliveries(transport: MessagingTransportEffectsPort, signal: AbortSignal): Promise<void> {
+  async #drainCurrentDeliveries(transport: MessagingTransportEffectsPort, signal: AbortSignal): Promise<void> {
     for (;;) {
       signal.throwIfAborted();
       const connection = this.#requireWorkerConnection(transport.connectionId, transport.generation);
@@ -5027,7 +5176,7 @@ export class MessagingManager {
 
   #mutate<T>(action: () => Promise<T>): Promise<T> {
     this.#assertReady();
-    const result = this.#mutationTail.catch(() => undefined).then(action);
+    const result = this.#mutationTail.then(() => { this.#assertReady(); return action(); });
     this.#mutationTail = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -5053,7 +5202,7 @@ export class MessagingManager {
   }
 
   #assertOpen(): void {
-    if (this.#closed) throw invalid("Messaging Manager is closed.");
+    if (this.#closeFlight !== undefined) throw invalid("Messaging Manager is closed.");
   }
 }
 
@@ -6148,7 +6297,7 @@ function runtimeFailure(error: unknown, channel: string): {
       return { status: "auth_loss", code: "invalid_credential", summary: `${name} rejected the managed credential.`, retryable: false };
     }
     if (error.code === "conflict") {
-      return { status: "conflict", code: "polling_conflict", summary: `Another client is connected to this ${name} bot.`, retryable: true };
+      return { status: "conflict", code: "polling_conflict", summary: `Another client is connected to this ${name} bot.`, retryable: error.options.retryable };
     }
     if ((channel === "wecom" || channel === "wechat" || channel === "slack")
       && (error.code === "network" || error.code === "provider_unavailable" || error.code === "rate_limited")

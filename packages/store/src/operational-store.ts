@@ -380,6 +380,11 @@ interface QueueItemReorderInput<Placement> {
 type ScheduleRunAttentionPolicy = (runId: string, state: "completed" | "aborted" | "failed") =>
   Pick<UpdateRunStateInput, "suppressTerminalAttention" | "markScheduleRunRead" | "notifyScheduleRunMobile">;
 
+interface MessagingDisconnectNotice {
+  readonly deliveryId: string;
+  readonly claimToken: string;
+}
+
 type InteractionListOptions = {
   readonly sessionId?: string;
   readonly runId?: string;
@@ -5998,6 +6003,7 @@ export class OperationalStore {
     readonly expectedRevision: bigint;
     readonly expectedGeneration: number;
     readonly clearOwner?: boolean;
+    readonly disconnectNotice?: MessagingDisconnectNotice;
     readonly updatedAt?: number;
   }): MessagingConnectionRecord {
     return this.transaction(() => {
@@ -6031,11 +6037,12 @@ export class OperationalStore {
         current.generation
       );
       if (result.changes !== 1) throw messagingRevisionConflict(this, current);
+      this.claimMessagingDisconnectNotice(current, "credential-cleared", input.disconnectNotice, at);
       return this.getMessagingConnection(current.id);
     });
   }
 
-  setMessagingConnectionEnabled(input: SetMessagingConnectionEnabledInput): MessagingConnectionRecord {
+  setMessagingConnectionEnabled(input: SetMessagingConnectionEnabledInput & { readonly disconnectNotice?: MessagingDisconnectNotice }): MessagingConnectionRecord {
     return this.transaction(() => {
       const current = this.getMessagingConnection(input.connectionId);
       assertMessagingRevision("Messaging connection", current.id, current.revision, input.expectedRevision);
@@ -6083,8 +6090,26 @@ export class OperationalStore {
         current.id,
         current.generation
       );
+      if (!input.enabled) this.claimMessagingDisconnectNotice(current, "disabled", input.disconnectNotice, at);
       return this.getMessagingConnection(current.id);
     });
+  }
+
+  /** The transition owns one previously queued notice on the original connection. */
+  private claimMessagingDisconnectNotice(connection: MessagingConnectionRecord, phase: "credential-cleared" | "disabled",
+    notice: MessagingDisconnectNotice | undefined, at: number): void {
+    if (notice === undefined) return;
+    const delivery = this.getMessagingDelivery(notice.deliveryId);
+    if (!connection.enabled || delivery.connectionId !== connection.id || delivery.channelGeneration !== connection.generation
+      || delivery.kind !== "notice" || delivery.partIndex !== 0 || delivery.partCount !== 1 || delivery.attempts !== 0
+      || delivery.status !== "cancelled" || delivery.dedupeKey !== `lifecycle:${phase}:generation:${connection.generation}`) {
+      throw new AuthorizationError("The Messaging disconnection lost its original notice.");
+    }
+    const updated = this.database.prepare(`
+      UPDATE messaging_deliveries SET status = 'dispatching', claim_token = ?, claimed_at = ?,
+        attempts = 1, updated_at = ?, revision = ? WHERE id = ? AND status = 'cancelled'
+    `).run(messagingClaimToken(notice.claimToken), at, at, asSqlInteger(this.requireActiveRevision()), delivery.id);
+    if (updated.changes !== 1) throw new StoreError("The Messaging disconnection notice could not be claimed.");
   }
 
   replaceMessagingConfiguration(input: {

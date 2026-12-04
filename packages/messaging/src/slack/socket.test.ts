@@ -14,7 +14,9 @@ describe("Slack Socket connection ownership", () => {
       expect((await fixture.client.poll({ cursor: null, timeoutSeconds: 0 })).envelopeId).toBe("lost-before-ack");
       first.receive({ type: "disconnect", reason: "refresh_requested" });
       expect(first.readyState).toBe(WebSocket.CLOSING);
-      expect((await fixture.client.poll({ cursor: null, timeoutSeconds: 0 })).envelopeId).toBeNull();
+      await expect(fixture.client.poll({ cursor: null, timeoutSeconds: 0 })).rejects.toMatchObject({ code: "network", options: { retryable: true } });
+      expect(fixture.sockets).toHaveLength(1);
+      await fixture.client.connect();
       expect(fixture.sockets).toHaveLength(2);
 
       const second = fixture.sockets[1]!;
@@ -45,7 +47,8 @@ describe("Slack Socket connection ownership", () => {
       first.deferAck = true;
       const acknowledged = fixture.client.acknowledge("first").then(() => "accepted", (error: unknown) => error);
       first.receive({ type: "disconnect", reason: "refresh_requested" });
-      expect((await fixture.client.poll({ cursor: null, timeoutSeconds: 0 })).envelopeId).toBeNull();
+      await expect(fixture.client.poll({ cursor: null, timeoutSeconds: 0 })).rejects.toMatchObject({ code: "network" });
+      await fixture.client.connect();
       const second = fixture.sockets[1]!;
       second.envelope("second");
       first.finishAck();
