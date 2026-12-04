@@ -18,6 +18,45 @@ afterEach(async () => {
 });
 
 describe("DiscordGatewayClient", () => {
+  it("resumes through the regional Gateway named in READY", async () => {
+    const server = await gatewayServer(), regional = "wss://gateway-us-east1-b.discord.gg/";
+    const attempts: unknown[] = [];
+    server.on("connection", socket => {
+      socket.on("message", raw => {
+        const packet = parse(raw);
+        if (isPacket(packet, 1)) socket.send(JSON.stringify({ op: 11, d: null }));
+        if (isPacket(packet, 2)) socket.send(JSON.stringify({ op: 0, t: "READY", s: 14, d: {
+          session_id: "regional-session", resume_gateway_url: regional, user: { id: BOT_ID, username: "joko", bot: true }
+        } }));
+        if (isPacket(packet, 6)) {
+          attempts.push(packet.d);
+          socket.send(JSON.stringify({ op: 0, t: "RESUMED", s: 15, d: {} }));
+        }
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 30 } }));
+    });
+    const connect = vi.fn((_url: string) => new WebSocket(serverUrl(server)));
+    const options = { api: { acknowledgeInteraction: async () => undefined }, gatewayUrl: "wss://gateway.discord.gg/",
+      token: TOKEN, botUserId: BOT_ID, createSocket: connect, random: () => 0 };
+    const initial = new DiscordGatewayClient(options);
+    try {
+      const { nextCursor } = await initial.poll({ timeoutSeconds: 0 });
+      const saved = decodeDiscordGatewayCursor(nextCursor);
+      expect(saved).toMatchObject({ sequence: 14, resumeGatewayUrl: regional });
+      await initial.close({ preserveSession: true });
+      const resumed = new DiscordGatewayClient({ ...options, initialCursor: nextCursor });
+      try {
+        const result = await resumed.poll({ timeoutSeconds: 0 });
+        expect(decodeDiscordGatewayCursor(result.nextCursor)?.sequence).toBe(15);
+        expect(attempts).toEqual([expect.objectContaining({ session_id: "regional-session", seq: 14 })]);
+        expect(new URL(connect.mock.calls[1]![0]).hostname).toBe("gateway-us-east1-b.discord.gg");
+      } finally { await resumed.close(); }
+      for (const resumeGatewayUrl of ["wss://www.discord.gg/", "wss://gateway-us-east1-b.discord.gg:444/"]) {
+        expect(() => decodeDiscordGatewayCursor(JSON.stringify({ ...saved, resumeGatewayUrl }))).toThrow(/approved origin/iu);
+      }
+    } finally { await initial.close(); }
+  });
+
   it.each([false, true])("defers an interaction before the next poll and retains its acknowledgement (failure=%s)", async (failAck) => {
     const server = await gatewayServer();
     const messages: unknown[] = [];

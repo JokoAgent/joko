@@ -21,11 +21,13 @@ export function splitWeChatText(source: string, maximumPoints = WECHAT_MAXIMUM_T
   if (!Number.isSafeInteger(maximumPoints) || maximumPoints < 1 || maximumPoints > WECHAT_MAXIMUM_TEXT_POINTS) {
     throw weChatInvalid("WeChat text part limit is invalid.");
   }
-  if (source === "") return [];
-  if (maximumPoints < 9) return splitRaw(source, maximumPoints);
+  const points = Array.from(source);
+  if (points.length === 0) return [];
+  if (points.length <= maximumPoints) return [source];
+  if (maximumPoints < 9) return splitRaw(points, maximumPoints);
   const chunks: string[] = [];
   let fenceOpen = false;
-  for (const raw of splitRaw(source, maximumPoints - 8)) {
+  for (const raw of splitRaw(points, maximumPoints - 8)) {
     const prefix = fenceOpen ? "```\n" : "";
     if ((raw.match(/^\s*```/gmu) ?? []).length % 2 === 1) fenceOpen = !fenceOpen;
     const suffix = fenceOpen ? "\n```" : "";
@@ -36,8 +38,7 @@ export function splitWeChatText(source: string, maximumPoints = WECHAT_MAXIMUM_T
   return chunks;
 }
 
-function splitRaw(source: string, maximumPoints: number): string[] {
-  const points = Array.from(source);
+function splitRaw(points: readonly string[], maximumPoints: number): string[] {
   const chunks: string[] = [];
   for (let start = 0; start < points.length;) {
     let end = Math.min(start + maximumPoints, points.length);

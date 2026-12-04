@@ -187,7 +187,7 @@ export class SlackSystemFixture {
 
   async #handleHttp(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
-      const path = new URL(request.url ?? "/", this.baseUrl).pathname;
+      const url = new URL(request.url ?? "/", this.baseUrl), path = url.pathname;
       const fileId = /^\/files\/([A-Z][A-Z0-9]{8,63})$/u.exec(path)?.[1];
       if (request.method === "GET" && fileId !== undefined) {
         const file = this.#attachments.get(fileId);
@@ -198,12 +198,13 @@ export class SlackSystemFixture {
         response.end(file.bytes);
         return;
       }
-      if (request.method !== "POST" || !path.startsWith("/api/")) return json(response, 404, { ok: false, error: "unknown_method" });
+      if (!path.startsWith("/api/")) return json(response, 404, { ok: false, error: "unknown_method" });
       const method = path.slice("/api/".length);
+      if (request.method !== (method === "files.info" ? "GET" : "POST")) return json(response, 404, { ok: false, error: "unknown_method" });
       this.methods.push(method);
       const token = method === "apps.connections.open" ? SLACK_SYSTEM_APP_TOKEN : SLACK_SYSTEM_BOT_TOKEN;
       if (request.headers.authorization !== `Bearer ${token}`) return json(response, 401, { ok: false, error: "invalid_auth" });
-      const body = await readJson(request);
+      const body: Record<string, unknown> = request.method === "GET" ? { file: url.searchParams.get("file") } : await readJson(request);
       if (method === "auth.test") return json(response, 200, {
         ok: true, team_id: SLACK_SYSTEM_TEAM_ID, user_id: SLACK_SYSTEM_BOT_USER_ID,
         bot_id: SLACK_SYSTEM_BOT_ID, team: "Joko Slack fixture"

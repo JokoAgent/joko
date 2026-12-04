@@ -448,6 +448,9 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/discord-messaging.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/discord-restart.log"
+      - name: Check WeChat text limits and Slack file endpoints
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        run: pnpm --filter @joko/messaging exec vitest run --reporter=verbose src/wechat/text.test.ts src/wechat/transport.test.ts src/slack/api.test.ts
       - name: Check history retention, native receipts and Partner transcripts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
