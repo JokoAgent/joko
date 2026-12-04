@@ -3828,7 +3828,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
   } satisfies ServiceImpl<typeof contract.QueueService>;
 
   const scheduler = {
-    ...createScheduleHookConnectMethods({ store: dependencies.store, installer: dependencies.scheduleHookScripts, sessionHost: dependencies.sessionHost, authenticate }),
+    ...createScheduleHookConnectMethods({ store: dependencies.store, installer: dependencies.scheduleHookScripts, sessionHost: dependencies.sessionHost,
+      authenticate, assertConnection: fenceConnection, onRevoked: (connectionId, listener) => dependencies.connections.onRevoked(connectionId, listener) }),
     listScheduleEventSources: (_request, context) => {
       authenticate(context);
       return { sources: dependencies.scheduleCoordinator.pluginEvents.listSources().map(toProtoRoutineSource) };
