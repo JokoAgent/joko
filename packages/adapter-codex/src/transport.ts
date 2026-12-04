@@ -219,7 +219,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
   }
 
   async start(handlers: RpcTransportHandlers): Promise<void> {
-    if (this.#child !== undefined || this.#channel !== undefined || this.#handlers !== undefined) {
+    if (this.#closing || this.#child !== undefined || this.#channel !== undefined || this.#handlers !== undefined) {
       throw new TransportFault("closed", "The Codex transport cannot be started twice.");
     }
     this.#handlers = handlers;
@@ -254,6 +254,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
       return;
     }
     await this.#processOwner?.prepare(this.#options.shutdownTimeoutMs);
+    if (this.#closing) throw new TransportFault("closed", "The Codex transport closed during process preparation.");
     const command = this.#options.command ?? "codex";
     const args = [...(this.#options.args ?? ["app-server", "--listen", "stdio://"])];
     const environment = {
@@ -296,6 +297,11 @@ export class StdioJsonRpcTransport implements RpcTransport {
       // subscriber until its ordered notification handlers have settled.
       void this.#inboundTail.then(finishExit);
     };
+    child.stdin.on("error", () => {
+      if (this.#child !== child || this.#closing) return;
+      if (this.#localChildExited()) finishOutput();
+      else finishExit();
+    });
     child.once("exit", () => {
       const lease = this.#processLease;
       if (lease !== undefined) void this.#processOwner?.releaseAfterExit(lease).catch(() => undefined);
@@ -606,8 +612,12 @@ export class StdioJsonRpcTransport implements RpcTransport {
         throw new TransportFault("closed", "The Codex transport changed during write preparation.");
       }
       if (finalBeforeWrite?.() === false) return;
-      if (writer.stdin.write(bytes)) return;
-      await once(writer.stdin, "drain");
+      await new Promise<void>((resolve, reject) => {
+        writer.stdin.write(bytes, error => {
+          if (error === undefined || error === null) resolve();
+          else reject(new TransportFault("process_exited", "The Codex app-server input closed during write.", { stateMayHaveChanged: true }));
+        });
+      });
     });
     this.#writeTail = write.catch(() => undefined);
     return write;

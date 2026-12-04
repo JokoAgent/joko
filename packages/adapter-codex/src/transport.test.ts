@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DurableProcessOwner } from "@joko/runtime-governance";
 import { describe, expect, it, vi } from "vitest";
 import { StdioJsonRpcTransport, type JsonRpcRecordChannelHandlers, type JsonRpcRecordWriteAdmission } from "./transport.js";
 import { AppServerHost } from "./host.js";
@@ -13,6 +14,40 @@ vi.mock(import("node:child_process"), { spy: true });
 const fixture = fileURLToPath(new URL("./fixtures/fake-app-server.mjs", import.meta.url));
 
 describe("StdioJsonRpcTransport", () => {
+  it("cannot start a local child when closed during process-owner preparation", async () => {
+    const rootDirectory = await mkdtemp(join(tmpdir(), "joko-codex-start-close-"));
+    const owner = new DurableProcessOwner({ rootDirectory, instanceId: "codex-instance", generation: 1, recoverStale: false,
+      supervisor: { capture: async () => undefined, captureSync: () => undefined, terminate: async () => "unconfirmed" } });
+    let prepared!: () => void;
+    const prepare = vi.spyOn(owner, "prepare").mockImplementation(() => new Promise(resolve => { prepared = resolve; }));
+    const claim = vi.spyOn(owner, "claimSync");
+    const transport = new StdioJsonRpcTransport({ command: process.execPath, args: [fixture], processOwner: owner });
+    try {
+      const starting = transport.start({ onNotification() {}, onRequest() {}, onExit() {} });
+      expect(prepare).toHaveBeenCalledOnce();
+      await transport.close();
+      prepared();
+      await expect(starting).rejects.toMatchObject({ code: "closed" });
+      expect(transport.running).toBe(false);
+      expect(claim).not.toHaveBeenCalled();
+    } finally {
+      await transport.forceClose();
+      await rm(rootDirectory, { recursive: true, force: true });
+    }
+  });
+
+  it("observes a closed app-server input stream without an unhandled stream error", async () => {
+    const transport = new StdioJsonRpcTransport({ command: process.execPath, args: [fixture] });
+    const onExit = vi.fn();
+    try {
+      await transport.start({ onNotification() {}, onRequest() {}, onExit });
+      const child = vi.mocked(spawn).mock.results.at(-1)!.value;
+      child.stdin.destroy(Object.assign(new Error("Input closed"), { code: "EPIPE" }));
+      await vi.waitFor(() => expect(onExit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "process_exited" })));
+      expect(transport.running).toBe(false);
+    } finally { await transport.forceClose(); }
+  });
+
   it.each(["exact", "other-thread", "wrong-code", "with-data", "other-method", "extra-text"] as const)(
     "retains only the exact archived resume classification and redacts remote error data (%s)", async outcome => {
       let handlers!: JsonRpcRecordChannelHandlers, running = false;
