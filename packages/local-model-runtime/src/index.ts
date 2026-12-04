@@ -9,6 +9,7 @@ export * from "./ollama-client.js";
 export * from "./paused-pulls.js";
 export * from "./progress.js";
 export * from "./runtime-launcher.js";
+export { waitForRuntimeOperation } from "./runtime-wait.js";
 export * from "./security.js";
 export * from "./types.js";
 export * from "./llama-cpp-types.js";

@@ -1,6 +1,7 @@
 import {
   LocalRuntimeError,
   canonicalModelName,
+  waitForRuntimeOperation,
   type CuratedLocalModel,
   type InstalledLocalModel,
   type LocalModelRuntimeManager,
@@ -108,7 +109,7 @@ export class ManagedModelRuntimeController {
   private readonly manager: ManagedModelRuntimeManagerPort;
   private readonly owner: RuntimeOwnerGeneration;
   private readonly now: () => number;
-  private startAbort: AbortController | undefined;
+  private readonly lifetime = new AbortController();
   private startTask: Promise<LocalRuntimeStatus> | undefined;
   private installTask: Promise<void> | undefined;
   private readonly pullTasks = new Map<string, Promise<void>>();
@@ -118,7 +119,7 @@ export class ManagedModelRuntimeController {
   private snapshotOrdinal = 0;
   private committedSnapshotOrdinal = 0;
   private committedSnapshot: ManagedModelRuntimeSnapshot | undefined;
-  private closed = false;
+  private closeTask: Promise<void> | undefined;
 
   constructor(private readonly options: ManagedModelRuntimeControllerOptions) {
     this.manager = options.manager;
@@ -132,7 +133,9 @@ export class ManagedModelRuntimeController {
     this.assertOpen();
     const ordinal = ++this.snapshotOrdinal;
     const freeDiskBytes = await this.readFreeDiskBytes();
+    this.assertOpen();
     let status = await this.manager.status(this.owner);
+    this.assertOpen();
     const [installedModels, paused] = await Promise.all([
       status.state === "ready" ? this.manager.list(this.owner) : Promise.resolve([]),
       this.manager.paused(this.owner)
@@ -140,6 +143,7 @@ export class ManagedModelRuntimeController {
       this.captureError(error);
       return [[], []] as const;
     });
+    this.assertOpen();
     const curated = this.manager.curated(this.owner);
     const recommended = new Set(curated.recommended.map((model) => model.id));
     const candidates = [...curated.recommended, ...curated.catalog.filter(model => !recommended.has(model.id))];
@@ -207,9 +211,11 @@ export class ManagedModelRuntimeController {
     return snapshot;
   }
 
-  preflight(catalogId: string): Promise<RuntimePreflight> {
+  async preflight(catalogId: string): Promise<RuntimePreflight> {
     this.assertOpen();
-    return this.readFreeDiskBytes().then((freeDiskBytes) => this.manager.modelPreflight(this.owner, catalogId, freeDiskBytes));
+    const freeDiskBytes = await this.readFreeDiskBytes();
+    this.assertOpen();
+    return this.manager.modelPreflight(this.owner, catalogId, freeDiskBytes);
   }
 
   async beginStart(): Promise<ManagedModelRuntimeSnapshot> {
@@ -220,22 +226,30 @@ export class ManagedModelRuntimeController {
   }
 
   async ensureReadyForUse(signal: AbortSignal, assertCurrent: () => void): Promise<LocalRuntimeStatus> {
-    this.assertOpen(); signal.throwIfAborted(); assertCurrent();
-    const status = await this.manager.status(this.owner);
-    this.assertOpen(); signal.throwIfAborted(); assertCurrent();
-    return status.state === "stopped" ? this.startRuntime(assertCurrent) : status;
+    const waiting = AbortSignal.any([signal, this.lifetime.signal]);
+    const assertCaller = () => { this.assertOpen(); waiting.throwIfAborted(); assertCurrent(); };
+    assertCaller();
+    const existing = this.startTask;
+    const status = await waitForRuntimeOperation(existing ?? this.manager.status(this.owner), waiting);
+    assertCaller();
+    if (existing !== undefined) return status;
+    const startup = this.startTask ?? (status.state === "stopped" ? this.startRuntime() : undefined);
+    if (startup === undefined) return status;
+    const started = await waitForRuntimeOperation(startup, waiting);
+    assertCaller();
+    return started;
   }
 
-  private startRuntime(assertCurrent?: () => void): Promise<LocalRuntimeStatus> {
+  private startRuntime(): Promise<LocalRuntimeStatus> {
     if (this.startTask !== undefined) return this.startTask;
-    const abort = new AbortController();
-    this.startAbort = abort;
-    const pending = assertCurrent === undefined ? this.manager.start(this.owner, abort.signal) : this.manager.start(this.owner, abort.signal, assertCurrent);
+    const pending = Promise.resolve().then(() => {
+      this.assertOpen();
+      return this.manager.start(this.owner, this.lifetime.signal);
+    });
     const task = pending.then(status => { this.lastError = undefined; return status; })
       .catch((error: unknown) => { this.captureError(error); throw error; })
       .finally(() => {
         if (this.startTask === task) this.startTask = undefined;
-        if (this.startAbort === abort) this.startAbort = undefined;
       });
     this.startTask = task;
     return task;
@@ -244,6 +258,7 @@ export class ManagedModelRuntimeController {
   async beginInstall(): Promise<ManagedModelRuntimeSnapshot> {
     this.assertOpen();
     const preflight = await this.preflightRuntimeInstall();
+    this.assertOpen();
     if (!preflight.allowed) throw new LocalRuntimeError(preflight.publicErrorCode ?? "RUNTIME_ERROR", "The runtime cannot be installed on this host.");
     this.lastError = undefined;
     if (this.installTask === undefined) {
@@ -266,6 +281,7 @@ export class ManagedModelRuntimeController {
   async beginPull(modelName: string): Promise<ManagedModelRuntimeSnapshot> {
     this.assertOpen();
     await this.assertModelPreflight(modelName);
+    this.assertOpen();
     this.lastError = undefined;
     const key = canonicalModelName(modelName);
     if (!this.pullTasks.has(key)) {
@@ -284,6 +300,7 @@ export class ManagedModelRuntimeController {
   async pausePull(modelName: string): Promise<ManagedModelRuntimeSnapshot> {
     this.assertOpen();
     await this.manager.pause(this.owner, modelName);
+    this.assertOpen();
     await this.pullTasks.get(canonicalModelName(modelName));
     return this.snapshot();
   }
@@ -291,6 +308,7 @@ export class ManagedModelRuntimeController {
   async resumePull(modelName: string): Promise<ManagedModelRuntimeSnapshot> {
     this.assertOpen();
     await this.assertModelPreflight(modelName);
+    this.assertOpen();
     this.lastError = undefined;
     const key = canonicalModelName(modelName);
     if (!this.pullTasks.has(key)) {
@@ -309,6 +327,7 @@ export class ManagedModelRuntimeController {
   async cancelPull(modelName: string): Promise<ManagedModelRuntimeSnapshot> {
     this.assertOpen();
     await this.manager.cancel(this.owner, modelName);
+    this.assertOpen();
     await this.pullTasks.get(canonicalModelName(modelName));
     return this.snapshot();
   }
@@ -325,24 +344,26 @@ export class ManagedModelRuntimeController {
     return this.snapshot();
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.startAbort?.abort();
-    await this.manager.shutdown(this.owner);
-    await Promise.allSettled([
-      ...(this.startTask === undefined ? [] : [this.startTask]),
-      ...(this.installTask === undefined ? [] : [this.installTask]),
-      ...this.pullTasks.values()
-    ]);
+  close(): Promise<void> {
+    if (this.closeTask !== undefined) return this.closeTask;
+    const settling = [this.startTask, this.installTask, ...this.pullTasks.values()];
+    this.closeTask = Promise.resolve().then(async () => {
+      await this.manager.shutdown(this.owner);
+      await Promise.allSettled(settling);
+    });
+    this.lifetime.abort(new LocalRuntimeError("OWNER_CHANGED", "The runtime owner is no longer active."));
+    return this.closeTask;
   }
 
   private async preflightRuntimeInstall(): Promise<RuntimePreflight> {
-    return this.manager.runtimePreflight(this.owner, await this.readFreeDiskBytes());
+    const freeDiskBytes = await this.readFreeDiskBytes();
+    this.assertOpen();
+    return this.manager.runtimePreflight(this.owner, freeDiskBytes);
   }
 
   private async assertModelPreflight(modelName: string): Promise<void> {
     const freeDiskBytes = await this.readFreeDiskBytes();
+    this.assertOpen();
     const item = this.manager.curated(this.owner).catalog.find((model) => canonicalModelName(model.libraryName) === canonicalModelName(modelName));
     if (item === undefined) return;
     const preflight = this.manager.modelPreflight(this.owner, item, freeDiskBytes);
@@ -363,7 +384,7 @@ export class ManagedModelRuntimeController {
   }
 
   private assertOpen(): void {
-    if (this.closed) throw new LocalRuntimeError("OWNER_CHANGED", "The runtime owner is no longer active.");
+    this.lifetime.signal.throwIfAborted();
   }
 }
 
