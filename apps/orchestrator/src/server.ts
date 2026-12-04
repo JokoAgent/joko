@@ -163,9 +163,10 @@ export async function createPublicServer(application: OrchestratorApplication, o
     reply.header("x-frame-options", "DENY");
     reply.header("referrer-policy", "no-referrer");
     reply.header("permissions-policy", "camera=(), microphone=(self), geolocation=()");
-    // The sandbox bootstrap has an opaque initiator even when its URL is on the
-    // trusted UI origin. Its public, immutable boot script must be loadable there.
-    reply.header("cross-origin-resource-policy", path === "/isolated-surface.js" ? "cross-origin" : "same-site");
+    // Opaque sandbox documents can load only these public bootstrap scripts.
+    const isolatedScript = path === "/isolated-surface.js" || (path !== undefined
+      && /^\/assets\/(?:viewer-static\.min|workspace-drawio-frame)-[A-Za-z0-9_-]{8}\.js$/u.test(path));
+    reply.header("cross-origin-resource-policy", isolatedScript ? "cross-origin" : "same-site");
     reply.header(
       "content-security-policy",
       ORCHESTRATOR_WEB_CONTENT_SECURITY_POLICY

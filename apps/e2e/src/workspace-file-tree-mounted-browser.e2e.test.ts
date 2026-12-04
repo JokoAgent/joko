@@ -18,6 +18,56 @@ const browserPath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
+mountedIt("renders ordinary draw.io files offline in a fresh sandbox after a failed preview", { timeout: 60_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined;
+  let browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    await Promise.all([
+      writeFile(join(fixture.workspaceDirectory, "broken.drawio"), "<mxfile"),
+      writeFile(join(fixture.workspaceDirectory, "architecture.drawio"), `<mxfile><diagram id="page-1" name="Page 1">
+        <mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="2" value="Preview node" vertex="1" parent="1"><mxGeometry x="20" y="20" width="120" height="50" as="geometry"/></mxCell>
+        </root></mxGraphModel></diagram></mxfile>`)
+    ]);
+    const manager = await fixture.pair("Draw.io owner");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Preview diagrams"
+    })));
+    const origin = new URL(fixture.baseUrl).origin;
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+    const outsideRequests: string[] = [];
+    const browserErrors: string[] = [];
+    page.on("pageerror", error => browserErrors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") browserErrors.push(message.text()); });
+    await page.route(url => /^https?:$/u.test(url.protocol) && url.origin !== origin, route => {
+      const request = route.request();
+      if (request.serviceWorker() === null && request.frame().url() === "about:srcdoc") outsideRequests.push(request.url());
+      return route.abort();
+    });
+    await pairFilesBrowser(page, fixture, sessionId, "Draw.io Browser");
+    const row = (file: string) => page.locator(`[data-workspace-tree-row][data-relative-path="${file}"]`);
+    await row("broken.drawio").click();
+    await page.locator(".workspace-drawio-preview__fallback").waitFor();
+
+    await row("architecture.drawio").click();
+    const frame = page.locator('.workspace-drawio-preview iframe[title="architecture.drawio"]');
+    await frame.contentFrame().getByText("Preview node", { exact: true }).waitFor().catch(error => {
+      throw new Error(`The isolated draw.io preview did not render. Browser errors: ${browserErrors.join(" | ")}`, { cause: error });
+    });
+    expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(await frame.getAttribute("srcdoc")).not.toContain("Preview node");
+    expect(await frame.evaluate(element => (element as HTMLIFrameElement).contentDocument === null)).toBe(true);
+    expect(await page.evaluate(() => "GraphViewer" in window)).toBe(false);
+    expect(outsideRequests).toEqual([]);
+  } finally {
+    await browser?.close();
+    await fixture?.close();
+  }
+});
+
 mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true },
