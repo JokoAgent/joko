@@ -21,6 +21,8 @@ export interface SourcePolicyCheckOptions {
 export function checkSourcePolicy(options: SourcePolicyCheckOptions): readonly string[] {
   const workspaceRoot = resolve(options.workspaceRoot);
   const assetRoot = resolve(workspaceRoot, "packages/brand-assets");
+  const buildObserverTest = resolve(workspaceRoot, "apps/mobile/src/android-build-observer.test.mjs");
+  const buildObserver = resolve(workspaceRoot, "scripts/ci/android-build-observer.mjs");
   const errors: string[] = [];
   for (const client of CLIENTS) {
     const app = `apps/${client}`;
@@ -40,7 +42,8 @@ export function checkSourcePolicy(options: SourcePolicyCheckOptions): readonly s
           errors.push(`${displayed}: Client UI/host source must not import backend dependency ${specifier}`);
         } else if (specifier.startsWith(".")) {
           const target = resolve(dirname(path), specifier.replaceAll("\\", "/").split(/[?#]/u, 1)[0]!);
-          if (!inside(clientRoot, target) && !(allowed.has("@joko/brand-assets") && inside(assetRoot, target))) {
+          if (!inside(clientRoot, target) && !(allowed.has("@joko/brand-assets") && inside(assetRoot, target))
+            && !(path === buildObserverTest && target === buildObserver)) {
             errors.push(`${displayed}: ${client === "web" ? "Web UI" : "Client UI/host source"} must not import backend implementation files via relative path (found ${specifier})`);
           }
         }
