@@ -129,9 +129,13 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
   }
 });
 
-function acpLifecycleFixture() {
+function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] }) {
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
+  let mode = permissions?.choices[0];
+  let reportMode = true;
+  const configOptions = () => permissions === undefined ? [] : [{ id: "mode", category: "mode", type: "select", currentValue: mode,
+    options: permissions.choices.map(value => ({ value, name: value })) }];
   const methods: string[] = [];
   const lifetime = new AbortController();
   const root = process.cwd();
@@ -151,10 +155,15 @@ function acpLifecycleFixture() {
     get running() { return running; }, async start(handlers) { peer = handlers; running = true; }, close: closeProcess,
     async write(bytes, admission) {
       if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
-      const { id, method } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string };
+      const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: { value?: string } };
       methods.push(method);
-      if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
-      else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native" } });
+      if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentInfo: { name: permissions?.agentName },
+        agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
+      else if (method === "session/new" || method === "session/load") receive({ id, result: { sessionId: "native", configOptions: configOptions() } });
+      else if (method === "session/set_config_option") {
+        mode = params.value;
+        receive({ id, result: reportMode ? { configOptions: configOptions() } : {} });
+      }
     }
   }) }), assertCurrent() {}, release: releaseProcess,
     account: { id: "default", providerId: "engine", startPrompt: async () => {}, assertCurrent() {}, assertDispatchable() {},
@@ -168,7 +177,8 @@ function acpLifecycleFixture() {
   const send = () => adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
   const loseWriter = () => { running = false; };
   const emitExit = () => peer.onExit(new TransportFault("process_exited", "Fixture engine exited."));
-  return { adapter, context, emit, lifetime, start, send, receive, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted };
+  return { adapter, context, emit, lifetime, start, send, receive, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
+    get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
 
 it("keeps a resumable ACP session idle when its writer vanishes before prompt dispatch", async () => {
@@ -205,4 +215,32 @@ it("releases hosted ACP routes after projection authority is retired and the pro
   expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_result", callId: "live", aborted: true }));
   expect(f.releaseProcess).toHaveBeenCalledOnce();
   expect(f.releaseHosted).toHaveBeenCalledOnce();
+});
+
+it("restores Claude ACP's negotiated manual mode before reporting Ask", async () => {
+  const f = acpLifecycleFixture({ agentName: "@agentclientprotocol/claude-agent-acp", choices: ["default", "accept_edits"] });
+  try {
+    const binding = await f.start();
+    await f.adapter.setPermissionMode("acceptEdits", f.context);
+    expect(f.mode).toBe("accept_edits");
+    await f.adapter.setPermissionMode("ask", f.context);
+    expect(f.mode).toBe("default");
+    expect(await f.adapter.inspectSession(binding, f.context)).toMatchObject({ permissionMode: "ask" });
+  } finally { await f.adapter.dispose(); }
+});
+
+it("requires a manual option and a confirmed ACP permission change before admitting a prompt", async () => {
+  const unknown = acpLifecycleFixture({ choices: ["code", "accept_edits"] });
+  try {
+    await expect(unknown.start()).rejects.toThrow("did not confirm the requested session");
+    expect(unknown.methods).toEqual(["initialize", "session/new"]);
+  } finally { await unknown.adapter.dispose(); }
+  const unconfirmed = acpLifecycleFixture({ choices: ["ask", "accept_edits"] });
+  try {
+    await unconfirmed.start();
+    unconfirmed.omitModeReceipt();
+    await expect(unconfirmed.adapter.setPermissionMode("acceptEdits", unconfirmed.context)).rejects.toThrow("did not confirm this permission mode");
+    await expect(unconfirmed.send()).rejects.toThrow("could not accept the prompt");
+    expect(unconfirmed.methods).toEqual(["initialize", "session/new", "session/set_config_option"]);
+  } finally { await unconfirmed.adapter.dispose(); }
 });

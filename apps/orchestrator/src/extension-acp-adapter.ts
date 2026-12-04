@@ -107,6 +107,7 @@ interface AcpToolCall {
 interface AcpLiveSession {
   readonly id: string;
   readonly providerId: string;
+  readonly defaultIsManual: boolean;
   readonly owner: ExtensionAcpProcess;
   readonly drainNotifications: () => Promise<void>;
   readonly canResume: "session/load" | "session/resume" | undefined;
@@ -115,6 +116,8 @@ interface AcpLiveSession {
   readonly tools: Map<string, AcpToolCall>;
   readonly closedTools: Set<string>;
   permissionMode: PermissionMode;
+  hasNativeMode: boolean;
+  modeUnconfirmed?: boolean;
   needsWorkspaceNote?: boolean;
   config: readonly ConfigOption[];
   usage?: UsageSnapshot;
@@ -343,7 +346,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         sessionId: session.binding.nativeSessionId!, prompt
       }, {
         signal: context.signal, mutation: true, timeoutMs: null,
-        beforeDispatch: () => { assertSending(); this.assertReportedModel(session); session.owner.account?.assertDispatchable(model); },
+        beforeDispatch: () => {
+          assertSending(); this.assertReportedModel(session);
+          const permission = config(session, "mode");
+          if (session.modeUnconfirmed || session.permissionMode === "ask" && session.hasNativeMode
+            && (permission === undefined || manualMode(permission, session.defaultIsManual) !== permission.value)) {
+            throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm the requested permission mode.");
+          }
+          session.owner.account?.assertDispatchable(model);
+        },
         onDispatch: () => { context.onNativeTurnDispatch?.(); session.needsWorkspaceNote = false; turn.dispatched = true; resolve(); }
       }));
       void request.then(async result => {
@@ -474,6 +485,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       }, { signal: context.signal, beforeDispatch: owner.assertCurrent }));
       if (initialize?.["protocolVersion"] !== ACP_PROTOCOL_VERSION) throw acpError("ACP_PROTOCOL_UNAVAILABLE", "The task engine did not negotiate ACP version 1.");
       const capabilities = record(initialize["agentCapabilities"]);
+      const defaultIsManual = record(initialize["agentInfo"])?.["name"] === "@agentclientprotocol/claude-agent-acp";
       if (this.options.hosted && record(capabilities?.["mcpCapabilities"])?.["http"] !== true) {
         throw acpError("ACP_HOSTED_MCP_UNAVAILABLE", "The task engine did not negotiate the task computer's HTTP MCP tools.");
       }
@@ -491,12 +503,14 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine did not confirm the requested session.");
       }
       owner.assertCurrent(); context.signal.throwIfAborted();
+      const configurations = configOptions(result["configOptions"]);
       live = {
         id, owner, providerId: owner.account?.providerId ?? this.providerId, drainNotifications: () => delivered,
         ...(this.options.hosted && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
-        config: configOptions(result["configOptions"]), permissionMode: "ask", tools: new Map(), closedTools: new Set()
+        config: configurations, defaultIsManual, permissionMode: "ask", hasNativeMode: configurations.some(option => option.category === "mode"),
+        tools: new Map(), closedTools: new Set()
       };
       await this.applyPermissionMode(live, permissionMode);
       if (engineExited || !transport.running) throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine exited before confirming its session.");
@@ -616,11 +630,11 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private publish(session: AcpLiveSession): void {
-    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.config);
+    const changed = this.projectCatalog(session.canResume !== undefined, session.canUseImages, session.config, session.defaultIsManual);
     const models = this.sessionModels(session.id, session.binding);
     if (models !== undefined) this.options.sessionCatalogChanged(session.id, session.binding, models);
     if (changed) this.options.catalogChanged({
-      format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages,
+      format: 1, version: this.version, resume: session.canResume !== undefined, images: session.canUseImages, defaultIsManual: session.defaultIsManual,
       configOptions: session.config.map(option => ({
         type: "select", id: option.id, category: option.category, currentValue: option.value, options: option.choices
       }))
@@ -631,15 +645,16 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const observed = record(value);
     if (observed?.["format"] !== 1) return;
     this.version = safeIdentifier(observed["version"]) ?? this.version;
-    this.projectCatalog(observed["resume"] === true, observed["images"] === true, configOptions(observed["configOptions"]));
+    this.projectCatalog(observed["resume"] === true, observed["images"] === true, configOptions(observed["configOptions"]), observed["defaultIsManual"] === true);
   }
 
-  private projectCatalog(resume: boolean, images: boolean, configurations: readonly ConfigOption[]): boolean {
+  private projectCatalog(resume: boolean, images: boolean, configurations: readonly ConfigOption[], defaultIsManual: boolean): boolean {
     const model = configurations.find(option => option.category === "model");
     const effort = configurations.find(option => option.category === "thought_level");
-    const modes = configurations.find(option => option.category === "mode")?.choices ?? [];
+    const permission = configurations.find(option => option.category === "mode");
+    const canRestoreManual = manualMode(permission, defaultIsManual) !== undefined;
     const supportedModes = (["ask", "acceptEdits", "auto", "bypassPermissions"] as const).filter(mode =>
-      mode === "ask" || mode === "bypassPermissions" || modes.some(choice => modeKey(choice.value) === modeKey(mode)));
+      mode === "ask" || mode === "bypassPermissions" || canRestoreManual && permission?.choices.some(choice => modeKey(choice.value) === modeKey(mode)));
     const previous = JSON.stringify([this.models, this.capabilityState]);
     this.models = this.modelsForOptions(configurations, images);
     this.capabilityState = { resume, images,
@@ -652,17 +667,22 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     if (option === undefined || !option.choices.some(choice => choice.value === value) || session.turn !== undefined) {
       throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not negotiate this setting.");
     }
-    if (option.value === value) return;
+    if (option.value === value && (category !== "mode" || !session.modeUnconfirmed)) return;
     const assertCurrent = () => {
       session.owner.assertCurrent();
       if (category === "model") this.options.hosted?.assertModelAllowed(session.providerId, value);
     };
     const answer = record(await session.owner.transport.request("session/set_config_option", {
       sessionId: session.binding.nativeSessionId!, configId: option.id, value
-    }, { mutation: true, beforeDispatch: assertCurrent }));
+    }, { mutation: true, beforeDispatch: assertCurrent,
+      onDispatch: () => { if (category === "mode") session.modeUnconfirmed = true; } }));
     assertCurrent();
     const returned = answer?.["configOptions"];
+    if (category === "mode" && !Array.isArray(returned)) {
+      throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this permission mode.");
+    }
     session.config = Array.isArray(returned) ? configOptions(returned) : session.config.map(item => item.id === option.id ? { ...item, value } : item);
+    if (category === "mode") session.modeUnconfirmed = config(session, category) === undefined;
     if (config(session, category)?.value !== value) throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this setting.");
   }
 
@@ -674,10 +694,13 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
   }
 
   private async applyPermissionMode(session: AcpLiveSession, mode: PermissionMode): Promise<void> {
-    const choices = config(session, "mode")?.choices ?? [];
-    const native = mode === "bypassPermissions" ? undefined : choices.find(choice => modeKey(choice.value) === modeKey(mode));
-    if (native !== undefined) await this.configure(session, "mode", native.value);
-    else if (mode !== "ask" && mode !== "bypassPermissions") throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not negotiate this permission mode.");
+    const permission = config(session, "mode");
+    const manual = manualMode(permission, session.defaultIsManual);
+    if (mode === "ask" ? session.hasNativeMode : mode !== "bypassPermissions") {
+      const requested = mode === "ask" ? manual : permission?.choices.find(choice => modeKey(choice.value) === modeKey(mode))?.value;
+      if (manual === undefined || requested === undefined) throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not negotiate this permission mode.");
+      await this.configure(session, "mode", requested);
+    }
     session.permissionMode = mode;
   }
 
@@ -705,6 +728,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     try { session.owner.assertCurrent(); } catch { return; }
     if (update["sessionUpdate"] === "config_option_update") {
       session.config = configOptions(update["configOptions"]);
+      session.hasNativeMode ||= config(session, "mode") !== undefined;
       try { this.assertReportedModel(session); }
       catch { void this.stop(session.id, session, true).catch(() => undefined); return; }
       this.publish(session);
@@ -937,6 +961,12 @@ function config(session: AcpLiveSession, category: string): ConfigOption | undef
 
 function modeKey(value: string): string {
   return value.toLowerCase().replace(/[-_\s]/gu, "");
+}
+
+function manualMode(option: ConfigOption | undefined, defaultIsManual: boolean): string | undefined {
+  // Claude ACP exposes its manual permission mode with the SDK's default ID.
+  return option?.choices.find(choice => modeKey(choice.value) === "ask")?.value
+    ?? (defaultIsManual ? option?.choices.find(choice => modeKey(choice.value) === "default")?.value : undefined);
 }
 
 function displayAcpValue(value: unknown): string {
