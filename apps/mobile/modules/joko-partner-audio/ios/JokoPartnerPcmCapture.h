@@ -30,7 +30,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16
                    sampleRate:(double)sampleRate
-                         done:(BOOL)done;
+                         done:(BOOL)done
+                 sampleOffset:(nullable NSNumber *)sampleOffset;
 - (NSDictionary *)stopPlayback;
 - (void)playCueKind:(NSString *)kind;
 - (void)stop;

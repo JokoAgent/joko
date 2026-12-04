@@ -14,7 +14,8 @@ interface AudioBinding {
   setCaptureMuted(muted: boolean): Promise<void>;
   setAllowBackground?(allowed: boolean): Promise<void>;
   enqueuePlayback(id: string, pcm: string, rate: number, done: boolean): Promise<boolean>;
-  stopPlayback(): Promise<{ itemId?: string; playedMs: number }>;
+  enqueuePlaybackPositioned?(id: string, pcm: string, rate: number, done: boolean, sampleOffset: number): Promise<boolean>;
+  stopPlayback(): Promise<{ itemId?: string; playedMs: number; sampleOffset?: number }>;
   addListener(name: "onAudioChunk", listener: (event: { captureId?: string; base64Pcm16: string; sampleRate: number }) => void): Sub;
   addListener(name: "onAudioError", listener: (event: { captureId?: string }) => void): Sub;
 }
@@ -25,8 +26,10 @@ export function createPartnerAudio(): PartnerAudio {
   let releaseMicrophone: (() => void) | undefined;
   let gate: AudioGate | undefined;
   const positions = new Map<string, Position>();
-  const serialize = (work: () => Promise<void>) => {
-    const result = nativeQueue.then(work); nativeQueue = result.catch(() => {}); return result;
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = nativeQueue.then(work);
+    nativeQueue = result.then(() => undefined, () => undefined);
+    return result;
   };
   const detach = () => { for (const listener of subscriptions) listener.remove(); subscriptions = []; positions.clear(); gate?.abort(); gate = undefined; };
   return {
@@ -71,20 +74,34 @@ export function createPartnerAudio(): PartnerAudio {
       try { await binding?.stop(); } finally { releaseMicrophone?.(); releaseMicrophone = undefined; } }); },
     async mute(value) { await binding?.setCaptureMuted(value); },
     async background(value) { await binding?.setAllowBackground?.(value && Boolean((await mobileCarPlay()?.getConnection())?.connected)); },
-    async play(pcm, position) {
-      if (!current || !binding) return;
-      const id = position ? JSON.stringify([position.itemId, position.contentIndex]) : current;
-      if (position && !positions.has(id)) {
-        if (positions.size >= 32) positions.delete(positions.keys().next().value!);
-        positions.set(id, position);
-      }
-      if (!await binding.enqueuePlayback(id, encodeMobileBase64(pcm), 24_000, false)) throw new Error("Mobile playback could not keep up.");
+    play(pcm, position) {
+      const owner = current;
+      return serialize(async () => {
+        if (!owner || current !== owner || !binding) return;
+        const id = position ? JSON.stringify([position.itemId, position.contentIndex]) : owner;
+        if (position && !positions.has(id)) {
+          if (positions.size >= 32) positions.delete(positions.keys().next().value!);
+          positions.set(id, position);
+        }
+        const encoded = encodeMobileBase64(pcm);
+        const accepted = position && binding.enqueuePlaybackPositioned
+          ? await binding.enqueuePlaybackPositioned(id, encoded, 24_000, false, position.sampleOffset)
+          : await binding.enqueuePlayback(id, encoded, 24_000, false);
+        if (!accepted) throw new Error("Mobile playback could not keep up.");
+      });
     },
-    async interrupt() {
-      const stopped = await binding?.stopPlayback();
-      const position = stopped?.itemId ? positions.get(stopped.itemId) : undefined;
-      positions.clear();
-      if (position && stopped) return { ...position, sampleOffset: position.sampleOffset + Math.max(0, Math.floor(stopped.playedMs * 24)) };
+    interrupt() {
+      const owner = current;
+      return serialize(async () => {
+        if (!owner || current !== owner || !binding) return undefined;
+        const stopped = await binding.stopPlayback();
+        const position = stopped.itemId ? positions.get(stopped.itemId) : undefined;
+        positions.clear();
+        if (position) {
+          const sampleOffset = stopped.sampleOffset ?? position.sampleOffset + Math.max(0, Math.floor(stopped.playedMs * 24));
+          return { ...position, sampleOffset };
+        }
+      });
     }
   };
 }

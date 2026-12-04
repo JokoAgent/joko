@@ -37,6 +37,7 @@ public class JokoPartnerAudioModule: Module {
   private var allowBackgroundCapture = false
   private var carOrigin = false
   private var interruptedVoiceCall = false
+  private var interruptedPlayback: [String: Any]?
   private var voiceCaptureMutedBeforeInterruption = false
   private var voicePlaybackSampleRate = 24_000.0
   private var chunkIndexBase = 0
@@ -46,10 +47,13 @@ public class JokoPartnerAudioModule: Module {
   private var targetSampleRate = 16_000.0
   private var interruptionObserver: NSObjectProtocol?
   private var routeChangeObserver: NSObjectProtocol?
+  private var audioObserverGeneration = 0
   private var engineConfigObserver: NSObjectProtocol?
   private var carDisconnectObserver: NSObjectProtocol?
   private var interruptionTimeoutWorkItem: DispatchWorkItem?
   private let voiceInterruptionMaxSeconds: TimeInterval = 15
+  private var engineRecoveryWorkItem: DispatchWorkItem?
+  private var engineRecoveredAt: DispatchTime?
   // Deferred AVAudioSession deactivation (keep-alive). Activating the session in
   // .playAndRecord/.default mode costs ~100-150ms of mic warm-up; consecutive
   // dictations are common, so after a stop we keep the session active for a short
@@ -125,16 +129,22 @@ public class JokoPartnerAudioModule: Module {
 
     // Additive full-duplex voice-call playback methods (probed by JS for old binaries).
     AsyncFunction("enqueuePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool) in
-      return self.sessionStateQueue.sync { () -> Bool in
-        guard self.isCapturing else { return false }
-        let pcmData = Data(base64Encoded: base64Pcm16) ?? Data()
-        return self.capture.enqueuePlaybackItemId(itemId, pcm16: pcmData, sampleRate: sampleRate, done: done)
+      self.sessionStateQueue.sync {
+        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: nil)
+      }
+    }
+
+    AsyncFunction("enqueuePlaybackPositioned") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool, sampleOffset: Int) in
+      self.sessionStateQueue.sync {
+        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: NSNumber(value: sampleOffset))
       }
     }
 
     AsyncFunction("stopPlayback") { () -> [String: Any] in
-      return self.sessionStateQueue.sync { () -> [String: Any] in
-        return self.capture.stopPlayback() as? [String: Any] ?? ["playedMs": 0]
+      self.sessionStateQueue.sync {
+        let current = self.capture.stopPlayback() as? [String: Any] ?? ["playedMs": 0]
+        defer { self.interruptedPlayback = nil }
+        return current["itemId"] is String ? current : (self.interruptedPlayback ?? current)
       }
     }
 
@@ -213,6 +223,21 @@ public class JokoPartnerAudioModule: Module {
       if let observer = self.carDisconnectObserver { NotificationCenter.default.removeObserver(observer) }
       self.stopCapture(deactivateImmediately: true)
     }
+  }
+
+  private func enqueuePlaybackLocked(_ itemId: String, _ base64Pcm16: String, _ sampleRate: Double, _ done: Bool, sampleOffset: NSNumber?) -> Bool {
+    // Drop audio that cannot be played during the pause. The next accepted
+    // provider chunk carries its own sample offset across the resulting gap.
+    if interruptedVoiceCall || engineRecoveryWorkItem != nil { return true }
+    guard isCapturing else { return false }
+    if ownedVoiceProcessing && !capture.engine.isRunning {
+      scheduleEngineRecoveryLocked()
+      return true
+    }
+    guard let pcm = Data(base64Encoded: base64Pcm16) else { return false }
+    let accepted = capture.enqueuePlaybackItemId(itemId, pcm16: pcm, sampleRate: sampleRate, done: done, sampleOffset: sampleOffset)
+    if accepted && !pcm.isEmpty { interruptedPlayback = nil }
+    return accepted
   }
 
   private func prewarmAudioSession() {
@@ -302,6 +327,8 @@ public class JokoPartnerAudioModule: Module {
       return
     }
     interruptedVoiceCall = false
+    interruptedPlayback = nil
+    engineRecoveredAt = nil
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -371,6 +398,8 @@ public class JokoPartnerAudioModule: Module {
       if self.capture.overflowed {
         self.emitError("Realtime microphone delivery fell behind.")
         self.stopCaptureLocked(deactivateImmediately: true)
+      } else if self.ownedVoiceProcessing && !self.capture.engine.isRunning {
+        self.scheduleEngineRecoveryLocked()
       }
     }
     drainTimer = timer
@@ -444,6 +473,7 @@ public class JokoPartnerAudioModule: Module {
   // Must run on sessionStateQueue.
   private func stopCaptureLocked(deactivateImmediately: Bool) {
     cancelInterruptionTimeoutLocked()
+    cancelEngineRecoveryLocked()
     if deactivateImmediately { removeAudioSessionObservers() }
     drainTimer?.cancel()
     drainTimer = nil
@@ -451,6 +481,8 @@ public class JokoPartnerAudioModule: Module {
     collectChunksLocked(emit: false)
     isCapturing = false
     interruptedVoiceCall = false
+    interruptedPlayback = nil
+    engineRecoveredAt = nil
     voiceCaptureMutedBeforeInterruption = false
     chunkIndexBase = 0
     highestChunkIndex = -1
@@ -473,6 +505,7 @@ public class JokoPartnerAudioModule: Module {
 
   private func installAudioSessionObservers() {
     removeAudioSessionObservers()
+    let generation = audioObserverGeneration
     let center = NotificationCenter.default
     let session = AVAudioSession.sharedInstance()
     interruptionObserver = center.addObserver(
@@ -480,14 +513,14 @@ public class JokoPartnerAudioModule: Module {
       object: session,
       queue: .main
     ) { [weak self] notification in
-      self?.handleAudioSessionInterruption(notification)
+      self?.handleAudioSessionInterruption(notification, generation: generation)
     }
     routeChangeObserver = center.addObserver(
       forName: AVAudioSession.routeChangeNotification,
       object: session,
       queue: .main
     ) { [weak self] notification in
-      self?.handleAudioRouteChange(notification)
+      self?.handleAudioRouteChange(notification, generation: generation)
     }
   }
 
@@ -497,16 +530,22 @@ public class JokoPartnerAudioModule: Module {
       center.removeObserver(observer)
       engineConfigObserver = nil
     }
+    let engine = capture.engine
     engineConfigObserver = center.addObserver(
       forName: .AVAudioEngineConfigurationChange,
-      object: capture.engine,
+      object: engine,
       queue: .main
-    ) { [weak self] _ in
-      self?.handleEngineConfigurationChange()
+    ) { [weak self, weak engine] _ in
+      guard let self, let engine else { return }
+      self.sessionStateQueue.async {
+        guard self.capture.engine === engine, !engine.isRunning else { return }
+        self.scheduleEngineRecoveryLocked()
+      }
     }
   }
 
   private func removeAudioSessionObservers() {
+    audioObserverGeneration &+= 1
     let center = NotificationCenter.default
     if let observer = interruptionObserver {
       center.removeObserver(observer)
@@ -522,26 +561,26 @@ public class JokoPartnerAudioModule: Module {
     }
   }
 
-  private func handleAudioSessionInterruption(_ notification: Notification) {
+  private func handleAudioSessionInterruption(_ notification: Notification, generation: Int) {
     let rawType = unsignedIntegerValue(notification.userInfo?[AVAudioSessionInterruptionTypeKey])
     let rawReason = unsignedIntegerValue(notification.userInfo?[AVAudioSessionInterruptionReasonKey])
     let rawOptions = unsignedIntegerValue(notification.userInfo?[AVAudioSessionInterruptionOptionKey])
     if rawType == AVAudioSession.InterruptionType.began.rawValue {
       sessionStateQueue.async { [weak self] in
-        guard let self else { return }
+        guard let self, self.audioObserverGeneration == generation else { return }
         if self.ownedVoiceProcessing && (self.isCapturing || self.interruptedVoiceCall) {
           if rawReason == AVAudioSession.InterruptionReason.appWasSuspended.rawValue {
+            if self.isCapturing && !self.capture.engine.isRunning {
+              self.emitError("Realtime voice input was suspended by the system.")
+              self.stopCaptureLocked(deactivateImmediately: true)
+            }
             return
           }
+          self.cancelEngineRecoveryLocked()
           // Pause cleanly for transient interruptions (e.g. CarPlay turn-by-turn navigation
           // prompts) and auto-resume when iOS delivers `.ended` with `.shouldResume`.
           if self.isCapturing {
-            self.drainTimer?.cancel()
-            self.drainTimer = nil
-            self.voiceCaptureMutedBeforeInterruption = self.capture.captureMuted
-            self.capture.stop()
-            self.collectChunksLocked(emit: false)
-            self.isCapturing = false
+            self.pauseVoiceEngineLocked()
             self.interruptedVoiceCall = true
           }
           self.cancelInterruptionTimeoutLocked()
@@ -569,7 +608,7 @@ public class JokoPartnerAudioModule: Module {
         AVAudioSession.InterruptionOptions(rawValue: $0).contains(.shouldResume)
       } ?? false
       sessionStateQueue.async { [weak self] in
-        guard let self, self.interruptedVoiceCall else { return }
+        guard let self, self.audioObserverGeneration == generation, self.interruptedVoiceCall else { return }
         self.interruptedVoiceCall = false
         self.cancelInterruptionTimeoutLocked()
         guard shouldResume else {
@@ -609,22 +648,51 @@ public class JokoPartnerAudioModule: Module {
     }
   }
 
-  private func handleEngineConfigurationChange() {
-    sessionStateQueue.async { [weak self] in
-      guard let self, self.isCapturing, self.ownedVoiceProcessing else { return }
-      guard !self.capture.engine.isRunning else { return }
-      self.emitError("Realtime audio route configuration changed.")
-      self.stopCaptureLocked(deactivateImmediately: true)
+  private func pauseVoiceEngineLocked() {
+    drainTimer?.cancel()
+    drainTimer = nil
+    voiceCaptureMutedBeforeInterruption = capture.captureMuted
+    if let current = capture.stopPlayback() as? [String: Any], current["itemId"] is String {
+      interruptedPlayback = current
     }
+    capture.stop()
+    collectChunksLocked(emit: false)
+    isCapturing = false
   }
 
-  private func handleAudioRouteChange(_ notification: Notification) {
+  private func cancelEngineRecoveryLocked() {
+    engineRecoveryWorkItem?.cancel()
+    engineRecoveryWorkItem = nil
+  }
+
+  private func scheduleEngineRecoveryLocked() {
+    guard isCapturing, ownedVoiceProcessing, engineRecoveryWorkItem == nil else { return }
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.engineRecoveryWorkItem = nil
+      guard self.isCapturing, !self.capture.engine.isRunning else { return }
+      let now = DispatchTime.now()
+      if let previous = self.engineRecoveredAt, now.uptimeNanoseconds - previous.uptimeNanoseconds < 5_000_000_000 {
+        self.emitError("Realtime audio route configuration changed.")
+        self.stopCaptureLocked(deactivateImmediately: true)
+        return
+      }
+      self.engineRecoveredAt = now
+      self.pauseVoiceEngineLocked()
+      self.resumeInterruptedVoiceCallLocked()
+    }
+    engineRecoveryWorkItem = workItem
+    // The engine change can arrive before iOS announces a transient interruption.
+    sessionStateQueue.asyncAfter(deadline: .now() + .milliseconds(500), execute: workItem)
+  }
+
+  private func handleAudioRouteChange(_ notification: Notification, generation: Int) {
     let rawReason = unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])
     guard rawReason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else {
       return
     }
     sessionStateQueue.async { [weak self] in
-      guard let self else { return }
+      guard let self, self.audioObserverGeneration == generation else { return }
       if self.isCapturing || self.interruptedVoiceCall {
         self.emitError("Realtime voice input microphone route became unavailable.")
       }

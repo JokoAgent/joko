@@ -82,6 +82,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
 @property(nonatomic) AVAudioFramePosition endFrame;
 @property(nonatomic) AVAudioFramePosition earlierItemFrames;
 @property(nonatomic) AVAudioFramePosition audioFrames;
+@property(nonatomic, strong, nullable) NSNumber *providerSampleOffset;
 @end
 
 @implementation JokoPartnerPlaybackSpan
@@ -262,7 +263,8 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
 - (BOOL)enqueuePlaybackItemId:(NSString *)itemId
                         pcm16:(NSData *)pcm16
                    sampleRate:(double)sampleRate
-                         done:(BOOL)done {
+                         done:(BOOL)done
+                 sampleOffset:(NSNumber *)sampleOffset {
   if (!_player || !_playbackFormat || !_engine.isRunning || itemId.length == 0) {
     return NO;
   }
@@ -314,6 +316,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   span.endFrame = start + scheduledFrames;
   span.earlierItemFrames = _itemFrames[itemId].longLongValue;
   span.audioFrames = (AVAudioFramePosition)outputFrames;
+  span.providerSampleOffset = sampleOffset;
   _scheduledThrough = span.endFrame;
   _itemFrames[itemId] = @(span.earlierItemFrames + span.audioFrames);
   [_playbackItems removeObject:itemId];
@@ -408,6 +411,11 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   [_player stop];
   [_player reset];
   if (span) {
+    if (span.providerSampleOffset) {
+      const AVAudioFramePosition frames = MIN(span.audioFrames, MAX(0, audible - span.startFrame));
+      const int64_t offset = span.providerSampleOffset.longLongValue + (int64_t)floor(frames * 24000.0 / _playbackRate);
+      return @{ @"itemId": span.itemId, @"playedMs": @(floor(playedMs)), @"sampleOffset": @(offset) };
+    }
     return @{ @"itemId": span.itemId, @"playedMs": @(floor(playedMs)) };
   }
   return @{ @"itemId": [NSNull null], @"playedMs": @(0) };
