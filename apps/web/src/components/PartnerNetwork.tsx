@@ -144,7 +144,7 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
       <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} setThread={open} /></div></>}
   </div>;
 }
-interface Pending { readonly request: wire.SendPartnerNetworkRequest; readonly createdAt: number; status: "queued" | "sending" | "failed"; messageId?: string; }
+interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
 function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, setThread }: NetworkConversationProps & { thread: string; openThread: string; focusId?: string; setThread(id: string, messageId?: string): void }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
@@ -170,6 +170,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId, target.roomId, target.joinId]),
     (key, update) => withLocalReceiptLock(window, key, update)), []);
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
+  const pendingActions = useRef(new Set<string>());
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
@@ -263,7 +264,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { const signal = lifetime.current.signal; void controller.listPartners(undefined, signal).then(result => { if (!signal.aborted) setPartners([...result.partners]); }).catch(() => {});
-    void journal.initialize().then(entries => { if (!signal.aborted) { setPending(entries.map(entry => ({ ...entry, status: "failed" }))); setJournalReady(true); } }).catch(() => { if (!signal.aborted) setError(m.unavailable); });
+    void journal.initialize().then(entries => { if (!signal.aborted) { setPending(entries.map(entry => ({ ...entry, status: entry.messageId ? "sending" : "failed" }))); setJournalReady(true); } }).catch(() => { if (!signal.aborted) setError(m.unavailable); });
     return () => lifetime.current.abort(); }, []);
   useEffect(() => { loadedBefore.current = []; setMessages([]); setSnapshot(undefined); const scope = new AbortController();
     const update = () => {
@@ -313,15 +314,55 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const submit = (item: Pending) => {
+    const id = item.request.operationId, signal = lifetime.current.signal;
+    if (item.messageId || pendingActions.current.has(id) || signal.aborted) return;
+    pendingActions.current.add(id);
+    setPending(previous => previous.map(old => old.request.operationId === id ? { ...old, status: "sending" } : old));
     const send = async () => {
-      if (lifetime.current.signal.aborted) return; setPending(previous => previous.map(old => old.request.operationId === item.request.operationId ? { ...old, status: "sending" } : old));
-      try { await journal.prepare(item.request, item.createdAt); lifetime.current.signal.throwIfAborted();
-        const result = await api.sendPartnerNetwork(item.request, { signal: lifetime.current.signal }); if (lifetime.current.signal.aborted) return;
-        if (!result.message) throw new Error(); await journal.acknowledge(item.request.operationId, result.message.id); lifetime.current.signal.throwIfAborted();
-        setPending(previous => previous.map(old => old.request.operationId === item.request.operationId ? { ...old, messageId: result.message?.id } : old)); await read(); }
-      catch (reason) { if (!lifetime.current.signal.aborted) { setPending(previous => previous.map(old => old.request.operationId === item.request.operationId ? { ...old, status: "failed" } : old)); setError(errorText(reason, m)); } }
+      let firstAttempt = false;
+      let messageId: string | undefined;
+      try {
+        assertMediaCurrent();
+        const delivery = await journal.beginDelivery(item.request);
+        if (delivery === "settled") {
+          if (!signal.aborted && !journal.has(id)) setPending(previous => previous.filter(old => old.request.operationId !== id));
+          await read();
+          return;
+        }
+        assertMediaCurrent();
+        firstAttempt = delivery === "first";
+        const result = await api.sendPartnerNetwork(item.request, { signal });
+        if (!result.message) throw new Error(m.unavailable);
+        messageId = result.message.id;
+        await journal.acknowledge(id, messageId);
+        signal.throwIfAborted();
+        setPending(previous => previous.map(old => old.request.operationId === id ? { ...old, messageId, rejected: false } : old));
+        await read();
+      } catch (reason) {
+        if (signal.aborted) return;
+        const rejected = !messageId && firstAttempt && reason instanceof ConnectError && [Code.InvalidArgument, Code.FailedPrecondition].includes(reason.code)
+          && await journal.recordRejection(id).catch(() => false);
+        if (signal.aborted) return;
+        setPending(previous => previous.map(old => old.request.operationId === id ? { ...old, status: messageId ? "sending" : "failed", messageId, rejected } : old));
+        setError(rejected ? m.sendRejected : errorText(reason, m));
+      } finally {
+        pendingActions.current.delete(id);
+      }
     };
     requestTail.current = requestTail.current.then(send, send);
+  };
+  const discard = async (item: Pending) => {
+    const id = item.request.operationId;
+    if (busy || pendingActions.current.has(id) || !item.rejected && !window.confirm(m.discardUnknownSend)) return;
+    pendingActions.current.add(id); setBusy(true);
+    try {
+      const removed = await journal.discard(id);
+      if (!lifetime.current.signal.aborted && (removed || !journal.has(id))) {
+        setPending(previous => previous.filter(old => old.request.operationId !== id));
+        setError(undefined);
+      }
+    } catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); }
+    finally { pendingActions.current.delete(id); if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const send = async () => {
     if (!allowed || !journalReady || busy || preparingSend.current || !draft.trim() && !attachments.length) return;
@@ -359,9 +400,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       request.operationId = matching?.operationId ?? crypto.randomUUID();
       attempt.current = request;
       const item: Pending = { request, createdAt: Date.now(), status: "queued" };
-      await journal.prepare(item.request, item.createdAt); assertMediaCurrent();
+      const replaceRejected = original !== undefined && original.operationId !== request.operationId
+        && pending.some(old => old.request.operationId === original.operationId && old.rejected) ? original.operationId : undefined;
+      await journal.prepare(item.request, item.createdAt, { replaceRejected }); assertMediaCurrent();
       for (const attachment of source.attachments) materializedUploads.current.delete(attachment.id);
-      setPending(previous => [...previous.filter(old => old.request.operationId !== item.request.operationId), item]);
+      setPending(previous => [...previous.filter(old => old.request.operationId !== item.request.operationId && old.request.operationId !== replaceRejected), item]);
       const current = currentDraft.current;
       if (current.text === source.text && current.mentions === source.mentions && current.mentionAll === source.mentionAll
         && current.forcePlan === source.forcePlan && current.quoteId === source.quoteId && current.attachments === source.attachments
@@ -459,10 +502,18 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
             onClick={() => { void react(message, emoji); }}>{emoji}</Button>)}{fullPicker !== message.id && <Button tone="ghost" onClick={() => setFullPicker(message.id)}>{m.moreReactions}</Button>}</>}</details>
           {reactions.view(message).map(reaction => <span className="partner-network-reaction" key={reaction.emoji} aria-label={`${reaction.emoji} ${reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => room?.members.find(member => member.id === id)?.name || "?").join(", ") : reaction.actorIds.length}`}>{reaction.emoji} {reaction.actorIds.length <= 3 ? reaction.actorIds.map(id => <span className="partner-network-initial" key={id} aria-hidden="true">{(room?.members.find(member => member.id === id)?.name || "?").slice(0, 1)}</span>) : reaction.actorIds.length}</span>)}</div>
       </div></article>)}
-      {pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item => <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body"><p>{item.request.text}</p><small>{item.status === "failed" ? m.failed : m.sending}</small>{item.status === "failed" && <div><Button onClick={() => submit(item)}>{m.retry}</Button><Button disabled={!!draft || !!attachments.length} onClick={() => {
-        setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
-        setAttachments(item.request.attachments); tracked.current = []; setEditing({ request: item.request, useOriginalAudience: true });
-      }}>{m.edit}</Button></div>}</div></article>)}
+      {pending.filter(item => item.request.threadRootId === thread && item.request.operationId !== editing?.request.operationId && (!item.messageId || !messages.some(message => message.id === item.messageId))).map(item =>
+        <article className="partner-group-message is-user" key={item.request.operationId}><div className="partner-group-message-body">
+          <p>{item.request.text}</p><small>{item.status === "failed" ? item.rejected ? m.sendRejected : m.failed : m.sending}</small>
+          {item.status === "failed" && !item.messageId && <div className="partner-network-message-actions">
+            {!item.rejected && <Button disabled={!allowed || !journalReady || busy} onClick={() => { if (allowedRef.current && journalReady && !busy) submit(item); }}>{m.retry}</Button>}
+            <Button disabled={!allowed || busy || !!draft || !!attachments.length} onClick={() => {
+              setDraft(item.request.text); setMentions(item.request.mentions); setMentionAll(item.request.mentionAll); setDivision(item.request.forcePlan); setQuote(item.request.quoteId);
+              setAttachments(item.request.attachments); tracked.current = []; setEditing({ request: item.request, useOriginalAudience: true });
+            }}>{m.edit}</Button>
+            <Button disabled={!journalReady || busy} onClick={() => { void discard(item); }}>{m.discardSend}</Button>
+          </div>}
+        </div></article>)}
       {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
       {[...failures.bySource.values()].flat().filter(job => job.kind === "plan-decision").map(job => <Button key={job.id} disabled={!allowed || busy} onClick={() => {

@@ -10,8 +10,14 @@ export interface PartnerNetworkOutboxEntry {
   readonly request: SendPartnerNetworkRequest;
   readonly createdAt: number;
   readonly messageId?: string;
+  readonly rejected?: boolean;
 }
-interface StoredEntry { readonly request: string; readonly createdAt: number; readonly messageId?: string; }
+interface StoredEntry {
+  readonly request: string;
+  readonly createdAt: number;
+  readonly messageId?: string;
+  readonly delivery?: "prepared" | "first-attempt" | "retried" | "rejected";
+}
 const validId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 const maximumCharacters = 4 * 1024 * 1024;
 const maximumEntries = 1000;
@@ -46,7 +52,8 @@ export class PartnerNetworkSendJournal {
       for (const entry of disk.entries) {
         const request = fromJsonString(SendPartnerNetworkRequestSchema, entry.request);
         if (!validId.test(request.operationId) || !Number.isSafeInteger(entry.createdAt) || entry.createdAt < 0
-          || entries.has(request.operationId) || entry.messageId !== undefined && !validId.test(entry.messageId)) throw new Error("The conversation outbox is invalid.");
+          || entries.has(request.operationId) || entry.messageId !== undefined && !validId.test(entry.messageId)
+          || entry.delivery !== undefined && !["prepared", "first-attempt", "retried", "rejected"].includes(entry.delivery)) throw new Error("The conversation outbox is invalid.");
         entries.set(request.operationId, entry);
       }
     }
@@ -55,10 +62,10 @@ export class PartnerNetworkSendJournal {
   }
   list(): readonly PartnerNetworkOutboxEntry[] {
     return [...this.#entries.values()].map(entry => ({ request: fromJsonString(SendPartnerNetworkRequestSchema, entry.request), createdAt: entry.createdAt,
-      ...(entry.messageId ? { messageId: entry.messageId } : {}) }));
+      ...(entry.messageId ? { messageId: entry.messageId } : entry.delivery === "rejected" ? { rejected: true } : {}) }));
   }
   has(operationId: string): boolean { return this.#entries.has(operationId); }
-  async prepare(request: SendPartnerNetworkRequest, createdAt = Date.now()): Promise<void> {
+  async prepare(request: SendPartnerNetworkRequest, createdAt = Date.now(), tracked?: { readonly replaceRejected?: string }): Promise<void> {
     if (!this.#loaded) throw new Error("Read the original conversation outbox before sending.");
     const id = request.operationId, value = toJsonString(SendPartnerNetworkRequestSchema, request);
     if (!validId.test(id) || !Number.isSafeInteger(createdAt) || createdAt < 0) throw new Error("The conversation outbox is invalid.");
@@ -66,10 +73,51 @@ export class PartnerNetworkSendJournal {
       const previous = entries.get(id);
       if (previous && previous.request !== value) throw new Error("The send request already names different input.");
       if (previous) return false;
-      // Older writers could exceed this count. Keep those entries readable and allow settlement.
-      if (entries.size >= maximumEntries) throw new Error("The conversation outbox is full. Resolve retained messages first.");
-      entries.set(id, { request: value, createdAt });
+      if (tracked?.replaceRejected !== undefined) {
+        const replaced = entries.get(tracked.replaceRejected);
+        if (replaced?.delivery !== "rejected" || replaced.messageId !== undefined) throw new Error("The original send must still have a confirmed rejection.");
+        const original = fromJsonString(SendPartnerNetworkRequestSchema, replaced.request);
+        if (original.roomId !== request.roomId || original.joinId !== request.joinId || original.threadRootId !== request.threadRootId) {
+          throw new Error("The replacement must belong to the same conversation.");
+        }
+        entries.delete(original.operationId);
+      } else if (entries.size >= maximumEntries) {
+        // Older writers could exceed this count. Keep those entries readable and allow settlement.
+        throw new Error("The conversation outbox is full. Resolve retained messages first.");
+      }
+      entries.set(id, { request: value, createdAt, ...(tracked === undefined ? {} : { delivery: "prepared" }) });
       return true;
+    });
+  }
+  async beginDelivery(request: SendPartnerNetworkRequest): Promise<"first" | "retry" | "settled"> {
+    let result: "first" | "retry" | "settled" = "settled";
+    await this.#update(entries => {
+      const previous = entries.get(request.operationId);
+      if (!previous || previous.messageId !== undefined) return false;
+      if (previous.request !== toJsonString(SendPartnerNetworkRequestSchema, request)) throw new Error("The send request already names different input.");
+      const first = previous.delivery === "prepared" || previous.delivery === "rejected";
+      result = first ? "first" : "retry";
+      // Older entries and concurrent attempts cannot prove that the first delivery failed.
+      const delivery = first ? "first-attempt" : "retried";
+      if (previous.delivery === delivery) return false;
+      entries.set(request.operationId, { ...previous, delivery });
+      return true;
+    });
+    return result;
+  }
+  async recordRejection(operationId: string): Promise<boolean> {
+    return this.#update(entries => {
+      const previous = entries.get(operationId);
+      if (previous?.delivery !== "first-attempt" || previous.messageId !== undefined) return false;
+      entries.set(operationId, { ...previous, delivery: "rejected" });
+      return true;
+    });
+  }
+  async discard(operationId: string): Promise<boolean> {
+    return this.#update(entries => {
+      const previous = entries.get(operationId);
+      if (!previous || previous.messageId !== undefined) return false;
+      return entries.delete(operationId);
     });
   }
   async acknowledge(operationId: string, messageId: string): Promise<void> {
@@ -102,8 +150,9 @@ export class PartnerNetworkSendJournal {
       return changed;
     });
   }
-  #update(change: (entries: Map<string, StoredEntry>) => boolean): Promise<void> {
-    return this.exclusive(this.#key, async () => {
+  async #update(change: (entries: Map<string, StoredEntry>) => boolean): Promise<boolean> {
+    let updated = false;
+    await this.exclusive(this.#key, async () => {
       await this.#refresh();
       const entries = new Map(this.#entries);
       if (!change(entries)) return;
@@ -113,6 +162,8 @@ export class PartnerNetworkSendJournal {
       if (await this.storage.getItem(this.#key) !== text) throw new Error("The original send identity was not saved.");
       this.#lastRead = text;
       this.#entries = entries;
+      updated = true;
     });
+    return updated;
   }
 }

@@ -81,3 +81,28 @@ it("can resolve old v1 entries above the limit before admitting another send", a
   await journal.prepare(request(1001));
   expect(journal.list()).toHaveLength(1000);
 });
+
+it("replaces a durable rejection without removing uncertain sends or acknowledged receipts", async () => {
+  let disk: string | null = null;
+  const storage = { getItem: () => disk, setItem: (_key: string, value: string) => { disk = value; } };
+  const open = () => new PartnerNetworkSendJournal(storage, "room");
+  const journal = open(); await journal.initialize();
+  const request = (operationId: string) => create(SendPartnerNetworkRequestSchema, { operationId, roomId: "room", text: operationId });
+  const rejected = request("rejected"), unknown = request("uncertain"), replacement = request("replacement");
+  await journal.prepare(rejected, 1, {}); await journal.prepare(unknown, 2, {});
+  expect(await journal.beginDelivery(rejected)).toBe("first");
+  expect(await journal.beginDelivery(unknown)).toBe("first");
+  expect(await journal.recordRejection(rejected.operationId)).toBe(true);
+  const reopened = open();
+  expect(await reopened.initialize()).toEqual([{ request: rejected, createdAt: 1, rejected: true }, { request: unknown, createdAt: 2 }]);
+  expect(await reopened.beginDelivery(unknown)).toBe("retry");
+  expect(await journal.recordRejection(unknown.operationId)).toBe(false);
+  await expect(reopened.prepare(replacement, 3, { replaceRejected: unknown.operationId })).rejects.toThrow(/confirmed rejection/);
+  await reopened.prepare(replacement, 3, { replaceRejected: rejected.operationId });
+  expect(await open().initialize()).toEqual([{ request: unknown, createdAt: 2 }, { request: replacement, createdAt: 3 }]);
+  await journal.acknowledge(replacement.operationId, "accepted");
+  expect(await reopened.discard(replacement.operationId)).toBe(false);
+  expect(await reopened.discard(unknown.operationId)).toBe(true);
+  expect(await reopened.beginDelivery(unknown)).toBe("settled");
+  expect(await open().initialize()).toEqual([{ request: replacement, createdAt: 3, messageId: "accepted" }]);
+});
