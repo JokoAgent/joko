@@ -199,10 +199,13 @@ describe("DiscordGatewayClient", () => {
     try {
       await client.connect();
       await closed;
-      await client.connect();
-      const first = await client.poll({ timeoutSeconds: 1 }), second = await client.poll({ timeoutSeconds: 1 });
+      const first = await client.poll({ timeoutSeconds: 1 });
       expect(first.dispatches.map(entry => entry.message?.content)).toEqual(["before"]);
       expect(decodeDiscordGatewayCursor(first.nextCursor, true)).toMatchObject({ sessionId: "old-session", sequence: 41 });
+      await expect(client.poll({ timeoutSeconds: 1 })).rejects.toMatchObject({ code: "network", options: { retryable: true } });
+      expect(connections).toBe(1);
+      await client.connect();
+      const second = await client.poll({ timeoutSeconds: 1 });
       expect(second.dispatches.map(entry => entry.message?.content)).toEqual(["after"]);
       expect(decodeDiscordGatewayCursor(second.nextCursor, true)).toMatchObject({ sessionId: "new-session", sequence: 2 });
       expect((await client.poll({ timeoutSeconds: 0 })).dispatches).toEqual([]);

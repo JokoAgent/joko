@@ -30,6 +30,7 @@ export class SlackSocketClient {
   #cursor: string;
   #lastAcknowledgedEnvelopeId: string | null = null;
   #terminalError: MessagingTransportError | null = null;
+  #disconnectError: MessagingTransportError | null = null;
   #stopped = false;
 
   constructor(options: SlackSocketClientOptions) {
@@ -46,6 +47,7 @@ export class SlackSocketClient {
   async connect(signal?: AbortSignal): Promise<void> {
     if (this.#stopped) throw cancelled();
     if (this.#terminalError !== null) throw this.#terminalError;
+    if (this.#disconnectError !== null) throw this.#disconnectError;
     if (this.#connecting !== null) return withAbort(this.#connecting, signal);
     if (this.#socket?.readyState === WebSocket.OPEN) return;
     if (this.#connecting === null) {
@@ -62,14 +64,17 @@ export class SlackSocketClient {
     if (this.#stopped) throw cancelled();
     const deadline = Date.now() + timeout * 1_000;
     while (this.#pending.length === 0) {
-      if (this.#terminalError !== null) throw this.#terminalError;
+      this.#assertPollConnection();
       await this.connect(input.signal);
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       await this.#waitForChange(remaining, input.signal);
     }
     const pending = this.#pending[0];
-    if (pending === undefined) return { updates: [], nextCursor: input.cursor ?? this.#cursor, envelopeId: null };
+    if (pending === undefined) {
+      this.#assertPollConnection();
+      return { updates: [], nextCursor: input.cursor ?? this.#cursor, envelopeId: null };
+    }
     const nextCursor = `slack:${pending.update.envelopeId}`;
     return { updates: [pending.update], nextCursor, envelopeId: pending.update.envelopeId };
   }
@@ -145,12 +150,14 @@ export class SlackSocketClient {
         }
       });
       socket.once("error", () => {
-        this.#retireSocket(socket);
-        finish(network("Slack Socket connection failed."));
+        const failure = network("Slack Socket connection failed.");
+        this.#retireSocket(socket, failure);
+        finish(failure);
       });
       socket.once("close", () => {
-        this.#retireSocket(socket);
-        finish(network("Slack Socket disconnected."));
+        const failure = network("Slack Socket disconnected.");
+        this.#retireSocket(socket, failure);
+        finish(failure);
       });
     });
   }
@@ -167,7 +174,7 @@ export class SlackSocketClient {
       if (packet.reason === "link_disabled") this.#terminalError = new MessagingTransportError(
         "invalid_credential", "Slack Socket Mode was disabled.", { retryable: false, effect: "none" }
       );
-      this.#retireSocket(socket);
+      this.#retireSocket(socket, network("Slack requested a new Socket connection."));
       socket.close(1000, "Slack requested a new connection");
       return;
     }
@@ -203,8 +210,18 @@ export class SlackSocketClient {
     });
   }
 
-  #retireSocket(socket: WebSocket): void {
-    if (this.#socket === socket) this.#socket = null;
+  #assertPollConnection(): void {
+    if (this.#terminalError !== null) throw this.#terminalError;
+    const disconnected = this.#disconnectError;
+    this.#disconnectError = null;
+    if (disconnected !== null) throw disconnected;
+  }
+
+  #retireSocket(socket: WebSocket, failure: MessagingTransportError): void {
+    if (this.#socket === socket) {
+      this.#socket = null;
+      this.#disconnectError = failure;
+    }
     // Retiring starts at the disconnect frame, before the asynchronous close
     // event. Its envelopes can no longer be ACKed and must be redelivered.
     for (let index = this.#pending.length - 1; index >= 0; index -= 1) {

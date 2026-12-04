@@ -6148,7 +6148,7 @@ function runtimeFailure(error: unknown, channel: string): {
       return { status: "auth_loss", code: "invalid_credential", summary: `${name} rejected the managed credential.`, retryable: false };
     }
     if (error.code === "conflict") {
-      return { status: "conflict", code: "polling_conflict", summary: `Another client is connected to this ${name} bot.`, retryable: true };
+      return { status: "conflict", code: "polling_conflict", summary: `Another client is connected to this ${name} bot.`, retryable: error.options.retryable };
     }
     if ((channel === "wecom" || channel === "wechat" || channel === "slack")
       && (error.code === "network" || error.code === "provider_unavailable" || error.code === "rate_limited")

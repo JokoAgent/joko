@@ -72,6 +72,7 @@ export class DiscordGatewayClient {
   #ready = false;
   #stopped = false;
   #terminalError: MessagingTransportError | null = null;
+  #disconnectError: MessagingTransportError | null = null;
 
   constructor(options: DiscordGatewayClientOptions) {
     this.#api = options.api;
@@ -100,6 +101,7 @@ export class DiscordGatewayClient {
   async connect(signal?: AbortSignal): Promise<void> {
     if (this.#stopped || signal?.aborted) throw cancelled();
     if (this.#terminalError !== null) throw this.#terminalError;
+    if (this.#disconnectError !== null) throw this.#disconnectError;
     if (this.#ready && this.#socket?.readyState === WebSocket.OPEN) return;
     if (this.#socket?.readyState === WebSocket.CLOSING) {
       await this.#waitForChange(this.#handshakeTimeoutMs, signal);
@@ -126,9 +128,12 @@ export class DiscordGatewayClient {
     const deadline = Date.now() + timeoutSeconds * 1_000;
     for (;;) {
       if (this.#stopped || input.signal?.aborted) throw cancelled();
-      if (this.#terminalError !== null) throw this.#terminalError;
       const retired = this.#retiredBatches.shift();
       if (retired) return this.#pollResult(retired.cursor, retired.dispatches);
+      if (this.#terminalError !== null) throw this.#terminalError;
+      const disconnected = this.#disconnectError;
+      this.#disconnectError = null;
+      if (disconnected !== null) throw disconnected;
       if (!this.#ready || this.#socket?.readyState !== WebSocket.OPEN) {
         await this.connect(input.signal);
         continue;
@@ -202,6 +207,7 @@ export class DiscordGatewayClient {
 
     const identifyAgain = await new Promise<boolean>((resolve, reject) => {
       let settled = false;
+      let handshaken = false;
       let invalidSession: boolean | undefined;
       let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
       const timer = setTimeout(() => {
@@ -231,7 +237,7 @@ export class DiscordGatewayClient {
             reconnectTimer.unref?.();
             return;
           }
-          this.#handlePacket(socket, packet, () => finish());
+          this.#handlePacket(socket, packet, () => { handshaken = true; finish(); });
         } catch (error) {
           const failure = error instanceof MessagingTransportError ? error : malformed("Discord Gateway packet was invalid.");
           this.#terminalError = failure;
@@ -240,11 +246,16 @@ export class DiscordGatewayClient {
         }
       });
       socket.once("error", () => {
+        const failure = network("Discord Gateway connection failed.");
         if (this.#socket === socket) {
           this.#ready = false;
+          if (handshaken) {
+            this.#retireDispatches();
+            this.#disconnectError = failure;
+          }
           this.#notify();
         }
-        finish(network("Discord Gateway connection failed."));
+        finish(failure);
       });
       socket.once("close", (code) => {
         clearTimeout(reconnectTimer);
@@ -255,10 +266,9 @@ export class DiscordGatewayClient {
           const failure = gatewayCloseFailure(code);
           if (!failure.options.retryable) this.#terminalError = failure;
           const expired = code === 4007 || code === 4009 || invalidSession === true;
-          if (expired && this.#cursor) {
-            if (this.#dispatches.length) this.#retiredBatches.push({ cursor: this.#cursor, dispatches: this.#dispatches.splice(0) });
-            this.#cursor = null;
-          }
+          if (handshaken || expired) this.#retireDispatches();
+          if (handshaken && failure.options.retryable) this.#disconnectError ??= failure;
+          if (expired) this.#cursor = null;
           this.#notify();
           if (expired && resume && failure.options.retryable) finish(undefined, true);
           else finish(failure);
@@ -266,6 +276,12 @@ export class DiscordGatewayClient {
       });
     });
     if (identifyAgain) await this.#openSocket();
+  }
+
+  #retireDispatches(): void {
+    if (this.#cursor && this.#dispatches.length) {
+      this.#retiredBatches.push({ cursor: this.#cursor, dispatches: this.#dispatches.splice(0) });
+    }
   }
 
   #handlePacket(socket: WebSocket, packet: DiscordGatewayPacket, ready: () => void): void {
