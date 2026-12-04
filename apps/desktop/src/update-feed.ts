@@ -9,7 +9,8 @@ export function resolveDesktopUpdateFeedUrl(value: string | undefined): string |
   try {
     const url = new URL(candidate);
     if (
-      url.protocol !== "https:"
+      url.href.length > 2048
+      || url.protocol !== "https:"
       || url.hostname.length === 0
       || url.username.length > 0
       || url.password.length > 0
@@ -20,4 +21,26 @@ export function resolveDesktopUpdateFeedUrl(value: string | undefined): string |
   } catch {
     return undefined;
   }
+}
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+
+export function readPackagedDesktopUpdateFeeds(resourcesPath: string): Readonly<{ release?: string; beta?: string }> {
+  try {
+    const path = join(resourcesPath, "desktop-update-feeds.json");
+    const info = lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 8192) return {};
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+    const entries = Object.entries(value);
+    const feeds: { release?: string; beta?: string } = {};
+    for (const [channel, endpoint] of entries) {
+      if ((channel !== "release" && channel !== "beta") || typeof endpoint !== "string") return {};
+      const url = resolveDesktopUpdateFeedUrl(endpoint);
+      if (url !== endpoint) return {};
+      feeds[channel] = url;
+    }
+    return Object.freeze(feeds);
+  } catch { return {}; }
 }

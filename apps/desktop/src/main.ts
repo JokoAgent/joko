@@ -477,7 +477,7 @@ import {
   requestDesktopQuitHandoff,
   requestDesktopUpdateChannelRelaunchHandoff
 } from "./update-channel-relaunch.js";
-import { resolveDesktopUpdateFeedUrl } from "./update-feed.js";
+import { readPackagedDesktopUpdateFeeds } from "./update-feed.js";
 import { fetchDesktopUpdateManifestVersion } from "./update-manifest.js";
 import { createDesktopUpdateService, type DesktopUpdateService } from "./update-service.js";
 import { runDesktopUpdateStartupCheck } from "./update-startup.js";
@@ -685,8 +685,9 @@ let packagedSmokeSecondInstanceAcknowledged = false;
 const packagedSmokeSecondInstanceIntent = new Promise<DesktopInboundOpenIntent>((resolveIntent) => {
   resolvePackagedSmokeSecondInstanceIntent = resolveIntent;
 });
-const desktopUpdateReleaseFeedUrl = resolveDesktopUpdateFeedUrl(process.env["JOKO_DESKTOP_UPDATE_FEED_URL"]);
-const desktopUpdateBetaFeedUrl = resolveDesktopUpdateFeedUrl(process.env["JOKO_DESKTOP_UPDATE_BETA_FEED_URL"]);
+const desktopUpdateFeeds = app.isPackaged && process.platform !== "linux"
+  ? readPackagedDesktopUpdateFeeds(process.resourcesPath)
+  : { release: undefined, beta: undefined };
 const packagedEntryPath = resolve(sourceDirectory, "web", "index.html");
 const navigationPolicy = createNavigationPolicy(packagedEntryPath, developmentUrl);
 const desktopRemoteDesktopViewerPreferences = createDesktopRemoteDesktopViewerPreferencesStore(
@@ -7910,8 +7911,8 @@ function activationClickBrowserWindowOptions(): Readonly<{ acceptFirstMouse: boo
 
 function selectedDesktopUpdateFeedUrl(): string | undefined {
   return requireDesktopUpdateChannelSettings().get().enableBeta
-    ? desktopUpdateBetaFeedUrl
-    : desktopUpdateReleaseFeedUrl;
+    ? desktopUpdateFeeds.beta
+    : desktopUpdateFeeds.release;
 }
 
 function shouldRunDesktopUpdateStartup(): boolean {
@@ -8180,7 +8181,7 @@ async function requestDesktopStartupRelaunch(): Promise<DesktopUpdateRelaunchRes
 
 async function probeDesktopBetaUpdateChannel(): Promise<boolean> {
   if (!app.isPackaged) return true;
-  const feedUrl = desktopUpdateBetaFeedUrl;
+  const feedUrl = desktopUpdateFeeds.beta;
   if (feedUrl === undefined) return false;
   return await fetchDesktopUpdateManifestVersion({
     feedUrl,
@@ -8206,7 +8207,7 @@ async function writeDesktopUpdateChannelSettings(
     const settings = await operation(store);
     broadcastDesktopUpdateChannelSettings(settings);
     if (settings.enableBeta !== previous.enableBeta) {
-      const feedUrl = settings.enableBeta ? desktopUpdateBetaFeedUrl : desktopUpdateReleaseFeedUrl;
+      const feedUrl = settings.enableBeta ? desktopUpdateFeeds.beta : desktopUpdateFeeds.release;
       if (feedUrl !== undefined) await service.changeFeed(feedUrl);
       service.startBackgroundPolling();
     }
@@ -10623,7 +10624,7 @@ function registerIpc(): void {
       throw new TypeError("Desktop beta-channel settings require one exact boolean object.");
     }
     const enableBeta = (parameters[0] as { readonly enableBeta: boolean }).enableBeta;
-    if (app.isPackaged && (enableBeta ? desktopUpdateBetaFeedUrl : desktopUpdateReleaseFeedUrl) === undefined) {
+    if (app.isPackaged && (enableBeta ? desktopUpdateFeeds.beta : desktopUpdateFeeds.release) === undefined) {
       throw new Error("The selected Desktop update channel is not configured.");
     }
     return writeDesktopUpdateChannelSettings((store) => store.setEnableBeta(enableBeta));
@@ -10631,7 +10632,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.updateChannelSettingsReset, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     if (parameters.length !== 0) throw new TypeError("Desktop update channel settings reset does not accept parameters.");
-    if (app.isPackaged && desktopUpdateReleaseFeedUrl === undefined) {
+    if (app.isPackaged && desktopUpdateFeeds.release === undefined) {
       throw new Error("The release Desktop update channel is not configured.");
     }
     return writeDesktopUpdateChannelSettings((store) => store.reset());
