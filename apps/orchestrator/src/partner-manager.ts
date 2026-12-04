@@ -590,14 +590,20 @@ export class PartnerManager {
     return this.#operationalStore.findSetting<{ readonly state: string }>('service', 'partner-routine-close', sessionId)?.value.state === 'pending';
   }
 
-  async closeRoutineSession(sessionId: string): Promise<void> {
-    const link = this.#store.getSessionLink(sessionId);
-    if (link?.role !== 'routine') throw new PartnerManagerError('PARTNER_SESSION_INACTIVE', 'The routine task owner is unavailable.');
-    const saved = this.#operationalStore.findSetting<{ readonly state: string }>('service', 'partner-routine-close', sessionId);
-    if (saved?.value.state === 'completed') return;
-    if (!saved) this.#operationalStore.setSetting('service', 'partner-routine-close', sessionId, { version: 1, state: 'pending' });
-    await this.#sessionHost.retirePartnerSession(sessionId, `partner-routine-close:${sessionId}`);
-    this.#operationalStore.setSetting('service', 'partner-routine-close', sessionId, { version: 1, state: 'completed' });
+  routineSessionLinks(partnerId: string): readonly PartnerSessionLinkRecord[] {
+    return this.#store.listSessionLinks(partnerId, 'routine');
+  }
+
+  closeRoutineSession(sessionId: string): Promise<void> {
+    return this.#serialized(`routine-close:${sessionId}`, async () => {
+      const link = this.#store.getSessionLink(sessionId);
+      if (link?.role !== 'routine') throw new PartnerManagerError('PARTNER_SESSION_INACTIVE', 'The routine task owner is unavailable.');
+      const saved = this.#operationalStore.findSetting<{ readonly state: string }>('service', 'partner-routine-close', sessionId);
+      if (saved?.value.state === 'completed') return;
+      if (!saved) this.#operationalStore.setSetting('service', 'partner-routine-close', sessionId, { version: 1, state: 'pending' });
+      await this.#sessionHost.retirePartnerSession(sessionId, `partner-routine-close:${sessionId}`);
+      this.#operationalStore.setSetting('service', 'partner-routine-close', sessionId, { version: 1, state: 'completed' });
+    });
   }
 
   /** The message owner supplies a private key and rechecks its exact channel

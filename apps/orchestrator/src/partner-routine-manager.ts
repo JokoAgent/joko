@@ -40,7 +40,8 @@ const nighttimeDefinition = (frequency: NightlyFrequency, timezone: string, enab
 export class PartnerRoutineManager {
   readonly engine: RoutineEngine;
   #timer: NodeJS.Timeout | undefined;
-  #ticking = false;
+  #ticking?: Promise<void>;
+  readonly #pendingSessionCloses = new Map<string, number>();
   #started = false;
   #imports: PartnerImportedRoutineRuntime | undefined;
   #nightly: PartnerNightlyLearning | undefined;
@@ -89,9 +90,6 @@ export class PartnerRoutineManager {
     if (!this.#started) await this.engine.hydrate();
   }
   async start(): Promise<void> {
-    for (const row of this.options.store.listSettings('service', 'partner-routine-close')) {
-      if ((row.value as { readonly state?: string }).state === 'pending') await this.options.partners.closeRoutineSession(row.key);
-    }
     const saved = await this.options.storage.load();
     const states = new Map<string, "active" | "paused" | "deleted">();
     for (const routine of saved?.routines ?? []) {
@@ -103,15 +101,57 @@ export class PartnerRoutineManager {
     }
     await this.engine.start(states);
     this.#started = true;
-    if (this.#nightly) for (const partner of this.options.partners.listPartners("active")) {
+    await this.#recoverRoutineSessionCloses();
+    for (const partner of this.options.partners.listPartners("active")) {
       if (partner.initializationState !== "ready") continue;
-      await this.ensureNightlyLearning(partner.id).catch(() => undefined);
+      try {
+        if (this.options.store.getTarget(partner.homeTargetId).descriptor.remoteWorkspace !== undefined) await this.resumePartner(partner.id);
+        else await this.ensureNightlyLearning(partner.id);
+      } catch { /* Another Partner can still start while this home is unavailable. */ }
     }
-    this.#timer = setInterval(() => { if (this.#ticking) return; this.#ticking = true;
-      void this.engine.tick().catch(() => undefined).finally(() => { this.#ticking = false; }); }, 1000);
+    this.#timer = setInterval(() => {
+      if (this.#ticking) return;
+      this.#ticking = this.engine.tick().catch(() => undefined).then(() => this.#retryRoutineSessionCloses())
+        .catch(() => undefined)
+        .finally(() => { this.#ticking = undefined; });
+    }, 1000);
     this.#timer.unref();
   }
-  async stop(): Promise<void> { clearInterval(this.#timer); this.#timer = undefined; this.#started = false; await this.engine.stop(); }
+  async stop(): Promise<void> {
+    clearInterval(this.#timer); this.#timer = undefined; this.#started = false;
+    await this.engine.stop(); await this.#ticking;
+  }
+
+  async #recoverRoutineSessionCloses(): Promise<void> {
+    const queued = this.#now();
+    for (const row of this.options.store.listSettings('service', 'partner-routine-close')) {
+      if ((row.value as { readonly state?: string })?.state === 'pending') this.#pendingSessionCloses.set(row.key, queued);
+    }
+    for (const partner of this.options.partners.listPartners()) {
+      for (const link of this.options.partners.routineSessionLinks(partner.id)) {
+        const fresh = /^routine:([^:]+):([^:]+)$/u.exec(link.routineKey ?? "");
+        const routineId = fresh?.[1], runId = fresh?.[2];
+        if (!routineId || !runId) continue;
+        const owner = this.engine.findRunOwner(runId);
+        if ((owner !== undefined && owner !== routineId) || this.engine.isRunActive(routineId, runId)) continue;
+        const session = this.options.store.findSession(link.sessionId)?.descriptor;
+        if (session && !session.archived && session.deletedAt === undefined) this.#pendingSessionCloses.set(session.id, queued);
+      }
+    }
+    await this.#retryRoutineSessionCloses();
+  }
+
+  async #retryRoutineSessionCloses(): Promise<void> {
+    const at = this.#now();
+    for (const [sessionId, retryAt] of this.#pendingSessionCloses) {
+      if (retryAt <= at) await this.#closeFreshSession(sessionId);
+    }
+  }
+
+  async #closeFreshSession(sessionId: string): Promise<void> {
+    try { await this.options.partners.closeRoutineSession(sessionId); this.#pendingSessionCloses.delete(sessionId); }
+    catch { this.#pendingSessionCloses.set(sessionId, this.#now() + 5_000); }
+  }
   async lifecycle(partnerId: string, state: "active" | "paused" | "archived" | "deleted"): Promise<void> {
     if (!this.#started) return;
     if (state === "deleted") await this.deletePartner(partnerId);
@@ -268,7 +308,17 @@ export class PartnerRoutineManager {
     await this.engine.setPartnerPaused(partnerId, true);
     for (const routine of this.engine.list(partnerId)) await this.#cleanBacking(routine.id, false);
   }
-  async resumePartner(partnerId: string): Promise<void> { this.#owner(partnerId, false); await this.engine.setPartnerPaused(partnerId, false); }
+  async resumePartner(partnerId: string): Promise<void> {
+    const { partner } = this.#owner(partnerId, false);
+    const target = this.options.store.getTarget(partner.homeTargetId);
+    const assertRemote = target.descriptor.remoteWorkspace === undefined ? undefined : () => {
+      if (this.#owner(partnerId, false, partner.revision).partner.homeTargetId !== target.descriptor.id
+        || this.options.store.getTarget(target.descriptor.id).revision !== target.revision) {
+        throw new PartnerRoutineError("changed", "The remote Partner home changed.");
+      }
+    };
+    await this.engine.setPartnerPaused(partnerId, false, assertRemote);
+  }
   async prepareHomeChange(partnerId: string, requestId: string, assertCurrent: () => void): Promise<void> {
     const key = `partner-home-routines.${requestId}`;
     if (this.options.store.findSetting("service", partnerId, key)) return;
@@ -333,6 +383,8 @@ export class PartnerRoutineManager {
     if (this.options.partners.getPartner(routine.partnerId).lifecycle === "paused") return { deferred: true };
     if (routine.builtin === "nightly-learning") {
       if (!this.#nightly || !routine.enabled && !run.triggerIds.includes("manual")) return { skipped: true };
+      const profile = this.options.partners.getPartner(routine.partnerId);
+      if (this.options.store.getTarget(profile.homeTargetId).descriptor.remoteWorkspace !== undefined) return { skipped: true, disableRoutine: true };
       const owner = this.#nightlyOwner(routine.partnerId, true, undefined, () => {
         signal.throwIfAborted();
         if (!canDispatch()) throw new Error("The Nightly learning occurrence was retired.");
@@ -446,7 +498,7 @@ export class PartnerRoutineManager {
       }
     } finally { signal.removeEventListener("abort", abort); await cancellation; }
     } finally {
-      if (routine.sessionMode === 'fresh') await this.options.partners.closeRoutineSession(session.id);
+      if (routine.sessionMode === 'fresh') await this.#closeFreshSession(session.id);
     }
   }
   #result(sessionId: string, runId: string, maximumCharacters = 2000): string {
