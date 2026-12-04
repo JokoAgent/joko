@@ -28,6 +28,53 @@ afterEach(async () => {
 });
 
 describe("ArtifactMaintenance", () => {
+  it.each(["application/pdf", "image/gif"] as const)("keeps a native %s input with its original and reclaims both after expiry", async mimeType => {
+    const fixture = await createFixture(1_000);
+    const bytes = Buffer.from(`native input bytes for ${mimeType}`);
+    const original = await fixture.artifacts.ingestBytes(bytes, { mimeType, expiresAt: 1_500 });
+    const nativePath = await fixture.artifacts.resolveNativeInputFile(original, mimeType);
+    expect(nativePath).toBe(`${original.storagePath}${mimeType === "application/pdf" ? ".pdf" : ".gif"}`);
+    await expect(fixture.maintenance.reconcile()).resolves.toMatchObject({ healthy: true, unsafeEntryCount: 0 });
+    await expect(stat(nativePath)).resolves.toMatchObject({ size: bytes.length });
+
+    fixture.setNow(2_000);
+    const scan = await fixture.maintenance.scan();
+    expect(scan).toMatchObject({ expiredReferenceCount: 1, orphanBlobCount: 2, unsafeEntryCount: 0 });
+    await expect(completedCleanup(fixture.maintenance, scan.token)).resolves.toMatchObject({ expiredReferencesDeleted: 1, blobsRemoved: 2 });
+    for (const path of [original.storagePath, nativePath]) await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fixture.maintenance.reconcile()).resolves.toMatchObject({ healthy: true });
+  });
+
+  it("publishes a new reference after collection releases the same storage path", async () => {
+    const fixture = await createFixture(1_000);
+    const bytes = Buffer.from("same content published during expiry cleanup");
+    const expiring = await fixture.artifacts.ingestBytes(bytes, { expiresAt: 1_500 });
+    const originalUnlink = vi.mocked(unlink).getMockImplementation()!;
+    let deleting!: () => void;
+    let allowDelete!: () => void;
+    const atUnlink = new Promise<void>(resolve => { deleting = resolve; });
+    const deletionGate = new Promise<void>(resolve => { allowDelete = resolve; });
+    vi.mocked(unlink).mockImplementationOnce(async path => {
+      deleting();
+      await deletionGate;
+      return originalUnlink(path);
+    });
+    fixture.setNow(2_000);
+    const collection = fixture.artifacts.garbageCollect();
+    await atUnlink;
+    const publication = fixture.artifacts.ingestBytes(bytes);
+    try {
+      const completedEarly = await Promise.race([publication.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 250))]);
+      expect(completedEarly).toBe(false);
+    } finally {
+      allowDelete();
+      await collection;
+    }
+    const replacement = await publication;
+    expect(replacement.storagePath).toBe(expiring.storagePath);
+    await expect(fixture.artifacts.readBlob(replacement)).resolves.toMatchObject({ data: bytes });
+  });
+
   it.each([0, 1])("collects the remaining due files when file %i is already missing", async (missingIndex) => {
     const fixture = await createFixture(1_000);
     const due = [];
