@@ -163,7 +163,7 @@ describe("Desktop distribution", () => {
             "!**/{.env,.env.*,*.db,*.db-shm,*.db-wal,*.log}"]) })
       ]));
     expect(config.afterPack).toBe("scripts/audit-packaged.cjs");
-    expect(packagedAudit).toContain("await copyPreparedLinkspanRuntimes(context.packager.projectDir, runtimeRoot)");
+    expect(packagedAudit).toContain("await copyPreparedLinkspanRuntimes(context.packager.projectDir, resourcesRoot)");
     expect(config.afterSign).toBe("scripts/seal-windows-native-remote-desktop.cjs");
   });
 

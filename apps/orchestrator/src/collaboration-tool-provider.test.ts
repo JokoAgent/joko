@@ -146,7 +146,7 @@ describe("CollaborationToolBridgeProvider", () => {
     const consuming = await send("c", "Current dispatch");
     store.transaction(tx => {
       tx.setQueuePaused({ sessionId, paused: false, traceId: "admit-current" });
-      const generation = tx.getBackend(PI_LIKE_PROFILE.id).instanceGeneration;
+      const generation = tx.getBackend(PI_LIKE_PROFILE.id).descriptor.instanceGeneration;
       expect(tx.claimNextQueueItem({ sessionId, backendInstanceGeneration: generation })?.id).toBe(consuming.id);
       if (state === "dispatch_unknown") tx.updateQueueState({ queueItemId: consuming.id, state, traceId: "unknown-dispatch" });
       tx.setQueuePaused({ sessionId, paused: true, traceId: "pause-worker-again" });
