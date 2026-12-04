@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 
 const POSITIVE_CACHE_TTL_MS = 5 * 60_000;
@@ -69,6 +70,7 @@ export class GhCliTokenSource {
   #generation = 0;
   #cache: { readonly state: GhCliCredentialState; readonly expiresAt: number } | undefined;
   #inflight: Promise<GhCliCredentialState> | undefined;
+  #rejectedFingerprint: string | undefined;
 
   constructor(options: GhCliTokenSourceOptions = {}) {
     this.#command = options.command ?? runGhCliCommand;
@@ -142,6 +144,12 @@ export class GhCliTokenSource {
     this.#inflight = undefined;
   }
 
+  invalidateCredential(credential: GhCliCredentialLease): void {
+    if (!this.isCurrent(credential)) return;
+    this.#rejectedFingerprint = credentialFingerprint(credential.token);
+    this.invalidate();
+  }
+
   async #readUncached(): Promise<GhCliCredentialState> {
     const startingGeneration = this.#generation;
     let state: GhCliCredentialState = { kind: "unavailable" };
@@ -152,7 +160,11 @@ export class GhCliTokenSource {
           timeoutMs: COMMAND_TIMEOUT_MS, maximumOutputBytes: MAXIMUM_COMMAND_OUTPUT_BYTES
         });
         const token = parseTokenOutput(output);
-        if (token !== undefined) state = { kind: "credential", credential: Object.freeze({ token, generation: startingGeneration + 1 }) };
+        if (token !== undefined) {
+          state = credentialFingerprint(token) === this.#rejectedFingerprint
+            ? { kind: "notSignedIn", binary }
+            : { kind: "credential", credential: Object.freeze({ token, generation: startingGeneration + 1 }) };
+        }
       } catch (error) {
         if (error instanceof GhCliCommandError && error.reason === "notSignedIn") state = { kind: "notSignedIn", binary };
       }
@@ -160,6 +172,7 @@ export class GhCliTokenSource {
       // An inaccessible executable or environment cannot establish sign-in eligibility.
     }
     if (this.#generation !== startingGeneration) return { kind: "unavailable" };
+    if (state.kind === "credential") this.#rejectedFingerprint = undefined;
     this.#generation += 1;
     this.#cache = {
       state,
@@ -167,6 +180,10 @@ export class GhCliTokenSource {
     };
     return state;
   }
+}
+
+function credentialFingerprint(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
 export function createGhCliTokenSource(options: GhCliTokenSourceOptions = {}): GhCliTokenSource {

@@ -4,6 +4,7 @@ import {
   AuthenticatedCodeHostProvider,
   CodeHostProjectionCoordinator,
   CodeHostProviderUnavailableError,
+  GhCliTokenSource,
   PublicCodeHostProvider,
   type CodeHostCredentialSource,
   type CodeHostSessionProjection,
@@ -227,7 +228,35 @@ describe("authenticated code-host Provider", () => {
     expect(publicFetch).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])("does not retry a credentialed not-found response anonymously, credential current=%s", async staysCurrent => {
+  it("retires the exact rejected CLI credential and uses public fallback immediately", async () => {
+    const command = vi.fn(async () => new TextEncoder().encode("gho_rejected_fixture\n"));
+    const credentials = new GhCliTokenSource({ command, platform: "linux", exists: () => true });
+    const cached = await credentials.readCredential();
+    const authenticated = new AuthenticatedCodeHostProvider({
+      authorization: authorization(), credentialSource: credentials,
+      fetch: async () => new Response(null, { status: 401 })
+    });
+    const publicFetch = vi.fn(async () => new Response(null, { status: 404 }));
+    let projection: CodeHostSessionProjection | undefined;
+    const coordinator = new CodeHostProjectionCoordinator({
+      repository: { read: () => projection, write: next => { projection = next; } },
+      providers: [authenticated, new PublicCodeHostProvider({ fetch: publicFetch })]
+    });
+
+    const result = await coordinator.refreshSession("session-a", [reference]);
+    expect(credentials.isCurrent(cached!)).toBe(false);
+    await expect(credentials.isSignInRequired()).resolves.toBe(true);
+    expect(publicFetch).toHaveBeenCalledOnce();
+    expect(result.projection.references[0]).toMatchObject({ notFoundUntil: expect.any(Number) });
+    expect(result.projection.references[0]?.retryAfterUntil).toBeUndefined();
+    command.mockResolvedValue(new TextEncoder().encode("gho_replacement_fixture\n"));
+    credentials.invalidate();
+    const replacement = await credentials.readCredential();
+    credentials.invalidateCredential(cached!);
+    expect(credentials.isCurrent(replacement!)).toBe(true);
+  });
+
+  it.each([true, false])("uses public fallback for not-found only after the credential retires (%s)", async staysCurrent => {
     let current = true;
     const authenticated = new AuthenticatedCodeHostProvider({
       authorization: authorization(),
@@ -237,7 +266,7 @@ describe("authenticated code-host Provider", () => {
         return new Response(null, { status: 404 });
       }
     });
-    const publicFetch = vi.fn<typeof globalThis.fetch>();
+    const publicFetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 404 }));
     const values = new Map<string, CodeHostSessionProjection>();
     const coordinator = new CodeHostProjectionCoordinator({
       repository: {
@@ -249,12 +278,9 @@ describe("authenticated code-host Provider", () => {
 
     const result = await coordinator.refreshSession("session-a", [reference]);
     expect(result.projection.references[0]?.projection).toBeUndefined();
-    if (staysCurrent) expect(result.projection.references[0]?.notFoundUntil).toBeGreaterThan(0);
-    else {
-      expect(result.projection.references[0]?.notFoundUntil).toBeUndefined();
-      expect(result.projection.references[0]?.retryAfterUntil).toBeGreaterThan(0);
-    }
-    expect(publicFetch).not.toHaveBeenCalled();
+    expect(result.projection.references[0]?.notFoundUntil).toBeGreaterThan(0);
+    expect(result.projection.references[0]?.retryAfterUntil).toBeUndefined();
+    expect(publicFetch).toHaveBeenCalledTimes(staysCurrent ? 0 : 1);
   });
 
   it("checks the Session authorization before reading credentials or issuing requests", async () => {
