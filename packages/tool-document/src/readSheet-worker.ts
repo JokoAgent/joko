@@ -1,13 +1,17 @@
+import { Readable } from "node:stream";
 import { parentPort, workerData } from "node:worker_threads";
 import ExcelJS from "exceljs";
 import JSZip from "jszip";
+import { parseDelimitedWindow } from "./csv.js";
 
 const MAX_XLSX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 const MAX_XLSX_COMPRESSION_RATIO = 100;
 const MAX_XLSX_ZIP_ENTRIES = 4_096;
+const XLSX_SMALL_ENTRY_BYTES = 1024 * 1024;
 
 interface ReadRequest {
-  readonly archive: Uint8Array;
+  readonly contents: Uint8Array;
+  readonly delimiter?: string;
   readonly sheetSelector?: string | number;
   readonly startRow: number;
   readonly maxRows: number;
@@ -16,13 +20,26 @@ interface ReadRequest {
 }
 
 class WorkerReadError extends Error {
-  readonly code: "FILE_TOO_LARGE" | "SHEET_NOT_FOUND";
+  readonly code: "FILE_TOO_LARGE" | "SHEET_NOT_FOUND" | "UNSUPPORTED_ENCODING";
   readonly available: readonly string[] | undefined;
 
-  constructor(code: "FILE_TOO_LARGE" | "SHEET_NOT_FOUND", available?: readonly string[]) {
+  constructor(code: WorkerReadError["code"], available?: readonly string[]) {
     super(code);
     this.code = code;
     this.available = available;
+  }
+}
+
+function decodeUnicodeText(bytes: Uint8Array): string {
+  let encoding: "utf-8" | "utf-16le" | "utf-16be" = "utf-8";
+  let offset = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) offset = 3;
+  else if (bytes[0] === 0xff && bytes[1] === 0xfe) { encoding = "utf-16le"; offset = 2; }
+  else if (bytes[0] === 0xfe && bytes[1] === 0xff) { encoding = "utf-16be"; offset = 2; }
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(offset));
+  } catch {
+    throw new WorkerReadError("UNSUPPORTED_ENCODING");
   }
 }
 
@@ -60,22 +77,31 @@ function centralDirectoryEntryCount(archive: Uint8Array): number | null {
 async function assertSafeArchive(archive: Uint8Array): Promise<void> {
   const entryCount = centralDirectoryEntryCount(archive);
   if (entryCount !== null && entryCount > MAX_XLSX_ZIP_ENTRIES) throw new WorkerReadError("FILE_TOO_LARGE");
-  let zip: JSZip;
-  try {
-    zip = await JSZip.loadAsync(archive, { createFolders: false });
-  } catch {
-    return;
-  }
+  const zip = await JSZip.loadAsync(archive, { createFolders: false });
   const entries = Object.values(zip.files);
   if (entries.length > MAX_XLSX_ZIP_ENTRIES) throw new WorkerReadError("FILE_TOO_LARGE");
   let compressed = 0;
   let uncompressed = 0;
   for (const entry of entries) {
+    if (entry.dir) continue;
     const data = (entry as unknown as { _data?: { compressedSize?: number; uncompressedSize?: number } })._data;
-    if (!data) continue;
-    compressed += data.compressedSize ?? 0;
-    uncompressed += data.uncompressedSize ?? 0;
-    if (uncompressed > MAX_XLSX_UNCOMPRESSED_BYTES) throw new WorkerReadError("FILE_TOO_LARGE");
+    // JSZip represents empty entries without a compressed-data descriptor.
+    const compressedSize = data?.compressedSize ?? 0;
+    const declaredSize = data?.uncompressedSize ?? 0;
+    if (!Number.isSafeInteger(compressedSize) || !Number.isSafeInteger(declaredSize)
+      || compressedSize < 0 || declaredSize < 0) throw new Error("Workbook archive entry is invalid.");
+    const entryLimit = compressedSize === 0 ? 0 : Math.max(XLSX_SMALL_ENTRY_BYTES, compressedSize * MAX_XLSX_COMPRESSION_RATIO);
+    if (declaredSize > entryLimit || declaredSize > MAX_XLSX_UNCOMPRESSED_BYTES - uncompressed) throw new WorkerReadError("FILE_TOO_LARGE");
+    compressed += compressedSize;
+    let actualEntryBytes = 0;
+    const stream = new Readable().wrap(entry.nodeStream());
+    for await (const chunk of stream) {
+      actualEntryBytes += (chunk as Buffer).byteLength;
+      if (actualEntryBytes > entryLimit || actualEntryBytes > MAX_XLSX_UNCOMPRESSED_BYTES - uncompressed) {
+        throw new WorkerReadError("FILE_TOO_LARGE");
+      }
+    }
+    uncompressed += actualEntryBytes;
   }
   if (uncompressed > 0 && (compressed === 0 || uncompressed / compressed > MAX_XLSX_COMPRESSION_RATIO)) throw new WorkerReadError("FILE_TOO_LARGE");
 }
@@ -97,9 +123,20 @@ function normalizeCell(value: unknown): SheetCell {
 }
 
 async function read(request: ReadRequest): Promise<Readonly<Record<string, unknown>>> {
-  await assertSafeArchive(request.archive);
+  if (request.delimiter !== undefined) {
+    const parsed = parseDelimitedWindow(decodeUnicodeText(request.contents), {
+      delimiter: request.delimiter, startRow: request.startRow, maxRows: request.maxRows,
+      startColumn: request.startColumn, maxColumns: request.maxColumns, includeTotalColumns: true
+    });
+    const totalColumns = parsed.totalColumns ?? 0;
+    const endColumn = Math.min(totalColumns, request.startColumn + request.maxColumns - 1);
+    return { rows: parsed.rows, totalRows: parsed.totalRows, totalColumns, startColumn: request.startColumn,
+      endColumn: Math.max(request.startColumn - 1, endColumn) };
+  }
+  await assertSafeArchive(request.contents);
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(Buffer.from(request.archive) as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+  const { buffer, byteOffset, byteLength } = request.contents;
+  await workbook.xlsx.load(Buffer.from(buffer, byteOffset, byteLength) as unknown as Parameters<typeof workbook.xlsx.load>[0]);
   const sheetNames = workbook.worksheets.map(sheet => sheet.name);
   if (sheetNames.length === 0) return { rows: [], totalRows: 0, totalColumns: 0, startColumn: request.startColumn, endColumn: request.startColumn - 1, sheetNames };
   const worksheet = request.sheetSelector === undefined ? workbook.worksheets[0]
@@ -112,10 +149,11 @@ async function read(request: ReadRequest): Promise<Readonly<Record<string, unkno
   const endColumn = Math.min(totalColumns, request.startColumn + request.maxColumns - 1);
   const rows: SheetCell[][] = [];
   for (let row = request.startRow; row <= endRow; row += 1) {
+    const worksheetRow = worksheet.findRow(row);
     const cells: SheetCell[] = [];
     for (let column = request.startColumn; column <= endColumn; column += 1) {
-      const cell = worksheet.getCell(row, column).master;
-      const value = cell.type === ExcelJS.ValueType.Formula ? cell.result ?? `=${cell.formula}` : cell.value;
+      const cell = worksheetRow?.findCell(column)?.master;
+      const value = cell?.type === ExcelJS.ValueType.Formula ? cell.result ?? `=${cell.formula}` : cell?.value;
       cells.push(normalizeCell(value));
     }
     rows.push(cells);

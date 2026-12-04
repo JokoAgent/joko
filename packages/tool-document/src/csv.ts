@@ -51,20 +51,33 @@ export function parseDelimitedWindow(
   let keepRow = firstRow === 1 && lastRow >= 1;
   let keepField = keepRow && firstColumn === 1 && lastColumn >= 1;
   let field = '';
+  let spanStart = 0;
+  const fieldSlices: string[] = [];
   let inQuotes = false;
   let recordStarted = false;
   // 字段是否还停在「第一个字符」上 —— 决定引号算引号态还是普通字符。
   let atFieldStart = true;
 
-  const endField = (): void => {
-    if (keepField) row.push(field);
+  const appendSpan = (end: number): void => {
+    if (!keepField || spanStart >= end) return;
+    fieldSlices.push(src.slice(spanStart, end));
+    if (fieldSlices.length >= 1_024) {
+      field += fieldSlices.join('');
+      fieldSlices.length = 0;
+    }
+  };
+  const endField = (end: number, next: number): void => {
+    appendSpan(end);
+    if (keepField) row.push(field + fieldSlices.join(''));
     field = '';
+    fieldSlices.length = 0;
+    spanStart = next;
     atFieldStart = true;
     column += 1;
     keepField = keepRow && column >= firstColumn && column <= lastColumn;
   };
-  const endRow = (): void => {
-    endField();
+  const endRow = (end: number, next: number): void => {
+    endField(end, next);
     totalColumns = Math.max(totalColumns, column - 1);
     totalRows += 1;
     if (keepRow) rows.push(row);
@@ -81,13 +94,13 @@ export function parseDelimitedWindow(
     if (inQuotes) {
       if (ch === '"') {
         if (src[i + 1] === '"') {
-          if (keepField) field += '"';
+          appendSpan(i + 1);
           i += 1;
         } else {
+          appendSpan(i);
           inQuotes = false;
         }
-      } else {
-        if (keepField) field += ch;
+        spanStart = i + 1;
       }
       continue;
     }
@@ -96,24 +109,25 @@ export function parseDelimitedWindow(
       inQuotes = true;
       atFieldStart = false;
       recordStarted = true;
+      spanStart = i + 1;
       continue;
     }
     if (ch === delimiter) {
       recordStarted = true;
-      endField();
+      endField(i, i + 1);
       continue;
     }
     if (ch === '\r') {
       // CRLF 与裸 CR 都作一次换行。
+      const end = i;
       if (src[i + 1] === '\n') i += 1;
-      endRow();
+      endRow(end, i + 1);
       continue;
     }
     if (ch === '\n') {
-      endRow();
+      endRow(i, i + 1);
       continue;
     }
-    if (keepField) field += ch;
     atFieldStart = false;
     recordStarted = true;
   }
@@ -121,7 +135,7 @@ export function parseDelimitedWindow(
   // 未闭合的引号:按「读到文件尾即字段结束」收尾,不报错 —— 半截文件也应该
   // 尽量给出可用内容,让模型自己判断要不要重取。
   if (recordStarted) {
-    endRow();
+    endRow(src.length, src.length);
   }
 
   return {
