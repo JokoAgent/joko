@@ -9,10 +9,23 @@ final class ControllerCredentialSession {
     case authenticated(Bool)
     case response(id: String, body: Data, success: Bool, saved: Bool)
   }
-  private struct PendingAttempt {
+  private final class PendingAttempt {
     let id: String
     let account: CredentialAccount
-    var secretToSave: Data?
+    private var secretToSave: Data?
+
+    init(id: String, account: CredentialAccount, secret: Data?) {
+      self.id = id
+      self.account = account
+      secretToSave = secret?.withUnsafeBytes { Data(buffer: $0.bindMemory(to: UInt8.self)) }
+    }
+
+    func store(using save: (Data, CredentialAccount) throws -> Void) throws {
+      if let secretToSave { try save(secretToSave, account) }
+    }
+
+    func wipe() { secretToSave?.wipeCredentialBytes(); secretToSave = nil }
+    deinit { wipe() }
   }
   private let channel: NativeChannel
   private let hostPlatform: String
@@ -37,9 +50,10 @@ final class ControllerCredentialSession {
       throw CredentialError.invalidMessage
     }
     let id = UUID().uuidString.lowercased()
-    let packet = try channel.seal(body: JSONEncoder().encode(AuthenticationAttempt(id: id,
-      account: account, password: password)), purpose: "authenticate")
-    pending = PendingAttempt(id: id, account: account, secretToSave: remember ? password : nil)
+    var body = try JSONEncoder().encode(AuthenticationAttempt(id: id, account: account, password: password))
+    defer { body.wipeCredentialBytes() }
+    let packet = try channel.seal(body: body, purpose: "authenticate")
+    pending = PendingAttempt(id: id, account: account, secret: remember ? password : nil)
     return packet
   }
 
@@ -81,16 +95,14 @@ final class ControllerCredentialSession {
       guard let pending,
         let result = try? JSONDecoder().decode(AuthenticationResult.self, from: packet.body),
         result.id == pending.id, result.account == pending.account else { throw CredentialError.invalidIdentity }
-      authorized = result.accepted
-      if !result.accepted { self.pending = nil }
+      self.pending = nil
+      defer { pending.wipe() }
+      authorized = result.accepted && result.failure == nil
       if let failure = result.failure {
         guard !result.accepted else { throw CredentialError.invalidMessage }
         throw failure
       }
-      if result.accepted {
-        self.pending = nil
-        if let secret = pending.secretToSave { try save(secret, pending.account) }
-      }
+      if result.accepted { try pending.store(using: save) }
       return .authenticated(result.accepted)
     case "response":
       guard authorized,
@@ -120,5 +132,8 @@ final class ControllerCredentialSession {
       if abandoned.count > 256 { abandoned.removeFirst() }
     }
   }
-  func close() { pending = nil; account = nil; authorized = false; commands.removeAll(); abandoned.removeAll(); channel.close() }
+  func close() {
+    pending?.wipe(); pending = nil; account = nil; authorized = false
+    commands.removeAll(); abandoned.removeAll(); channel.close()
+  }
 }

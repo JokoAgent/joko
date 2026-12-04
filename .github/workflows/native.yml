@@ -188,6 +188,10 @@ jobs:
         id: signing
         run: node --test --test-reporter=spec apps/desktop/scripts/sign-mac-native-credentials.test.mjs apps/desktop/scripts/seal-windows-native-hardware.test.mjs apps/desktop/scripts/seal-windows-native-remote-desktop.test.mjs 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/signing-transaction.log"
 
+      - name: Verify the native credential state directory and boot-bound quota
+        id: credential-state
+        run: swift test --package-path packages/remote-credentials-native --scratch-path "$RUNNER_TEMP/joko-credential-tests" --only-use-versions-from-resolved-file 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/credential-state.log"
+
       - name: Compile both macOS menu bar helper targets
         id: menu-bar
         run: |
@@ -220,6 +224,7 @@ jobs:
           printf '%s\n' \
             'macOS source checks on macos-15:' \
             '- Native signing transaction fixtures: ${{ steps.signing.outcome }}' \
+            '- Native credential state and quota: ${{ steps.credential-state.outcome }}' \
             '- Menu bar helper Swift compilation, x64 and arm64 at macOS 14.0: ${{ steps.menu-bar.outcome }}' \
             '- Production input helper Swift typecheck, x64 and arm64 at macOS 11.0: ${{ steps.macos-input.outcome }}' \
             '- Trackpad addon compilation and artifact audit, x64 and arm64: ${{ steps.trackpad.outcome }}' \

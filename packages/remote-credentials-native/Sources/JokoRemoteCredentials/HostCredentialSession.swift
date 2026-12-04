@@ -9,7 +9,7 @@ struct CredentialAccount: Codable, Equatable {
 struct AuthenticationAttempt: Codable {
   let id: String
   let account: CredentialAccount
-  let password: Data
+  var password: Data
 }
 
 struct AuthenticationResult: Codable, Equatable {
@@ -73,20 +73,23 @@ final class CredentialAttemptLimiter {
   }
 
   func receive(_ ciphertext: String) async throws -> Delivery {
-    let packet = try channel.open(ciphertext)
+    var packet = try channel.open(ciphertext)
     switch packet.purpose {
     case "ready":
       return .reply(try channel.seal(body: JSONEncoder().encode(account), purpose: "ready"))
     case "authenticate":
+      defer { packet.body.wipeCredentialBytes() }
       guard packet.body.count <= 8192 else { throw CredentialError.invalidMessage }
-      let attempt: AuthenticationAttempt
+      var attempt: AuthenticationAttempt
       do { attempt = try JSONDecoder().decode(AuthenticationAttempt.self, from: packet.body) }
       catch { throw CredentialError.invalidMessage }
+      defer { attempt.password.wipeCredentialBytes() }
       guard UUID(uuidString: attempt.id)?.uuidString.lowercased() == attempt.id,
         attempt.account == account, !attempt.password.isEmpty,
         attempt.password.count <= 4096, !attempt.password.contains(0),
         String(data: attempt.password, encoding: .utf8) != nil else { throw CredentialError.invalidMessage }
       let digest = Data(SHA256.hash(data: packet.body))
+      packet.body.wipeCredentialBytes()
       if let existing = completed[attempt.id] {
         guard existing.digest == digest else { close(); throw CredentialError.invalidMessage }
         return .reply(try resultPacket(existing.result))
@@ -105,6 +108,7 @@ final class CredentialAttemptLimiter {
           if error != .invalidIdentity { failure = error }
         } else { failure = .unavailable }
       }
+      attempt.password.wipeCredentialBytes()
       // Verification may have blocked while the security session expired.
       try channel.requireConfirmed()
       let result = AuthenticationResult(id: attempt.id, account: account, accepted: accepted, failure: failure)

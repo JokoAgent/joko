@@ -108,7 +108,8 @@ public final class NativeCredentialClient {
       try await evaluateBiometrics(reason: reason)
       try requireForeground(epoch: epoch)
     }
-    let secret = try await readProtectedSecret(vault: vault, binding: settings.binding, reason: reason)
+    var secret = try await readProtectedSecret(vault: vault, binding: settings.binding, reason: reason)
+    defer { secret.wipeCredentialBytes() }
     try requireForeground(epoch: epoch)
     var binding = settings.binding; binding.protectionVersion = UUID().uuidString.lowercased()
     try vault.store(secret, binding: binding, requireBiometric: enabled)
@@ -210,7 +211,8 @@ public final class NativeCredentialClient {
     }
     if useSaved {
       do {
-      let secret = try await readProtectedSecret(vault: vault, binding: state.binding(account), reason: labels["biometric"])
+      var secret = try await readProtectedSecret(vault: vault, binding: state.binding(account), reason: labels["biometric"])
+      defer { secret.wipeCredentialBytes() }
       guard session === state else { throw CredentialError.cancelled }
       let epoch = generation
       try requireForeground(epoch: epoch)
@@ -237,7 +239,7 @@ public final class NativeCredentialClient {
     while let presented = presenter.presentedViewController { presenter = presented }
     #endif
     defer { if session === state { form = nil } }
-    let entered: (Data, Bool) = try await withCheckedThrowingContinuation { continuation in
+    var entered: (Data, Bool) = try await withCheckedThrowingContinuation { continuation in
       let form = CredentialPasswordForm(labels: labels, account: account.name, saveRequired: state.setup) {
         continuation.resume(with: $0.mapError { $0 as Error })
       }
@@ -249,6 +251,7 @@ public final class NativeCredentialClient {
       form.present(theme: theme)
       #endif
     }
+    defer { entered.0.wipeCredentialBytes() }
     guard session === state, foreground else { throw CredentialError.cancelled }
     _ = try current(handle)
     state.usedSavedPassword = false

@@ -56,8 +56,8 @@ enum SealedMessage {
       // lookup instruction or a substitute for validating the actual point.
       if let kid = epk["kid"] { guard let value = kid as? String, UUID(uuidString: value) != nil else { throw CredentialError.invalidMessage } }
       _ = try JSONDecoder().decode(IdentityPublicKey.self, from: JSONSerialization.data(withJSONObject: epk)).securityKey()
-      let result = try JWE(compactSerialization: compact).decrypt(using: decrypter).data()
-      guard result.count <= maximumBytes else { throw CredentialError.invalidMessage }
+      var result = try JWE(compactSerialization: compact).decrypt(using: decrypter).data()
+      guard result.count <= maximumBytes else { result.wipeCredentialBytes(); throw CredentialError.invalidMessage }
       return result
     } catch { throw CredentialError.invalidMessage }
   }

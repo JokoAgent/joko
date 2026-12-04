@@ -3,8 +3,7 @@ import Darwin
 enum InstallationPublish {
   enum Decision {
     case adoptedExisting
-    /// Exclusive rename of a complete temporary file onto the marker path.
-    case createExclusive
+    case linkCompleteFile
     case unavailable
   }
 
@@ -12,7 +11,7 @@ enum InstallationPublish {
     if code == EEXIST { return .adoptedExisting }
     if code == EACCES || code == EPERM || code == EXDEV || code == ENOSYS
       || code == ENOTSUP || code == EOPNOTSUPP {
-      return .createExclusive
+      return .linkCompleteFile
     }
     return .unavailable
   }
