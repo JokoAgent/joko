@@ -66,6 +66,7 @@ describe("CollaborationGoalManager", () => {
     cleanups.push(async () => { await owner.close(); peers.shutdown(); });
     const signal = () => AbortSignal.timeout(10_000);
     let loseResponse = true;
+    let beforePeerCall: ((command: contract.DevicePeerCommand) => Promise<void>) | undefined;
     let execution: PairedWorkerExecution;
     const attach = () => {
       execution = new PairedWorkerExecution(executionId, settings, b.host);
@@ -76,7 +77,9 @@ describe("CollaborationGoalManager", () => {
       const harness = createInProcessDevicePeerHarness({ targetDeviceId: agent.deviceId, capabilities: ["files", "process", "native_agents", "collaboration_workers"],
         agent: { async handle(frame, active) {
           let value: contract.DevicePeerAgentResult["payload"] | undefined;
-          await executor.execute(frame.payload as contract.DevicePeerCommand, active, async result => { if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) value = result.payload; });
+          const command = frame.payload as contract.DevicePeerCommand;
+          if (beforePeerCall) await beforePeerCall(command);
+          await executor.execute(command, active, async result => { if (result.phase === contract.DevicePeerResponsePhase.COMPLETED) value = result.payload; });
           if (loseResponse) return { outcome: "outcome_unknown", errorCode: "ACK_LOST" };
           return { outcome: "completed", value };
         }, retire: () => executor.retire() } });
@@ -117,10 +120,42 @@ describe("CollaborationGoalManager", () => {
       workingDirectory: target.descriptor.workspaceRoot, effort: "medium", fastMode: false, ultrafastMode: true
     });
     expect(b.store.listSessions().filter(item => item.descriptor.id === first.sessionId)).toHaveLength(1);
-    const change = (operationId: string, action: { case: "send"; value: string } | { case: "release" | "archive"; value: true }) =>
-      owner.manage(controller, create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId,
-        command: { case: "update", value: { workerId: first.workerId, expectedRevision: { value: pairedWorkers(a.store, goal.id)[0]!.revision }, action } } }), signal());
-    const sent = await change("original-assignment", { case: "send", value: "Review the execution directory." });
+    const changeRequest = (operationId: string, action: contract.PairedWorkerAction["action"]) =>
+      create(contract.ManagePairedWorkerRequestSchema, { goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId,
+        command: { case: "update", value: { workerId: first.workerId, expectedRevision: { value: pairedWorkers(a.store, goal.id)[0]!.revision }, action } } });
+    const change = (operationId: string, action: contract.PairedWorkerAction["action"]) => owner.manage(controller, changeRequest(operationId, action), signal());
+    const secondary = a.store.createConnection({ id: "second-lead-connection", deviceId: controller.deviceId,
+      name: "Second connection on Lead computer", authKeyDigest: "second-lead-digest" });
+    const blockPeerCall = (matches: (request: { kind: string; operationId?: string }) => boolean) => {
+      const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      beforePeerCall = async command => {
+        if (command.action.case !== "invokeHostedAgent") return;
+        if (!matches(JSON.parse(new TextDecoder().decode(command.action.value.requestBytes)))) return;
+        entered.resolve(); await finish.promise;
+      };
+      cleanups.push(finish.resolve);
+      return { entered: entered.promise, finish: finish.resolve };
+    };
+    const interruptCheck = blockPeerCall(call => call.kind === "interrupt_target");
+    const revokedRequest = changeRequest("revoked-interrupt", { case: "interrupt", value: "Updated assignment" });
+    const revokedResult = expect(owner.manage(secondary, revokedRequest, signal())).rejects.toThrow(/revoked/u);
+    await interruptCheck.entered;
+    a.store.revokeConnection(secondary.id);
+    interruptCheck.finish();
+    await revokedResult;
+    expect(a.store.findSetting("service", "paired-collaboration-operations-v1", revokedRequest.operationId)).toBeUndefined();
+    expect(a.store.getConnection(controller.id).state).toBe("active");
+    const sendCheck = blockPeerCall(call => call.kind === "send" && call.operationId === "original-assignment");
+    const send = changeRequest("original-assignment", { case: "send", value: "Review the execution directory." });
+    const firstObserver = new AbortController();
+    const canceled = expect(owner.manage(controller, send, firstObserver.signal)).rejects.toThrow(/aborted/u);
+    await sendCheck.entered;
+    const secondObserver = owner.manage(controller, send, signal());
+    firstObserver.abort();
+    await canceled;
+    sendCheck.finish();
+    const sent = await secondObserver;
+    beforePeerCall = undefined;
     expect(b.store.getQueueItem(sent.worker!.lastQueueItemId).sessionId).toBe(first.sessionId);
     const report = create(contract.ForwardPairedWorkerToolRequestSchema, { tool: "send_to_lead", workerId: first.workerId, workerSessionId: first.sessionId,
       goalId: goal.id, leadSessionId: goal.leadSessionId, executionServerId: executionId, requestId: "a".repeat(64), assignmentOperationId: "original-assignment",
