@@ -3,8 +3,10 @@ import {
   importedContentRedactions, connectionRedactions, publicConnectionName, redactImportedTool, redactImportedResult, restoreImportedArguments, deserializeImportSnapshotAsync,
   withImportedConnection, listImportedTools, IMPORTED_TOOL_LIMIT, withImportedSkillResources,
   importedProcessEnvironment, runImportedProcess, createEnvironmentRedactor, verifyImportedDelivery,
+  approveImportedMonitor, approvedImportedMonitorAddress, importedMonitorHash, importedMonitorUrl,
   type ImportedEnvironment, type ImportProbeAction, type ImportVerificationDeps,
 } from "@joko/agent-import";
+import { isPublicAddress } from "@joko/messaging/wechat";
 import { isTargetDeleted, NotFoundError, type OperationalStore } from "@joko/store";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { BridgeToolProvider, BridgeToolCallContext, McpToolDescriptor } from "./mcp-router.js";
@@ -188,14 +190,41 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     },
     verifyDelivery: verifyImportedDelivery,
   };
+  readonly #hasLegacyMonitorApproval = (partnerId: string, routineId: string): boolean => this.options.storage.listReceipts().some(receipt => {
+    if (receipt.cancelled || receipt.result.partnerId !== partnerId) return false;
+    return receipt.result.checks.some(check => {
+      const routine = receipt.routines[check.entryId];
+      return routine?.id === routineId && (routine.phase === "complete" && check.status === "taken-over"
+        || routine.phase === "source-paused" && check.status === "verified");
+    });
+  });
   assertReady(partnerId: string, routineId: string, assertOwner: () => void) {
-    return assertImportedAutomationReady(partnerId, routineId, assertOwner, { environment: this.options.storage.environment, appendMessage: this.#append });
+    return assertImportedAutomationReady(partnerId, routineId, assertOwner, { environment: this.options.storage.environment,
+      appendMessage: this.#append, hasLegacyMonitorApproval: this.#hasLegacyMonitorApproval });
   }
   ensureReady: NonNullable<PartnerImportedRoutineRuntime["ensureReady"]> = async (routine, expectedRevision, definition, assertOwner) => {
     assertOwner(); if (routine.revision !== expectedRevision) throw new AgentImportError("TARGET_AUTOMATION_CHANGED");
     const environment = await this.options.storage.environment.read(routine.partnerId, assertOwner);
     const binding = environment?.automations[routine.id];
-    if (!binding || binding.handover === "ready") { await this.assertReady(routine.partnerId, routine.id, assertOwner); return expectedRevision; }
+    if (!binding || binding.handover === "ready") {
+      if (binding && environment && binding.issues.length === 0) {
+        const url = importedMonitorUrl(binding.original.monitor_url);
+        if (url && approvedImportedMonitorAddress(url, binding.monitorApproval) === undefined
+          && (binding.monitorApproval !== undefined || !this.#hasLegacyMonitorApproval(routine.partnerId, routine.id))) {
+          const sessionId = await this.verification.canonicalSessionId(routine.partnerId);
+          const approval = await approveImportedMonitor(url, environment, sessionId, assertOwner, this.verification.authorize);
+          await this.options.storage.environment.update(routine.partnerId, assertOwner, value => {
+            const current = value.automations[routine.id];
+            const currentUrl = importedMonitorUrl(current?.original.monitor_url);
+            if (!current || current.handover !== "ready" || current.sourceId !== binding.sourceId
+              || !currentUrl || importedMonitorHash(currentUrl) !== approval.urlHash) throw new AgentImportError("TARGET_AUTOMATION_CHANGED");
+            current.monitorApproval = approval;
+          });
+        }
+      }
+      await this.assertReady(routine.partnerId, routine.id, assertOwner);
+      return expectedRevision;
+    }
     const pending = environment!.pendingImport;
     if (!pending?.selection.takeover || !definition?.enabled && definition !== undefined) throw new AgentImportError("AUTOMATION_HANDOVER_REQUIRED");
     const receipt = this.#receipt(routine.partnerId);
@@ -217,6 +246,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
   };
   prepare: PartnerImportedRoutineRuntime["prepare"] = (routine, runId, signal, owner) => prepareImportedAutomation(routine, runId, signal, owner,
     { environment: this.options.storage.environment, appendMessage: this.#append,
+      hasLegacyMonitorApproval: this.#hasLegacyMonitorApproval, isPublicMonitorAddress: isPublicAddress,
       createExecutionDirectory: (partnerId, assertOwner) => this.options.storage.createExecutionDirectory(partnerId, assertOwner) });
   finish: PartnerImportedRoutineRuntime["finish"] = (routine, sessionId, runId, content, direct, signal, owner) => finishImportedAutomation(routine, sessionId, runId, content, direct, signal, owner,
     { environment: this.options.storage.environment, appendMessage: this.#append });

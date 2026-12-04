@@ -4,6 +4,7 @@ import { object, string, type ImportItem, type ImportSource } from './types.js';
 import path from 'node:path';
 import { importedScriptName } from './scripts.js';
 import { importedCommand } from './commandAutomation.js';
+import { importedMonitorUrl } from './automation-monitor.js';
 
 /** Runtime counters are not configuration; changes to them must not invalidate a handover. */
 export function automationFingerprint(job: Record<string, unknown>): string {
@@ -60,6 +61,8 @@ export function normalizeAutomation(source: ImportSource, job: Record<string, un
   const enabled = job.enabled !== false && job.state !== 'paused';
   const prompt = source.kind === 'hermes' ? string(job.prompt) : string(payload.message) || string(payload.text);
   const issues: string[] = [];
+  try { importedMonitorUrl(job.monitor_url); }
+  catch { issues.push('SOURCE_AUTOMATION_INVALID'); }
   let command;
   try { command = source.kind === 'openclaw' ? importedCommand(job) : undefined; }
   catch { issues.push('SOURCE_AUTOMATION_INVALID'); }
