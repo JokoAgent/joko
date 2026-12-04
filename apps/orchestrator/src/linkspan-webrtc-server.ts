@@ -2,13 +2,18 @@ import type { FastifyInstance } from "fastify";
 import type { ByteChannel } from "@jokoagent/linkspan-core";
 import type { openWebRtcChannel } from "@jokoagent/linkspan-webrtc";
 import { boundWebRtcRecordWrites } from "@joko/connection-transport/webrtc";
+import { DEVICE_PEER_AGENT_AUTHORIZATION_HEADER } from "@joko/device-peer";
 import type { OrchestratorApplication } from "./application.js";
-import { serveLinkspanChannel } from "./linkspan-server.js";
+import { linkspanConnectionAuthentication, serveLinkspanChannel } from "./linkspan-server.js";
 import { publishWebRtcConnectionEntry } from './connection-entries.js';
 
 const MAXIMUM_PEERS = 32;
+const MAXIMUM_UNAUTHENTICATED_PEERS = 24;
+const MAXIMUM_PEERS_PER_OWNER = 24;
 const MAXIMUM_SDP_BYTES = 64 * 1024;
 const NEGOTIATION_MS = 15_000;
+const IDLE_MS = 120_000;
+const DISCONNECTED_GRACE_MS = 10_000;
 const ICE_GATHERING_MS = 10_000;
 const DATA_LABEL = "linkspan-http";
 const configuration: RTCConfiguration = { iceServers: [
@@ -16,9 +21,12 @@ const configuration: RTCConfiguration = { iceServers: [
 ] };
 interface PeerSession {
   readonly abort: AbortController;
+  ownerId?: string;
   peer?: RTCPeerConnection;
   channel?: ByteChannel;
   timer?: ReturnType<typeof setTimeout>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  disconnectTimer?: ReturnType<typeof setTimeout>;
   removeEvents?: () => void;
   stopOwner?: () => void;
   closing?: Promise<void>;
@@ -39,17 +47,19 @@ export class LinkspanWebRtcSignaling {
   constructor(private readonly application: OrchestratorApplication, private readonly backendOrigin: () => string,
     private readonly dependencies: SignalingDependencies = {}) {}
 
-  async exchange(value: unknown, input: { readonly signal: AbortSignal; readonly authorization?: string }): Promise<{ answer: RTCSessionDescriptionInit }> {
+  async exchange(value: unknown, input: { readonly signal: AbortSignal; readonly authorization?: string; readonly agentAuthorization?: string }): Promise<{ answer: RTCSessionDescriptionInit }> {
     const { offer, fingerprint } = parseOffer(value);
     input.signal.throwIfAborted();
     if (this.#closed) throw new SignalingError(503, "The encrypted WebRTC endpoint is closed.");
     if (this.#sessions.size >= MAXIMUM_PEERS) throw new SignalingError(429, "The WebRTC endpoint has reached its connection limit.");
+    const authenticate = linkspanConnectionAuthentication(this.application.connections, input);
     let ownerId: string | undefined;
-    if (input.authorization !== undefined) {
-      try { ownerId = this.application.connections.authenticate(input.authorization).id; }
+    if (authenticate !== undefined) {
+      try { ownerId = authenticate().id; }
       catch { throw new SignalingError(401, "The connection credential is invalid or revoked."); }
     }
-    const session: PeerSession = { abort: new AbortController() };
+    this.#assertPeerCapacity(ownerId);
+    const session: PeerSession = { abort: new AbortController(), ownerId };
     this.#sessions.add(session);
     const retire = (): void => { void this.#retire(session).catch(() => {}); };
     const cancelNegotiation = (): void => { session.abort.abort(input.signal.reason); retire(); };
@@ -58,7 +68,7 @@ export class LinkspanWebRtcSignaling {
     try {
       if (ownerId !== undefined) {
         session.stopOwner = this.application.connections.onRevoked(ownerId, retire);
-        try { if (this.application.connections.authenticate(input.authorization).id !== ownerId) throw new Error(); }
+        try { if (authenticate?.().id !== ownerId) throw new Error(); }
         catch { throw new SignalingError(401, "The connection credential is invalid or revoked."); }
       }
       // A remote peer can send its first record immediately after datachannel.
@@ -77,17 +87,42 @@ export class LinkspanWebRtcSignaling {
           || data.maxPacketLifeTime !== null || data.maxRetransmits !== null) { data.close(); retire(); return; }
         accepted = true;
         void (async () => {
-          const channel = boundWebRtcRecordWrites(await open({ peerConnection: peer, dataChannel: data, expectedFingerprint: fingerprint,
-            signal: session.abort.signal, ownsPeerConnection: true }));
-          session.channel = channel;
-          session.abort.signal.throwIfAborted();
-          clearTimeout(session.timer); session.timer = undefined;
+          const opened = await open({ peerConnection: peer, dataChannel: data, expectedFingerprint: fingerprint,
+            signal: session.abort.signal, ownsPeerConnection: true });
+          if (session.abort.signal.aborted) { opened.abort(session.abort.signal.reason); return; }
+          const channel = boundWebRtcRecordWrites(opened);
+          const resetIdle = () => {
+            if (session.abort.signal.aborted) return;
+            clearTimeout(session.idleTimer);
+            session.idleTimer = setTimeout(retire, IDLE_MS);
+            session.idleTimer.unref();
+          };
+          session.channel = { ...channel,
+            async send(bytes, options) { await channel.send(bytes, options); resetIdle(); },
+            async receive(options) { const bytes = await channel.receive(options); if (bytes !== null) resetIdle(); return bytes; }
+          };
+          resetIdle();
+          if (session.ownerId !== undefined) { clearTimeout(session.timer); session.timer = undefined; }
           // HTTP metadata and body records are already smaller than the RTC
           // message bound. Preserve each complete record and the original gates.
-          await (this.dependencies.serve ?? serveLinkspanChannel)(this.application, channel, this.backendOrigin(), session.abort.signal);
+          await (this.dependencies.serve ?? serveLinkspanChannel)(this.application, session.channel, this.backendOrigin(), session.abort.signal, id => {
+            if (session.ownerId === undefined) {
+              this.#assertPeerCapacity(id);
+              session.ownerId = id;
+              clearTimeout(session.timer); session.timer = undefined;
+            } else if (session.ownerId !== id) throw new Error("The WebRTC application connection does not match the signaling owner.");
+          });
         })().catch(() => {}).finally(retire);
       };
-      const connectionChanged = (): void => { if (peer.connectionState === "failed" || peer.connectionState === "closed") retire(); };
+      const connectionChanged = (): void => {
+        if (peer.connectionState === "failed" || peer.connectionState === "closed") retire();
+        else if (peer.connectionState === "disconnected" && session.disconnectTimer === undefined) {
+          session.disconnectTimer = setTimeout(retire, DISCONNECTED_GRACE_MS);
+          session.disconnectTimer.unref();
+        } else if (peer.connectionState === "connected") {
+          clearTimeout(session.disconnectTimer); session.disconnectTimer = undefined;
+        }
+      };
       peer.addEventListener("datachannel", dataChannel);
       peer.addEventListener("connectionstatechange", connectionChanged);
       peer.addEventListener("track", retire);
@@ -109,11 +144,19 @@ export class LinkspanWebRtcSignaling {
     finally { input.signal.removeEventListener("abort", cancelNegotiation); }
   }
 
+  #assertPeerCapacity(ownerId: string | undefined): void {
+    const limit = ownerId === undefined ? MAXIMUM_UNAUTHENTICATED_PEERS : MAXIMUM_PEERS_PER_OWNER;
+    let used = 0;
+    for (const peer of this.#sessions) if (peer.ownerId === ownerId) used += 1;
+    if (used >= limit) throw new SignalingError(429, "The WebRTC endpoint has reached the connection limit for this owner.");
+  }
+
   async close(): Promise<void> { this.#closed = true; await Promise.all([...this.#sessions].map(session => this.#retire(session))); }
   #retire(session: PeerSession): Promise<void> {
-    return session.closing ??= Promise.resolve().then(async () => {
+    if (session.closing !== undefined) return session.closing;
+    session.closing = Promise.resolve().then(async () => {
       clearTimeout(session.timer); session.timer = undefined;
-      session.abort.abort(new Error("The original WebRTC transport was retired."));
+      clearTimeout(session.idleTimer); clearTimeout(session.disconnectTimer);
       session.removeEvents?.(); session.stopOwner?.();
       try { session.channel?.abort(); }
       finally {
@@ -121,6 +164,8 @@ export class LinkspanWebRtcSignaling {
         finally { this.#sessions.delete(session); }
       }
     });
+    session.abort.abort(new Error("The original WebRTC transport was retired."));
+    return session.closing;
   }
 }
 
@@ -141,8 +186,10 @@ export function registerLinkspanWebRtcSignaling(server: FastifyInstance, applica
     const closed = (): void => { if (!reply.raw.writableFinished) cancelled(); };
     request.raw.once("aborted", cancelled); reply.raw.once("close", closed);
     try {
+      const agentAuthorization = request.headers[DEVICE_PEER_AGENT_AUTHORIZATION_HEADER];
       return await signaling.exchange(request.body, { signal: abort.signal,
-        ...(request.headers.authorization === undefined ? {} : { authorization: request.headers.authorization }) });
+        ...(request.headers.authorization === undefined ? {} : { authorization: request.headers.authorization }),
+        ...(typeof agentAuthorization === "string" ? { agentAuthorization } : {}) });
     } catch (error) {
       return reply.code(error instanceof SignalingError ? error.statusCode : 503)
         .send({ error: error instanceof SignalingError ? error.message : "The selected WebRTC transport could not negotiate a secure data channel." });

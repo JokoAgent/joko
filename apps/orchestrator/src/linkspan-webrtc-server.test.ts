@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { OperationalStore } from "@joko/store";
-import { ConnectionManager } from "./connection-manager.js";
+import { ConnectionManager, digestAuthKey } from "./connection-manager.js";
 import { LinkspanWebRtcSignaling } from "./linkspan-webrtc-server.js";
+import type { serveLinkspanChannel } from "./linkspan-server.js";
 import type { OrchestratorApplication } from "./application.js";
 import type { openWebRtcChannel } from "@jokoagent/linkspan-webrtc";
 
@@ -26,7 +27,7 @@ function fixture() {
   const createPeer = vi.fn(() => new Peer().rtc());
   const signaling = new LinkspanWebRtcSignaling({ connections } as OrchestratorApplication, () => "http://127.0.0.1:1", { createPeer });
   cleanups.push(() => signaling.close());
-  return { connections, createPeer, signaling };
+  return { store, connections, createPeer, signaling };
 }
 
 it("loads the cold adapter before peer negotiation and queues records sent in the datachannel event", async () => {
@@ -77,15 +78,74 @@ it("rejects RTP, multiple SCTP sections, incomplete fingerprints and oversized d
   expect(f.createPeer).not.toHaveBeenCalled();
 });
 
-it("bounds anonymous pending peers and closes all exact owners on service shutdown", async () => {
+it("keeps room for an authenticated signaling owner and closes all exact owners on shutdown", async () => {
   const f = fixture(); const peers: Peer[] = [];
   f.createPeer.mockImplementation(() => { const peer = new Peer(); peers.push(peer); return peer.rtc(); });
-  for (let index = 0; index < 32; index++) expect(await f.signaling.exchange(offer, { signal: new AbortController().signal })).toEqual({ answer: { type: "answer", sdp } });
+  for (let index = 0; index < 24; index++) expect(await f.signaling.exchange(offer, { signal: new AbortController().signal })).toEqual({ answer: { type: "answer", sdp } });
   await expect(f.signaling.exchange(offer, { signal: new AbortController().signal })).rejects.toMatchObject({ statusCode: 429 });
-  expect(f.createPeer).toHaveBeenCalledTimes(32);
+  const challenge = f.connections.issuePairing("Owner");
+  const owner = f.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Owner" });
+  await expect(f.signaling.exchange(offer, { signal: new AbortController().signal, authorization: `Bearer ${owner.authKey}` })).resolves.toEqual({ answer: { type: "answer", sdp } });
+  expect(f.createPeer).toHaveBeenCalledTimes(25);
   await f.signaling.close(); for (const peer of peers) expect(peer.close).toHaveBeenCalledOnce();
   await expect(f.signaling.exchange(offer, { signal: new AbortController().signal })).rejects.toMatchObject({ statusCode: 503 });
 });
+
+it("retires an active peer when its original Device agent authorization is revoked", async () => {
+  const f = fixture(), peer = new Peer();
+  const key = "fixture-device-route-key", connection = f.store.createConnection({ id: "route-connection", authKeyDigest: digestAuthKey(key),
+    name: "Device agent", device: { defaultName: "Device agent", kind: "service", platform: "linux" } });
+  const channel = { abort: vi.fn() } as unknown as Awaited<ReturnType<typeof openWebRtcChannel>>;
+  const serve = vi.fn<typeof serveLinkspanChannel>(async (_app, _channel, _origin, signal) => {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const signaling = new LinkspanWebRtcSignaling({ connections: f.connections } as OrchestratorApplication, () => "http://127.0.0.1:1",
+    { createPeer: () => peer.rtc(), openChannel: async () => channel, serve });
+  cleanups.push(() => signaling.close());
+  const input = { signal: new AbortController().signal, agentAuthorization: `Bearer ${key}` };
+  await signaling.exchange(offer, input);
+  readyChannel(peer);
+  await vi.waitFor(() => expect(serve).toHaveBeenCalledOnce());
+  f.connections.revokeDevice(connection.deviceId);
+  expect(serve.mock.calls[0]?.[3].aborted).toBe(true);
+  await vi.waitFor(() => expect(channel.abort).toHaveBeenCalledOnce());
+  await expect(signaling.exchange(offer, input)).rejects.toMatchObject({ statusCode: 401 });
+});
+
+it("expires an unowned channel after negotiation and gives a paired transport time to reconnect", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), anonymous = new Peer(), paired = new Peer();
+  const channels = [{ abort: vi.fn() }, { abort: vi.fn() }] as unknown as Awaited<ReturnType<typeof openWebRtcChannel>>[];
+  const peers = [anonymous, paired];
+  const serve = vi.fn<typeof serveLinkspanChannel>(async (_app, _channel, _origin, signal) => {
+    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  const signaling = new LinkspanWebRtcSignaling({ connections: f.connections } as OrchestratorApplication, () => "http://127.0.0.1:1",
+    { createPeer: () => peers.shift()!.rtc(), openChannel: async () => channels.shift()!, serve });
+  try {
+    const challenge = f.connections.issuePairing("Owner");
+    const owner = f.connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Owner" });
+    const signal = new AbortController().signal;
+    await signaling.exchange(offer, { signal }); readyChannel(anonymous);
+    await signaling.exchange(offer, { signal, authorization: `Bearer ${owner.authKey}` }); readyChannel(paired);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(anonymous.close).toHaveBeenCalledOnce();
+    expect(paired.close).not.toHaveBeenCalled();
+    paired.connectionState = "disconnected"; paired.dispatchEvent(new Event("connectionstatechange"));
+    await vi.advanceTimersByTimeAsync(9_000);
+    paired.connectionState = "connected"; paired.dispatchEvent(new Event("connectionstatechange"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(paired.close).not.toHaveBeenCalled();
+    paired.connectionState = "disconnected"; paired.dispatchEvent(new Event("connectionstatechange"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(paired.close).toHaveBeenCalledOnce();
+  } finally { await signaling.close(); vi.useRealTimers(); }
+});
+
+function readyChannel(peer: Peer): void {
+  const channel = { label: "linkspan-http", protocol: "", negotiated: false, ordered: true, maxPacketLifeTime: null, maxRetransmits: null, close: vi.fn() };
+  peer.dispatchEvent(Object.assign(new Event("datachannel"), { channel }));
+}
 
 it("retires a pending peer immediately when its signaling owner is revoked and rejects invalid bearers", async () => {
   const f = fixture(); const peer = new Peer(); f.createPeer.mockReturnValue(peer.rtc());
