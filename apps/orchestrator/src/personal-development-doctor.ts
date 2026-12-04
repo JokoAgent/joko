@@ -16,6 +16,11 @@ interface DoctorRecord {
   readonly report: DevelopmentDoctorRun; readonly controls: Readonly<Record<string, { readonly action: string }>>;
 }
 interface DoctorFlight { readonly controller: AbortController; readonly attempt: number; readonly promise: Promise<void>; ownerOperationId?: string }
+interface DoctorControl {
+  readonly operationId: string;
+  readonly runId: string;
+  readonly action: "cancel" | "retry" | "wait" | "personal";
+}
 type DoctorHost = Pick<SessionHost, "createServiceSession" | "getSessionRuntimeControl">;
 
 /** Durable Session cards composed without a QueueItem or an Agent turn. */
@@ -23,6 +28,7 @@ export class PersonalDevelopmentDoctor {
   readonly #listeners = new Set<() => void>();
   readonly #flights = new Map<string, DoctorFlight>();
   readonly #starts = new Map<string, Promise<DevelopmentDoctorRun>>();
+  readonly #controls = new Map<string, Promise<DevelopmentDoctorRun>>();
   #unsubscribeOwner: (() => void) | undefined;
   #unsubscribeCoordinator: (() => void) | undefined;
   #unsubscribeSettingsEnvironment: (() => void) | undefined;
@@ -55,6 +61,12 @@ export class PersonalDevelopmentDoctor {
       }
     });
     this.#unsubscribeCoordinator = this.options.coordinator.subscribe(() => this.#syncTasks()); this.#syncTasks();
+    for (const record of this.#records()) {
+      if (record.report.decision === "personal" && record.report.taskId === undefined && record.report.codeSessionId === undefined) {
+        const controls = Object.fromEntries(Object.entries(record.controls).filter(([, receipt]) => receipt.action !== "personal"));
+        this.#save({ ...record, controls, report: { ...record.report, decision: undefined, updatedAt: this.#now } });
+      }
+    }
   }
   snapshot(): readonly DevelopmentDoctorRun[] { return this.#records().map(record => structuredClone(record.report)).sort((a, b) => a.createdAt - b.createdAt); }
   settingsEnvironment() { return this.#settingsEnvironment.snapshot(); }
@@ -199,7 +211,15 @@ export class PersonalDevelopmentDoctor {
         ...(record.report.upstream?.status === "searching" ? { upstream: { status: signal.aborted ? "cancelled" : "failed", items: [] } } : {}) });
     } finally { clearTimeout(timeout); signal.removeEventListener("abort", cancel); }
   }
-  async control(input: { readonly operationId: string; readonly runId: string; readonly action: "cancel" | "retry" | "wait" | "personal" }): Promise<DevelopmentDoctorRun> {
+  async control(input: DoctorControl): Promise<DevelopmentDoctorRun> {
+    personalDevelopmentIdentity(input.runId);
+    const previous = this.#controls.get(input.runId);
+    const flight = (previous?.catch(() => undefined) ?? Promise.resolve()).then(() => this.#applyControl(input));
+    this.#controls.set(input.runId, flight);
+    try { return await flight; }
+    finally { if (this.#controls.get(input.runId) === flight) this.#controls.delete(input.runId); }
+  }
+  async #applyControl(input: DoctorControl): Promise<DevelopmentDoctorRun> {
     this.#assertAvailable(); personalDevelopmentIdentity(input.operationId); let record = this.#recoverContainer(this.#record(input.runId)); this.#assertSession(record);
     const receipt = record.controls[input.operationId];
     if (receipt && receipt.action !== input.action) throw new PersonalDevelopmentError("INVALID_ARGUMENT");
@@ -217,15 +237,16 @@ export class PersonalDevelopmentDoctor {
     }
     if (record.report.status !== "completed" || !["found", "notFound"].includes(record.report.upstream?.status ?? "")
       || record.report.decision !== undefined && record.report.decision !== input.action) throw new PersonalDevelopmentError("INVALID_ARGUMENT");
-    record = { ...record, controls: { ...record.controls, [input.operationId]: { action: input.action } }, report: { ...record.report, decision: input.action, updatedAt: this.#now } };
-    this.#save(record);
     if (input.action === "personal" && !record.report.taskId) {
       const origin = this.options.store.getSession(record.report.sessionId).descriptor, effective = this.options.host.getSessionRuntimeControl(origin.id).effective ?? origin;
       if (effective.providerId !== record.input.providerId || effective.modelId !== record.input.modelId || effective.effort !== record.input.effort
         || effective.fastMode !== record.input.fastMode || origin.permissionMode !== record.input.permissionMode || origin.planMode !== record.input.planMode) throw new PersonalDevelopmentError("OWNER_CHANGED");
       const intent = await this.options.coordinator.startTask({ ...record.input, operationId: stableId("doctor-personal", record.report.runId), originSessionId: record.report.sessionId });
-      record = this.#record(input.runId); this.#save({ ...record, report: { ...record.report, taskId: intent.taskId, codeSessionId: intent.sessionId, updatedAt: this.#now } }); this.#syncTasks();
+      record = this.#record(input.runId);
+      record = { ...record, report: { ...record.report, taskId: intent.taskId, codeSessionId: record.report.codeSessionId ?? intent.sessionId } };
     }
+    record = { ...record, controls: { ...record.controls, [input.operationId]: { action: input.action } }, report: { ...record.report, decision: input.action, updatedAt: this.#now } };
+    this.#save(record);
     return structuredClone(this.#record(input.runId).report);
   }
   #syncTasks(): void {
@@ -241,6 +262,6 @@ export class PersonalDevelopmentDoctor {
     this.#closed = true; this.#unsubscribeOwner?.(); this.#unsubscribeCoordinator?.(); this.#unsubscribeSettingsEnvironment?.();
     await this.#settingsEnvironment.dispose();
     for (const flight of this.#flights.values()) { flight.controller.abort(); if (flight.ownerOperationId) this.options.owner.cancel(flight.ownerOperationId); }
-    await Promise.allSettled([...this.#starts.values(), ...[...this.#flights.values()].map(flight => flight.promise)]); this.#listeners.clear();
+    await Promise.allSettled([...this.#starts.values(), ...this.#controls.values(), ...[...this.#flights.values()].map(flight => flight.promise)]); this.#listeners.clear();
   }
 }
