@@ -1222,12 +1222,14 @@ describe("CollaborationGoalManager", () => {
       workerId: created.id, callerLeadSessionId: fixture.leadSessionId, expectedSessionGeneration: created.sessionGeneration!, message: "Review the changes." });
     await vi.waitFor(() => expect(fixture.store.getQueueItem(dispatch.queueItemId!).state).toBe("backend_accepted"));
     const original = fixture.store.getQueueItem(dispatch.queueItemId!);
+    const stopRun = vi.spyOn(fixture.host, "abort");
     const abort = vi.spyOn(adapter, "abort").mockRejectedValueOnce(new Error("Native stop could not be confirmed."));
     const current = fixture.store.getCollaborationWorker(created.id);
     await expect(fixture.manager.stopWorker({ operationId: "stop-worker-unconfirmed", workerId: current.id,
       callerLeadSessionId: fixture.leadSessionId, expectedRevision: current.revision,
       expectedSessionGeneration: current.sessionGeneration })).rejects.toThrow("Native stop could not be confirmed");
-    expect(abort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId, runId: original.runId }));
+    expect(stopRun).toHaveBeenCalledExactlyOnceWith(sessionId, original.runId);
+    expect(abort).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId }));
     expect(fixture.store.getQueueItem(original.id).state).toBe("backend_accepted");
     expect(fixture.store.getRun(original.runId).descriptor.state).toBe("running");
     expect(fixture.store.getCollaborationWorker(created.id)).toMatchObject({ status: "dispatch_unknown", runtimeReleased: false });
