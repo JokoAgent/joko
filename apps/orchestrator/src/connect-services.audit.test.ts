@@ -4034,12 +4034,14 @@ describe("Connect security and protocol audit", () => {
       await input.effect?.();
       return { replayed: false, value: input.commit(store), operation: record };
     });
+    const retireDeletedTargetResourceCatalog = vi.fn();
     const services = createConnectServices(stubApplication({
       config: { publicOrigin: "https://orchestrator.example.test", dataDirectory },
       store,
       workspaces: { unregister },
       sessionHost: {
         close: async () => undefined,
+        retireDeletedTargetResourceCatalog,
         mutate
       },
       connections: { authenticate: () => ({ id: "connection", authKeyDigest: "digest", state: "active" }) }
@@ -4053,6 +4055,7 @@ describe("Connect security and protocol audit", () => {
 
     expect(existsSync(workspaceRoot)).toBe(false);
     expect(readdirSync(join(managedRoot, ".trash"))).toHaveLength(1);
+    expect(retireDeletedTargetResourceCatalog).toHaveBeenCalledExactlyOnceWith(existing.descriptor.backendId, existing.descriptor.id);
     expect(mutate).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionCreationFenceId: existing.descriptor.id
     }));
