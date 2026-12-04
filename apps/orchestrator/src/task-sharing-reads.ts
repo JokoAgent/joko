@@ -2,7 +2,7 @@ import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isInternalContinuation } from "@joko/core";
 import * as contract from "@joko/contracts";
-import { TaskShareStore, type PersistedEvent } from "@joko/store";
+import { TaskShareStore, type OperationalStore, type PersistedEvent, type StoredSubagentRunProjection } from "@joko/store";
 import { eventWithServiceCursor, mapSession, mapRun, mapQueueItem, mapQueueControl, mapInteraction, sessionStatistics,
   toProtoOperation, mutationFromRecord, outcomeFromRecord, serverInfo, paginate, backendCatalogModels,
   nativeSessionMessageSearchFilters, type ConnectServiceDependencies } from "./connect-services.js";
@@ -47,6 +47,9 @@ export class TaskSharingReads {
     const store = this.dependencies.store;
     if (!isSharedRunVisible(store, event.sessionId, event.runId)) return undefined;
     const payload = event.payload;
+    if (payload.type === "subagent_run" && !isSharedRunVisible(store, event.sessionId, payload.run.parentRunId)) return undefined;
+    if (payload.type === "subagent_transcript" && !isVisibleSubagent(store, event.sessionId,
+      store.getSessionSubagentRun(event.sessionId, payload.subagentRunId))) return undefined;
     const interactionId = payload.type === "interaction_opened" ? payload.interaction.id
       : payload.type === "interaction_resolved" || payload.type === "interaction_dismissed" ? payload.interactionId : undefined;
     if (interactionId !== undefined) {
@@ -122,17 +125,18 @@ export class TaskSharingReads {
         output = paged(rows.filter(row => request["state"] === undefined || row.state === request["state"]), page, "backgroundTasks"); break;
       }
       case contract.TaskShareMethod.LIST_SUBAGENT_RUNS: {
-        exactSession(); const result = store.listSubagentRuns({ sessionId, limit: Math.min(page?.pageSize || 50, 100), ...(page?.pageToken ? { pageToken: page.pageToken } : {}) });
+        exactSession(); const result = store.listSubagentRuns({ sessionId, limit: Math.min(page?.pageSize || 50, 100),
+          ...(page?.pageToken ? { pageToken: page.pageToken } : {}), visibleRun: run => isVisibleSubagent(store, sessionId, run) });
         output = { runs: result.runs.map(run => toProtoSubagentRun(run)), page: { nextPageToken: result.nextPageToken ?? "", totalSize: BigInt(result.totalSize) } }; break;
       }
       case contract.TaskShareMethod.GET_SUBAGENT_RUN: {
-        exactSession(); const result = store.getSessionSubagentRun(sessionId, String(request["subagentRunId"])); if (!result) throw denied();
-        if (!isSharedRunVisible(store, sessionId, result.event.runId)) throw denied();
+        exactSession(); const result = store.getSessionSubagentRun(sessionId, String(request["subagentRunId"]));
+        if (!isVisibleSubagent(store, sessionId, result)) throw denied();
         output = { run: toProtoSubagentRunDetail(result.run, { revision: result.event.revision, generation: result.event.generation, updatedAt: result.event.emittedAt }) }; break;
       }
       case contract.TaskShareMethod.LIST_SUBAGENT_TRANSCRIPT: {
         exactSession(); const run = store.getSessionSubagentRun(sessionId, String(request["subagentRunId"]));
-        if (!run?.run.capabilities.viewFullTranscript || !isSharedRunVisible(store, sessionId, run.event.runId)) throw denied();
+        if (!isVisibleSubagent(store, sessionId, run) || !run.run.capabilities.viewFullTranscript) throw denied();
         const result = store.listSubagentTranscript({ sessionId, subagentRunId: run.run.id, ...(request["childId"] ? { childId: String(request["childId"]) } : {}),
           limit: Math.min(page?.pageSize || 50, 200), ...(page?.pageToken ? { pageToken: page.pageToken } : {}) });
         output = { entries: result.entries.map(toProtoSubagentTranscriptEntry), page: { nextPageToken: result.nextPageToken ?? "", totalSize: BigInt(result.totalSize) }, tailPageToken: result.tailPageToken }; break;
@@ -207,6 +211,12 @@ export class TaskSharingReads {
     return minimizeSharedTaskSession(session, lease);
   }
 }
+function isVisibleSubagent(store: OperationalStore, sessionId: string,
+  projection: StoredSubagentRunProjection | undefined): projection is StoredSubagentRunProjection {
+  return projection !== undefined && isSharedRunVisible(store, sessionId, projection.event.runId)
+    && isSharedRunVisible(store, sessionId, projection.run.parentRunId);
+}
+
 const VISIBLE_EVENTS = new Set([
   "session_changed", "run_state", "queue_update", "queue_control", "text_delta", "thinking_delta", "status",
   "message_complete", "tool_start", "tool_update", "tool_result", "artifact", "interaction_opened", "interaction_resolved", "interaction_dismissed",

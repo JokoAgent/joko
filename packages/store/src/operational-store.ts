@@ -13404,7 +13404,8 @@ export class OperationalStore {
     const sessionId = nonBlank(input.sessionId, "Subagent Session ID");
     this.getSession(sessionId);
     const resetCursor = this.subagentResetCursor(sessionId);
-    const cursor = decodeSubagentRunPageToken(input.pageToken);
+    const tokenKind = input.visibleRun === undefined ? "subagent-runs" : "shared-subagent-runs";
+    const cursor = decodeSubagentRunPageToken(input.pageToken, tokenKind);
     if (
       cursor !== undefined &&
       (cursor.sessionId !== sessionId || cursor.state !== (input.state ?? "") ||
@@ -13439,8 +13440,11 @@ export class OperationalStore {
     `).all(sessionId, asSqlInteger(resetCursor), asSqlInteger(snapshotCursor)) as Row[];
     const runs = rows
       .map(eventFromRow)
-      .map((event) => event.payload.type === "subagent_run" ? event.payload.run : undefined)
-      .filter((run): run is SubagentRunDetail => run !== undefined)
+      .flatMap(event => {
+        if (event.payload.type !== "subagent_run") return [];
+        const { run } = event.payload;
+        return input.visibleRun?.({ event, run }) === false ? [] : [run];
+      })
       .filter((run) => input.state === undefined || run.state === input.state)
       .sort(compareSubagentRuns);
     const offset = cursor?.offset ?? 0;
@@ -13458,7 +13462,7 @@ export class OperationalStore {
               resetCursor,
               snapshotCursor,
               offset: nextOffset
-            })
+            }, tokenKind)
           }
         : {}),
       totalSize: runs.length,
@@ -23505,6 +23509,8 @@ interface SubagentRunPageCursor {
   readonly offset: number;
 }
 
+type SubagentRunPageTokenKind = "subagent-runs" | "shared-subagent-runs";
+
 interface SubagentTranscriptPageCursor {
   readonly sessionId: string;
   readonly runId: string;
@@ -23703,10 +23709,10 @@ function compareSubagentRuns(left: SubagentRunDetail, right: SubagentRunDetail):
   return right.startedAt - left.startedAt || right.id.localeCompare(left.id, "en");
 }
 
-function encodeSubagentRunPageToken(cursor: SubagentRunPageCursor): string {
+function encodeSubagentRunPageToken(cursor: SubagentRunPageCursor, kind: SubagentRunPageTokenKind): string {
   return Buffer.from(JSON.stringify({
     v: 1,
-    kind: "subagent-runs",
+    kind,
     sessionId: cursor.sessionId,
     state: cursor.state,
     resetCursor: cursor.resetCursor.toString(),
@@ -23715,10 +23721,10 @@ function encodeSubagentRunPageToken(cursor: SubagentRunPageCursor): string {
   }), "utf8").toString("base64url");
 }
 
-function decodeSubagentRunPageToken(raw: string | undefined): SubagentRunPageCursor | undefined {
+function decodeSubagentRunPageToken(raw: string | undefined, kind: SubagentRunPageTokenKind): SubagentRunPageCursor | undefined {
   if (raw === undefined || raw === "") return undefined;
   const value = decodeSubagentPageToken(raw);
-  if (value["v"] !== 1 || value["kind"] !== "subagent-runs") {
+  if (value["v"] !== 1 || value["kind"] !== kind) {
     throw new StoreError("Subagent run page token is malformed.");
   }
   const sessionId = boundedCursorText(value["sessionId"], "Session");
