@@ -240,6 +240,18 @@ describe("Pi typed interactions", () => {
     }
   });
 
+  it("observes a rejected Host decision after Pi's native deadline without replying", async () => {
+    const requestInteraction = vi.fn(async () => { throw new Error("Host session is closed"); });
+    const notify = vi.fn(async () => undefined);
+
+    await handleExtensionUiRequest({
+      type: "extension_ui_request", id: "already-expired", method: "confirm", title: "Confirm", message: "Proceed", timeout: -1
+    }, adapterContext(requestInteraction), transport(notify), () => true);
+
+    expect(requestInteraction).toHaveBeenCalledOnce();
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   it("projects an extension title for the client without renaming Pi's native session", async () => {
     const notify = vi.fn(async () => undefined);
     const request = vi.fn(async () => ({ type: "response", success: true }));

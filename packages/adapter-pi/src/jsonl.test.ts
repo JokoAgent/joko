@@ -21,6 +21,21 @@ describe("StrictJsonLineDecoder", () => {
     expect(() => decoder.end()).toThrow(/not terminated by LF/);
   });
 
+  it("preserves the error raised by the owner of a valid record", () => {
+    const failure = new Error("record already retired");
+    const decoder = new StrictJsonLineDecoder({ onValue: () => { throw failure; } });
+    expect(() => decoder.push(encodeJsonLine({ ok: true }))).toThrow(failure);
+  });
+
+  it.each([0xc3, 0xff])("rejects invalid UTF-8 byte %i in its original record", (byte) => {
+    const values: unknown[] = [];
+    const decoder = new StrictJsonLineDecoder({ onValue: (value) => values.push(value) });
+    decoder.push(Buffer.from([0x7b, 0x7d, byte]));
+    expect(() => decoder.push(Buffer.from([0x0a]))).toThrow(/invalid UTF-8/);
+    decoder.push(encodeJsonLine({ next: true }));
+    expect(values).toEqual([{ next: true }]);
+  });
+
   it("accepts an exact byte boundary and rejects the first byte beyond it", () => {
     const values: unknown[] = [];
     const exactRecord = Buffer.from('{"x":"1234"}', "utf8");

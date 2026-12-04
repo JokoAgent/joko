@@ -118,7 +118,7 @@ export async function handleExtensionUiRequest(
     const decision = result.decision;
     await transport.notify(toExtensionResponse(eventId, method, interaction, decision));
   } catch {
-    if (isCurrent() && !transport.closed) {
+    if ((expiresAt === undefined || Date.now() < expiresAt) && isCurrent() && !transport.closed) {
       await transport.notify({ type: "extension_ui_response", id: eventId, cancelled: true }).catch(() => undefined);
     }
   }
@@ -129,7 +129,10 @@ async function decisionBeforeDeadline(
   expiresAt: number
 ): Promise<{ readonly kind: "decision"; readonly decision: InteractionDecision } | { readonly kind: "expired" }> {
   const remainingMs = expiresAt - Date.now();
-  if (remainingMs <= 0) return { kind: "expired" };
+  if (remainingMs <= 0) {
+    void decision.catch(() => undefined);
+    return { kind: "expired" };
+  }
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([

@@ -604,9 +604,10 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts
-          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow'
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow|unconfirmed working context Query exit|retires the exact working context replacement|original text inference directory'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts src/jsonl.test.ts src/interactions.test.ts src/managed-subagent-observer.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/provider-sharing-store.test.ts
       - name: Verify the original hosted tool scope is released after cancellation
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
