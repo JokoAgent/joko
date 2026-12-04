@@ -436,8 +436,8 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home'
+          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/automation-monitor.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
       - name: Check model catalog pagination and withdrawal reviews
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -631,6 +631,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/personal-development exec vitest run --reporter=verbose src/owner.test.ts -t 'source tag for each merge channel'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-helper-tool-provider.test.ts -t 'keeps private partner traffic'
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document|exact parser retires'

@@ -1,6 +1,7 @@
 import { fingerprint } from "./files.js";
 import { decodeEnvironment, encodeEnvironment } from "./environmentJson.js";
 import { AgentImportError, type AgentImportSelection, type ImportSource, type ImportedDelivery, type ImportedMcpServer } from "./types.js";
+import type { ImportedMonitorApproval } from "./automation-monitor.js";
 
 /** Private encrypted truth; no source bodies or secrets enter Workspace or public receipts. */
 export interface ImportedEnvironment {
@@ -29,6 +30,7 @@ export interface ImportedEnvironment {
     lastRun?: string;
     deliveryProgress?: { runId: string; text: string; direct: boolean; deliveries: ImportedDelivery[]; next: number };
     monitorHash?: string; monitorOutput?: string;
+    monitorApproval?: ImportedMonitorApproval;
     prepared?: { runId: string; prompt: string; direct?: string; skipped?: boolean; monitorHash?: string; monitorOutput?: string };
   }>;
 }

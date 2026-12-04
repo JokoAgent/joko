@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { removePrivateImportDirectory } from './privateDirectories.js';
 import type { ImportedEnvironment } from './environment.js';
+import { importedMonitorHash, importedMonitorUrl, readImportedMonitor, resolveImportedMonitor, type ImportedMonitorApproval } from './automation-monitor.js';
 import { importedScriptName, importedScriptInterpreter, isImportedScriptDependency } from './scripts.js';
 import { IMPORTED_TOOL_LIMIT, listImportedTools, withImportedConnection } from './connections.js';
 import { object, string, type ImportItem, type ImportedMcpServer } from './types.js';
@@ -27,6 +28,7 @@ export interface ImportVerificationDeps {
   authorize<T>(sessionId: string, action: ImportProbeAction, assertOwner: () => void,
     run: (signal: AbortSignal, assertCurrent: () => void) => Promise<T>): Promise<T>;
   verifyDelivery(environment: ImportedEnvironment, deliveries: import('./types.js').ImportedDelivery[], assertOwner: () => void): Promise<void>;
+  recordMonitorApproval?(approval: ImportedMonitorApproval): Promise<void>;
 }
 interface ReadPlan {
   reads?: Array<{
@@ -59,6 +61,23 @@ export function matchesReadEvidence(data: unknown, pointer: string, keys: string
     && Array.isArray(keys) && keys.length > 0 && keys.length <= 32 && keys.every(key => Object.hasOwn(value!, key));
 }
 
+export async function approveImportedMonitor(url: URL, environment: ImportedEnvironment, sessionId: string,
+  assertOwner: () => void, authorize: ImportVerificationDeps['authorize']): Promise<ImportedMonitorApproval> {
+  const secrets = importedContentRedactions(environment, [url.href]);
+  assertOwner();
+  return authorize(sessionId, { kind: 'http', connection: 'monitor', tool: 'http_get',
+    endpoint: redactEnvironmentValues(url.href, secrets), arguments: { method: 'GET' } }, assertOwner, async (signal, assertCurrent) => {
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+    assertCurrent();
+    const [address] = await resolveImportedMonitor(url, deadline);
+    if (address === undefined) throw new AgentImportError('AUTOMATION_DATA_READ_FAILED');
+    assertCurrent();
+    await readImportedMonitor(url, address, deadline);
+    assertCurrent();
+    return { urlHash: importedMonitorHash(url), address };
+  });
+}
+
 /** Planning needs semantics; execution, credential resolution and evidence checks remain host code. */
 export async function verifyImportedAutomation(partnerId: string, item: ImportItem, assertOwner: () => void, deps: ImportVerificationDeps, selectedItems: ImportItem[] = [], sourceRoot?: string): Promise<{ verified: boolean; reason?: string }> {
   try {
@@ -68,18 +87,14 @@ export async function verifyImportedAutomation(partnerId: string, item: ImportIt
     const sessionId = await deps.canonicalSessionId(partnerId); assertOwner();
     const withAuthorizedImportProbe = deps.authorize;
     await deps.verifyDelivery(environment, item.automation.deliveries, assertOwner);
-    const monitorUrl = item.automation.original.monitor_url;
-    const contentSecrets = importedContentRedactions(environment, monitorUrl ? [string(monitorUrl)] : []);
+    const monitorUrl = importedMonitorUrl(item.automation.original.monitor_url);
+    const contentSecrets = importedContentRedactions(environment, monitorUrl ? [monitorUrl.href, string(item.automation.original.monitor_url)] : []);
     let monitorVerified = false;
     if (monitorUrl) {
       // The host owns this exact source URL. Never let another planned read stand
       // in for it, or expose its query/path credentials to the planner.
-      const url = new URL(string(monitorUrl));
-      if (!/^https?:$/.test(url.protocol) || url.username || url.password) throw new Error('Invalid monitor URL');
-      assertOwner();
-      await withAuthorizedImportProbe(sessionId, { kind: 'http', connection: 'monitor', tool: 'http_get',
-        endpoint: redactEnvironmentValues(url.href, contentSecrets), arguments: { method: 'GET' } }, assertOwner,
-      (signal, assertCurrent) => { assertCurrent(); return readImportHttpEvidence(url, {}, false, signal); });
+      const approval = await approveImportedMonitor(monitorUrl, environment, sessionId, assertOwner, withAuthorizedImportProbe);
+      await deps.recordMonitorApproval?.(approval);
       assertOwner(); monitorVerified = true;
     }
     const connections: Array<{ name: string; tools: Array<{ name: string; description?: string; inputSchema: unknown }> }> = [];

@@ -5,7 +5,7 @@ import {
   AgentImportError, changeSourceAutomationState, createEnvironmentRedactor, createImportSourceReader,
   fingerprint, importDelivery, memoryFileContent, object, projectImportedSkill, resolveImportReferences, takeOverImportedBot,
   retainedImportRedactions, selectedImportEnvironment, sniffImportedMediaMime, validateImportSelection, readOpenClawCronDatabase,
-  verifyImportedAutomation, writeImportFiles, readImportTree, createImportBudget,
+  verifyImportedAutomation, writeImportFiles, readImportTree, createImportBudget, importedMonitorHash, importedMonitorUrl,
   type AgentImportSelection, type ImportedBotProgress, type ImportedEnvironment, type ImportedRoutineInput, type ImportItem, type ImportVerificationDeps,
 } from "@joko/agent-import";
 import { decodePartnerAvatar, normalizedPartnerName, type PartnerCapabilitiesRecord, type PartnerProfileRecord, type OperationalStore } from "@joko/store";
@@ -375,7 +375,16 @@ export async function createPartnerImportEffects(options: {
         : await routines.save({ partnerId, partnerRevision: partner.revision, requestId: creationId, definition: publicRoutine({ ...input, enabled: false }) });
       assertPartner(partnerId); return routine.id;
     },
-    verifyAutomation: (partnerId: string, item: ImportItem) => verifyImportedAutomation(partnerId, item, () => { assertPartner(partnerId); }, options.verification, selected, snapshot.source.root),
+    verifyAutomation: (partnerId: string, item: ImportItem) => verifyImportedAutomation(partnerId, item, () => { assertPartner(partnerId); }, {
+      ...options.verification,
+      recordMonitorApproval: approval => update(partnerId, value => {
+        const routineId = routines.creationId(partnerId, fingerprint([selection.requestId, item.view.id]));
+        const binding = value.automations[routineId];
+        const url = importedMonitorUrl(binding?.original.monitor_url);
+        if (!binding || url === undefined || importedMonitorHash(url) !== approval.urlHash) throw new AgentImportError("TARGET_AUTOMATION_CHANGED");
+        binding.monitorApproval = approval;
+      }),
+    }, selected, snapshot.source.root),
     async takeOverBot(partnerId: string, item: ImportItem, progress: ImportedBotProgress | undefined,
       save: (progress: ImportedBotProgress | undefined) => Promise<void>) {
       const bot = item.bot;
