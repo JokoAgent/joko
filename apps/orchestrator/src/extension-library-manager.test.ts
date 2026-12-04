@@ -508,7 +508,7 @@ describe("ExtensionLibraryManager", () => {
     expect(Buffer.from(source.bytes).toString()).toBe("Original note");
   });
 
-  it("replays a durable rollback after the active root moved but before the selected grace copy switched", async () => {
+  it.each([false, true])("recovers a rollback interrupted after the active root moved (occupied destination=%s)", async occupied => {
     const { temporaryPath, manager } = await fixture();
     const ownerRoot = join(temporaryPath, "owner");
     const control = join(ownerRoot, "library-state.json");
@@ -526,6 +526,17 @@ describe("ExtensionLibraryManager", () => {
     });
     await manager.write(currentSession.sessionId, "web-rollback-crash", { path: "after.txt", bytes: Buffer.from("after") });
     const currentOverview = await manager.overview({ authority, assertAuthorityCurrent: currentAuthority() });
+    const destination = join(ownerRoot, "data", EXTENSION_ID);
+    if (occupied) {
+      await mkdir(destination);
+      await writeFile(join(destination, "unrelated.txt"), "occupied");
+      const before = await readFile(control);
+      await expect(manager.rollbackRelocation({ authority, graceId: moved.graceId!, assertAuthorityCurrent: currentAuthority() }))
+        .rejects.toMatchObject({ code: "ALREADY_EXISTS" });
+      await expect(readFile(control)).resolves.toEqual(before);
+      await expect(manager.read(currentSession.sessionId, "web-rollback-crash", { path: "after.txt" }))
+        .resolves.toMatchObject({ bytes: Buffer.from("after") });
+    }
     await manager.close();
 
     const state = JSON.parse(await readFile(control, "utf8")) as {
@@ -566,7 +577,7 @@ describe("ExtensionLibraryManager", () => {
     cleanups.push(() => recovered.close().catch(() => undefined));
     await expect(recovered.overview({ authority, assertAuthorityCurrent: currentAuthority() })).resolves.toMatchObject({
       state: "ready",
-      location: { kind: "default", generation: BigInt(current["generation"] as string) + 1n }
+      location: { kind: occupied ? "custom" : "default", generation: BigInt(current["generation"] as string) + (occupied ? 0n : 1n) }
     });
     const restored = await recovered.openSession({ surfaceId: `extension_surface_${"0".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000,
       authority,
@@ -575,15 +586,56 @@ describe("ExtensionLibraryManager", () => {
     });
     await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "before.txt" }))
       .resolves.toMatchObject({ bytes: Buffer.from("before") });
-    await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
-      .rejects.toMatchObject({ code: "NOT_FOUND" });
     const recoveredState = JSON.parse(await readFile(control, "utf8")) as {
       rollbacks: unknown[];
       grace: Array<{ graceId: string; root: string }>;
     };
     expect(recoveredState.rollbacks).toEqual([]);
+    if (occupied) {
+      await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
+        .resolves.toMatchObject({ bytes: Buffer.from("after") });
+      await expect(readFile(join(destination, "unrelated.txt"), "utf8")).resolves.toBe("occupied");
+      await expect(lstat(nextGraceRoot)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(recoveredState.grace).toContainEqual(selectedGrace);
+      return;
+    }
+    await expect(recovered.read(restored.sessionId, "web-rollback-crash", { path: "after.txt" }))
+      .rejects.toMatchObject({ code: "NOT_FOUND" });
     const retainedCurrent = recoveredState.grace.find((entry) => entry.graceId === nextGraceId)!;
     await expect(readFile(join(retainedCurrent.root, "after.txt"), "utf8")).resolves.toBe("after");
+  });
+
+  it("releases an empty default migration stage created before ownership was recorded", async () => {
+    const recorded: { crash?: { readonly stage: string; readonly control: string; readonly bytes: Buffer } } = {};
+    const { temporaryPath, manager } = await fixture({
+      copyLibrary: async (input) => {
+        const parent = dirname(input.targetRoot);
+        if (parent !== join(dirname(parent), "data")) return copyExtensionLibrary(input);
+        await mkdir(input.targetRoot);
+        const control = join(dirname(parent), "library-state.json");
+        recorded.crash = { stage: input.targetRoot, control, bytes: await readFile(control) };
+        throw new Error("Interrupted after creating migration stage");
+      }
+    });
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "migration-crash",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const session = await manager.openSession(owner);
+    await manager.write(session.sessionId, owner.connectionId, { path: "note.txt", bytes: Buffer.from("kept") });
+    const moved = await manager.relocate({ ...owner, destination: { kind: "custom", candidate: join(temporaryPath, "custom") } });
+    await expect(manager.relocate({ ...owner, destination: { kind: "default" } })).rejects.toThrow("Interrupted after creating migration stage");
+    await manager.close();
+    const crash = recorded.crash!;
+    await mkdir(crash.stage, { recursive: true });
+    await writeFile(crash.control, crash.bytes);
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory: join(temporaryPath, "owner"), freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(lstat(crash.stage)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(recovered.overview(owner)).resolves.toMatchObject({ state: "ready", location: { path: moved.location.path } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "note.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
   });
 
   it("keeps the old generation readable and rejects every write while a relocation copy is in progress", async () => {
@@ -899,6 +951,37 @@ describe("ExtensionLibraryManager", () => {
     expect(afterPurgeCrash.listTrash()).toEqual([]);
   });
 
+  it("recovers a default trash restore interrupted before recording the stage identity", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "restore-crash",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const opened = await manager.openSession(owner);
+    await manager.write(opened.sessionId, owner.connectionId, { path: "kept.txt", bytes: Buffer.from("kept") });
+    const trashed = await manager.trashLibrary({ ...owner, confirmation: authority.name });
+    await manager.close();
+    const rootDirectory = join(temporaryPath, "owner");
+    const manifest = join(rootDirectory, "trash", trashed.trashId, "trash.json");
+    const { record } = JSON.parse(await readFile(manifest, "utf8")) as { record: { source: { generation: string } } };
+    const targetRoot = join(rootDirectory, "data", EXTENSION_ID);
+    const stagingRoot = join(dirname(targetRoot), `.joko-library-restore-${EXTENSION_ID}-${trashed.trashId.slice(-32)}`);
+    await mkdir(stagingRoot);
+    await writeFile(manifest, JSON.stringify({
+      format: 1, phase: "restoring", record, destinationKind: "default", targetRoot, stagingRoot,
+      bindingGeneration: (BigInt(record.source.generation) + 1n).toString(10), updatedAt: 1_800_000_000_000
+    }));
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(lstat(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(recovered.listTrash()).toEqual([trashed]);
+    await expect(recovered.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name }))
+      .resolves.toMatchObject({ location: { kind: "default", path: targetRoot } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
+  });
+
   it("finishes an interrupted grace-expiry purge without touching the active Library", async () => {
     const { temporaryPath, manager } = await fixture();
     const ownerRoot = join(temporaryPath, "owner");
@@ -959,6 +1042,34 @@ describe("ExtensionLibraryManager", () => {
       .find((name) => name.startsWith("library-state.corrupt."));
     expect(preserved).toEqual(expect.any(String));
     await expect(readFile(join(temporaryPath, "owner", preserved!), "utf8")).resolves.toBe("corrupt");
+  });
+
+  it("recovers a verified default grace copy after both control records are lost", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, assertAuthorityCurrent: currentAuthority(), connectionId: "repair-grace",
+      surfaceId: `extension_surface_${"1".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000 };
+    const original = await manager.openSession(owner);
+    await manager.write(original.sessionId, owner.connectionId, { path: "kept.txt", bytes: Buffer.from("kept") });
+    const candidate = join(temporaryPath, "custom");
+    const moved = await manager.relocate({ ...owner, destination: { kind: "custom", candidate } });
+    const current = await manager.openSession(owner);
+    await manager.write(current.sessionId, owner.connectionId, { path: "later.txt", bytes: Buffer.from("later") });
+    await manager.close();
+    const rootDirectory = join(temporaryPath, "owner");
+    await writeFile(join(rootDirectory, "library-state.json"), "corrupt");
+    await writeFile(join(rootDirectory, "library-state.previous.json"), "corrupt");
+
+    const recovered = new ExtensionLibraryManager({ rootDirectory, freeBytes: async () => undefined });
+    cleanups.push(() => recovered.close());
+    await recovered.initialize();
+    await expect(recovered.repairState()).resolves.toMatchObject({ recoveredFromPrevious: false });
+    expect(recovered.listGrace(EXTENSION_ID)).toMatchObject([{ graceId: moved.graceId, files: 1 }]);
+    await expect(recovered.rebind({ ...owner, candidate })).resolves.toMatchObject({ location: { path: moved.location.path } });
+    await expect(recovered.rollbackRelocation({ ...owner, graceId: moved.graceId! }))
+      .resolves.toMatchObject({ location: { kind: "default" } });
+    const reopened = await recovered.openSession(owner);
+    await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("kept") });
   });
 });
 
