@@ -67,7 +67,7 @@ export class PartnerNetworkPlans {
       if (plan.requesterId !== requester.id) return true;
       if (plan.noteMessageIds.length >= 100) throw new PartnerNetworkStoreError("invalid", "Finish the current step before adding more notes.");
       plan.noteMessageIds.push(message.id);
-      if (plan.status === "waiting") this.#begin(room, this.#put(plan), plan.currentStep, requester.id, false);
+      if (plan.status === "waiting") this.#begin(room, this.#put(plan), plan.currentStep, false);
       else this.#put(plan);
       return true;
     }
@@ -95,7 +95,7 @@ export class PartnerNetworkPlans {
       steps: responders.map((actor, position) => ({ position, actorId: actor.id, task: "", status: "pending", resultMessageId: "", startedAt: 0, finishedAt: 0, failureCode: "", executionId: "" })),
       currentStep: 0, noteMessageIds: [], createdAt: now, updatedAt: now });
     this.port.append(room, { authorId: requester.id, authorName: requester.nickname || requester.name, text: "", mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "plan", planId: plan.id });
-    this.#begin(room, plan, 0, requester.id, true); return true;
+    this.#begin(room, plan, 0, true); return true;
   }
   #job(room: NetworkRoom, requesterId: string, actor: NetworkActor, sourceMessageId: string, kind: "plan-decision" | "plan-step"): NetworkExecution {
     return { id: randomUUID(), roomId: room.id, actorId: actor.id, requesterId, sourceMessageId, kind,
@@ -110,8 +110,12 @@ export class PartnerNetworkPlans {
     const head = this.port.store.findSetting<{ executionId: string }>("service", this.#scope(roomId), `plan-decision-head:${networkHash(sourceMessageId)}`)?.value;
     return head ? this.port.jobs(roomId).find(job => job.id === head.executionId && job.sourceMessageId === sourceMessageId && job.kind === "plan-decision") : undefined;
   }
-  #begin(room: NetworkRoom, plan: NetworkPlan, position: number, requesterId: string, clearNotes: boolean): NetworkPlan {
+  #begin(room: NetworkRoom, plan: NetworkPlan, position: number, clearNotes: boolean): NetworkPlan {
     const step = plan.steps[position]; if (!step) throw new PartnerNetworkStoreError("invalid");
+    const requesterId = plan.requesterId;
+    if (!room.members.some(member => member.id === requesterId && member.kind === "human" && member.state === "joined")) {
+      throw new PartnerNetworkStoreError("denied");
+    }
     const actor = this.eligible(room, requesterId).find(actor => actor.id === step.actorId);
     if (plan.kind !== "talk") this.port.cancel(room.id);
     plan.currentStep = position; if (clearNotes) plan.noteMessageIds = [];
@@ -141,20 +145,19 @@ export class PartnerNetworkPlans {
       } else {
         const plan = this.get(room.id, input.planId);
         if (plan.revision !== input.expectedRevision || !open(plan)) throw new PartnerNetworkStoreError("changed", "Refresh the plan before changing it.");
-        if (plan.requesterId !== member.id && (!(input.action === "stop" || input.action === "dismiss")
-          || !["owner", "admin"].includes(member.role))) throw new PartnerNetworkStoreError("denied");
+        if (plan.requesterId !== member.id && !["owner", "admin"].includes(member.role)) throw new PartnerNetworkStoreError("denied");
         if (plan.kind === "talk" && !["continue", "retry", "stop"].includes(input.action)) throw new PartnerNetworkStoreError("denied");
         const step = plan.steps[input.position];
         switch (input.action) {
-          case "start": if (plan.status !== "proposed") throw new PartnerNetworkStoreError("denied"); result = this.#begin(room, plan, 0, input.actorId, true); break;
+          case "start": if (plan.status !== "proposed") throw new PartnerNetworkStoreError("denied"); result = this.#begin(room, plan, 0, true); break;
           case "continue": if (plan.status !== "waiting" || plan.steps[plan.currentStep]?.status !== "completed") throw new PartnerNetworkStoreError("denied");
-            result = this.#begin(room, plan, plan.currentStep + 1, plan.requesterId, true); break;
+            result = this.#begin(room, plan, plan.currentStep + 1, true); break;
           case "retry": if (plan.status !== "waiting" || plan.steps[plan.currentStep]?.status !== "failed") throw new PartnerNetworkStoreError("denied");
-            result = this.#begin(room, plan, plan.currentStep, plan.requesterId, false); break;
+            result = this.#begin(room, plan, plan.currentStep, false); break;
           case "dismiss": if (plan.status !== "proposed") throw new PartnerNetworkStoreError("denied"); plan.status = "dismissed"; result = this.#put(plan); break;
           case "stop": this.stop(room.id, plan.id); result = this.get(room.id, plan.id); break;
           case "reassign": if (!step || !["proposed", "waiting"].includes(plan.status) || plan.status === "waiting" && step.status === "completed"
-            || !this.eligible(room, input.actorId).some(actor => actor.id === input.targetId)) throw new PartnerNetworkStoreError("denied");
+            || !this.eligible(room, plan.requesterId).some(actor => actor.id === input.targetId)) throw new PartnerNetworkStoreError("denied");
             step.actorId = input.targetId; result = this.#put(plan); break;
           case "remove-step": if (!step || plan.status !== "proposed" || plan.steps.length < 2) throw new PartnerNetworkStoreError("denied");
             plan.steps.splice(input.position, 1); plan.steps.forEach((step, position) => { step.position = position; }); result = this.#put(plan); break;
@@ -197,7 +200,7 @@ export class PartnerNetworkPlans {
       step.status = "failed"; step.failureCode = failureCode; step.finishedAt = this.port.now(); plan.status = "waiting";
     }
     const saved = this.#put(plan), ended = this.port.end(job, input.action === "complete" ? "completed" : "failed", failureCode);
-    if (plan.kind === "talk" && input.action === "complete" && plan.status === "waiting" && step.position < 4) this.#begin(room, saved, step.position + 1, plan.requesterId, true);
+    if (plan.kind === "talk" && input.action === "complete" && plan.status === "waiting" && step.position < 4) this.#begin(room, saved, step.position + 1, true);
     this.#receipt(key, input, ended); return ended;
   }
   #receipt(key: string, input: NetworkExecutionSettlement, job: NetworkExecution): void {
