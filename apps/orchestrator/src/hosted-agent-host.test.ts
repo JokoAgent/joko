@@ -10,7 +10,7 @@ import { HostedAgentExchange } from "./hosted-agent-exchange.js";
 import { HostedAgentHost, type HostedAgentOpen, type HostedAgentPrincipal } from "./hosted-agent-host.js";
 import { HostedAgentSessionSlots } from "./hosted-agent-limits.js";
 import { HostedAgentPoller } from "./hosted-agent-poller.js";
-import type { HostedAgentRun } from "./hosted-agent-run.js";
+import type { HostedAgentRun, HostedAgentRunOptions } from "./hosted-agent-run.js";
 import { decodeHostedAgentCall, decodeHostedAgentOpen, encodeHostedAgentValue } from "./hosted-agent-wire.js";
 import { HostedAgentRun as NativeRun } from "./hosted-agent-run.js";
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
@@ -100,6 +100,70 @@ it("preserves the original sharing usage turn through steer and queued follow-up
     expect(ledger.finish).toHaveBeenCalledTimes(2);
   } finally {
     await run?.close(); run?.disposeExchange(); database.close();
+    if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps image reads and MCP calls with their original hosted inputs during a queued follow-up", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-hosted-input-owners-")), database = new OperationalStore(":memory:");
+  const store = new HostedAgentStore(database), binding = { opaqueRef: "hosted-context", nativeSessionId: "native", generation: 1 };
+  let markOriginalEntered!: () => void, finishOriginal!: () => void;
+  const enteredOriginal = new Promise<void>(resolve => { markOriginalEntered = resolve; });
+  const originalCanRead = new Promise<void>(resolve => { finishOriginal = resolve; });
+  const contexts = new Map<string, AdapterContext>(), read = new Map<string, string>();
+  const bridgeRequests: Array<{ operationId?: string; kind: string; blob?: string }> = [];
+  const exchangeTool = vi.spyOn(HostedAgentExchange.prototype, "tool").mockImplementation(async (request, _signal, operationId) => {
+    const input = request as { operation: string; request?: { kind: string }; blob?: { id: string } };
+    const kind = input.request?.kind ?? input.operation;
+    bridgeRequests.push({ operationId, kind, blob: input.blob?.id });
+    if (kind === "catalog") return { catalog: { tools: [], modelServerIds: [] } };
+    if (kind === "input.blob") return { data: Buffer.from(input.blob!.id).toString("base64") };
+    return { result: { content: [{ type: "text", text: "OK" }], isError: false } };
+  });
+  let callTool!: (requestId: string) => Promise<unknown>;
+  let run: NativeRun | undefined;
+  try {
+    run = await NativeRun.create({ root, runId: "hosted-run", nativeSessionId: "source-alias", start: "create", store, slots: new HostedAgentSessionSlots(),
+      source: { authorityId: "owner", deviceId: "source", sessionId: "task", targetId: "workspace", generation: 1 },
+      trust: "owner", backendId: "native", providerId: "provider", modelId: "model", modelIds: ["model"], permissionMode: "ask", fastMode: false,
+      workspace: { platform: process.platform as "win32" | "darwin" | "linux", shell: "bash", isGitRepository: false, mcpEnabled: true },
+      artifactCapacityBytes: 1024, assertCurrent: () => {}, assertModelAllowed: () => {}, createAdapter: ({ readBlob, sourceMcp, nativeOwner, signal }) => {
+        const lease = sourceMcp!.claude().open({ ...nativeOwner, signal });
+        callTool = requestId => lease.call({ requestId, serverId: "notes", toolName: "lookup", arguments: {}, signal });
+        return { id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
+          createSession: async () => binding,
+          send: async (input, context) => {
+            contexts.set(context.operationId!, context);
+            if (input.disposition === "prompt") {
+              markOriginalEntered();
+              await originalCanRead;
+            }
+            read.set(context.operationId!, Buffer.from(await readBlob(input.images[0]!.blob)).toString());
+          }, dispose: async () => { lease.release(); }
+        } satisfies Partial<BackendAdapter> as BackendAdapter;
+      } });
+    const send = (id: string, disposition: "prompt" | "follow_up") => run!.call(id, { kind: "send", durableFence: false,
+      input: { text: id, images: [{ blob: { id, sha256: createHash("sha256").update(id).digest("hex"), byteLength: Buffer.byteLength(id), mimeType: "image/png" } }],
+        files: [], mentions: [], disposition } });
+    const original = send("original-image", "prompt");
+    await Promise.race([enteredOriginal, original]);
+    await send("queued-image", "follow_up");
+    await callTool("original-tool");
+    finishOriginal();
+    await original;
+    await contexts.get("original-image")!.emit({ type: "done", outcome: "completed" });
+    await contexts.get("queued-image")!.emit({ type: "run_state", state: "running" });
+    await callTool("follow-up-tool");
+    expect(read).toEqual(new Map([["queued-image", "queued-image"], ["original-image", "original-image"]]));
+    expect(bridgeRequests.filter(request => request.kind !== "catalog")).toEqual([
+      { kind: "input.blob", operationId: "queued-image", blob: "queued-image" },
+      { kind: "call", operationId: "original-image" },
+      { kind: "input.blob", operationId: "original-image", blob: "original-image" },
+      { kind: "call", operationId: "queued-image" }
+    ]);
+  } finally {
+    finishOriginal();
+    await run?.close(); run?.disposeExchange(); exchangeTool.mockRestore(); database.close();
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });
   }
 });
@@ -412,6 +476,7 @@ it("reserves one original child registration before its tool owner arrives and g
     expect(blocked).toMatchObject({ ok: false, error: { code: "EXECUTOR_FAILED" } });
     // Only the first registration is waiting for this exact native tool event.
     await original.emit({ type: "tool_start", callId: "native-parent-tool", name: "subagent", input: "{}" });
+    await original.emit({ type: "done", outcome: "completed" });
     await run.call("later-input", { kind: "send", durableFence: false, input: { text: "Another foreground input", images: [], files: [], mentions: [], disposition: "prompt" } });
     let registration: Extract<import("./hosted-agent-exchange.js").HostedAgentFrame["payload"], { kind: "request" }> | undefined;
     await vi.waitFor(async () => {
@@ -469,9 +534,16 @@ it.each(["complete", "reserved", "source-retired"] as const)("retains exact nati
   let navigations = 0, resumeFailed = false;
   const state = (binding: NativeSessionBinding) => ({ binding, streaming: false, compacting: false, pendingMessages: 0,
     providerId: "provider", modelId: "model", fastMode: false, permissionMode: "ask" as const });
-  const adapter = (): BackendAdapter => ({ id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
+  const adapter = ({ nativeOwner }: Parameters<HostedAgentRunOptions["createAdapter"]>[0]): BackendAdapter => ({ id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
     createSession: async () => first, inspectSession: async binding => state(binding),
-    resumeSession: async binding => { resumed.push(binding); if (failure === "source-retired" && !resumeFailed) { resumeFailed = true; throw new Error("Native restore confirmation lost."); } return state(binding); },
+    resumeSession: async binding => {
+      expect(nativeOwner.generation).toBe(binding.generation);
+      resumed.push(binding); if (failure === "source-retired" && !resumeFailed) { resumeFailed = true; throw new Error("Native restore confirmation lost."); } return state(binding);
+    },
+    send: async (_input, context) => {
+      expect(nativeOwner.generation).toBe(context.generation);
+      await context.emit({ type: "done", outcome: "completed" });
+    },
     navigateTree: async (_target, _summarize, _context, _instructions, navigation) => {
       navigations++; navigation.recordBinding(next); if (failure === "reserved") throw new Error("Native rewind confirmation lost.");
       return { kind: "replacement", binding: next, nativeHistory: { events: [], activeLineage: [] } };
@@ -491,6 +563,8 @@ it.each(["complete", "reserved", "source-retired"] as const)("retains exact nati
       await expect(run.call("native-rewind", command)).resolves.toBeNull();
       await expect(run.call("native-rewind", command)).resolves.toBeNull();
       expect(store.find(run.id)?.binding).toEqual(next);
+      await expect(run.call("after-replacement", { kind: "send", durableFence: false,
+        input: { text: "Continue", images: [], files: [], mentions: [], disposition: "prompt" } })).resolves.toBeNull();
     } else await expect(run.call("native-rewind", command)).rejects.toThrow("confirmation lost");
     await run.close();
     restored = await NativeRun.create({ ...options, runId: "restored-run", start: "resume" });
