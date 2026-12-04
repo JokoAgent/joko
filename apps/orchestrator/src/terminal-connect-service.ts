@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
@@ -19,8 +20,10 @@ interface TerminalServiceDependencies {
 
 interface MutationMemo {
   readonly parameters: string;
-  readonly result: Promise<TerminalDescriptor>;
+  readonly result: Promise<TerminalMutationResult>;
 }
+
+type TerminalMutationResult = Pick<TerminalDescriptor, "id" | "generation">;
 
 interface TerminalWriterMemo {
   next: bigint;
@@ -45,8 +48,41 @@ class ConfirmedTerminalStartFailure extends Error {
 export function createTerminalConnectService(dependencies: TerminalServiceDependencies): ServiceImpl<typeof contract.TerminalService> {
   const mutations = new Map<string, MutationMemo>();
   const views = new Map<string, TerminalViewMemo>();
+  let receipts: DatabaseSync | undefined;
+  let retired = false;
   let pendingInputBytes = 0;
-  dependencies.registerCleanup?.(() => { for (const view of views.values()) view.abort.abort(); views.clear(); mutations.clear(); });
+  dependencies.registerCleanup?.(() => {
+    retired = true;
+    for (const view of views.values()) view.abort.abort();
+    views.clear();
+    mutations.clear();
+    receipts?.close();
+    receipts = undefined;
+  });
+
+  const receiptDatabase = (): DatabaseSync => {
+    if (retired) throw new ConnectError("Terminal authority is unavailable.", Code.Unavailable);
+    if (receipts !== undefined) return receipts;
+    // SQLite owns this private temporary database for the service incarnation.
+    // Completed requests retain only digests and the exact process reference.
+    const database = new DatabaseSync("");
+    try {
+      database.exec(`
+        PRAGMA cache_size = -512;
+        CREATE TABLE receipts (
+          request_key TEXT PRIMARY KEY,
+          parameters TEXT NOT NULL,
+          terminal_id TEXT,
+          generation INTEGER
+        ) WITHOUT ROWID;
+      `);
+    } catch (error) {
+      database.close();
+      throw error;
+    }
+    receipts = database;
+    return database;
+  };
 
   const provider = (): TerminalProvider => {
     if (dependencies.terminals === undefined) throw new ConnectError("Interactive terminals are unavailable.", Code.Unimplemented);
@@ -106,26 +142,45 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
       throw new ConnectError("The task workspace changed during the terminal request.", Code.Aborted);
     }
   };
-  const mutation = (key: string, parameters: unknown, action: () => Promise<TerminalDescriptor>): Promise<TerminalDescriptor> => {
-    const encoded = JSON.stringify(parameters);
-    const existing = mutations.get(key);
+  const mutation = (key: string, parameters: unknown, action: () => Promise<TerminalDescriptor>): Promise<TerminalMutationResult> => {
+    const requestKey = createHash("sha256").update(key).digest("hex");
+    const encoded = createHash("sha256").update(JSON.stringify(parameters)).digest("hex");
+    const existing = mutations.get(requestKey);
     if (existing !== undefined) {
       if (existing.parameters !== encoded) throw new ConnectError("request_id already identifies different terminal parameters.", Code.AlreadyExists);
       return existing.result;
     }
-    // Keep decisions for this service incarnation. Eviction could repeat a process creation.
+    const database = receiptDatabase();
+    const receipt = database.prepare("SELECT parameters, terminal_id AS id, generation FROM receipts WHERE request_key = ?").get(requestKey);
+    if (receipt !== undefined) {
+      if (receipt.parameters !== encoded) throw new ConnectError("request_id already identifies different terminal parameters.", Code.AlreadyExists);
+      if (typeof receipt.id !== "string" || typeof receipt.generation !== "number") {
+        throw new ConnectError("The terminal operation outcome is unknown. Refresh its current state before continuing.", Code.FailedPrecondition);
+      }
+      return Promise.resolve({ id: receipt.id, generation: receipt.generation });
+    }
     if (mutations.size >= 4096) throw new ConnectError("Terminal request capacity reached.", Code.ResourceExhausted);
-    const result = action();
-    mutations.set(key, { parameters: encoded, result });
-    void result.catch((error: unknown) => {
-      // A confirmed pre-effect failure can be retried. Unknown outcomes retain
-      // their decision so a lost acknowledgement never starts another shell.
-      if ((error instanceof ConfirmedTerminalStartFailure || error instanceof TerminalError && !error.stateMayHaveChanged)
-        && mutations.get(key)?.result === result) mutations.delete(key);
+    database.prepare("INSERT INTO receipts (request_key, parameters) VALUES (?, ?)").run(requestKey, encoded);
+    const result = Promise.resolve().then(async () => {
+      try {
+        const terminal = await action();
+        if (!retired) database.prepare("UPDATE receipts SET terminal_id = ?, generation = ? WHERE request_key = ?")
+          .run(terminal.id, terminal.generation, requestKey);
+        return { id: terminal.id, generation: terminal.generation };
+      } catch (error) {
+        // Keep the reservation unless the original process is known to have left no effect.
+        if (!retired && (error instanceof ConfirmedTerminalStartFailure || error instanceof TerminalError && !error.stateMayHaveChanged)) {
+          database.prepare("DELETE FROM receipts WHERE request_key = ?").run(requestKey);
+        }
+        throw error;
+      } finally {
+        mutations.delete(requestKey);
+      }
     });
+    mutations.set(requestKey, { parameters: encoded, result });
     return result;
   };
-  const currentResult = (initial: TerminalScope, result: TerminalDescriptor): TerminalDescriptor => {
+  const currentResult = (initial: TerminalScope, result: TerminalMutationResult): TerminalDescriptor => {
     const current = provider().list(initial).find((item) => item.id === result.id);
     if (current === undefined) throw new ConnectError("The terminal no longer exists.", Code.NotFound);
     if (current.generation !== result.generation) throw new ConnectError("The terminal request belongs to an earlier process generation.", Code.FailedPrecondition);
