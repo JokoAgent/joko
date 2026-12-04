@@ -286,12 +286,32 @@ describe("Desktop distribution", () => {
     expect(completeExit).toContain("stopNativeGamepadForQuitHandoff");
     expect(completeExit).toContain("recoverNativeGamepadAfterQuitFailure()");
 
-    const willQuit = desktopMain.slice(
-      desktopMain.indexOf('app.on("will-quit"'),
+    const committedQuit = desktopMain.slice(
+      desktopMain.indexOf('app.once("quit", () => {'),
       desktopMain.indexOf("// Do not top-level await Electron readiness")
     );
-    expect(willQuit).not.toContain("nativeGamepadRuntime = undefined");
-    expect(willQuit).not.toContain("gamepadRuntime?.dispose()");
+    expect(committedQuit).toContain("desktopLinkspan.dispose()");
+    expect(committedQuit).not.toContain("nativeGamepadRuntime = undefined");
+    expect(committedQuit).not.toContain("gamepadRuntime?.dispose()");
+  });
+
+  it("keeps reusable Desktop hosts through cancelable quit attempts", () => {
+    const start = desktopMain.indexOf('app.on("before-quit"');
+    const commit = desktopMain.indexOf('app.once("quit", () => {', start);
+    const ready = desktopMain.indexOf("// Do not top-level await Electron readiness", commit);
+    const admission = desktopMain.slice(start, commit);
+    const teardown = desktopMain.slice(commit, ready);
+
+    expect(admission).toContain("desktopDevicePeerAgentLifecycle?.setConnection(undefined)");
+    for (const effect of ["desktopRemoteDesktopViewers.dispose()", "desktopDevicePeerAgentLifecycle?.dispose()",
+      "globalVoiceShortcutRecovery.dispose()", "desktopNotifications.dispose()", "disposeDesktopUpdateLifecycle()"]) {
+      expect(admission).not.toContain(effect);
+      expect(teardown).toContain(effect);
+    }
+    const powerLifecycle = desktopMain.slice(desktopMain.indexOf("function installMicrophoneLifecycle()"),
+      desktopMain.indexOf("function broadcastProviderModelRefreshLifecycle"));
+    expect(powerLifecycle.match(/app\.once\("quit"/gu)).toHaveLength(2);
+    expect(powerLifecycle).not.toContain('app.once("will-quit"');
   });
 
   it("compiles, packages, audits, and smoke-checks the isolated hardware utility entry", () => {
