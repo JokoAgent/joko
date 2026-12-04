@@ -126,6 +126,12 @@ describe("Partner home native integration", () => {
     const skill = await f.resources.preparePartnerSkill({ partnerId: f.profile.id, backendId: original.backendId, targetId: original.targetId,
       slug: "personal", candidateRoot: candidate, changedByConnectionId: "phone-connection" });
     await f.resources.completePreparedMutation(skill, finalize => f.store.transaction(store => finalize(store)));
+    const opened = await f.resources.acquireSkillContent({ resourceId: skill.value.id, expectedResourceVersion: skill.value.versionNumber });
+    try {
+      await expect(f.resources.prepareReplaceSkillContent({ resourceId: skill.value.id, expectedResourceVersion: skill.value.versionNumber,
+        expectedObservedRevision: opened.observedRevision, candidateRoot: candidate, changedByConnectionId: "phone-connection", name: "renamed-personal" }))
+        .rejects.toThrow("folder name belongs to its original Partner or import");
+    } finally { await opened.release(); }
     const user = await f.artifacts.ingestBytes(Buffer.from("original user attachment"), { fileName: "notes.txt", mimeType: "text/plain" });
     const missing = await f.artifacts.ingestBytes(Buffer.from("removed attachment"), { fileName: "removed.txt", mimeType: "text/plain" });
     f.store.deleteArtifact(missing.id);

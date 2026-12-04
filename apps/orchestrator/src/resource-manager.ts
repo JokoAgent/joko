@@ -724,10 +724,12 @@ export class PiResourceManager {
     }
     const setting = this.#store.findSetting<StoredResourceCatalog>("service", this.#scopeId, "pi_resource_catalog");
     const referencedRemoteGenerations = new Set<string>();
+    let repairedSourceKind = false;
     if (setting !== undefined) {
       if (setting.value.format !== 1 || !Array.isArray(setting.value.records)) throw new Error("Pi resource catalog has an unsupported format.");
       for (const raw of setting.value.records) {
-        const record = validateStoredResource(raw);
+        const record = validateStoredResource(raw, { allowLegacyProjectRename: true });
+        repairedSourceKind ||= raw.sourceKind !== record.sourceKind;
         if (record.source.kind === "remote_project") {
           if (this.#remoteProjectSkills === undefined || record.canonicalPath !== this.#remoteProjectSkills.localPath(record.source)) {
             throw new Error("Stored remote project Skill generation has no owning source.");
@@ -753,7 +755,7 @@ export class PiResourceManager {
         compatibilityChanged = true;
       }
     }
-    if (recoveryChanged || compatibilityChanged) this.#persist();
+    if (recoveryChanged || compatibilityChanged || repairedSourceKind) this.#persist();
     this.#initialized = true;
   }
 
@@ -3819,6 +3821,9 @@ export class PiResourceManager {
     assertWithin(workspaceRoot, parent, "Project Skill parent");
     await assertCanonicalDirectory(parent, "Project Skill parent");
     const renaming = requestedName !== basename(current.canonicalPath);
+    if (renaming && (current.importedSkill || current.partnerSkill)) {
+      throw new Error("This Skill's folder name belongs to its original Partner or import.");
+    }
     const destination = renaming ? join(parent, requestedName) : current.canonicalPath;
     if (renaming && await optionalLstat(destination) !== undefined) throw new Error("A Skill with that name already exists in this scope.");
     const { pendingUpdate: _pendingUpdate, error: _error, ...base } = current;
@@ -3841,6 +3846,7 @@ export class PiResourceManager {
         id: nextId,
         name: requestedName,
         source: { kind: "local", path: destination },
+        sourceKind: "local",
         sourceIdentity: `skill:${pathIdentity(destination)}`,
         sourceDisplay: requestedName,
         canonicalPath: destination,
@@ -4155,6 +4161,7 @@ export class PiResourceManager {
       }
     }
     const changed = prepared.entries.filter((entry) => entry.next !== entry.expected);
+    for (const entry of changed) validateStoredResource(entry.next);
     for (const entry of changed) {
       if (entry.next.state === "removed" && entry.expected?.state !== "removed") this.#extensionTaskRemoval?.(store, entry.id);
       if (entry.next.kind === "package" && entry.next.installedPath !== undefined && entry.next.installedPath !== entry.expected?.installedPath) {
@@ -5357,7 +5364,7 @@ function validateImportedSkillResource(input: Pick<DiscoverPiResourceInput, "id"
     || input.source?.kind !== "local" || !input.targetId || !input.workspaceRoot) throw new Error("Imported Skill ownership is invalid.");
 }
 
-function validateStoredResource(value: StoredResource): StoredResource {
+function validateStoredResource(value: StoredResource, options?: { readonly allowLegacyProjectRename: boolean }): StoredResource {
   if (!value || typeof value !== "object") throw new Error("Stored Pi resource is malformed.");
   const stored = value as StoredResource & { readonly source?: StoredResourceSource };
   validateResourceId(stored.id);
@@ -5412,7 +5419,7 @@ function validateStoredResource(value: StoredResource): StoredResource {
     stored.scope === "project" && stored.installedPath !== undefined
     || stored.scope !== "project" && stored.scope !== "global"
   )) throw new Error("Stored Skill market Resource has an invalid install scope.");
-  if (source.kind === "learned" && (stored.scope !== "global" || stored.installedPath === undefined)) {
+  if (source.kind === "learned" && (stored.scope !== "global" || stored.state !== "removed" && stored.installedPath === undefined)) {
     throw new Error("Stored learned Skill has an invalid install scope.");
   }
   if (source.kind === "remote_project" && (stored.kind !== "skill" || stored.scope !== "project"
@@ -5430,7 +5437,11 @@ function validateStoredResource(value: StoredResource): StoredResource {
     : stored.kind === "package"
       ? piPackageSourceIdentity(source)
     : `${stored.kind}:${pathIdentity(canonicalPath!)}`;
-  if (stored.sourceKind !== source.kind || stored.sourceIdentity !== sourceIdentity) {
+  const legacyProjectRename = options?.allowLegacyProjectRename && source.kind === "local" && stored.sourceKind === "skill_market"
+    && stored.scope === "project" && stored.kind === "skill" && !stored.partnerSkill && !stored.importedSkill
+    && canonicalPath !== undefined && samePath(canonicalPath, source.path) && stored.targetId !== undefined
+    && stored.id === stableDiscoveredResourceId(stored.backendId, stored.targetId, "skill", canonicalPath);
+  if (stored.sourceIdentity !== sourceIdentity || stored.sourceKind !== source.kind && !legacyProjectRename) {
     throw new Error("Stored Pi resource source identity is malformed.");
   }
   const sourceDisplay = source.kind === "local"
