@@ -241,6 +241,8 @@ export interface BridgeToolProvider {
   readonly available: boolean;
   /** The existing management facade is meaningful only in the canonical Partner task. */
   readonly canonicalPartnerOnly?: boolean;
+  /** Private tools that require the task owner's authority even during a shared Session. */
+  readonly ownerOnlyInSharedTask?: boolean;
   /** Capability-neutral subject applied to this Provider's full Tool snapshot. */
   readonly policySubject?: PolicySubjectKind;
   /** Provider-owned declaration for ordinary user/project availability policy. */
@@ -260,6 +262,9 @@ export interface BridgeToolProvider {
     context: BridgeToolCallContext
   ): Promise<BridgeToolCallResult>;
 }
+
+type NativeToolAdmission = (sessionId: string, serverId: string, toolName: string,
+  args: Readonly<Record<string, unknown>>, signal: AbortSignal, ownerOnly: boolean) => Promise<NativeBridgeToolAdmission>;
 
 export interface BridgeToolPolicyDeclaration {
   readonly id: string;
@@ -625,7 +630,7 @@ export class McpRouter {
   readonly #nativeAuthProviderRoutes = new Map<string, NativeAuthProviderRouteState>();
   readonly #remoteAttestationNonces = new Map<string, number>();
   readonly #bridgeToolProviders = new Map<string, BridgeToolProvider>();
-  #nativeToolAdmission?: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>;
+  #nativeToolAdmission?: NativeToolAdmission;
   #localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean;
   readonly #targetReferences: McpRouterOptions["targetReferences"];
   readonly #isGroupSession: McpRouterOptions["isGroupSession"];
@@ -784,7 +789,7 @@ export class McpRouter {
   }
 
   /** Register an in-process Tool Provider without persisting it as MCP configuration. */
-  setNativeToolAdmission(admit: (sessionId: string, serverId: string, toolName: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal) => Promise<NativeBridgeToolAdmission>,
+  setNativeToolAdmission(admit: NativeToolAdmission,
     localCodexApproval?: (sessionId: string, targetId: string, serverId: string, toolName: string) => boolean): void {
     this.#nativeToolAdmission = admit; this.#localCodexApproval = localCodexApproval;
   }
@@ -1356,13 +1361,14 @@ export class McpRouter {
       || input.appCall.params.name !== input.toolName || operationBodyHash(input.appCall.params.arguments ?? {}) !== operationBodyHash(input.arguments ?? {}))) throw new Error("MCP model call escaped its original channel.");
     modelChannel?.assertCurrent();
     input.assertCallerCurrent?.();
-    const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal);
+    const bridgeProvider = this.#bridgeToolProviders.get(input.serverId);
+    const ownerOnly = bridgeProvider?.canonicalPartnerOnly === true || bridgeProvider?.ownerOnlyInSharedTask === true;
+    const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal, ownerOnly);
     const assertDelegated = () => { input.assertCallerCurrent?.(); admission?.assertCurrent(); };
     assertDelegated?.();
     let appCapture: McpAppCapture | undefined;
     let modelTask: CreateTaskResult | undefined;
     try {
-      const bridgeProvider = this.#bridgeToolProviders.get(input.serverId);
       if (bridgeProvider?.policySubject === "browser" && grant.productScope === undefined) {
         throw new Error("Browser bridge grant is missing its product scope.");
       }

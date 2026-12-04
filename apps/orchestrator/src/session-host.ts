@@ -4238,8 +4238,18 @@ export class SessionHost {
   /** Called inside the caller's authorized Store transaction; no adapter effects run here. */
   canShareSession(sessionId: string): boolean {
     this.#assertOpen();
-    const session = this.#store.getSession(sessionId).descriptor;
-    return !session.archived && session.deletedAt === undefined && !this.isReviewReadOnlySession(sessionId);
+    const stored = this.#store.findSession(sessionId);
+    if (stored === undefined) return false;
+    const session = stored.descriptor;
+    const serviceKind = this.#store.sessionCreationServiceKind(sessionId);
+    return !session.archived && session.deletedAt === undefined && !session.hidden
+      && session.remoteWorkspace === undefined && this.#store.getTarget(session.targetId).descriptor.remoteWorkspace === undefined
+      && session.automationOrigin === undefined && session.derivationOrigin?.sideChat !== true
+      && this.#store.findSessionRuntimePolicy(sessionId) === undefined
+      && readProvisionalSession(this.#store, sessionId) === undefined && readPersonalDevelopmentPurpose(this.#store, sessionId) === undefined
+      && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
+      && this.#store.findPendingSessionLifecycleCleanup(sessionId) === undefined
+      && (serviceKind === undefined || serviceKind === "partner" && this.#partnerSessionPolicy(sessionId)?.status === "ready");
   }
 
   canSignInToSessionCodeHost(sessionId: string, targetId: string, generation: bigint): boolean {
@@ -18509,8 +18519,8 @@ export class SessionHost {
   }
 
   async authorizeNativeBridgeTool(sessionId: string, serverId: string, toolName: string,
-    args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
-    return this.#authorizeMcpTool(sessionId, serverId, toolName, args, signal, true);
+    args: Readonly<Record<string, unknown>>, signal: AbortSignal, ownerOnly = false): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
+    return this.#authorizeMcpTool(sessionId, serverId, toolName, args, signal, true, ownerOnly);
   }
 
   requestSystemContactsApproval(request: {
@@ -18611,7 +18621,7 @@ export class SessionHost {
   }
 
   async #authorizeMcpTool(sessionId: string, serverId: string, toolName: string,
-    args: Readonly<Record<string, unknown>>, signal: AbortSignal, nativeBridge = false): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
+    args: Readonly<Record<string, unknown>>, signal: AbortSignal, nativeBridge = false, ownerOnly = false): Promise<import("./mcp-router.js").NativeBridgeToolAdmission> {
     signal.throwIfAborted();
     const stored = this.#store.getSession(sessionId), target = this.targetForSession(stored);
     const policy = policySnapshotFor(this.#store, target);
@@ -18635,6 +18645,13 @@ export class SessionHost {
     let revision = authority?.capture();
     const guard = () => {
       signal.throwIfAborted(); authority?.assertCurrent(revision);
+      if (ownerOnly) {
+        const shares = new TaskShareStore(this.#store);
+        const admitted = this.#store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"], limit: 500 });
+        if (admitted.some(item => shares.getAuthorForOperation(item.operationId)?.sessionId === sessionId)) {
+          throw new AuthorizationError("This tool requires the task owner.");
+        }
+      }
       memoryMaintenance?.assertCurrent();
       if (messageQueue) {
         if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');

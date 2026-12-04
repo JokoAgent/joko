@@ -334,6 +334,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
 
 export class ContactToolBridgeProvider implements BridgeToolProvider {
   readonly id = CONTACT_TOOL_PROVIDER_ID;
+  readonly ownerOnlyInSharedTask = true;
   readonly generation = 1;
   readonly available = true;
   readonly configurablePolicy = CONTACT_TOOL_POLICY;

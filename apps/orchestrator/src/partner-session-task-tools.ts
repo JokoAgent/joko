@@ -12,6 +12,7 @@ const tool = (name: string, description: string, properties: Record<string, unkn
   ({ serverId: providerId, name, description, inputSchema: object(properties, required), requiresPermission });
 export class PartnerSessionTaskTools implements BridgeToolProvider {
   readonly id = providerId; readonly generation = 1; readonly available = true;
+  readonly ownerOnlyInSharedTask = true;
   readonly tools = [
     tool("get_session_task_models", "Read available enabled Backend/Provider/model routes and supported effort/Fast axes for one independent task. Use a returned id for an explicit model_selection; omit it to use the Partner task preference or effective live model.", {}),
     tool("start_session_task", "Start one real independent task visible in the user's task list. Supply the objective, constraints, known facts, completed work and acceptance criteria; this chat is not inherited. For project work pass its actual absolute working_dir. use_worktree creates isolation before the runtime starts and fails without shared-directory fallback. Omit model_selection to use the Partner task preference or live route; an unavailable explicit choice fails. timeout_ms defaults to 30 minutes and is limited to 24 hours. The result returns automatically. Start once; review the same task instead of duplicating it. Use for coding and substantial work, respecting a request to work inline. Keep internal routing and task ids out of ordinary replies unless requested.", {

@@ -7,6 +7,7 @@ import { coreTurnOverrides, interactionDecisionSubmission, outcomeFromRecord, to
   validatePreconditions, QUEUE_LOCK_TTL_MS, wakeQueueAfterLockExpiry, type ConnectServiceDependencies } from "./connect-services.js";
 import type { PreparedTaskShareOperation, TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
 import { minimizeSharedTaskOperation } from "./task-sharing-reads.js";
+import { isSharedInteractionVisible, isSharedRunVisible } from "./task-sharing-visibility.js";
 
 type Outcome = { readonly accepted: boolean; readonly resultCase?: "queueItem" | "queueControl" | "session" | "interaction";
   readonly entityId?: string };
@@ -137,11 +138,15 @@ export function createTaskSharingRuntime(
           if (!payload.value.resolution) throw denied();
           const decision = interactionDecisionSubmission(payload.value.resolution);
           const current = store.getInteraction(payload.value.interactionId);
-          if (current.sessionId !== sessionId || decision.kind !== "decision"
+          if (!isSharedInteractionVisible(store, sessionId, current) || decision.kind !== "decision"
             || !(current.kind === "permission" && decision.value.kind === "permission"
               || current.kind === "question" && decision.value.kind === "question"
               || current.kind === "plan_review" && decision.value.kind === "plan_review")) throw denied();
           return transactional(() => {
+            const queue = current.runId === undefined ? undefined : store.findQueueItemByRunId(sessionId, current.runId, { includeCleared: true });
+            const original = queue && new TaskShareStore(store).getAuthorForOperation(queue.operationId);
+            if (original?.shareId !== lease.author.shareId || original.shareGeneration !== lease.author.shareGeneration
+              || original.memberId !== lease.author.memberId || original.memberGeneration !== lease.author.memberGeneration) throw denied();
             host.resolveInteraction(current.id, Number(payload.value.interactionGeneration), decision.value,
               `operation:${request.operationId}`, request.operationId);
             return { accepted: true, resultCase: "interaction", entityId: current.id };
@@ -149,7 +154,7 @@ export function createTaskSharingRuntime(
         }
         case "abortRun": {
           const run = store.getRun(payload.value.runId);
-          if (run.descriptor.sessionId !== sessionId) throw denied();
+          if (run.descriptor.sessionId !== sessionId || !isSharedRunVisible(store, sessionId, run.descriptor.id)) throw denied();
           const attemptId = run.descriptor.activeAttemptId;
           return effect(async (signal, complete) => {
             await host.abort(sessionId, run.descriptor.id, () => {

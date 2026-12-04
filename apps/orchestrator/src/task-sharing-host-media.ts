@@ -5,6 +5,7 @@ import * as contract from "@joko/contracts";
 import { TaskShareStore, type OperationalStore, type TaskShareGuestProof } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { TaskShareLease } from "./task-sharing-host-types.js";
+import { isSharedQueueItemVisible, isSharedRunVisible } from "./task-sharing-visibility.js";
 
 const CHUNK_BYTES = 256 * 1024;
 const BUFFER_BYTES = 256 * 1024 * 1024;
@@ -92,13 +93,17 @@ export class TaskSharingHostMedia {
   assertVisibleBlob(lease: TaskShareLease, blobId: string): void {
     lease.assertCurrent();
     const artifact = this.store.getArtifact(blobId);
-    if (artifact.sessionId === lease.scope.sessionId) return;
+    if (artifact.sessionId === lease.scope.sessionId) {
+      if (isSharedRunVisible(this.store, lease.scope.sessionId, artifact.runId)) return;
+      throw new ConnectError("The attachment does not belong to this shared task.", Code.PermissionDenied);
+    }
     const grant = this.store.findSetting<{ format: 1; author: { shareId: string; memberId: string; memberGeneration: number } }>("service", UPLOAD_SCOPE, blobId)?.value;
     if (grant?.format === 1 && grant.author.shareId === lease.proof.shareId && grant.author.memberId === lease.proof.memberId
       && grant.author.memberGeneration === lease.proof.memberGeneration) return;
     for (let offset = 0;; offset += 500) {
       const queue = this.store.listQueueItems({ sessionId: lease.scope.sessionId, limit: 500, offset });
-      if (queue.some(item => item.body.images.some(image => image.blob.id === blobId) || item.body.files.some(file => file.blob.id === blobId))) return;
+      if (queue.some(item => isSharedQueueItemVisible(this.store, item) &&
+        (item.body.images.some(image => image.blob.id === blobId) || item.body.files.some(file => file.blob.id === blobId)))) return;
       if (queue.length < 500) break;
     }
     throw new ConnectError("The attachment does not belong to this shared task.", Code.PermissionDenied);

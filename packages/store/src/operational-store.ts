@@ -14237,6 +14237,9 @@ export class OperationalStore {
     const query = normalizeMessageSearchQuery(input.query);
     const limit = normalizeMessageSearchLimit(input.limit);
     const scope = this.messageSearchScope(input.scope);
+    if (input.publicTaskMessagesOnly && (scope.kind !== "session" || input.semantic !== undefined)) {
+      throw new StoreError("Shared task search requires one Session and keyword search.");
+    }
     const filters = normalizeMessageSearchFilters(input.filters);
     const semantic = normalizeMessageSearchSemantic(input.semantic, this.messageVectorAvailable);
     const retrievalProviderId = input.retrievalProviderId ?? semantic?.providerId;
@@ -14255,13 +14258,14 @@ export class OperationalStore {
       throw new StoreError("Message-search embedding does not match the requested retrieval generation.");
     }
     const requestedSemantic = semantic;
-    const queryHash = messageSearchQueryHash(
+    const baseQueryHash = messageSearchQueryHash(
       scope.kind,
       scope.id,
       query,
       retrieval,
       filters
     );
+    const queryHash = input.publicTaskMessagesOnly ? operationBodyHash({ publicTaskMessagesOnly: baseQueryHash }) : baseQueryHash;
     const currentHighWater = this.latestEventCursor();
     const currentRevision = this.readRevision();
     const cursor = input.pageToken === undefined || input.pageToken === ""
@@ -14335,6 +14339,10 @@ export class OperationalStore {
       : scope.kind === "session" ? " AND event.session_id = ?" : " AND event.target_id = ?";
     const scopeParams = scope.kind === "owner" ? [] : [scope.id];
     const structured = messageSearchStructuredFilterSql(filters, "event", "session");
+    const publicTaskClause = input.publicTaskMessagesOnly
+      ? " AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'"
+        + " AND json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL"
+      : "";
     const timelineItemSql = `CASE
       WHEN json_extract(event.payload_json, '$.payload.type') = 'interaction_opened'
         THEN 'interaction:' || COALESCE(
@@ -14355,7 +14363,7 @@ export class OperationalStore {
         JOIN events AS event ON event.global_cursor = message_search_fts.rowid
         JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
         WHERE ${candidateClause}
-          AND event.global_cursor <= ?${scopeClause}${structured.clause}
+          AND event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
           ${nativeVisibility?.clause("event") ?? ""}
         GROUP BY event.session_id, timeline_item_id
       ) AS visible_message
@@ -14387,7 +14395,7 @@ export class OperationalStore {
         JOIN events AS event ON event.global_cursor = message_search_fts.rowid
         JOIN product_sessions AS session ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
         WHERE ${candidateClause}
-          AND event.global_cursor <= ?${scopeClause}${structured.clause}
+          AND event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
           ${nativeVisibility?.clause("event") ?? ""}
       ),
       deduplicated_messages AS (

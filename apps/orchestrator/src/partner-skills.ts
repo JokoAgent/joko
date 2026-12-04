@@ -388,6 +388,7 @@ const tool = (name: string, description: string, properties: Record<string, unkn
 });
 export class PartnerSkillsToolProvider implements BridgeToolProvider {
   readonly id = providerId; readonly generation = 1; readonly available = true;
+  readonly ownerOnlyInSharedTask = true;
   readonly tools = [tool("save_partner_skill", "Save or update one personal skill for this Partner. Use an ASCII slug for a non-ASCII name. Never include credentials.",
     { name: { ...text, minLength: 1, maxLength: 64 }, description: { ...text, minLength: 1, maxLength: 280 }, body: { ...text, minLength: 1 }, slug: { ...text, minLength: 1, maxLength: 64 } }, ["name", "description", "body"], true),
     tool("list_partner_skills", "Search this Partner's full personal skill metadata. Follow nextOffset; enabled filePath values are relative to this workspace.",
