@@ -178,7 +178,9 @@ describe("Ssh2ResolvedAgentAuthConnector", () => {
       abort.abort();
       await refused;
       const channel = acceptProcess!();
-      await once(channel, "close");
+      const closed = once(channel, "close");
+      channel.resume();
+      await closed;
     } finally { await connection.close(); }
   });
 
