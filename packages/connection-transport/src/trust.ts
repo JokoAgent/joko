@@ -49,7 +49,12 @@ export function observeEndpointTrustFailure(input: EndpointTrust, failed: (error
 /** Captures current occurrences so a retired channel cannot suspend a successor. */
 export function captureEndpointTrustFailure(input: EndpointTrust): (error: unknown) => void {
   const origin = endpointOrigin(input.origin);
-  const observers = [...trustObservers].filter(observer => observer.origin === origin && observer.key === input.endpointPublicKey);
+  const supplied = input.endpointPublicKey ?? pins.get(origin);
+  if (supplied === undefined) return () => {};
+  let key: string;
+  try { key = normalizeEndpointPublicKey(supplied); }
+  catch { return () => {}; }
+  const observers = [...trustObservers].filter(observer => observer.origin === origin && observer.key === key);
   return error => {
     if (!isEndpointTrustError(error)) return;
     for (const observer of observers) {
