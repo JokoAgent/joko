@@ -6064,6 +6064,15 @@ describe("OperationalStore", () => {
     expect(second.runs.map((run) => run.id)).toEqual(["delegated-active"]);
     expect(second.totalSize).toBe(2);
 
+    const shared = { sessionId: "session-1", limit: 1,
+      visibleRun: ({ run }: { run: SubagentRunDetail }) => run.id !== "delegated-terminal" };
+    const sharedFirst = fixture.store.listSubagentRuns(shared);
+    expect(sharedFirst.runs.map(run => run.id)).toEqual(["delegated-later"]);
+    expect(sharedFirst.totalSize).toBe(2);
+    const sharedNext = fixture.store.listSubagentRuns({ ...shared, pageToken: sharedFirst.nextPageToken! });
+    expect(sharedNext.runs.map(run => run.id)).toEqual(["delegated-active"]);
+    expect(() => fixture.store.listSubagentRuns({ ...shared, pageToken: first.nextPageToken! })).toThrow(StoreError);
+
     appendDelegatedTranscript(fixture.store, "delegated-active", {
       id: "entry-1",
       sequence: 1,

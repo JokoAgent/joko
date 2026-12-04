@@ -1393,6 +1393,7 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
 }
 
 const taskCopyHosts = new WeakMap<OrchestratorApplication, TaskCopyHost>();
+const taskSharingHosts = new WeakMap<OrchestratorApplication, TaskSharingHost>();
 
 export function createConnectServices(application: OrchestratorApplication, projectionShutdownSignal?: AbortSignal): ConnectServiceSet {
   let taskCopy = taskCopyHosts.get(application);
@@ -1576,15 +1577,20 @@ export function createConnectServices(application: OrchestratorApplication, proj
   });
   const now = dependencies.now ?? Date.now;
   const generation = dependencies.generation ?? 1n;
-  const sharingHost = application.taskSharingHome === undefined ? undefined : new TaskSharingHost({
-    store: dependencies.store, serverId: application.serverId, origin: application.advertisedOrigin ?? application.config.publicOrigin,
-    endpointPublicKey: application.linkspanIdentity!.publicKey,
-    generation: () => generation, artifacts: application.artifacts,
-    ...(application.partnerIdentity === undefined ? {} : { authorizeShare: (shareId: string, sessionId: string) => application.partnerIdentity!.authorizeScope(shareId, sessionId) }),
-    runtime: createTaskSharingRuntime(dependencies, new TaskSharingReads(dependencies, () => generation))
-  });
-  if (sharingHost) application.registerServiceCleanup?.(() => sharingHost.close());
-  if (sharingHost) application.partnerIdentity?.attachHost(sharingHost);
+  let sharingHost = taskSharingHosts.get(application);
+  if (sharingHost === undefined && application.taskSharingHome !== undefined) {
+    const host = new TaskSharingHost({
+      store: dependencies.store, serverId: application.serverId, origin: application.advertisedOrigin ?? application.config.publicOrigin,
+      endpointPublicKey: application.linkspanIdentity!.publicKey,
+      generation: () => generation, artifacts: application.artifacts,
+      ...(application.partnerIdentity === undefined ? {} : { authorizeShare: (shareId: string, sessionId: string) => application.partnerIdentity!.authorizeScope(shareId, sessionId) }),
+      runtime: createTaskSharingRuntime(dependencies, new TaskSharingReads(dependencies, () => generation))
+    });
+    taskSharingHosts.set(application, host);
+    application.registerServiceCleanup?.(() => host.close());
+    application.partnerIdentity?.attachHost(host);
+    sharingHost = host;
+  }
   const taskSharingServices = sharingHost && application.taskSharingHome ? {
     taskSharing: createTaskSharingConnectService({ host: sharingHost, home: application.taskSharingHome,
       connections: dependencies.connections }),

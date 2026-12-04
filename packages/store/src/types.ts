@@ -1519,6 +1519,7 @@ export interface ListSubagentRunsInput {
   readonly state?: SubagentRunState;
   readonly pageToken?: string;
   readonly limit?: number;
+  readonly visibleRun?: (projection: StoredSubagentRunProjection) => boolean;
 }
 
 export interface SubagentRunPage {
