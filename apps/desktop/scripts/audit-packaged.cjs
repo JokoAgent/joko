@@ -1,5 +1,5 @@
 const { createHash } = require("node:crypto");
-const { cp, lstat, readFile, readdir, realpath } = require("node:fs/promises");
+const { cp, lstat, readFile, readdir, realpath, writeFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -133,6 +133,9 @@ module.exports = async function auditPackaged(context) {
   if (normalizedUpdaterConfig.includes("\r") || normalizedUpdaterConfig !== "updaterCacheDirName: joko-updater\n") {
     throw new Error("The packaged app-update.yml must contain only the audited updater cache name.");
   }
+  await writeFile(join(resourcesRoot, "desktop-update-feeds.json"), `${JSON.stringify(packagedDesktopUpdateFeeds(context.electronPlatformName))}\n`, {
+    encoding: "utf8", mode: 0o644, flag: "wx"
+  });
   await auditNativeTaskStatusSounds(resolve(resourcesRoot, "native-task-status-sounds"));
   const nativeVoiceShortcut = await auditNativeVoiceShortcut(
     nativeVoiceShortcutRoot,
@@ -326,6 +329,23 @@ async function copyPreparedLinkspanRuntimes(projectDir, runtimeRoot) {
     const destination = join(runtimeRoot, "dist", name);
     await cp(source, destination, { recursive: true, errorOnExist: true, force: false });
   }
+}
+
+function packagedDesktopUpdateFeeds(platform) {
+  // AppImage checksums come from the same feed as the executable. Leave its
+  // automatic updater unavailable until the release carries a trusted signature.
+  if (platform !== "win32" && platform !== "darwin") return {};
+  const feeds = {};
+  for (const [channel, variable] of [["release", "JOKO_DESKTOP_UPDATE_FEED_URL"], ["beta", "JOKO_DESKTOP_UPDATE_BETA_FEED_URL"]]) {
+    const candidate = process.env[variable]?.trim();
+    if (!candidate) continue;
+    let url;
+    try { url = new URL(candidate); } catch { throw new Error(`Invalid packaged update URL in ${variable}.`); }
+    if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash
+      || url.href.length > 2048) throw new Error(`Invalid packaged update URL in ${variable}.`);
+    feeds[channel] = url.href;
+  }
+  return feeds;
 }
 
 function isDedicatedHardwareSdkLock(value) {

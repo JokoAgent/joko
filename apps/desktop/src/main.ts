@@ -477,7 +477,7 @@ import {
   requestDesktopQuitHandoff,
   requestDesktopUpdateChannelRelaunchHandoff
 } from "./update-channel-relaunch.js";
-import { resolveDesktopUpdateFeedUrl } from "./update-feed.js";
+import { readPackagedDesktopUpdateFeeds } from "./update-feed.js";
 import { fetchDesktopUpdateManifestVersion } from "./update-manifest.js";
 import { createDesktopUpdateService, type DesktopUpdateService } from "./update-service.js";
 import { runDesktopUpdateStartupCheck } from "./update-startup.js";
@@ -685,8 +685,9 @@ let packagedSmokeSecondInstanceAcknowledged = false;
 const packagedSmokeSecondInstanceIntent = new Promise<DesktopInboundOpenIntent>((resolveIntent) => {
   resolvePackagedSmokeSecondInstanceIntent = resolveIntent;
 });
-const desktopUpdateReleaseFeedUrl = resolveDesktopUpdateFeedUrl(process.env["JOKO_DESKTOP_UPDATE_FEED_URL"]);
-const desktopUpdateBetaFeedUrl = resolveDesktopUpdateFeedUrl(process.env["JOKO_DESKTOP_UPDATE_BETA_FEED_URL"]);
+const desktopUpdateFeeds = app.isPackaged && process.platform !== "linux"
+  ? readPackagedDesktopUpdateFeeds(process.resourcesPath)
+  : { release: undefined, beta: undefined };
 const packagedEntryPath = resolve(sourceDirectory, "web", "index.html");
 const navigationPolicy = createNavigationPolicy(packagedEntryPath, developmentUrl);
 const desktopRemoteDesktopViewerPreferences = createDesktopRemoteDesktopViewerPreferencesStore(
@@ -7910,8 +7911,8 @@ function activationClickBrowserWindowOptions(): Readonly<{ acceptFirstMouse: boo
 
 function selectedDesktopUpdateFeedUrl(): string | undefined {
   return requireDesktopUpdateChannelSettings().get().enableBeta
-    ? desktopUpdateBetaFeedUrl
-    : desktopUpdateReleaseFeedUrl;
+    ? desktopUpdateFeeds.beta
+    : desktopUpdateFeeds.release;
 }
 
 function shouldRunDesktopUpdateStartup(): boolean {
