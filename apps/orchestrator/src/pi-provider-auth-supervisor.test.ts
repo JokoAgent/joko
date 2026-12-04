@@ -1018,7 +1018,6 @@ describe("PiProviderAuthSupervisor", () => {
     const { store, providers, providerId } = await fixture();
     const previous: PiOAuthCredential = { type: "oauth", access: "old-fixture", refresh: "old-refresh", expires: NOW - 60_000 };
     const fresh: PiOAuthCredential = { type: "oauth", access: "new-fixture", refresh: "new-refresh", expires: NOW + 60_000 };
-    await providers.writeNativeCredential({ providerId, serializedCredential: JSON.stringify(previous), expiresAt: previous.expires });
     const supervisor = await PiProviderAuthSupervisor.create({ store, backendId: "managed-runtime", providers, now: () => NOW,
       refreshPiGeneration: async () => {}, runtimeFactory: async credentials => {
         const runtime = new FakePiRuntime(credentials, providerId);
@@ -1029,6 +1028,7 @@ describe("PiProviderAuthSupervisor", () => {
         return runtime;
       } });
     try {
+      await providers.writeNativeCredential({ providerId, serializedCredential: JSON.stringify(previous), expiresAt: previous.expires });
       const { opaqueFlowId } = await supervisor.beginLogin(providerId, "device_code");
       await expectFlowState(supervisor, opaqueFlowId, expected);
       expect(JSON.parse(providers.readNativeCredential(providerId)!.serializedCredential)).toEqual(expected === "completed" ? fresh : previous);
