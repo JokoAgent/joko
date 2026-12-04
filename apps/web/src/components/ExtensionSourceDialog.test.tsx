@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
-import type { ExtensionSourceCatalogView } from "../model.js";
+import { emptySnapshot, type ExtensionSourceCatalogView } from "../model.js";
 import { ExtensionSourceDialog } from "./ExtensionSourceDialog.js";
 
 const roots: Root[] = [];
@@ -24,10 +24,14 @@ afterEach(async () => {
 describe("ExtensionSourceDialog", () => {
   it("renders the real loading and empty states", async () => {
     const pending = deferred<ExtensionSourceCatalogView>();
-    const listExtensionSources = vi.fn(() => pending.promise);
-    await renderDialog({ listExtensionSources });
+    const listExtensionSources = vi.fn((_signal?: AbortSignal) => pending.promise);
+    const dialog = await renderDialog({ listExtensionSources });
 
     expect(document.body.textContent).toContain("Loading extension sources");
+    const signal = listExtensionSources.mock.calls[0]![0]!;
+    await dialog.show(true, { ...dialog.controller, state: { ...dialog.controller.state } });
+    expect(signal.aborted).toBe(false);
+    expect(listExtensionSources).toHaveBeenCalledOnce();
     await act(async () => pending.resolve(emptySources()));
     await settle();
     expect(document.body.textContent).toContain("No extension sources");
@@ -99,19 +103,20 @@ describe("ExtensionSourceDialog", () => {
   });
 });
 
-async function renderDialog(controllerOverrides: Partial<AppController>): Promise<{ readonly show: (open: boolean) => Promise<void> }> {
+async function renderDialog(controllerOverrides: Partial<AppController>): Promise<{ readonly controller: AppController; readonly show: (open: boolean, controller?: AppController) => Promise<void> }> {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
   const controller = {
+    state: { activeProfile: { id: "profile", serverId: "node", origin: "http://localhost:3685" }, connectionState: "connected", connectionGeneration: 1, snapshot: emptySnapshot() },
     listExtensionSources: async () => emptySources(),
     getExtensionSourceGitPreflight: async () => ({ available: true, version: "2.51.0", minimumVersion: "2.25" }),
     ...controllerOverrides
   } as unknown as AppController;
-  const show = async (open: boolean): Promise<void> => {
+  const show = async (open: boolean, current = controller): Promise<void> => {
     await act(async () => root.render(<ExtensionSourceDialog
-      controller={controller}
+      controller={current}
       locale="en"
       open={open}
       t={(key, values) => translate("en", key, values)}
@@ -121,7 +126,7 @@ async function renderDialog(controllerOverrides: Partial<AppController>): Promis
     />));
   };
   await show(true);
-  return { show };
+  return { controller, show };
 }
 
 function emptySources(): ExtensionSourceCatalogView {

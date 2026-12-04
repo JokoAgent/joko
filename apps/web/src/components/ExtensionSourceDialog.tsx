@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, JSX } from "react";
 import { AlertTriangle, FolderOpen, GitBranch, Plus, RefreshCcw, Trash2 } from "lucide-react";
 
 import type { AppController } from "../controller.js";
+import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { ExtensionSourceCatalogView, ExtensionSourceDraft, ExtensionSourceGitPreflightView, ExtensionSourceView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { Button, EmptyState, Modal, Pill, SelectControl, formatRelativeTime } from "./ui.js";
 
-export function ExtensionSourceDialog({ controller, locale, open, t, runAction, onClose, onCatalogChanged }: {
+interface ExtensionSourceDialogProps {
   readonly controller: AppController;
   readonly locale: string;
   readonly open: boolean;
@@ -15,7 +16,13 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
   readonly runAction: RunAction;
   readonly onClose: () => void;
   readonly onCatalogChanged: () => void;
-}): JSX.Element {
+}
+
+export function ExtensionSourceDialog(props: ExtensionSourceDialogProps): JSX.Element {
+  return <ExtensionSourceContent key={authenticatedConnectionKey(props.controller.state)} {...props} />;
+}
+
+function ExtensionSourceContent({ controller, locale, open, t, runAction, onClose, onCatalogChanged }: ExtensionSourceDialogProps): JSX.Element {
   const [catalog, setCatalog] = useState<ExtensionSourceCatalogView>();
   const [preflight, setPreflight] = useState<ExtensionSourceGitPreflightView>();
   const [loading, setLoading] = useState(false);
@@ -34,17 +41,24 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
   const [removeCandidate, setRemoveCandidate] = useState<ExtensionSourceView>();
   const dialogGeneration = useRef(0);
   const loadRequest = useRef(0);
+  const mounted = useRef(false);
+  const latest = useRef({ controller, t, onCatalogChanged });
+  latest.current = { controller, t, onCatalogChanged };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useLayoutEffect(() => {
     dialogGeneration.current += 1;
     if (!open) {
       setEditorOpen(false);
       setMutationKey(undefined);
       setMutationError(undefined);
       setRemoveCandidate(undefined);
-      return;
     }
     setMutationError(undefined);
+    return () => { dialogGeneration.current += 1; };
   }, [open]);
 
   useEffect(() => {
@@ -53,36 +67,36 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
     const request = ++loadRequest.current;
     setLoading(true);
     setLoadError(undefined);
-    void controller.listExtensionSources(abort.signal).then((next) => {
+    void latest.current.controller.listExtensionSources(abort.signal).then((next) => {
       if (!abort.signal.aborted && request === loadRequest.current) {
         setCatalog(next);
         if (next.sources.length === 0) setEditorOpen(true);
       }
     }).catch((cause: unknown) => {
-      if (!abort.signal.aborted && request === loadRequest.current) setLoadError(sourceErrorMessage(cause, t));
+      if (!abort.signal.aborted && request === loadRequest.current) setLoadError(sourceErrorMessage(cause, latest.current.t));
     }).finally(() => {
       if (!abort.signal.aborted && request === loadRequest.current) setLoading(false);
     });
     return () => abort.abort();
-  }, [controller, open, reloadRevision, t]);
+  }, [open, reloadRevision]);
 
   useEffect(() => {
     if (!open) return;
     const abort = new AbortController();
     setPreflightLoading(true);
     setPreflightError(undefined);
-    void controller.getExtensionSourceGitPreflight(abort.signal).then((next) => {
+    void latest.current.controller.getExtensionSourceGitPreflight(abort.signal).then((next) => {
       if (!abort.signal.aborted) setPreflight(next);
     }).catch((cause: unknown) => {
       if (!abort.signal.aborted) {
         setPreflight(undefined);
-        setPreflightError(sourceErrorMessage(cause, t));
+        setPreflightError(sourceErrorMessage(cause, latest.current.t));
       }
     }).finally(() => {
       if (!abort.signal.aborted) setPreflightLoading(false);
     });
     return () => abort.abort();
-  }, [controller, open, t]);
+  }, [open]);
 
   const mutate = (key: string, action: () => Promise<void>, onSucceeded?: () => void): void => {
     if (mutationKey !== undefined) return;
@@ -90,6 +104,7 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
     setMutationKey(key);
     setMutationError(undefined);
     runAction(key, async () => {
+      if (generation !== dialogGeneration.current) return;
       try {
         await action();
         if (generation === dialogGeneration.current) onSucceeded?.();
@@ -97,13 +112,12 @@ export function ExtensionSourceDialog({ controller, locale, open, t, runAction, 
         if (generation === dialogGeneration.current) setMutationError(sourceErrorMessage(cause, t));
         throw cause;
       } finally {
-        onCatalogChanged();
-        // Completion is an external catalog change even when the initiating
-        // dialog generation was closed. Reload through a fresh owner request;
-        // never apply the old operation's local editor/error state.
-        setReloadRevision((value) => value + 1);
-        if (generation === dialogGeneration.current) {
-          setMutationKey((current) => current === key ? undefined : current);
+        if (mounted.current) {
+          latest.current.onCatalogChanged();
+          setReloadRevision((value) => value + 1);
+          if (generation === dialogGeneration.current) {
+            setMutationKey((current) => current === key ? undefined : current);
+          }
         }
       }
     });
