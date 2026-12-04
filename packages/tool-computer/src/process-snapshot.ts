@@ -207,7 +207,9 @@ export class ComputerProcessSnapshotReader {
     if (processName !== undefined) {
       const candidates = [
         window["process_name"],
+        window["processName"],
         window["app_name"],
+        window["application_name"],
         processInfo?.["name"],
         processInfo?.["command"],
         processInfo?.["executable"]
@@ -222,8 +224,10 @@ export class ComputerProcessSnapshotReader {
     if (workspaceRoot !== "") {
       const candidates = [
         window["workspace_root"],
+        window["workspaceRoot"],
         window["cwd"],
         window["executable_path"],
+        window["executablePath"],
         processInfo?.["cwd"],
         processInfo?.["executable"],
         identity?.["workspace_root"]
@@ -339,7 +343,12 @@ function commandContainsPath(command: string | undefined, parent: string, platfo
   if (command === undefined) return false;
   const normalizedCommand = comparePath(command, platform).replaceAll("\\", "/");
   const normalizedParent = comparePath(pathApi(platform).resolve(parent), platform).replaceAll("\\", "/");
-  return normalizedCommand.includes(normalizedParent);
+  for (let at = normalizedCommand.indexOf(normalizedParent); at >= 0; at = normalizedCommand.indexOf(normalizedParent, at + 1)) {
+    const before = normalizedCommand[at - 1] ?? " ";
+    const after = normalizedCommand[at + normalizedParent.length] ?? " ";
+    if (/[\s='"(]/u.test(before) && (normalizedParent.endsWith("/") || /[\s/'")]/u.test(after))) return true;
+  }
+  return false;
 }
 
 function redactProcessCommand(command: string): string {

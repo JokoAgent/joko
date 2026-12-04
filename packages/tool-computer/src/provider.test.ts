@@ -540,7 +540,7 @@ describe("public computer automation surface", () => {
     await provider.closeAll();
   });
 
-  it.each(["screenshot", "wrong window", "failed capture", "cancelled", "revoked"])("keeps window screenshot delivery scoped to the requested observation: %s", async mode => {
+  it.each(["screenshot", "wrong window", "failed capture", "invalid frame", "empty degraded view", "cancelled", "revoked"])("keeps window screenshot delivery scoped to the requested observation: %s", async mode => {
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
     let path: string | undefined;
     let finishRead!: () => void;
@@ -552,7 +552,8 @@ describe("public computer automation surface", () => {
       if (mode !== "failed capture") writeFileSync(path, png);
       if (mode === "cancelled" || mode === "revoked") await pendingRead;
       return { structuredContent: { pid: 1, window_id: mode === "wrong window" ? 3 : 2, snapshot_id: "native-after",
-        screenshot_frame_valid: mode !== "failed capture", screenshot_error: null, screenshot_file_path: "untrusted-driver-path.png" } };
+        frame_valid: mode !== "invalid frame", degraded: mode === "empty degraded view",
+        screenshot_frame_valid: mode !== "failed capture", screenshot_error: "", screenshot_file_path: "untrusted-driver-path.png" } };
     } });
     const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([connection]).factory });
     const fence = await provider.openSession("window-image");
@@ -884,6 +885,11 @@ describe("public computer automation surface", () => {
       session: "session-a-computer-fence-1-1"
     });
 
+    const callsBeforeForeignAction = connection.callRequests.length;
+    await expect(provider.callTool(fence, "click", { pid: 11, window_id: 2, x: 1, y: 1, snapshot_id: firstSnapshot }))
+      .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT", data: { reason: "window_mismatch" } } });
+    expect(connection.callRequests).toHaveLength(callsBeforeForeignAction);
+
     await provider.callTool(fence, "get_window_state", { pid: 10, window_id: 2 });
     const callsBeforeStaleAction = connection.callRequests.length;
     const stale = await provider.callTool(fence, "click", {
@@ -941,6 +947,8 @@ describe("public computer automation surface", () => {
     { name: "MCP error", result: { isError: true } },
     { name: "structured failure", result: { structuredContent: { ok: false } } },
     { name: "JSON failure", result: { content: [{ type: "text", text: '{"ok":false}' }] } },
+    { name: "missing observation payload", result: { content: [{ type: "text", text: "No window contents." }] } },
+    { name: "different window", result: { structuredContent: { pid: 10, window_id: 3 } } },
     { name: "invalid screenshot frame", result: { structuredContent: { ok: true, screenshot_frame_valid: false, screenshot_error: null } } },
     { name: "thrown observation failure", result: undefined }
   ])("invalidates only the failed window and its aliases after $name, until re-observed", async ({ result }) => {
@@ -976,11 +984,15 @@ describe("public computer automation surface", () => {
     if (result === undefined) {
       await expect(provider.callTool(fence, "get_window_state", target)).rejects.toMatchObject({ code: "transport_failed" });
     } else {
-      await expect(provider.callTool(fence, "get_window_state", target)).resolves.toEqual({ ...result, isError: true });
+      const failed = await provider.callTool(fence, "get_window_state", target);
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent?.["snapshot_id"]).toBeUndefined();
     }
     const callsAfterFailure = connection.callRequests.length;
     for (const snapshotId of [firstId, "driver-1"]) {
       await expect(provider.callTool(fence, "click", { ...target, element_index: 0, snapshot_id: snapshotId }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+      await expect(provider.callTool(fence, "click", { ...target, x: 1, y: 1, snapshot_id: snapshotId }))
         .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
     }
     expect(connection.callRequests).toHaveLength(callsAfterFailure);
@@ -1004,8 +1016,15 @@ describe("public computer automation surface", () => {
   });
 
   it("owns the default screenshot path while preserving explicit and accessibility-only reads", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==", "base64");
+    let path: string | undefined;
     const connection = new FakeConnection({
-      callTool: async () => ({ structuredContent: { ok: true } })
+      callTool: async (name, args) => {
+        if (name !== "get_window_state" || path !== undefined) return { structuredContent: { ok: true } };
+        path = args["screenshot_out_file"] as string;
+        writeFileSync(path, png);
+        return { structuredContent: { ok: true, screenshot_file_path: path, screenshot_frame_valid: true } };
+      }
     });
     const provider = new UndecoratedComputerToolProvider({
       connectionFactory: connectionHarness([connection]).factory,
@@ -1013,7 +1032,7 @@ describe("public computer automation surface", () => {
     });
     const fence = await provider.openSession("session");
 
-    await provider.callTool(fence, "get_window_state", {
+    const captured = await provider.callTool(fence, "get_window_state", {
       pid: 7,
       window_id: 2,
       include_screenshot: true
@@ -1031,9 +1050,39 @@ describe("public computer automation surface", () => {
     });
 
     expect(connection.callRequests[0]?.arguments["screenshot_out_file"])
-      .toMatch(/joko-computer-automation[/\\]get_window_state-2-\d+-[a-f0-9]{8}\.png$/u);
+      .toMatch(/joko-computer-observation-[^/\\]+[/\\]window\.png$/u);
+    expect(captured.observationImage).toEqual(png);
+    expect(captured.structuredContent).not.toHaveProperty("screenshot_file_path");
+    expect(existsSync(dirname(path!))).toBe(false);
     expect(connection.callRequests[1]?.arguments).not.toHaveProperty("screenshot_out_file");
     expect(connection.callRequests[2]?.arguments["screenshot_out_file"]).toBe("D:\\workspace\\explicit.png");
+    await provider.closeAll();
+  });
+
+  it("discards a stale transport's capture before observing the window again", async () => {
+    const paths: string[] = [];
+    const first = new FakeConnection({ callTool: async (name, args) => {
+      if (name !== "get_window_state") return { structuredContent: { ok: true } };
+      const path = args["screenshot_out_file"] as string;
+      paths.push(path);
+      writeFileSync(path, "partial capture");
+      return { isError: true, content: [{ type: "text", text: "connection is closed" }] };
+    } });
+    const replacement = new FakeConnection({ callTool: async (name, args) => {
+      if (name === "get_window_state") paths.push(args["screenshot_out_file"] as string);
+      return { structuredContent: { ok: true } };
+    } });
+    const provider = new UndecoratedComputerToolProvider({ connectionFactory: connectionHarness([first, replacement]).factory });
+    try {
+      const fence = await provider.openSession("retried-window");
+      const result = await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2 });
+      expect(result.structuredContent).toMatchObject({ ok: true, snapshot_id: expect.any(String) });
+      expect(result.observationImage).toBeUndefined();
+      expect(new Set(paths).size).toBe(2);
+      expect(paths.map(path => existsSync(dirname(path)))).toEqual([false, false]);
+    } finally {
+      await provider.closeAll();
+    }
   });
 
   it("yields before sending another text chunk when the product input owner changes", async () => {
@@ -1311,23 +1360,21 @@ describe("public computer automation surface", () => {
         structuredContent: {
           ok: true,
           windows: [
-            {
-              pid: 7,
-              title: "Editor - Project",
-              process_name: "Editor",
-              workspace_root: "D:/workspace/project"
-            },
-            {
-              pid: 8,
-              title: "Terminal",
-              process_name: "Terminal",
-              workspace_root: "D:/workspace/other"
-            }
+            { pid: 7, title: "Editor - Project" },
+            { pid: 8, title: "Editor - Other Project" }
           ]
         }
       })
     });
+    const runtime = new ComputerRuntime({ platform: "win32", runner: { run: async () => ({
+      stdout: JSON.stringify([
+        { ProcessId: 7, Name: "Editor.exe", CommandLine: 'Editor.exe "D:\\workspace\\project\\main.txt"' },
+        { ProcessId: 8, Name: "Editor.exe", CommandLine: 'Editor.exe "D:\\workspace\\project-backup\\main.txt"' }
+      ]),
+      stderr: "", stdoutTruncated: false, stderrTruncated: false, exitCode: 0, signal: null
+    }) } });
     const provider = new UndecoratedComputerToolProvider({
+      runtime,
       connectionFactory: connectionHarness([connection]).factory,
       idFactory: () => "fence"
     });
@@ -1341,7 +1388,7 @@ describe("public computer automation surface", () => {
 
     expect(connection.callRequests[0]?.arguments).toEqual({});
     expect(result.structuredContent?.["windows"]).toEqual([
-      expect.objectContaining({ pid: 7, process_name: "Editor" })
+      expect.objectContaining({ pid: 7, process: expect.objectContaining({ name: "Editor.exe" }) })
     ]);
   });
 });

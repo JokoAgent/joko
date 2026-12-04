@@ -17,7 +17,7 @@ import {
   type ComputerToolProvider
 } from "@joko/tool-computer";
 import { WORKER_WORKSPACE_BINDING_KEY, type OperationalStore } from "@joko/store";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { CredentialManager } from "./credential-manager.js";
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
@@ -563,6 +563,28 @@ describe("ComputerToolBridgeProvider", () => {
     } finally {
       active.revoke();
       await router.dispose();
+      await bridge.close();
+    }
+  });
+
+  it("delivers a direct window capture with its reusable snapshot and owned image artifact", async () => {
+    const provider = new FakeComputerProvider(COMPUTER_PUBLIC_TOOLS);
+    const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "black" } }).png().toBuffer();
+    provider.observationImage = png;
+    provider.result = { structuredContent: { ok: true, snapshot_id: "ws-1-direct" } };
+    const blob = { id: "direct-window", sha256: createHash("sha256").update(png).digest("hex"), byteLength: png.length, mimeType: "image/png" };
+    const ingestBytes = vi.fn(async () => blob);
+    const bridge = createBridge(provider, () => true, WORKSPACE_ROOT, { ingestBytes });
+    try {
+      await bridge.prepare();
+      const result = await bridge.callTool("call_tool", { name: "get_window_state", args: { pid: 7, window_id: 2 } }, undefined, bridgeContext("session-7"));
+      expect(ingestBytes).toHaveBeenCalledExactlyOnceWith(png, expect.objectContaining({ mimeType: "image/png" }));
+      expect(textPayload(result)).toMatchObject({ ok: true, snapshot_id: "ws-1-direct", data: {
+        screenshot: { artifact_id: blob.id, mime_type: "image/png", width: 2, height: 2 }
+      } });
+      expect(result).toMatchObject({ isError: false, content: [{ type: "image", mimeType: "image/png", data: png.toString("base64") }, expect.anything()],
+        hostArtifacts: [{ blob }] });
+    } finally {
       await bridge.close();
     }
   });

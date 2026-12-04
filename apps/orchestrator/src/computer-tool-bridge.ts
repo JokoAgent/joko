@@ -200,12 +200,16 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
           assertWorkspaceCurrent(); assertInputCurrent(); return value;
         }, { ...(signal ? { signal } : {}), assertCurrent: assertWorkspaceCurrent });
       assertWorkspaceCurrent();
-      const observation = result.structuredContent?.["observation"];
-      if (image !== undefined && isRecord(observation) && observation["ok"] === true) {
+      const state = result.structuredContent;
+      const observation = state?.["observation"];
+      const actionObservation = isRecord(observation) && observation["ok"] === true ? observation : undefined;
+      const directScreenshot = call.name === "get_window_state" && result.isError !== true && typeof state?.["snapshot_id"] === "string";
+      if (image !== undefined && (directScreenshot || actionObservation !== undefined)) {
         const { original, content, width, height, preview } = image;
-        const withScreenshot = { ...result, structuredContent: { ...result.structuredContent,
-          observation: { ...observation, screenshot: { artifact_id: original.id, mime_type: original.mimeType,
-            width, height, ...(preview === undefined ? {} : { preview }) } } } };
+        const screenshot = { artifact_id: original.id, mime_type: original.mimeType,
+          width, height, ...(preview === undefined ? {} : { preview }) };
+        const withScreenshot = { ...result, structuredContent: { ...state,
+          ...(directScreenshot ? { screenshot } : { observation: { ...actionObservation, screenshot } }) } };
         const mapped = mapSelectedToolResult(call.name, withScreenshot, workspaceRoot);
         image = undefined;
         return { ...mapped, content: [content, ...mapped.content],

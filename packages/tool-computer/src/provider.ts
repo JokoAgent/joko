@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants as fileConstants, mkdirSync, promises as fileSystem, type Stats } from "node:fs";
+import { constants as fileConstants, promises as fileSystem, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -524,7 +524,7 @@ export class ComputerToolProvider {
     context: ComputerToolCallContext = {},
     followup?: FollowupObservation
   ): Promise<ComputerToolCallResult> {
-    const { workspaceRoot, assertInputCurrent, prepareObservationImage } = context;
+    const { workspaceRoot, assertInputCurrent } = context;
     if (name === "status" || name === "check_permissions") {
       const status = await this.#runtime.status({ signal });
       const payload = name === "status"
@@ -585,12 +585,15 @@ export class ComputerToolProvider {
     let inserted = 0;
     let refusedSecureInput = false;
     let dispatched = false;
+    const managedScreenshot = name === "get_window_state" && arguments_["include_screenshot"] !== false
+      && typeof arguments_["screenshot_out_file"] !== "string";
 
     let result: ComputerToolCallResult;
     try {
       result = await this.#withReconnect<ComputerToolCallResult>(entry, signal, async (connection, operationSignal) => {
         entry.driverTools ??= await this.#readToolCatalog(connection, operationSignal);
         if (this.#decorateCursor) await initializeCursorDecoration(entry, connection, name, operationSignal);
+        if (managedScreenshot) return this.#callManagedWindowScreenshot(entry, connection, arguments_, operationSignal, context);
         const dispatch = async (prepared: Record<string, unknown>): Promise<ComputerToolCallResult> => {
           if (observationArgs !== undefined || followup !== undefined && followup !== "automatic") {
             operationSignal.throwIfAborted();
@@ -659,6 +662,11 @@ export class ComputerToolProvider {
             : { handled: true, value: fallback };
         }
       });
+      if (managedScreenshot) {
+        signal?.throwIfAborted();
+        this.#assertCurrent(entry);
+        assertInputCurrent?.();
+      }
     } catch (error) {
       invalidateWindowObservation(entry, name, arguments_);
       if (observationArgs !== undefined && dispatched) invalidateWindowObservation(entry, "get_window_state", observationArgs);
@@ -693,7 +701,7 @@ export class ComputerToolProvider {
       if (payload === undefined) return result;
       if (payload["source"] === "win32_fallback") return result;
       const enriched = await this.#runtime.enrichWindows(payload, arguments_, { signal });
-      return filterListWindowsResult(replaceJsonResultPayload(result, enriched), arguments_);
+      return replaceJsonResultPayload(result, enriched);
     }
     if (name !== "get_window_state") {
       const payload = driverResultPayload(result);
@@ -713,22 +721,14 @@ export class ComputerToolProvider {
         entry.snapshots.invalidate(processId, windowId);
         return errorToolResult("OBSERVATION_UNAVAILABLE", {});
       }
-      const assertCurrent = () => {
-        signal?.throwIfAborted();
-        this.#assertCurrent(entry);
-        assertInputCurrent?.();
-      };
-      assertCurrent();
-      if (screenshot === undefined) return result;
-      const png = await readManagedWindowScreenshot(screenshot);
-      assertCurrent();
-      if (prepareObservationImage === undefined) return { ...result, observationImage: png };
-      await prepareObservationImage(png, assertCurrent);
-      assertCurrent();
-      return result;
+      return this.#attachWindowScreenshot(entry, result, screenshot, signal, context);
     }
-    if (payload !== undefined && (payload["degraded"] === true || payload["frame_valid"] === false ||
-        failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false))) {
+    if (payload === undefined || windowObservationMismatch(payload, processId, windowId)) {
+      entry.snapshots.invalidate(processId, windowId);
+      return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+    }
+    if (payload["degraded"] === true || payload["frame_valid"] === false ||
+        failedScreenshotObservation(payload, arguments_["include_screenshot"] !== false)) {
       entry.snapshots.invalidate(processId, windowId);
       return { ...result, isError: true };
     }
@@ -737,6 +737,51 @@ export class ComputerToolProvider {
       return result;
     }
     return this.#registerWindowObservation(entry, result, { ...arguments_, pid: processId, window_id: windowId });
+  }
+
+  async #callManagedWindowScreenshot(entry: SessionEntry, connection: ComputerMcpConnection, arguments_: Record<string, unknown>,
+    signal: AbortSignal, context: ComputerToolCallContext): Promise<ComputerToolCallResult> {
+    const screenshot = await createManagedWindowScreenshot();
+    try {
+      const prepared = prepareDriverArguments(entry, "get_window_state", { ...arguments_, screenshot_out_file: screenshot.path });
+      signal.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+      const original = await callDriverTool(connection, "get_window_state", prepared, signal);
+      const stale = staleToolResult(original);
+      if (stale !== undefined) throw new StaleTransportError(stale);
+      const payload = driverResultPayload(original);
+      if (payload === undefined) return original;
+      const { screenshot_file_path: reportedScreenshot, ...safePayload } = payload;
+      const result = Object.hasOwn(payload, "screenshot_file_path") ? replaceJsonResultPayload(original, safePayload) : original;
+      if (driverResultFailed(result) || payload["degraded"] === true || payload["frame_valid"] === false
+        || failedScreenshotObservation(payload, true)) return result;
+      const { pid, window_id: windowId } = arguments_;
+      if (typeof pid === "number" && typeof windowId === "number" && windowObservationMismatch(payload, pid, windowId)) {
+        return errorToolResult("OBSERVATION_UNAVAILABLE", {});
+      }
+      return await this.#attachWindowScreenshot(entry, result, screenshot, signal, context, typeof reportedScreenshot !== "string");
+    } finally {
+      await removeManagedWindowScreenshot(screenshot);
+    }
+  }
+
+  async #attachWindowScreenshot(entry: SessionEntry, result: ComputerToolCallResult, screenshot: ManagedWindowScreenshot | undefined,
+    signal: AbortSignal | undefined, context: ComputerToolCallContext, allowMissing = false): Promise<ComputerToolCallResult> {
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      this.#assertCurrent(entry);
+      context.assertInputCurrent?.();
+    };
+    assertCurrent();
+    if (screenshot === undefined) return result;
+    const png = await readManagedWindowScreenshot(screenshot, allowMissing);
+    assertCurrent();
+    if (png === undefined) return result;
+    if (context.prepareObservationImage === undefined) return { ...result, observationImage: png };
+    await context.prepareObservationImage(png, assertCurrent);
+    assertCurrent();
+    return result;
   }
 
   #registerWindowObservation(entry: SessionEntry, result: ComputerToolCallResult, args: WindowObservationArguments): ComputerToolCallResult {
@@ -1559,13 +1604,6 @@ function driverDispatchArguments(
 ): Record<string, unknown> {
   const prepared = { ...arguments_ };
   delete prepared["snapshot_id"];
-  if (
-    name === "get_window_state"
-    && prepared["include_screenshot"] !== false
-    && typeof prepared["screenshot_out_file"] !== "string"
-  ) {
-    prepared["screenshot_out_file"] = defaultScreenshotOutputPath(prepared["window_id"]);
-  }
   if (name === "list_windows") {
     delete prepared["query"];
     delete prepared["workspace_root"];
@@ -1630,25 +1668,22 @@ function prepareDriverArguments(entry: SessionEntry, name: ComputerPublicToolNam
   return prepared;
 }
 
-function defaultScreenshotOutputPath(windowId: unknown): string {
-  const directory = join(tmpdir(), "joko-computer-automation");
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const target = typeof windowId === "number" ? String(windowId) : "window";
-  return join(directory, `get_window_state-${target}-${Date.now()}-${randomUUID().slice(0, 8)}.png`);
-}
-
 async function createManagedWindowScreenshot(): Promise<ManagedWindowScreenshot> {
   const directory = await fileSystem.mkdtemp(join(await fileSystem.realpath(tmpdir()), "joko-computer-observation-"));
   const directoryInfo = await fileSystem.lstat(directory);
   return { directory, directoryInfo, path: join(directory, "window.png") };
 }
 
-async function readManagedWindowScreenshot(output: ManagedWindowScreenshot): Promise<Uint8Array> {
+async function readManagedWindowScreenshot(output: ManagedWindowScreenshot, allowMissing: boolean): Promise<Uint8Array | undefined> {
   const maximumBytes = 32 * 1024 * 1024;
   const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const unavailable = () => new Error("The requested window screenshot is unavailable.");
   if (!await isManagedScreenshotDirectory(output)) throw unavailable();
-  const before = await fileSystem.lstat(output.path);
+  const before = await fileSystem.lstat(output.path).catch((error: NodeJS.ErrnoException) => {
+    if (allowMissing && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (before === undefined) return undefined;
   if (!before.isFile() || before.nlink !== 1 || before.size <= pngSignature.length || before.size > maximumBytes
     || await fileSystem.realpath(output.path) !== output.path) throw unavailable();
   const flags = fileConstants.O_RDONLY | (process.platform === "win32" ? 0 : fileConstants.O_NOFOLLOW | fileConstants.O_NONBLOCK);
@@ -1695,11 +1730,14 @@ function windowObservationScope(args: Readonly<Record<string, unknown>>): Comput
     ...(typeof max_elements === "number" ? { max_elements } : {}), ...(typeof max_depth === "number" ? { max_depth } : {}) };
 }
 
-function failedActionObservation(payload: Record<string, unknown>, pid: number, windowId: number, screenshot: boolean): boolean {
+function windowObservationMismatch(payload: Record<string, unknown>, pid: number, windowId: number): boolean {
   const window = isRecord(payload["window"]) ? payload["window"] : undefined;
-  if ([payload["pid"], window?.["pid"]].some(value => typeof value === "number" && value !== pid)
-    || [payload["window_id"], window?.["window_id"], window?.["id"]].some(value => typeof value === "number" && value !== windowId)) return true;
-  if (screenshot) return failedScreenshotObservation(payload, true);
+  return [payload["pid"], window?.["pid"]].some(value => typeof value === "number" && value !== pid)
+    || [payload["window_id"], window?.["window_id"], window?.["id"]].some(value => typeof value === "number" && value !== windowId);
+}
+
+function failedActionObservation(payload: Record<string, unknown>, pid: number, windowId: number, screenshot: boolean): boolean {
+  if (windowObservationMismatch(payload, pid, windowId) || screenshot && failedScreenshotObservation(payload, true)) return true;
   const hasElements = Array.isArray(payload["elements"]) && payload["elements"].length > 0;
   const hasTree = typeof payload["tree_markdown"] === "string" && payload["tree_markdown"].trim() !== "";
   return payload["frame_valid"] === false || payload["degraded"] === true && !hasElements && !hasTree;
@@ -1707,7 +1745,7 @@ function failedActionObservation(payload: Record<string, unknown>, pid: number, 
 
 function failedScreenshotObservation(payload: Record<string, unknown>, requested: boolean): boolean {
   const error = payload["screenshot_error"];
-  return (error !== undefined && error !== null) || (requested && payload["screenshot_frame_valid"] === false);
+  return (error !== undefined && error !== null && error !== false && error !== "") || (requested && payload["screenshot_frame_valid"] === false);
 }
 
 function invalidateWindowObservation(
@@ -1728,7 +1766,8 @@ function staleSnapshotResult(
   name: ComputerPublicToolName,
   arguments_: Readonly<Record<string, unknown>>
 ): ComputerToolCallResult | undefined {
-  if (!ELEMENT_ACTION_TOOLS.has(name) || (typeof arguments_["element_index"] !== "number" && typeof arguments_["element_token"] !== "string")) return undefined;
+  if (!ELEMENT_ACTION_TOOLS.has(name) || (typeof arguments_["element_index"] !== "number"
+    && typeof arguments_["element_token"] !== "string" && typeof arguments_["snapshot_id"] !== "string")) return undefined;
   const token = arguments_["element_token"];
   const element = typeof token === "string" ? entry.snapshots.element(token) : undefined;
   const snapshotId = arguments_["snapshot_id"] ?? element?.snapshotId;
@@ -1750,7 +1789,7 @@ function staleSnapshotResult(
     snapshot_id: snapshotId,
     reason: verdict.reason,
     ...(verdict.latestSnapshotId === undefined ? {} : { latest_snapshot_id: verdict.latestSnapshotId }),
-    hint: "The element_index comes from a window snapshot that is no longer the latest observation of this window, so the target element may have moved or changed. Call get_window_state again for this pid/window_id, then retry with the fresh snapshot_id and element_index."
+    hint: "This snapshot is no longer usable for the requested window. Call get_window_state again for this pid/window_id and retry using the fresh observation."
   });
 }
 
@@ -1897,53 +1936,6 @@ function stampSnapshotId(result: ComputerToolCallResult, snapshotId: string, sna
   return { ...result, content, structuredContent: stamped };
 }
 
-function filterListWindowsResult(
-  result: ComputerToolCallResult,
-  arguments_: Readonly<Record<string, unknown>>
-): ComputerToolCallResult {
-  const processName = normalizedWindowFilter(arguments_["process_name"]);
-  const query = normalizedWindowFilter(arguments_["query"]);
-  const workspaceRoot = typeof arguments_["workspace_root"] === "string"
-    ? arguments_["workspace_root"].replaceAll("\\", "/").replace(/\/$/u, "").toLowerCase()
-    : undefined;
-  if (processName === undefined && query === undefined && workspaceRoot === undefined) return result;
-  const payload = driverResultPayload(result);
-  if (payload === undefined) return result;
-  const directWindows = Array.isArray(payload["windows"]) ? payload["windows"] : undefined;
-  const data = isRecord(payload["data"]) ? payload["data"] : undefined;
-  const nestedWindows = Array.isArray(data?.["windows"]) ? data["windows"] : undefined;
-  const windows = directWindows ?? nestedWindows;
-  if (windows === undefined) return result;
-  const filtered = windows.filter((window) => {
-    if (!isRecord(window)) return false;
-    const processText = [
-      window["process_name"],
-      window["processName"],
-      window["app_name"],
-      window["application_name"]
-    ].filter((value): value is string => typeof value === "string").join(" ").toLowerCase();
-    if (processName !== undefined && !processText.includes(processName)) return false;
-    const searchable = JSON.stringify(window).toLowerCase();
-    if (query !== undefined && !searchable.includes(query)) return false;
-    if (workspaceRoot !== undefined) {
-      const workspaceValues = [
-        window["workspace_root"],
-        window["workspaceRoot"],
-        window["cwd"],
-        window["executable_path"],
-        window["executablePath"]
-      ].filter((value): value is string => typeof value === "string")
-        .map((value) => value.replaceAll("\\", "/").toLowerCase());
-      if (!workspaceValues.some((value) => value === workspaceRoot || value.startsWith(`${workspaceRoot}/`))) return false;
-    }
-    return true;
-  });
-  const filteredPayload = directWindows === undefined
-    ? { ...payload, data: { ...data, windows: filtered } }
-    : { ...payload, windows: filtered };
-  return replaceJsonResultPayload(result, filteredPayload);
-}
-
 function replaceJsonResultPayload(
   result: ComputerToolCallResult,
   payload: Readonly<Record<string, unknown>>
@@ -1963,10 +1955,6 @@ function replaceJsonResultPayload(
       })
     : [];
   return { ...result, content, structuredContent: payload };
-}
-
-function normalizedWindowFilter(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value.trim().toLowerCase() : undefined;
 }
 
 async function endDriverSessionQuietly(entry: SessionEntry, signal?: AbortSignal): Promise<void> {
