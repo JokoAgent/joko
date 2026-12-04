@@ -1,17 +1,18 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { createClient, Code, ConnectError } from "@connectrpc/connect";
 import { createConnectTransport, endpointOrigin, parseTrustedNodeInvitation } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
 import type { BlobRef, TargetDescriptor } from "@joko/core";
-import { operationBodyHash, type ConnectionRecord, type OperationalStore } from "@joko/store";
+import { isTargetDeleted, operationBodyHash, type ConnectionRecord, type OperationalStore, type SettingRecord } from "@joko/store";
 import { TaskCopyRepositoryRootError } from "@joko/worktree";
 import type { ArtifactStore } from "./artifact-store.js";
 import { isLoopbackHost, isPrivateLanHttpOrigin } from "./config.js";
 import type { ConnectionManager } from "./connection-manager.js";
 import type { ImportPortableSessionResult, SessionHost } from "./session-host.js";
+import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { packageTaskCopyLayout, taskCopyWorkerName, taskCopyWorkspaceName, unpackTaskCopyLayout,
   type CopiedGoal, type CopiedWorker, type StagedTaskCopyWorker } from "./task-copy-group.js";
 import { captureTaskCopyWorkspace, restoreTaskCopyWorkspace, type TaskCopyWorkspaceSummary } from "./task-copy-workspace.js";
@@ -51,6 +52,10 @@ interface DestinationCopy {
   readonly package: BlobRef; readonly workspace: TaskCopyWorkspaceSummary;
   readonly goal?: Omit<CopiedGoal, "workers"> & { readonly workers: readonly DestinationCopyWorker[] };
   readonly directories: readonly { readonly path: string; readonly device: string; readonly inode: string }[];
+  readonly targetRevisions?: Readonly<Record<string, string>>;
+  readonly parent?: { readonly id: string; readonly revision: string };
+  readonly expiresAt?: number;
+  readonly retiringAt?: number;
 }
 interface DestinationCopyWorker extends CopiedWorker { readonly targetId: string; readonly operationId: string; readonly package: BlobRef }
 interface SourceRequest { readonly operationId: string; readonly sessionId: string; readonly generation: number; readonly destinationServerId: string }
@@ -65,12 +70,22 @@ export class TaskCopyHost {
   readonly #preparations = new Map<string, { readonly binding: string; readonly promise: Promise<PreparedTaskCopy> }>();
   readonly #receiving = new Map<string, { readonly binding: string; readonly promise: Promise<TaskCopyReceipt> }>();
   readonly #stop = new AbortController();
+  #cleanupTimer: NodeJS.Timeout | undefined;
+  #cleanup: Promise<void> | undefined;
 
   constructor(private readonly options: {
     readonly store: OperationalStore; readonly host: SessionHost; readonly connections: ConnectionManager;
     readonly artifacts: ArtifactStore; readonly dataDirectory: string; readonly serverId: string;
     readonly applicationVersion: string; readonly allowInsecureLoopback: boolean; readonly allowInsecureLan: boolean;
   }) {}
+
+  startMaintenance(): void {
+    if (this.#cleanupTimer !== undefined || this.#stop.signal.aborted) return;
+    const sweep = () => { void this.reconcileAbandonedCopies().catch(() => undefined); };
+    this.#cleanupTimer = setInterval(sweep, 60_000);
+    this.#cleanupTimer.unref();
+    sweep();
+  }
 
   prepare(input: SourceRequest, owner: ConnectionRecord, signal: AbortSignal): Promise<PreparedTaskCopy> {
     if (!uuid.test(input.operationId) || !checkedId.test(input.sessionId) || !checkedId.test(input.destinationServerId)
@@ -82,12 +97,29 @@ export class TaskCopyHost {
     const existing = this.#preparations.get(key);
     if (existing) {
       if (existing.binding !== binding) throw conflict();
-      return existing.promise;
+      return this.#awaitPreparation(existing.promise, owner, signal);
     }
     if (this.#preparations.size >= MAXIMUM_ACTIVE_TRANSFERS) throw new ConnectError("The node is currently preparing too many task copies.", Code.ResourceExhausted);
-    const promise = this.#prepare(input, owner, signal).catch(error => { this.#preparations.delete(key); throw error; });
+    const promise = this.#prepare(input, owner).catch(error => {
+      if (this.#preparations.get(key)?.promise === promise) this.#preparations.delete(key);
+      throw error;
+    });
     this.#preparations.set(key, { binding, promise });
-    return promise;
+    return this.#awaitPreparation(promise, owner, signal);
+  }
+
+  async #awaitPreparation(promise: Promise<PreparedTaskCopy>, owner: ConnectionRecord, signal: AbortSignal): Promise<PreparedTaskCopy> {
+    let cancel!: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      if (signal.aborted) cancel(); else signal.addEventListener("abort", cancel, { once: true });
+    });
+    try {
+      const grant = await Promise.race([promise, cancelled]);
+      this.#fence(owner, signal);
+      if (this.#transfers.get(grant.transferId)?.grant !== grant) throw new ConnectError("The task copy read grant has expired.", Code.FailedPrecondition);
+      return grant;
+    } finally { signal.removeEventListener("abort", cancel); }
   }
 
   async *read(input: { readonly transferId: string; readonly operationId: string; readonly destinationServerId: string;
@@ -168,22 +200,120 @@ export class TaskCopyHost {
 
   async close(): Promise<void> {
     this.#stop.abort();
+    clearInterval(this.#cleanupTimer);
+    this.#cleanupTimer = undefined;
     const transfers = [...this.#transfers.values()];
     for (const transfer of transfers) this.#retire(transfer);
-    await Promise.allSettled([...this.#preparations.values(), ...this.#receiving.values()].map(value => value.promise));
+    await Promise.allSettled([this.#cleanup, ...[...this.#preparations.values(), ...this.#receiving.values()].map(value => value.promise)]);
   }
 
-  async #prepare(input: SourceRequest, owner: ConnectionRecord, requestSignal: AbortSignal): Promise<PreparedTaskCopy> {
+  reconcileAbandonedCopies(): Promise<void> {
+    if (this.#cleanup !== undefined) return this.#cleanup;
+    const sweep = Promise.resolve().then(async () => {
+      const { store } = this.options;
+      for (const row of store.listSettings("target")) {
+        this.#stop.signal.throwIfAborted();
+        if (row.key !== TARGET_SETTING) continue;
+        await this.#retireDestination(row as SettingRecord<DestinationCopy>).catch(() => undefined);
+      }
+    }).finally(() => { if (this.#cleanup === sweep) this.#cleanup = undefined; });
+    return this.#cleanup = sweep;
+  }
+
+  async #retireDestination(row: SettingRecord<DestinationCopy>): Promise<void> {
+    const { store, host } = this.options;
+    let copy = row.value;
+    if (!uuid.test(copy.operationId) || row.scopeId !== taskCopyTargetId(copy.operationId) || copy.targetId !== row.scopeId
+      || this.#receiving.has(copy.operationId) || store.findOperation(copy.operationId) !== undefined) return;
+    if (copy.retiringAt === undefined && (copy.expiresAt ?? row.updatedAt + UNTIL_IMPORTED_MS) > Date.now()
+      && store.getConnection(copy.connectionId).state === "active") {
+      if (copy.parent === undefined) return;
+      const parent = store.getTarget(copy.parent.id);
+      if (!isTargetDeleted(parent) && parent.descriptor.trusted && parent.revision.toString() === copy.parent.revision) return;
+    }
+    const workers = copy.goal?.workers ?? [];
+    const targetIds = [copy.targetId, ...workers.map(worker => worker.targetId)];
+    const targetRevisions = copy.targetRevisions ?? Object.fromEntries(targetIds.map(id => [id, row.revision.toString()]));
+    const originalTargets = () => {
+      const current = store.findSetting<DestinationCopy>("target", copy.targetId, TARGET_SETTING);
+      if (!current || current.value.bindingHash !== copy.bindingHash || this.#receiving.has(copy.operationId)
+        || store.findOperation(copy.operationId) !== undefined) throw conflict();
+      const targets = targetIds.map(id => store.getTarget(id));
+      for (const target of targets) {
+        const { id, workspaceRoot, trusted, remoteWorkspace } = target.descriptor;
+        const metadata = target.metadata as Record<string, unknown> | null;
+        if (!metadata || metadata["taskCopy"] !== true || metadata["workspaceId"] !== `${id}-workspace` || trusted || remoteWorkspace
+          || !copy.directories.some(directory => directory.path === workspaceRoot)
+          || (isTargetDeleted(target) ? metadata["taskCopyRetirement"] !== copy.operationId : target.revision.toString() !== targetRevisions[id])) {
+          throw conflict();
+        }
+      }
+      if (store.listTargets().some(target => !targetIds.includes(target.descriptor.id) && !isTargetDeleted(target)
+        && copy.directories.some(directory => isWithin(directory.path, target.descriptor.workspaceRoot)))) throw conflict();
+      return targets;
+    };
+    const sessions = workers.flatMap((worker, index) => {
+      if (worker.targetId !== `${copy.targetId}-worker-${index}` || worker.operationId !== `${copy.operationId}:worker:${index}`) throw conflict();
+      const operation = store.findOperation<ImportPortableSessionResult>(worker.operationId);
+      if (operation === undefined) return [];
+      const body = operation.body as { targetId?: string; taskCopy?: { kind?: string }; package?: { id?: string } } | undefined;
+      const session = operation.response && store.findSession(operation.response.sessionId)?.descriptor;
+      if (operation.status !== "completed" || operation.kind !== "import_portable_session" || operation.connectionId !== copy.connectionId
+        || body?.targetId !== worker.targetId || body.taskCopy?.kind !== "worker" || body.package?.id !== worker.package.id
+        || !session?.hidden || session.targetId !== worker.targetId || session.worktree !== undefined
+        || store.findCollaborationWorkerBySession(session.id) !== undefined) throw conflict();
+      return [session];
+    });
+    store.transaction(() => {
+      originalTargets();
+      if (targetIds.some(targetId => store.listSessions({ targetId, includeArchived: true }).some(item => !sessions.some(session => item.descriptor.id === session.id)))) throw conflict();
+      if (copy.retiringAt === undefined) {
+        copy = { ...copy, targetRevisions, retiringAt: Date.now() };
+        store.setSetting("target", copy.targetId, TARGET_SETTING, copy);
+      }
+    });
+    for (const session of sessions) {
+      this.#stop.signal.throwIfAborted();
+      originalTargets();
+      const operationId = `${copy.operationId}:retire:${session.id}`;
+      const existing = store.findSessionLifecycleCleanup(operationId);
+      if (existing?.state === "completed") continue;
+      await assertCopyDirectories(copy.directories, () => { this.#stop.signal.throwIfAborted(); originalTargets(); });
+      const cleanup = existing ?? store.prepareSessionLifecycleCleanup({ operationId, sessionId: session.id, disposition: "delete" });
+      await advanceSessionLifecycleCleanup({ store, sessionHost: host }, cleanup);
+      store.finalizeSessionLifecycleCleanup({ operationId });
+    }
+    store.transaction(() => {
+      for (const target of originalTargets()) {
+        if (store.listSessions({ targetId: target.descriptor.id, includeArchived: true }).length !== 0) throw conflict();
+        if (!isTargetDeleted(target)) store.upsertTarget(target.descriptor, { ...(target.metadata as object),
+          state: "archived", deletedAt: copy.retiringAt, taskCopyRetirement: copy.operationId });
+      }
+    });
+    for (const directory of copy.directories) {
+      this.#stop.signal.throwIfAborted();
+      if (!await removePrivateDirectory({ path: directory.path, identity: { dev: BigInt(directory.device), ino: BigInt(directory.inode) } }, originalTargets)) {
+        throw conflict();
+      }
+    }
+    originalTargets();
+    this.#releaseStaging([copy.package.id, ...workers.map(worker => worker.package.id)]);
+    store.deleteSetting("target", copy.targetId, TARGET_SETTING);
+  }
+
+  async #prepare(input: SourceRequest, owner: ConnectionRecord): Promise<PreparedTaskCopy> {
     const capture = this.options.host.captureTaskCopySource(input.sessionId, input.generation);
     const stop = new AbortController();
     const revoke = this.options.connections.onRevoked(owner.id, () => stop.abort());
-    const signal = AbortSignal.any([requestSignal, this.#stop.signal, stop.signal, AbortSignal.timeout(CAPTURE_TTL_MS)]);
+    const signal = AbortSignal.any([this.#stop.signal, stop.signal, AbortSignal.timeout(CAPTURE_TTL_MS)]);
     const check = () => { this.#fence(owner, signal); capture.assertCurrent(); };
     let directory: PrivateDirectory | undefined;
+    const stagedPackages = new Set<string>();
     let published = false;
     try {
       capture.assertWorkspaceIdle();
       directory = await createPrivateDirectory(await this.#scratchRoot(), "source-");
+      const layout = await createPrivateDirectory(directory.path, "layout-");
       const maximum = this.options.artifacts.maximumBlobBytes;
       let remaining = maximum;
       const workspaceIndexes = new Map<string, number>();
@@ -197,11 +327,13 @@ export class TaskCopyHost {
         if (workspace === undefined) {
           workspace = workspaceIndexes.size;
           workspaceIndexes.set(root, workspace);
-          const stage = await createPrivateDirectory(directory.path, "workspace-");
-          const snapshot = await captureTaskCopyWorkspace({ root, stage: stage.path, excludedRoots: capture.excludedRoots(member.root),
-            maximumBytes: remaining, signal, assertCurrent: check });
-          remaining -= snapshot.uncompressedBytes;
-          await rename(snapshot.archive, join(directory.path, taskCopyWorkspaceName(workspace)));
+          const stage = await createPrivateDirectory(layout.path, "workspace-");
+          try {
+            const snapshot = await captureTaskCopyWorkspace({ root, stage: stage.path, excludedRoots: capture.excludedRoots(member.root),
+              maximumBytes: remaining, signal, assertCurrent: check });
+            remaining -= snapshot.uncompressedBytes;
+            await rename(snapshot.archive, join(layout.path, taskCopyWorkspaceName(workspace)));
+          } finally { await removePrivateDirectory(stage); }
         }
         memberWorkspaces.push(workspace);
       }
@@ -209,6 +341,7 @@ export class TaskCopyHost {
         capture.assertWorkspaceIdle();
         const history = await this.options.host.exportPortableSession({ sessionId: member.sessionId, taskCopyRoot: member.root,
           applicationVersion: this.options.applicationVersion, expiresAt: Date.now() + CAPTURE_TTL_MS + TRANSFER_TTL_MS }, check);
+        stagedPackages.add(history.artifact.id);
         if (history.fidelity === "product_only" || history.missingMediaCount !== 0) {
           throw new ConnectError("This Backend could not prepare the complete native task history.", Code.FailedPrecondition);
         }
@@ -216,13 +349,18 @@ export class TaskCopyHost {
         remaining -= history.artifact.byteLength;
         if (remaining < 0) throw new ConnectError("The workspace and worker histories exceed the task copy limit.", Code.ResourceExhausted);
         const data = await this.options.artifacts.readBlob(history.artifact);
-        await writeFile(join(directory.path, taskCopyWorkerName(index - 1)), data.data, { flag: "wx", mode: 0o600, signal });
+        await writeFile(join(layout.path, taskCopyWorkerName(index - 1)), data.data, { flag: "wx", mode: 0o600, signal });
+        this.#releaseStaging([history.artifact.id]);
+        stagedPackages.delete(history.artifact.id);
         workers.push({ ...capture.workers[index - 1]!.values, workspace: memberWorkspaces[index]! });
       }
       if (exported === undefined) throw invalidGrant();
       capture.assertWorkspaceIdle();
-      const archive = await packageTaskCopyLayout(directory.path, { format: 1, workspaces: workspaceIndexes.size,
+      const assembled = await packageTaskCopyLayout(layout.path, { format: 1, workspaces: workspaceIndexes.size,
         goal: capture.goal === undefined ? undefined : { ...capture.goal, workers } });
+      const archive = join(directory.path, "copy.tar");
+      await rename(assembled, archive);
+      await removePrivateDirectory(layout);
       const workspaceArchive = await digestFile(archive, maximum, check);
       check();
       const grant: PreparedTaskCopy = Object.freeze({ transferId: randomUUID(), secret: randomBytes(32), operationId: input.operationId,
@@ -241,7 +379,11 @@ export class TaskCopyHost {
       if (error instanceof TaskCopyRepositoryRootError) throw new ConnectError(error.message, Code.FailedPrecondition);
       throw error;
     } finally {
-      if (!published) { revoke(); if (directory) await removePrivateDirectory(directory); }
+      if (!published) {
+        revoke();
+        try { this.#releaseStaging([...stagedPackages]); }
+        finally { if (directory) await removePrivateDirectory(directory); }
+      }
     }
   }
 
@@ -250,7 +392,14 @@ export class TaskCopyHost {
     this.#transfers.delete(lease.grant.transferId);
     this.#preparations.delete(`${lease.owner.id}:${lease.grant.operationId}`);
     clearTimeout(lease.timer); lease.revoke(); lease.stop.abort();
+    this.#releaseStaging([lease.package.id]);
     void removePrivateDirectory(lease.directory).catch(() => undefined);
+  }
+
+  #releaseStaging(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    try { this.options.store.releaseArtifactStaging(ids); }
+    catch { /* The original expiry still bounds the unadopted artifact. */ }
   }
 
   #fence(owner: ConnectionRecord, signal?: AbortSignal): void {
@@ -278,29 +427,30 @@ export class TaskCopyHost {
     const check = () => this.#fence(owner, signal);
     let stage: PrivateDirectory | undefined;
     const destinations: PrivateDirectory[] = [];
+    const stagedPackages: string[] = [];
     let ready = false;
     try {
       check();
       let prepared = store.findSetting<DestinationCopy>("target", targetId, TARGET_SETTING)?.value;
       if (prepared !== undefined && (prepared.connectionId !== owner.id || prepared.bindingHash !== binding
-        || prepared.operationId !== grant.operationId || prepared.targetId !== targetId)) throw conflict();
+        || prepared.operationId !== grant.operationId || prepared.targetId !== targetId || prepared.retiringAt !== undefined)) throw conflict();
       const receipt = this.receipt(grant.operationId, owner);
       if (receipt) return receipt;
+      const checkParent = () => {
+        check();
+        if (!input.parentTarget) return undefined;
+        const parent = store.getTarget(input.parentTarget.id);
+        if (parent.revision !== input.parentTarget.revision || parent.descriptor.remoteWorkspace || parent.descriptor.managed
+          || !parent.descriptor.trusted || isTargetDeleted(parent)) {
+          throw new ConnectError("The approved destination project changed or is unavailable.", Code.FailedPrecondition);
+        }
+        return parent.descriptor.workspaceRoot;
+      };
+      const parent = checkParent();
+      this.#assertBackend(input.backendId, grant.backendId);
       if (!prepared) {
         if (grant.expiresAt <= Date.now()) throw new ConnectError("The source task copy grant expired.", Code.FailedPrecondition);
         if (store.findOperation(grant.operationId) !== undefined || store.listTargets().some(item => item.descriptor.id === targetId)) throw conflict();
-        this.#assertBackend(input.backendId, grant.backendId);
-        const checkParent = () => {
-          check();
-          if (!input.parentTarget) return undefined;
-          const parent = store.getTarget(input.parentTarget.id);
-          if (parent.revision !== input.parentTarget.revision || parent.descriptor.remoteWorkspace || parent.descriptor.managed
-            || !parent.descriptor.trusted || (parent.metadata as { readonly deletedAt?: unknown })?.deletedAt !== undefined) {
-            throw new ConnectError("The approved destination project changed or is unavailable.", Code.FailedPrecondition);
-          }
-          return parent.descriptor.workspaceRoot;
-        };
-        const parent = checkParent();
         const canonicalParent = parent === undefined
           ? await privatePath(await realpath(this.options.dataDirectory), grant.managed ? "managed-workspaces" : "copied-projects")
           : await realpath(parent);
@@ -349,12 +499,14 @@ export class TaskCopyHost {
         const targets = [target];
         const workers: DestinationCopyWorker[] = [];
         const blob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent, grant.sessionPackage);
+        stagedPackages.push(blob.id);
         for (const [index, worker] of (layout.goal?.workers ?? []).entries()) {
           const workerTargetId = `${targetId}-worker-${index}`;
           targets.push({ id: workerTargetId, backendId: chosenWorkerBackend[index]!, displayName: `${layout.goal!.title} · ${worker.label}`,
             workspaceRoot: destinations[worker.workspace]!.path, managed: parent === undefined && worker.managed, trusted: false });
           const packagePath = join(stage.path, taskCopyWorkerName(index));
           const packageBlob = await ingestTaskCopyPackage(artifacts, packagePath, signal, checkParent);
+          stagedPackages.push(packageBlob.id);
           workers.push({ ...worker, targetId: workerTargetId, operationId: `${grant.operationId}:worker:${index}`, package: packageBlob });
         }
         for (const item of targets) { await host.validateTarget(item); checkParent(); }
@@ -366,31 +518,39 @@ export class TaskCopyHost {
         store.transaction(current => {
           checkParent();
           if (current.findSetting("target", targetId, TARGET_SETTING) || current.findOperation(grant.operationId)) throw conflict();
+          const targetRevisions: Record<string, string> = {};
           for (const item of targets) {
             if (current.listTargets().some(target => target.descriptor.id === item.id)) throw conflict();
-            current.upsertTarget(item, { workspaceId: `${item.id}-workspace`, taskCopy: true });
+            targetRevisions[item.id] = current.upsertTarget(item, { workspaceId: `${item.id}-workspace`, taskCopy: true }).revision.toString();
           }
+          prepared = { ...prepared!, targetRevisions, expiresAt: Date.now() + UNTIL_IMPORTED_MS,
+            ...(input.parentTarget === undefined ? {} : { parent: { id: input.parentTarget.id, revision: input.parentTarget.revision.toString() } }) };
           current.setSetting("target", targetId, TARGET_SETTING, prepared);
         });
         ready = true;
       }
-      check();
-      await assertCopyDirectories(prepared.directories, check);
+      await assertCopyDirectories(prepared.directories, checkParent);
       const members: StagedTaskCopyWorker[] = [];
       for (const worker of prepared.goal?.workers ?? []) {
+        checkParent();
         const imported = await host.importPortableSession({ operationId: worker.operationId, connection: owner, targetId: worker.targetId,
           package: worker.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false,
-          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: check });
+          taskCopy: { kind: "worker" }, assertTaskCopyCurrent: checkParent });
         members.push({ ...worker, sessionId: imported.value.sessionId });
       }
+      checkParent();
       const imported = await host.importPortableSession({ operationId: grant.operationId, connection: owner, targetId,
-        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: check,
+        package: prepared.package, fastMode: false, permissionMode: "ask", planMode: false, overwrite: false, assertTaskCopyCurrent: checkParent,
         taskCopy: prepared.goal === undefined ? undefined : { kind: "lead", goal: { ...prepared.goal, workers: members } } });
+      this.#releaseStaging([prepared.package.id, ...(prepared.goal?.workers ?? []).map(worker => worker.package.id)]);
       return { operationId: grant.operationId, targetId, task: imported.value, workspace: prepared.workspace };
     } finally {
       revoke();
       if (stage) await removePrivateDirectory(stage).catch(() => undefined);
-      if (!ready) await Promise.allSettled(destinations.map(removePrivateDirectory));
+      if (!ready) {
+        this.#releaseStaging(stagedPackages);
+        await Promise.allSettled(destinations.map(removePrivateDirectory));
+      }
     }
   }
 
@@ -425,6 +585,10 @@ export class TaskCopyHost {
 }
 
 function taskCopyTargetId(operationId: string): string { return `task-copy-${operationId}`; }
+function isWithin(root: string, candidate: string): boolean {
+  const child = relative(root, candidate);
+  return child !== ".." && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
 function conflict(): ConnectError { return new ConnectError("The original task copy identity changed.", Code.Aborted); }
 function invalidGrant(): ConnectError { return new ConnectError("The task copy grant or its contents are invalid.", Code.InvalidArgument); }
 
@@ -464,15 +628,18 @@ async function createPrivateDirectory(root: string, prefix: string): Promise<Pri
   return { path, identity: await lstat(path, { bigint: true }) };
 }
 
-async function removePrivateDirectory(directory: PrivateDirectory): Promise<void> {
+async function removePrivateDirectory(directory: { readonly path: string; readonly identity: Pick<BigIntStats, "dev" | "ino"> },
+  assertCurrent?: () => unknown): Promise<boolean> {
   const info = await lstat(directory.path, { bigint: true }).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   });
-  if (info?.isDirectory() && !info.isSymbolicLink() && info.dev === directory.identity.dev && info.ino === directory.identity.ino
-    && relative(directory.path, await realpath(directory.path)) === "") {
-    await rm(directory.path, { recursive: true, force: true, maxRetries: 3 });
-  }
+  if (info === undefined) return true;
+  if (!info.isDirectory() || info.isSymbolicLink() || info.dev !== directory.identity.dev || info.ino !== directory.identity.ino
+    || relative(directory.path, await realpath(directory.path)) !== "") return false;
+  assertCurrent?.();
+  await rm(directory.path, { recursive: true, force: true, maxRetries: 3 });
+  return true;
 }
 
 async function digestFile(path: string, maximum: number, check: () => void): Promise<PreparedTaskCopyPart> {

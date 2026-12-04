@@ -95,7 +95,7 @@ export async function restoreTaskCopyRepository(root: string, bundle: string, re
   }
   if (branch !== null) await git(["check-ref-format", branch], root, control);
   await git(["init", "--template=", `--object-format=${objectFormat}`], root, control);
-  await git(["-c", "protocol.file.allow=always", "fetch", "--no-tags", "--no-write-fetch-head", bundle, `${bundleRef}:${bundleRef}`], root, control);
+  await git(["-c", "protocol.file.allow=always", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-write-fetch-head", bundle, `${bundleRef}:${bundleRef}`], root, control);
   const trees = (await git(["rev-parse", `${bundleRef}^`, `${bundleRef}^{tree}`], root, control)).trim().split(/\r?\n/u);
   if (trees.length !== 2 || trees[0] !== head || trees[1] !== indexTree) throw new Error("The copied Git bundle differs from its manifest.");
   if (branch === null) await git(["update-ref", "--no-deref", "HEAD", head], root, control);
