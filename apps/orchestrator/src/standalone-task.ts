@@ -18,7 +18,7 @@ import type { StandalonePiModelRoute } from "./standalone-pi-model-routes.js";
 import { inspectStandaloneTurns, readStandaloneTurns, standaloneInputParts, standaloneProjectContext } from "./standalone-input.js";
 import { frozenTrialDefinition } from "./standalone-evaluation.js";
 import { standaloneRunUsage } from "./standalone-run-usage.js";
-import { standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage, type FrozenStandaloneTurn } from "./standalone-trial-retry.js";
+import { standaloneExecutionClass, standaloneExternalReward, standaloneGradedOutcome, standaloneRetryLineage, type FrozenStandaloneTurn } from "./standalone-trial-retry.js";
 import { ownsStandaloneResponse, standaloneNativeIdentity, standaloneOperatorIdentity, standaloneRecoveredDispatch,
   type StandaloneResponseOwner, type StandaloneSessionScope } from "./standalone-native-identity.js";
 import { approveStandaloneProjectSkills, standaloneProjectSkillReceipt } from "./standalone-project-skills.js";
@@ -317,6 +317,19 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     (await sessions.listSessionResources({ sessionId }, { ...options, signal })).resources, sessionId, created.value.nativeBinding.runtimeGeneration);
   const outcomes: StandaloneTurn[] = [];
   let status = "completed";
+  let dispatchStopped = false;
+  const stopDispatch = async () => {
+    if (dispatchStopped) return;
+    const cleanup = AbortSignal.timeout(5_000);
+    const { queueControl } = await createClient(contract.QueueService, transport).getQueueControl({ sessionId }, { ...options, signal: cleanup });
+    if (!queueControl?.version?.revision || queueControl.sessionId !== sessionId) throw new Error("The stopped Session's queue could not be confirmed.");
+    if (queueControl.dispatchState !== contract.QueueDispatchState.PAUSED) {
+      await submit({ preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_CONTROL, id: sessionId },
+        expectedRevision: queueControl.version.revision, expectedGeneration: queueControl.version.generation }],
+        payload: { case: "pauseQueue", value: { sessionId, reason: "Standalone execution ended." } } }, cleanup);
+    }
+    dispatchStopped = true;
+  };
   for (const turn of input.turns) {
     if (signal.aborted) { status = "interrupted"; break; }
     const parts = frozenParts[outcomes.length] ?? await standaloneInputParts(workspace, application.config.workspace.id, turn, input.maximumBytes, { ...options, signal });
@@ -337,6 +350,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
       resolvePermission: promptTools.size ? (run, wait) => resolveStandaloneMcpPermission(connection, { sessionId, backendId, targetId }, run,
         promptTools, input.askMcp, wait, input.redact ?? redactSecrets) : undefined,
       continuation: runId => application.sessionHost.readAutomaticRunContinuation(sessionId, runId),
+      stopDispatch,
       abortRun: async runId => { await submit({ payload: { case: "abortRun", value: { runId } } }, AbortSignal.timeout(5_000)); }
     });
     for (const run of [outcome, ...outcome.continuations ?? []]) {
@@ -349,16 +363,7 @@ export async function executeStandaloneTask(application: OrchestratorApplication
     if (status !== "completed") break;
   }
   // Fence subsequent dispatch while the live SessionHost can still project the original Session's timeline.
-  if (status === "interrupted" || status === "timed-out") {
-    const cleanup = AbortSignal.timeout(5_000);
-    const { queueControl } = await createClient(contract.QueueService, transport).getQueueControl({ sessionId }, { ...options, signal: cleanup });
-    if (!queueControl?.version?.revision || queueControl.sessionId !== sessionId) throw new Error("The stopped Session's queue could not be confirmed.");
-    if (queueControl.dispatchState !== contract.QueueDispatchState.PAUSED) {
-      await submit({ preconditions: [{ entity: { kind: contract.EntityKind.QUEUE_CONTROL, id: sessionId },
-        expectedRevision: queueControl.version.revision, expectedGeneration: queueControl.version.generation }],
-        payload: { case: "pauseQueue", value: { sessionId, reason: "Standalone execution ended." } } }, cleanup);
-    }
-  }
+  if (status === "interrupted" || status === "timed-out") await stopDispatch();
   const scope = { sessionId, backendId, targetId };
   const { turns: results, traceTruncated, trace } = await exportStandaloneTimeline(scope, outcomes,
     beforeCursor => sessions.listSessionTimeline({ sessionId, limit: 64, beforeCursor }, options), encode);
@@ -382,12 +387,14 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
   host: { readRun: (id: string, signal: AbortSignal) => Promise<contract.Run | undefined>;
     readPlanReview?: ((run: contract.Run, signal: AbortSignal) => Promise<StandalonePlanReview | undefined>) | undefined;
     resolvePermission?: (run: contract.Run, signal: AbortSignal) => Promise<boolean | undefined>;
-    continuation: (id: string) => { pending: boolean; child?: { runId: string; id: string } }; abortRun: (id: string) => Promise<void> }): Promise<StandaloneTurn> {
+    continuation: (id: string) => { pending: boolean; child?: { runId: string; id: string } };
+    stopDispatch?: () => Promise<void>; abortRun: (id: string) => Promise<void> }): Promise<StandaloneTurn> {
   const wait = timeout === null ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   const chain: StandaloneRunReceipt[] = [];
   let { runId, queueItemId } = original;
   let run: contract.Run | undefined;
   let planReview: StandalonePlanReview | undefined;
+  let stoppedEarly = false;
   let state: string;
   const receipt = (state: string): StandaloneRunReceipt => ({ runId, queueItemId, state,
     ...(run?.activeAttemptId ? { attemptId: run.activeAttemptId } : {}),
@@ -431,9 +438,27 @@ export async function waitForStandaloneTurn(sessionId: string, original: { runId
     }
   } catch (error) {
     if (!wait.aborted) throw error;
+    stoppedEarly = true;
     state = signal.aborted && wait.reason === signal.reason ? "interrupted" : "timed-out";
   } finally {
-    if (!run || !stoppedRunStates.has(run.state)) await host.abortRun(runId).catch(() => undefined);
+    try {
+      if (stoppedEarly) await host.stopDispatch?.();
+    } finally {
+      if (!run || !stoppedRunStates.has(run.state)) await host.abortRun(runId).catch(() => undefined);
+    }
+  }
+  if (stoppedEarly) {
+    const cleanup = AbortSignal.timeout(5_000);
+    while (!cleanup.aborted) {
+      const settled = await host.readRun(runId, cleanup).catch(() => undefined);
+      if (!settled || settled.runId !== runId || settled.sessionId !== sessionId) break;
+      run = settled;
+      if (stoppedRunStates.has(settled.state) || settled.state === contract.RunState.DISPATCH_UNKNOWN) break;
+      await delay(50, undefined, { signal: cleanup }).catch(() => undefined);
+    }
+    if (run?.state === contract.RunState.FAILED && standaloneExecutionClass("failed", run.error?.code) === "ERRORED_INFRA") {
+      state = "failed";
+    }
   }
   const last = receipt(state), first = chain.shift();
   return first ? { ...first, state, sourceState: first.state, continuations: [...chain, last] } : last;
