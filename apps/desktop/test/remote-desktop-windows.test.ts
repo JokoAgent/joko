@@ -26,7 +26,7 @@ describe("Windows authorized service boundary", () => {
     await host.configure(true);
     expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-install", String(process.pid), "--development"], 130_000);
     await host.configure(false);
-    expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-uninstall"], 130_000);
+    expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-uninstall", String(process.pid), "--development"], 130_000);
   });
   it("keeps only bounded typed setup diagnostics through failure and clears them after confirmed setup", async () => {
     const execute = vi.fn(async () => "missing\n");
@@ -66,7 +66,7 @@ describe("Windows authorized service boundary", () => {
     await host.configure(true);
     expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-install", String(process.pid)], 130_000);
     await host.configure(false);
-    expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-uninstall"], 130_000);
+    expect(native.execute).toHaveBeenCalledWith("protected-host.exe", ["--elevate-uninstall", String(process.pid)], 130_000);
   });
   it("cancellation after a late native open joins worker close and exposes only finite errors", async () => {
     const opening = deferred<DesktopRemoteDesktopWindowsConnection>(); const closed = deferred<void>();

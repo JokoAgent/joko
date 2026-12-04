@@ -252,6 +252,12 @@ fn powershell_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+fn append_protected_path_check(script: &mut String) {
+    script.push_str(" $trusted=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464');");
+    script.push_str(" $writeMask=[System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership;");
+    script.push_str(" function Test-Protected([string]$Path) { $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop; if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }; $acl=$item.GetAccessControl(); if ($trusted -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }; foreach ($rule in $acl.Access) { if ($rule.AccessControlType -ne 'Allow' -or (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)) { continue }; $sid=$rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; if (($trusted -notcontains $sid) -and (($rule.FileSystemRights -band $writeMask) -ne 0)) { return $false } }; return $true };");
+}
+
 fn powershell_script(
     source: &std::path::Path,
     bootstrap: &std::path::Path,
@@ -259,7 +265,6 @@ fn powershell_script(
     input_hash: &str,
     trusted_main: Option<&std::path::Path>,
     child_args: &[String],
-    remove_staging: bool,
 ) -> String {
     let args = child_args.to_vec();
     let source_expr = "('\"' + $source + '\"')";
@@ -275,7 +280,7 @@ fn powershell_script(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let mut script = String::from("$ErrorActionPreference='Stop'; $source=");
+    let mut script = String::from("$ErrorActionPreference='Stop'; $env:PSModulePath=Join-Path $PSHOME 'Modules'; $source=");
     script.push_str(&powershell_literal(&source.to_string_lossy()));
     script.push_str("; $bootstrap=");
     script.push_str(&powershell_literal(&bootstrap.to_string_lossy()));
@@ -292,17 +297,12 @@ fn powershell_script(
         script.push_str("; function Get-Signer([string]$Path) { $sig=Get-AuthenticodeSignature -LiteralPath $Path; if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate) { return $null }; return $sig.SignerCertificate.Thumbprint.ToUpperInvariant() }; $mainSigner=Get-Signer $main; if ($null -eq $mainSigner) { exit 1 }; if ((Get-Signer $source) -ne $mainSigner -or (Get-Signer $inputPath) -ne $mainSigner) { exit 1 };");
     }
     script.push_str("; $bootstrapDir=Split-Path -Parent $bootstrap; $stagingRoot=Split-Path -Parent $bootstrapDir; $programFiles=Split-Path -Parent $stagingRoot;");
-    script.push_str(" $trusted=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464');");
-    script.push_str(" $writeMask=[System.Security.AccessControl.FileSystemRights]::Write -bor [System.Security.AccessControl.FileSystemRights]::WriteData -bor [System.Security.AccessControl.FileSystemRights]::AppendData -bor [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor [System.Security.AccessControl.FileSystemRights]::Delete -bor [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor [System.Security.AccessControl.FileSystemRights]::TakeOwnership;");
-    script.push_str(" function Test-Protected([string]$Path) { $item=Get-Item -LiteralPath $Path -Force -ErrorAction Stop; if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }; $acl=$item.GetAccessControl(); if ($trusted -notcontains $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value) { return $false }; foreach ($rule in $acl.Access) { if ($rule.AccessControlType -ne 'Allow' -or (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)) { continue }; $sid=$rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; if (($trusted -notcontains $sid) -and (($rule.FileSystemRights -band $writeMask) -ne 0)) { return $false } }; return $true };");
+    append_protected_path_check(&mut script);
     script.push_str(" if (-not (Test-Path -LiteralPath $programFiles) -or -not (Test-Protected $programFiles)) { exit 1 };");
     script.push_str(" foreach ($dir in @($stagingRoot,$bootstrapDir)) { if (Test-Path -LiteralPath $dir) { if (-not (Test-Protected $dir)) { exit 1 } } else { New-Item -ItemType Directory -Path $dir -Force | Out-Null }; $security=New-Object System.Security.AccessControl.DirectorySecurity; $security.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)'); Set-Acl -LiteralPath $dir -AclObject $security; if (-not (Test-Protected $dir)) { exit 1 } };");
     script.push_str(" if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) { exit 1 }; if ((Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedInputHash) { exit 1 }; $existingBootstrap=Get-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue; if ($null -ne $existingBootstrap) { if (-not (Test-Protected $bootstrap)) { exit 1 } }; Copy-Item -LiteralPath $source -Destination $bootstrap -Force; if (-not (Test-Protected $bootstrap)) { exit 1 }; if ((Get-FileHash -LiteralPath $bootstrap -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) { exit 1 }; $child=Start-Process -FilePath $bootstrap -ArgumentList @(");
     script.push_str(&args);
     script.push_str(") -Wait -PassThru -WindowStyle Hidden;");
-    if remove_staging {
-        script.push_str(" if ($child.ExitCode -eq 0) { Remove-Item -LiteralPath $bootstrapDir -Recurse -Force -ErrorAction Stop };");
-    }
     script.push_str(" exit $child.ExitCode");
     script
 }
@@ -325,6 +325,7 @@ pub fn elevate(
     trusted_main: Option<&std::path::Path>,
 ) -> Staged<()> {
     let source = std::env::current_exe().stage(Step::ElevateLaunch)?;
+    let _main_lock = trusted_main.map(read_lock).transpose().stage(Step::ClientIdentity)?;
     let _source_lock = read_lock(&source).stage(Step::ElevateLaunch)?;
     let _input_lock =
         read_lock(&source.with_file_name(crate::naming::INPUT_EXE)).stage(Step::ElevateLaunch)?;
@@ -337,16 +338,8 @@ pub fn elevate(
     let input_hash = format!("{input_hash:x}");
     let mut child_args = child_args.to_vec();
     child_args.insert(1, source.to_string_lossy().into_owned());
-    if child_args
-        .first()
-        .is_some_and(|arg| arg == "--install-from")
-    {
-        child_args.insert(2, source_hash.clone());
-        child_args.insert(3, input_hash.clone());
-    }
-    let remove_staging = child_args
-        .first()
-        .is_some_and(|arg| arg == "--uninstall-from");
+    child_args.insert(2, source_hash.clone());
+    child_args.insert(3, input_hash.clone());
     let script = powershell_script(
         &source,
         &installation.bootstrap(),
@@ -354,14 +347,85 @@ pub fn elevate(
         &input_hash,
         trusted_main,
         &child_args,
-        remove_staging,
     );
+    run_elevated_powershell(&script)
+}
+
+fn powershell_uninstall_script(
+    scm: &std::path::Path,
+    staged: &std::path::Path,
+    service_name: &str,
+    legacy_service_name: &str,
+) -> String {
+    let mut script = format!(
+        "$ErrorActionPreference='Stop'; $env:PSModulePath=Join-Path $PSHOME 'Modules'; $sc={}; $staged={}; $names=@({},{});",
+        powershell_literal(&scm.to_string_lossy()),
+        powershell_literal(&staged.to_string_lossy()),
+        powershell_literal(service_name),
+        powershell_literal(legacy_service_name),
+    );
+    // Keep the original service process handle until it has actually exited.
+    // No executable or script in the user installation participates in elevation.
+    script.push_str(r#"
+foreach ($name in ($names | Select-Object -Unique)) {
+  $original = Get-CimInstance -ClassName Win32_Service -Filter ("Name='" + $name + "'")
+  if ($null -eq $original) { continue }
+  $process = $null
+  if ($original.ProcessId) {
+    try { $process = [Diagnostics.Process]::GetProcessById([int]$original.ProcessId); $null = $process.Handle }
+    catch [ArgumentException] { $process = $null }
+  }
+  try {
+    & $sc stop $name | Out-Null
+    if ($LASTEXITCODE -eq 1060) { continue }
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1062) { exit 1 }
+    $controller = Get-Service -Name $name
+    $controller.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(20))
+    if ($null -ne $process -and -not $process.WaitForExit(5000)) { exit 1 }
+    & $sc delete $name | Out-Null
+    if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1060 -and $LASTEXITCODE -ne 1072) { exit 1 }
+  } finally { if ($null -ne $process) { $process.Dispose() } }
+}
+"#);
+    append_protected_path_check(&mut script);
+    script.push_str(r#"
+if (Test-Path -LiteralPath $staged) {
+  $stagingRoot = Split-Path -Parent $staged
+  $programFiles = Split-Path -Parent $stagingRoot
+  foreach ($directory in @($programFiles, $stagingRoot, $staged)) {
+    if (-not (Test-Protected $directory)) { exit 1 }
+  }
+  foreach ($name in @('joko-windows-remote-desktop-host.exe','joko-windows-remote-desktop-input.exe','joko-windows-remote-desktop-bootstrap.exe','install.txt')) {
+    $path = Join-Path $staged $name
+    if (Test-Path -LiteralPath $path) {
+      if (-not (Test-Protected $path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 1 }
+      Remove-Item -LiteralPath $path -Force
+    }
+  }
+  if (-not (Get-ChildItem -LiteralPath $staged -Force | Select-Object -First 1)) { [IO.Directory]::Delete($staged) }
+}
+exit 0
+"#);
+    script
+}
+
+pub fn elevate_staged_uninstall(installation: &Installation) -> Staged<()> {
+    let legacy = crate::legacy_service_name().stage(Step::Args)?;
+    let scm = system_file("sc.exe").stage(Step::ElevateLaunch)?;
+    let script =
+        powershell_uninstall_script(&scm, &installation.staged, &installation.service(), &legacy);
+    run_elevated_powershell(&script)
+}
+
+fn run_elevated_powershell(script: &str) -> Staged<()> {
     let powershell_path =
         system_file("WindowsPowerShell\\v1.0\\powershell.exe").stage(Step::ElevateLaunch)?;
     let executable = wide(&powershell_path.to_string_lossy());
+    let directory = powershell_path.parent().ok_or(Failure::new(Step::ElevateLaunch, 0))?;
+    let directory = wide(&directory.to_string_lossy());
     let parameters = wide(&format!(
         "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
-        encode_powershell(&script)
+        encode_powershell(script)
     ));
     let verb = wide("runas");
     let mut info: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
@@ -370,6 +434,7 @@ pub fn elevate(
     info.lpVerb = verb.as_ptr();
     info.lpFile = executable.as_ptr();
     info.lpParameters = parameters.as_ptr();
+    info.lpDirectory = directory.as_ptr();
     info.nShow = SW_HIDE;
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
         return Err(Failure::new(Step::ElevateLaunch, last_error()));
@@ -1112,9 +1177,29 @@ mod bootstrap_tests {
             "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
             Some(Path::new(r"C:\Program Files\Joko\Joko.exe")),
             &args,
-            false,
         );
-        let encoded = encode_powershell(&script);
+        assert!(script.find("Get-AuthenticodeSignature").unwrap() < script.find("Copy-Item").unwrap());
+        assert_powershell_parses(&script);
+    }
+
+    #[test]
+    fn elevated_uninstall_is_limited_to_system_service_control_and_protected_files() {
+        let script = powershell_uninstall_script(
+            Path::new(r"C:\Windows\System32\sc.exe"),
+            Path::new(r"C:\Program Files\Joko Remote Desktop\0123456789abcdef0123456789abcdef"),
+            "JokoRemoteDesktop-0123456789abcdef0123456789abcdef",
+            "JokoRemoteDesktop-fedcba9876543210",
+        );
+        assert!(script.contains(r"C:\Windows\System32\sc.exe"));
+        assert!(script.contains("$process.WaitForExit(5000)"));
+        assert!(script.contains("Test-Protected $path"));
+        assert!(!script.contains("Copy-Item"));
+        assert!(!script.contains("Start-Process"));
+        assert_powershell_parses(&script);
+    }
+
+    fn assert_powershell_parses(script: &str) {
+        let encoded = encode_powershell(script);
         let command = format!(
             "[void][ScriptBlock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('{}'))); exit 0",
             encoded

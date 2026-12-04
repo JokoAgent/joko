@@ -78,8 +78,11 @@ export class DesktopRemoteDesktopWindowsHost {
     try {
       await this.releasePending();
       const paths = await this.#runtime.resolve();
-      await this.#runtime.execute(paths.service,
-        enabled ? ["--elevate-install", String(process.pid), ...(this.#runtime.packaged ? [] : ["--development"])] : ["--elevate-uninstall"], 130_000);
+      await this.#runtime.execute(paths.service, [
+        enabled ? "--elevate-install" : "--elevate-uninstall",
+        String(process.pid),
+        ...(this.#runtime.packaged ? [] : ["--development"])
+      ], 130_000);
       if (enabled && await this.readSupport() !== "ready") throw unavailable();
       if (!enabled) this.#diagnostic = undefined;
     } catch (error) {
