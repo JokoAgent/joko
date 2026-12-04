@@ -731,7 +731,7 @@ jobs:
           src/remote-pi-broker-source.test.ts src/remote-pi-process.test.ts
           src/remote-workspace-service.test.ts src/workspace-service.git-review.test.ts src/workspace-search.test.ts src/workspace-change-set.test.ts src/scheduler.test.ts
           src/remote-skill-input-system.test.ts src/remote-terminal-runtime.test.ts src/skill-market-manager.test.ts src/skill-market-sync-manager.test.ts src/skill-publication-manager.test.ts
-          src/session-lifecycle.test.ts src/session-task-activity.test.ts src/session-worktree-coordinator.test.ts
+          src/session-lifecycle.test.ts src/connect-services.task-activity.test.ts src/session-task-activity.test.ts src/session-worktree-coordinator.test.ts
           src/voice-conversation/dashscope-voices.test.ts src/voice-conversation/manager.test.ts
           src/workspace-html-snapshot.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/service.log"
       - uses: actions/upload-artifact@v4

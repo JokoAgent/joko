@@ -390,6 +390,7 @@ export class ConnectionManager {
           { connectionId, predecessorConnectionId: null, state: "committed" },
           this.#now()
         );
+        store.afterCommit(() => this.taskActivity.refreshConnection(confirmed.id));
         return confirmed;
       });
     } catch {
