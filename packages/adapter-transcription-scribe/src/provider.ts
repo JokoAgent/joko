@@ -11,6 +11,7 @@ import {
 
 const PCM_BYTES_PER_MS = 32;
 const REPLAY_BYTES = 60_000 * PCM_BYTES_PER_MS;
+const INITIAL_REPLAY_BYTES = 32 * 1024;
 const MESSAGE_BYTES = 256 * 1024;
 const TRANSCRIPT_CHARACTERS = 200_000;
 const SOCKET_BUFFER_BYTES = 4 * 1024 * 1024;
@@ -59,7 +60,8 @@ export class ScribeTranscriptionProvider implements AsrProvider {
   #pongTimer: ReturnType<typeof setTimeout> | undefined;
   #locale: string | undefined;
   #totals = { bytes: 0, durationMs: 0 };
-  #replay: Buffer | undefined = Buffer.alloc(REPLAY_BYTES);
+  #replay: Buffer | undefined;
+  #replayEnabled = true;
   #replayLength = 0;
   #connectionText = "";
   #stable = "";
@@ -139,7 +141,7 @@ export class ScribeTranscriptionProvider implements AsrProvider {
 
   recover(): Promise<void> {
     if (this.#recoveryTask !== undefined) return this.#recoveryTask;
-    if (this.#state === "stopped" || this.#state === "idle" || this.#replay === undefined || this.#recoveries >= 3) {
+    if (this.#state === "stopped" || this.#state === "idle" || !this.#replayEnabled || this.#recoveries >= 3) {
       return Promise.reject(new ScribeTranscriptionError("network"));
     }
     this.#recoveries += 1;
@@ -168,12 +170,9 @@ export class ScribeTranscriptionProvider implements AsrProvider {
     this.#state = "stopped";
     this.#retire(new ScribeTranscriptionError("stopped"));
     this.#apiKey = undefined;
-    this.#replay?.fill(0);
-    this.#replay = undefined;
-    this.#replayLength = 0;
+    this.#disableReplay();
     this.#stable = "";
     this.#connectionText = "";
-    this.#boundaries.length = 0;
     this.#listeners.clear();
   }
 
@@ -226,7 +225,7 @@ export class ScribeTranscriptionProvider implements AsrProvider {
         const wasReady = this.#state === "ready";
         this.#state = "disconnected";
         this.#retire(new ScribeTranscriptionError("network"));
-        if (wasReady) this.#emit({ type: "disconnected", recoverable: this.#replay !== undefined });
+        if (wasReady) this.#emit({ type: "disconnected", recoverable: this.#replayEnabled });
       });
       socket.on("pong", () => {
         if (!current()) return;
@@ -249,7 +248,7 @@ export class ScribeTranscriptionProvider implements AsrProvider {
             }
             this.#state = "ready";
             if (replay) {
-              if (this.#replay === undefined) throw new ScribeTranscriptionError("protocol");
+              if (!this.#replayEnabled) throw new ScribeTranscriptionError("protocol");
               this.#queueReplay();
             }
             this.#pump();
@@ -326,10 +325,11 @@ export class ScribeTranscriptionProvider implements AsrProvider {
   }
 
   #queueReplay(): void {
-    const replay = this.#replay!;
     this.#clearPending();
     const base = this.#ackedCaptureBytes;
     this.#recoveryTargetBytes = base + this.#replayLength;
+    const replay = this.#replay;
+    if (replay === undefined) return;
     let offset = base;
     // Retain explicit boundaries, including a commit whose receipt was lost.
     // No later segment was sent before that receipt, so replay is serial too.
@@ -384,7 +384,7 @@ export class ScribeTranscriptionProvider implements AsrProvider {
     const paddingBytes = replayPaddingBytes ?? Math.max(0, MINIMUM_SEGMENT_BYTES - this.#segmentBytes);
     if (this.#segmentBytes + paddingBytes > MAXIMUM_SEGMENT_BYTES) { this.#fail("protocol"); return; }
     const boundary: CommitBoundary = { captureEnd: this.#sentCaptureBytes, voiced: this.#segmentVoiced, paddingBytes };
-    if (this.#replay !== undefined && !this.#boundaries.some((item) => item.captureEnd === boundary.captureEnd)) this.#boundaries.push(boundary);
+    if (this.#replayEnabled && !this.#boundaries.some((item) => item.captureEnd === boundary.captureEnd)) this.#boundaries.push(boundary);
     const generation = this.#generation;
     const commit: PendingCommit = { ...boundary, timer: setTimeout(() => {
       if (this.#generation === generation && this.#commit === commit) this.#fail("timeout");
@@ -398,16 +398,27 @@ export class ScribeTranscriptionProvider implements AsrProvider {
   }
 
   #remember(audio: Buffer): void {
-    if (this.#replay === undefined) return;
-    if (this.#replayLength + audio.byteLength > REPLAY_BYTES) {
-      this.#replay.fill(0);
-      this.#replay = undefined;
-      this.#replayLength = 0;
-      this.#boundaries.length = 0;
-      return;
+    if (!this.#replayEnabled) return;
+    const required = this.#replayLength + audio.byteLength;
+    if (required > REPLAY_BYTES) { this.#disableReplay(); return; }
+    const previous = this.#replay;
+    if (previous === undefined || previous.byteLength < required) {
+      const capacity = Math.min(REPLAY_BYTES, Math.max(required, INITIAL_REPLAY_BYTES, (previous?.byteLength ?? 0) * 2));
+      const next = Buffer.alloc(capacity);
+      previous?.copy(next, 0, 0, this.#replayLength);
+      previous?.fill(0, 0, this.#replayLength);
+      this.#replay = next;
     }
-    audio.copy(this.#replay, this.#replayLength);
-    this.#replayLength += audio.byteLength;
+    audio.copy(this.#replay!, this.#replayLength);
+    this.#replayLength = required;
+  }
+
+  #disableReplay(): void {
+    this.#replayEnabled = false;
+    this.#replay?.fill(0, 0, this.#replayLength);
+    this.#replay = undefined;
+    this.#replayLength = 0;
+    this.#boundaries.length = 0;
   }
 
   #sendAudio(audio: Buffer, commit: boolean): boolean {
@@ -457,7 +468,7 @@ export class ScribeTranscriptionProvider implements AsrProvider {
     if (active) {
       const category: AsrErrorCategory = code === "authentication" ? "authentication" : code === "quota" ? "quota"
         : code === "network" || code === "timeout" || code === "route" ? "transport" : "protocol";
-      this.#emit({ type: "error", category, recoverable: category === "transport" && this.#replay !== undefined });
+      this.#emit({ type: "error", category, recoverable: category === "transport" && this.#replayEnabled });
     }
   }
 

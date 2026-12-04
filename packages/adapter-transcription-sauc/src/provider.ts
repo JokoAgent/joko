@@ -7,6 +7,7 @@ import { audioFrame, configurationFrame, MAXIMUM_MESSAGE_BYTES, serverMessage, t
 const PCM_BYTES_PER_MS = 32;
 const PACKET_MS = 200;
 const PACKET_BYTES = PACKET_MS * PCM_BYTES_PER_MS;
+const INITIAL_CAPTURE_BYTES = 32 * 1024;
 const MAXIMUM_SOCKET_BYTES = 4 * 1024 * 1024;
 const RESOURCES = new Set(["volc.bigasr.sauc.duration", "volc.bigasr.sauc.concurrent", "volc.seedasr.sauc.duration", "volc.seedasr.sauc.concurrent"]);
 const MODE_PATHS = { asyncTwoPass: "/api/v3/sauc/bigmodel_async", bidirectional: "/api/v3/sauc/bigmodel",
@@ -111,8 +112,15 @@ export class SaucTranscriptionProvider implements AsrProvider {
       }
       // A single private owner serves capture, pending send, and full recovery.
       // The view aliases the caller only during this synchronous copy.
-      this.#capture ??= Buffer.alloc(MAXIMUM_AUDIO_BYTES);
-      this.#capture.set(new Uint8Array(chunk.data), this.#captureBytes);
+      const previous = this.#capture;
+      if (previous === undefined || previous.byteLength < totals.bytes) {
+        const capacity = Math.min(MAXIMUM_AUDIO_BYTES, Math.max(totals.bytes, INITIAL_CAPTURE_BYTES, (previous?.byteLength ?? 0) * 2));
+        const next = Buffer.alloc(capacity);
+        previous?.copy(next, 0, 0, this.#captureBytes);
+        previous?.fill(0, 0, this.#captureBytes);
+        this.#capture = next;
+      }
+      this.#capture!.set(new Uint8Array(chunk.data), this.#captureBytes);
       this.#captureBytes = totals.bytes;
       this.#totals = totals;
       this.#pump();
@@ -372,7 +380,7 @@ export class SaucTranscriptionProvider implements AsrProvider {
     socket?.terminate();
   }
   #clearCapture(): void {
-    this.#capture?.fill(0);
+    this.#capture?.fill(0, 0, this.#captureBytes);
     this.#capture = undefined;
     this.#captureBytes = 0;
   }

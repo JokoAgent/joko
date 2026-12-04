@@ -60,6 +60,29 @@ async function roundTrip(socket: WebSocket): Promise<void> {
 }
 
 describe("Scribe realtime protocol", () => {
+  it("allocates replay storage only after capture and wipes it on stop", async () => {
+    const route = await fixture(socket => ready(socket));
+    const allocate = Buffer.alloc;
+    const buffers: Buffer[] = [];
+    const allocation = vi.spyOn(Buffer, "alloc").mockImplementation((size, fill, encoding) => {
+      const buffer = allocate(size, fill, encoding);
+      if (size >= 32 * 1024) buffers.push(buffer);
+      return buffer;
+    });
+    try {
+      const { instance } = provider(route);
+      await expect(probeScribeTranscriptionRoute(route)).resolves.toEqual({ ok: true });
+      await instance.start({ runId: "capture", mimeType: "audio/pcm" });
+      expect(buffers).toHaveLength(0);
+      instance.appendAudio(audio(100));
+      expect(buffers).toHaveLength(1);
+      expect(buffers[0]!.length).toBeLessThan(60_000 * 32);
+      expect(buffers[0]![0]).toBe(1);
+      await instance.stop();
+      expect(buffers[0]!.every(byte => byte === 0)).toBe(true);
+    } finally { allocation.mockRestore(); }
+  });
+
   it("waits for the negotiated session, streams mutable tails, and commits short audio once on stop", async () => {
     let socket!: WebSocket;
     let request!: IncomingMessage;
