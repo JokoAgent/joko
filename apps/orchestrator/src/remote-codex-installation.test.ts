@@ -1,4 +1,8 @@
-import { EventEmitter } from "node:events";
+import { spawn } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import type { RemoteProcessHandle, RemoteProcessStartRequest, RemoteProcessTransportPort } from "@joko/remote-ssh";
 import { describe, expect, it } from "vitest";
@@ -7,11 +11,14 @@ import {
   REMOTE_CODEX_BINARY_SUFFIX,
   REMOTE_CODEX_EXPECTED_VERSION,
   REMOTE_CODEX_EXPECTED_VERSION_OUTPUT,
+  REMOTE_CODEX_PROFILE_SUFFIX,
+  REMOTE_CODEX_SENTINEL_SUFFIX,
   installRemoteCodex,
   probeRemoteCodexInstallation,
   uninstallRemoteCodex
 } from "./remote-codex-installation.js";
 import { LOCAL_CODEX_RUNTIME_ASSETS, codexPackageDownloadUrl } from "./local-codex-runtime.js";
+import { mkdtemp } from "./test-paths.js";
 
 describe("remote Codex installation", () => {
   it("requires the Joko sentinel, managed standalone layout, and exact fixed version", async () => {
@@ -74,6 +81,41 @@ describe("remote Codex installation", () => {
     expect(script).toContain("rm -f \"$sentinel\"");
     expect(script).not.toContain("rm -rf \"$profile\"");
     expect(script).not.toMatch(/kill|pkill/u);
+  });
+
+  it.runIf(process.platform !== "win32")("uses canonical HOME and retires a dead legacy install owner during uninstall", async () => {
+    const home = await realpath(await mkdtemp(join(tmpdir(), "joko-codex-install-owner-")));
+    const profile = join(home, REMOTE_CODEX_PROFILE_SUFFIX);
+    const sentinel = join(home, REMOTE_CODEX_SENTINEL_SUFFIX);
+    const packageRoot = dirname(dirname(join(home, REMOTE_CODEX_BINARY_SUFFIX)));
+    const lock = join(profile, ".joko-install-lock");
+    const processes: RemoteProcessTransportPort = {
+      open: async request => spawn(request.executable, [...request.args], {
+        cwd: request.cwd, env: { ...process.env, HOME: `${home}/` }, stdio: "pipe"
+      })
+    };
+    try {
+      for (const directory of ["bin", "codex-path", "codex-resources"]) await mkdir(join(packageRoot, directory), { recursive: true, mode: 0o700 });
+      for (const entry of ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"]) {
+        await writeFile(join(packageRoot, entry), `#!/bin/sh\nprintf '%s\\n' '${REMOTE_CODEX_EXPECTED_VERSION_OUTPUT}'\n`, { mode: 0o700 });
+      }
+      await writeFile(join(packageRoot, "codex-package.json"), "{}", { mode: 0o600 });
+      await writeFile(sentinel, `joko-codex-runtime-v1:${REMOTE_CODEX_EXPECTED_VERSION}\n`, { mode: 0o600 });
+      await expect(probeRemoteCodexInstallation(processes, home, () => undefined)).resolves.toMatchObject({ state: "ready", profileRoot: profile });
+
+      await mkdir(lock, { mode: 0o700 });
+      await writeFile(join(lock, "pid"), `${process.pid}\n`, { mode: 0o600 });
+      await expect(uninstallRemoteCodex(processes, () => undefined)).rejects.toMatchObject({ code: "busy" });
+      expect(await readFile(sentinel, "utf8")).toContain(REMOTE_CODEX_EXPECTED_VERSION);
+
+      const previousOwner = spawn("/bin/sh", ["-c", "exit 0"]);
+      await once(previousOwner, "exit");
+      expect(previousOwner.pid).toBeDefined();
+      await writeFile(join(lock, "pid"), `${previousOwner.pid}\n`, { mode: 0o600 });
+      await expect(uninstallRemoteCodex(processes, () => undefined)).resolves.toMatchObject({ state: "not_installed", profileRoot: profile });
+      await expect(readFile(sentinel)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(packageRoot, "codex-package.json"), "utf8")).toBe("{}");
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 });
 
