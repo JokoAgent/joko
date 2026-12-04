@@ -1,7 +1,8 @@
+use hidapi::BusType;
 use serde_json::{json, Value};
 
-pub fn matches(vendor: u16, product: u16, page: u16, usage: u16) -> bool {
-    (vendor, product, page, usage) == (0x303a, 0x8360, 0xff00, 1)
+pub fn matches(vendor: u16, product: u16, page: u16, usage: u16, bus: BusType) -> bool {
+    matches!(bus, BusType::Usb) && (vendor, product, page, usage) == (0x303a, 0x8360, 0xff00, 1)
 }
 /// Public Codex-compatible framing: report 6, message type 2, up to 61 UTF-8 bytes.
 pub fn encode(message: &Value) -> Vec<[u8; 64]> {
@@ -246,10 +247,13 @@ mod tests {
     }
     #[test]
     fn selects_only_micro_primary_collection_without_usb_interface_assumptions() {
-        assert!(matches(0x303a, 0x8360, 0xff00, 1));
-        assert!(!matches(0x303a, 0x8360, 0xff70, 1));
-        assert!(!matches(0x303a, 0x8360, 1, 6));
-        assert!(!matches(0x303a, 0x9999, 0xff00, 1));
+        assert!(matches(0x303a, 0x8360, 0xff00, 1, BusType::Usb));
+        assert!(!matches(0x303a, 0x8360, 0xff70, 1, BusType::Usb));
+        assert!(!matches(0x303a, 0x8360, 1, 6, BusType::Usb));
+        assert!(!matches(0x303a, 0x9999, 0xff00, 1, BusType::Usb));
+        for bus in [BusType::Bluetooth, BusType::Unknown] {
+            assert!(!matches(0x303a, 0x8360, 0xff00, 1, bus));
+        }
     }
     #[test]
     fn round_trips_fragmented_unicode_json_in_64_byte_reports() {

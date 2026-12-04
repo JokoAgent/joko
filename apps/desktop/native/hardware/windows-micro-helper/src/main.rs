@@ -145,12 +145,21 @@ impl Micro {
         Ok(self
             .api
             .device_list()
-            .find(|d| wire::matches(d.vendor_id(), d.product_id(), d.usage_page(), d.usage()))
+            .find(|d| {
+                wire::matches(
+                    d.vendor_id(),
+                    d.product_id(),
+                    d.usage_page(),
+                    d.usage(),
+                    d.bus_type(),
+                )
+            })
             .map(|d| d.path().to_owned()))
     }
     fn discover(&mut self) -> Result<()> {
+        let present = self.find()?.is_some();
         emit(
-            json!({"kind":"presence","present":self.find()?.is_some(),"deviceType":"codex-micro","isUsbConnection":true}),
+            json!({"kind":"presence","present":present,"deviceType":"codex-micro","isUsbConnection":present}),
         )
     }
     fn connect(&mut self) -> Result<bool> {
