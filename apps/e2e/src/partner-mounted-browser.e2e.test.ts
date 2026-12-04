@@ -265,7 +265,7 @@ describe("mounted Partner collaboration product chain", () => {
         expect(await copy.evaluate(node => node === document.activeElement)).toBe(true);
 
         if (lock === "Web Locks") {
-          const touch = await browser!.newContext({ storageState: await context.storageState(), locale: "en-US", hasTouch: true });
+          const touch = await browser!.newContext({ storageState: await context.storageState({ indexedDB: true }), locale: "en-US", hasTouch: true });
           try {
             const page = await touch.newPage();
             await connectSavedPartnerBrowser(page, node, device);
