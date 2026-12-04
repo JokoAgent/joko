@@ -378,6 +378,8 @@ export class PartnerStore {
   readonly #database: DatabaseSync;
   readonly #now: () => number;
   readonly #idFactory: () => string;
+  readonly #directorySubscribers = new Set<() => void>();
+  #directoryChanged = false;
   #writeDepth = 0;
   #closed = false;
 
@@ -402,7 +404,14 @@ export class PartnerStore {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#directorySubscribers.clear();
     this.#database.close();
+  }
+
+  subscribeDirectory(listener: () => void): () => void {
+    this.#assertOpen();
+    this.#directorySubscribers.add(listener);
+    return () => { this.#directorySubscribers.delete(listener); };
   }
 
   readPartnerAvatar(partnerId: string, expectedRevision: bigint, sha256: string): {
@@ -2098,6 +2107,7 @@ export class PartnerStore {
     if (revision >= MAX_SAFE_REVISION) throw unavailable("The partner directory revision is exhausted.");
     this.#database.prepare("UPDATE partner_directory SET revision = ?, updated_at = ? WHERE singleton = 1")
       .run(revision + 1, at);
+    this.#directoryChanged = true;
   }
 
   #initialize(): void {
@@ -2142,9 +2152,11 @@ export class PartnerStore {
     if (this.#writeDepth > 0) return callback();
     this.#database.exec("BEGIN IMMEDIATE");
     this.#writeDepth = 1;
+    let committed = false;
     try {
       const result = callback();
       this.#database.exec("COMMIT");
+      committed = true;
       return result;
     } catch (error) {
       try { this.#database.exec("ROLLBACK"); } catch {}
@@ -2157,7 +2169,12 @@ export class PartnerStore {
       }
       throw error;
     } finally {
+      const publish = committed && this.#directoryChanged;
+      this.#directoryChanged = false;
       this.#writeDepth = 0;
+      if (publish) for (const listener of [...this.#directorySubscribers]) {
+        try { listener(); } catch { /* Observers cannot change a committed Partner mutation. */ }
+      }
     }
   }
 

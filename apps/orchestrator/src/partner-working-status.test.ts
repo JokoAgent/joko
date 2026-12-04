@@ -45,7 +45,7 @@ describe("Partner public working facts and captions", () => {
     await expect(denied.readPartnerWorkingStatus(request, ctx)).rejects.toMatchObject({ code: Code.Unauthenticated });
     expect(f.infer).toHaveBeenCalledOnce();
     f.working.dispose();
-    const restarted = new PartnerWorkingStatusManager({ store: f.store, partners: f.partners, auxiliary: f.auxiliary });
+    const restarted = new PartnerWorkingStatusManager({ store: f.store, directory: f.partnerStore, partners: f.partners, auxiliary: f.auxiliary });
     expect(restarted.status(f.partner.id)?.phase).toBe("testing"); restarted.dispose();
   });
 
@@ -91,6 +91,31 @@ describe("Partner public working facts and captions", () => {
     expect(validateWorkingStatusCopy("正在查看檔案", "reading-file")).toBe("正在查看檔案");
     expect(validateWorkingStatusCopy("Running tests", "processing")).toBeNull();
   });
+
+  it.each(["move", "delete"] as const)("retires the old working caption on committed Partner %s", async action => {
+    const f = await fixture();
+    const other = f.store.createSession({ ...f.session, id: "unrelated-session", binding: { opaqueRef: "unrelated-binding", generation: 1 } }).descriptor;
+    f.working.start(); f.tool();
+    let request: { signal: AbortSignal; resolve: (value: AuxiliaryTextRunResult) => void } | undefined;
+    f.infer.mockImplementation(async (_plan, options) => new Promise(resolve => { request = { signal: options.signal!, resolve }; }));
+    const caption = f.working.readCaption(f.partner.id, f.working.status(f.partner.id)!, "en");
+    await vi.waitFor(() => expect(request).toBeDefined());
+    const profileReads = vi.spyOn(f.partners, "getPartner");
+    f.store.appendEvent({ id: "unrelated-fact", backendId: other.backendId, targetId: other.targetId, sessionId: other.id,
+      generation: other.binding.generation, traceId: "unrelated", payload: { type: "status", key: "other" } });
+    expect(profileReads).not.toHaveBeenCalled();
+
+    const { id: partnerId, revision: expectedRevision } = f.partner;
+    if (action === "move") f.partnerStore.moveHome({ partnerId, expectedRevision, sourceSessionId: f.session.id,
+      targetId: "new-target", sessionId: "new-session", capabilities: f.partner.capabilities });
+    else f.partnerStore.claimPartnerDeletion({ requestId: "delete-owner", partnerId, expectedRevision, confirmName: f.partner.displayName });
+    expect(request!.signal.aborted).toBe(true);
+    profileReads.mockClear();
+    f.append({ type: "status", key: "retired" });
+    expect(profileReads).not.toHaveBeenCalled();
+    request!.resolve({ status: "ok", text: "Running tests" });
+    await expect(caption).resolves.toBeUndefined();
+  });
 });
 
 async function fixture() {
@@ -116,12 +141,12 @@ async function fixture() {
   });
   const auxiliary = { capture: (): AuxiliaryTextPlan => ({ models: [], revision: BigInt(epoch), runtimeRevision: String(epoch) }),
     isCurrent: (plan: AuxiliaryTextPlan) => plan.runtimeRevision === String(epoch), run: infer };
-  const working = new PartnerWorkingStatusManager({ store, partners, auxiliary });
+  const working = new PartnerWorkingStatusManager({ store, directory: partnerStore, partners, auxiliary });
   const append = (payload: Parameters<OperationalStore["appendEvent"]>[0]["payload"]) => store.appendEvent({
     id: `fact-${++sequence}`, backendId: session.backendId, targetId: session.targetId, sessionId: session.id,
     runId: "run", attemptId: "attempt", generation: session.binding.generation, emittedAt: 100 + sequence, traceId: "working", payload
   });
   cleanups.push(async () => { working.dispose(); await host.dispose(); partnerStore.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { store, partners, partner, session, working, infer, auxiliary, append, reviseRoute: () => epoch++,
+  return { store, partnerStore, partners, partner, session, working, infer, auxiliary, append, reviseRoute: () => epoch++,
     tool: () => append({ type: "tool_start", callId: "call", name: "Bash", input: '{"command":"pnpm test /private/workspace/package.json","description":"Private objective"}' }) };
 }
