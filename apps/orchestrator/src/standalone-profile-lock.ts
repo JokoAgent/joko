@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { readStandaloneInputBytes, writeStandaloneJson } from "./standalone-files.js";
 import { standaloneCliIdentity, standaloneVersion } from "./standalone-installation.js";
@@ -21,13 +21,13 @@ const lockSchema = z.strictObject({
 
 export type StandaloneProfileLockEvidence = Omit<z.infer<typeof lockSchema>, "schemaVersion" | "status" | "profileFile">;
 
-function lockPath(file: string) {
-  return join(dirname(resolve(file)), "profile.lock.json");
+function lockPath(canonicalProfile: string) {
+  return join(dirname(canonicalProfile), "profile.lock.json");
 }
 
-export async function readStandaloneProfileLock(file: string) {
+export async function readStandaloneProfileLock(canonicalProfile: string) {
   let bytes: Buffer;
-  try { bytes = await readStandaloneInputBytes(lockPath(file)); }
+  try { bytes = await readStandaloneInputBytes(lockPath(canonicalProfile), dirname(canonicalProfile), { exactPath: true }); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw new Error("The adjacent standalone profile lock could not be read.");
@@ -38,7 +38,7 @@ export async function readStandaloneProfileLock(file: string) {
   if (typeof document !== "object" || document === null || !("profileFile" in document) || typeof document.profileFile !== "string") {
     throw new Error("The adjacent standalone profile lock does not identify a profile file.");
   }
-  if (document.profileFile !== basename(resolve(file))) return undefined;
+  if (document.profileFile !== basename(canonicalProfile)) return undefined;
   const parsed = lockSchema.safeParse(document);
   if (!parsed.success) throw new Error("The adjacent standalone profile lock has an invalid format.");
   return { lock: parsed.data, profileLockDigest: createHash("sha256").update(bytes).digest("hex") };
@@ -59,15 +59,22 @@ export function assertStandaloneProfileLock(lock: z.infer<typeof lockSchema>, ex
   }
 }
 
-export async function freezeStandaloneProfileLock(file: string, evidence: StandaloneProfileLockEvidence) {
-  const path = lockPath(file), profileFile = basename(resolve(file));
+export async function freezeStandaloneProfileLock(canonicalProfile: string, evidence: StandaloneProfileLockEvidence) {
+  const path = lockPath(canonicalProfile), profileFile = basename(canonicalProfile);
   if (profileFile === basename(path)) throw new Error("Choose a standalone profile other than profile.lock.json.");
+  const profile = await readStandaloneInputBytes(canonicalProfile, dirname(canonicalProfile), { exactPath: true });
+  if (createHash("sha256").update(profile).digest("hex") !== evidence.profileFileSha256) {
+    throw new Error("The standalone profile file changed before freezing.");
+  }
   const document = lockSchema.parse({ schemaVersion: 1, status: "frozen", profileFile, ...evidence });
-  try { await writeStandaloneJson(path, document, { replace: false }); }
+  try {
+    const body = await writeStandaloneJson(path, document, { replace: false });
+    return createHash("sha256").update(body).digest("hex");
+  }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  const current = await readStandaloneProfileLock(file);
+  const current = await readStandaloneProfileLock(canonicalProfile);
   if (!current) throw new Error("The adjacent profile.lock.json must identify the selected profile.");
   assertStandaloneProfileLock(current.lock, evidence);
   return current.profileLockDigest;

@@ -467,7 +467,8 @@ taskIt("checks installed standalone profiles, command identities and frozen inpu
     await writeFile(frozenProfile, frozenDocument);
     await writeFile(frozenPrompt, prompt);
     const frozenCommand = ["profile", "freeze", "--profile", frozenProfile, "--backend", "pi"];
-    const frozen = await packageCommand(...frozenCommand);
+    const [frozen, sameFreeze] = await Promise.all([packageCommand(...frozenCommand), packageCommand(...frozenCommand)]);
+    expect(sameFreeze).toEqual(frozen);
     const frozenBytes = await readFile(frozenLock);
     expect((await stat(frozenLock)).mode & 0o077).toBe(0);
     expect(frozen).toMatchObject({ ok: true, profileLockDigest: createHash("sha256").update(frozenBytes).digest("hex"),
