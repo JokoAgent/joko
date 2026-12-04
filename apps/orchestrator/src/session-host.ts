@@ -14101,6 +14101,7 @@ export class SessionHost {
     let groupAssignment: ProviderGroupAssignment | undefined;
     let taskModelAssignment: TaskModelGroupAssignment | undefined;
     let groupCreationEffectDispatched = false;
+    const dedicatedScheduleCreation = "dedicatedSchedule" in input && input.dedicatedSchedule !== undefined;
     const pairedWorkerCreation = "onPairedWorkerAdmitted" in input && input.onPairedWorkerAdmitted !== undefined;
     try {
       if (pairedWorkerCreation) {
@@ -14504,7 +14505,10 @@ export class SessionHost {
               }
               if (privateCreationSessionId !== undefined) this.#store.setSetting("service", privateCreationSessionId, PRIVATE_CREATION_RECEIPT_KEY,
                 { version: 1, operationId: claim.operation.id, phase: "creating" } satisfies PrivateCreationReceipt);
-              if ("dedicatedSchedule" in input && input.dedicatedSchedule) personalNativeCreationDispatched = true;
+              if (dedicatedScheduleCreation) {
+                personalNativeCreationDispatched = true;
+                personalNativeCreationClosed = false;
+              }
               binding = await adapter.createSession({ target: runtimeTarget, name: input.title, ...creationAuthority,
                 ...(!attaching && routedInput.providerId !== undefined ? { providerId: routedInput.providerId } : {}),
                 ...(!attaching && routedInput.modelId !== undefined ? { modelId: routedInput.modelId } : {}),
@@ -14513,13 +14517,10 @@ export class SessionHost {
                 ...(nativeAppendSystemPrompt === undefined ? {} : { appendSystemPrompt: nativeAppendSystemPrompt }), nativeStart }, context);
               break;
             } catch (error) {
-              if ("dedicatedSchedule" in input && input.dedicatedSchedule) {
-                personalNativeCreationClosed = providerGroupFailureSignals(error).stateMayHaveChanged === false;
-                throw error;
-              }
-              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
               const evidence = providerGroupFailureSignals(error);
-              const closed = evidence.stateMayHaveChanged === false;
+              const closed = evidence.stateMayHaveChanged === false || dedicatedScheduleCreation && !personalNativeCreationDispatched;
+              if (dedicatedScheduleCreation) personalNativeCreationClosed = closed;
+              if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
               if (historyFork) {
                 if (groupCreationEffectDispatched) {
                   this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
@@ -14532,12 +14533,13 @@ export class SessionHost {
                   { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
               }
               if (!groupAssignment && !taskModelAssignment) throw error;
-              this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
+              if (groupCreationEffectDispatched) this.#runtimeHandoffs.creationPhase(claim.operation.id, closed ? "closed" : "unknown");
               if (!closed) throw error;
               groupCreationEffectDispatched = false;
               if (!groupAssignment || !groupStart) throw error;
               const next = await this.#providerGroups!.service.nextAfterStartFailure(groupStart, groupAssignment, error, context.signal);
               if (!next) throw error; groupAssignment = next;
+              if (dedicatedScheduleCreation) personalNativeCreationDispatched = false;
               groupAssignment.assertCurrent(); releaseBackendAdmission?.();
               target = { ...registeredTarget, descriptor: { ...registeredTarget.descriptor, backendId: next.profile.backendId } };
               adapter = this.requireAdapter(target.descriptor.backendId); adapterForCleanup = adapter;
@@ -14842,7 +14844,11 @@ export class SessionHost {
             { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
         } catch { /* A failed native cleanup keeps the original creation unknown. */ }
       }
-      if (historyFork && (!groupCreationEffectDispatched || personalNativeCreationClosed)) this.#runtimeHandoffs.finishCreation(claim.operation.id);
+      if ((historyFork || dedicatedScheduleCreation) && (!groupCreationEffectDispatched || personalNativeCreationClosed)) {
+        this.#runtimeHandoffs.finishCreation(claim.operation.id);
+      } else if (dedicatedScheduleCreation && groupCreationEffectDispatched) {
+        this.#runtimeHandoffs.creationPhase(claim.operation.id, "unknown");
+      }
       if (acquiredWorktreeSessionId !== undefined && this.#worktrees !== undefined) {
         if ((!personalNativeCreationDispatched && !groupCreationEffectDispatched) || personalNativeCreationClosed) {
           await this.#worktrees.release(acquiredWorktreeSessionId).catch(() => undefined);
@@ -14853,7 +14859,7 @@ export class SessionHost {
         this.#worktrees?.unregisterWorkerWorkspace(preparedWorkerSessionId);
         this.#store.deleteSetting("service", preparedWorkerSessionId, WORKER_WORKSPACE_BINDING_KEY);
       }
-      if ((preparedWorkerSessionId !== undefined || "dedicatedSchedule" in input && input.dedicatedSchedule)
+      if ((preparedWorkerSessionId !== undefined || dedicatedScheduleCreation)
         && personalNativeCreationDispatched && !personalNativeCreationClosed) {
         throw new OperationInProgressError(claim.operation.id);
       }
