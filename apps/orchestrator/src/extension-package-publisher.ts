@@ -113,7 +113,6 @@ interface StoredExtensionPackageExportCatalog {
 interface PreparedMutationInternal {
   readonly expected?: StoredExtensionPackageExportJob;
   readonly next: StoredExtensionPackageExportJob;
-  readonly pruned: readonly StoredExtensionPackageExportJob[];
   completed: boolean;
 }
 
@@ -209,9 +208,6 @@ export class ExtensionPackagePublisher {
     if (setting !== undefined) {
       try {
         const catalog = validateStoredCatalog(setting.value);
-        if (catalog.records.length > this.#maximumRecords) {
-          throw new Error("Extension package export catalog exceeds its record limit.");
-        }
         for (const raw of catalog.records) {
           const record = validateStoredJob(raw);
           if (this.#records.has(record.id)) throw new Error("Extension package export catalog contains duplicate IDs.");
@@ -224,6 +220,13 @@ export class ExtensionPackagePublisher {
       }
     }
     let changed = false;
+    const excess = this.#records.size - this.#maximumRecords;
+    if (excess > 0) {
+      const byRetirement = [...this.#records.values()].sort((left, right) =>
+        Number(ACTIVE_STATES.has(left.state)) - Number(ACTIVE_STATES.has(right.state)) || oldestFirst(left, right));
+      for (const record of byRetirement.slice(0, excess)) this.#records.delete(record.id);
+      changed = true;
+    }
     for (const [id, record] of this.#records) {
       if (ACTIVE_STATES.has(record.state)) {
         this.#records.set(id, failedAfterRestart(record, this.#now()));
@@ -277,18 +280,11 @@ export class ExtensionPackagePublisher {
 
   async prepareStart(input: PrepareExtensionPackageExportInput): Promise<PreparedExtensionPackageExport> {
     this.#assertInitialized();
-    if (this.#closing) throw new Error("Extension package publisher is closing.");
     const id = normalizedExportId(input.exportId);
     const authority = storedAuthority(normalizeAuthority(input.authority));
     return this.#mutate(async () => {
       if (this.#records.has(id)) throw new Error("Extension package export ID already exists.");
-      const active = [...this.#records.values()].filter((record) => ACTIVE_STATES.has(record.state));
-      if (active.some((record) => record.authority.extensionId === authority.extensionId)) {
-        throw new Error("This Extension already has an active package export.");
-      }
-      if (active.length >= this.#maximumConcurrentExports) {
-        throw new Error("The local package export concurrency limit has been reached.");
-      }
+      this.#startPruningPlan(authority.extensionId);
       const now = this.#now();
       const next: StoredExtensionPackageExportJob = {
         id,
@@ -302,13 +298,8 @@ export class ExtensionPackagePublisher {
         createdAt: now,
         updatedAt: now
       };
-      const terminal = [...this.#records.values()]
-        .filter((record) => TERMINAL_STATES.has(record.state))
-        .sort((left, right) => left.updatedAt - right.updatedAt || left.id.localeCompare(right.id, "en"));
-      const pruneCount = Math.max(0, this.#records.size + 1 - this.#maximumRecords);
-      if (pruneCount > terminal.length) throw new Error("Extension package export history is full of active jobs.");
       const prepared = { value: publicJob(next), [preparedExtensionPackageExportBrand]: true as const };
-      this.#prepared.set(prepared, { next, pruned: terminal.slice(0, pruneCount), completed: false });
+      this.#prepared.set(prepared, { next, completed: false });
       return prepared;
     });
   }
@@ -331,7 +322,7 @@ export class ExtensionPackagePublisher {
         completedAt: now
       };
       const prepared = { value: publicJob(next), [preparedExtensionPackageExportBrand]: true as const };
-      this.#prepared.set(prepared, { expected: current, next, pruned: [], completed: false });
+      this.#prepared.set(prepared, { expected: current, next, completed: false });
       return prepared;
     });
   }
@@ -347,18 +338,24 @@ export class ExtensionPackagePublisher {
       if (internal.completed) throw new Error("Prepared package export mutation has already completed.");
       const current = this.#records.get(internal.next.id);
       if (current !== internal.expected) throw new Error("Extension package export changed before mutation commit.");
+      const pruned = current === undefined ? this.#startPruningPlan(internal.next.authority.extensionId) : [];
       let adopted = false;
+      let committing = true;
+      const restore = () => {
+        if (current === undefined) this.#records.delete(internal.next.id);
+        else this.#records.set(internal.next.id, current);
+        for (const record of pruned) this.#records.set(record.id, record);
+      };
       const finalize = (store: OperationalStore): void => {
         if (store !== this.#store) throw new Error("Prepared package export mutation must use its owning OperationalStore.");
-        if (adopted) throw new Error("Prepared package export mutation can only be adopted once.");
-        for (const record of internal.pruned) this.#records.delete(record.id);
+        if (!committing || adopted) throw new Error("Prepared package export mutation can only be adopted once during completion.");
+        if (current === undefined && this.#closing) throw new Error("Extension package publisher is closing.");
+        for (const record of pruned) this.#records.delete(record.id);
         this.#records.set(internal.next.id, internal.next);
         try {
           this.#persist(store);
         } catch (error) {
-          if (internal.expected === undefined) this.#records.delete(internal.next.id);
-          else this.#records.set(internal.next.id, internal.expected);
-          for (const record of internal.pruned) this.#records.set(record.id, record);
+          restore();
           throw error;
         }
         adopted = true;
@@ -373,12 +370,10 @@ export class ExtensionPackagePublisher {
         internal.completed = true;
         return result;
       } catch (error) {
-        if (adopted) {
-          if (internal.expected === undefined) this.#records.delete(internal.next.id);
-          else this.#records.set(internal.next.id, internal.expected);
-          for (const record of internal.pruned) this.#records.set(record.id, record);
-        }
+        if (adopted) restore();
         throw error;
+      } finally {
+        committing = false;
       }
     });
   }
@@ -561,6 +556,19 @@ export class ExtensionPackagePublisher {
     return state !== undefined && TERMINAL_STATES.has(state);
   }
 
+  #startPruningPlan(extensionId: string): readonly StoredExtensionPackageExportJob[] {
+    if (this.#closing) throw new Error("Extension package publisher is closing.");
+    const records = [...this.#records.values()];
+    const active = records.filter(record => ACTIVE_STATES.has(record.state));
+    if (active.some(record => record.authority.extensionId === extensionId)) throw new Error("This Extension already has an active package export.");
+    if (active.length >= this.#maximumConcurrentExports) throw new Error("The local package export concurrency limit has been reached.");
+    const pruneCount = Math.max(0, records.length + 1 - this.#maximumRecords);
+    if (pruneCount === 0) return [];
+    const terminal = records.filter(record => TERMINAL_STATES.has(record.state)).sort(oldestFirst);
+    if (pruneCount > terminal.length) throw new Error("Extension package export history is full of active jobs.");
+    return terminal.slice(0, pruneCount);
+  }
+
   #persist(store: OperationalStore = this.#store): void {
     store.setSetting("service", this.#scopeId, EXPORT_SETTING_KEY, {
       format: 1,
@@ -577,6 +585,10 @@ export class ExtensionPackagePublisher {
   #assertInitialized(): void {
     if (!this.#initialized) throw new Error("Extension package publisher is not initialized.");
   }
+}
+
+function oldestFirst(left: StoredExtensionPackageExportJob, right: StoredExtensionPackageExportJob): number {
+  return left.updatedAt - right.updatedAt || left.id.localeCompare(right.id, "en");
 }
 
 async function createPackageArchive(
