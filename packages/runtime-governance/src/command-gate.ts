@@ -35,8 +35,9 @@ interface RunningCommand {
 }
 
 interface WaitingCommand extends CommandGateLeaseInput {
+  readonly admission: Promise<CommandGateAdmission>;
   readonly resolve: (value: CommandGateAdmission) => void;
-  timer: ReturnType<typeof setTimeout>;
+  readonly timer: ReturnType<typeof setTimeout>;
   abortListener?: () => void;
 }
 
@@ -125,52 +126,50 @@ export function createCommandConcurrencyGate(options: CommandConcurrencyGateOpti
     acquire(input) {
       if (closed || input.signal?.aborted) return Promise.resolve("aborted");
       pump();
-      const existing = running.get(input.commandId);
-      if (existing !== undefined) {
-        running.set(input.commandId, { sessionId: input.sessionId, admittedAt: now() });
-        return Promise.resolve("immediate");
+      const active = running.get(input.commandId);
+      if (active !== undefined) return Promise.resolve(active.sessionId === input.sessionId ? "immediate" : "aborted");
+      const queued = waiting.find((entry) => entry.commandId === input.commandId);
+      if (queued !== undefined) {
+        return queued.sessionId === input.sessionId && queued.signal === input.signal ? queued.admission : Promise.resolve("aborted");
       }
       const maximum = readMaximum();
       if (waiting.length === 0 && (maximum <= 0 || running.size < maximum)) {
         running.set(input.commandId, { sessionId: input.sessionId, admittedAt: now() });
         return Promise.resolve("immediate");
       }
-      return new Promise<CommandGateAdmission>((resolve) => {
-        const entry: WaitingCommand = {
-          ...input,
-          resolve,
-          timer: undefined as unknown as ReturnType<typeof setTimeout>
-        };
-        entry.timer = setTimeout(() => {
-          if (!removeWaiting(entry)) return;
-          running.set(entry.commandId, { sessionId: entry.sessionId, admittedAt: now() });
-          logger.warn("Command concurrency wait expired; the command was admitted to avoid a permanent stall.", {
-            commandId: entry.commandId,
-            sessionId: entry.sessionId,
-            waitedMs: maximumWaitMs,
-            running: running.size,
-            maximum: readMaximum()
-          });
-          settleWaiting(entry, "wait_timeout");
-        }, maximumWaitMs);
-        entry.timer.unref?.();
-        if (entry.signal !== undefined) {
-          entry.abortListener = () => {
-            if (!removeWaiting(entry)) return;
-            settleWaiting(entry, "aborted");
-          };
-          entry.signal.addEventListener("abort", entry.abortListener, { once: true });
-        }
-        waiting.push(entry);
-        ensureRepump();
-        logger.debug?.("Command queued behind the global concurrency gate.", {
+      let resolveAdmission!: (value: CommandGateAdmission) => void;
+      const admission = new Promise<CommandGateAdmission>((resolve) => { resolveAdmission = resolve; });
+      const timer = setTimeout(() => {
+        if (!removeWaiting(entry)) return;
+        running.set(entry.commandId, { sessionId: entry.sessionId, admittedAt: now() });
+        logger.warn("Command concurrency wait expired; the command was admitted to avoid a permanent stall.", {
           commandId: entry.commandId,
           sessionId: entry.sessionId,
+          waitedMs: maximumWaitMs,
           running: running.size,
-          queued: waiting.length,
-          maximum
+          maximum: readMaximum()
         });
+        settleWaiting(entry, "wait_timeout");
+      }, maximumWaitMs);
+      timer.unref?.();
+      const entry: WaitingCommand = { ...input, resolve: resolveAdmission, admission, timer };
+      if (entry.signal !== undefined) {
+        entry.abortListener = () => {
+          if (!removeWaiting(entry)) return;
+          settleWaiting(entry, "aborted");
+        };
+        entry.signal.addEventListener("abort", entry.abortListener, { once: true });
+      }
+      waiting.push(entry);
+      ensureRepump();
+      logger.debug?.("Command queued behind the global concurrency gate.", {
+        commandId: entry.commandId,
+        sessionId: entry.sessionId,
+        running: running.size,
+        queued: waiting.length,
+        maximum
       });
+      return admission;
     },
     release(commandId, reason) {
       const active = running.get(commandId);
