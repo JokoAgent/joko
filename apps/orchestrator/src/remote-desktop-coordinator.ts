@@ -112,6 +112,7 @@ interface RemoteDesktopLeaseState {
   readonly controllerDeviceId: string;
   readonly identity: DevicePeerSelectionIdentity;
   readonly cleanupAuthority: DevicePeerAuthority;
+  readonly stopCapturedLease: (leaseId: string, signal?: AbortSignal) => Promise<void>;
   connection: ConnectionRecord;
   controlling: boolean;
   controlGeneration: bigint;
@@ -188,6 +189,16 @@ export class RemoteDesktopCoordinator {
   }
 
   get localUdpRetirementRequired(): boolean { return this.#udpMapping !== undefined; }
+  reconcileLeaseAuthorities(): void {
+    for (const state of [...this.#leases.values()]) {
+      try { state.cleanupAuthority.assertCurrent(["remote_desktop"]); }
+      catch {
+        this.#forget(state);
+        void this.#bestEffortStop(state);
+      }
+    }
+  }
+
   async retireLocalMedia(connection: ConnectionRecord, leaseId: string, attemptId: string): Promise<void> {
     validateIdentifier(leaseId, "lease_id"); validateAttemptId(attemptId);
     const state = this.#leases.get(leaseId);
@@ -362,6 +373,7 @@ export class RemoteDesktopCoordinator {
     if (!sameIdentity(cleanupAuthority.identity, identity)) {
       throw leaseFailure(contract.RemoteDesktopFailureReason.AUTHORITY_CHANGED, "aborted");
     }
+    const stopCapturedLease = this.#owner.captureRemoteDesktopLeaseCleanup(cleanupAuthority);
     const startFence = this.#beginStart(identity.targetDeviceId);
     try {
       let value: contract.RemoteDesktopLease;
@@ -386,7 +398,7 @@ export class RemoteDesktopCoordinator {
       if ((input.inputHandoffRequestId === undefined ? value.display?.displayId !== input.displayId || value.inputHandoffRequestId !== undefined
         : value.inputHandoffRequestId !== input.inputHandoffRequestId || !value.window) || (resumeState?.viewerDisplayActive
         && (value.leaseId === resumeState.leaseId || (!input.control && value.controlling) || value.controlGeneration <= resumeState.controlGeneration))) {
-        void this.#bestEffortStopLease(cleanupAuthority, value.leaseId);
+        void this.#bestEffortStopLease(stopCapturedLease, value.leaseId);
         throw invalidTargetResponse();
       }
       try {
@@ -394,11 +406,11 @@ export class RemoteDesktopCoordinator {
         if (resumeState === undefined) authority.assertCurrent(["remote_desktop"]);
         else this.#revalidateLeaseCompletion(resumeState, connection, identity, authority);
       } catch (error) {
-        void this.#bestEffortStopLease(cleanupAuthority, value.leaseId);
+        void this.#bestEffortStopLease(stopCapturedLease, value.leaseId);
         throw error;
       }
       if (!this.#acceptStart(startFence)) {
-        void this.#bestEffortStopLease(cleanupAuthority, value.leaseId);
+        void this.#bestEffortStopLease(stopCapturedLease, value.leaseId);
         throw leaseFailure(contract.RemoteDesktopFailureReason.AUTHORITY_CHANGED, "aborted");
       }
       this.#expiredResumes.delete(identity.targetDeviceId);
@@ -419,6 +431,7 @@ export class RemoteDesktopCoordinator {
         controllerDeviceId: connection.deviceId,
         identity: Object.freeze({ ...identity }),
         cleanupAuthority,
+        stopCapturedLease,
         connection,
         controlling: value.controlling,
         controlGeneration: value.controlGeneration,
@@ -1451,16 +1464,12 @@ export class RemoteDesktopCoordinator {
   }
 
   async #bestEffortStop(state: RemoteDesktopLeaseState): Promise<void> {
-    await this.#bestEffortStopLease(state.cleanupAuthority, state.leaseId);
+    await this.#bestEffortStopLease(state.stopCapturedLease, state.leaseId);
   }
 
-  async #bestEffortStopLease(authority: DevicePeerAuthority, leaseId: string): Promise<void> {
+  async #bestEffortStopLease(stopCapturedLease: RemoteDesktopLeaseState["stopCapturedLease"], leaseId: string): Promise<void> {
     try {
-      await this.#dispatch<contract.DevicePeerAcknowledgement>(authority, remoteDesktopCommand(
-        "stopRemoteDesktop",
-        create(contract.DevicePeerStopRemoteDesktopActionSchema, { leaseId }),
-        "side_effect"
-      ), AbortSignal.timeout(2_000), "acknowledgement", "joko.v1.DevicePeerAcknowledgement");
+      await stopCapturedLease(leaseId, AbortSignal.timeout(2_000));
     } catch {
       // Target leases expire independently after the same bounded lifetime.
     }

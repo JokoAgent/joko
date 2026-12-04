@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { clone, create, isMessage, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { DevicePeerCommandSchema, DevicePeerCloseRemoteDesktopCredentialsActionSchema,
-  DevicePeerCapabilityKind, RemoteDesktopCredentialResultSchema,
+import { DevicePeerCommandSchema, DevicePeerCloseRemoteDesktopCredentialsActionSchema, DevicePeerStopRemoteDesktopActionSchema,
+  DevicePeerCapabilityKind, RemoteDesktopCredentialResultSchema, RemoteDesktopLeaseSchema,
   DevicePeerEffectKind as ContractDevicePeerEffectKind, type DevicePeerCommand,
   CloseHostedAgentRequestSchema, CloseHostedAgentResponseSchema, HostedAgentPeerMethod, DevicePeerHostedAgentResultSchema,
   HostedAgentGuestRelayScopeSchema, HostedAgentGuestRelayRequestSchema } from "@joko/contracts";
@@ -300,6 +300,8 @@ export class DevicePeerOwner {
       && input.payload.action.case === "requestRemoteDesktopCredentials"
       && input.payload.action.value.request.case === "open"
       ? this.captureRemoteDesktopCredentialCleanup(authority) : undefined;
+    const leaseCleanup = input.action === "startRemoteDesktop" && isMessage(input.payload, DevicePeerCommandSchema)
+      && input.payload.action.case === "startRemoteDesktop" ? this.captureRemoteDesktopLeaseCleanup(authority) : undefined;
     const claim = this.#routes.registerClaim({
       requestId: input.requestId ?? randomUUID(),
       controllerDeviceId: authority.controllerDeviceId,
@@ -330,6 +332,12 @@ export class DevicePeerOwner {
             void nativeCleanup(payload.value.result.value.handle, AbortSignal.timeout(2_000)).catch(() => undefined);
           }
         }
+        if (leaseCleanup !== undefined && response.outcome === "completed") {
+          const payload = response.value as { readonly case?: unknown; readonly value?: unknown } | undefined;
+          if (payload?.case === "remoteDesktopLease" && isMessage(payload.value, RemoteDesktopLeaseSchema)) {
+            void leaseCleanup(payload.value.leaseId, AbortSignal.timeout(2_000)).catch(() => undefined);
+          }
+        }
         if (input.effectKind === "side_effect" && response.outcome !== "aborted") {
           return responseFromAuthorityLoss(authority, claim.requestId);
         }
@@ -344,28 +352,40 @@ export class DevicePeerOwner {
     }
   }
 
-  /** Capture termination authority while the pairing is valid. The resulting
-   * closure can only close a handle owned by this controller on this route;
-   * it cannot restore revoked business authority or target a replacement. */
+  /** Capture a handle close on the original authenticated target route. */
   captureRemoteDesktopCredentialCleanup(
     authority: DevicePeerAuthority
   ): (handle: string, signal?: AbortSignal) => Promise<void> {
+    return this.#captureRemoteDesktopCleanup(authority, "closeRemoteDesktopCredentials");
+  }
+
+  /** Capture a plain lease stop on the original authenticated target route. */
+  captureRemoteDesktopLeaseCleanup(authority: DevicePeerAuthority): (leaseId: string, signal?: AbortSignal) => Promise<void> {
+    return this.#captureRemoteDesktopCleanup(authority, "stopRemoteDesktop");
+  }
+
+  #captureRemoteDesktopCleanup(authority: DevicePeerAuthority, action: "closeRemoteDesktopCredentials" | "stopRemoteDesktop"):
+    (id: string, signal?: AbortSignal) => Promise<void> {
     authority.assertCurrent(["remote_desktop"]);
     const route = this.#routes.getRoute(authority.identity.targetDeviceId);
     if (route === undefined || route.routeGeneration !== authority.identity.routeGeneration) throw accessRevoked();
     const controllerDeviceId = authority.controllerDeviceId;
-    return async (handle, signal) => {
-      if (!isRemoteDesktopCredentialHandle(handle)) throw new DevicePeerAuthorityError("invalid_identity", "Invalid native handle.");
+    return async (id, signal) => {
+      const valid = action === "closeRemoteDesktopCredentials" ? isRemoteDesktopCredentialHandle(id)
+        : id.length >= 1 && id.length <= 256 && id.trim() === id && !/[\u0000-\u001f\u007f]/u.test(id);
+      if (!valid) throw new DevicePeerAuthorityError("invalid_identity", "Invalid Remote Desktop cleanup identity.");
       if (this.#routes.getRoute(route.targetDeviceId) !== route) return;
       const command = create(DevicePeerCommandSchema, {
         capability: DevicePeerCapabilityKind.REMOTE_DESKTOP,
         effect: ContractDevicePeerEffectKind.SIDE_EFFECT,
-        action: { case: "closeRemoteDesktopCredentials", value: create(DevicePeerCloseRemoteDesktopCredentialsActionSchema, { handle }) }
+        action: action === "closeRemoteDesktopCredentials"
+          ? { case: action, value: create(DevicePeerCloseRemoteDesktopCredentialsActionSchema, { handle: id }) }
+          : { case: action, value: create(DevicePeerStopRemoteDesktopActionSchema, { leaseId: id }) }
       });
       const claim = this.#routes.registerClaim({
         requestId: randomUUID(), controllerDeviceId, targetDeviceId: route.targetDeviceId,
         routeGeneration: route.routeGeneration, capability: "remote_desktop", effectKind: "side_effect",
-        action: "closeRemoteDesktopCredentials", payload: injectControllerIdentity(command, controllerDeviceId)
+        action, payload: injectControllerIdentity(command, controllerDeviceId)
       });
       try { await this.#routes.dispatch(claim, signal); }
       finally {
