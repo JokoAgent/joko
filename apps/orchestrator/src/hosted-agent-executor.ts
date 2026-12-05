@@ -138,7 +138,7 @@ export class HostedAgentExecutor {
   async authorizeNativeActions(actions: readonly NativeExecutorAction[], signal: AbortSignal): Promise<() => void> {
     const active = AbortSignal.any([signal, this.#lifetime.signal, this.#options.context.signal]); this.#assertCurrent(active);
     await this.#options.remote?.synchronize(active);
-    if (!Array.isArray(actions) || actions.length > 256) throw new HostedAgentExecutorError("INVALID_REQUEST");
+    if (!Array.isArray(actions as unknown) || actions.length > 256) throw new HostedAgentExecutorError("INVALID_REQUEST");
     const fences: (() => void)[] = [];
     for (const action of actions) {
       const callId = randomUUID(), request: ExecutorRequest = { format: 1, callId, requestId: randomUUID(), operation: "tool.begin", payload: {} };
