@@ -9094,7 +9094,7 @@ export async function sessionStatistics(dependencies: ConnectServiceDependencies
     if (event.payload.type === "done") turnCount += 1n;
     if (event.payload.type === "compaction" && event.payload.state === "completed") compactionCount += 1n;
   });
-  const activeDuration = dependencies.store.sumRunActiveDuration({ sessionId, publicTaskOnly: visibleEvent !== undefined });
+  const activeDuration = dependencies.store.sumRunActiveDuration(visibleEvent ? { sessionId, publicTaskOnly: true } : { sessionId });
   return create(contract.SessionStatisticsSchema, {
     sessionId,
     messageCount,
