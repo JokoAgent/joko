@@ -8,6 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BrowserProvider, type BrowserAction, type BrowserProviderOptions } from "./provider.js";
 
+vi.mock("./public-network.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./public-network.js")>();
+  return { ...actual, requestPublicBrowserResource: async () => ({ status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("resource") }) };
+});
+
 interface RecordedOperation {
   readonly kind: string;
   readonly selector?: string;
@@ -195,16 +200,6 @@ class PrimitiveContext extends EventEmitter {
   keepPageOpenOnClose = false;
 
   pages(): Page[] { return this.page.isClosed() ? [] : [this.page as unknown as Page]; }
-
-  readonly request = {
-    get: async (url: string): Promise<unknown> => ({
-      url: () => url,
-      ok: () => true,
-      status: () => 200,
-      headers: () => ({ "content-type": "text/plain", "content-length": "8" }),
-      body: async () => Buffer.from("resource")
-    })
-  };
 
   async newCDPSession(): Promise<{
     send(): Promise<{ readonly currentIndex: number; readonly entries: readonly object[] }>;

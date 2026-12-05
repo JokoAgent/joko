@@ -1303,13 +1303,20 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         return this.#result("act", { kind, result });
       }
       case "saveResource": {
-        const resource = await this.#withLease((lease) => this.#browser.captureResource(
-          pageId, lease, requiredString(request, "url", 8_192)
-        ));
-        const artifact = await this.#artifacts.ingestBytes(resource.bytes, {
-          fileName: resource.fileName, mimeType: resource.mediaType, expiresAt: Date.now() + 24 * 60 * 60_000
+        return this.#withPageReadLease(pageId, async (lease) => {
+          const resource = await this.#browser.captureResource(pageId, lease, requiredString(request, "url", 8_192), undefined, signal);
+          const assertCurrent = () => {
+            signal?.throwIfAborted();
+            this.#assertSessionContext();
+            this.#assertPageContext(pageId);
+            resource.assertCurrent();
+          };
+          const artifact = await this.#artifacts.ingestBytes(resource.bytes, {
+            fileName: resource.fileName, mimeType: resource.mediaType, expiresAt: Date.now() + 24 * 60 * 60_000, assertCurrent
+          });
+          assertCurrent();
+          return this.#result("act", { kind, url: resource.url, artifact: publicArtifact(artifact) });
         });
-        return this.#result("act", { kind, url: resource.url, artifact: publicArtifact(artifact) });
       }
       case "close":
         return this.#closeOwnedPage(pageId, () => this.#result("act", { kind, closedTargetId: pageId }));

@@ -190,7 +190,8 @@ function fixture(
       url: "https://cdn.example.test/report.txt",
       fileName: "report.txt",
       mediaType: "text/plain",
-      bytes: Uint8Array.from(Buffer.from("resource"))
+      bytes: Uint8Array.from(Buffer.from("resource")),
+      assertCurrent: () => undefined
     })),
     act: vi.fn(async (_pageId: string, _lease: BrowserLease, action: unknown) => {
       actions.push(action);

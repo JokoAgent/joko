@@ -4,7 +4,6 @@ import { dirname, extname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   chromium,
-  type APIResponse,
   type BrowserContext,
   type Dialog,
   type Download,
@@ -17,6 +16,7 @@ import { isWithin } from "@joko/core/policy";
 import { installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, type BrowserHtmlSnapshot } from "./html-preview.js";
 import { BrowserProxyRequestGate, type BrowserProxyRequestGateHandle } from "./proxy-request-gate.js";
 import { compileBrowserRead, readVisiblePage } from "./read-expression.js";
+import { isPublicBrowserHostname, requestPublicBrowserResource } from "./public-network.js";
 import { prepareBrowserUploadRoot, removeBrowserUploadSelection, stageBrowserUploadSelection,
   type BrowserUploadFileIdentity } from "./upload-staging.js";
 import {
@@ -378,6 +378,7 @@ export interface BrowserResourceSnapshot {
   readonly fileName: string;
   readonly mediaType: string;
   readonly bytes: Uint8Array;
+  readonly assertCurrent: () => void;
 }
 
 export type BrowserAutomationAction =
@@ -1032,7 +1033,8 @@ export class BrowserProvider {
             });
           }
           this.#pageStates.set(page, "loading");
-          if (htmlSnapshot !== undefined) await installHtmlSnapshot(page, requested.url, { ...htmlSnapshot, dispose: disposeSnapshot });
+          if (htmlSnapshot !== undefined) await installHtmlSnapshot(page, requested.url, { ...htmlSnapshot, dispose: disposeSnapshot },
+            this.#route?.mode === "direct");
           assertOpeningCurrent();
           await page.goto(requested.url, { waitUntil: "domcontentloaded" });
           assertOpeningCurrent();
@@ -2273,7 +2275,8 @@ export class BrowserProvider {
     pageId: string,
     lease: BrowserLeaseFence,
     value: string,
-    maximumBytes = MAXIMUM_RESOURCE_BYTES
+    maximumBytes = MAXIMUM_RESOURCE_BYTES,
+    signal?: AbortSignal
   ): Promise<BrowserResourceSnapshot> {
     const fence = copyAgentFence(lease);
     const safePageId = validatePublicPageId(pageId);
@@ -2281,10 +2284,34 @@ export class BrowserProvider {
     const safeMaximum = validateIntegerInRange(maximumBytes, "Browser resource byte limit", 1, MAXIMUM_RESOURCE_BYTES);
     return this.withAgentControl(fence, async () => {
       const page = this.requirePageNow(safePageId);
-      assertBrowserPageContentReadable(page);
       if (this.#route?.mode === "proxied") throw new Error("Resource saving is unavailable while the Browser uses a proxy.");
-      const response = await page.context().request.get(safeUrl, { timeout: MAXIMUM_WAIT_MILLISECONDS });
-      return resourceFromResponse(response, safeMaximum);
+      const pageUrl = page.url();
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        this.#leases.assert(fence);
+        if (this.#generation !== fence.generation || this.#takeovers.current() !== undefined
+          || this.requirePageNow(safePageId) !== page || page.url() !== pageUrl || this.#options.canDownload?.() === false) {
+          throw new Error("Browser resource saving is no longer authorized.");
+        }
+        assertBrowserPageContentReadable(page);
+      };
+      const lifetime = AbortSignal.any([this.#generationAbort.signal, AbortSignal.timeout(MAXIMUM_WAIT_MILLISECONDS), ...(signal === undefined ? [] : [signal])]);
+      let url = new URL(safeUrl);
+      for (let redirects = 0; redirects < 5; redirects += 1) {
+        assertCurrent();
+        const response = await requestPublicBrowserResource(url, { signal: lifetime, maximumBytes: safeMaximum, assertCurrent });
+        assertCurrent();
+        if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.location !== undefined) {
+          url = new URL(validatePublicResourceUrl(new URL(response.headers.location, url).href));
+          continue;
+        }
+        if (response.status < 200 || response.status >= 300) throw new Error(`Browser resource request failed with HTTP ${response.status}.`);
+        return {
+          url: sanitizeBrowserUrlForDisplay(url.href), fileName: sanitizeBrowserFileName(decodeURIComponent(url.pathname.split("/").at(-1) ?? "resource")),
+          mediaType: sanitizeMediaType(response.headers["content-type"] ?? null), bytes: response.body, assertCurrent
+        };
+      }
+      throw new Error("Browser resource redirects exceeded the safe limit.");
     });
   }
 
@@ -4131,42 +4158,12 @@ function validatePublicResourceUrl(value: string): string {
   if (sanitizeBrowserUrlForDisplay(normalized) !== normalized) {
     throw new Error("Browser resource URL contains credential-shaped material.");
   }
-  const hostname = new URL(normalized).hostname.toLowerCase().replace(/^\[|\]$/gu, "");
-  if (
-    hostname === "localhost"
-    || hostname.endsWith(".localhost")
-    || hostname === "0.0.0.0"
-    || hostname === "::1"
-    || /^127\./u.test(hostname)
-    || /^10\./u.test(hostname)
-    || /^192\.168\./u.test(hostname)
-    || /^169\.254\./u.test(hostname)
-    || /^172\.(?:1[6-9]|2\d|3[01])\./u.test(hostname)
-  ) throw new Error("Browser resource URL must address a public HTTP(S) host.");
+  if (!isPublicBrowserHostname(new URL(normalized).hostname)) throw new Error("Browser resource URL must address a public HTTP(S) host.");
   return normalized;
 }
 
 export function validatePublicBrowserResourceUrl(value: string): string {
   return validatePublicResourceUrl(value);
-}
-
-async function resourceFromResponse(response: APIResponse, maximumBytes: number): Promise<BrowserResourceSnapshot> {
-  const finalUrl = validatePublicResourceUrl(response.url());
-  if (!response.ok()) throw new Error(`Browser resource request failed with HTTP ${response.status()}.`);
-  const contentLength = Number(response.headers()["content-length"] ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > maximumBytes) {
-    throw new RangeError("Browser resource exceeds its safe byte limit.");
-  }
-  const bytes = await response.body();
-  if (bytes.byteLength > maximumBytes) throw new RangeError("Browser resource exceeds its safe byte limit.");
-  const url = new URL(finalUrl);
-  const fileName = sanitizeBrowserFileName(decodeURIComponent(url.pathname.split("/").at(-1) ?? "resource"));
-  return {
-    url: sanitizeBrowserUrlForDisplay(finalUrl),
-    fileName,
-    mediaType: sanitizeMediaType(response.headers()["content-type"] ?? null),
-    bytes: Uint8Array.from(bytes)
-  };
 }
 
 function validateBoundedPositiveInteger(value: number, label: string, maximum: number): number {
