@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 
 import { PersonalDevelopmentError, type DevelopmentWorktreeAuthority, type DevelopmentWorktreeLease } from "@joko/personal-development";
 import type { OperationalStore } from "@joko/store";
