@@ -314,6 +314,11 @@ export class RealPiSystemFixture {
       application.connections.openPairingWindow();
       publicServer = await createPublicServer(application);
       publicServer.log.level = "silent";
+      if (options.webDirectory !== undefined) {
+        // The mounted browser can keep transport connections alive after its page detaches.
+        const browserTransport = publicServer.server;
+        publicServer.addHook("preClose", async () => { browserTransport.closeAllConnections(); });
+      }
       if (reservedPublic !== undefined) await closeHttpServer(reservedPublic.server);
       reservedPublic = undefined;
       await publicServer.listen({ host: "127.0.0.1", port: publicPort });
@@ -619,11 +624,11 @@ class ProviderResponseGate {
 }
 
 async function closeHttpServer(server: Server): Promise<void> {
-  server.closeIdleConnections();
-  await new Promise<void>((resolvePromise, reject) => {
+  return new Promise<void>((resolvePromise, reject) => {
     server.close((error) => error === undefined ? resolvePromise() : reject(error));
+    // The test provider can still own an unfinished response when the fixture stops.
+    server.closeAllConnections();
   });
-  server.closeAllConnections();
 }
 
 interface LoopbackPortReservation {

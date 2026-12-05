@@ -12,7 +12,7 @@ import { CompletePairingResponseSchema, CredentialKind, ExtensionPackageAction, 
 import { chromium } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, routeFixtureDiscovery, waitForMountedConnection } from "./fixture.js";
+import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -339,11 +339,7 @@ mounted("discovers a selected missing Git source, restores only its add-source r
     const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
     await destination.close({ removeRoot: false }); destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory });
     await page.goto(destination.baseUrl + "/#/settings/general");
-    const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-    const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-    if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-      await connect.click(); await waitForMountedConnection(page);
-    }
+    await reconnectSavedMountedNode(page, destination.baseUrl);
     await page.evaluate(() => { globalThis.location.hash = "#/settings/general"; });
     await catalogs.getByRole("button", { name: "Check original receipt" }).click();
     await expect.poll(() => catalogs.innerText()).toContain("confirmed the original add-source operation");
@@ -466,11 +462,7 @@ mounted("reviews the receiving Git package and every binding, rechecks new permi
     const restored = await destination.clients(browserPair.authKey).operation.getOperation({ operationId: original.operationId });
     expect(restored.operation).toMatchObject({ mutation: original.mutation, requestSha256Hex: original.requestSha256Hex, result: original.result });
     await page.goto(destination.baseUrl + "/#/settings/general");
-    const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-    const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-    if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-      await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-    }
+    await reconnectSavedMountedNode(page, destination.baseUrl);
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await plugins.getByRole("button", { name: "Check original receipt" }).click();
     await expect.poll(() => plugins.innerText()).toContain(widget + " · The receiving node confirmed the requested setting.");

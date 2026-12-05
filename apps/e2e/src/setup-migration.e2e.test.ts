@@ -8,7 +8,7 @@ import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@jok
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -30,8 +30,14 @@ const publicNames = { "openai/gpt-6.2-sol": { name: "Study Sol", description: "S
   "qwen/qwen3.5-4b": { name: "Study four" } };
 let browser: Browser | undefined;
 afterEach(async () => {
-  await browser?.close(); browser = undefined;
-  await Promise.all(fixtures.splice(0).map(fixture => fixture.close({ removeRoot: true })));
+  const activeBrowser = browser;
+  browser = undefined;
+  const results = await Promise.allSettled([
+    activeBrowser?.close(),
+    ...fixtures.splice(0).map(fixture => fixture.close({ removeRoot: true }))
+  ]);
+  const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (failures.length) throw new AggregateError(failures, "Unable to close the settings migration fixtures.");
 });
 const change = (actor: PairedClient, payload: Payload, id = randomUUID()) =>
   submit(actor.clients.operation, actor.connectionId, create(OperationMutationSchema, { payload }), id);
@@ -699,11 +705,7 @@ mounted("imports a reviewed custom Provider through normal creation, preserving 
   await destination.close({ removeRoot: false });
   destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
   await page.goto(destination.baseUrl + "/#/settings/general");
-  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-  }
+  await reconnectSavedMountedNode(page, destination.baseUrl);
   await page.evaluate(() => { location.hash = "#/settings/general"; });
   await providers.getByRole("button", { name: "Check original receipt" }).click();
   await providers.getByText(original.displayName + " · Provider added", { exact: true }).waitFor();
@@ -804,11 +806,7 @@ mounted("reviews remote MCP entries on two paired nodes, keeps local configurati
   await destination.close({ removeRoot: false });
   destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
   await page.goto(destination.baseUrl + "/#/settings/general");
-  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-  }
+  await reconnectSavedMountedNode(page, destination.baseUrl);
   await page.evaluate(() => { location.hash = "#/settings/general"; });
   await servers.getByRole("button", { name: "Check original receipt" }).click();
   await servers.getByText("Remote events updated · MCP server added", { exact: true }).waitFor();
@@ -1064,6 +1062,7 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await pairMountedNode(page, source, "Source settings connection");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click({ timeout: 20_000 });
   await pairMountedNode(page, destination, "Receiving settings connection");
+  page.setDefaultTimeout(20_000);
   await page.goto(`${destination.baseUrl}/#/settings/general`);
   const section = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
   const select = section.getByRole("combobox");

@@ -3,10 +3,10 @@ import { Code } from "@connectrpc/connect";
 import { CompletePairingResponseSchema, OperationMutationSchema, OperationState, ResourceScope, SkillMarketSort, SkillPublicationPublisher,
   SkillPublicationState, SkillPublicationVisibility, SubmitOperationRequestSchema,
   type SkillDescriptor, type SkillMarketEntry, type SubmitOperationRequest } from "@joko/contracts";
-import { chromium } from "playwright-core";
+import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
+import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 import { MARKET_SLUG, writeSkillMarketSource } from "./skill-market-system-fixture.js";
@@ -98,9 +98,10 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
 }, async () => {
   const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR!;
   let destination = await RealPiSystemFixture.start({ webDirectory });
-  const source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl], workspaceTrusted: true });
-  const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+  let source: RealPiSystemFixture | undefined, browser: Browser | undefined;
   try {
+    source = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl], workspaceTrusted: true });
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     const [from, to] = await Promise.all([source.pair("Source settings administrator"), destination.pair("Receiving settings administrator")]);
     const [fromEntry, toEntry] = await Promise.all([addMarket(source, from, "1.0.0", "Only in the source archive"),
       addMarket(destination, to, "1.1.0", "This is the receiving archive")]);
@@ -127,6 +128,7 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     expect(ordinary.skills.every(skill => !skill.setupMarketOrigin)).toBe(true);
     expect(JSON.stringify(narrow.skills, (_, value) => typeof value === "bigint" ? String(value) : value)).not.toContain(fromEntry.identity!.sourceId);
     const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+    context.setDefaultTimeout(20_000);
     await routeFixtureDiscovery(context, destination.baseUrl);
     const page = await context.newPage();
     await page.goto(destination.baseUrl + "/#/tasks"); await pairMountedNode(page, source, "Source for global Skills");
@@ -179,7 +181,8 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     const disabled = (await globalSkills(to)).find(skill => skill.skillId === localTarget.skill.skillId)!;
     expect(disabled.enabled).toBe(false); expect(await manifest(to, disabled)).toContain("Keep this receiving directory");
     await setEnabled(to, disabled, true);
-    await page.unroute(submitEndpoint); await page.unroute(readEndpoint); await page.goto("about:blank");
+    await page.unroute(submitEndpoint); await page.unroute(readEndpoint);
+    await page.goto("about:blank");
     const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
     await destination.close({ removeRoot: false });
     destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory });
@@ -187,11 +190,7 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     expect(restored.result?.payload).toMatchObject({ case: "skill", value: { skill: { skillId: disabled.skillId, enabled: false,
       entityVersion: { revision: disabled.entityVersion!.revision } } } });
     await page.goto(destination.baseUrl + "/#/settings/general");
-    const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-    const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-    if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-      await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-    }
+    await reconnectSavedMountedNode(page, destination.baseUrl);
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await expect.poll(() => settings.innerText(), { timeout: 15_000 }).toContain("Check original receipt");
     await skills.getByRole("button", { name: "Check original receipt" }).click();
@@ -200,5 +199,9 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     expect((await globalSkills(reopened)).find(skill => skill.skillId === disabled.skillId)?.enabled).toBe(true);
     expect(restored.requestSha256Hex).toBe(stored.requestSha256Hex);
     expect(requests).toHaveLength(3);
-  } finally { await browser.close(); await Promise.all([source.close(), destination.close({ removeRoot: true })]); }
+  } finally {
+    const results = await Promise.allSettled([browser?.close(), source?.close(), destination.close({ removeRoot: true })]);
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "Unable to close the Skill migration fixtures.");
+  }
 });

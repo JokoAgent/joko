@@ -884,6 +884,17 @@ export async function waitForMountedConnection(page: Page): Promise<void> {
   }
 }
 
+export async function reconnectSavedMountedNode(page: Page, origin: string): Promise<void> {
+  const chooser = page.locator(".connection-card");
+  await chooser.or(page.locator(".app")).first().waitFor({ timeout: 30_000 });
+  if (await chooser.isVisible()) {
+    await chooser.getByRole("button", { name: "Saved nodes", exact: true }).click();
+    await chooser.locator(".profile-card").filter({ has: page.getByText(origin, { exact: true }) })
+      .getByRole("button", { name: "Connect", exact: true }).click();
+  }
+  await waitForMountedConnection(page);
+}
+
 export async function selectSystemTheme(page: Page): Promise<void> {
   const previousRoute = await page.evaluate(() => {
     const previous = location.hash;
