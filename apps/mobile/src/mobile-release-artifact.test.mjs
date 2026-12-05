@@ -37,11 +37,13 @@ it.skipIf(process.platform !== "linux").each([
   { name: "passes through an unrelated build failure", stderr: "Execution failed for task ':app:compileReleaseKotlin'.", retryExit: 0, retries: false, succeeds: false }
 ])("Android CI $name", async ({ stderr, retryExit, retries, succeeds }) => {
   const cwd = mkdtempSync(join(tmpdir(), "joko-gradle-retry-"));
+  const initScript = join(mobileDirectory, "scripts", "react-native-foojay.init.gradle");
   try {
     writeFileSync(join(cwd, "gradlew"), [
       "#!/bin/sh",
       'printf "%s\\n" "$*" >> invocations',
-      `if [ "$2" = "--refresh-dependencies" ]; then exit ${retryExit}; fi`,
+      'if [ "$2" != "--init-script" ] || [ ! -f "$3" ]; then exit 2; fi',
+      `if [ "$4" = "--refresh-dependencies" ]; then exit ${retryExit}; fi`,
       "cat >&2 <<'GRADLE'",
       stderr,
       "GRADLE",
@@ -52,8 +54,8 @@ it.skipIf(process.platform !== "linux").each([
     if (succeeds) await expect(result).resolves.toBeUndefined();
     else await expect(result).rejects.toThrow("./gradlew failed with exit code 1.");
     expect(readFileSync(join(cwd, "invocations"), "utf8").trimEnd().split("\n")).toEqual(retries
-      ? ["assembleRelease", "assembleRelease --refresh-dependencies"]
-      : ["assembleRelease"]);
+      ? [`assembleRelease --init-script ${initScript}`, `assembleRelease --init-script ${initScript} --refresh-dependencies`]
+      : [`assembleRelease --init-script ${initScript}`]);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
