@@ -1,0 +1,15 @@
+// Resolve the included React Native build's pinned plugin from its publishing repository first.
+gradle.beforeSettings { settings ->
+    def directory = settings.settingsDir
+    if (directory.name == 'gradle-plugin' && directory.parentFile?.name == '@react-native') {
+        settings.pluginManagement.repositories.maven {
+            name = 'ReactNativeFoojayPluginPortal'
+            url = 'https://plugins.gradle.org/m2/'
+            content {
+                includeVersion('org.gradle.toolchains.foojay-resolver-convention',
+                    'org.gradle.toolchains.foojay-resolver-convention.gradle.plugin', '1.0.0')
+                includeVersion('org.gradle.toolchains', 'foojay-resolver', '1.0.0')
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 export const ANDROID_ARTIFACT_KINDS = Object.freeze(["apk", "aab"]);
 
@@ -55,8 +56,9 @@ export function captureAndroidArtifactCommand(command, args, options = {}) {
 export async function runCiAndroidGradle(tasks, { cwd, env }) {
   const foojay = "org.gradle.toolchains.foojay-resolver-convention";
   const unresolved = `could not resolve plugin artifact '${foojay}:${foojay}.gradle.plugin:1.0.0'`;
+  const initScript = fileURLToPath(new URL("./react-native-foojay.init.gradle", import.meta.url));
   for (const refresh of [false, true]) {
-    const args = refresh ? [...tasks, "--refresh-dependencies"] : tasks;
+    const args = [...tasks, "--init-script", initScript, ...(refresh ? ["--refresh-dependencies"] : [])];
     process.stderr.write(`  $ ./gradlew ${args.join(" ")}\n`);
     const child = spawn("./gradlew", args, { cwd, env, stdio: ["inherit", "inherit", "pipe"] });
     let tail = "";
