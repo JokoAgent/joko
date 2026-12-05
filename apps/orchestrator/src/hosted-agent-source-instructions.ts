@@ -9,7 +9,8 @@ import { mapSourceInstructionImports, sanitizeHostedPermissionSettings, type Hos
 
 const ANCESTOR_FILES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
 const MAX_FILES = 512, MAX_FILE_BYTES = 512 * 1024, MAX_TOTAL_BYTES = 4 * 1024 * 1024;
-interface Instruction { readonly local: string; readonly wire: string; readonly hops: number; readonly content: string }
+type InstructionScope = "workspace" | "ancestor" | "personal";
+interface Instruction { readonly local: string; readonly wire: string; readonly hops: number; readonly content: string; readonly scope: InstructionScope }
 
 /** Read the task computer's guidance only. Native credentials, executable
  * settings and the model computer's HOME never participate in this snapshot. */
@@ -17,32 +18,40 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
   readonly files: readonly HostedProjectFile[]; readonly nativeKind: string; readonly assertCurrent: () => void;
   readonly home?: string; readonly environment?: Readonly<Record<string, string | undefined>>;
 }): Promise<readonly HostedProjectFile[]> {
-  const root = context.target.workspaceRoot, home = input.home ?? homedir(), env = input.environment ?? process.env;
   const guard = () => { context.signal.throwIfAborted(); input.assertCurrent(); };
   guard(); if (!context.target.trusted || context.target.remoteWorkspace || context.hostedExecution) throw new Error("Source guidance requires its trusted task computer.");
+  const root = await realpath(context.target.workspaceRoot);
+  const homePath = path.resolve(input.home ?? homedir()), home = await realpath(homePath).catch(() => homePath);
+  const env = input.environment ?? process.env;
   const out = input.files.map(file => ({ ...file })), queue: Instruction[] = [], seen = new Map<string, string>();
   let count = out.length, total = out.reduce((sum, file) => sum + Buffer.byteLength(file.content), 0);
-  const config = input.nativeKind === "codex" ? absoluteConfig(env["CODEX_HOME"], path.join(home, ".codex"))
+  const configPath = input.nativeKind === "codex" ? absoluteConfig(env["CODEX_HOME"], path.join(home, ".codex"))
     : absoluteConfig(env["CLAUDE_CONFIG_DIR"], path.join(home, ".claude"));
-  const importRoots = [root, config];
-  const roots = [...importRoots]; let ancestor = root;
+  const config = await realpath(configPath).catch(() => configPath);
+  guard();
+  const ancestors: string[] = [], insideHome = within(root, home);
+  let ancestor = root;
   for (let up = 1; up <= 24; up++) {
-    const parent = path.dirname(ancestor); if (parent === ancestor || path.dirname(parent) === parent) break;
-    roots.push(parent); ancestor = parent;
+    const parent = path.dirname(ancestor);
+    if (path.dirname(parent) === parent || insideHome && !within(parent, home)) break;
+    ancestors.push(parent); ancestor = parent;
   }
-  const credentialPath = (file: string) => {
+  const insideScope = (file: string, scope: Exclude<InstructionScope, "ancestor">) => scope === "personal"
+    ? within(file, config) : within(file, root) && !within(file, config);
+  const credentialPath = (file: string, scope: InstructionScope) => {
     // An instruction may import a plain text note beside personal CLAUDE.md.
     // Keep all executable/credential configuration excluded, including links.
     const relative = path.relative(config, file);
-    return input.nativeKind === "claude-agent-sdk-stdio" && within(file, config) && /\.(?:md|markdown|txt)$/iu.test(file)
+    if (scope === "personal" && /^(?:projects|session-env|sessions|debug|todos|backups)(?:[\\/]|$)/iu.test(relative)) return true;
+    return scope === "personal" && input.nativeKind === "claude-agent-sdk-stdio" && /\.(?:md|markdown|txt)$/iu.test(file)
       ? isShareCredentialPath(path.join(path.parse(file).root, relative)) : isShareCredentialPath(file);
   };
-  const read = async (local: string, permissionsOnly = false, allowedRoots = roots): Promise<string | undefined> => {
-    guard(); if (count >= MAX_FILES || !permissionsOnly && credentialPath(local)) return;
+  const read = async (local: string, scope: InstructionScope, permissionsOnly = false): Promise<string | undefined> => {
+    guard(); if (count >= MAX_FILES || !permissionsOnly && credentialPath(local, scope)) return;
     try {
       const actual = await realpath(local); guard();
-      if (permissionsOnly ? pathKey(local) !== pathKey(path.join(config, "settings.json")) || !within(actual, config)
-        : credentialPath(actual) || !allowedRoots.some(parent => within(actual, parent))) return;
+      if (scope === "ancestor" ? pathKey(actual) !== pathKey(local) : !insideScope(actual, scope)) return;
+      if (permissionsOnly ? pathKey(actual) !== pathKey(path.join(config, "settings.json")) : credentialPath(actual, scope)) return;
       const file = await open(actual, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
       try {
         const before = await file.stat({ bigint: true }); guard();
@@ -61,27 +70,28 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
       } finally { await file.close(); }
     } catch { guard(); return; }
   };
-  const add = async (local: string, hops: number, nonBlank = false): Promise<string | undefined> => {
+  const add = async (local: string, scope: InstructionScope, hops: number, nonBlank = false): Promise<string | undefined> => {
+    if (scope !== "ancestor" && !insideScope(local, scope)) return;
     const key = pathKey(local), prior = seen.get(key); if (prior) return prior;
-    const content = await read(local, false, hops === 0 ? roots : importRoots);
+    const content = await read(local, scope);
     if (content === undefined || nonBlank && !content.trim()) return;
     const wire = `.claude/rules/source-context/${createHash("sha256").update(key).digest("hex")}.md`;
-    seen.set(key, wire); out.push({ path: wire, content }); queue.push({ local, wire, hops, content }); return wire;
+    seen.set(key, wire); out.push({ path: wire, content }); queue.push({ local, wire, hops, content, scope }); return wire;
   };
   for (const file of out) if (isInstruction(file.path)) {
-    const local = path.join(root, ...file.path.split("/")); seen.set(pathKey(local), file.path); queue.push({ local, wire: file.path, hops: 0, content: file.content });
+    const local = path.join(root, ...file.path.split("/")); seen.set(pathKey(local), file.path); queue.push({ local, wire: file.path, hops: 0, content: file.content, scope: "workspace" });
   }
   // Ancestors precede the current project in their explicit source labels;
   // no file is written outside the Host's private ownership manifest.
-  if (["pi", "claude-agent-sdk-stdio"].includes(input.nativeKind)) for (const parent of roots.slice(2).reverse()) {
-    for (const name of ANCESTOR_FILES) await add(path.join(parent, name), 0);
+  if (["pi", "claude-agent-sdk-stdio"].includes(input.nativeKind)) for (const parent of ancestors.reverse()) {
+    for (const name of ANCESTOR_FILES) await add(path.join(parent, name), "ancestor", 0);
   }
   if (input.nativeKind === "codex") {
     for (const name of ["AGENTS.override.md", "AGENTS.md"]) {
-      if (await add(path.join(config, name), 0, true)) break;
+      if (await add(path.join(config, name), "personal", 0, true)) break;
     }
   } else if (input.nativeKind === "claude-agent-sdk-stdio") {
-    await add(path.join(config, "CLAUDE.md"), 0);
+    await add(path.join(config, "CLAUDE.md"), "personal", 0);
     let visited = 0;
     const projectRules = new Set(out.filter(file => file.path.startsWith(".claude/rules/")).map(file => pathKey(file.path)));
     const scanRules = async (relative: string, depth: number, ancestors: ReadonlySet<string>): Promise<void> => {
@@ -98,14 +108,14 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
           const linked = entry.isSymbolicLink() ? await realpath(local).then(async actual => within(actual, config) ? lstat(actual) : undefined).catch(() => undefined) : undefined;
           if (entry.isDirectory() || linked?.isDirectory()) await scanRules(child, depth + 1, next);
           else if ((entry.isFile() || linked?.isFile()) && /\.(?:md|markdown)$/iu.test(entry.name) && !projectRules.has(pathKey(`.claude/rules/${child.split(path.sep).join("/")}`))) {
-            await add(local, 0);
+            await add(local, "personal", 0);
           }
         }
         entries = undefined;
       } catch { guard(); } finally { await entries?.close().catch(() => undefined); }
     };
     await scanRules("", 0, new Set());
-    const personalSettings = await read(path.join(config, "settings.json"), true);
+    const personalSettings = await read(path.join(config, "settings.json"), "personal", true);
     if (personalSettings !== undefined) {
       const local = out.find(file => file.path === ".claude/settings.local.json");
       const personal = JSON.parse(personalSettings) as { permissions: Record<string, string[]> };
@@ -125,14 +135,14 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
     const instruction = queue[index]!, replacements = new Map<string, string>();
     if (input.nativeKind === "claude-agent-sdk-stdio" && instruction.hops < 5) {
       const localDirectory = path.dirname(instruction.local);
+      const scope = instruction.scope === "personal" ? "personal" : "workspace";
       const tokens = new Set<string>(); mapSourceInstructionImports(instruction.content, token => { tokens.add(token); return `@${token}`; });
       for (const token of tokens) {
         const trimmed = token.replace(/[.,;:!?]+$/u, "");
         for (const candidate of trimmed && trimmed !== token ? [token, trimmed] : [token]) {
           const expanded = candidate.startsWith("~/") || candidate.startsWith("~\\") ? path.join(home, candidate.slice(2)) : candidate;
           const local = path.resolve(localDirectory, expanded);
-          if (!importRoots.some(parent => within(local, parent))) break;
-          const wire = await add(local, instruction.hops + 1);
+          const wire = await add(local, scope, instruction.hops + 1);
           if (!wire) continue;
           const relative = path.posix.relative(path.posix.dirname(instruction.wire), wire);
           replacements.set(token, `${relative}${token.slice(candidate.length)}`);
@@ -146,7 +156,7 @@ export async function snapshotSourceInstructions(context: AdapterContext, input:
       ? `Source instruction file: ${JSON.stringify(instruction.local)}\n\n${content}` : content;
   }
   const added = out.filter(file => !input.files.some(original => original.path === file.path));
-  const personal = new Set(queue.filter(file => within(file.local, config)).map(file => file.wire));
+  const personal = new Set(queue.filter(file => file.scope === "personal").map(file => file.wire));
   guard(); return [...added.filter(file => personal.has(file.path)), ...added.filter(file => !personal.has(file.path)),
     ...out.filter(file => input.files.some(original => original.path === file.path))];
 }

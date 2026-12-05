@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { AdapterContext } from "@joko/core";
 import { snapshotSourceInstructions } from "./hosted-agent-source-instructions.js";
-import { materializeHostedProjectFiles, snapshotSourceProjectFiles } from "./hosted-agent-project-files.js";
+import { mapSourceInstructionImports, materializeHostedProjectFiles, snapshotSourceProjectFiles } from "./hosted-agent-project-files.js";
 
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) {
@@ -18,6 +18,12 @@ async function fixture() {
     storeArtifact: async () => { throw new Error("No artifact."); } };
   return { root, workspace, home, host, context };
 }
+it("keeps inline examples and matching Markdown fences distinct from instruction prose", () => {
+  const lines = ["```example```", "@guide.md", "    ```", "@notes.md", "````text", "```", "@code.md", "```` text", "@code.md", "`````", "@last.md"];
+  const expected = [...lines];
+  for (const index of [1, 3, 10]) expected[index] = `[${lines[index]}]`;
+  expect(mapSourceInstructionImports(lines.join("\r\n"), file => `[@${file}]`)).toBe(expected.join("\r\n"));
+});
 it("carries the original computer's ancestors, personal instructions and bounded nested imports into the private native context", async () => {
   const f = await fixture();
   await writeFile(join(f.root, "AGENTS.md"), "SOURCE_ANCESTOR_GUIDANCE @ancestor-note.md");
@@ -65,6 +71,27 @@ it("rechecks the original Source authority throughout reads and refuses a retire
   const f = await fixture(); await writeFile(join(f.root, "AGENTS.md"), "Ancestor"); let reads = 0;
   await expect(snapshotSourceInstructions(f.context, { nativeKind: "pi", home: f.home, environment: {}, files: [],
     assertCurrent: () => { if (++reads > 5) throw new Error("Source retired."); } })).rejects.toThrow(/retired/u);
+});
+
+it("keeps workspace guidance, home ancestors and personal imports within their original roots", async () => {
+  const f = await fixture(), workspace = join(f.home, "project"), config = join(f.home, ".claude");
+  await mkdir(workspace);
+  await writeFile(join(f.root, "AGENTS.md"), "PARENT_GUIDANCE");
+  await writeFile(join(f.home, "AGENTS.md"), "HOME_GUIDANCE");
+  await writeFile(join(workspace, "CLAUDE.md"), "@project-note.md @~/.claude/personal-only.md");
+  await writeFile(join(workspace, "project-note.md"), "PROJECT_NOTE");
+  await writeFile(join(config, "CLAUDE.md"), "@shared-note.md");
+  await writeFile(join(config, "shared-note.md"), "PERSONAL_NOTE");
+  await writeFile(join(config, "personal-only.md"), "UNSELECTED_PERSONAL_NOTE");
+  const context = { ...f.context, target: { ...f.context.target, workspaceRoot: workspace } };
+  const files = await snapshotSourceInstructions(context, { nativeKind: "claude-agent-sdk-stdio", home: f.home, environment: {},
+    files: await snapshotSourceProjectFiles(context), assertCurrent: () => {} });
+  const contents = files.map(file => file.content).join("\n");
+  expect(contents).toContain("HOME_GUIDANCE");
+  expect(contents).toContain("PROJECT_NOTE");
+  expect(contents).toContain("PERSONAL_NOTE");
+  expect(contents).not.toContain("PARENT_GUIDANCE");
+  expect(contents).not.toContain("UNSELECTED_PERSONAL_NOTE");
 });
 
 it("merges original personal native permissions and rule imports while preserving project precedence and excluding executable settings", async () => {
