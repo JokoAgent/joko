@@ -1,7 +1,7 @@
 import { create, toJson, fromJsonString, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { redactSecrets, type BackendAdapter, type BlobRef, type MessageBlock, type NativeToolAuthorization, type NativeTextInferenceInput, type PartnerGroupAttachment } from "@joko/core";
+import { JokoError, redactSecrets, type BackendAdapter, type BlobRef, type MessageBlock, type NativeToolAuthorization, type NativeTextInferenceInput, type PartnerGroupAttachment } from "@joko/core";
 import { extractPdfText } from "@joko/tool-document";
 import { networkHash, type OperationalStore, type PartnerStore, type PartnerProfileRecord, type PartnerGroupStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
@@ -77,11 +77,28 @@ export class PartnerNetworkRuntime {
     if (!room || actor?.ownerId !== room.selfId || actor.homeServerId !== this.options.host.options.serverId) throw new ConnectError("Only the companion owner can answer this interaction.", Code.PermissionDenied);
     await this.#renew(work); auth.assertCurrent(); auth.signal.throwIfAborted(); this.#assert(work);
     const receiptKey = networkHash([request.roomId, request.joinId, request.executionId, request.lease.toString(), request.operationId]), inputHash = networkHash(toJson(contract.RespondPartnerNetworkOwnerInteractionRequestSchema, request));
-    const receipt = this.options.store.findSetting<{ inputHash: string }>("service", "partner-network-owner-receipts", receiptKey)?.value;
-    if (receipt) { if (receipt.inputHash !== inputHash) throw new ConnectError("The original interaction request changed.", Code.Aborted); return create(contract.RespondPartnerNetworkOwnerInteractionResponseSchema); }
-    const interaction = this.options.store.getInteraction(request.interactionId);
-    if (interaction.sessionId !== work.sessionId || BigInt(interaction.generation) !== request.generation || interaction.status !== "open") throw new ConnectError("The original pending interaction changed.", Code.FailedPrecondition);
-    this.options.store.transaction(store => { this.#assert(work); auth.assertCurrent(); submit(request); store.setSetting("service", "partner-network-owner-receipts", receiptKey, { inputHash }); });
+    const retired = this.options.store.transaction(store => {
+      this.#assert(work); auth.assertCurrent(); auth.signal.throwIfAborted();
+      const receipt = store.findSetting<{ inputHash: string }>("service", "partner-network-owner-receipts", receiptKey)?.value;
+      if (receipt) {
+        if (receipt.inputHash !== inputHash) throw new ConnectError("The original interaction request changed.", Code.Aborted);
+        return;
+      }
+      const interaction = store.getInteraction(request.interactionId);
+      if (interaction.sessionId !== work.sessionId || BigInt(interaction.generation) !== request.generation || interaction.status !== "open") {
+        throw new ConnectError("The original pending interaction changed.", Code.FailedPrecondition);
+      }
+      try {
+        submit(request);
+      } catch (error) {
+        // SessionHost dismisses a retired Backend's interaction and releases its waiter after commit.
+        if (error instanceof JokoError && error.publicError.code === "BACKEND_INSTANCE_STALE"
+          && store.getInteraction(interaction.id).status === "dismissed") return error;
+        throw error;
+      }
+      store.setSetting("service", "partner-network-owner-receipts", receiptKey, { inputHash });
+    });
+    if (retired) throw retired;
     auth.assertCurrent(); return create(contract.RespondPartnerNetworkOwnerInteractionResponseSchema);
   }
   async configureProject(request: contract.ConfigurePartnerNetworkProjectRequest, auth: PartnerNetworkAuthority): Promise<contract.ConfigurePartnerNetworkProjectResponse> {

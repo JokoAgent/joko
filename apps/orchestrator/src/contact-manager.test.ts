@@ -442,6 +442,30 @@ describe("ContactManager portable address-book boundary", () => {
     }), "CONTACT_IMPORT_EXPIRED");
   });
 
+  it("honors explicit merge targets for new and automatically matched vCard entries", () => {
+    const { manager, store } = createFixture();
+    const chosen = store.createContact({ expectedDirectoryRevision: store.directoryState().revision,
+      kind: "person", displayName: "Chosen Contact" }).contact!;
+    const suggested = store.createContact({ expectedDirectoryRevision: store.directoryState().revision,
+      kind: "person", displayName: "Suggested Contact", identities: [{ platform: "email", value: "suggested@example.com" }] }).contact!;
+    const preview = manager.previewVCardImport(vcard("FN:Fresh Name", "EMAIL:fresh@example.com")
+      + vcard("FN:Another Name", "EMAIL:suggested@example.com"));
+    const [fresh, matched] = preview.entries;
+    expect(fresh?.disposition).toBe("create");
+    expect(matched).toMatchObject({ disposition: "auto_enrich", existingContactId: suggested.id });
+
+    const result = manager.commitVCardImport({ previewId: preview.previewId, expectedDirectoryRevision: preview.directoryRevision,
+      decisions: [
+        { entryId: fresh!.entryId, decision: "merge", targetContactId: chosen.id, expectedTargetRevision: chosen.revision },
+        { entryId: matched!.entryId, decision: "merge", targetEntryId: fresh!.entryId }
+      ] });
+    expect(result).toMatchObject({ created: 0, enriched: 2, contactIds: [chosen.id] });
+    expect(store.getContact(chosen.id).aliases).toHaveLength(2);
+    expect(store.getContact(chosen.id).aliases).toEqual(expect.arrayContaining(["Fresh Name", "Another Name"]));
+    expect(store.getContact(suggested.id).aliases).toEqual([]);
+    expect(store.findContactByIdentity("email", "suggested@example.com")?.id).toBe(suggested.id);
+  });
+
   it("rolls back the whole vCard installation when a later staged target is unavailable", () => {
     const fixture = createFixture();
     fixture.store.createContact({

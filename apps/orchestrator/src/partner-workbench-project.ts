@@ -55,7 +55,7 @@ export async function inspectPartnerWorkbenchProject(raw: string, env: PartnerWo
   return { path, identity };
 }
 
-export function currentPartnerWorkbenchProjectRoot(project: PartnerWorkbenchProject, caseInsensitive: boolean): string | undefined {
+export function currentPartnerWorkbenchProjectRoot(project: Pick<PartnerWorkbenchProject, "path" | "localIdentity">, caseInsensitive: boolean): string | undefined {
   try {
     const root = realpathSync(project.path);
     const approved = project.localIdentity;

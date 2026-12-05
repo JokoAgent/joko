@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,7 +9,7 @@ import type { OperationalStore } from "@joko/store";
 import { EphemeralWorktreeService } from "@joko/worktree";
 import type { PartnerGroupWorkDirectories } from "./partner-group-manager.js";
 import { createPartnerGroupWorkDir, partnerGroupFolderPath } from "./partner-group-work-dir.js";
-import { checkPartnerWorkbenchProject } from "./partner-workbench-project.js";
+import { currentPartnerWorkbenchProjectRoot, inspectPartnerWorkbenchProject } from "./partner-workbench-project.js";
 import { moveManagedWorkspaceToTrash } from "./managed-workspace-trash.js";
 
 const SCOPE = "partner-group-worktrees", execute = promisify(execFile);
@@ -30,12 +31,17 @@ export class PartnerGroupWorkspaces implements PartnerGroupWorkDirectories {
     if (!result.ok) throw unavailable();
   }
   async validateProject(path: string): Promise<string> {
-    await checkPartnerWorkbenchProject(path, { managedDataDirectory: this.dataDirectory, homeDirectory: homedir(), caseInsensitive: process.platform !== "linux" });
-    const canonical = await realpath(path), info = await lstat(canonical); if (!info.isDirectory() || info.isSymbolicLink()) throw unavailable(); return canonical;
+    return (await this.#inspectProject(path)).identity.root;
   }
-  #helpers(plan?: PartnerGroupPlan) {
+  #inspectProject(path: string) {
+    return inspectPartnerWorkbenchProject(path, {
+      managedDataDirectory: this.dataDirectory, homeDirectory: homedir(), caseInsensitive: process.platform !== "linux"
+    });
+  }
+  #helpers(plan?: PartnerGroupPlan, assertProject: () => void = () => undefined) {
     return createPartnerGroupWorkDir({ ownerRoot: () => this.#root ?? (() => { throw unavailable(); })(),
       detectRepo: async directory => {
+        assertProject();
         const result = await this.#worktrees.detectCwd(directory);
         if (result.ok) return { gitInstalled: true, isGitRepo: true };
         if (result.error.code === "NOT_GIT_REPOSITORY") return { gitInstalled: true, isGitRepo: false };
@@ -43,6 +49,7 @@ export class PartnerGroupWorkspaces implements PartnerGroupWorkDirectories {
         throw unavailable();
       },
       prepareWorktree: async projectDir => {
+        assertProject();
         if (!plan) throw unavailable(); const key = `group-plan:${plan.id}`;
         const existing = this.store.findSetting("service", SCOPE, key), saved = existing && readOwner(existing.value);
         if (saved && (saved.groupId !== plan.groupId || saved.planId !== plan.id || saved.projectDir !== projectDir)) throw unavailable();
@@ -60,10 +67,20 @@ export class PartnerGroupWorkspaces implements PartnerGroupWorkDirectories {
   }
   async prepare(group: PartnerGroupRecord, plan: PartnerGroupPlan, assertCurrent: () => void): Promise<{ readonly path: string; readonly branch: string | null }> {
     assertCurrent();
-    if (plan.groupId !== group.id || !this.#root) throw unavailable();
+    if (plan.groupId !== group.id || !this.#root || (plan.branch !== null && plan.workDir === null)) throw unavailable();
+    const project = group.projectDir !== null && plan.branch === null ? await this.#inspectProject(group.projectDir) : undefined;
+    const assertProject = () => {
+      assertCurrent();
+      if (project && (!sameDirectory(project.path, project.identity.root)
+        || currentPartnerWorkbenchProjectRoot({ path: project.path, localIdentity: project.identity }, process.platform === "win32") === undefined)) {
+        throw unavailable();
+      }
+    };
+    assertProject();
+    const expectedPlainDirectory = project?.identity.root ?? partnerGroupFolderPath(this.#root, group.id);
     if (plan.workDir !== null) {
       const actual = await realpath(plan.workDir); assertCurrent();
-      const info = await lstat(actual); if (actual !== plan.workDir || !info.isDirectory() || info.isSymbolicLink()) throw unavailable();
+      if (!sameDirectory(actual, plan.branch === null ? expectedPlainDirectory : plan.workDir)) throw unavailable();
       if (plan.branch !== null) {
         const saved = this.store.findSetting("service", SCOPE, `group-plan:${plan.id}`), owner = saved && readOwner(saved.value);
         if (owner?.phase !== "ready" || owner.path !== actual || owner.branch !== plan.branch || !owner.leaseId) throw unavailable();
@@ -72,11 +89,15 @@ export class PartnerGroupWorkspaces implements PartnerGroupWorkDirectories {
         const branch = (await execute("git", ["symbolic-ref", "--short", "HEAD"], { cwd: actual, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 })).stdout.trim();
         assertCurrent(); if (branch !== plan.branch) throw unavailable();
       }
+      assertProject();
+      assertDirectory(plan.workDir, actual);
       return { path: actual, branch: plan.branch };
     }
-    const prepared = await this.#helpers(plan).prepare({ groupId: group.id, projectDir: group.projectDir }); assertCurrent();
+    const prepared = await this.#helpers(plan, assertProject).prepare({ groupId: group.id, projectDir: project?.identity.root ?? null });
+    assertProject();
     if (!prepared.ok) throw unavailable();
-    const path = await realpath(prepared.workDir); assertCurrent(); return { path, branch: prepared.branch };
+    const path = assertDirectory(prepared.workDir, prepared.branch === null ? expectedPlainDirectory : prepared.workDir);
+    return { path, branch: prepared.branch };
   }
   snapshot(path: string): Promise<ReadonlyMap<string, string>> { return this.#helpers().snapshot(path); }
   changedFiles(path: string, before: ReadonlyMap<string, string>): Promise<readonly string[]> { return this.#helpers().changedFiles(path, new Map(before)); }
@@ -89,6 +110,14 @@ export class PartnerGroupWorkspaces implements PartnerGroupWorkDirectories {
   dispose(): void { this.#worktrees.dispose(); }
 }
 function unavailable(): Error { return new Error("The approved group working directory is unavailable."); }
+function sameDirectory(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+function assertDirectory(path: string, expected: string): string {
+  const actual = realpathSync(path);
+  if (!sameDirectory(actual, path) || !sameDirectory(actual, expected) || !lstatSync(actual).isDirectory()) throw unavailable();
+  return actual;
+}
 function readOwner(value: unknown): WorktreeOwner {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw unavailable(); const row = value as Record<string, unknown>;
   if (row.version !== 1 || ["groupId", "planId", "projectDir"].some(key => typeof row[key] !== "string" || !row[key])
