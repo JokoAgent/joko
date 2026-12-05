@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteProcessHandle, type RemoteSshTransportLease, type RemoteTerminalHandle } from "@joko/remote-ssh";
 import { describe, expect, it, vi } from "vitest";
+import { DevicePeerExecutionError } from "./device-peer-capability-ports.js";
 import { RemoteExecutionUnavailableError, type RemoteExecutionRouter } from "./remote-execution-router.js";
 import { RemoteTerminalRuntimeResolver } from "./remote-terminal-runtime.js";
 
@@ -53,6 +54,16 @@ describe("remote terminal connection and workspace authority", () => {
     }
     f.realpath.mockResolvedValueOnce("/other/project");
     await expect(runtime.canonicalDirectory(scope.workspaceRoot, ".")).rejects.toMatchObject({ code: "WORKSPACE_PATH_DENIED" });
+    expect(f.openTerminal).not.toHaveBeenCalled();
+  });
+
+  it("reports an unavailable installed shell probe from the peer without a cleanup error", async () => {
+    const f = fixture("win32");
+    const workspaceRoot = "C:\\work\\project";
+    const remoteWorkspace = { kind: "device_peer" as const, controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot };
+    f.openProcess.mockRejectedValueOnce(new DevicePeerExecutionError("capability_unavailable", "Fixture runtime is missing."));
+    const runtime = await f.resolver.resolve({ ...scope, workspaceRoot, remoteWorkspace });
+    await expect(runtime.discoverShells()).rejects.toMatchObject({ code: "RUNTIME_UNAVAILABLE", stateMayHaveChanged: false });
     expect(f.openTerminal).not.toHaveBeenCalled();
   });
 

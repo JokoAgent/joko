@@ -2,6 +2,7 @@ import { posix, win32, type PlatformPath } from "node:path";
 import { DEVICE_PEER_RUNTIME_EXECUTABLES } from "@joko/device-peer";
 import { RemoteSshError, type RemoteFileTransportPort, type RemoteProcessHandle, type RemoteProcessTransportPort } from "@joko/remote-ssh";
 import { TerminalError, type TerminalRuntime, type TerminalScope, type TerminalShell } from "@joko/tool-terminal";
+import { DevicePeerExecutionError } from "./device-peer-capability-ports.js";
 import type { RemoteExecutionRouter } from "./remote-execution-router.js";
 
 const DISCOVERY_OUTPUT_BYTES = 16 * 1024;
@@ -199,7 +200,12 @@ async function openProbe(
       resolve(process);
     }, (error: unknown) => {
       signal.removeEventListener("abort", abort);
-      if (!settled) { settled = true; reject(attempted ? probeUnknown() : terminalError(error)); }
+      if (!settled) {
+        settled = true;
+        const capabilityAbsent = error instanceof DevicePeerExecutionError && error.code === "capability_unavailable"
+          && !error.stateMayHaveChanged;
+        reject(attempted && !capabilityAbsent ? probeUnknown() : terminalError(error));
+      }
     });
   });
 }
