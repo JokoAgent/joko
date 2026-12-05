@@ -10,6 +10,7 @@ import {
 import { createHash } from "node:crypto";
 import { PI_OUTPUT_LIMIT } from "./errors.js";
 import { projectMessageGenerationTiming, projectMessageUsage } from "./message-usage.js";
+import { isPrivateMemoryToolName, privatePiToolInput, PRIVATE_MEMORY_RESULT } from "./private-tool-content.js";
 
 /** Raw Pi JSONL is private to this package. */
 export interface PiNativeHistoryEntry {
@@ -567,12 +568,13 @@ function projectMessageEntry(entry: PiNativeHistoryEntry): PiNativeEntryProjecti
   if (role === "toolResult") {
     const toolName = safeText(message["toolName"]);
     if (toolName === undefined) throw new Error("Native tool-result history is missing its display name.");
-    const parts = toolResultParts(message["content"]);
-    const artifact = blobRef(message["fullOutputArtifact"]);
-    const output = parts.filter((part) => part.kind === "text").map((part) => part.text).join("\n");
+    const privateMemory = isPrivateMemoryToolName(toolName);
+    const parts = privateMemory ? [] : toolResultParts(message["content"]);
+    const artifact = privateMemory ? undefined : blobRef(message["fullOutputArtifact"]);
+    const output = privateMemory ? PRIVATE_MEMORY_RESULT : parts.filter((part) => part.kind === "text").map((part) => part.text).join("\n");
     const completionMarker = artifact !== undefined
       ? "[full output stored as artifact]"
-      : message["fullOutputUnavailable"] === true
+      : !privateMemory && message["fullOutputUnavailable"] === true
         ? "[full output artifact unavailable]"
         : "";
     return {
@@ -628,9 +630,7 @@ function messageBlocks(content: unknown, entryId: string): readonly MessageBlock
         kind: "tool_call",
         callId: safeText(item["id"]) ?? `native-${entryId}-${index}`,
         name,
-        input: isPrivateVisionToolName(name)
-          ? "[vision image path and focus withheld]"
-          : safeJson(item["arguments"])
+        input: privatePiToolInput(name) ?? safeJson(item["arguments"])
       });
     } else if (item["type"] === "image") {
       const blob = blobRef(item["blob"]);
@@ -674,12 +674,6 @@ function safeJson(value: unknown): string {
   } catch {
     return "[unserializable native tool input]";
   }
-}
-
-function isPrivateVisionToolName(toolName: string): boolean {
-  return toolName === "vision" || toolName === "vision-locate" ||
-    toolName === "mcp__joko-vision-bridge__vision" ||
-    toolName === "mcp__joko-vision-bridge__vision-locate";
 }
 
 function safeText(value: unknown): string | undefined {

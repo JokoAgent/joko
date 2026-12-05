@@ -5,6 +5,28 @@ import { describe, expect, it } from "vitest";
 import { nativeDispatchFingerprintForUserMessage, projectPiNativeHistory, type PiNativeSessionHistory } from "./native-history.js";
 
 describe("Pi native history projection", () => {
+  it("keeps protected native tool inputs and memory results out of reopened history", () => {
+    const toolName = "mcp__joko_memory__memory_search";
+    const assistant = { id: "assistant", type: "message", data: { message: { role: "assistant", content: [
+      { type: "toolCall", name: toolName, id: "memory", arguments: { query: "private fixture note" } },
+      { type: "toolCall", name: "vision", id: "vision", arguments: { path: "private fixture image" } },
+      { type: "toolCall", name: "read", id: "read", arguments: { path: "ordinary.txt" } }
+    ] } } };
+    const memory = { id: "memory-result", parentId: assistant.id, type: "message", data: { message: {
+      role: "toolResult", toolName, toolCallId: "memory", content: [{ type: "text", text: "private fixture result" }],
+      fullOutputUnavailable: true
+    } } };
+    const { events } = projectPiNativeHistory("reopened-task", { entries: [assistant, memory], leafId: memory.id });
+    expect(events.map(event => event.payload)).toEqual([
+      expect.objectContaining({ type: "message_complete", blocks: [
+        { kind: "tool_call", callId: "memory", name: toolName, input: "[private memory payload withheld]" },
+        { kind: "tool_call", callId: "vision", name: "vision", input: "[vision image path and focus withheld]" },
+        { kind: "tool_call", callId: "read", name: "read", input: '{"path":"ordinary.txt"}' }
+      ] }),
+      expect.objectContaining({ type: "tool_result", callId: "memory", name: toolName, output: "[private memory result withheld]", parts: [] })
+    ]);
+  });
+
   it("recognizes only Pi's immediate omission of the failed assistant reply from model context", () => {
     const reply = { id: "partial", type: "message", data: { message: { role: "assistant", stopReason: "length",
       content: [{ type: "text", text: "partial output" }] } } };

@@ -159,6 +159,7 @@ import {
   MANAGED_SUBAGENT_PROVIDER_CREDENTIAL_NAMES_ENV
 } from "./managed-subagent-source.js";
 import { isExtensionUiRequest, isRecord, type PiRpcCommand, type PiRpcCommandDescriptor, type PiRpcEntry, type PiRpcEvent, type PiRpcModel, type PiRpcState, type PiRpcTreeNode } from "./protocol.js";
+import { isPrivateMemoryToolName, privatePiToolInput, PRIVATE_MEMORY_RESULT } from "./private-tool-content.js";
 import {
   nativeDispatchFingerprintForUserMessage,
   projectPiNativeHistory,
@@ -9707,14 +9708,31 @@ function takeLifecycleParticipant(
 }
 
 function redactPiRpcEntry(entry: PiRpcEntry, secrets: readonly string[]): PiRpcEntry {
-  const visible = entry.type === "message" && isRecord(entry.message) && entry.message.role === "system"
-    ? { id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp, type: entry.type, message: { role: "system" } }
-    : entry;
+  let visible = entry;
+  if (entry.type === "message" && isRecord(entry.message)) {
+    visible = entry.message.role === "system"
+      ? { id: entry.id, parentId: entry.parentId, type: entry.type, message: { role: "system" },
+        ...(entry.timestamp === undefined ? {} : { timestamp: entry.timestamp }) }
+      : { ...entry, message: visiblePiNativeMessage(entry.message) };
+  }
   const redacted = redactPiNativeValue(visible, secrets);
   if (!isRecord(redacted)) {
     throw piError("PI_ENTRY_RESPONSE_INVALID", "Pi returned an invalid native history entry", "stream");
   }
   return redacted as PiRpcEntry;
+}
+
+function visiblePiNativeMessage(message: Record<string, unknown>): Record<string, unknown> {
+  if (message.role === "toolResult" && typeof message.toolName === "string" && isPrivateMemoryToolName(message.toolName)) {
+    return { role: message.role, toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError,
+      timestamp: message.timestamp, content: [{ type: "text", text: PRIVATE_MEMORY_RESULT }] };
+  }
+  if (!Array.isArray(message.content)) return message;
+  return { ...message, content: message.content.map((block: unknown) => {
+    if (!isRecord(block) || block.type !== "toolCall" || typeof block.name !== "string") return block;
+    const withheld = privatePiToolInput(block.name);
+    return withheld === undefined ? block : { type: block.type, id: block.id, name: block.name, arguments: { withheld } };
+  }) };
 }
 
 function redactPiNativeValue(value: unknown, secrets: readonly string[]): unknown {
@@ -9756,10 +9774,11 @@ function projectPiMessages(values: readonly unknown[], secrets: readonly string[
 }
 
 function projectPiMessage(
-  value: unknown,
+  raw: unknown,
   secrets: readonly string[]
 ): Omit<PiProjectedMessage, "id"> | undefined {
-  if (!isRecord(value)) return undefined;
+  if (!isRecord(raw)) return undefined;
+  const value = visiblePiNativeMessage(raw);
   const nativeRole = typeof value.role === "string" ? value.role : "custom";
   const role: PiProjectedMessageRole = nativeRole === "user" || nativeRole === "assistant" || nativeRole === "toolResult"
     ? nativeRole
