@@ -1,5 +1,7 @@
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -480,6 +482,67 @@ describe("remote Claude manager protocol", () => {
       timeoutMs: 1_000
     })).resolves.toEqual({ retired: true });
     expect(managerState.queries.get(QUERY_ID)?.retired).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "darwin")("retires an owned macOS Query group after its leader exits", { timeout: 15_000 }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-query-")));
+    const executable = await realpath(process.execPath);
+    await mkdir(join(root, "run", "queries"), { recursive: true, mode: 0o700 });
+    const previousRoot = process.env["JOKO_CLAUDE_RUNTIME_ROOT"];
+    const previousExecutable = process.env["JOKO_CLAUDE_EXECUTABLE"];
+    process.env["JOKO_CLAUDE_RUNTIME_ROOT"] = root;
+    process.env["JOKO_CLAUDE_EXECUTABLE"] = executable;
+    cleanups.push(async () => {
+      restoreEnvironment("JOKO_CLAUDE_RUNTIME_ROOT", previousRoot);
+      restoreEnvironment("JOKO_CLAUDE_EXECUTABLE", previousExecutable);
+      await rm(root, { recursive: true, force: true });
+    });
+    let leader: ChildProcessWithoutNullStreams | undefined;
+    const sdk = new class extends FakeSdk {
+      override query(params: Parameters<FakeSdk["query"]>[0]): FakeQuery {
+        const spawnQuery = params.options["spawnClaudeCodeProcess"] as (options: {
+          command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv;
+        }) => ChildProcessWithoutNullStreams;
+        leader = spawnQuery({ command: executable, cwd: root, env: params.options["env"] as NodeJS.ProcessEnv, args: ["-e", `
+          const { spawn } = require('node:child_process');
+          const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1_000);'],
+            { stdio: ['ignore', 'pipe', 'ignore'] });
+          child.stdout.once('data', () => process.stdout.write(String(child.pid)));
+          process.stdin.resume();
+          process.stdin.once('end', () => { child.stdout.destroy(); child.unref(); process.exit(0); });
+        `] });
+        return super.query(params);
+      }
+    }();
+    const state = createManagerState(sdk as never);
+    const server = net.createServer((socket) => new ManagerConnection(socket, state));
+    const client = await FrameClient.connect(await listen(server));
+    cleanups.push(() => client.close());
+    let retired = false;
+    const ownerKey = "a".repeat(64);
+    const ownerGeneration = "target:host:ssh:original-group";
+    try {
+      const started = await client.request("query.start", { requestId: QUERY_ID, queryId: QUERY_ID, sessionId: SESSION_ID,
+        ownerKey, ownerGeneration, afterSeq: 0, options: queryOptions() }) as Record<string, unknown>;
+      expect(leader?.pid).toBeDefined();
+      const processHandle = leader!;
+      const ready = processHandle.stdout.read() ?? (await once(processHandle.stdout, "data"))[0];
+      expect(Number(ready.toString())).toBeGreaterThan(0);
+      const exited = once(processHandle, "exit");
+      processHandle.stdin.end();
+      expect(await exited).toEqual([0, null]);
+      expect(() => process.kill(-processHandle.pid!, 0)).not.toThrow();
+      await expect(client.request("query.retire", { queryId: QUERY_ID, attachmentId: started["attachmentId"],
+        ownerKey, ownerGeneration, timeoutMs: 6_000 })).resolves.toEqual({ retired: true });
+      retired = true;
+      expect(await readdir(join(root, "run", "queries"))).toEqual([]);
+    } finally {
+      if (!retired && leader?.pid !== undefined) {
+        try { process.kill(-leader.pid, "SIGKILL"); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    }
   });
 
   it("bridges the public SDK Store with durable reservation-before-ACK and stored Query resume", async () => {

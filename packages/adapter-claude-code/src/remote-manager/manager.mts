@@ -1355,7 +1355,8 @@ function failedHookResult(event) {
 }
 
 function spawnOwned(query, options) {
-  const groupIdentity = process.platform === "linux" ? randomUUID() : undefined;
+  const tracksGroupIdentity = process.platform === "linux" || process.platform === "darwin";
+  const groupIdentity = tracksGroupIdentity ? randomUUID() : undefined;
   const child = spawn(options.command, options.args, {
     cwd: options.cwd,
     env: groupIdentity === undefined ? options.env : { ...(options.env ?? process.env), [QUERY_GROUP_ENV]: groupIdentity },
@@ -1665,14 +1666,82 @@ function linuxProcessGroupMember(pid, owner, identity) {
   } catch { return false; }
 }
 
+function darwinProcessGroupHasOwner(owner, identity) {
+  if (process.arch !== "arm64" && process.arch !== "x64") return false;
+  const listing = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,uid="], { encoding: "utf8", timeout: 1_000, maxBuffer: 1024 * 1024 });
+  if (listing.status !== 0) return false;
+  const candidates = [];
+  for (const line of listing.stdout.split("\n")) {
+    const [pid, group, uid] = line.trim().split(/\s+/u).map(Number);
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff || group !== owner.pid || uid !== owner.uid) continue;
+    const mib = Buffer.alloc(12);
+    mib.writeInt32LE(1, 0); // CTL_KERN
+    mib.writeInt32LE(49, 4); // KERN_PROCARGS2
+    mib.writeInt32LE(pid, 8);
+    candidates.push([pid, mib.toString("base64")]);
+    if (candidates.length === 64) break;
+  }
+  if (candidates.length === 0) return false;
+  const maximumArguments = 256 * 1024 + 4;
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(BigInt(maximumArguments));
+  // Match the inherited marker inside the original session. Return only the proof.
+  const proof = spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
+    ObjC.import('Foundation');
+    ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'unsigned long long', 'void *', 'int']]);
+    ObjC.bindFunction('getpgid', ['int', ['int']]);
+    ObjC.bindFunction('getsid', ['int', ['int']]);
+    ObjC.bindFunction('sysctl', ['int', ['void *', 'unsigned int', 'void *', 'void *', 'void *', 'unsigned long']]);
+    function decode(value) { return $.NSMutableData.alloc.initWithBase64EncodedStringOptions(value, 0); }
+    function bytes(data) { return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSISOLatin1StringEncoding)); }
+    function word(value, offset) {
+      return (value.charCodeAt(offset) | value.charCodeAt(offset + 1) << 8 |
+        value.charCodeAt(offset + 2) << 16 | value.charCodeAt(offset + 3) << 24) >>> 0;
+    }
+    function birth(pid) {
+      if ($.getpgid(pid) !== ${owner.pid} || $.getsid(pid) !== ${owner.pid}) return null;
+      var info = $.NSMutableData.dataWithLength(136);
+      if ($.proc_pidinfo(pid, 3, 1, info.mutableBytes, 136) !== 136) return null;
+      var state = bytes(info);
+      if (!state || state.length !== 136 || word(state, 12) !== pid || word(state, 20) !== ${owner.uid} || word(state, 4) === 5) return null;
+      return state.slice(120, 136);
+    }
+    function matches(value) {
+      var nul = String.fromCharCode(0);
+      var argc = word(value, 0);
+      var start = value.indexOf(nul, 4) + 1;
+      if (argc < 1 || argc > 4096 || start <= 4) return false;
+      while (value.charAt(start) === nul) start++;
+      for (var index = 0; index < argc; index++) {
+        start = value.indexOf(nul, start) + 1;
+        if (start === 0) return false;
+      }
+      return value.indexOf(${JSON.stringify(`\0${QUERY_GROUP_ENV}=${identity}\0`)}, start - 1) >= 0;
+    }
+    function run() {
+      var args = $.NSMutableData.dataWithLength(${maximumArguments});
+      return ${JSON.stringify(candidates)}.some(function(candidate) {
+        var pid = candidate[0], first = birth(pid);
+        if (!first) return false;
+        var mib = decode(candidate[1]), length = decode('${size.toString("base64")}');
+        if ($.sysctl(mib.bytes, 3, args.mutableBytes, length.mutableBytes, null, 0) !== 0) return false;
+        var count = word(bytes(length), 0);
+        return count >= 8 && count <= ${maximumArguments} && matches(bytes(args).slice(0, count)) && birth(pid) === first;
+      });
+    }`], { encoding: "utf8", timeout: 2_000, maxBuffer: 1024 });
+  return proof.status === 0 && proof.stdout.trim() === "true";
+}
+
 function signalOwnedProcessGroup(owner, identity, signal) {
   const leader = processFingerprintSync(owner.pid);
   if (fingerprintsMatch(leader, owner)) { signalProcessGroup(owner.pid, signal); return; }
   if (!processGroupAlive(owner.pid)) return;
-  // Only a live member of the original detached Linux session may stand in
+  // Only a live member of the original detached session may stand in
   // for its reaped leader. A reused group number grants no signal authority.
-  if (leader === undefined && process.platform === "linux" && identity !== undefined
-    && readdirSync("/proc").some(name => /^[1-9][0-9]*$/u.test(name) && linuxProcessGroupMember(name, owner, identity))) {
+  if (leader === undefined && identity !== undefined && (
+    process.platform === "linux" && readdirSync("/proc").some(name => /^[1-9][0-9]*$/u.test(name) && linuxProcessGroupMember(name, owner, identity))
+    || process.platform === "darwin" && darwinProcessGroupHasOwner(owner, identity)
+  )) {
     signalProcessGroup(owner.pid, signal);
     return;
   }
