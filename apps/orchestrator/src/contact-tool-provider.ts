@@ -1,4 +1,4 @@
-import type { SessionDescriptor } from "@joko/core";
+import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect, type SessionDescriptor } from "@joko/core";
 import {
   ContactStoreError,
   normalizeContactIdentityValue,
@@ -33,7 +33,7 @@ import {
   type SystemContactToolsOptions
 } from "./system-contact-tools.js";
 
-export const CONTACT_TOOL_PROVIDER_ID = "joko_contacts";
+export { CONTACT_TOOL_PROVIDER_ID } from "@joko/core";
 export const CONTACT_TOOL_POLICY_ID = "joko-contacts-tools";
 export const CONTACT_TOOL_POLICY: BridgeToolPolicyDeclaration = Object.freeze({
   id: CONTACT_TOOL_POLICY_ID,
@@ -386,6 +386,9 @@ export class ContactToolBridgeProvider implements BridgeToolProvider {
           requested: selectedName,
           available: tools.map((tool) => tool.name)
         });
+      }
+      if (session.planMode && contactsToolEffect(name, arguments_) !== "read") {
+        throw new ContactToolError("PLAN_MODE_READ_ONLY", "Plan mode permits only read-only Contacts actions.");
       }
       const input = record(arguments_["args"], "args");
       if (system !== undefined && access !== undefined && (selectedName === IMPORT_SYSTEM || selectedName === EXPORT_SYSTEM)) {

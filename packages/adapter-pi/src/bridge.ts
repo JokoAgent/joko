@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { CONTACT_TOOL_PROVIDER_ID, READ_ONLY_CONTACT_TOOL_NAMES } from "@joko/core";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
   MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
@@ -82,6 +83,8 @@ const COMPACTION_IDENTITY_STATUS_KEY = "joko-compaction-identity/v1";
 const POLICY_DECISION_REQUEST_PREFIX = ${JSON.stringify(POLICY_DECISION_REQUEST_PREFIX)};
 const MAX_POLICY_DECISION_ENVELOPE_CHARACTERS = ${MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS};
 const MAX_POLICY_DECISION_REPLY_CHARACTERS = ${MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS};
+const CONTACT_PROVIDER = ${JSON.stringify(CONTACT_TOOL_PROVIDER_ID)};
+const READ_ONLY_CONTACT_TOOLS = new Set<string>(${JSON.stringify(READ_ONLY_CONTACT_TOOL_NAMES)});
 
 const controlPath = process.env.JOKO_PI_CONTROL_FILE;
 const transientPromptPath = controlPath && resolve(dirname(controlPath), ${JSON.stringify(PI_TRANSIENT_PROMPT_FILE)});
@@ -470,12 +473,20 @@ function resolveReviewPath(rawPath: string, cwd: string): string | undefined {
   }
 }
 
+function managedTool(name: string): McpTool | undefined {
+  return mcp?.tools.find(tool => tool.runtimeName === name || name === "mcp__" + tool.serverId + "__" + tool.name);
+}
+function contactsHostApproval(tool: McpTool | undefined, input: unknown): boolean {
+  if (tool?.serverId !== CONTACT_PROVIDER || tool.name === "list_tools") return false;
+  const action = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>)["name"] : undefined;
+  return tool.name !== "call_tool" || typeof action !== "string" || !READ_ONLY_CONTACT_TOOLS.has(action);
+}
+
 function classifyTool(name: string, input: unknown, control: Control): ToolRisk {
   if (name === "ask_user_question") return "safe_read";
-  const directManagedDescriptor = mcp?.tools.find((tool) => tool.runtimeName === name);
-  if (directManagedDescriptor) return directManagedDescriptor.requiresPermission === false ? "safe_read" : "ambiguous";
-  if (name.startsWith("mcp__")) {
-    const descriptor = mcp?.tools.find((tool) => name === "mcp__" + tool.serverId + "__" + tool.name);
+  const descriptor = managedTool(name);
+  if (descriptor || name.startsWith("mcp__")) {
+    if (contactsHostApproval(descriptor, input)) return descriptor?.name === "call_sensitive_tool" ? "dangerous" : "ambiguous";
     return descriptor?.requiresPermission === false ? "safe_read" : "ambiguous";
   }
   if (name === "read" || name === "grep" || name === "find" || name === "ls") {
@@ -964,6 +975,8 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     };
     if (orderedDecision === "stale") return { block: true, reason: "Ordered policy evaluation was unavailable or stale" };
     if (orderedDecision === "deny") return { block: true, reason: "The current owner policy or delegated task authority denied this tool call" };
+    // The host binds Contacts write consent to the same active input and rechecks it at the effect boundary.
+    if (contactsHostApproval(managedTool(event.toolName), event.input)) return allow();
     if (orderedDecision === "allow" || orderedDecision === "delegated_allow") return allow();
     // Full Access is the user's explicit acceptance of execution with the Pi
     // process account. Immutable reviewer and Plan Mode boundaries above still

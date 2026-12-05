@@ -692,6 +692,34 @@ describe("SessionHost", () => {
     expect(guard).toThrow();
     expect(f.store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
   });
+  it.each(["ask", "auto", "group"] as const)("binds Contacts approval to the active %s input", async mode => {
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    vi.spyOn(adapter, "send").mockResolvedValue(undefined);
+    const { host, store, connection } = await createFixture(adapter);
+    const { sessionId } = (await host.createSession({ operationId: "create-contacts-approval-task", connection,
+      targetId: "target-one", title: "Contacts approval", fastMode: false,
+      permissionMode: mode === "group" ? "bypassPermissions" : mode, planMode: false })).value;
+    const prompt = { text: "Review the contact draft", images: [], files: [], mentions: [], disposition: "prompt" as const };
+    const { queueItemId, runId } = (mode === "group"
+      ? host.enqueueServiceInput({ operationId: "accept-group-contacts-input", sessionId, source: "system", prompt, overrides: { permissionMode: "ask" } })
+      : host.enqueueInput({ operationId: "accept-owner-contacts-input", connection, sessionId, prompt })).value;
+    await eventually(() => store.getQueueItem(queueItemId).state === "backend_accepted");
+    const tool = mode === "group" ? "call_tool" : "call_sensitive_tool";
+    const name = mode === "group" ? "contacts_create" : "contacts_export_vcard";
+    const signal = new AbortController().signal;
+    const authorization = host.authorizeNativeBridgeTool(sessionId, "joko_contacts", tool, { name, args: {} }, signal, true);
+    void authorization.catch(() => undefined);
+    await eventually(() => store.listInteractions({ sessionId, status: "open" }).length === 1);
+    const interaction = store.listInteractions({ sessionId, status: "open" })[0]!;
+    expect(interaction).toMatchObject({ runId, payload: { kind: "permission", toolName: `joko_contacts/${tool}` } });
+    host.resolveInteraction(interaction.id, interaction.generation, { kind: "permission", decision: "allow_once" }, "contacts-approve-once");
+    const approval = await authorization;
+    expect(approval.inputQueueItem).toMatchObject({ id: queueItemId, runId });
+    approval.assertCurrent();
+    store.updateSession(sessionId, { planMode: true }, store.getSession(sessionId).revision);
+    expect(() => approval.assertCurrent()).toThrow("Plan mode");
+  });
+
   it("binds one approved import probe to the original task policy and plan mode", async () => {
     const f = await createFixture();
     const { sessionId } = (await f.host.createSession({ operationId: "import-probe-policy", connection: f.connection,

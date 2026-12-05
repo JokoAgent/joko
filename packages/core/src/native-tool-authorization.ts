@@ -28,3 +28,22 @@ export interface NativeToolAuthorization {
   readonly assertCurrent: (expectedRevision?: string) => void;
   readonly review: (request: NativeToolAuthorizationRequest) => Promise<NativeToolAuthorizationDecision>;
 }
+
+export const CONTACT_TOOL_PROVIDER_ID = "joko_contacts";
+export const READ_ONLY_CONTACT_TOOL_NAMES = [
+  "contacts_resolve", "contacts_search", "contacts_get", "contacts_list", "contacts_list_groups", "contacts_stats",
+  "contacts_find_duplicates", "contacts_get_vcard_import_preview"
+] as const;
+const READ_ONLY_CONTACT_TOOLS = new Set<string>(READ_ONLY_CONTACT_TOOL_NAMES);
+
+/** Contacts wrapper names alone do not describe the effect of the nested action. */
+export function contactsToolEffect(toolName: string, input: unknown): "read" | "write" | "sensitive" | "system" | undefined {
+  if (toolName === "list_tools") return "read";
+  if (toolName === "call_sensitive_tool") return "sensitive";
+  if (toolName !== "call_tool" || input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const name = (input as Record<string, unknown>)["name"];
+  if (typeof name !== "string") return undefined;
+  if (READ_ONLY_CONTACT_TOOLS.has(name)) return "read";
+  if (name === "contacts_import_system" || name === "contacts_export_system") return "system";
+  return "write";
+}

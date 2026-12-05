@@ -173,6 +173,7 @@ import {
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import { MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
+import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
@@ -18754,11 +18755,18 @@ export class SessionHost {
     signal.throwIfAborted();
     const stored = this.#store.getSession(sessionId), target = this.targetForSession(stored);
     const policy = policySnapshotFor(this.#store, target);
-    const ordered = evaluateOrderedPolicyRules(policy, { subjectKind: "mcp", risk: policyRiskForToolRisk("ambiguous"), toolProviderId: serverId, toolName });
+    const contactEffect = serverId === CONTACT_TOOL_PROVIDER_ID ? contactsToolEffect(toolName, args) : undefined;
+    const contactWrite = contactEffect === "write" || contactEffect === "sensitive";
+    const ordered = evaluateOrderedPolicyRules(policy, { subjectKind: "mcp",
+      risk: policyRiskForToolRisk(contactEffect === "read" ? "safe_read" : contactEffect === "sensitive" ? "dangerous" : "ambiguous"), toolProviderId: serverId, toolName });
+    if (ordered?.action === "deny") throw new StoreError("MCP App tool was denied by target policy.");
     const authority = this.#extensionNativeToolAuthorization?.(sessionId);
     const currentQueues = nativeBridge ? this.#store.listQueueItems({ sessionId, states: ['dispatching', 'backend_accepted'], limit: 2 }) : [];
     const currentQueue = currentQueues.length === 1 ? currentQueues[0] : undefined;
     const messageQueue = currentQueue?.body.messagingOrigin ? currentQueue : undefined;
+    const mode = messageQueue ? "ask" : currentQueue?.executionOverrides?.permissionMode ?? stored.descriptor.permissionMode;
+    const assertContactInput = contactWrite ? this.#captureContactToolInput(stored, currentQueue) : undefined;
+    const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
     const memoryMaintenance = nativeBridge && serverId === MAKER_MEMORY_PROVIDER_ID
       && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL)
       ? this.#captureMemoryMaintenance(stored, currentQueue, toolName) : undefined;
@@ -18766,7 +18774,7 @@ export class SessionHost {
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
     const decision = ordered
       ?? (nativeBridge && !authority && !messageQueue && !codexMemoryApproval ? { action: "allow" as const } : decideToolCall({ name: `mcp__${serverId}__${toolName}`, args }, {
-      mode: messageQueue ? "ask" : (memoryMaintenance === undefined ? undefined : currentQueue?.executionOverrides?.permissionMode) ?? stored.descriptor.permissionMode,
+      mode,
       workspaceRoot: target.workspaceRoot, extraReadOnlyRoots: [],
       explicitAllowTools: new Set(), explicitDenyTools: new Set()
     }));
@@ -18792,6 +18800,9 @@ export class SessionHost {
       const current = this.#store.getSession(sessionId);
       if (current.descriptor.archived || current.descriptor.deletedAt !== undefined || current.descriptor.binding.generation !== stored.descriptor.binding.generation
         || policySnapshotFor(this.#store, this.targetForSession(current)).generation !== policy.generation) throw new StoreError("MCP tool permission owner changed.");
+      if (contactEffect !== undefined && contactEffect !== "read"
+        && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only Contacts actions.");
+      assertContactInput?.();
     };
     const documentDispatch = serverId === DOCUMENT_TOOL_PROVIDER_ID && nativeBridge
       ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
@@ -18807,18 +18818,18 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
-    if (messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
-    const approvalQueue = messageQueue ?? (memoryMaintenance === undefined ? undefined : currentQueue);
+    if (!contactApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
+    const approvalQueue = messageQueue ?? (memoryMaintenance !== undefined || contactWrite ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
       const answer = await context.requestInteraction({ id: `mcp-app-permission-${randomUUID()}`, kind: "permission",
-        title: "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+        title: contactWrite ? "Allow this Contacts action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         summary: memoryMaintenance !== undefined && toolName === MEMORY_REVIEW_TOOL
           ? "Send this workspace's curated memory to the configured auxiliary model for a review. Provider usage may apply."
           : redactSecrets(JSON.stringify(args)).slice(0, 8000),
-        risk: "medium", choices: ["allow_once", "deny_once"] }, { signal });
+        risk: contactEffect === "sensitive" ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
       guard();
       if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once"))
         throw new StoreError("MCP App tool was not approved.");
@@ -18827,6 +18838,32 @@ export class SessionHost {
       memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId, authorize: approve } };
     await approve();
     return admission;
+  }
+
+  #captureContactToolInput(stored: StoredSession, queue: QueueItemRecord | undefined): () => void {
+    const unavailable = () => new StoreError("Contacts changes require the original active input.");
+    if (queue?.attemptId === undefined || queue.backendInstanceGeneration === undefined) throw unavailable();
+    const { id, targetId, backendId, binding, permissionMode, planMode } = stored.descriptor;
+    const operation = this.#store.getOperation(queue.operationId);
+    const connection = operation.connectionId === undefined ? undefined : this.#store.getConnection(operation.connectionId);
+    const targetRevision = this.#store.getTarget(targetId).revision;
+    return () => {
+      const current = this.#store.getSession(id).descriptor;
+      const item = this.#store.getQueueItem(queue.id);
+      const run = this.#store.getRun(queue.runId).descriptor;
+      const attempt = this.#store.getAttempt(queue.attemptId!).descriptor;
+      if (!this.#store.getTarget(targetId).descriptor.trusted || this.#store.getTarget(targetId).revision !== targetRevision
+        || current.targetId !== targetId || current.backendId !== backendId || current.binding.opaqueRef !== binding.opaqueRef
+        || current.binding.generation !== binding.generation || current.permissionMode !== permissionMode || current.planMode !== planMode
+        || this.#store.getBackend(backendId).descriptor.instanceGeneration !== queue.backendInstanceGeneration
+        || this.isReviewReadOnlySession(id) || operation.status !== "completed" || item.sessionId !== id
+        || item.attemptId !== queue.attemptId || item.operationId !== operation.id || item.bodyHash !== queue.bodyHash
+        || item.backendInstanceGeneration !== queue.backendInstanceGeneration || !["dispatching", "backend_accepted"].includes(item.state)
+        || run.sessionId !== id || run.activeAttemptId !== queue.attemptId || !["queued", "running", "waiting", "retrying"].includes(run.state)
+        || attempt.runId !== run.id || attempt.generation !== binding.generation || attempt.endedAt !== undefined
+        || attempt.backendInstanceGeneration !== queue.backendInstanceGeneration) throw unavailable();
+      if (connection !== undefined) this.#store.authorizeConnection(connection.id, connection.authKeyDigest);
+    };
   }
 
   #captureMemoryMaintenance(stored: StoredSession, queue: QueueItemRecord | undefined, toolName: string) {

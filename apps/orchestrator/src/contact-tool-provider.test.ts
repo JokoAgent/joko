@@ -245,6 +245,21 @@ describe("ContactToolBridgeProvider", () => {
     });
   });
 
+  it("keeps Contacts reads available while protecting the directory in Plan mode", async () => {
+    const f = createFixture();
+    f.manager.setEnabled(f.manager.directory().revision, true);
+    const session = f.operational.getSession("session-a");
+    f.operational.updateSession("session-a", { planMode: true }, session.revision);
+    const before = f.manager.directory();
+    const read = await f.provider.callTool("call_tool", { name: "contacts_stats", args: {} }, undefined, context());
+    expect(read).toMatchObject({ isError: false });
+    const write = await f.provider.callTool("call_tool", { name: "contacts_create", args: {
+      kind: "person", display_name: "Fixture contact", expected_directory_revision: before.revision.toString()
+    } }, undefined, context());
+    expect(write).toMatchObject({ isError: true, structuredContent: { errorCode: "PLAN_MODE_READ_ONLY" } });
+    expect(f.manager.directory()).toEqual(before);
+  });
+
   it("fences the private directory to an active trusted caller and fails closed across entry-tool risk", async () => {
     const fixture = createFixture();
     enable(fixture.manager);
