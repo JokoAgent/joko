@@ -379,7 +379,8 @@ export class ScheduleCoordinator {
       await this.waitForScheduleIdle(scheduleId, invokingRunId);
       if (linkedOccurrences.some(occurrence => {
         const run = this.#store.findRun(occurrence.runId)?.descriptor;
-        return occurrence.runId !== invokingRunId && run && run.sessionId === occurrence.sessionId && activeScheduleRunState(run.state);
+        return occurrence.runId !== invokingRunId && (this.#scriptBroker.hasActiveCalls?.(occurrence.runId)
+          || run && run.sessionId === occurrence.sessionId && activeScheduleRunState(run.state));
       })) throw new Error("An admitted Schedule run has yet to confirm cancellation.");
       return occurrenceRunIds;
     } finally {
@@ -914,6 +915,14 @@ export class ScheduleCoordinator {
     }
     if (!projectIsTrusted()) return projectTrustFailed();
     if (extension.executionMode === "script") {
+      if (schedule.overlapPolicy === "skip" && (
+        Array.from(this.#activeOccurrences.get(schedule.id)?.values() ?? []).some(id => id !== runId)
+        || schedule.sessionId !== undefined && this.#store.listRuns({ sessionId: schedule.sessionId, activeOnly: true }).length > 0
+      )) {
+        this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt, status: "skipped",
+          ...(nextRunAt === undefined ? {} : { nextRunAt }), detail: { reason: "The Schedule or bound task is already running.", costAttribution: "zero" } });
+        return { runId, status: "skipped" };
+      }
       return this.executeScriptOccurrence({
         schedule,
         extension,

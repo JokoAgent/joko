@@ -10,6 +10,7 @@ import { ACP_ENGINE_KIND, ExtensionAcpAdapter, type AcpBackgroundEvent } from ".
 import { HostedAgentSourceAdapter } from "@joko/adapter-hosted";
 import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
 import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
+import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, workerPathWithin, workerWorkspaceTarget, WORKER_WORKSPACE_BINDING_KEY, createSideChatWorkspaceReference,
   type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { copyableWorkerStatus, publishTaskCopyGoal, type CopiedWorker, type TaskCopyImportRole } from "./task-copy-group.js";
@@ -2455,8 +2456,8 @@ export class SessionHost {
   }
 
   /** Scheduler uses the ordinary archive boundary before hooks or native input. */
-  async restoreScheduledTarget(input: { readonly sessionId: string; readonly operationId: string; readonly assertCurrent: () => void }): Promise<boolean> {
-    this.#assertOpen(); input.assertCurrent();
+  async restoreScheduledTarget(input: { readonly sessionId: string; readonly operationId: string; readonly assertCurrent: () => void; readonly signal?: AbortSignal }): Promise<boolean> {
+    this.#assertOpen(); input.signal?.throwIfAborted(); input.assertCurrent();
     return this.#withSessionRuntimeControlLock(input.sessionId, async () => {
       input.assertCurrent();
       const initial = this.#store.getSession(input.sessionId).descriptor;
@@ -2465,7 +2466,7 @@ export class SessionHost {
       const binding = operationBodyHash(initial.binding);
       const worktree = initial.worktree === undefined ? undefined : operationBodyHash({ ...initial.worktree, state: "active", updatedAt: 0 });
       const check = () => {
-        this.#assertOpen(); input.assertCurrent();
+        this.#assertOpen(); input.signal?.throwIfAborted(); input.assertCurrent();
         const session = this.#store.getSession(input.sessionId).descriptor;
         const currentTarget = this.#store.getTarget(initial.targetId);
         this.assertArchivedSessionSendRestorable(input.sessionId);
@@ -2497,7 +2498,7 @@ export class SessionHost {
       if (!claim.claimed) { check(); return false; }
       // A started receipt is deliberately retained on failure. Recovery must
       // inspect the original worktree lease instead of repeating an unknown effect.
-      await this.#worktrees.restore(input.sessionId, { assertCurrent: check });
+      await this.#worktrees.restore(input.sessionId, { assertCurrent: check, ...(input.signal === undefined ? {} : { signal: input.signal }) });
       this.#store.completeDeferredEffectOperation(input.operationId, claim.operation.bodyHash, commit);
       return initial.archived;
     });
@@ -2506,6 +2507,19 @@ export class SessionHost {
   scheduledExecutionTarget(sessionId: string): TargetDescriptor {
     this.#assertOpen();
     return this.targetForSession(this.#store.getSession(sessionId));
+  }
+
+  requireScheduleScriptTarget(sessionId: string, scheduleId: string, allowArchived: boolean): SessionDescriptor {
+    const stored = this.#store.getSession(sessionId), session = stored.descriptor;
+    if (!this.isOrdinarySession(stored, allowArchived, true) || session.remoteWorkspace
+      || (session.automationOrigin !== undefined && session.automationOrigin.scheduleId !== scheduleId)
+      || readProvisionalSession(this.#store, sessionId) !== undefined || readPersonalDevelopmentPurpose(this.#store, sessionId) !== undefined
+      || this.#store.findCollaborationWorkerBySession(sessionId) !== undefined || isExtensionTaskControlled(this.#store, sessionId)
+      || this.#sessionLifecycleFences.has(sessionId) || this.#store.findPendingSessionLifecycleCleanup(sessionId) !== undefined
+      || this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) {
+      throw new StoreError("The task is unavailable for Schedule script dispatch.");
+    }
+    return session;
   }
 
   /** Creates a normal visible Session for a trusted service workflow. The

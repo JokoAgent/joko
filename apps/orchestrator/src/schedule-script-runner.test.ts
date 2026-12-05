@@ -151,6 +151,29 @@ describe("executeScheduleScript", () => {
     expect(scope?.signal.aborted).toBe(true); expect(() => scope!.assertCurrent()).toThrow();
   });
 
+  it("waits for cancellation of a host call before reporting the aborted script", async () => {
+    const stop = new AbortController();
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    let settled = false;
+    const pending = executeScheduleScript(baseInput(`
+      console.log(JSON.stringify({protocol:"${protocol}",type:"call",id:"running",method:"sessions.dispatch",params:{}}));
+      setInterval(()=>{},100);
+    `, { signal: stop.signal, capabilities: ["sessions.dispatch"], postExitCallTimeoutMs: 500,
+      broker: { call: async (_request, _granted, context) => {
+        const cancelled = new Promise<void>(resolve => context.signal.addEventListener("abort", () => resolve(), { once: true }));
+        enter();
+        await cancelled;
+        await new Promise(resolve => setTimeout(resolve, 30));
+        settled = true;
+        context.assertCurrent();
+      } } }));
+    await entered;
+    stop.abort();
+    await expect(pending).rejects.toMatchObject({ code: "ABORTED" });
+    expect(settled).toBe(true);
+  });
+
   it("fails closed when exit zero has no complete frame", async () => {
     await expect(executeScheduleScript(baseInput("process.exit(0);")))
       .rejects.toMatchObject({ code: "PROTOCOL_ERROR" });
