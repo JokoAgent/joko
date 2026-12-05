@@ -615,13 +615,42 @@ function taskInputProfilePrefix(profile: ConnectionProfile): string {
   return `input-admission-v1:${extensionSettingsProfileKey(profile)}\u0000`;
 }
 
+function isJoinedComposerDraftKey(key: IDBValidKey, guestProfilePrefix: string): boolean {
+  if (typeof key !== "string" || !key.includes(',"shared:[')) return false;
+  try {
+    const owner: unknown = JSON.parse(key);
+    if (!Array.isArray(owner) || (owner.length !== 3 && owner.length !== 4)
+      || typeof owner[1] !== "string" || !owner[1].startsWith(guestProfilePrefix)) return false;
+    const source: unknown = JSON.parse(owner[1].slice("shared:".length));
+    return Array.isArray(source) && source.length === 10 && source[4] === owner[0] && source[7] === owner[2];
+  } catch { return false; }
+}
+
+// Joined composer drafts sort under the remote server. Read bounded batches of keys in the deletion transaction.
+function removeJoinedComposerDrafts(store: IDBObjectStore, guestProfilePrefix: string, after?: IDBValidKey): void {
+  const range = IDBKeyRange.bound(after ?? "[", "]", after !== undefined, true);
+  const limit = 128;
+  const batch = store.getAllKeys(range, limit);
+  batch.onsuccess = () => {
+    const keys = batch.result;
+    for (const key of keys) {
+      if (isJoinedComposerDraftKey(key, guestProfilePrefix)) store.delete(key);
+    }
+    if (keys.length === limit) removeJoinedComposerDrafts(store, guestProfilePrefix, keys[limit - 1]!);
+  };
+}
+
 function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile): void {
   const arrayPrefix = (owner: readonly string[]) => `${JSON.stringify(owner).slice(0, -1)},`;
   const session = arrayPrefix([profile.serverId, profile.id]);
+  const joined = arrayPrefix([profile.id, profile.serverId]);
   const settings = `{"id":${JSON.stringify(profile.id)},"deviceId":`;
   for (const prefix of [
     session, `message-edit-v1:${session}`, `deleted-task-draft-v1:${session}`,
     arrayPrefix(["side-chat-v1", profile.serverId, profile.id]), arrayPrefix(["message-fork-v1", profile.serverId, profile.id]),
+    `task-sharing-actions\u0000${JSON.stringify([profile.serverId, profile.id])}\u0000`,
+    `task-sharing-actions\u0000${arrayPrefix(["guest-leave", profile.serverId, profile.id])}`,
+    `task-sharing-operations\u0000${joined}`,
     `iroh-relay-request\u0000${arrayPrefix([profile.id])}`, `input-admission-v1:${settings}`,
     ...["task-deletion-v1", "setup-settings-group", "setup-skill", "setup-extension", "setup-git", "setup-mcp",
       "setup-provider", "extension-settings-operation", "memory-tidy", "setup-first-preview"].map(key => `${key}\u0000${settings}`)
@@ -632,6 +661,7 @@ function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile):
     store.delete(root);
     store.delete(IDBKeyRange.bound(`${root}\u0000`, `${root}\u0000\uffff`));
   }
+  removeJoinedComposerDrafts(store, `shared:${joined}`);
 }
 
 async function removeProfileStorage(id: string, profile?: ConnectionProfile): Promise<void> {
@@ -643,6 +673,7 @@ async function removeProfileStorage(id: string, profile?: ConnectionProfile): Pr
     const owned = (key: string) => {
       if (key.startsWith(offline)) return true;
       if (!profile || !own) return false;
+      if (key.startsWith(`joko:interaction-owner:v1:terminal:${JSON.stringify([profile.serverId, id]).slice(0, -1)},`)) return true;
       const colon = key.indexOf(":");
       if (colon < 0) return false;
       const kind = key.slice(0, colon), identity = key.slice(colon + 1);
@@ -653,6 +684,7 @@ async function removeProfileStorage(id: string, profile?: ConnectionProfile): Pr
       try {
         const values: unknown = JSON.parse(kind === "joko.partner-routine-creation.v1" ? decodeURIComponent(identity) : identity);
         if (!Array.isArray(values)) return false;
+        if (kind === "joko.scheduleHook.operation") return values[0] === id && values[1] === profile.serverId;
         if (kind === "joko.worktree.branch-sync.v1" && typeof values[0] === "string") {
           const owner: unknown = JSON.parse(values[0]);
           return Array.isArray(owner) && owner[0] === id && owner[1] === profile.serverId && owner[2] === profile.deviceId;

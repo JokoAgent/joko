@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDBFactory, IDBKeyRange as FakeKeyRange } from "fake-indexeddb";
 import { LocalState } from "./local-state.js";
 import type { ConnectionProfile } from "./model.js";
+import { taskSourceKey } from "./task-sharing.js";
 import { webcrypto } from 'node:crypto';
 import { rememberEndpointTransport, trustedEndpointTransport } from '@joko/connection-transport/trust';
 import { initialConnectionEntries, activateConnectionEntry } from '@joko/connection-transport/entries';
@@ -10,7 +12,7 @@ import { initialConnectionEntries, activateConnectionEntry } from '@joko/connect
 afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(window, 'jokoDesktop'); });
 
 function connectionDatabase(stores: Map<string, Map<IDBValidKey, unknown>> = new Map()): IDBDatabase {
-  vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+  vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string, lowerOpen = false, upperOpen = false) => ({ lower, upper, lowerOpen, upperOpen }) });
   const request = <T>(result: T) => {
     const operation = { result, onsuccess: null as (() => void) | null };
     queueMicrotask(() => operation.onsuccess?.());
@@ -24,6 +26,10 @@ function connectionDatabase(stores: Map<string, Map<IDBValidKey, unknown>> = new
       return {
         get: (key: IDBValidKey) => request(store.get(key)),
         getAll: () => request([...store.values()]),
+        getAllKeys: (range: { lower: string; upper: string; lowerOpen: boolean; upperOpen: boolean }, limit: number) =>
+          request([...store.keys()].filter((key): key is string => typeof key === "string"
+            && (range.lowerOpen ? key > range.lower : key >= range.lower)
+            && (range.upperOpen ? key < range.upper : key <= range.upper)).sort().slice(0, limit)),
         put: (value: unknown, key: IDBValidKey) => store.set(key, value),
         delete: (key: IDBValidKey | { lower: string; upper: string }) => {
           if (typeof key === "object" && "lower" in key) {
@@ -90,6 +96,69 @@ it('reopens prepared entrances privately and releases a credential only within t
   await expect(reopened.readConnectionEntries({ ...profile, endpointPublicKey: `ed25519:${'c'.repeat(64)}` })).resolves.toBeUndefined();
   await reopened.deleteAuthKey(profile.id);
   expect(await reopened.readConnectionEntries(profile)).toBeUndefined();
+});
+
+it.each(["deleteProfile", "deleteAuthKey"] as const)("retires only the original profile's shared drafts and receipts on %s", async remove => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", FakeKeyRange);
+  vi.stubGlobal("isSecureContext", false);
+  const local = await LocalState.open();
+  const home: ConnectionProfile = { id: 'paired-"one"', deviceId: "desktop", serverId: "home", name: "Home", origin: "https://home.example" };
+  const other = { ...home, id: home.id + "-second" };
+  const keys = (profile: ConnectionProfile) => ({
+    source: taskSourceKey({ kind: "joined", homeProfileId: profile.id, homeServerId: profile.serverId, homeOrigin: profile.origin,
+      joinId: "join", remoteServerId: "remote", shareId: "share", memberId: "member", sessionId: "task", generation: 1n, memberGeneration: 2n }),
+    settings: JSON.stringify([profile.serverId, profile.id]),
+    leave: JSON.stringify(["guest-leave", profile.serverId, profile.id, "join"]),
+    hook: "joko.scheduleHook.operation:" + JSON.stringify([profile.id, profile.serverId, "target", "backend", "schedule", "task"]),
+    terminal: "joko:interaction-owner:v1:terminal:" + JSON.stringify([profile.serverId, profile.id, "task", "interaction", "1"])
+  });
+  const operationId = "2b937d40-839c-4368-b29e-ec32b2e9dbf8";
+  const draft = { text: "guest draft", mentions: [], attachments: [], deliveryMode: "prompt" as const };
+  const nodePreference = "joko:app-default-model:v1:home";
+  window.localStorage.setItem(nodePreference, "node preference");
+  for (const profile of [home, other]) {
+    await local.saveProfile(profile, "paired");
+    const owner = keys(profile);
+    await local.saveTaskSharingAction(owner.settings, { operationId, kind: "invite" });
+    await local.saveTaskSharingAction(owner.leave, { operationId, kind: "leave" });
+    await local.setTaskSharingOperation(owner.source, operationId, true);
+    await local.saveDraft("remote", `shared:${owner.source}`, "task", draft);
+    window.localStorage.setItem(owner.hook, operationId);
+    window.localStorage.setItem(owner.terminal, operationId);
+  }
+  // Keep the guest drafts beyond the first batch of remote-server keys.
+  await Promise.all(Array.from({ length: 128 }, (_, i) => local.saveDraft("another-node", other.id, String(i), draft)));
+  await local[remove](home.id);
+  const reopened = await LocalState.open();
+  expect((await reopened.listProfiles()).map(profile => profile.id).sort()).toEqual(remove === "deleteProfile" ? [other.id] : [home.id, other.id].sort());
+  for (const profile of [home, other]) {
+    const owner = keys(profile), keep = profile === other;
+    expect(await reopened.taskSharingActions(owner.settings)).toEqual(keep ? [{ operationId, kind: "invite" }] : []);
+    expect(await reopened.taskSharingActions(owner.leave)).toEqual(keep ? [{ operationId, kind: "leave" }] : []);
+    expect(await reopened.taskSharingOperations(owner.source)).toEqual(keep ? [operationId] : []);
+    expect((await reopened.readDraft("remote", `shared:${owner.source}`, "task"))?.text).toBe(keep ? draft.text : undefined);
+    expect(window.localStorage.getItem(owner.hook)).toBe(keep ? operationId : null);
+    expect(window.localStorage.getItem(owner.terminal)).toBe(keep ? operationId : null);
+  }
+  expect((await reopened.readDraft("another-node", other.id, "127"))?.text).toBe(draft.text);
+  expect(window.localStorage.getItem(nodePreference)).toBe("node preference");
+  window.localStorage.clear();
+});
+
+it("forgets a saved profile when the browser denies access to localStorage itself", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", FakeKeyRange);
+  vi.stubGlobal("isSecureContext", false);
+  const local = await LocalState.open();
+  const profile: ConnectionProfile = { id: "paired", deviceId: "phone", serverId: "home", name: "Home", origin: "https://home.example" };
+  await local.saveProfile(profile, "paired");
+  const blocked = vi.spyOn(window, "localStorage", "get").mockImplementation(() => { throw new DOMException("Blocked", "SecurityError"); });
+  try {
+    await local.deleteProfile(profile.id);
+    expect(blocked).toHaveBeenCalled();
+    expect(await (await LocalState.open()).listProfiles()).toEqual([]);
+  } finally { blocked.mockRestore(); }
 });
 
 it('retains an unknown private relay operation across page restarts without persisting lease secrets', async () => {
