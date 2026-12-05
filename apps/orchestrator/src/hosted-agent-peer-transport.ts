@@ -1,6 +1,7 @@
 import { create, fromBinary, isMessage, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { JokoError } from "@joko/core";
 import { devicePeerNativeAgentMethodEffect, DEVICE_PEER_NATIVE_AGENT_MAXIMUM_BYTES } from "@joko/device-peer";
 import type { DevicePeerAuthority, DevicePeerOwner } from "./device-peer-owner.js";
 import { hostedAgentPeerMethod } from "./hosted-agent-peer-port.js";
@@ -26,9 +27,11 @@ export function createHostedAgentPeerTransport(options: { readonly owner: Device
         payload: create(contract.DevicePeerCommandSchema, { capability: contract.DevicePeerCapabilityKind.NATIVE_AGENTS,
           effect: effect === "read_only" ? contract.DevicePeerEffectKind.READ_ONLY : contract.DevicePeerEffectKind.SIDE_EFFECT,
           action: { case: "invokeHostedAgent", value: { method: kind, requestBytes } } }) });
-      if (response.outcome !== "completed") throw new ConnectError(response.outcome === "outcome_unknown"
-        ? "Native Agent delivery outcome is unknown; the operation was not repeated." : "The native Agent node is unavailable.",
-        response.outcome === "outcome_unknown" ? Code.Aborted : response.outcome === "aborted" ? Code.Canceled : Code.Unavailable);
+      if (response.outcome === "outcome_unknown") throw new JokoError({ code: "NATIVE_DISPATCH_UNKNOWN",
+        message: "The original native Agent delivery could not be confirmed.", phase: "transport", retryable: false, stateMayHaveChanged: true,
+        recovery: "Inspect the original native task before retrying." });
+      if (response.outcome !== "completed") throw new ConnectError("The native Agent node is unavailable.",
+        response.outcome === "aborted" ? Code.Canceled : Code.Unavailable);
       options.authority.assertCurrent(["native_agents"]); active.throwIfAborted();
       const payload = response.value as { case?: unknown; value?: unknown } | undefined;
       if (payload?.case !== "hostedAgent" || !isMessage(payload.value, contract.DevicePeerHostedAgentResultSchema)
