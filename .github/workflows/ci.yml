@@ -139,6 +139,7 @@ jobs:
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts -t 'publishes one owner when opening a runtime with a stale empty startup record'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
@@ -201,6 +202,12 @@ jobs:
       - *regression_linkspan
       - *regression_build
       - *regression_native_prerequisites
+      - name: Verify native Codex commands with Source and ordinary task policy
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
