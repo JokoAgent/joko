@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
+import { withScheduleProjectAutomationOrigin } from "./project-automation-config.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import { SchedulerToolBridgeProvider } from "./scheduler-tool-provider.js";
@@ -34,6 +35,54 @@ afterEach(async () => {
 });
 
 describe("scheduled isolated workspaces", () => {
+  it("keeps a registered project Schedule available for re-trust and blocks task creation while trust is withdrawn", async () => {
+    const fixture = await createFixture();
+    const scheduler = new ScheduleCoordinator(fixture.store, fixture.host);
+    const input = worktreeSchedule("project-trust");
+    fixture.store.upsertSchedule({ ...input, executionSnapshot: withScheduleProjectAutomationOrigin(
+      input.executionSnapshot, { targetId: input.targetId, configId: "project-trust" }
+    ) });
+    const target = fixture.store.getTarget(input.targetId);
+    fixture.store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+
+    const blocked = await scheduler.runNowWithResult(input.id, "untrusted-project-occurrence");
+    expect(blocked.status).toBe("failed");
+    expect(fixture.store.findScheduleRunByRunId(blocked.runId)).toMatchObject({ status: "failed", detail: { costAttribution: "zero" } });
+    expect(fixture.adapter.creationRoots).toEqual([]);
+    expect(fixture.worktrees.acquisitions).toEqual([]);
+
+    fixture.store.upsertTarget(target.descriptor, target.metadata);
+    const accepted = await scheduler.runNowWithResult(input.id, "trusted-project-occurrence");
+    expect(accepted.status).toBe("queued");
+    await eventually(() => fixture.store.getRun(accepted.runId).descriptor.state === "completed");
+  });
+
+  it("retires queued project Schedule input when its original project loses trust", async () => {
+    const fixture = await createFixture();
+    const scheduler = new ScheduleCoordinator(fixture.store, fixture.host);
+    const created = await fixture.host.createServiceSession({ operationId: "project-queue-task", serviceKind: "session_handoff",
+      targetId: "target-one", title: "Project task", providerId: "test", modelId: "text", fastMode: false, permissionMode: "ask", planMode: false });
+    const { sessionId } = created.value;
+    const input = worktreeSchedule("project-queue", { sessionMode: "bound", sessionId });
+    fixture.store.upsertSchedule({ ...input, executionSnapshot: withScheduleProjectAutomationOrigin(
+      withoutNewWorktree(input.executionSnapshot), { targetId: input.targetId, configId: "project-queue" }
+    ) });
+    fixture.store.setQueuePaused({ sessionId, paused: true, traceId: "project-queue-pause" });
+    const send = vi.spyOn(fixture.adapter, "send");
+    const accepted = await scheduler.runNowWithResult(input.id, "trusted-project-queue");
+    expect(accepted.status).toBe("queued");
+    const queued = fixture.store.listQueueItems({ sessionId, states: ["accepted"] })[0]!;
+    expect(queued.runId).toBe(accepted.runId);
+
+    const target = fixture.store.getTarget(input.targetId);
+    fixture.store.upsertTarget({ ...target.descriptor, trusted: false }, target.metadata);
+    fixture.store.setQueuePaused({ sessionId, paused: false, traceId: "project-queue-resume" });
+    fixture.host.drainQueuedInput(sessionId, "schedule");
+    await eventually(() => fixture.store.getRun(accepted.runId).descriptor.state === "failed");
+    expect(fixture.store.getQueueItem(queued.id)).toMatchObject({ state: "failed", error: { code: "SCHEDULE_PROJECT_TRUST_CHANGED" } });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("creates and binds a dedicated native task before the first run, replays its receipt and rolls back an unadopted task", async () => {
     const f = await createFixture();
     const source = await f.host.createServiceSession({ operationId: "source-new", serviceKind: "session_handoff", targetId: "target-one",

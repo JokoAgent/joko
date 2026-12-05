@@ -18,11 +18,13 @@ import {
   ScheduleSessionMode,
   type ScheduleInput
 } from "@joko/contracts";
-import { redactSecrets } from "@joko/core";
-import type {
-  OperationalStore,
-  ScheduleRecord,
-  UpsertScheduleInput
+import { redactSecrets, type PublicError } from "@joko/core";
+import {
+  isTargetDeleted,
+  NotFoundError,
+  type OperationalStore,
+  type ScheduleRecord,
+  type UpsertScheduleInput
 } from "@joko/store";
 
 export const PROJECT_AUTOMATION_CONFIG_PATH = ".joko/automations/schedules.json";
@@ -318,6 +320,32 @@ export function scheduleProjectAutomationOrigin(value: unknown): ProjectAutomati
     return undefined;
   }
   return { targetId, configId };
+}
+
+export const projectScheduleTrustFailure: PublicError = {
+  code: "SCHEDULE_PROJECT_TRUST_CHANGED",
+  message: "The project must be trusted before its Schedule can run.",
+  phase: "schedule",
+  retryable: false,
+  stateMayHaveChanged: false,
+  recovery: "Trust the original project and trigger the Schedule again."
+};
+
+export function isProjectScheduleTargetTrusted(
+  store: Pick<OperationalStore, "getTarget">,
+  snapshot: unknown,
+  scheduleTargetId?: string
+): boolean {
+  const origin = scheduleProjectAutomationOrigin(snapshot);
+  if (origin === undefined) return true;
+  if (scheduleTargetId !== undefined && origin.targetId !== scheduleTargetId) return false;
+  try {
+    const target = store.getTarget(origin.targetId);
+    return target.descriptor.trusted && !isTargetDeleted(target);
+  } catch (error) {
+    if (error instanceof NotFoundError) return false;
+    throw error;
+  }
 }
 
 export function withScheduleProjectAutomationOrigin(

@@ -120,6 +120,7 @@ import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_D
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
+import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
 import type { ProviderGroupRuntime } from "./provider-group-runtime.js";
 import type { ProviderGroupSessionPort, ProviderGroupRecoveryLease, ProviderGroupRecoveryHandoff } from "./provider-group-service.js";
@@ -4722,6 +4723,9 @@ export class SessionHost {
     const execution = this.#store.runOperation(
       { id: input.operationId, kind: "schedule_dispatch", body },
       (store) => {
+        if (!isProjectScheduleTargetTrusted(store, input.schedule.executionSnapshot, input.schedule.targetId)) {
+          throw new JokoError(projectScheduleTrustFailure);
+        }
         this.#partnerHomeInputGuard?.(sessionId);
         store.createRun({
           id: runId,
@@ -16811,6 +16815,10 @@ export class SessionHost {
         ) return;
         let pending = this.nextQueueItemForDispatch(sessionId);
         if (pending === undefined) return;
+        if (!this.isQueuedProjectScheduleTrusted(pending)) {
+          this.#failExpiredApplicationInput(pending, projectScheduleTrustFailure);
+          continue;
+        }
         if (pending.body.nativeSteerTarget !== undefined && !this.isOriginalSteerCurrent(sessionId, pending.body.nativeSteerTarget)) {
           if (!this.retireSteer(pending)) return;
           continue;
@@ -16966,15 +16974,20 @@ export class SessionHost {
         if (silentStopError) { this.#failExpiredApplicationInput(pending, silentStopError); continue; }
         const scheduled = this.#store.getRun(pending.runId).descriptor.source === "schedule";
         const scheduleAdmission = scheduled ? this.#store.findOperation(pending.operationId) : undefined;
-        if (scheduleAdmission?.kind === "schedule_dispatch" && isRecord(scheduleAdmission.body)
-          && typeof scheduleAdmission.body["boundBackendId"] === "string"
-          && scheduleAdmission.body["boundBackendId"] !== claimSession.descriptor.backendId) {
-          this.#failExpiredApplicationInput(pending, {
-            code: "SCHEDULE_EXECUTION_SNAPSHOT_FAILED", message: "The task changed Backend after the Schedule triggered.",
-            phase: "schedule", retryable: false, stateMayHaveChanged: false,
-            recovery: "Open the Schedule and trigger it again for the current task Backend."
-          });
-          continue;
+        if (scheduleAdmission?.kind === "schedule_dispatch" && isRecord(scheduleAdmission.body)) {
+          if (!isProjectScheduleTargetTrusted(this.#store, scheduleAdmission.body["executionSnapshot"])) {
+            this.#failExpiredApplicationInput(pending, projectScheduleTrustFailure);
+            continue;
+          }
+          const boundBackendId = scheduleAdmission.body["boundBackendId"];
+          if (typeof boundBackendId === "string" && boundBackendId !== claimSession.descriptor.backendId) {
+            this.#failExpiredApplicationInput(pending, {
+              code: "SCHEDULE_EXECUTION_SNAPSHOT_FAILED", message: "The task changed Backend after the Schedule triggered.",
+              phase: "schedule", retryable: false, stateMayHaveChanged: false,
+              recovery: "Open the Schedule and trigger it again for the current task Backend."
+            });
+            continue;
+          }
         }
         if (this.#backendDispatchBlocked(claimSession.descriptor.backendId)) return;
         if (this.localCodexPlanReviewBlocksDispatch(claimSession)) return;
@@ -17340,6 +17353,9 @@ export class SessionHost {
           const send = () => {
             telegramHistory?.assertCurrent();
             if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) throw inactiveSteerTarget(nativeSteer);
+            if (run.descriptor.source === "schedule" && !this.isQueuedProjectScheduleTrusted(item)) {
+              throw new JokoError(projectScheduleTrustFailure);
+            }
             if (!reviewReadOnly && sending.adapter.sendWithDurableNativeDispatchFence !== undefined) {
               return sending.adapter.sendWithDurableNativeDispatchFence(dispatchBody, sendContext, async (preparation) => {
                 if (scheduleAccountKey !== undefined) {
@@ -21062,11 +21078,18 @@ export class SessionHost {
       });
     }
     this.assertInputCapabilities(admitted.sessionId, current.body);
+    if (!this.isQueuedProjectScheduleTrusted(current)) throw new JokoError(projectScheduleTrustFailure);
     if (current.body.backgroundCommandContinuation && !this.#hostedCommands.valid(current.operationId, current.sessionId)) {
       throw new StoreError("The original background command continuation was withdrawn.");
     }
     const silentStopError = this.silentStopDispatchError(current, session.descriptor);
     if (silentStopError) throw new JokoError(silentStopError);
+  }
+
+  private isQueuedProjectScheduleTrusted(item: QueueItemRecord): boolean {
+    const admission = this.#store.findOperation(item.operationId);
+    return admission?.kind !== "schedule_dispatch" || !isRecord(admission.body)
+      || isProjectScheduleTargetTrusted(this.#store, admission.body["executionSnapshot"]);
   }
 
   private assertUserShellAvailable(stored: StoredSession, adapter: BackendAdapter): void {

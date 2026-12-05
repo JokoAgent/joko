@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import type { CodeHostProvider, CodeHostSessionAuthorizationPort } from "@joko/code-host";
 import { manualScheduleDispatchOperationId, scheduleRunIdFromDigest } from "@joko/contracts";
-import { redactSecrets, type NativeSubscriptionAuthority, type PermissionMode, type SessionDescriptor } from "@joko/core";
+import { JokoError, redactSecrets, type NativeSubscriptionAuthority, type PermissionMode, type SessionDescriptor } from "@joko/core";
 import type {
   OperationalStore,
   ScheduleDeletionCleanupRecord,
@@ -11,6 +11,7 @@ import type {
   UpsertScheduleInput
 } from "@joko/store";
 
+import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import {
   boundOneShotScheduleProvider,
   scheduleExtensionSnapshot,
@@ -744,6 +745,18 @@ export class ScheduleCoordinator {
       return { runId, status: "skipped" };
     }
 
+    const projectIsTrusted = () => isProjectScheduleTargetTrusted(this.#store, schedule.executionSnapshot, schedule.targetId);
+    const projectTrustFailed = (): ScheduleDispatchResult => {
+      this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt,
+        ...(nextRunAt === undefined ? {} : { nextRunAt }), status: "failed",
+        detail: { reason: projectScheduleTrustFailure.message, costAttribution: "zero" } });
+      return { runId, status: "failed" };
+    };
+    const assertProjectTrust = () => {
+      if (!projectIsTrusted()) throw new JokoError(projectScheduleTrustFailure);
+    };
+    if (!projectIsTrusted()) return projectTrustFailed();
+
     let subscription: NativeSubscriptionAuthority | undefined;
     if (boundOneShotScheduleProvider(schedule) !== undefined) {
       let accountMatches = false;
@@ -756,6 +769,7 @@ export class ScheduleCoordinator {
       if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
       if (signal.aborted || this.#deletionFences.has(schedule.id) || options.canDispatch?.() === false
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision) return { runId, status: "aborted" };
+      if (!projectIsTrusted()) return projectTrustFailed();
       if (!accountMatches) {
         this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt,
           ...(nextRunAt === undefined ? {} : { nextRunAt }), status: "failed", detail: {
@@ -794,6 +808,7 @@ export class ScheduleCoordinator {
         restoredArchivedTarget = await this.#host.restoreScheduledTarget({ sessionId: session.descriptor.id, operationId: `${operationId}-restore`, assertCurrent: () => {
           signal.throwIfAborted();
           subscription?.assertCurrent();
+          assertProjectTrust();
           const current = this.#store.findSchedule(schedule.id);
           if (!current || current.revision !== schedule.revision || current.sessionId !== session.descriptor.id
             || this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId) || options.canDispatch?.() === false) {
@@ -806,6 +821,7 @@ export class ScheduleCoordinator {
     this.#recovery.transition(runId, "running", { executionMode: extension.executionMode });
     const assertTriggerCurrent = () => {
       subscription?.assertCurrent();
+      assertProjectTrust();
       if (options.canDispatch?.() === false) throw new Error("Schedule trigger authority changed.");
     };
     if (options.canDispatch?.() === false) return { runId, status: "aborted" };
@@ -871,6 +887,7 @@ export class ScheduleCoordinator {
       });
       return { runId, status: "aborted" };
     }
+    if (!projectIsTrusted()) return projectTrustFailed();
     if (extension.executionMode === "script") {
       return this.executeScriptOccurrence({
         schedule,
@@ -910,6 +927,7 @@ export class ScheduleCoordinator {
       }
       return { runId, sessionId, status: "aborted" };
     }
+    if (!projectIsTrusted()) return projectTrustFailed();
 
     const currentSession = this.#store.getSession(sessionId).descriptor;
     if (options.pullRequestUrl !== undefined && !this.pullRequestTaskIdle(sessionId)) {
@@ -1441,6 +1459,9 @@ export class ScheduleCoordinator {
     const assertSchedule = () => {
       assertOwner();
       signal.throwIfAborted();
+      if (!isProjectScheduleTargetTrusted(this.#store, schedule.executionSnapshot, schedule.targetId)) {
+        throw new JokoError(projectScheduleTrustFailure);
+      }
       if (this.#store.findSchedule(schedule.id)?.revision !== schedule.revision || this.#deletionFences.has(schedule.id)
         || this.#store.findPendingScheduleDeletionCleanupForSchedule(schedule.id) !== undefined) {
         throw new Error("The Schedule changed before task admission.");
