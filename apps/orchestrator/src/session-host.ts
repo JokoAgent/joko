@@ -13762,6 +13762,7 @@ export class SessionHost {
           target: runtimeTarget,
           bytes: prepared.nativeSession.bytes,
           generation: 1,
+          ...(providerId === undefined || modelId === undefined ? {} : { modelSelection: { providerId, modelId } }),
           nativeSessionId: stableId("portable", input.operationId),
           ...(messageIdentities.length === 0 ? {} : { messageIdentities }),
           ...(prepared.nativeSession.activeEntryId === undefined ? {} : { activeEntryId: prepared.nativeSession.activeEntryId })
