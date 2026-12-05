@@ -351,6 +351,7 @@ type RunListOptions = {
   readonly source?: RunDescriptor["source"];
   readonly states?: readonly RunState[];
   readonly activeOnly?: boolean;
+  readonly publicTaskOnly?: boolean;
   readonly includeCleared?: boolean;
   readonly limit?: number;
   readonly offset?: number;
@@ -360,6 +361,7 @@ type QueueItemListOptions = {
   readonly sessionId?: string;
   readonly targetId?: string;
   readonly states?: readonly QueueState[];
+  readonly publicTaskOnly?: boolean;
   readonly includeCleared?: boolean;
   readonly limit?: number;
   readonly offset?: number;
@@ -583,6 +585,19 @@ function operationSqlFilter(options: OperationQuery): SqlFilter {
   return { where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, params };
 }
 
+// Match the original Queue input and its immutable admitting Operation, including cleared items.
+const PRIVATE_TASK_QUEUE_ITEM = `(json_type(item.body_json, '$.automaticContinuation') IS NOT NULL
+  OR json_type(item.body_json, '$.objectiveContinuation') IS NOT NULL
+  OR json_type(item.body_json, '$.inputHandoffContinuation') IS NOT NULL
+  OR COALESCE(json_extract(item.body_json, '$.backgroundCommandContinuation'), 0) = 1
+  OR EXISTS (SELECT 1 FROM operations op WHERE op.id = item.operation_id AND op.kind = 'service_send_input'
+    AND json_type(op.body_json, '$.partnerPrivateOrigin') IS NOT NULL))`;
+
+function publicTaskRunSql(session: "run.session_id" | "event.session_id", run: "run.id" | "event.run_id"): string {
+  return `NOT EXISTS (SELECT 1 FROM queue_items item WHERE item.session_id = ${session}
+    AND item.run_id = ${run} AND ${PRIVATE_TASK_QUEUE_ITEM})`;
+}
+
 function runSqlFilter(options: RunListOptions): SqlFilter {
   const clauses: string[] = options.includeCleared === true ? [] : [`NOT EXISTS (
     SELECT 1 FROM session_reset_boundaries AS reset
@@ -612,6 +627,7 @@ function runSqlFilter(options: RunListOptions): SqlFilter {
   if (options.activeOnly === true) {
     clauses.push("run.state IN ('queued', 'running', 'waiting', 'retrying', 'dispatch_unknown')");
   }
+  if (options.publicTaskOnly) clauses.push(publicTaskRunSql("run.session_id", "run.id"));
   return { where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, params };
 }
 
@@ -637,6 +653,7 @@ function queueItemSqlFilter(options: QueueItemListOptions): SqlFilter {
     clauses.push(`item.state IN (${options.states.map(() => "?").join(", ")})`);
     params.push(...options.states);
   }
+  if (options.publicTaskOnly) clauses.push(`NOT ${PRIVATE_TASK_QUEUE_ITEM}`);
   return { where: clauses.length === 0 ? "" : `WHERE ${clauses.join(" AND ")}`, params };
 }
 
@@ -14431,6 +14448,7 @@ export class OperationalStore {
     const publicTaskClause = input.publicTaskMessagesOnly
       ? " AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'"
         + " AND json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL"
+        + ` AND ${publicTaskRunSql("event.session_id", "event.run_id")}`
       : "";
     const timelineItemSql = `CASE
       WHEN json_extract(event.payload_json, '$.payload.type') = 'interaction_opened'

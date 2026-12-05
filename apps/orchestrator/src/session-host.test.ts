@@ -2587,6 +2587,35 @@ describe("SessionHost", () => {
     });
   });
 
+  it("limits guest model changes to the Partner's current routes and protects an active turn", async () => {
+    const adapter = new RuntimeRecoveryFakeAdapter();
+    const allowed = { backendId: adapter.id, providerId: "provider-a", modelId: "reasoner" };
+    const f = await createFixture(adapter, { partnerSessionPolicy: () => ({ identity: "partner", status: "ready", modelChain: [allowed] }) });
+    const sessionId = (await f.host.createSession({ operationId: "shared-model-scope", connection: f.connection,
+      targetId: "target-one", title: "Shared", providerId: allowed.providerId, modelId: allowed.modelId, effort: "medium",
+      fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    expect(f.host.canShareSession(sessionId)).toBe(true);
+    const backend = f.store.getBackend(adapter.id).descriptor;
+    f.store.upsertBackend({ ...backend, adapterKind: "plugin-acp" });
+    expect(f.host.canShareSession(sessionId)).toBe(false);
+    f.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
+    expect(f.host.canShareSession(sessionId)).toBe(false);
+    f.store.upsertBackend(backend);
+    expect(f.host.sharedTaskModelOptions(f.store.getSession(sessionId)).map(model => model.providerId)).toEqual(["provider-a"]);
+    const commit = vi.fn(), select = (providerId: string) => f.host.applyAuthorizedSessionModel({ sessionId, providerId,
+      modelId: allowed.modelId, fastMode: false, assertCurrent: () => undefined, commit });
+    await expect(select("provider-b")).rejects.toThrow("unavailable for the shared task");
+    const patch = { providerId: "provider-b", modelId: allowed.modelId };
+    await expect(f.host.setSessionRuntimeControl({ sessionId, patch, expectedGeneration: 0, sharedTaskBackendId: adapter.id }))
+      .rejects.toThrow("unavailable for the shared task");
+    await expect(f.host.setSessionRuntimeControl({ sessionId, patch, expectedGeneration: 0 })).resolves.toMatchObject({ status: "applied" });
+    f.store.createRun({ id: "current-turn", sessionId, source: "user", state: "running", createdAt: 1 });
+    await expect(select("provider-a")).rejects.toThrow("current turn");
+    expect(commit).not.toHaveBeenCalled();
+    expect(f.store.getSession(sessionId).descriptor.providerId).toBe("provider-a");
+    expect(f.host.getSessionRuntimeControl(sessionId).effective?.providerId).toBe("provider-b");
+  });
+
   it("retires an authorized service model effect before final commit when its authority is revoked", async () => {
     const adapter = new RuntimeRecoveryFakeAdapter(), fixture = await createFixture(adapter);
     const sessionId = (await fixture.host.createSession({ operationId: "create-authorized-model", connection: fixture.connection,
@@ -19121,6 +19150,7 @@ async function createFixture(
     readonly prepareProjectGit?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["prepareProjectGit"];
     readonly assertPrewarmResources?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["assertPrewarmResources"];
     readonly sideChatSourceAllowed?: (sessionId: string) => boolean;
+    readonly partnerSessionPolicy?: NonNullable<ConstructorParameters<typeof SessionHost>[3]>["partnerSessionPolicy"];
     readonly partnerLearning?: PartnerLearningHostPort;
     readonly registerPartnerLearningToolAuthority?: (authority: PartnerLearningToolAuthority) => string;
     readonly worktrees?: SessionWorktreeCoordinator;

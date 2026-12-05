@@ -1,5 +1,5 @@
 import { operationBodyHash } from "./serialization.js";
-import { StoreError } from "./errors.js";
+import { AuthorizationError, StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 
 const SCOPE = "task-sharing.host.v1";
@@ -30,6 +30,7 @@ export interface SharedTaskAuthor {
 export interface TaskShareActionReceipt {
   readonly format: 1; readonly operationId: string; readonly author: SharedTaskAuthor;
   readonly requestHash: string; readonly status: "admitted" | "completed" | "failed" | "unknown";
+  readonly scopedQueueCount?: true;
   readonly responseHex?: string; readonly errorCode?: string;
 }
 
@@ -46,7 +47,7 @@ export class TaskShareStore {
   active(shareId: string): TaskShareRecord {
     const share = this.get(shareId), session = this.store.getSession(share.sessionId).descriptor;
     if (share.status !== "active" || session.deletedAt !== undefined || session.archived
-      || session.createdAt !== share.sessionCreatedAt) throw new StoreError("Task sharing is unavailable.");
+      || session.createdAt !== share.sessionCreatedAt) throw new AuthorizationError("Task sharing is unavailable.");
     return share;
   }
   create(input: { readonly shareId: string; readonly sessionId: string; readonly invitationSha256Hex: string }): TaskShareRecord {
@@ -174,7 +175,7 @@ export class TaskShareStore {
     return receipt;
   }
   settle(proof: TaskShareGuestProof, operationId: string, request: unknown, outcome: {
-    readonly status: "completed" | "failed" | "unknown"; readonly responseHex?: string; readonly errorCode?: string;
+    readonly status: "completed" | "failed" | "unknown"; readonly responseHex?: string; readonly errorCode?: string; readonly scopedQueueCount?: true;
   }): TaskShareActionReceipt {
     const receipt = this.receipt(proof, operationId, request);
     if (!receipt) throw new StoreError("The shared operation was not admitted.");

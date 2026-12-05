@@ -28,7 +28,7 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
     pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), ingestRoots: [directory], repository: new OperationalArtifactRepository(store) });
   await artifacts.initialize();
-  const prepare = vi.fn<TaskSharingRuntimePort["prepareOperation"]>(() => ({ kind: "transactional", commit: () => Uint8Array.of(1, 2) }));
+  const prepare = vi.fn<TaskSharingRuntimePort["prepareOperation"]>((_lease, request) => ({ kind: "transactional", commit: () => reply(request.operationId) }));
   const canShare = vi.fn<(sessionId: string) => boolean>(() => true);
   const runtime: TaskSharingRuntimePort = { canShare, snapshot: async lease => create(contract.SnapshotSchema, {
     scope: { kind: { case: "session", value: { sessionId: lease.scope.sessionId } } } }), read: async () => new Uint8Array(), prepareOperation: prepare,
@@ -44,6 +44,9 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
   return { store, artifacts, host, prepare, member, share, invitation, canShare };
 }
 const signal = () => new AbortController().signal;
+function reply(operationId: string): Uint8Array {
+  return toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: { operationId } }));
+}
 
 it("invalidates an existing invitation and guest lease when its task is no longer shareable", async () => {
   const f = await fixture(), guest = f.member("a");
@@ -57,15 +60,24 @@ it("invalidates an existing invitation and guest lease when its task is no longe
 
 it("omits private Partner messages from both guest events and the shared search index", async () => {
   const f = await fixture(), { lease } = f.member("a");
-  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const nativeOutput = vi.fn();
+  const reads = new TaskSharingReads({ store: f.store, sessionHost: { getTree: async () => ({ roots: [] }),
+    getBackgroundTaskOutput: nativeOutput } } as unknown as ConnectServiceDependencies, () => 3n);
   const partnerPrivateOrigin = { messageId: "private-message", threadId: "private-thread", senderPartnerId: "sender",
     recipientPartnerId: "recipient", senderDisplayName: "Sender" };
-  const append = (id: string, role: "user" | "assistant", text: string, privateMessage: boolean) => f.store.appendEvent({
-    id, sessionId: "session", targetId: "target", backendId: "backend", generation: 1, traceId: "message",
+  const append = (id: string, role: "user" | "assistant", text: string, privateMessage: boolean, runId?: string) => f.store.appendEvent({
+    id, sessionId: "session", targetId: "target", backendId: "backend", generation: 1, traceId: "message", runId,
     payload: { type: "message_complete", role, blocks: [{ kind: "text", text }], ...(privateMessage ? { partnerPrivateOrigin } : {}) }
   });
   expect(reads.projectEvent(lease, append("private-user", "user", "fixturetoken private input", true))).toBeUndefined();
   expect(reads.projectEvent(lease, append("private-assistant", "assistant", "fixturetoken private reply", true))).toBeUndefined();
+  f.store.runOperation({ id: "partner-input", kind: "service_send_input", body: { partnerPrivateOrigin } }, () => {
+    f.store.createRun({ id: "partner-turn", sessionId: "session", source: "user", state: "queued", createdAt: 1 });
+    f.store.createAttempt({ id: "partner-attempt", runId: "partner-turn", ordinal: 1, generation: 1, startedAt: 1 });
+    f.store.enqueueQueueItem({ id: "partner-queue", sessionId: "session", runId: "partner-turn", attemptId: "partner-attempt",
+      operationId: "partner-input", disposition: "prompt", body: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+  });
+  expect(reads.projectEvent(lease, append("untagged-reply", "assistant", "fixturetoken result", false, "partner-turn"))).toBeUndefined();
   const visible = append("public-assistant", "assistant", "fixturetoken public reply", false);
   expect(reads.projectEvent(lease, visible)).toBeDefined();
   const query = create(contract.SearchSessionMessagesRequestSchema, { scope: { case: "sessionId", value: "session" }, query: "fixturetoken" });
@@ -74,6 +86,21 @@ it("omits private Partner messages from both guest events and the shared search 
   const response = fromBinary(contract.SearchSessionMessagesResponseSchema, raw);
   expect(response.page?.totalSize).toBe(1n);
   expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
+  const stats = await reads.read(lease, contract.TaskShareMethod.GET_SESSION_STATISTICS, toBinary(contract.GetSessionStatisticsRequestSchema,
+    create(contract.GetSessionStatisticsRequestSchema, { sessionId: "session" })), signal());
+  expect(fromBinary(contract.GetSessionStatisticsResponseSchema, stats).statistics?.messageCount).toBe(1n);
+  expect(f.store.countQueueItems({ sessionId: "session", states: ["accepted"] })).toBe(1);
+  const queue = await reads.read(lease, contract.TaskShareMethod.GET_QUEUE_CONTROL, toBinary(contract.GetQueueControlRequestSchema,
+    create(contract.GetQueueControlRequestSchema, { sessionId: "session" })), signal());
+  expect(fromBinary(contract.GetQueueControlResponseSchema, queue).queueControl?.queuedItemCount).toBe(0n);
+  f.store.appendEvent({ id: "partner-background", sessionId: "session", targetId: "target", backendId: "backend", generation: 1,
+    runId: "partner-turn", traceId: "background", payload: { type: "background_task", taskId: "known", title: "Work", state: "running" } });
+  for (const id of ["known", "absent"]) {
+    const raw = await reads.read(lease, contract.TaskShareMethod.GET_BACKGROUND_TASK_OUTPUT, toBinary(contract.GetBackgroundTaskOutputRequestSchema,
+      create(contract.GetBackgroundTaskOutputRequestSchema, { sessionId: "session", backgroundTaskId: id })), signal());
+    expect(fromBinary(contract.GetBackgroundTaskOutputResponseSchema, raw).output?.state).toBe(contract.BackgroundTaskOutputState.UNAVAILABLE);
+  }
+  expect(nativeOutput).not.toHaveBeenCalled();
 });
 it("uses the current entrance for new invitations and preserves the exact original private operation reply", async () => {
   let origin = "http://127.0.0.1:4327";
@@ -110,6 +137,22 @@ it("binds a private invitation to this endpoint key before accepting its secret"
     credentialSha256Hex: createHash("sha256").update("credential").digest("hex"), displayName: "Guest", homeServerId: "home", homeDeviceId: "device" })).toThrow();
   expect(f.host.get(f.share.shareId).members).toHaveLength(0);
 });
+it("returns the same public denial for absent, retired and mismatched invitations", async () => {
+  const f = await fixture();
+  const guest = createClient(contract.TaskSharingGuestService, createRouterTransport(router =>
+    router.service(contract.TaskSharingGuestService, createTaskSharingGuestConnectService(f.host))));
+  const link = contract.parseTaskShareInvitation(f.invitation);
+  const verify = async (invitation: string) => {
+    const refused = { code: Code.PermissionDenied, rawMessage: "The task invitation is no longer available." };
+    await expect(guest.inspectTaskShareInvitation({ invitation })).rejects.toMatchObject(refused);
+    await expect(guest.acceptTaskShareJoin({ invitation, intentId: "join", displayName: "Visitor", homeServerId: "home",
+      homeDeviceId: "device", credentialSha256Hex: "1".repeat(64) })).rejects.toMatchObject(refused);
+  };
+  await verify(contract.buildTaskShareInvitation({ ...link, shareId: "absent" }));
+  await verify(contract.buildTaskShareInvitation({ ...link, inviteSecret: "z".repeat(43) }));
+  f.host.end({ operationId: "end", shareId: f.share.shareId });
+  await verify(f.invitation);
+});
 it("does not let a task guest dispatch, resume, approve or switch through an owner remote Agent source", async () => {
   const f = await fixture(), guest = f.member("a");
   const local = f.store.getBackend("backend").descriptor;
@@ -120,6 +163,10 @@ it("does not let a task guest dispatch, resume, approve or switch through an own
   const switchSource = create(contract.SubmitOperationRequestSchema, { operationId: "guest-select-remote", mutation: { payload: {
     case: "setSessionRuntime", value: { sessionId: "session", backendId: "remote-source", expectedRuntimeGeneration: 1n, providerId: "provider", modelId: "model" }
   } } });
+  expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
+  f.store.upsertBackend({ ...local, id: "another-local" });
+  if (switchSource.mutation?.payload.case !== "setSessionRuntime") throw new Error("Missing runtime selection");
+  switchSource.mutation.payload.value.backendId = "another-local";
   expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
   f.store.upsertBackend({ ...local, capabilities: new Map([["model.remote_execution", { key: "model.remote_execution", supported: true }]]) });
   const requests = [
@@ -133,6 +180,24 @@ it("does not let a task guest dispatch, resume, approve or switch through an own
     expect(f.store.findOperation(request.operationId)).toBeUndefined();
   }
   expect(f.store.listQueueItems()).toHaveLength(0);
+});
+it("admits plain shared input and rejects owner-only input references before preparation", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const input = (id: string, value: contract.InputContent) => f.host.invoke(lease, contract.TaskShareMethod.SUBMIT_OPERATION,
+    toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, {
+      operationId: id, mutation: { payload: { case: "sendInput", value: { sessionId: "session", input: value } } }
+    })), signal());
+  const text = create(contract.InputContentSchema, { parts: [{ content: { case: "text", value: "Hello" } }] });
+  await input("plain", text);
+  for (const [index, extra] of [
+    { todoQuote: { partnerId: "partner", todoId: "todo", revision: 1n } },
+    { replyQuote: { generation: 1n, eventId: "event", messageId: "message", role: "user" } },
+    { quotesEncoded: true }
+  ].entries()) {
+    await expect(input(`reference-${index}`, create(contract.InputContentSchema, { parts: text.parts, ...extra })))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+  }
+  expect(f.prepare).toHaveBeenCalledTimes(1);
 });
 it("shares only public application history for the exact task", async () => {
   const f = await fixture(), guest = f.member("a");
@@ -169,8 +234,8 @@ it("omits the execution computer's private Lead origin from a guest Session and 
 });
 it("replays only an exact durable member receipt and denies it immediately after removal", async () => {
   const f = await fixture(), member = f.member("a"), request = operation("request");
-  expect(Array.from(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal()))).toEqual([1, 2]);
-  expect(Array.from(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal()))).toEqual([1, 2]);
+  expect(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).toEqual(reply("request"));
+  expect(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).toEqual(reply("request"));
   expect(f.prepare).toHaveBeenCalledTimes(1);
   expect(f.host.shares.getAuthorForOperation("request")).toEqual(member.lease.author);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
@@ -178,12 +243,54 @@ it("replays only an exact durable member receipt and denies it immediately after
   await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).rejects.toThrow();
   expect(f.prepare).toHaveBeenCalledTimes(1);
 });
+it("projects historical v1 Session receipts on lookup and exact replay", async () => {
+  const f = await fixture(), { lease } = f.member("a"), operationId = "old-session-receipt", bytes = operation(operationId);
+  const original = toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: {
+    operationId, result: { payload: { case: "session", value: { sessionId: "session", displayName: "Original title", pinned: true,
+      localWorkspace: { path: "/owner/work" }, provisionalDraftId: "draft", taskTags: [{ name: "tag" }],
+      derivationOrigin: { sourceSessionId: "parent" }, automationOrigin: { scheduleId: "schedule" },
+      snooze: {}, location: { kind: { case: "sshHost", value: { hostId: "ssh", workspaceRootDisplay: "/remote/work" } } }
+    } } }
+  } }));
+  f.store.transaction(() => {
+    f.store.runOperation({ id: operationId, kind: "resumeSession", body: {} }, () => ({ accepted: true }));
+    f.host.shares.recordAuthor(operationId, lease.author);
+    f.host.shares.admit(lease.proof, operationId, bytes);
+    f.host.shares.settle(lease.proof, operationId, bytes, { status: "completed", responseHex: Buffer.from(original).toString("hex") });
+  });
+  const replay = fromBinary(contract.SubmitOperationResponseSchema,
+    await f.host.invoke(lease, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, signal()));
+  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const lookup = fromBinary(contract.GetOperationResponseSchema, await reads.read(lease, contract.TaskShareMethod.GET_OPERATION,
+    toBinary(contract.GetOperationRequestSchema, create(contract.GetOperationRequestSchema, { operationId })), signal()));
+  expect(lookup.operation).toEqual(replay.operation);
+  const result = replay.operation?.result?.payload;
+  expect(result?.case).toBe("session");
+  if (result?.case !== "session") throw new Error("Missing session receipt");
+  expect(result.value).toMatchObject({ displayName: "Original title", pinned: false, taskTags: [], provisionalDraftId: "",
+    location: { kind: { case: "serviceNode" } } });
+  for (const field of ["localWorkspace", "derivationOrigin", "automationOrigin", "snooze"] as const) expect(result.value[field]).toBeUndefined();
+  expect(f.prepare).not.toHaveBeenCalled();
+});
 it("replays an answered question only for its original member, request and operation", async () => {
   const f = await fixture(), member = f.member("a"), other = f.member("b");
-  const question = f.store.openInteraction({ sessionId: "session", generation: 1, traceId: "ask", payload: {
+  f.store.runOperation({ id: "original-input", kind: "sendInput", body: {} }, () => {
+    f.store.createRun({ id: "turn", sessionId: "session", source: "user", state: "queued", createdAt: 1 });
+    f.store.createAttempt({ id: "attempt", runId: "turn", ordinal: 1, generation: 1, startedAt: 1 });
+    f.store.enqueueQueueItem({ id: "queued", sessionId: "session", runId: "turn", attemptId: "attempt", operationId: "original-input",
+      disposition: "prompt", body: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+    f.host.shares.recordAuthor("original-input", member.lease.author);
+  });
+  const question = f.store.openInteraction({ sessionId: "session", runId: "turn", generation: 1, traceId: "ask", payload: {
     id: "question", kind: "question", title: "Confirmation", prompt: "Continue?",
     fields: [{ id: "answer", kind: "boolean", label: "Continue", required: true, defaultValue: false }]
   } });
+  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const lookup = (lease: typeof member.lease, interactionId: string) => reads.read(lease, contract.TaskShareMethod.GET_INTERACTION,
+    toBinary(contract.GetInteractionRequestSchema, create(contract.GetInteractionRequestSchema, { interactionId })), signal());
+  expect(fromBinary(contract.GetInteractionResponseSchema, await lookup(member.lease, question.id)).interaction?.interactionId).toBe(question.id);
+  await expect(lookup(other.lease, question.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  await expect(lookup(other.lease, "absent")).rejects.toMatchObject({ code: Code.PermissionDenied });
   const answer = (operationId: string, value: boolean) => toBinary(contract.SubmitOperationRequestSchema,
     create(contract.SubmitOperationRequestSchema, { operationId, mutation: { payload: { case: "resolveInteraction", value: {
       interactionId: question.id, interactionGeneration: 1n, resolution: { decision: { case: "question", value: {
@@ -192,12 +299,12 @@ it("replays an answered question only for its original member, request and opera
     } } } }));
   f.prepare.mockReturnValueOnce({ kind: "transactional", commit: store => {
     store.resolveInteraction(question.id, 1, { kind: "question", answers: { answer: { kind: "boolean", value: true } } }, "answer");
-    return Uint8Array.of(7);
+    return reply("answer");
   } });
   const method = contract.TaskShareMethod.SUBMIT_OPERATION;
-  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  expect(await f.host.invoke(member.lease, method, answer("answer", true), signal())).toEqual(reply("answer"));
   expect(f.store.getInteraction(question.id).status).toBe("resolved");
-  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  expect(await f.host.invoke(member.lease, method, answer("answer", true), signal())).toEqual(reply("answer"));
   await expect(f.host.invoke(other.lease, method, answer("answer", true), signal())).rejects.toThrow();
   await expect(f.host.invoke(member.lease, method, answer("answer", false), signal())).rejects.toThrow();
   await expect(f.host.invoke(member.lease, method, answer("new-answer", true), signal())).rejects.toThrow();
@@ -247,7 +354,7 @@ it("rolls failed synchronous admission back and never repeats an admitted unknow
 it("replays the completed native effect after the guest disconnects before receiving the reply", async () => {
   const f = await fixture(), member = f.member("a");
   const request = operation("disconnect-after-effect"), controller = new AbortController();
-  const result = Uint8Array.of(3, 4);
+  const result = reply("disconnect-after-effect");
   const execute = vi.fn(async () => {
     controller.abort(new Error("Guest disconnected"));
     return result;
@@ -325,6 +432,9 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   expect(Buffer.from((await f.host.transfer(member.lease, read, signal())).data).toString()).toBe("share");
   await expect(f.host.transfer(other.lease, read, signal())).rejects.toThrow(/does not belong/);
   const foreign = await f.artifacts.ingestBytes(Buffer.from("unrelated"), { fileName: "other.txt" });
+  for (const id of ["absent-attachment", foreign.id]) {
+    expect(() => f.host.media!.assertVisibleBlob(member.lease, id)).toThrow(expect.objectContaining({ code: Code.PermissionDenied }));
+  }
   await expect(f.host.transfer(member.lease, create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: foreign.id, maximumBytes: 5 } } }), signal())).rejects.toThrow(/does not belong/);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
   await expect(f.host.transfer(member.lease, read, signal())).rejects.toThrow();
@@ -338,5 +448,5 @@ it("lets only the original retired member verify its exact Leave receipt without
   expect(() => f.host.lookupLeave(`TaskShareGuest ${other.secret}`, input)).toThrow(/another participant/);
   expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, scope: create(contract.TaskShareScopeSchema, {
     ...input.scope, memberGeneration: input.scope.memberGeneration + 1n }) })).toThrow(/another participant/);
-  expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/another participant/);
+  expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/No task leave was admitted/);
 });

@@ -6,15 +6,20 @@ import type { SessionHost } from "./session-host.js";
 /** The native owner supplies the registered output source. Neither ordinary
  * clients nor task guests can submit a filesystem location. */
 export async function readTaskBackgroundOutput(host: SessionHost, sessionId: string, backgroundTaskId: string,
-  maximumBytes = 16_384, assertCurrent: () => void = () => undefined, signal?: AbortSignal): Promise<BackgroundTaskOutput> {
+  maximumBytes = 16_384, assertCurrent: () => void = () => undefined, signal?: AbortSignal,
+  visible?: () => boolean): Promise<BackgroundTaskOutput> {
   if (!sessionId || !backgroundTaskId || sessionId.length > 512 || backgroundTaskId.length > 512
     || /[\u0000-\u001f\u007f]/u.test(sessionId + backgroundTaskId)
     || !Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 262_144) {
     throw new ConnectError("The background output request is invalid.", Code.InvalidArgument);
   }
   assertCurrent(); signal?.throwIfAborted();
+  const unavailable = () => create(BackgroundTaskOutputSchema, { sessionId, backgroundTaskId,
+    state: BackgroundTaskOutputState.UNAVAILABLE, capturedAtMs: BigInt(Date.now()) });
+  if (visible && !visible()) return unavailable();
   const result = await host.getBackgroundTaskOutput(sessionId, backgroundTaskId, maximumBytes, { signal, assertCurrent });
   assertCurrent(); signal?.throwIfAborted();
+  if (visible && !visible()) return unavailable();
   if (result.status === "available" && Buffer.byteLength(result.text, "utf8") > maximumBytes + 3
     || !Number.isSafeInteger(result.totalBytes) || result.totalBytes < 0
     || !Number.isSafeInteger(result.capturedAtMs) || result.capturedAtMs < 0

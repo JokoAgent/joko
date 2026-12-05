@@ -7,8 +7,8 @@ import { fromProtoInputContent } from "./proto-mapper.js";
 import { coreTurnOverrides, interactionDecisionSubmission, outcomeFromRecord, toProtoOperation,
   validatePreconditions, QUEUE_LOCK_TTL_MS, wakeQueueAfterLockExpiry, type ConnectServiceDependencies } from "./connect-services.js";
 import type { PreparedTaskShareOperation, TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
-import { minimizeSharedTaskOperation } from "./task-sharing-reads.js";
-import { isSharedInteractionVisible, isSharedRunVisible } from "./task-sharing-visibility.js";
+import { minimizeSharedTaskOperation } from "./task-sharing-projection.js";
+import { isSharedInteractionVisible, isSharedRunVisible, isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 
 type Outcome = { readonly accepted: boolean; readonly resultCase?: "queueItem" | "queueControl" | "session" | "interaction";
   readonly entityId?: string };
@@ -37,9 +37,11 @@ export function createTaskSharingRuntime(
       if (store.findOperation(request.operationId)) throw denied();
       const sessionId = lease.scope.sessionId;
       const currentBackendId = store.getSession(sessionId).descriptor.backendId;
-      const targetBackendId = mutation.payload.case === "setSessionRuntime" ? mutation.payload.value.backendId ?? currentBackendId : currentBackendId;
+      if (mutation.payload.case === "setSessionRuntime" && mutation.payload.value.backendId !== undefined
+        && mutation.payload.value.backendId !== currentBackendId) throw denied();
+      const backend = store.getBackend(currentBackendId).descriptor;
       if (["sendInput", "setSessionRuntime", "resumeQueue", "resumeSession", "editQueueItem", "setSessionModel", "resolveInteraction"].includes(mutation.payload.case)
-        && [currentBackendId, targetBackendId].some(id => store.getBackend(id).descriptor.capabilities.get("model.remote_execution")?.supported === true)) throw denied();
+        && (backend.adapterKind === "plugin-acp" || backend.capabilities.get("model.remote_execution")?.supported === true)) throw denied();
       const assertCurrent = () => {
         lease.assertCurrent();
         validatePreconditions(store, mutation);
@@ -47,7 +49,8 @@ export function createTaskSharingRuntime(
       assertCurrent();
       const response = () => toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, {
         operation: minimizeSharedTaskOperation(toProtoOperation(dependencies, store.getOperation(request.operationId), mutation,
-          outcomeFromRecord(store.getOperation(request.operationId)), Date.now()), lease)
+          outcomeFromRecord(store.getOperation(request.operationId)), Date.now()), lease,
+          () => BigInt(store.countQueueItems({ sessionId, states: ["accepted"], publicTaskOnly: true })))
       }));
       const transactional = (commit: (transaction: OperationalStore) => Outcome,
         afterCommit?: () => void): PreparedTaskShareOperation => ({ kind: "transactional",
@@ -88,13 +91,15 @@ export function createTaskSharingRuntime(
       const payload = mutation.payload;
       switch (payload.case) {
         case "sendInput": {
-          if (payload.value.partnerStarterEventId !== undefined) throw denied();
+          if (payload.value.partnerStarterEventId !== undefined || payload.value.providerGroupRebalance !== undefined) throw denied();
           const generation = mutation.preconditions.find(item => item.entity?.kind === contract.EntityKind.SESSION
             && item.entity.id === sessionId)?.expectedGeneration;
           if (!generation || generation < 1n || generation > BigInt(Number.MAX_SAFE_INTEGER)) throw new ConnectError("The source task generation is required.", Code.InvalidArgument);
           const prompt = fromProtoInputContent(payload.value.input, disposition(payload.value.deliveryMode));
-          if (prompt.messageReferences !== undefined) throw denied();
+          if (!isSharedTaskInputAllowed(prompt)) throw denied();
           const overrides = coreTurnOverrides(payload.value.overrides);
+          if (overrides?.modelId !== undefined && !host.sharedTaskModelOptions(store.getSession(sessionId)).some(model =>
+            model.providerId === overrides.providerId && model.modelId === overrides.modelId)) throw denied();
           return transactional(transaction => {
             const queued = host.commitQueuedInput(transaction, { operationId: request.operationId, sessionId,
               prompt, ...(overrides === undefined ? {} : { overrides }) });
@@ -136,10 +141,11 @@ export function createTaskSharingRuntime(
           return transactional(transaction => {
             new TaskShareStore(transaction).assertOwnPending(lease.proof, queueItemId);
             const current = transaction.getQueueItem(queueItemId);
-            const prompt = host.canonicalQueueItemEdit(current, {
-              ...fromProtoInputContent(input, deliveryMode === undefined ? current.disposition : disposition(deliveryMode)),
-              disposition: deliveryMode === undefined ? current.disposition : disposition(deliveryMode)
-            }, textSplices.map(splice => ({ start: splice.start, end: splice.end, replacementText: splice.replacementText })));
+            const proposed = fromProtoInputContent(input, deliveryMode === undefined ? current.disposition : disposition(deliveryMode));
+            if (!isSharedTaskInputAllowed(proposed)) throw denied();
+            const prompt = host.canonicalQueueItemEdit(current, proposed,
+              textSplices.map(splice => ({ start: splice.start, end: splice.end, replacementText: splice.replacementText })));
+            if (!isSharedTaskInputAllowed(prompt)) throw denied();
             host.assertInputCapabilities(sessionId, prompt);
             const updated = transaction.editQueueItem({ queueItemId, body: prompt, taskShare: lease.proof,
               lockToken, traceId: `operation:${request.operationId}` });
@@ -153,15 +159,12 @@ export function createTaskSharingRuntime(
           if (!payload.value.resolution) throw denied();
           const decision = interactionDecisionSubmission(payload.value.resolution);
           const current = store.getInteraction(payload.value.interactionId);
-          if (!isSharedInteractionVisible(store, sessionId, current) || decision.kind !== "decision"
+          if (decision.kind !== "decision"
             || !(current.kind === "permission" && decision.value.kind === "permission"
               || current.kind === "question" && decision.value.kind === "question"
               || current.kind === "plan_review" && decision.value.kind === "plan_review")) throw denied();
           return transactional(() => {
-            const queue = current.runId === undefined ? undefined : store.findQueueItemByRunId(sessionId, current.runId, { includeCleared: true });
-            const original = queue && new TaskShareStore(store).getAuthorForOperation(queue.operationId);
-            if (original?.shareId !== lease.author.shareId || original.shareGeneration !== lease.author.shareGeneration
-              || original.memberId !== lease.author.memberId || original.memberGeneration !== lease.author.memberGeneration) throw denied();
+            if (!isSharedInteractionVisible(store, lease.author, current)) throw denied();
             host.resolveInteraction(current.id, Number(payload.value.interactionGeneration), decision.value,
               `operation:${request.operationId}`, request.operationId);
             return { accepted: true, resultCase: "interaction", entityId: current.id };
@@ -200,23 +203,31 @@ export function createTaskSharingRuntime(
         case "setSessionModel": {
           const selection = payload.value.model, model = selection?.model;
           if (!selection || !model) throw new ConnectError("A model selection is required.", Code.InvalidArgument);
+          if (!host.sharedTaskModelOptions(store.getSession(sessionId)).some(candidate =>
+            candidate.providerId === model.providerId && candidate.modelId === model.modelId)) throw denied();
           return effect(async (signal, complete) => host.applyAuthorizedSessionModel({ sessionId,
             providerId: model.providerId, modelId: model.modelId,
             ...(selection.effortId ? { effort: selection.effortId } : {}), fastMode: contract.decodeModelSpeed(selection),
-            assertCurrent: () => { lease.assertCurrent(); signal.throwIfAborted(); }, commit: () => complete()
+            assertCurrent: () => {
+              lease.assertCurrent(); signal.throwIfAborted();
+              if (store.getSession(sessionId).descriptor.backendId !== currentBackendId) throw denied();
+            }, commit: () => complete()
           }), { accepted: true, resultCase: "session", entityId: sessionId });
         }
         case "setSessionRuntime": {
           const value = payload.value, expectedGeneration = Number(value.expectedRuntimeGeneration);
           if (value.taskModelGroup !== undefined || value.taskModelGroupSessionGeneration !== 0n || value.taskModelGroupSwitch !== undefined) throw denied();
           if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) throw new ConnectError("The runtime generation is invalid.", Code.InvalidArgument);
+          if (host.getSessionRuntimeControl(sessionId).handoffState !== undefined) throw denied();
+          if ((value.providerId !== undefined || value.modelId !== undefined) && !host.sharedTaskModelOptions(store.getSession(sessionId)).some(model =>
+            (value.providerId === undefined || value.providerId === model.providerId) && (value.modelId === undefined || value.modelId === model.modelId))) throw denied();
           const patch = { ...(value.backendId === undefined ? {} : { backendId: value.backendId }),
             ...(value.providerId === undefined ? {} : { providerId: value.providerId }),
             ...(value.modelId === undefined ? {} : { modelId: value.modelId }),
             ...(value.effort === undefined ? {} : { effort: value.effort }),
             ...(value.fastMode === undefined && value.ultrafastMode === undefined ? {} : { fastMode: contract.decodeModelSpeed(value) }) };
           return effect(async (signal, complete) => {
-            await host.setSessionRuntimeControl({ sessionId, expectedGeneration, patch,
+            await host.setSessionRuntimeControl({ sessionId, expectedGeneration, patch, sharedTaskBackendId: currentBackendId,
               assertAuthority: () => { lease.assertCurrent(); signal.throwIfAborted(); } });
             return complete();
           }, { accepted: true });

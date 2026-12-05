@@ -112,7 +112,8 @@ export class TaskSharingHostMedia {
   }
   assertVisibleBlob(lease: TaskShareLease, blobId: string) {
     lease.assertCurrent();
-    const artifact = this.store.getArtifact(blobId);
+    const artifact = this.store.findArtifact(blobId);
+    if (!artifact) throw new ConnectError("The attachment does not belong to this shared task.", Code.PermissionDenied);
     if (artifact.sessionId === lease.scope.sessionId) {
       if (isSharedRunVisible(this.store, lease.scope.sessionId, artifact.runId)) return artifact;
       throw new ConnectError("The attachment does not belong to this shared task.", Code.PermissionDenied);

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { create, fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { TaskShareStore, operationBodyHash, type OperationalStore, type TaskShareRecord, type TaskShareMemberRecord, type TaskShareActionReceipt } from "@joko/store";
@@ -7,6 +7,8 @@ import { fromProtoEventCursor, toProtoEventCursor, fromProtoInputContent } from 
 import type { TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { TaskSharingHostMedia } from "./task-sharing-host-media.js";
+import { sharedTaskOperationReceipt } from "./task-sharing-projection.js";
+import { isSharedInteractionVisible, isSharedQueueItemVisible, isSharedRunVisible, isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 export type { TaskShareLease, TaskSharingRuntimePort, PreparedTaskShareOperation } from "./task-sharing-host-types.js";
 
 export interface TaskSharingHostOptions {
@@ -137,7 +139,10 @@ export class TaskSharingHost {
       memberGeneration: member.memberGeneration, credentialSha256Hex: hash(secret) };
     const scope = create(contract.TaskShareScopeSchema, { hostServerId: this.options.serverId, shareId: share.shareId,
       shareGeneration: BigInt(share.shareGeneration), sessionId: share.sessionId, memberId: member.memberId, memberGeneration: BigInt(member.memberGeneration) });
-    if (expected) contract.assertTaskShareScope(expected, this.publicShare(share), member.memberId, BigInt(member.memberGeneration));
+    if (expected) {
+      try { contract.assertTaskShareScope(expected, this.publicShare(share), member.memberId, BigInt(member.memberGeneration)); }
+      catch { throw denied("This task membership does not match the requested scope."); }
+    }
     const controller = new AbortController();
     const lease: TaskShareLease = { proof, scope, author: this.shares.author(proof), signal: controller.signal,
       assertCurrent: () => {
@@ -195,19 +200,19 @@ export class TaskSharingHost {
       if (operation.kind === "transactional") {
         const response = operation.commit(this.options.store, lease.author);
         lease.assertCurrent();
-        this.shares.settle(lease.proof, request.operationId, requestBytes, { status: "completed", responseHex: Buffer.from(response).toString("hex") });
+        this.shares.settle(lease.proof, request.operationId, requestBytes, { status: "completed", responseHex: Buffer.from(response).toString("hex"), scopedQueueCount: true });
         return { response, afterCommit: operation.afterCommit };
       }
       return { effect: operation.execute };
     });
-    if ("receipt" in prepared) return replay(prepared.receipt!);
+    if ("receipt" in prepared) return replay(prepared.receipt!, lease);
     if ("response" in prepared) { prepared.afterCommit?.(); lease.assertCurrent(); return prepared.response!; }
     let response: Uint8Array;
     try {
       response = await prepared.effect!(lease.author, AbortSignal.any([signal, lease.signal]));
       this.options.store.transaction(() => {
         lease.assertCurrent(); this.shares.settle(lease.proof, request.operationId, requestBytes,
-          { status: "completed", responseHex: Buffer.from(response).toString("hex") });
+          { status: "completed", responseHex: Buffer.from(response).toString("hex"), scopedQueueCount: true });
       });
     } catch (error) {
       // An admitted native effect is never automatically replayed, including
@@ -243,8 +248,8 @@ export class TaskSharingHost {
         || !member || scope.memberGeneration < 1n || scope.memberGeneration > BigInt(member.memberGeneration)
         || member.credentialSha256Hex !== hash(secret)) throw denied("The original task leave belongs to another participant.");
       const operation = this.options.store.findOperation(input.operationId);
-      if (!operation) throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
-      if (operation.kind !== "task_share_leave" || operation.bodyHash !== operationBodyHash(scope)) throw denied("The original task leave belongs to another participant.");
+      if (operation?.kind !== "task_share_leave" || operation.bodyHash !== operationBodyHash(scope))
+        throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
       if (operation.status !== "completed") throw new ConnectError("The original task leave is awaiting confirmation.", Code.FailedPrecondition);
       return true;
     });
@@ -267,7 +272,9 @@ export class TaskSharingHost {
     this.options.authorizeShare?.(share.shareId, share.sessionId);
   }
   private invitation(value: string): contract.TaskShareInvitation {
-    const parsed = contract.parseTaskShareInvitation(value);
+    let parsed: contract.TaskShareInvitation;
+    try { parsed = contract.parseTaskShareInvitation(value); }
+    catch { throw new ConnectError("The shared task invitation is invalid.", Code.InvalidArgument); }
     if (parsed.hostServerId !== this.options.serverId || parsed.endpointPublicKey !== this.options.endpointPublicKey) throw denied("This invitation belongs to another Host.");
     return parsed;
   }
@@ -290,12 +297,19 @@ export class TaskSharingHost {
         switch (entity.kind) {
           case contract.EntityKind.SESSION:
           case contract.EntityKind.QUEUE_CONTROL: permitted = entity.id === lease.scope.sessionId; break;
-          case contract.EntityKind.RUN: permitted = this.options.store.findRun(entity.id)?.descriptor.sessionId === lease.scope.sessionId; break;
+          case contract.EntityKind.RUN: permitted = this.options.store.findRun(entity.id)?.descriptor.sessionId === lease.scope.sessionId
+            && isSharedRunVisible(this.options.store, lease.scope.sessionId, entity.id); break;
           case contract.EntityKind.QUEUE_ITEM:
-            try { permitted = this.options.store.getQueueItem(entity.id).sessionId === lease.scope.sessionId; } catch { /* Missing entities confer no shared-task authority. */ }
+            try {
+              const item = this.options.store.getQueueItem(entity.id);
+              permitted = item.sessionId === lease.scope.sessionId && isSharedQueueItemVisible(this.options.store, item);
+            } catch { /* Missing entities confer no shared-task authority. */ }
             break;
-          case contract.EntityKind.INTERACTION: permitted = this.options.store.findInteraction(entity.id)?.sessionId === lease.scope.sessionId; break;
-          case contract.EntityKind.BACKEND: permitted = this.options.store.listBackends().some(backend => backend.descriptor.id === entity.id); break;
+          case contract.EntityKind.INTERACTION: {
+            const item = this.options.store.findInteraction(entity.id);
+            permitted = item !== undefined && isSharedInteractionVisible(this.options.store, lease.author, item); break;
+          }
+          case contract.EntityKind.BACKEND: permitted = this.options.store.getSession(lease.scope.sessionId).descriptor.backendId === entity.id; break;
         }
       }
       if (!permitted) throw denied("The action precondition is outside this shared task.");
@@ -308,15 +322,18 @@ export class TaskSharingHost {
     }
     if (payload.case === "abortRun") {
       if (payload.value.messageEdit !== undefined) throw denied("Editing a sent message requires the task owner.");
-      if (this.options.store.getRun(payload.value.runId).descriptor.sessionId !== lease.scope.sessionId) throw denied("The Run belongs to another task.");
+      if (this.options.store.findRun(payload.value.runId)?.descriptor.sessionId !== lease.scope.sessionId
+        || !isSharedRunVisible(this.options.store, lease.scope.sessionId, payload.value.runId)) throw denied("The Run is outside this shared task.");
     }
     if (payload.case === "sendInput") {
       if (payload.value.messageEdit !== undefined) throw denied("Editing a sent message requires the task owner.");
+      if (payload.value.partnerStarterEventId !== undefined || payload.value.providerGroupRebalance !== undefined) throw denied("This input requires the task owner.");
       const overrides = payload.value.overrides;
       if (overrides && (overrides.permissionMode !== undefined || overrides.planMode !== undefined || overrides.extraDirectoryIds.length > 0)) throw denied("Task guests cannot change execution permissions.");
     }
     if (payload.case === "setSessionRuntime") {
       const change = payload.value;
+      if (change.backendId !== undefined && change.backendId !== this.options.store.getSession(lease.scope.sessionId).descriptor.backendId) throw denied("Changing Backend requires the task owner.");
       if (change.expectedRuntimeGeneration < 0n || change.expectedRuntimeGeneration > BigInt(Number.MAX_SAFE_INTEGER)
         || [change.backendId, change.providerId, change.modelId].some(field => field !== undefined && (!field || field.length > 256 || /[\u0000-\u001f\u007f]/u.test(field)))
         || change.effort !== undefined && (change.effort.length > 128 || /[\u0000-\u001f\u007f]/u.test(change.effort))
@@ -324,18 +341,15 @@ export class TaskSharingHost {
     }
     if (payload.case === "sendInput" || payload.case === "editQueueItem") {
       const prompt = fromProtoInputContent(payload.value.input);
+      if (!isSharedTaskInputAllowed(prompt)) throw denied("Task guests cannot introduce private or resource references.");
       for (const file of [...prompt.images, ...prompt.files]) {
         if (!this.media) throw denied("Task attachment storage is unavailable.");
         this.media.assertVisibleBlob(lease, file.blob.id);
       }
-      // Mentions can confer workspace/resource/other-task authority. The
-      // fixed guest input boundary accepts its own uploaded attachments.
-      if (prompt.mentions.length) throw denied("Task guests cannot introduce workspace, resource, or other-task references.");
     }
     if (payload.case === "resolveInteraction") {
-      const interaction = this.options.store.getInteraction(payload.value.interactionId);
-      if (interaction.sessionId !== lease.scope.sessionId || interaction.status !== "open"
-        || !["permission", "question", "plan_review"].includes(interaction.kind)) throw denied("This confirmation requires the task owner.");
+      const interaction = this.options.store.findInteraction(payload.value.interactionId);
+      if (!interaction || interaction.status !== "open" || !isSharedInteractionVisible(this.options.store, lease.author, interaction)) throw denied("This confirmation requires the task owner.");
     }
   }
 }
@@ -348,7 +362,7 @@ function safeGeneration(value: bigint): number {
   const result = Number(value); if (!Number.isSafeInteger(result) || result < 1) throw denied("The task sharing generation is invalid."); return result;
 }
 function denied(message: string): ConnectError { return new ConnectError(message, Code.PermissionDenied); }
-function replay(receipt: TaskShareActionReceipt): Uint8Array {
+function replay(receipt: TaskShareActionReceipt, lease: TaskShareLease): Uint8Array {
   if (receipt.status !== "completed" || receipt.responseHex === undefined) throw new ConnectError("The original shared-task operation is awaiting confirmation; it will not be replayed.", Code.FailedPrecondition);
-  return Buffer.from(receipt.responseHex, "hex");
+  return toBinary(contract.SubmitOperationResponseSchema, sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), receipt.operationId, lease, receipt.scopedQueueCount));
 }

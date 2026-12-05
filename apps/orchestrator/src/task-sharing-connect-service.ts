@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { AuthorizationError, NotFoundError } from "@joko/store";
+import { SessionRuntimeControlError } from "./session-host.js";
 import type { ConnectionManager } from "./connection-manager.js";
 import type { TaskSharingHost, TaskShareLease } from "./task-sharing-host.js";
 import type { TaskSharingHome, TaskSharingHomeAuthority } from "./task-sharing-home.js";
@@ -70,21 +72,35 @@ export function createTaskSharingGuestConnectService(host: TaskSharingHost): Ser
       lease.assertCurrent(); signal.throwIfAborted(); const result = await work(lease, signal);
       if (!terminal) { lease.assertCurrent(); signal.throwIfAborted(); } else context.signal.throwIfAborted();
       return result;
-    } catch (error) { throw publicError(error, context.signal); } finally { host.release(lease); }
+    } catch (error) {
+      if (!context.signal.aborted && error instanceof AuthorizationError) throw new ConnectError("The selection is outside this shared task.", Code.PermissionDenied);
+      if (!context.signal.aborted && error instanceof SessionRuntimeControlError) throw new ConnectError(error.message,
+        error.code === "INVALID_ARGS" ? Code.InvalidArgument : Code.FailedPrecondition);
+      throw publicError(error, context.signal);
+    } finally { host.release(lease); }
   };
   const scope = (value: contract.TaskShareScope | undefined) => {
     if (!value) throw new ConnectError("The shared task owner is required.", Code.InvalidArgument); return value;
   };
+  const invitation = <T>(context: HandlerContext, work: () => T): T => {
+    try { context.signal.throwIfAborted(); return work(); }
+    catch (error) {
+      if (!context.signal.aborted && (error instanceof NotFoundError || error instanceof AuthorizationError
+        || error instanceof ConnectError && error.code === Code.PermissionDenied)) {
+        throw new ConnectError("The task invitation is no longer available.", Code.PermissionDenied);
+      }
+      throw publicError(error, context.signal);
+    }
+  };
   return {
-    inspectTaskShareInvitation: (request, context) => {
-      context.signal.throwIfAborted(); return create(contract.InspectTaskShareInvitationResponseSchema, { share: host.previewInvitation(request.invitation) });
-    },
-    acceptTaskShareJoin: (request, context) => {
-      context.signal.throwIfAborted(); identity(request.intentId);
+    inspectTaskShareInvitation: (request, context) => invitation(context, () =>
+      create(contract.InspectTaskShareInvitationResponseSchema, { share: host.previewInvitation(request.invitation) })),
+    acceptTaskShareJoin: (request, context) => invitation(context, () => {
+      identity(request.intentId);
       if (!/^[a-f0-9]{64}$/u.test(request.credentialSha256Hex) || !request.displayName.trim() || request.displayName.trim().length > 128) throw new ConnectError("The task join is invalid.", Code.InvalidArgument);
       identity(request.homeServerId); identity(request.homeDeviceId);
       return create(contract.AcceptTaskShareJoinResponseSchema, host.acceptJoin(request));
-    },
+    }),
     getTaskShareJoinReceipt: (request, context) => guest(context, undefined, lease => create(contract.GetTaskShareJoinReceiptResponseSchema,
       host.getJoinReceipt({ intentId: identity(request.intentId), credentialSha256Hex: request.credentialSha256Hex }, lease))),
     getSharedTaskSnapshot: (request, context) => guest(context, scope(request.scope), async (lease, signal) =>
