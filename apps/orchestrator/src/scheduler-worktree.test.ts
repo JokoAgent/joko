@@ -128,19 +128,22 @@ describe("scheduled isolated workspaces", () => {
     await adapter.entered;
     const sessionId = result.sessionId!;
     const session = fixture.store.getSession(sessionId);
-    if (outcome === "notify") {
-      const queue = fixture.store.findQueueItemByRunId(sessionId, result.runId)!;
-      fixture.notifications.notify({ sessionId, runId: result.runId, targetId: session.descriptor.targetId,
-        generation: session.descriptor.binding.generation, inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: queue.attemptId! } });
-    }
-    if (outcome === "pinned") fixture.store.updateSession(sessionId, { pinned: true }, session.revision);
-    if (outcome === "owner input") fixture.store.appendEvent({
-      sessionId, backendId: session.descriptor.backendId, targetId: session.descriptor.targetId,
-      generation: session.descriptor.binding.generation, traceId: "owner-input",
-      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Keep this task open" }] }
-    });
-    if (outcome === "failed") adapter.injectFault(sessionId, "crash");
-    adapter.release();
+    try {
+      if (outcome === "notify") {
+        const queue = fixture.store.findQueueItemByRunId(sessionId, result.runId)!;
+        expect(fixture.store.getRun(result.runId).descriptor).toMatchObject({ state: "queued", activeAttemptId: queue.attemptId });
+        expect(queue.state).toBe("dispatching");
+        fixture.notifications.notify({ sessionId, runId: result.runId, targetId: session.descriptor.targetId,
+          generation: session.descriptor.binding.generation, inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: queue.attemptId! } });
+      }
+      if (outcome === "pinned") fixture.store.updateSession(sessionId, { pinned: true }, session.revision);
+      if (outcome === "owner input") fixture.store.appendEvent({
+        sessionId, backendId: session.descriptor.backendId, targetId: session.descriptor.targetId,
+        generation: session.descriptor.binding.generation, traceId: "owner-input",
+        payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Keep this task open" }] }
+      });
+      if (outcome === "failed") adapter.injectFault(sessionId, "crash");
+    } finally { adapter.release(); }
     await eventually(() => fixture.store.getRun(result.runId).descriptor.state === (outcome === "failed" ? "failed" : "completed"));
     await fixture.host.reconcileScheduledWorktrees();
     expect(fixture.store.getSession(sessionId).descriptor).toMatchObject({
