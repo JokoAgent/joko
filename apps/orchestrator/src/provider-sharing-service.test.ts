@@ -166,13 +166,21 @@ it("reads quota and only the requesting member's numeric usage on demand and fen
     await f.home().refresh(f.authority);
     value = await f.home().insights(received.joinId, false, f.authority);
     expect(value).toMatchObject({ quotaStatus: "ready", usageStatus: "not_requested", days: [] }); expect(readQuota).toHaveBeenCalledTimes(1);
-    const captured = f.home().captureNative(f.home().listReceived()[0]!, "source"); await captured.client.open(f.open("usage-turn"), signal());
-    await captured.client.call("usage-turn", "usage-send", { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } }, signal());
-    await f.captured()!.emit({ type: "usage", usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, cost: 0.0001,
-      nativeAccounting: { sourceId: "accounting", tokensComplete: true, costComplete: true, costEstimated: false } } });
-    await f.captured()!.emit({ type: "done", outcome: "completed" });
+    const recipient = { shareId: "onward", memberId: "onward-member", generation: 1, name: "Third person", avatarUrl: null };
+    await f.home().syncReshares(received, [recipient], signal());
+    const consent = f.sharing.list()[0]!.reshares[0]!;
+    f.sharing.decideReshare(create(contract.DecideProviderReshareRequestSchema, { operationId: "approve-usage-reshare", id: consent.id, approve: true }));
+    await f.home().syncReshares(received, [recipient], signal());
+    for (const [runId, onward] of [["usage-turn", undefined], ["reshare-usage-turn", recipient]] as const) {
+      const captured = f.home().captureNative(received, f.home().localSourceDeviceId, onward);
+      await captured.client.open(f.open(runId), signal());
+      await captured.client.call(runId, "usage-send", { kind: "send", durableFence: false, input: { text: "Work", images: [], files: [], mentions: [], disposition: "prompt" } }, signal());
+      await f.captured()!.emit({ type: "usage", usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 15, cost: 0.0001,
+        nativeAccounting: { sourceId: runId, tokensComplete: true, costComplete: true, costEstimated: false } } });
+      await f.captured()!.emit({ type: "done", outcome: "completed" });
+    }
     value = await f.home().insights(received.joinId, true, f.authority);
-    expect(value.days).toHaveLength(1); expect(value.days[0]).toMatchObject({ turns: 1n, inputTokens: 10n, outputTokens: 5n, costMicros: 100n });
+    expect(value.days).toHaveLength(1); expect(value.days[0]).toMatchObject({ turns: 2n, inputTokens: 20n, outputTokens: 10n, costMicros: 200n });
     expect(JSON.stringify(value, (_key, value) => typeof value === "bigint" ? value.toString() : value)).not.toContain("private-native");
     delayed = true; const reading = f.home().insights(received.joinId, true, f.authority);
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));

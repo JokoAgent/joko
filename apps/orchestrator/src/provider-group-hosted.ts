@@ -67,7 +67,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   async infer(principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest, signal: AbortSignal): Promise<string> {
     this.#assert(principal); signal.throwIfAborted();
     const runtime = this.options.runtime, group = { backendId: request.backendId, providerId: request.providerId };
-    if (principal.providerGrant?.groupMember || !runtime.store.snapshot(group).config) {
+    if (executesDirectly(principal) || !runtime.store.snapshot(group).config) {
       if (!this.options.base.infer) throw new HostedAgentHostError("UNAVAILABLE");
       return this.options.base.infer(principal, request, signal);
     }
@@ -136,7 +136,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const group = this.options.runtime.store.snapshot({ backendId: input.backendId, providerId: input.providerId });
     const scope = hash([principal.id, principal.deviceId, input.backendId, input.providerId, input.sessionId, input.targetId, input.nativeSessionId]);
     const priorBinding = this.options.runtime.store.hostedBinding(scope), retained = priorBinding?.phase === "admission_rejected" ? undefined : priorBinding;
-    if (principal.providerGrant?.groupMember || principal.trust === "owner" && input.groupMember || !group.config && !retained) return this.options.base.begin(principal, input);
+    if (executesDirectly(principal) || principal.trust === "owner" && input.groupMember || !group.config && !retained) return this.options.base.begin(principal, input);
     if (this.options.runtime.directory.sources().some(source => source.kind === "local" && source.backendId === input.backendId && source.agentKind === ACP_ENGINE_KIND)) {
       if (retained) throw new HostedAgentHostError("UNAVAILABLE");
       return this.options.base.begin(principal, input);
@@ -230,7 +230,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     command: HostedWorkflowProgressCommand, signal?: AbortSignal): Promise<unknown> {
     this.#assert(principal); signal?.throwIfAborted();
     const base = this.options.base;
-    if (principal.providerGrant?.groupMember) return base.call(principal, runId, callId, command, signal);
+    if (executesDirectly(principal)) return base.call(principal, runId, callId, command, signal);
     const store = this.options.runtime.store;
     const scope = hash([principal.id, principal.deviceId, command.backendId, command.providerId, command.sessionId, command.targetId, command.nativeSessionId]);
     const binding = store.hostedBinding(scope);
@@ -268,7 +268,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   async #derivationLifecycle(principal: HostedAgentPrincipal, runId: string, callId: string,
     command: Extract<HostedAgentCall, { kind: "derivation_lifecycle" }>): Promise<unknown> {
     this.#assert(principal);
-    if (principal.providerGrant?.groupMember) return this.options.base.call(principal, runId, callId, command);
+    if (executesDirectly(principal)) return this.options.base.call(principal, runId, callId, command);
     const store = this.options.runtime.store;
     const sourceScope = hash([principal.id, principal.deviceId, command.backendId, command.providerId,
       command.sourceSessionId, command.sourceTargetId, command.sourceNativeSessionId]);
@@ -588,6 +588,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
   #notify(): void { for (const wake of [...this.#wake]) wake(); }
 }
 export function createProviderGroupHostedEndpoint(options: ProviderGroupHostedOptions): ProviderGroupHostedEndpoint { return new ProviderGroupHostedEndpoint(options); }
+function executesDirectly(principal: HostedAgentPrincipal): boolean {
+  return principal.providerGrant?.groupMember === true || principal.providerGrant?.reshare === true;
+}
 function hash(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 function workflowAuthority(principal: HostedAgentPrincipal, binding: ProviderGroupHostedBinding): string {
   const member = binding.member, grant = principal.providerGrant, owner = grant?.cleanupOwner, received = member.received;

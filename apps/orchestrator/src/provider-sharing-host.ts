@@ -184,7 +184,7 @@ export class ProviderSharingHost {
       deviceId: `source-${hash(JSON.stringify([current.member.homeServerId, deviceId])).slice(0, 40)}`, trust: "guest", assertCurrent,
       providerGrant: { backendId: current.share.backendId, providerId: current.share.providerId,
         modelIds: provider.models.filter(model => current.member.modelIds === undefined || current.member.modelIds.includes(model.modelId)).map(model => model.modelId), cleanupKey: credentialDigest, assertCurrent,
-        ...(key === null ? {} : { groupMember: true as const }),
+        ...(key === null ? {} : { reshare: true as const }),
         cleanupOwner: { shareId: current.share.id, memberId: current.member.id, incarnation: current.member.incarnation, cleanupKey: credentialDigest },
         purgeRequested: () => this.isRemoved({ shareId: current.share.id, memberId: current.member.id, incarnation: current.member.incarnation, cleanupKey: credentialDigest }),
         recipient: { shareId: current.share.id, memberId: current.member.id, generation: current.member.generation,
