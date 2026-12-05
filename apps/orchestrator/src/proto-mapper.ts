@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { modelTokenPricesAt } from "@joko/core";
+import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { protoModelPrice, toProtoModelReferenceTariff } from "./model-pricing-projection.js";
 import { posix } from "node:path";
 import { codexSamplingInterruptedMessageId, encodeModelSpeed, decodeModelSpeed } from "@joko/contracts";
@@ -438,6 +439,10 @@ export function fromProtoTimestamp(timestamp: ProtoTimestamp | undefined, fieldP
     throw new ProtoMappingError("out_of_range", fieldPath, "Timestamp is outside the JavaScript safe integer range.");
   }
   return Number(millis);
+}
+
+export function toProtoRuntimeProfile(value: SessionRuntimeProfile | undefined) {
+  return value && { ...value, ...encodeModelSpeed(value.fastMode) };
 }
 
 export function toProtoDuration(milliseconds: number): ProtoDuration {

@@ -2,13 +2,13 @@ import { create, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isInternalContinuation } from "@joko/core";
 import * as contract from "@joko/contracts";
-import { TaskShareStore, type OperationalStore, type PersistedEvent, type StoredSubagentRunProjection } from "@joko/store";
+import { NotFoundError, TaskShareStore, type OperationalStore, type PersistedEvent, type StoredSubagentRunProjection } from "@joko/store";
 import { eventWithServiceCursor, mapSession, mapRun, mapQueueItem, mapQueueControl, mapInteraction, sessionStatistics,
   toProtoOperation, mutationFromRecord, outcomeFromRecord, serverInfo, paginate,
   nativeSessionMessageSearchFilters, type ConnectServiceDependencies } from "./connect-services.js";
 import { fromProtoEventCursor, toProtoEventCursor, toProtoArtifact, toProtoBackend, toProtoModelDescriptor,
   toProtoProviderDescriptor, toProtoSubagentRun, toProtoSubagentRunDetail, toProtoSubagentTranscriptEntry,
-  toProtoTimestamp, toProtoRevision } from "./proto-mapper.js";
+  toProtoTimestamp, toProtoRevision, toProtoRuntimeProfile } from "./proto-mapper.js";
 import { projectBackgroundTaskHistory } from "./background-task-history.js";
 import { readTaskBackgroundOutput } from "./background-task-output.js";
 import type { TaskShareLease } from "./task-sharing-host-types.js";
@@ -95,8 +95,15 @@ export class TaskSharingReads {
         if (cursor !== undefined && cursor.generation !== this.generation()) throw new ConnectError("Fetch the current shared-task snapshot.", Code.FailedPrecondition);
         const around = String(request["aroundEventId"] ?? ""), limit = Math.min(Math.max(Number(request["limit"]) || 100, 1), 500);
         if (around && before) throw new ConnectError("Around and before cursors cannot be combined.", Code.InvalidArgument);
-        const events = around ? store.listEventsAround(sessionId, around, limit)
-          : store.listEvents({ sessionId, ...(cursor ? { beforeCursor: cursor.sequence } : {}), order: "desc", activeNativeTimeline: true, limit: limit + 1 });
+        let events: PersistedEvent[];
+        if (around) {
+          const center = store.findEvent(around);
+          if (!center || !this.projectEvent(lease, center)) throw denied();
+          try { events = store.listEventsAround(sessionId, around, limit); }
+          catch (error) { if (error instanceof NotFoundError) throw denied(); throw error; }
+        } else {
+          events = store.listEvents({ sessionId, ...(cursor ? { beforeCursor: cursor.sequence } : {}), order: "desc", activeNativeTimeline: true, limit: limit + 1 });
+        }
         const hasMore = !around && events.length > limit, chosen = around ? events : events.slice(0, limit).reverse();
         output = { events: chosen.flatMap(event => { const projected = this.projectEvent(lease, event); return projected ? [projected] : []; }),
           ...(hasMore && chosen[0] ? { nextBeforeCursor: toProtoEventCursor(chosen[0].globalCursor, this.generation(), Date.now()) } : {}) }; break;
@@ -185,8 +192,8 @@ export class TaskSharingReads {
         const pending = control.pending?.profile;
         const showPending = pending && pending.backendId === session.descriptor.backendId
           && this.dependencies.sessionHost.sharedTaskModelOptions(session).some(model => model.providerId === pending.providerId && model.modelId === pending.modelId);
-        output = { control: { generation: BigInt(control.generation), baseline: control.baseline, effective: control.effective,
-          ...(control.pending && showPending ? { pending, pendingGeneration: BigInt(control.pending.generation), handoffState: control.handoffState ?? "" } : {}) } }; break;
+        output = { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline), effective: toProtoRuntimeProfile(control.effective),
+          ...(control.pending && showPending ? { pending: toProtoRuntimeProfile(pending), pendingGeneration: BigInt(control.pending.generation), handoffState: control.handoffState ?? "" } : {}) } }; break;
       }
       case contract.TaskShareMethod.GET_BACKGROUND_TASK_OUTPUT: {
         exactSession();
