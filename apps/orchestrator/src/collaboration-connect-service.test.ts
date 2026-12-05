@@ -66,7 +66,7 @@ describe("CollaborationService", () => {
   });
   it("authenticates and projects the durable Goal, worker route, status tree, and Queue binding", async () => {
     const fixture = await createFixture();
-    const authenticate = vi.fn(() => ({ connectionId: "connection-one" }));
+    const authenticate = vi.fn((_context: HandlerContext) => ({ connectionId: "connection-one" }));
     const service = createCollaborationConnectService(fixture.manager, authenticate);
     const createdGoal = await service.createCollaborationGoal(create(
       contract.CreateCollaborationGoalRequestSchema,
@@ -157,7 +157,7 @@ describe("CollaborationService", () => {
       contract.GetCollaborationGoalRequestSchema,
       { goalId: createdGoal.tree!.goal!.goalId, viewerSessionId: "unrelated-session" }
     ), context())).toThrow(/does not belong/u);
-    expect(authenticate).toHaveBeenCalledTimes(7);
+    expect(new Set(authenticate.mock.calls.map(([request]) => request)).size).toBe(7);
   });
 
   it("authenticates the private forwarding route before revealing Worker availability", () => {

@@ -548,7 +548,8 @@ describe("RemoteHostService", () => {
         write(chunk, _encoding, callback) { if (!probe) installBytes(chunk); callback(); },
         final(callback) {
           const finish = () => {
-            if (probe) handle.stdout.write(probeOutput);
+            handle.stdout.end(probe ? probeOutput : undefined);
+            handle.stderr.end();
             handle.exitCode = 0;
             handle.emit("exit", 0, null);
           };
@@ -626,6 +627,8 @@ describe("RemoteHostService", () => {
                 "/home/test/.joko/runtime/v1/codex-home/packages/standalone/current/bin/codex",
                 installed ? REMOTE_CODEX_EXPECTED_VERSION_OUTPUT : "", installed ? "ready" : "not_installed", ""].join("\0")));
               else { installed = true; handle.stdout.write("JOKO_PHASE validating\nJOKO_PHASE complete\n"); }
+              handle.stdout.end();
+              handle.stderr.end();
               handle.exitCode = 0; handle.emit("exit", 0, null);
             };
             if (probe) queueMicrotask(finish);

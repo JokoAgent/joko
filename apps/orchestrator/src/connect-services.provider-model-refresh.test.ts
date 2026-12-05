@@ -14,6 +14,7 @@ const connection = {
   pairedAt: 1,
   revision: 1n
 };
+const managedEntries = [{ backendId: "managed-backend", enabled: true, provider: { id: "provider-one" } }];
 
 describe("Provider model refresh operation", () => {
   it("carries automatic and manual refresh intent through the durable operation boundary", async () => {
@@ -34,10 +35,8 @@ describe("Provider model refresh operation", () => {
       providers: {
         nativeAuthenticationBackendId: "managed-backend",
         canDiscoverProviderModels: () => false,
-        list: () => [{
-          backendId: "managed-backend",
-          provider: { id: "provider-one" }
-        }]
+        list: () => managedEntries,
+        listManaged: () => managedEntries
       },
       providerAuth: { refreshModelCatalogs },
       messageSearch: { reconcileAvailability }
@@ -56,7 +55,6 @@ describe("Provider model refresh operation", () => {
 
   it("uses the original connection fence when a managed catalog refresh adopts its response", async () => {
     const refreshBackendDescriptor = vi.fn();
-    const entries = [{ backendId: "managed-backend", provider: { id: "provider-one" } }];
     const store = { findOperation: () => undefined, getBackend: () => ({ descriptor: {
       id: "managed-backend", capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]])
     } }) };
@@ -75,7 +73,7 @@ describe("Provider model refresh operation", () => {
     });
     const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store),
       connections: { authenticate: () => connection, fence }, refreshBackendDescriptor,
-      providers: { nativeAuthenticationBackendId: "pi", list: () => entries, listManaged: () => entries,
+      providers: { nativeAuthenticationBackendId: "pi", list: () => managedEntries, listManaged: () => managedEntries,
         canDiscoverProviderModels: () => true, discoverProviderModels }
     }));
     const refresh = submit(services.operation.submitOperation, "operation-retired-model-refresh", "provider-one", false);
@@ -99,7 +97,7 @@ describe("Provider model refresh operation", () => {
     const refreshBackendDescriptor = vi.fn(async () => undefined);
     const services = createConnectServices(stubApplication({ store, sessionHost: immediateHost(store),
       connections: { authenticate: () => connection, fence: vi.fn() }, refreshBackendDescriptor,
-      providers: { nativeAuthenticationBackendId: "pi", list: () => [{ provider: { id: "provider-one" } }],
+      providers: { nativeAuthenticationBackendId: "pi", list: () => managedEntries, listManaged: () => managedEntries,
         canDiscoverProviderModels: () => true, discoverProviderModels, confirmModelWithdrawals }
     }));
     const receipt = await submit(services.operation.submitOperation, "operation-withdrawal-review", "provider-one", false);
