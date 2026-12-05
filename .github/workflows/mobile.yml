@@ -117,7 +117,9 @@ jobs:
           src/MobileCollaborationMessageCard.test.tsx src/MobileDelegatedTaskCard.test.tsx
           src/MobileConversationSearchNative.ios.test.tsx src/MobileRemoteDesktopScreen.native.test.tsx
           src/mobile-composer-rich-input-html.test.ts src/mobile-widget-refresh.test.tsx src/remote-desktop-viewer-mouse.test.ts
-          src/native-photo-library-boundary.test.mjs
+          src/native-photo-library-boundary.test.mjs src/mobile-iroh-native.test.ts src/mobile-workspace-inputs.test.ts
+          src/mobile-pdf-viewer-runtime.test.ts src/mobile-partner-voice.test.ts src/mobile-voice-input.test.ts
+          src/composer-draft-store.test.ts src/interaction-draft-store.test.ts
 
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs

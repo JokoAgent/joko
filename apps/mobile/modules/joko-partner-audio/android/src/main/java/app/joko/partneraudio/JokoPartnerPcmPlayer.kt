@@ -6,10 +6,10 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
+import java.util.ArrayDeque
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -26,71 +26,85 @@ import kotlin.math.sqrt
  * cancellation on the paired VOICE_COMMUNICATION AudioRecord.
  */
 internal class JokoPartnerPcmPlayer(
-  private val onLevel: (itemId: String, level: Double, playedMs: Double) -> Unit,
-  private val onFinished: (itemId: String, playedMs: Double) -> Unit,
+  private val onLevel: (generation: Long, itemId: String, level: Double, playedMs: Double) -> Unit,
+  private val onFinished: (generation: Long, itemId: String, playedMs: Double) -> Unit,
 ) {
   private data class PlaybackChunk(
-    val generation: Int,
+    val generation: Long,
     val itemId: String,
     val pcm16: ByteArray,
     val sampleRate: Int,
     val done: Boolean,
   )
 
-  private val queue = LinkedBlockingQueue<PlaybackChunk>(256)
-  private val running = AtomicBoolean(false)
-  private val generation = AtomicInteger(0)
-  private var writerThread: Thread? = null
-  @Volatile private var audioTrack: AudioTrack? = null
-  @Volatile private var trackSampleRate: Int = 24_000
-  @Volatile private var activeItemId: String? = null
-  @Volatile private var activeItemStartHeadFrames: Long = 0L
-  @Volatile private var activeItemQueuedMs: Double = 0.0
-  @Volatile private var lastLevelEmitMs: Long = 0L
+  private data class PlaybackItem(val id: String, val start: Long, var end: Long, var done: Boolean = false)
+
+  private class PlaybackOutput(val track: AudioTrack, val sampleRate: Int) {
+    val queue = LinkedBlockingQueue<PlaybackChunk>(256)
+    val items = ArrayDeque<PlaybackItem>()
+    var writtenFrames = 0L
+    var playedFrames = 0L
+    var rawHead = 0L
+    var lastLevelEmitMs = 0L
+    lateinit var writer: Thread
+
+    fun milliseconds(frames: Long): Double = frames.toDouble() * 1_000.0 / sampleRate
+  }
+
+  private val lock = Any()
+  private var generation = 0L
+  private var output: PlaybackOutput? = null
 
   fun start(sampleRate: Int) {
     stop()
-    trackSampleRate = sampleRate.coerceIn(8_000, 48_000)
-    val track = createAudioTrack(trackSampleRate)
-    audioTrack = track
-    generation.incrementAndGet()
-    queue.clear()
-    activeItemId = null
-    activeItemQueuedMs = 0.0
-    running.set(true)
-    val thread = Thread({ runWriterLoop(track) }, "joko-partner-audio-playback")
-    writerThread = thread
-    thread.start()
-  }
-
-  fun enqueue(itemId: String, pcm16: ByteArray, sampleRate: Int, done: Boolean): Boolean {
-    if (!running.get() || itemId.isEmpty()) return false
     val rate = sampleRate.coerceIn(8_000, 48_000)
-    return queue.offer(PlaybackChunk(generation.get(), itemId, pcm16, rate, done))
+    val next = PlaybackOutput(createAudioTrack(rate), rate)
+    next.writer = Thread({ runWriterLoop(next) }, "joko-partner-audio-playback")
+    synchronized(lock) {
+      output = next
+      generation++
+      next.writer.start()
+    }
   }
 
-  fun stopPlayback(): Map<String, Any?> {
-    val itemId = activeItemId
-    val playedMs = currentPlayedMs()
-    generation.incrementAndGet()
-    queue.clear()
-    activeItemId = null
-    activeItemQueuedMs = 0.0
-    val track = audioTrack
-    if (track != null) {
+  fun enqueue(itemId: String, pcm16: ByteArray, sampleRate: Int, done: Boolean): Boolean = synchronized(lock) {
+    val active = output ?: return false
+    if (itemId.isEmpty()) return false
+    active.queue.offer(PlaybackChunk(generation, itemId, pcm16, sampleRate.coerceIn(8_000, 48_000), done))
+  }
+
+  fun stopPlayback(): Map<String, Any?> = synchronized(lock) {
+    generation++
+    val active = output
+    var itemId: String? = null
+    var playedMs = 0.0
+    if (active != null) {
       runCatching {
-        if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
-          track.pause()
-        }
-        track.flush()
+        if (active.track.playState == AudioTrack.PLAYSTATE_PLAYING) active.track.pause()
       }
+      val head = playbackHead(active)
+      val item = active.items.firstOrNull { head >= it.start && head < it.end }
+      itemId = item?.id
+      if (item != null) playedMs = active.milliseconds(head - item.start)
+      runCatching { active.track.flush() }
+      active.queue.clear()
+      active.items.clear()
+      active.writtenFrames = 0L
+      active.playedFrames = 0L
+      active.rawHead = 0L
+      active.lastLevelEmitMs = 0L
     }
-    return mapOf("itemId" to itemId, "playedMs" to floor(playedMs))
+    mapOf("itemId" to itemId, "playedMs" to floor(playedMs))
+  }
+
+  fun publishIfCurrent(eventGeneration: Long, publish: () -> Unit) {
+    synchronized(lock) {
+      if (eventGeneration == generation) publish()
+    }
   }
 
   fun playCue(kind: String) {
-    if (!running.get()) return
-    val rate = trackSampleRate
+    val rate = synchronized(lock) { output?.sampleRate } ?: return
     val isDisconnect = kind == "disconnect"
     val totalSec = if (isDisconnect) 0.36 else 0.16
     val totalFrames = ceil(totalSec * rate).toInt().coerceAtLeast(1)
@@ -137,91 +151,93 @@ internal class JokoPartnerPcmPlayer(
   }
 
   fun stop() {
-    running.set(false)
-    generation.incrementAndGet()
-    queue.clear()
-    activeItemId = null
-    activeItemQueuedMs = 0.0
-    val track = audioTrack
-    audioTrack = null
-    if (track != null) {
-      runCatching { track.pause() }
-      runCatching { track.flush() }
-      runCatching { track.stop() }
+    val previous = synchronized(lock) {
+      generation++
+      val active = output ?: return
+      output = null
+      active.queue.clear()
+      runCatching { active.track.pause() }
+      runCatching { active.track.flush() }
+      runCatching { active.track.release() }
+      active
     }
-    val thread = writerThread
-    writerThread = null
-    if (thread != null && thread !== Thread.currentThread()) {
-      runCatching { thread.join(500L) }
-    }
-    if (track != null) {
-      runCatching { track.release() }
-    }
+    previous.writer.interrupt()
+    if (previous.writer !== Thread.currentThread()) runCatching { previous.writer.join(500L) }
   }
 
-  private fun runWriterLoop(track: AudioTrack) {
+  private fun runWriterLoop(active: PlaybackOutput) {
     runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
-    while (running.get()) {
-      val chunk = try {
-        queue.poll(40L, TimeUnit.MILLISECONDS)
-      } catch (_: InterruptedException) {
-        break
-      } ?: continue
-      if (chunk.generation != generation.get()) continue
-
-      if (activeItemId != chunk.itemId) {
-        activeItemId = chunk.itemId
-        activeItemStartHeadFrames = track.playbackHeadPosition.toLong() and 0xffffffffL
-        activeItemQueuedMs = 0.0
+    try {
+      while (true) {
+        synchronized(lock) {
+          if (output !== active) return
+          retirePlayedItems(active, playbackHead(active))
+        }
+        val chunk = active.queue.poll(40L, TimeUnit.MILLISECONDS) ?: continue
+        writeChunk(active, chunk)
       }
-
-      if (chunk.pcm16.size >= 2) {
-        val pcm = resampleIfNeeded(chunk.pcm16, chunk.sampleRate, trackSampleRate)
-        if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-          runCatching { track.play() }
-        }
-        val rms = computeRms(pcm)
-        val chunkMs = (pcm.size / 2).toDouble() / trackSampleRate.toDouble() * 1_000.0
-        activeItemQueuedMs += chunkMs
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastLevelEmitMs >= 50L) {
-          lastLevelEmitMs = nowMs
-          onLevel(chunk.itemId, min(1.0, rms * 3.5), currentPlayedMs())
-        }
-        var offset = 0
-        while (offset < pcm.size && running.get() && chunk.generation == generation.get()) {
-          val written = track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
-          if (written <= 0) break
-          offset += written
-        }
-      }
-
-      if (chunk.done && running.get() && chunk.generation == generation.get()) {
-        val totalMs = activeItemQueuedMs
-        // Wait briefly for the final audio tail in the HAL buffer to play out.
-        val waitDeadline = System.currentTimeMillis() + 600L
-        while (running.get() && chunk.generation == generation.get() && currentPlayedMs() + 25.0 < totalMs) {
-          if (System.currentTimeMillis() >= waitDeadline) break
-          try {
-            Thread.sleep(20L)
-          } catch (_: InterruptedException) {
-            break
-          }
-        }
-        if (running.get() && chunk.generation == generation.get()) {
-          onFinished(chunk.itemId, totalMs)
-        }
-      }
+    } catch (_: InterruptedException) {
+      Thread.currentThread().interrupt()
     }
   }
 
-  private fun currentPlayedMs(): Double {
-    val track = audioTrack ?: return 0.0
-    if (activeItemId == null) return 0.0
-    val head = track.playbackHeadPosition.toLong() and 0xffffffffL
-    val deltaFrames = max(0L, head - activeItemStartHeadFrames)
-    val ms = deltaFrames.toDouble() / trackSampleRate.toDouble() * 1_000.0
-    return min(activeItemQueuedMs, max(0.0, ms))
+  private fun writeChunk(active: PlaybackOutput, chunk: PlaybackChunk) {
+    val pcm = resampleIfNeeded(chunk.pcm16, chunk.sampleRate, active.sampleRate)
+    val size = pcm.size - pcm.size % 2
+    if (size == 0 && !chunk.done) return
+    val rms = if (size > 0) computeRms(pcm) else 0.0
+    val item = synchronized(lock) {
+      if (output !== active || chunk.generation != generation) return
+      active.items.peekLast()?.takeIf { it.id == chunk.itemId && !it.done }
+        ?: PlaybackItem(chunk.itemId, active.writtenFrames, active.writtenFrames).also { active.items.addLast(it) }
+    }
+    var offset = 0
+    while (offset < size) {
+      val written = synchronized(lock) {
+        if (output !== active || chunk.generation != generation) return
+        val track = active.track
+        val count = runCatching {
+          if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+          track.write(pcm, offset, min(size - offset, active.sampleRate / 50 * 2), AudioTrack.WRITE_NON_BLOCKING)
+        }.getOrDefault(AudioTrack.ERROR_INVALID_OPERATION)
+        if (count > 0) {
+          active.writtenFrames += count / 2
+          item.end = active.writtenFrames
+        }
+        val head = playbackHead(active)
+        retirePlayedItems(active, head)
+        val now = SystemClock.elapsedRealtime()
+        if (count > 0 && offset == 0 && now - active.lastLevelEmitMs >= 50L) {
+          active.lastLevelEmitMs = now
+          val played = (head - item.start).coerceIn(0L, item.end - item.start)
+          onLevel(generation, item.id, min(1.0, rms * 3.5), active.milliseconds(played))
+        }
+        count
+      }
+      if (written < 0) return
+      if (written == 0) Thread.sleep(5L) else offset += written
+    }
+    synchronized(lock) {
+      if (output !== active || chunk.generation != generation) return
+      item.done = chunk.done
+      retirePlayedItems(active, playbackHead(active))
+    }
+  }
+
+  private fun playbackHead(active: PlaybackOutput): Long {
+    val head = runCatching { active.track.playbackHeadPosition.toLong() and 0xffffffffL }.getOrDefault(active.rawHead)
+    active.playedFrames = min(active.writtenFrames, active.playedFrames + ((head - active.rawHead) and 0xffffffffL))
+    active.rawHead = head
+    return active.playedFrames
+  }
+
+  private fun retirePlayedItems(active: PlaybackOutput, head: Long) {
+    while (true) {
+      val item = active.items.peekFirst() ?: return
+      if (item.end > head || !item.done && active.items.size == 1) return
+      active.items.removeFirst()
+      if (item.done) onFinished(generation, item.id, active.milliseconds(item.end - item.start))
+    }
   }
 
   private fun createAudioTrack(sampleRate: Int): AudioTrack {

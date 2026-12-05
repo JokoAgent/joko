@@ -7,11 +7,14 @@ import { linkspanNativeIrohSelected } from './linkspan-runtime-assets';
 interface NativeIrohModule {
   isAvailable(): boolean;
   request(message: string): Promise<string>;
+  requestScoped?(generation: number, message: string): Promise<string>;
+  suspendGeneration?(generation: number): void;
   dispose(): Promise<void>;
 }
-let active = false;
+let active: NativeIrohModule | undefined;
 let foreground = true;
 let generation = 0;
+let retiring: Promise<boolean> | undefined;
 function nativeModule(): NativeIrohModule | undefined {
   try { return requireOptionalNativeModule<NativeIrohModule>('LinkspanIroh') ?? undefined; }
   catch { return undefined; }
@@ -36,9 +39,19 @@ export const mobileIrohNativeBridge: StreamBridge = {
     const current = () => {
       if (!foreground || occurrence !== generation) throw new LinkspanError('closed', 'The original native iroh connection was suspended.');
     };
-    active = true;
     let text: string;
-    try { text = await module.request(JSON.stringify(message)); }
+    try {
+      const previous = retiring;
+      if (previous !== undefined) {
+        const retired = await previous;
+        current();
+        if (!retired) throw new Error('Native retirement failed.');
+        if (retiring === previous) retiring = undefined;
+      }
+      const wire = JSON.stringify(message);
+      active = module;
+      text = await (module.requestScoped && module.suspendGeneration ? module.requestScoped(occurrence, wire) : module.request(wire));
+    }
     catch { current(); throw new LinkspanError('transport_error', 'The native iroh module stopped. Reconnect on its original node.'); }
     current();
     if (typeof text !== 'string') throw new LinkspanError('protocol_error', 'The native iroh reply is invalid.');
@@ -54,10 +67,18 @@ export const mobileIrohNativeBridge: StreamBridge = {
 };
 
 export function suspendMobileIrohNative(): void {
+  if (!foreground) return;
   foreground = false;
   generation++;
-  if (!active) return;
-  active = false;
-  try { void nativeModule()?.dispose().catch(() => undefined); } catch { /* Native teardown may already have completed. */ }
+  const module = active;
+  active = undefined;
+  if (!module) return;
+  try {
+    if (module.requestScoped && module.suspendGeneration) {
+      module.suspendGeneration(generation);
+      return;
+    }
+    retiring = module.dispose().then(() => true, () => false);
+  } catch { retiring = Promise.resolve(false); }
 }
 export function resumeMobileIrohNative(): void { foreground = true; }

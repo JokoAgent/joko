@@ -18,6 +18,15 @@ const native = vi.hoisted(() => ({
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("expo-modules-core", () => ({ requireOptionalNativeModule: () => native }));
 
+const pairedState: MobileState = {
+  status: "offline", busy: false, connectionMode: "saved", activeProfileId: "profile",
+  saved: [{ profileId: "profile", serverId: "server", connectionId: "connection", deviceId: "phone", credentialState: "available",
+    origin: "https://paired.test", displayName: "Computer", automatic: true, pendingOperations: [] }],
+  discoveryState: "idle", nearby: [], older: [], live: [], liveStatus: "paused", historyBusy: false, historyEnd: false,
+  pending: [], homeSearchQuery: "", homeSearchFilter: "active", homeSearchStatus: "idle", homeSearchMatches: [],
+  files: emptyMobileFilesState(), automations: emptyMobileAutomationsState(), partnerPrivate: emptyMobilePartnerPrivateState()
+};
+
 it("refreshes again in the same background session after iOS expires the previous widget request", async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const root = createRoot(document.createElement("div"));
@@ -26,21 +35,13 @@ it("refreshes again in the same background session after iOS expires the previou
   const remove = vi.fn();
   native.pendingWidgetRefresh.mockReturnValue(pending.promise);
   native.addListener.mockReturnValue({ remove });
-  const state: MobileState = {
-    status: "offline", busy: false, connectionMode: "saved", activeProfileId: "profile",
-    saved: [{ profileId: "profile", serverId: "server", connectionId: "connection", deviceId: "phone", credentialState: "available",
-      origin: "https://paired.test", displayName: "Computer", automatic: true, pendingOperations: [] }],
-    discoveryState: "idle", nearby: [], older: [], live: [], liveStatus: "paused", historyBusy: false, historyEnd: false,
-    pending: [], homeSearchQuery: "", homeSearchFilter: "active", homeSearchStatus: "idle", homeSearchMatches: [],
-    files: emptyMobileFilesState(), automations: emptyMobileAutomationsState(), partnerPrivate: emptyMobilePartnerPrivateState()
-  };
   const verify = vi.fn(async () => {});
   const source = { key: "connection", catalog: "models", providers: [], readUsage: async () => undefined, readQuota: async () => undefined };
   const read = vi.fn<MobileClient["homeSurfaceBackgroundUsage"]>()
     .mockImplementationOnce(async () => { await firstRead.promise; return { source, verify }; })
     .mockResolvedValue({ source, verify });
   function Screen() {
-    useMobileHomeSurfaces({ homeSurfaceBackgroundUsage: read } as unknown as MobileClient, state, "en", false);
+    useMobileHomeSurfaces({ homeSurfaceBackgroundUsage: read } as unknown as MobileClient, pairedState, "en", false);
     return null;
   }
   try {
@@ -59,7 +60,7 @@ it("refreshes again in the same background session after iOS expires the previou
     });
     expect(read).toHaveBeenCalledTimes(2);
     expect(read.mock.calls[1]![0].aborted).toBe(false);
-    const owner = homeSurfaceOwner(state);
+    const owner = homeSurfaceOwner(pairedState);
     expect(native.completeWidgetRefresh).toHaveBeenCalledWith("next", expect.any(Number), owner, expect.any(String));
     const projection = native.completeWidgetRefresh.mock.calls.find(([id]) => id === "next")![3]!;
     expect(JSON.parse(projection)).toMatchObject({ owner, locale: "en" });
@@ -70,4 +71,23 @@ it("refreshes again in the same background session after iOS expires the previou
     await act(async () => root.unmount());
   }
   expect(remove).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])("completes pending widget refreshes when there is no background owner, foreground %s", async foreground => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement("div"));
+  const id = `inactive-widget-${foreground}`;
+  native.pendingWidgetRefresh.mockResolvedValue(id);
+  native.addListener.mockReturnValue({ remove: vi.fn() });
+  const read = vi.fn();
+  const client = { homeSurfaceBackgroundUsage: read } as unknown as MobileClient;
+  function Screen() {
+    useMobileHomeSurfaces(client, foreground ? pairedState : { ...pairedState, activeProfileId: undefined, saved: [] }, "en", foreground);
+    return null;
+  }
+  try {
+    await act(async () => { root.render(<Screen />); });
+    expect(native.completeWidgetRefresh).toHaveBeenCalledWith(id, expect.any(Number), null, null);
+    expect(read).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
 });

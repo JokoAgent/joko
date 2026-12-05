@@ -37,10 +37,10 @@ private const val PREWARM_KEEP_ALIVE_SECONDS = 10L
 class JokoPartnerAudioModule : Module() {
   private val capture = JokoPartnerPcmCapture()
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val player = JokoPartnerPcmPlayer(
-    onLevel = { itemId, level, playedMs ->
+  private val player: JokoPartnerPcmPlayer = JokoPartnerPcmPlayer(
+    onLevel = { generation, itemId, level, playedMs ->
       mainHandler.post {
-        runCatching {
+        emitPlayback(generation) {
           sendEvent(
             EVENT_PLAYBACK_LEVEL,
             mapOf("itemId" to itemId, "level" to level, "playedMs" to playedMs),
@@ -48,9 +48,9 @@ class JokoPartnerAudioModule : Module() {
         }
       }
     },
-    onFinished = { itemId, playedMs ->
+    onFinished = { generation, itemId, playedMs ->
       mainHandler.post {
-        runCatching {
+        emitPlayback(generation) {
           sendEvent(
             EVENT_PLAYBACK_FINISHED,
             mapOf("itemId" to itemId, "playedMs" to playedMs),
@@ -59,6 +59,10 @@ class JokoPartnerAudioModule : Module() {
       }
     },
   )
+
+  private fun emitPlayback(generation: Long, publish: () -> Unit) {
+    player.publishIfCurrent(generation) { runCatching(publish) }
+  }
   // Serializes all lifecycle mutations (start / stop / stopAndDrain / prewarm /
   // keep-alive cleanup / background teardown), mirroring iOS sessionStateQueue.
   private val stateExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->

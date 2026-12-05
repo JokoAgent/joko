@@ -63,9 +63,13 @@ final class JokoHomeWidgetRefresh {
     schedule()
   }
 
-  private func receive(_ task: BGAppRefreshTask) {
+  func cancelPending() {
     if let current { expire(id: current.id) }
-    guard UIApplication.shared.isProtectedDataAvailable else {
+  }
+
+  private func receive(_ task: BGAppRefreshTask) {
+    cancelPending()
+    guard UIApplication.shared.isProtectedDataAvailable, UIApplication.shared.applicationState != .active else {
       task.setTaskCompleted(success: false)
       schedule()
       return
@@ -93,5 +97,9 @@ public final class JokoHomeWidgetRefreshDelegate: ExpoAppDelegateSubscriber {
 
   public func applicationDidEnterBackground(_ application: UIApplication) {
     MainActor.assumeIsolated { JokoHomeWidgetRefresh.shared.schedule() }
+  }
+
+  public func applicationWillEnterForeground(_ application: UIApplication) {
+    MainActor.assumeIsolated { JokoHomeWidgetRefresh.shared.cancelPending() }
   }
 }
