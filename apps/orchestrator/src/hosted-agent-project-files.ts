@@ -285,13 +285,29 @@ function protectImports(text: string, file: string, approved: ReadonlySet<string
  * and materialization so the same token cannot gain a new meaning on Host. */
 export function mapSourceInstructionImports(text: string, replace: (candidate: string) => string): string {
   let fence: string | undefined;
-  return text.split(/(\r?\n)/u).map(line => {
-    const marker = /^\s*(```|~~~)/u.exec(line)?.[1];
-    if (fence) { if (marker === fence) fence = undefined; return line; }
-    if (marker) { fence = marker; return line; }
-    return line.split(/(`+[^`]*`+)/u).map((part, index) => index % 2 ? part : part.replace(/(^|[\s(])@([^\s`'"()<>[\]{}]+)/gu, (whole, prefix: string, candidate: string) => {
-      return `${prefix}${replace(candidate)}`;
-    })).join("");
+  return text.split(/(\r\n|\n|\r)/u).map(line => {
+    const opening = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line), marker = opening?.[1], info = opening?.[2] ?? "";
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && /^[ \t]*$/u.test(info)) fence = undefined;
+      return line;
+    }
+    if (marker && (marker[0] === "~" || !info.includes("`"))) { fence = marker; return line; }
+    const rewrite = (value: string) => value.replace(/(^|[\s(])@([^\s`'"()<>[\]{}]+)/gu, (_whole, prefix: string, candidate: string) => `${prefix}${replace(candidate)}`);
+    const runs = [...line.matchAll(/`+/gu)], nextOfLength = new Map<number, number>(), closing = new Map<number, number>();
+    for (let index = runs.length - 1; index >= 0; index--) {
+      const length = runs[index]![0].length, next = nextOfLength.get(length);
+      if (next !== undefined) closing.set(index, next);
+      nextOfLength.set(length, index);
+    }
+    let result = "", offset = 0;
+    for (let index = 0; index < runs.length; index++) {
+      const end = closing.get(index);
+      if (end === undefined) continue;
+      const start = runs[index]!.index, finish = runs[end]!.index + runs[end]![0].length;
+      result += rewrite(line.slice(offset, start)) + line.slice(start, finish);
+      offset = finish; index = end;
+    }
+    return result + rewrite(line.slice(offset));
   }).join("");
 }
 function instructionContent(text: string, file: string, approved: ReadonlySet<string>): string { return /\.(?:md|markdown|txt)$/iu.test(file) ? protectImports(text, file, approved) : text; }
