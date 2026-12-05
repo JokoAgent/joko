@@ -324,8 +324,9 @@ export class CodexMcpBridgeManager {
       const requestId = bridgeRequestId(extra.sessionId, extra.requestId, threadId);
       const call = input.beginToolCall(threadId, { requestId, serverId: route.serverId, toolName: request.params.name });
       const signal = AbortSignal.any([extra.signal, call.signal, routeAbort]);
+      const assertCallerCurrent = () => { signal.throwIfAborted(); assertCurrent(); call.assertCurrent(); assertApproval(); };
       try {
-        signal.throwIfAborted(); call.assertCurrent();
+        assertCallerCurrent();
         const rootRequired = route.tools.some(tool => tool.name === request.params.name && tool.requiresNativeRoot);
         if (rootRequired && !call.assertNativeRoot) throw new Error("Ask the parent agent to request owner input.");
         const nativeRootProof = rootRequired ? snapshot.mcpBridge.captureRootCall!({ requestId, serverId: route.serverId, toolName: request.params.name,
@@ -334,16 +335,16 @@ export class CodexMcpBridgeManager {
         const result = await this.#router.executeBridgeCall({
           authorization: `Bearer ${snapshot.mcpBridge.token}`, requestId, generation: input.generation,
           sessionId: input.sessionId, targetId: input.targetId, serverId: route.serverId,
-          toolName: request.params.name, arguments: request.params.arguments, signal, assertCallerCurrent: assertApproval,
+          toolName: request.params.name, arguments: request.params.arguments, signal, assertCallerCurrent,
           ...(nativeRootProof === undefined ? {} : { nativeRootProof }),
           ...(connection ? { appCall: { connection, params: request.params,
             ...(progressToken === undefined ? {} : { onprogress: (progress: import("@modelcontextprotocol/sdk/types.js").Progress) => {
-              try { assertCurrent(); call.assertCurrent(); } catch { return; }
+              try { assertCallerCurrent(); } catch { return; }
               void extra.sendNotification({ method: "notifications/progress", params: { ...progress, progressToken } }).catch(() => {});
             } }) } } : {}),
           ...(call.partnerLearningAuthority === undefined ? {} : { partnerLearningAuthority: call.partnerLearningAuthority })
         });
-        signal.throwIfAborted(); call.assertCurrent(); assertCurrent();
+        assertCallerCurrent();
         if (request.params.task) {
           if (result.isError) throw new Error(result.error ?? "MCP task delegation failed.");
           return CreateTaskResultSchema.parse(result.details?.["mcpTask"]);
