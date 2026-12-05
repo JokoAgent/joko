@@ -160,6 +160,7 @@ export class PairedWorkerExecution {
       if (!current) return;
       const assigned = settings.store.findSetting("service", item.sessionId, "paired-worker-input:" + item.id);
       if (current.state === "ready" && (current.modelComputer || current.relocatedRuntime || assigned)) {
+        if (!assigned && settings.store.getRun(item.runId).descriptor.source === "user") return;
         this.#assertAuthority(current, false, item.state === "accepted" || claiming === true);
         if (assigned) this.#assertConfiguration(current);
         if (assigned && item.state === "dispatching" && item.backendInstanceGeneration !== undefined) {
@@ -289,12 +290,12 @@ export class PairedWorkerExecution {
       throw new Error("Worker not found for the calling device.");
     }
     if (!binding.sessionId) return this.#closedOpening(binding, command) ?? null;
-    this.#assertAuthority(binding, true);
     const base = { sessionId, workerId: command.workerId, operationId: command.operationId };
     if (command.kind === "release" || command.kind === "archive") {
       const retired = store.findSetting<{ operationId?: string; state: "released" | "archived" }>("service", retiredScope, command.workerId)?.value;
       return retired?.operationId === command.operationId && retired.state === (command.kind === "archive" ? "archived" : "released") ? { ...base, state: retired.state } : null;
     }
+    this.#assertAuthority(binding, true);
     if (binding.state !== "ready" || command.kind === "open" && operationBodyHash(binding.open) !== operationBodyHash(command)) return null;
     const message = command.kind === "open" ? command.initialTask : command.message;
     if (!message) return { ...base, state: "ready" };
@@ -467,8 +468,13 @@ export class PairedWorkerExecution {
         throw new Error("The executing Worker's original Session is unavailable.");
       }
       if (active) {
-        const { binding: _native, ...route } = active;
-        if (operationBodyHash(this.#runtimeHandoffs.currentRoute(route)) !== operationBodyHash(route)) throw new Error("The executing Worker's selected model computer changed.");
+        if (!receiptOnly) {
+          const { binding: _native, ...route } = active;
+          const source = this.#runtimeHandoffs.groupSource({ ...route, memberKey: route.sourceKey });
+          const offline = queueAdmission && source?.kind === "device" && !source.available && source.remotelyEnabled
+            && source.models.some(model => model.modelId === route.modelId);
+          if (!offline && operationBodyHash(this.#runtimeHandoffs.currentRoute(route)) !== operationBodyHash(route)) throw new Error("The executing Worker's selected model computer changed.");
+        }
       } else if (computer) {
         const selected = this.#modelComputer(this.settings.store.getSession(binding.sessionId), project, queueAdmission || receiptOnly ? computer.memberKey : undefined);
         if (selected.memberKey !== computer.memberKey || selected.backendId !== computer.backendId || selected.providerId !== computer.providerId

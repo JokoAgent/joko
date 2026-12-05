@@ -120,7 +120,7 @@ it("projects its exact approved directory twice while rejecting a fresh project 
   } finally { f.store.upsertTarget(project); }
 });
 
-it("keeps a paired Worker's selected project directory pinned when a directory link changes across restart", async () => {
+it("keeps a Worker's selected project directory pinned when a directory link changes across restart", async () => {
   const f = await fixture(), target = f.store.getTarget("project").descriptor;
   const choice = join(f.project, "selected"), elsewhere = join(f.root, "elsewhere");
   await mkdir(elsewhere);
@@ -130,7 +130,7 @@ it("keeps a paired Worker's selected project directory pinned when a directory l
   if (!plan) throw new Error("Missing execution directory plan.");
   const opened = await f.host.createServiceSession({ operationId: "paired-directory", serviceKind: "collaboration", targetId: target.id,
     title: "Selected directory", permissionMode: "ask", fastMode: false, planMode: false, assertServiceScope: () => {},
-    workerWorkspace: { ...plan, pinProjectDirectory: true } });
+    workerWorkspace: plan });
   const session = f.store.getSession(opened.value.sessionId);
   const binding = readWorkerWorkspaceBinding(f.store, session.descriptor.id)!;
   expect(f.adapter.directories.at(-1)).toBe(f.subproject);
