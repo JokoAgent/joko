@@ -16,8 +16,8 @@ import { pairMountedNode, routeFixtureDiscovery, waitForMountedConnection } from
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 
-// Route only the fixture's named Git origins to local repositories. The original source
-// executor still invokes the real Git binary in its isolated environment.
+// The product executor handles real remote sources. Named fixture origins use
+// the test-owned Git repositories through a fixture-only executor.
 const repositories = vi.hoisted(() => new Map<string, string>());
 const beforeClone = vi.hoisted(() => new Map<string, () => Promise<void>>());
 vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
@@ -25,8 +25,12 @@ vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
   const module = await original<{ executeSourceGit: Execute }>();
   const executeSourceGit: Execute = async (args, options) => {
     const url = args[0] === "clone" ? args.find(arg => repositories.has(arg)) : undefined;
-    if (url) await beforeClone.get(url)?.();
-    return module.executeSourceGit(url ? args.map(arg => arg === url ? repositories.get(url)! : arg) : args, options);
+    if (!url) return module.executeSourceGit(args, options);
+    await beforeClone.get(url)?.();
+    options.signal?.throwIfAborted();
+    return git("git", args.map(arg => arg === url ? repositories.get(url)! : arg), {
+      cwd: options.cwd, signal: options.signal, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024
+    });
   };
   return { ...module, executeSourceGit };
 });
