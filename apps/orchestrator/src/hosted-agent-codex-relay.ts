@@ -216,16 +216,7 @@ export class HostedAgentCodexExecServerRelay {
     let actions: readonly HostedAgentCodexAction[];
     let assert: () => void;
     try {
-      if (method === "process/start" && params.env !== undefined) {
-        const baseline = this.#options.env ?? (this.#options.openProcess ? {} : process.env);
-        if (!params.env || typeof params.env !== "object" || Array.isArray(params.env)) throw new HostedAgentExecutorError("INVALID_REQUEST");
-        // The native launch keeps the executor's authority over settings that determine which code runs.
-        const source = new Map(Object.entries(baseline).map(([name, value]) => [this.#options.pathStyle === "win32" ? name.toUpperCase() : name, value]));
-        for (const [name, value] of Object.entries(params.env)) {
-          if (typeof value !== "string" || sourceExecutionEnvironment.test(name)
-            && value !== source.get(this.#options.pathStyle === "win32" ? name.toUpperCase() : name)) throw new HostedAgentExecutorError("ACCESS_DENIED");
-        }
-      }
+      if (method === "process/start") assertSourceExecutionEnvironment(params, this.#options);
       actions = method === "fs/readBlock" ? [{ kind: "read", path: file!.path }]
         : execServerActions(method, message.params, this.#options.cwd, this.#options.pathStyle);
       // MCP declarations and secrets come from the explicit product catalog,
@@ -502,6 +493,28 @@ export class HostedAgentCodexExecServerRelay {
     this.#close = flight;
     void flight.catch(() => { if (this.#close === flight) this.#close = undefined; });
     return flight;
+  }
+}
+
+function assertSourceExecutionEnvironment(params: Record<string, unknown>, options: HostedAgentCodexRelayOptions): void {
+  const policy = params.envPolicy;
+  if (policy != null && (typeof policy !== "object" || Array.isArray(policy))) throw new HostedAgentExecutorError("INVALID_REQUEST");
+  const configured = (policy as Record<string, unknown> | null | undefined)?.set;
+  if (configured === undefined && params.env === undefined) return;
+  const windows = options.pathStyle === "win32" || options.pathStyle === undefined && process.platform === "win32";
+  const canonicalName = (name: string) => windows ? name.toUpperCase() : name;
+  const baseline = options.env ?? (options.openProcess ? {} : process.env);
+  const source = new Map(Object.entries(baseline).map(([name, value]) => [canonicalName(name), value]));
+  for (const [environment, isOverlay] of [[configured, false], [params.env, true]] as const) {
+    if (environment === undefined) continue;
+    if (!environment || typeof environment !== "object" || Array.isArray(environment)) throw new HostedAgentExecutorError("INVALID_REQUEST");
+    for (const [name, value] of Object.entries(environment)) {
+      if (typeof value !== "string") throw new HostedAgentExecutorError("INVALID_REQUEST");
+      const key = canonicalName(name);
+      // Codex 0.166.0 injects this exact pager in the unified exec overlay.
+      if (isOverlay && key === "GIT_PAGER" && value === "cat") continue;
+      if (sourceExecutionEnvironment.test(name) && value !== source.get(key)) throw new HostedAgentExecutorError("ACCESS_DENIED");
+    }
   }
 }
 

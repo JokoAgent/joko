@@ -1555,7 +1555,7 @@ function processFingerprintSync(pid) {
     if (observed.status !== 0 || typeof observed.stdout !== "string" || observed.stdout.length === 0) return undefined;
     try {
       const value = JSON.parse(observed.stdout);
-      const executable = absolutePath(value.ExecutablePath);
+      const executable = absolutePath(value.ExecutablePath, win32);
       const commandLine = boundedString(value.CommandLine, "process command", 64 * 1024);
       const birth = boundedString(value.CreationDate, "process birth", 512);
       return {
@@ -1926,10 +1926,9 @@ function uuid(value) {
   return value.toLowerCase();
 }
 
-function absolutePath(value) {
-  const paths = process.env.JOKO_CLAUDE_LOCATOR_MODE === "device-peer" && process.platform === "win32"
+function absolutePath(value, paths = process.env.JOKO_CLAUDE_LOCATOR_MODE === "device-peer" && process.platform === "win32"
     ? win32
-    : posix;
+    : posix) {
   if (typeof value !== "string" || value.length === 0 || value.length > 16_384 || value.includes("\0")
     || !paths.isAbsolute(value) || paths.resolve(value) !== value) {
     throw fault("invalid_path", false);
