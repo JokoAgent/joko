@@ -314,9 +314,12 @@ int main(int argc, const char *argv[]) {
           NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
           for (SCWindow *window in content.windows)
             if ([validatedIds containsObject:@(window.windowID)]) [windows addObject:window];
-          // Other displays may be absent from this snapshot, but zero matching
-          // windows cannot prove that the selected display excludes its mask.
-          if (!selected || windows.count == 0) _exit(5);
+          if (!selected) _exit(5);
+          BOOL selectedMask = NO;
+          for (SCWindow *window in windows) {
+            if (CGRectContainsRect(window.frame, selected.frame)) { selectedMask = YES; break; }
+          }
+          if (!selectedMask) _exit(5);
           SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:windows];
           SCStreamConfiguration *config = [SCStreamConfiguration new];
           config.width = width;

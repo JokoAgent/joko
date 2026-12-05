@@ -147,16 +147,24 @@ def admit_attempt(directory, now=None):
         owned_file(lock, 0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = directory / "credential-attempt-window.json"
+        rebased = False
         try:
             values = decode(read_private(path, 1024))
             require(isinstance(values, list) and len(values) <= 5
-                    and all(type(x) in (int, float) and math.isfinite(x) and 0 < x <= now for x in values)
+                    and all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in values)
                     and values == sorted(values), "UNAVAILABLE")
+            if values and values[-1] > now:
+                # Preserve the remaining window after the clock moves backwards.
+                newest = values[-1]
+                values = [now - (newest - x) for x in values if 0 <= newest - x < min(now, 60)]
+                rebased = True
             values = [x for x in values if now - x < 60]
         except FileNotFoundError:
             values = []
-        require(len(values) < 5, "UNAVAILABLE")
-        values.append(now)
+        admitted = len(values) < 5
+        require(admitted or rebased, "UNAVAILABLE")
+        if admitted:
+            values.append(now)
         data = encode(values)
         temporary = directory / (".credential-attempt-window-" + str(uuid.uuid4()))
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -171,5 +179,6 @@ def admit_attempt(directory, now=None):
             if fd is not None:
                 os.close(fd)
             temporary.unlink(missing_ok=True)
+        require(admitted, "UNAVAILABLE")
     finally:
         os.close(lock)

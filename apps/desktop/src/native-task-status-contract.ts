@@ -262,6 +262,13 @@ const menuModel = menuObject({ name: menuString, harness: menuHarness, money: me
 const menuTriple: MenuField = value => Array.isArray(value) && value.length === 3 && value.every(menuNumber);
 const menuUsageScope = menuObject({ daily: menuArray(menuObject({ money: menuTriple, paid: menuNumber, tokens: menuTriple })),
   models: menuObject({ "7": menuArray(menuModel), "30": menuArray(menuModel), "90": menuArray(menuModel) }), note: menuString });
+const menuUsage: MenuField = value => {
+  if (!record(value) || Object.keys(value).length !== 2 || !Array.isArray(value["days"])
+    || !value["days"].every(day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(day))) return false;
+  const count = value["days"].length;
+  const scope: MenuField = value => menuUsageScope(value) && record(value) && Array.isArray(value["daily"]) && value["daily"].length === count;
+  return menuObject({ local: scope, all: scope })(value["scopes"]);
+};
 function menuViewShape(view: Record<string, unknown>): boolean {
   return menuString(view["headlinePrimary"]) && menuNullable(menuString)(view["headlineSecondary"]) &&
     menuBoolean(view["headlineAlert"]) && menuString(view["taskSummary"]) && menuNullable(timestamp)(view["updatedAtMs"]) &&
@@ -269,8 +276,7 @@ function menuViewShape(view: Record<string, unknown>): boolean {
       today: menuNullable(menuString), task: menuNullable(menuString) })(view["statusTextByMode"]) &&
     menuArray(menuCell)(view["sources"]) && menuRecord(menuDetail)(view["details"]) && menuArray(menuTask)(view["tasks"]) &&
     menuArray(menuObject({ id: menuString, logoSvg: menuString, title: menuString, subtitle: menuString, value: menuString, hidden: menuBoolean }))(view["manage"]) &&
-    menuObject({ days: menuArray(value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value)),
-      scopes: menuObject({ local: menuUsageScope, all: menuUsageScope }) })(view["usage"]);
+    menuUsage(view["usage"]);
 }
 function phase(value: unknown): value is NativeTaskStatusSession["phase"] { return value === "running" || value === "interaction" || value === "completed" || value === "error"; }
 function interactionKind(value: unknown): value is NonNullable<NativeTaskStatusSession["interactionKind"]> {
