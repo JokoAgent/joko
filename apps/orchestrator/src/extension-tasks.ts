@@ -45,7 +45,12 @@ interface TeamPlan { readonly concurrency: number; readonly task: string; readon
 const OPERATIONS = ["capabilities", "models", "create", "get", "list", "setModel", "send", "getRun", "listRuns", "readMessages", "cancel", "setHidden", "requestWriteAccess", "startTeam", "getTeam", "setTeamPlan", "releaseWorker"] as const;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value, (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item && typeof item === "object" && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item)).digest("hex");
-const failure = (code: string, message: string): never => { throw Object.assign(new Error(message), { code }); };
+export type ExtensionTaskFailureCode = "HOST_NOT_READY" | "IDEMPOTENCY_CONFLICT" | "INVALID_REQUEST" | "PERMISSION_DENIED"
+  | "RECONCILING" | "ROUTE_UNAVAILABLE" | "RUN_NOT_FOUND" | "STALE_REVISION" | "TASK_BUSY" | "TASK_NOT_FOUND" | "UNSUPPORTED_PERMISSION_MODE";
+export class ExtensionTaskFailure extends Error {
+  constructor(readonly code: ExtensionTaskFailureCode, message: string) { super(message); }
+}
+const failure = (code: ExtensionTaskFailureCode, message: string): never => { throw new ExtensionTaskFailure(code, message); };
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return failure("INVALID_REQUEST", "An object is required.");
   return value as Record<string, unknown>;
@@ -212,6 +217,7 @@ export class ExtensionTasks {
   preferences(id: string) {
     const extension = this.options.catalog.get(id);
     if (!extension.installed || !extension.runtime || !extension.runtime.tasks && !extension.runtime.text) failure("PERMISSION_DENIED", "Plugin task preferences are unavailable.");
+    this.#pruneWriteAttempts();
     const stored = this.options.store.findSetting<ExtensionTaskPreferences>("service", PREFS, id);
     const writeRequests = [...this.#writeAttempts.values()].flatMap(attempt => {
       const receipt = this.#receipt(attempt.taskId);
@@ -386,9 +392,20 @@ export class ExtensionTasks {
       }
     }
     store.setSetting("service", TASKS, sessionId, { ...receipt, revoked: true });
+    store.afterCommit(() => this.#writeAttempts.delete(hash([receipt.installation, sessionId])));
+  }
+  #pruneWriteAttempts(): void {
+    for (const [key, attempt] of this.#writeAttempts) {
+      const task = this.options.store.findSession(attempt.taskId)?.descriptor;
+      const receipt = this.#receipt(attempt.taskId);
+      if (!task || task.archived || task.deletedAt !== undefined || !receipt || receipt.revoked || receipt.installation !== attempt.installation) {
+        this.#writeAttempts.delete(key);
+      }
+    }
   }
   async retryWriteAccess(extensionId: string, taskId: string, signal: AbortSignal, assertCurrent: () => void) {
     assertCurrent(); signal.throwIfAborted();
+    this.#pruneWriteAttempts();
     const receipt = this.#receipt(taskId), attempt = [...this.#writeAttempts.values()].find(value => value.extensionId === extensionId && value.taskId === taskId && value.installation === receipt?.installation);
     if (!receipt || receipt.revoked || !attempt) return failure("TASK_NOT_FOUND", "No recoverable plugin permission request exists.");
     const pending = this.#writeAccess({ extensionId, resourceId: receipt.resourceId, installation: receipt.installation, signal, assertCurrent }, { taskId, mode: attempt.mode }, true);

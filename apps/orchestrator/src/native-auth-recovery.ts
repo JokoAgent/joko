@@ -12,6 +12,7 @@ import {
 const RECOVERY_FORMAT = 1;
 const MAXIMUM_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAXIMUM_RECORDS = 4_096;
+const MAXIMUM_RUNNER_NONCE_HISTORY = 1_024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/u;
 const PROOF_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
@@ -203,10 +204,12 @@ interface RecoveryRecord extends NativeAuthRecoveryScope {
   readonly remoteOwnerDigest?: string;
   readonly remoteClaimDigest?: string;
   remoteNonceDigest?: string;
+  remoteNonceHistory?: readonly string[];
   readonly signedReservationId?: string;
   readonly signedPublicKey?: string;
   readonly signedPublicKeyDigest?: string;
   signedNonceDigest?: string;
+  signedNonceHistory?: readonly string[];
   refreshSuperseded: boolean;
   state: "active" | "released" | "transition_source";
   expiresAt: number;
@@ -962,15 +965,15 @@ export class NativeAuthRecoveryStore implements NativeAuthRecoveryPort {
     evidence: NativeAuthRecoveryRemoteRunnerEvidence | NativeAuthRecoverySignedRunnerEvidence | undefined
   ): boolean {
     if (record.runnerKind === "signed_local" || record.runnerKind === "signed_remote") {
-      if (evidence?.kind !== "signed" || record.signedNonceDigest === evidence.nonceDigest) {
-        throw new Error("Native auth recovery signed runner proof was replayed.");
-      }
+      if (evidence?.kind !== "signed") throw new Error("Native auth recovery runner kind changed.");
+      const signedHistory = acceptRunnerNonce(record.signedNonceDigest, record.signedNonceHistory, evidence.nonceDigest);
+      const remote = record.runnerKind === "signed_remote" ? evidence.depthEvidence : undefined;
+      const remoteHistory = remote === undefined ? undefined : acceptRunnerNonce(record.remoteNonceDigest, record.remoteNonceHistory, remote.nonceDigest);
       record.signedNonceDigest = evidence.nonceDigest;
-      if (record.runnerKind === "signed_remote" && evidence.depthEvidence !== undefined) {
-        if (record.remoteNonceDigest === evidence.depthEvidence.nonceDigest) {
-          throw new Error("Native auth recovery remote attestation was replayed.");
-        }
-        record.remoteNonceDigest = evidence.depthEvidence.nonceDigest;
+      record.signedNonceHistory = signedHistory;
+      if (remote !== undefined) {
+        record.remoteNonceDigest = remote.nonceDigest;
+        record.remoteNonceHistory = remoteHistory;
       }
       return true;
     }
@@ -978,9 +981,8 @@ export class NativeAuthRecoveryStore implements NativeAuthRecoveryPort {
       if (evidence !== undefined) throw new Error("Native auth recovery runner kind changed.");
       return false;
     }
-    if (evidence?.kind !== "remote" || record.remoteNonceDigest === evidence.nonceDigest) {
-      throw new Error("Native auth recovery remote attestation was replayed.");
-    }
+    if (evidence?.kind !== "remote") throw new Error("Native auth recovery runner kind changed.");
+    record.remoteNonceHistory = acceptRunnerNonce(record.remoteNonceDigest, record.remoteNonceHistory, evidence.nonceDigest);
     record.remoteNonceDigest = evidence.nonceDigest;
     return true;
   }
@@ -1286,6 +1288,21 @@ function validGeneration(value: string): boolean {
   return value.length >= 1 && value.length <= 256 && /^[A-Za-z0-9._:-]+$/u.test(value);
 }
 
+function acceptRunnerNonce(latest: string | undefined, history: readonly string[] | undefined, nonce: string): readonly string[] | undefined {
+  if (latest === nonce || history?.includes(nonce)) throw new Error("Native auth recovery runner proof was replayed.");
+  if (latest === undefined) return history;
+  if ((history?.length ?? 0) >= MAXIMUM_RUNNER_NONCE_HISTORY) {
+    throw new Error("Native auth recovery runner proof capacity was exceeded.");
+  }
+  return [...(history ?? []), latest];
+}
+
+function validRunnerNonceHistory(history: unknown, latest: unknown): boolean {
+  return history === undefined || (typeof latest === "string" && Array.isArray(history)
+    && history.length <= MAXIMUM_RUNNER_NONCE_HISTORY && new Set(history).size === history.length
+    && history.every(nonce => typeof nonce === "string" && nonce !== latest && DIGEST_PATTERN.test(nonce)));
+}
+
 function isRecoveryCatalog(value: unknown): value is RecoveryCatalog {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -1333,6 +1350,8 @@ function isRecoveryRecord(value: unknown): value is RecoveryRecord {
     && DIGEST_PATTERN.test(String(record["processIdentity"] ?? ""))
     && DIGEST_PATTERN.test(String(record["runnerScriptSha256"] ?? ""))
     && (["local", "remote", "signed_local", "signed_remote"] as const).includes(record["runnerKind"] as never)
+    && validRunnerNonceHistory(record["signedNonceHistory"], record["signedNonceDigest"])
+    && validRunnerNonceHistory(record["remoteNonceHistory"], record["remoteNonceDigest"])
     && (record["runnerKind"] === "local"
       ? record["remoteBindingDigest"] === undefined && record["remoteRunRootDigest"] === undefined
         && record["remoteConfigDigest"] === undefined && record["remoteOwnerDigest"] === undefined

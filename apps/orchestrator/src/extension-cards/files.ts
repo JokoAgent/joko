@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readWorkerWorkspaceBinding } from "../collaboration-worker-workspace.js";
 import { constants } from "node:fs";
-import { lstat, open, opendir, readdir, realpath, stat, unlink } from "node:fs/promises";
+import { lstat, open, opendir, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { OperationalStore } from "@joko/store";
 import type { BridgeToolCallContext } from "../mcp-router.js";
@@ -54,9 +54,15 @@ async function pickedIo<T>(work: () => Promise<T>, signal?: AbortSignal,
     throw error;
   } finally { if (timer) clearTimeout(timer); if (cancel) signal?.removeEventListener("abort", cancel); }
 }
-const EXCLUDED_DIRECTORIES = new Set(["node_modules", ".git", ".svn", ".hg", ".idea", ".vscode", ".DS_Store", "__pycache__", ".next", ".turbo", ".cache"]);
-const EXCLUDED_FILES = new Set([".DS_Store", "Thumbs.db", ".gitignore", ".gitattributes", ".npmrc"]);
-const excludedFile = (name: string) => EXCLUDED_FILES.has(name) || name === ".env" || name.startsWith(".env.");
+const EXCLUDED_DIRECTORIES = new Set(["node_modules", ".git", ".svn", ".hg", ".idea", ".vscode", ".ds_store", "__pycache__", ".next", ".turbo", ".cache"]);
+const EXCLUDED_FILES = new Set([".ds_store", "thumbs.db", ".gitignore", ".gitattributes", ".npmrc"]);
+const MAX_SCAN_ENTRIES = 100_000;
+const MAX_SCAN_DEPTH = 128;
+const excludedFile = (name: string) => {
+  const lower = name.toLowerCase();
+  return EXCLUDED_FILES.has(lower) || lower === ".env" || lower.startsWith(".env.");
+};
+const excludedDirectory = (name: string) => EXCLUDED_DIRECTORIES.has(name.toLowerCase()) || excludedFile(name);
 export interface ExtensionFileWorkspace { readonly root: string; readonly assertCurrent: () => void; readonly remote?: RemoteFileAuthority; readonly signal?: AbortSignal;
   /** A native user selection retains its actual directory identity. */
   readonly assertBytesCurrent?: () => Promise<void>;
@@ -145,8 +151,8 @@ export class ExtensionFileDeposits {
     if (this.#directories.size + this.#saves.size >= 256) throw new Error("Extension file capacity reached. Retry after current transfers finish.");
     const remote = workspace.remote, api = remote?.pathStyle === "posix" ? path.posix : remote?.pathStyle === "win32" ? path.win32 : path;
     const canonical = (value: string) => io(() => remote ? remote.files.realpath(value, workspace.signal) : realpath(value));
+    const fold = (value: string) => api === path.win32 || !remote && process.platform === "win32" ? value.toLowerCase() : value;
     const isWithin = (parent: string, child: string) => {
-      const fold = (value: string) => api === path.win32 || !remote && process.platform === "win32" ? value.toLowerCase() : value;
       const relative = api.relative(fold(parent), fold(child));
       return relative === "" || relative !== ".." && !relative.startsWith(`..${api.sep}`) && !api.isAbsolute(relative);
     };
@@ -166,46 +172,53 @@ export class ExtensionFileDeposits {
     try {
       if (dir !== undefined) {
         const directory = await resolve(dir, false), files: File[] = []; let total = 0;
+        const approved = [root, ...extraRoots.map(value => value.path)].find(value => isWithin(value, directory))!;
+        const protectedPath = (value: string) => api.relative(fold(approved), fold(value)).split(api.sep).some(excludedDirectory);
+        if (protectedPath(directory)) throw new Error("The selected path is excluded from transfers.");
         const add = (absolute: string, relative: string, size: number) => {
           if (excludedFile(api.basename(absolute))) return;
           if (size > EXTENSION_DIRECTORY_FILE_MAXIMUM || files.length >= MAX_FILES || (total += size) > EXTENSION_DIRECTORY_MAXIMUM) throw new Error("Directory transfer exceeds its file or byte budget.");
           const read = remote ? async () => {
             current();
-            if (await canonical(directory) !== directory || !isWithin(directory, await canonical(absolute))) throw new Error("The remote transfer path changed.");
+            const resolved = await canonical(absolute);
+            if (await canonical(directory) !== directory || !isWithin(directory, resolved) || protectedPath(resolved)) throw new Error("The remote transfer path changed.");
             const before = await remote.files.stat(absolute, workspace.signal); current();
             if (before.kind !== "file" || before.size > EXTENSION_DIRECTORY_FILE_MAXIMUM) throw new Error("The remote transfer file changed.");
             const bytes = await remote.files.read({ path: absolute, maximumBytes: EXTENSION_DIRECTORY_FILE_MAXIMUM, ...(workspace.signal ? { signal: workspace.signal } : {}) }); current();
             const after = await remote.files.stat(absolute, workspace.signal); current();
-            if (JSON.stringify(before) !== JSON.stringify(after) || bytes.byteLength !== before.size || await canonical(directory) !== directory || !isWithin(directory, await canonical(absolute))) throw new Error("The remote transfer file changed.");
+            if (JSON.stringify(before) !== JSON.stringify(after) || bytes.byteLength !== before.size || await canonical(directory) !== directory || fold(await canonical(absolute)) !== fold(resolved)) throw new Error("The remote transfer file changed.");
             current(); return bytes;
           } : undefined;
           files.push({ absolute, relative, size, ...(read ? { read } : {}) });
         };
         const info = remote ? await remote.files.stat(directory, workspace.signal) : await io(() => lstat(directory)); current();
         let visited = 0;
+        const seenDirectories = new Set<string>();
         const walk = async (absolute: string, depth = 0): Promise<void> => {
           current();
-          if ("kind" in scope && (++visited > 100_000 || depth > 128)) throw new Error("The selected directory exceeds its scan budget.");
-          if (await canonical(directory) !== directory || !isWithin(directory, await canonical(absolute))) throw new Error("The transfer directory changed.");
+          if (++visited > MAX_SCAN_ENTRIES || depth > MAX_SCAN_DEPTH) throw new Error("The selected directory exceeds its scan budget.");
+          const resolved = await canonical(absolute);
+          if (await canonical(directory) !== directory || !isWithin(directory, resolved)) throw new Error("The transfer directory changed.");
+          if (protectedPath(resolved) || seenDirectories.has(fold(resolved))) return;
+          seenDirectories.add(fold(resolved));
           const boundedEntries = async () => {
             const handle = await io(() => opendir(absolute), late => late ? closePickedHandle(late) : Promise.resolve()), entries = [];
             try {
               while (true) {
                 current(); const entry = await io(() => handle.read(), () => closePickedHandle(handle)); current(); if (!entry) break;
-                if (entries.length + visited >= 100_000) throw new Error("The selected directory exceeds its scan budget.");
+                if (entries.length + visited >= MAX_SCAN_ENTRIES) throw new Error("The selected directory exceeds its scan budget.");
                 entries.push(entry);
               }
               return entries;
             } finally { await closePickedHandle(handle); }
           };
-          const entries = remote ? await remote.files.list(absolute, workspace.signal)
-            : "kind" in scope ? await boundedEntries() : await readdir(absolute, { withFileTypes: true }); current();
+          const entries = remote ? await remote.files.list(absolute, workspace.signal) : await boundedEntries(); current();
           for (const entry of entries) {
-            if ("kind" in scope && ++visited > 100_000) throw new Error("The selected directory exceeds its scan budget.");
+            if (++visited > MAX_SCAN_ENTRIES) throw new Error("The selected directory exceeds its scan budget.");
             if (!entry.name || entry.name === "." || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) throw new Error("The transfer directory entry is invalid.");
             const file = api.join(absolute, entry.name);
             const directoryEntry = "kind" in entry ? entry.kind === "directory" : entry.isDirectory(), fileEntry = "kind" in entry ? entry.kind === "file" : entry.isFile();
-            if (directoryEntry && !EXCLUDED_DIRECTORIES.has(entry.name)) await walk(file, depth + 1);
+            if (directoryEntry && !excludedDirectory(entry.name)) await walk(file, depth + 1);
             else if (fileEntry && !excludedFile(entry.name)) {
               const info = remote ? await remote.files.stat(file, workspace.signal) : await io(() => lstat(file)); current();
               if ("kind" in info ? info.kind === "file" : info.isFile()) add(file, api.relative(directory, file).split(api.sep).join("/"), info.size);

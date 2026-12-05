@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import type { ExtensionUsageSubject, OperationalStore, PersistedEvent } from "@joko/store";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
+import { parseExtensionRoutingData } from "../extension-settings.js";
 import type { PiResourceManager } from "../resource-manager.js";
 import type { ExtensionMainViewAuthority, ExtensionMainViewManager, ExtensionMainViewSurface } from "../extension-main-view-manager.js";
 import type { BridgeToolProvider, BridgeToolCallContext, BridgeToolCallResult } from "../mcp-router.js";
@@ -386,18 +387,18 @@ export class ExtensionCardRuntime {
     if (path === "/app-context" && method === "GET") return { context: { locale: this.#contextLocale() } };
     if (path !== "/kv" || !["GET", "PUT"].includes(method)) throw new Error("Extension local request denied.");
     const id = instance.authority.surface.extensionId;
+    const parse = (raw: string) => parseExtensionRoutingData(raw, texts => texts.some(text => this.options.redact(text) !== text));
     if (method === "PUT") {
-      if (Buffer.byteLength(body) > 64 * 1024 || this.options.redact(body) !== body) throw new Error("Extension routing data invalid.");
-      const value = JSON.parse(body) as unknown; validateExtensionEnvelope(value, 64 * 1024);
-      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Extension routing data invalid.");
+      const value = parse(body);
       this.options.store.setSetting("service", "extension-runtime-kv", id, this.options.vault.seal(JSON.stringify({ version: 1, data: value }), id));
       return { ok: true };
     }
     const sealed = this.options.store.findSetting<EncryptedCredential>("service", "extension-runtime-kv", id)?.value;
     if (!sealed) return {};
-    const value = JSON.parse(this.options.vault.open(sealed, id)) as { version: number; data: unknown };
-    if (value.version !== 1) throw new Error("Extension routing data unavailable.");
-    return value.data;
+    try {
+      const value = JSON.parse(this.options.vault.open(sealed, id)) as { version: number; data: unknown };
+      return value.version === 1 ? parse(JSON.stringify(value.data) ?? "") : {};
+    } catch { return {}; }
   }
   async #request(instance: Instance, payload: unknown): Promise<unknown> {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return { ok: false };

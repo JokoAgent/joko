@@ -523,10 +523,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       return live;
     } catch (error) {
       const refusal = error instanceof RpcRemoteFault ? error.acpAccountFailure : undefined;
-      if (refusal) owner?.account?.cool(refusal, selection.modelId);
+      const account = owner?.account;
+      const refusedStart = refusal !== undefined && error instanceof RpcRemoteFault && error.requestMethod === "session/new";
+      const beforeSession = !nativeRequestSent && !(error instanceof TransportFault && error.stateMayHaveChanged);
+      if (refusal) account?.cool(refusal, selection.modelId);
+      let cleared = false;
+      if (account && nativeId === undefined && (beforeSession || refusedStart)) {
+        try { cleared = account.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
+      }
       if (owner !== undefined) await this.release(owner, true);
-      if (refusal && error instanceof RpcRemoteFault && error.requestMethod === "session/new" && nativeId === undefined && owner?.account?.clearRefusedStart()) {
-        throw new RefusedAccountStart(owner.account.id, refusal.kind);
+      if (refusal && refusedStart && account && cleared) {
+        throw new RefusedAccountStart(account.id, refusal.kind);
       }
       if (error instanceof EngineAccountUnavailable) throw error;
       const nativeRejection = error instanceof RpcRemoteFault && ["session/new", "session/load", "session/resume"].includes(error.requestMethod ?? "");

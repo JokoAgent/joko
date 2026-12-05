@@ -36,7 +36,7 @@ it("commits public pending and completed cards while sealing View-only data", as
   const unsubscribe = f.store.subscribe(event => {
     if (event.payload.type !== "mcp_app_changed") return;
     publications.push(event.payload.card.id);
-    expect(f.store.findSetting("service", "mcp-app-cards", event.payload.card.id)).toBeDefined();
+    expect(f.store.findSetting("session", "task", `runtime.mcp-app-card.${event.payload.card.id}`)).toBeDefined();
   });
   const capture = await f.manager.capture(f.input);
   expect(capture).toBeDefined();
@@ -48,7 +48,7 @@ it("commits public pending and completed cards while sealing View-only data", as
   expect(JSON.stringify(f.cards().map(event => event.payload))).not.toMatch(/private-header|private-structured|view-only|ui:\/\//u);
   expect(publications).toHaveLength(2);
   if (first.payload.type !== "mcp_app_changed") throw new Error("Missing card");
-  const sealed = f.store.getSetting<EncryptedCredential>("service", "mcp-app-cards", first.payload.card.id).value;
+  const sealed = f.store.getSetting<EncryptedCredential>("session", "task", `runtime.mcp-app-card.${first.payload.card.id}`).value;
   expect(JSON.stringify(sealed)).not.toContain("view-only");
   const saved = JSON.parse(f.vault.open(sealed, first.payload.card.id));
   expect(saved.record.result._meta).toEqual({ secret: "[REDACTED]", privateView: "view-only" });
@@ -63,6 +63,22 @@ it("keeps the private configuration revision stable across host restarts", async
   cleanups.push(() => restarted.dispose());
   expect(restarted.host.serverRevision(f.options.config()!)).toBe(revision);
   expect(JSON.stringify(f.store.listSettings().map(setting => setting.value))).not.toContain("private-header");
+});
+
+it("keeps the original encrypted card when migrating a retained timeline anchor", async () => {
+  const f = await fixture();
+  await f.manager.capture(f.input);
+  const event = f.cards()[0]!;
+  if (event.payload.type !== "mcp_app_changed") throw new Error("Missing card");
+  const cardId = event.payload.card.id, key = `runtime.mcp-app-card.${cardId}`;
+  const sealed = f.store.getSetting<EncryptedCredential>("session", "task", key).value;
+  f.store.setSetting("service", "mcp-app-cards", cardId, sealed);
+  f.store.deleteSetting("session", "task", key);
+  await f.manager.dispose();
+  const restarted = new McpAppsManager(f.options);
+  cleanups.push(() => restarted.dispose());
+  expect(f.store.getSetting("session", "task", key).value).toEqual(sealed);
+  expect(f.store.findSetting("service", "mcp-app-cards", cardId)).toBeUndefined();
 });
 
 it("does not publish a late completion after its task is archived", async () => {

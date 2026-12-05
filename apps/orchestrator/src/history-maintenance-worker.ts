@@ -282,6 +282,10 @@ export function cleanHistoryMaintenanceCopy(
           WHERE scope_type = 'session'
             AND scope_id IN (SELECT session_id FROM history_targets WHERE status = 'active')
             AND key LIKE 'runtime.%';
+        DELETE FROM settings
+          WHERE scope_type = 'session'
+            AND scope_id IN (SELECT session_id FROM history_targets WHERE status <> 'active')
+            AND key LIKE 'runtime.mcp-app-card.%';
 
         CREATE TEMP TABLE removed_change_sets (change_set_id TEXT PRIMARY KEY) STRICT;
         INSERT INTO removed_change_sets(change_set_id)

@@ -539,7 +539,6 @@ export class ExtensionEngineAccountPool {
       if (tentative) this.changed();
       return { directory, id, providerId, assertCurrent, assertDispatchable, idle, release,
         clearRefusedStart: () => {
-          this.assertCurrent();
           if (resuming || !tentative || store.findSetting("session", sessionId, bindingKey)?.revision !== tentative.revision) return false;
           const removed = store.deleteSetting("session", sessionId, bindingKey);
           if (removed) this.changed();

@@ -6,7 +6,7 @@ import type { ExtensionMainViewAuthority, ExtensionMainViewSurface } from "./ext
 import { checkExtensionSecretCandidate } from "./extension-secret-check.js";
 
 const MAXIMUM_BYTES = 64 * 1024;
-function routingData(raw: string, credentials: CredentialManager): Record<string, unknown> {
+export function parseExtensionRoutingData(raw: string, containsCredentials: (texts: readonly string[]) => boolean): Record<string, unknown> {
   const invalid = () => new Error("Plugin parameters must be bounded and contain no credentials.");
   if (Buffer.byteLength(raw) > MAXIMUM_BYTES) throw invalid();
   let value: unknown;
@@ -15,6 +15,7 @@ function routingData(raw: string, credentials: CredentialManager): Record<string
   let remaining = 8_192;
   const visit = (value: unknown, depth: number) => {
     if (--remaining < 0 || depth > 24) throw new Error("Plugin parameters exceed their limit.");
+    if (typeof value === "number" && !Number.isFinite(value)) throw invalid();
     if (value && typeof value === "object") {
       for (const [key, child] of Object.entries(value)) {
         if (["__proto__", "prototype", "constructor"].includes(key)) throw new Error("Plugin parameter key is invalid.");
@@ -29,7 +30,7 @@ function routingData(raw: string, credentials: CredentialManager): Record<string
   for (const [token] of raw.matchAll(/"(?:[^"\\]|\\.)*"/gu)) {
     if (token.includes("\\")) texts.push(JSON.parse(token) as string);
   }
-  if (credentials.containsCredentialText(texts)) throw invalid();
+  if (containsCredentials(texts)) throw invalid();
   return value as Record<string, unknown>;
 }
 
@@ -53,21 +54,28 @@ export class ExtensionSettingsManager {
     this.#assertSurface(surface);
     const record = this.options.store.findSetting<EncryptedCredential>("service", "extension-runtime-kv", surface.extensionId);
     if (!record) return { revision: "0", dataJson: "{}" };
-    const stored = JSON.parse(this.options.vault.open(record.value, surface.extensionId)) as { version?: unknown; data?: unknown };
-    if (stored.version !== 1) throw new Error("Plugin parameters are unavailable.");
-    const raw = JSON.stringify(stored.data); routingData(raw, this.options.credentials);
-    return { revision: record.revision.toString(), dataJson: raw };
+    const revision = record.revision.toString();
+    try {
+      const stored = JSON.parse(this.options.vault.open(record.value, surface.extensionId)) as { version?: unknown; data?: unknown };
+      if (stored.version !== 1) return { revision, dataJson: "{}" };
+      const raw = JSON.stringify(stored.data) ?? "";
+      this.validateRoutingData(raw);
+      return { revision, dataJson: raw };
+    } catch { return { revision, dataJson: "{}" }; }
   }
 
   write(surface: ExtensionMainViewSurface, expectedRevision: string, raw: string): void {
     this.#assertSurface(surface);
-    if (this.read(surface).revision !== expectedRevision) throw new Error("Plugin parameters changed. Reload before saving.");
-    const data = routingData(raw, this.options.credentials);
+    const revision = this.options.store.findSetting("service", "extension-runtime-kv", surface.extensionId)?.revision.toString() ?? "0";
+    if (revision !== expectedRevision) throw new Error("Plugin parameters changed. Reload before saving.");
+    const data = this.validateRoutingData(raw);
     this.options.store.setSetting("service", "extension-runtime-kv", surface.extensionId,
       this.options.vault.seal(JSON.stringify({ version: 1, data }), surface.extensionId));
   }
 
-  validateRoutingData(raw: string): void { routingData(raw, this.options.credentials); }
+  validateRoutingData(raw: string): Record<string, unknown> {
+    return parseExtensionRoutingData(raw, texts => this.options.credentials.containsCredentialText(texts));
+  }
 
   routingCommitted(surface: ExtensionMainViewSurface, assertCurrent: () => void): void {
     this.options.notifyRoutingChanged?.(surface.authority, assertCurrent);

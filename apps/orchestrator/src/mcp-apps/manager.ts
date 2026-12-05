@@ -30,6 +30,9 @@ interface SavedCard {
   readonly anchorEventId: string;
   readonly record: McpAppRecord;
 }
+const LEGACY_CARD_SCOPE = "mcp-app-cards";
+const CARD_ID = /^mcp-app:[a-f0-9-]{36}$/u;
+const cardSettingKey = (cardId: string): string => `runtime.mcp-app-card.${cardId}`;
 interface Options {
   readonly store: OperationalStore;
   readonly vault: CredentialVault;
@@ -58,6 +61,7 @@ export class McpAppsManager {
       options.store.setSetting("service", "orchestrator", "mcp_apps_revision_key", key);
     }
     const revisionKey = options.vault.open(key, reference);
+    this.#migrateCards();
     this.host = new McpAppsHost({
       owner: () => this.#closed ? undefined : this.#owner,
       revisionKey: () => revisionKey,
@@ -125,16 +129,42 @@ export class McpAppsManager {
   retainNativeView(viewId: string, release: () => void): void { this.#nativeViews.set(viewId, release); }
 
   #read(sessionId: string, cardId: string): SavedCard {
-    if (this.#closed || !/^mcp-app:[a-f0-9-]{36}$/u.test(cardId)) throw new Error("MCP_APP_CARD_UNAVAILABLE");
-    const sealed = this.#options.store.findSetting<EncryptedCredential>("service", "mcp-app-cards", cardId)?.value;
+    if (this.#closed || !CARD_ID.test(cardId)) throw new Error("MCP_APP_CARD_UNAVAILABLE");
+    const sealed = this.#options.store.findSetting<EncryptedCredential>("session", sessionId, cardSettingKey(cardId))?.value;
     if (sealed === undefined) throw new Error("MCP_APP_CARD_UNAVAILABLE");
     const saved = JSON.parse(this.#options.vault.open(sealed, cardId)) as SavedCard;
     if (saved.version !== 1 || saved.sessionId !== sessionId) throw new Error("MCP_APP_CARD_UNAVAILABLE");
     this.#assertScope(saved);
-    const anchor = this.#options.store.findEvent(saved.anchorEventId);
-    if (anchor === undefined || this.#options.store.listEvents({ sessionId, activeNativeTimeline: true,
-      afterCursor: anchor.globalCursor - 1n, limit: 1 })[0]?.id !== anchor.id) throw new Error("MCP_APP_CARD_UNAVAILABLE");
+    if (!this.#isCurrentAnchor(sessionId, saved.anchorEventId)) throw new Error("MCP_APP_CARD_UNAVAILABLE");
     return saved;
+  }
+
+  #isCurrentAnchor(sessionId: string, eventId: string): boolean {
+    const store = this.#options.store;
+    const anchor = store.findEvent(eventId);
+    return anchor?.sessionId === sessionId && store.listEvents({ sessionId, activeNativeTimeline: true,
+      afterCursor: anchor.globalCursor - 1n, limit: 1 })[0]?.id === anchor.id;
+  }
+
+  #migrateCards(): void {
+    const store = this.#options.store;
+    const records = store.listSettingsByKeyPrefix("service", LEGACY_CARD_SCOPE, "mcp-app:").filter(row => CARD_ID.test(row.key));
+    if (records.length === 0) return;
+    store.transaction(() => {
+      for (const row of records) {
+        const anchorId = `mcp-app-created:${row.key}`;
+        const event = store.findEvent(anchorId);
+        if (event?.payload.type === "mcp_app_changed" && event.payload.card.id === row.key) {
+          const sessionId = event.payload.card.sessionId;
+          const session = store.findSession(sessionId)?.descriptor;
+          if (session !== undefined && session.deletedAt === undefined && this.#isCurrentAnchor(sessionId, anchorId)
+            && store.findSetting("session", sessionId, cardSettingKey(row.key)) === undefined) {
+            store.setSetting("session", sessionId, cardSettingKey(row.key), row.value);
+          }
+        }
+        store.deleteSetting("service", LEGACY_CARD_SCOPE, row.key);
+      }
+    });
   }
 
   #assertScope(saved: Omit<SavedCard, "record">): void {
@@ -162,7 +192,7 @@ export class McpAppsManager {
     };
     this.#options.store.transaction(store => {
       const session = store.getSession(sessionId).descriptor;
-      store.setSetting("service", "mcp-app-cards", cardId, this.#options.vault.seal(JSON.stringify(saved), cardId));
+      store.setSetting("session", sessionId, cardSettingKey(cardId), this.#options.vault.seal(JSON.stringify(saved), cardId));
       store.appendEvent({ id: this.#admissions.has(cardId) ? original.anchorEventId : `mcp-app-update:${randomUUID()}`,
         sessionId, backendId: session.backendId, targetId: session.targetId, generation: session.binding.generation,
         traceId: `mcp-app:${cardId}`, payload: { type: "mcp_app_changed", card } });

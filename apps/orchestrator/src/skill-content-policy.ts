@@ -8,7 +8,7 @@ export function isSensitiveSkillPath(value: string): boolean {
     ".aws", ".ssh", ".gnupg", ".kube", ".docker", ".azure"
   ]);
   if (parts.some((part) => excludedDirectories.has(part))) return true;
-  if (key === ".config/gcloud" || key.startsWith(".config/gcloud/")) return true;
+  if (/(?:^|\/)\.config\/gcloud(?:\/|$)/u.test(key)) return true;
   const name = parts.at(-1)!;
   if (name === ".env" || name.startsWith(".env.")) return true;
   if ([".npmrc", ".pypirc", ".netrc", "_netrc", ".terraformrc", "terraform.rc", "credentials.tfrc.json", ".ds_store"].includes(name)) return true;
