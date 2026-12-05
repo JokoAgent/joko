@@ -344,12 +344,14 @@ export class AuthenticatedBrowserRemoteNodeRouter implements BrowserRemoteNodeRo
     if (executor === undefined) return undefined;
     return routeFromProjection(
       () => executor.project(),
-      (request, signal) => executor.execute({
-        nodeId: this.#localNodeId,
-        expectedGeneration: this.#localGeneration,
-        action: request.action,
-        arguments: request.arguments
-      }, signal, true)
+      (request, signal) => {
+        if (request.action === "upload") for (const id of stringArray(request.arguments["paths"], 16, 512, "Browser upload artifact IDs")) {
+          if (!request.assertUploadArtifact) throw new Error("Browser upload authority is unavailable.");
+          request.assertUploadArtifact(id);
+        }
+        return executor.execute({ nodeId: this.#localNodeId, expectedGeneration: this.#localGeneration,
+          action: request.action, arguments: request.arguments }, signal, true);
+      }
     );
   }
 
@@ -369,9 +371,10 @@ export class AuthenticatedBrowserRemoteNodeRouter implements BrowserRemoteNodeRo
         if (expected === undefined) throw new Error("Remote Browser node capability projection is unavailable.");
         assertActionCapabilities(request.action, request.arguments, expected.capabilities);
         const inputArtifacts = request.action === "upload"
-          ? await this.#readInputArtifacts(request.arguments)
+          ? await this.#readInputArtifacts(request.arguments, request.assertUploadArtifact)
           : [];
         credential.assertCurrent();
+        for (const artifact of inputArtifacts) request.assertUploadArtifact?.(artifact.artifactId);
         const response = await rpc.execute(credential.authKey, {
           nodeId: id,
           expectedGeneration: expected.generation,
@@ -446,15 +449,19 @@ export class AuthenticatedBrowserRemoteNodeRouter implements BrowserRemoteNodeRo
     } };
   }
 
-  async #readInputArtifacts(arguments_: Readonly<Record<string, unknown>>): Promise<readonly BrowserAutomationInputArtifact[]> {
+  async #readInputArtifacts(arguments_: Readonly<Record<string, unknown>>, assertUploadArtifact: ((artifactId: string) => void) | undefined): Promise<readonly BrowserAutomationInputArtifact[]> {
+    if (!assertUploadArtifact) throw new Error("Remote Browser upload authority is unavailable.");
     const paths = stringArray(arguments_["paths"], 16, 512, "Browser upload artifact IDs");
     const output: BrowserAutomationInputArtifact[] = [];
     let totalBytes = 0;
     for (const id of paths) {
+      assertUploadArtifact(id);
       const artifact = await this.#artifacts.get(id);
       totalBytes += artifact.byteLength;
       if (totalBytes > MAXIMUM_BINARY_BYTES) throw new Error("Remote Browser upload exceeds its byte limit.");
+      assertUploadArtifact(id);
       const read = await this.#artifacts.readBlob(artifact);
+      assertUploadArtifact(id);
       output.push({
         artifactId: id,
         fileName: sanitizeBrowserFileName(artifact.fileName ?? "upload.bin"),

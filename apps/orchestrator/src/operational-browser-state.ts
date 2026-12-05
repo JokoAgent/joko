@@ -13,6 +13,7 @@ import type {
   BrowserTransferRepository,
   PersistedBrowserTransfer
 } from "./browser-transfers.js";
+import type { BridgeToolCallContext } from "./mcp-router.js";
 
 const SCOPE = "service" as const;
 const SCOPE_ID = "orchestrator";
@@ -122,6 +123,20 @@ export class OperationalBrowserState implements BrowserTransferRepository {
     this.#activities = stored === undefined ? [] : parseActivityLog(stored, maximumActivities);
     const storedCatalog = store.findSetting<unknown>(SCOPE, SCOPE_ID, PAGE_CATALOG_KEY);
     this.#pageCatalog = storedCatalog === undefined ? emptyPageCatalog() : parsePageCatalog(storedCatalog.value);
+  }
+
+  assertUploadArtifact(context: BridgeToolCallContext, artifactId: string): void {
+    context.assertCurrent?.();
+    const session = this.#store.getSession(context.sessionId).descriptor;
+    if (session.targetId !== context.targetId || session.binding.generation !== context.generation || session.archived || session.deletedAt !== undefined) {
+      throw new Error("Browser upload task authority changed.");
+    }
+    const input = context.inputQueueItem;
+    const queue = input && this.#store.findQueueItemByRunId(session.id, input.runId);
+    if (queue && queue.id === input?.id && queue.attemptId === input?.attemptId
+      && [...queue.body.files, ...queue.body.images].some(item => item.blob.id === artifactId)) return;
+    try { this.#store.getVisibleSessionArtifact(session.id, artifactId); }
+    catch { throw new Error("The Browser upload artifact is unavailable in this task."); }
   }
 
   get activities(): readonly BrowserActivity[] {

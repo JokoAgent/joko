@@ -271,6 +271,25 @@ function fixture(
 }
 
 describe("BrowserToolBridgeProvider", () => {
+  it("rejects another task's artifact before either upload entry point opens its file", async () => {
+    const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
+    try {
+      store.putArtifact({ id: "foreign-note", sha256: "a".repeat(64), byteLength: 4, mimeType: "text/plain",
+        storageKey: "fixture/notes.txt", sessionId: "session-b" });
+      state.recordHumanPage({ browserProviderId: "browser", pageId: "page-1", generation: 6, sessionId: "session-a", targetId: "target-a", bindingGeneration: 1,
+        url: "https://example.test/", title: "Owned", updatedAt: 1 }, { active: false });
+      const { bridge, get, upload, uploadBatch } = fixture(undefined, undefined, { state });
+      const owner = browserBridgeContext("a", "session-a", "target-a", 1, 6);
+      await expect(bridge.callTool("upload_artifact", { page_id: "page-1", selector: "input[type=file]", artifact_id: "foreign-note" }, undefined, owner))
+        .rejects.toThrow("unavailable in this task");
+      await expect(bridge.callTool("browser", { action: "upload", targetId: "page-1", selector: "input[type=file]", paths: ["foreign-note"] }, undefined, owner))
+        .rejects.toThrow("unavailable in this task");
+      expect(get).not.toHaveBeenCalled();
+      expect(upload).not.toHaveBeenCalled();
+      expect(uploadBatch).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
+
   it("dispatches its listed local node within the original queue and task page scope", async () => {
     const store = browserBridgeAuthorityStore(), state = new OperationalBrowserState(store);
     const nodeId = "node-local", generation = 4, artifacts = {} as ArtifactStore;

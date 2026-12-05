@@ -398,6 +398,7 @@ export type BrowserRemoteNodeCapability =
   | "binary-result";
 
 export interface BrowserRemoteAutomationRequest {
+  readonly assertUploadArtifact?: (artifactId: string) => void;
   readonly action: BrowserAutomationAction;
   readonly arguments: Readonly<Record<string, unknown>>;
 }

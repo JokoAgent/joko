@@ -811,10 +811,11 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
       case "upload_artifact": {
         const pageId = requiredString(input, "page_id", 512);
-        const uploadOwner = this.#uploadOwner(pageId, signal);
         const selector = agentSelector(input);
         const artifactId = requiredString(input, "artifact_id", 512);
+        const uploadOwner = this.#uploadOwner(pageId, [artifactId], signal);
         const artifact = await this.#artifacts.get(artifactId);
+        this.#assertUploadArtifact(artifactId);
         const transfer = await this.#transfers.upload(artifact, pageId, selector, uploadOwner);
         this.#assertPageContext(pageId);
         return textResult({ transfer: publicTransfer(transfer) });
@@ -1028,14 +1029,16 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       }
       case "upload": {
         const pageId = this.#unifiedPageId(input);
-        const uploadOwner = this.#uploadOwner(pageId, signal);
         const artifactIds = requiredStringArray(input, "paths", 16, 512);
+        const uploadOwner = this.#uploadOwner(pageId, artifactIds, signal);
         const selector = this.#browser.resolveElementSelector(pageId, unifiedElementTarget(input, "inputRef"));
         const files = [];
         for (const artifactId of artifactIds) {
           signal?.throwIfAborted();
+          this.#assertUploadArtifact(artifactId);
           files.push(await this.#artifacts.get(artifactId));
         }
+        for (const artifactId of artifactIds) this.#assertUploadArtifact(artifactId);
         const uploaded = await this.#transfers.uploadBatch(files, pageId, selector, uploadOwner);
         this.#assertPageContext(pageId);
         return this.#result(action, { transfers: uploaded.map(publicTransfer) });
@@ -1419,7 +1422,14 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       proof: randomUUID(), pageIds: this.#ownedRemotePages(remoteProviderId, generation).map(page => page.pageId)
     } satisfies RemoteBrowserDirectoryScope : undefined;
     const arguments_ = copyRemoteArguments(input);
-    const result = await route.call({ action, arguments: directory === undefined ? arguments_ : { ...arguments_, directoryScope: directory } }, signal);
+    const assertUploadArtifact = (id: string) => {
+      signal?.throwIfAborted();
+      if (!context || this.#activeContext !== context) throw new Error("Remote Browser upload authority is unavailable.");
+      this.#assertUploadArtifact(id);
+    };
+    if (action === "upload") for (const id of requiredStringArray(arguments_, "paths", 16, 512)) assertUploadArtifact(id);
+    const result = await route.call({ action, arguments: directory === undefined ? arguments_ : { ...arguments_, directoryScope: directory },
+      ...(action === "upload" ? { assertUploadArtifact } : {}) }, signal);
     this.#assertRemoteRoute(route, generation);
     signal?.throwIfAborted(); this.#assertSessionContext();
     if (context !== undefined) {
@@ -2084,13 +2094,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     return page;
   }
 
-  #uploadOwner(pageId: string, signal: AbortSignal | undefined): BrowserTransferConnection {
+  #assertUploadArtifact(artifactId: string): void {
+    if (!this.#activeContext) return;
+    this.#assertSessionContext();
+    if (!this.#state) throw new Error("Browser upload authority is unavailable.");
+    this.#state.assertUploadArtifact(this.#activeContext, artifactId);
+  }
+
+  #uploadOwner(pageId: string, artifactIds: readonly string[], signal: AbortSignal | undefined): BrowserTransferConnection {
     const context = this.#activeContext;
     const assertCurrent = () => {
       signal?.throwIfAborted();
       if (this.#activeContext !== context) throw new Error("The Browser tool invocation has retired.");
       context?.assertCurrent?.();
       this.#assertPageContext(pageId);
+      for (const id of artifactIds) this.#assertUploadArtifact(id);
     };
     assertCurrent();
     const documentId = this.#browser.uploadDocumentId(pageId);
