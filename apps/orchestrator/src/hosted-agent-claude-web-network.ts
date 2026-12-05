@@ -124,7 +124,7 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
     const host = address.includes(":") ? `[${address}]` : address;
     const port = input.url.port ? `:${input.url.port}` : "";
     const origin = new URL(`${input.url.protocol}//${host}${port}`).origin;
-    const pinned = createPinnedTransport(input.url, input.proxy, address, assertCurrent, input.init.signal ?? undefined);
+    const pinned = createPinnedSourceTransport(input.url, input.proxy, address, assertCurrent, input.init.signal ?? undefined);
     let requestStarted = false;
     let failedBeforeRequest = false;
     const dispatcher = new class extends Dispatcher {
@@ -176,7 +176,24 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
   throw connectionError ?? new HostedAgentWebFetchBlockedError();
 }
 
-function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
+export function createPinnedSourceTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
+  const transport = pinnedTransport(url, proxyUrl, address, assertCurrent, signal);
+  return new class extends Dispatcher {
+    override dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandlers): boolean {
+      assertCurrent();
+      return transport.dispatch(options, new class extends DecoratorHandler {
+        onConnect(abort: (error?: Error) => void): void {
+          try { assertCurrent(); } catch (error) { abort(error as Error); return; }
+          handler.onConnect?.(abort);
+        }
+      }(handler));
+    }
+    override close(): Promise<void> { return transport.close(); }
+    override destroy(): Promise<void> { return transport.destroy(); }
+  }();
+}
+
+function pinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
   const originalHost = url.hostname.replace(/^\[|\]$/gu, "");
   const tls = { ...(isIP(originalHost) === 0 ? { servername: originalHost } : {}), timeout: 15_000 };
   if (!proxyUrl) return new Agent({ connect: buildConnector(tls) });

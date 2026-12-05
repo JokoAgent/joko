@@ -57,7 +57,7 @@ export interface HostedAgentExecutorOptions {
 }
 export type NativeExecutorAction = { readonly kind: "read"; readonly path: string; readonly scope?: "tree" }
   | { readonly kind: "write"; readonly path: string; readonly scope?: "tree" } | { readonly kind: "exec"; readonly command: string; readonly cwd: string }
-  | { readonly kind: "network"; readonly url: string; readonly method: string };
+  | { readonly kind: "network"; readonly url: string; readonly method: string; readonly resolvedAddresses?: readonly string[] };
 export interface HostedAgentExecutorEffects {
   readonly onOutput?: (chunk: Buffer) => void;
   readonly captureCwd?: boolean;
@@ -145,7 +145,10 @@ export class HostedAgentExecutor {
       if (action.kind === "network") {
         const url = new URL(text(action.url, 16_384));
         if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new HostedAgentExecutorError("ACCESS_DENIED");
-        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: url.href, method: text(action.method, 32) } }, active, undefined, isCloudMetadataFetchTarget(url.href)));
+        const credentialDestination = isCloudMetadataFetchTarget(url.href)
+          || action.resolvedAddresses?.some(address => isCloudMetadataFetchTarget(address.includes(":") ? `[${address}]` : address)) === true;
+        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: url.href, method: text(action.method, 32) } },
+          active, undefined, credentialDestination));
       } else if (action.kind === "exec") {
         const cwd = await this.#canonical(this.#workspace.resolve(text(action.cwd, 16_384)), active);
         const command = this.#workspace.mapCommand(text(action.command, 1024 * 1024));

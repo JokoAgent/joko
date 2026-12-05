@@ -6,17 +6,22 @@ import type { RemoteProcessHandle } from "@joko/remote-ssh";
 import type { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 import { HostedAgentExecutorError } from "./hosted-agent-executor.js";
 import { execServerActions, mapExecServerParams, mapExecServerFileData, mapExecServerResult, type HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
+import { parseHostedCodexHttpRequest, type HostedCodexHttpRequest, type HostedCodexHttpResponse } from "./hosted-agent-codex-http.js";
 export type { HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
 
 const MAXIMUM_LINE_BYTES = 48 * 1024 * 1024;
 const MAXIMUM_PENDING_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_CONNECTIONS = 16;
+const MAXIMUM_HTTP_REQUESTS = 32;
+const MAXIMUM_HTTP_CHUNK_BYTES = 1024 * 1024;
+const MAXIMUM_HTTP_RESPONSE_BYTES = 32 * 1024 * 1024;
 const HTTP_STREAM_IDLE_MS = 60_000;
 const sourceExecutionEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SHELL|HOME|USERPROFILE|APPDATA|XDG_(?:CONFIG|DATA)_HOME|BASH_ENV|ENV|ZDOTDIR|NODE_OPTIONS|NODE_PATH|PYTHON(?:HOME|PATH)|RUBYOPT|PERL5OPT|PERL5LIB|GIT_.+|LD_.+|DYLD_.+|BASH_FUNC_.+)$/iu;
 export interface HostedAgentCodexAuthorization {
   readonly assertCurrent: () => void;
   readonly authorize: (actions: readonly HostedAgentCodexAction[], signal: AbortSignal) => Promise<() => void>;
   readonly prepareParams?: (method: string, params: unknown, actions: readonly HostedAgentCodexAction[], signal: AbortSignal) => Promise<unknown>;
+  readonly openHostedHttp?: (request: HostedCodexHttpRequest, signal: AbortSignal) => Promise<HostedCodexHttpResponse>;
 }
 export interface HostedAgentCodexRelayOptions extends HostedAgentCodexAuthorization {
   readonly openProcess?: (signal: AbortSignal) => Promise<RemoteProcessHandle>;
@@ -45,6 +50,8 @@ interface Connection {
   readonly openingFiles: Map<string, string>;
   readonly networkOwners: Map<string, { readonly assertCurrent: () => void; readonly responseKey: string; expiresAt: number }>;
   readonly networkResponses: Map<string, string>;
+  readonly hostedHttp: Set<string>;
+  readonly drains: Set<() => void>;
   readonly serverRequests: Map<string, { readonly assertCurrent: () => void; readonly action: HostedAgentCodexAction }>;
   readonly exited: Promise<void>;
   buffer: string;
@@ -68,7 +75,8 @@ export class HostedAgentCodexExecServerRelay {
   #close?: Promise<void>;
   constructor(options: HostedAgentCodexRelayOptions) { options.assertCurrent(); this.#options = options; }
   get busy(): boolean {
-    return this.#opening.size > 0 || [...this.#connections.values()].some(connection => connection.commands.size > 0 || connection.serverRequests.size > 0);
+    return this.#opening.size > 0 || [...this.#connections.values()].some(connection =>
+      connection.commands.size > 0 || connection.serverRequests.size > 0 || connection.hostedHttp.size > 0);
   }
   async execute(value: unknown, signal: AbortSignal, authorization: HostedAgentCodexAuthorization = this.#options): Promise<Record<string, unknown>> {
     const request = parseRequest(value); this.#assert(authorization); signal.throwIfAborted();
@@ -115,6 +123,7 @@ export class HostedAgentCodexExecServerRelay {
     const exited = new Promise<void>(resolve => { resolveExit = resolve; });
     const connection: Connection = { child, lifetime: new AbortController(), decoder: new StringDecoder("utf8"), messages: [],
       observed: new Set(), commands: new Map(), starts: new Map(), responses: new Map(), processOwners: new Map(), files: new Map(), openingFiles: new Map(), networkOwners: new Map(), networkResponses: new Map(), serverRequests: new Map(),
+      hostedHttp: new Set(), drains: new Set(),
       exited, buffer: "", bytes: 0, closed: false, retired: false, polling: false, tail: Promise.resolve() };
     this.#connections.set(id, connection);
     const finish = () => {
@@ -177,6 +186,16 @@ export class HostedAgentCodexExecServerRelay {
       const key = typeof message.id + ":" + String(message.id);
       if (connection.observed.has(key) || connection.observed.size >= 65_536) throw new HostedAgentExecutorError("REQUEST_REPLAYED");
       connection.observed.add(key);
+    }
+    if (method === "http/request" && authorization.openHostedHttp) {
+      if (message.id === undefined) throw new HostedAgentExecutorError("INVALID_REQUEST");
+      const request = parseHostedCodexHttpRequest(message.params);
+      if (connection.hostedHttp.has(request.requestId)) throw new HostedAgentExecutorError("REQUEST_REPLAYED");
+      if (connection.hostedHttp.size >= MAXIMUM_HTTP_REQUESTS) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
+      connection.hostedHttp.add(request.requestId);
+      void this.#deliverHostedHttp(connection, message.id as string | number, request, active, authorization)
+        .catch(() => undefined).finally(() => connection.hostedHttp.delete(request.requestId));
+      return;
     }
     if (!this.#options.identityPaths) message.params = mapExecServerParams(message.params, this.#options.workspace, method, false);
     const params = message.params && typeof message.params === "object" && !Array.isArray(message.params) ? message.params as Record<string, unknown> : {};
@@ -241,6 +260,7 @@ export class HostedAgentCodexExecServerRelay {
         return;
       }
     }
+    if (method === "process/start" && authorization.openHostedHttp) message.params = restrictHostedNetworkProxy(message.params);
     // File payload reversal may read the old content. It belongs after approval.
     if (!this.#options.identityPaths) message.params = mapExecServerFileData(message.params, this.#options.workspace, method);
     const line = Buffer.from(JSON.stringify(message) + "\n");
@@ -289,6 +309,65 @@ export class HostedAgentCodexExecServerRelay {
       throw error;
     }
   }
+  async #deliverHostedHttp(connection: Connection, id: string | number, request: HostedCodexHttpRequest,
+    signal: AbortSignal, authorization: HostedAgentCodexAuthorization): Promise<void> {
+    let response: HostedCodexHttpResponse | undefined;
+    let sequence = 0;
+    let headersSent = false;
+    const assert = () => { this.#assert(authorization); signal.throwIfAborted(); response?.assertCurrent(); };
+    const emit = (message: object) => this.#enqueueHostedHttp(connection, message, signal, assert);
+    const delta = (data: Uint8Array, done: boolean, error?: string) => emit({
+      method: "http/request/bodyDelta", params: { requestId: request.requestId, seq: ++sequence,
+        deltaBase64: Buffer.from(data).toString("base64"), done, ...(error === undefined ? {} : { error }) }
+    });
+    try {
+      response = await authorization.openHostedHttp!(request, signal);
+      const header = { status: response.status, headers: response.headers };
+      if (request.streamResponse) {
+        await emit({ id, result: { ...header, bodyBase64: "" } });
+        headersSent = true;
+        for await (const chunk of response.body) {
+          for (let position = 0; position < chunk.byteLength; position += MAXIMUM_HTTP_CHUNK_BYTES) {
+            await delta(chunk.subarray(position, position + MAXIMUM_HTTP_CHUNK_BYTES), false);
+          }
+        }
+        await delta(Buffer.alloc(0), true);
+      } else {
+        let bytes = 0;
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of response.body) {
+          assert();
+          bytes += chunk.byteLength;
+          if (bytes > MAXIMUM_HTTP_RESPONSE_BYTES) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
+          chunks.push(chunk);
+        }
+        await emit({ id, result: { ...header, bodyBase64: Buffer.concat(chunks).toString("base64") } });
+      }
+    } catch (error) {
+      assert();
+      const denied = error instanceof HostedAgentExecutorError && error.code === "ACCESS_DENIED";
+      if (headersSent) await delta(Buffer.alloc(0), true, "The task network response ended.");
+      else await emit({ id, error: { code: denied ? -32001 : -32000,
+        message: denied ? "Not allowed in this workspace." : "The task network request could not be completed." } });
+    } finally { await response?.close().catch(() => undefined); }
+  }
+  async #enqueueHostedHttp(connection: Connection, message: object, signal: AbortSignal, assertCurrent: () => void): Promise<void> {
+    const data = JSON.stringify(message), bytes = Buffer.byteLength(data);
+    if (bytes > MAXIMUM_LINE_BYTES) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
+    while (connection.bytes + bytes > MAXIMUM_PENDING_BYTES) {
+      assertCurrent();
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = () => { signal.removeEventListener("abort", aborted); connection.drains.delete(drained); };
+        const drained = () => { cleanup(); resolve(); };
+        const aborted = () => { cleanup(); reject(signal.reason); };
+        connection.drains.add(drained);
+        signal.addEventListener("abort", aborted, { once: true });
+        if (signal.aborted) aborted();
+      });
+    }
+    assertCurrent();
+    connection.messages.push({ data, assertCurrent }); connection.bytes += bytes; connection.wake?.();
+  }
   async #poll(connection: Connection, signal: AbortSignal, authorization: HostedAgentCodexAuthorization): Promise<Record<string, unknown>> {
     if (connection.polling) throw new HostedAgentExecutorError("INVALID_REQUEST");
     connection.polling = true;
@@ -302,6 +381,7 @@ export class HostedAgentCodexExecServerRelay {
       this.#assert(authorization); signal.throwIfAborted();
       for (const message of connection.messages) message.assertCurrent();
       const messages = connection.messages.splice(0).map(message => message.data); connection.bytes = 0;
+      for (const drained of connection.drains) drained();
       return { messages, closed: connection.closed };
     } finally { connection.polling = false; }
   }
@@ -423,6 +503,17 @@ export class HostedAgentCodexExecServerRelay {
     void flight.catch(() => { if (this.#close === flight) this.#close = undefined; });
     return flight;
   }
+}
+
+function restrictHostedNetworkProxy(params: unknown): unknown {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return params;
+  const record = params as Record<string, unknown>, launch = record.networkProxy;
+  if (launch == null) return params;
+  if (typeof launch !== "object" || Array.isArray(launch)) throw new HostedAgentExecutorError("INVALID_REQUEST");
+  const configuration = launch as Record<string, unknown>, proxy = configuration.proxy;
+  if (!proxy || typeof proxy !== "object" || Array.isArray(proxy)) throw new HostedAgentExecutorError("INVALID_REQUEST");
+  // The pinned Codex proxy checks the socket address immediately before dial.
+  return { ...record, networkProxy: { ...configuration, proxy: { ...proxy, allowLocalBinding: false, allowUpstreamProxy: false } } };
 }
 
 function isolateExecutorCapabilities(value: unknown): unknown {

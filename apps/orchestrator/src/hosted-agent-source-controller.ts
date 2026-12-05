@@ -7,6 +7,7 @@ import { HostedAgentController, type HostedAgentOperationOwner } from "./hosted-
 import { HostedAgentExecutor, type HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
 import type { HostedAgentPoller } from "./hosted-agent-poller.js";
 import { HostedAgentCodexExecServerRelay } from "./hosted-agent-codex-relay.js";
+import { openHostedCodexHttp, type HostedCodexHttpRequest } from "./hosted-agent-codex-http.js";
 import { HostedAgentClaudeExecutor } from "./hosted-agent-claude-executor.js";
 import { createHostedAgentClaudeWebFetch, type HostedAgentClaudeWebFetchOptions } from "./hosted-agent-claude-web-network.js";
 import { readHostedAgentClaudePdf } from "./hosted-agent-claude-pdf.js";
@@ -107,7 +108,13 @@ export function createHostedAgentSourceController(options: {
       if (!options.codexExecutable) throw new Error("The Source native execution runtime is unavailable.");
       const authorization = { assertCurrent: () => ownerExecutor.assertCurrent(signal),
         prepareParams: (method: string, params: unknown, actions: Parameters<HostedAgentExecutor["authorizeNativeActions"]>[0], active: AbortSignal) => ownerExecutor.prepareNativeParams(method, params, actions, active),
-        authorize: (actions: Parameters<HostedAgentExecutor["authorizeNativeActions"]>[0], active: AbortSignal) => ownerExecutor.authorizeNativeActions(actions, active) };
+        authorize: (actions: Parameters<HostedAgentExecutor["authorizeNativeActions"]>[0], active: AbortSignal) => ownerExecutor.authorizeNativeActions(actions, active),
+        openHostedHttp: (request: HostedCodexHttpRequest, active: AbortSignal) => openHostedCodexHttp(request, active, {
+          authorize: (input, resolvedAddresses, requestSignal) => ownerExecutor.authorizeNativeActions(
+            [{ kind: "network", url: input.url.href, method: input.method, resolvedAddresses }], requestSignal),
+          ...(options.resolveProxy === undefined ? {} : { resolveProxy: options.resolveProxy }),
+          ...(options.environmentProxyForTarget === undefined ? {} : { environmentProxyForTarget: options.environmentProxyForTarget }),
+        }) };
       nativeRelay ??= new HostedAgentCodexExecServerRelay({ codexExecutable: options.codexExecutable,
         cwd: options.context.target.workspaceRoot, workspace: initialExecutor.workspace, sessionId: options.context.sessionId,
         ...(options.remote ? { openProcess: active => options.remote!.openCodex(active), pathStyle: options.remote.authority.pathStyle } : { env: terminalEnvironment() }),
