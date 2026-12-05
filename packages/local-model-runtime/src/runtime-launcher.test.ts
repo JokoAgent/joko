@@ -38,27 +38,29 @@ describe("OllamaRuntimeLauncher", () => {
     expect(openApplication).toHaveBeenCalledOnce();
   });
 
-  it("starts a fixed-location CLI with a loopback-only host", async () => {
+  it("starts a fixed-location Windows CLI with an isolated environment and a loopback host", async () => {
     let ready = false;
     const child = childProcess();
     const spawnProcess = vi.fn(() => {
       ready = true;
       return child;
     }) as unknown as typeof spawn;
+    const programs = join("local", "programs"), binary = join(programs, "Ollama", "ollama.exe");
     const launcher = new OllamaRuntimeLauncher({
       client: { version: async () => ready ? "0.14.2" : Promise.reject(new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready")) },
       dataRoot: "unused",
-      platform: "linux",
+      platform: "win32",
       arch: "x64",
-      exists: (path) => path === "/usr/bin/ollama",
+      environment: { ProgramFiles: programs, Path: "tools", SystemRoot: "os", CUDA_VISIBLE_DEVICES: "0", ollama_host: "ignored", ExampleApiKey: "fixture" },
+      exists: (path) => path === binary,
       spawnProcess,
       sleep: async () => undefined
     });
     const owner = { ownerId: "owner-a", generation: 1 };
     await launcher.start({ owner, currentOwner: () => owner });
-    expect(spawnProcess).toHaveBeenCalledWith("/usr/bin/ollama", ["serve"], expect.objectContaining({
+    expect(spawnProcess).toHaveBeenCalledWith(binary, ["serve"], expect.objectContaining({
       windowsHide: true,
-      env: expect.objectContaining({ OLLAMA_HOST: "127.0.0.1:11434" })
+      env: { PROGRAMFILES: programs, PATH: "tools", SYSTEMROOT: "os", CUDA_VISIBLE_DEVICES: "0", OLLAMA_HOST: "127.0.0.1:11434" }
     }));
   });
 

@@ -7,7 +7,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LocalRuntimeError } from "./errors.js";
 import { runtimeAbortReason, waitForRuntimeOperation } from "./runtime-wait.js";
-import { assertActiveOwner, assertPathWithin } from "./security.js";
+import { assertActiveOwner, assertPathWithin, localRuntimeEnvironment } from "./security.js";
 import type { RuntimeOwnerGeneration } from "./types.js";
 import { llamaCppCatalog, llamaCppRecommendation } from "./llama-cpp-catalog.js";
 import { downloadLlamaCppAsset, hfDownloadUrl, llamaCppPlatform, LlamaCppResumeReadError, resolveHfRepository, resolveLlamaCppRelease, selectGgufShards } from "./llama-cpp-downloads.js";
@@ -291,7 +291,7 @@ export class LlamaCppRuntimeManager {
         if (this.#child) await this.#stopChild(); this.#assert(owner); signal.throwIfAborted();
         if (await portOccupied(LLAMA_CPP_MANAGED_PORT)) throw new LocalRuntimeError("PORT_CONFLICT", "The managed runtime port is already in use.");
         const preset = await this.#preset(owner, signal), command = llamaCppProcessCommand(installed.binary, ["--host", "127.0.0.1", "--port", String(LLAMA_CPP_MANAGED_PORT), "--models-dir", this.#models, "--models-max", "1", "--models-preset", join(this.#root, "models.ini"), "--parallel", "1", "--jinja"], this.#platform);
-        const env = Object.fromEntries(Object.entries(this.#options.environment ?? process.env).filter(([key]) => !/^(LLAMA_|HF_TOKEN$|ENV$|BASH_ENV$)/u.test(key))); env["LLAMA_CACHE"] = join(this.#root, "cache");
+        const env = { ...localRuntimeEnvironment(this.#options.environment ?? process.env, this.#platform), LLAMA_CACHE: join(this.#root, "cache") };
         const child = (this.#options.spawnProcess ?? spawn)(command.binary, command.args, { cwd: dirname(installed.binary), env, detached: this.#platform !== "win32", windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
         this.#child = child; this.#ready = false;
         let spawnError: Error | undefined; child.on("error", error => { spawnError = error; });
