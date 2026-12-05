@@ -1434,6 +1434,7 @@ export async function createOrchestratorApplication(
     new SchedulerToolBridgeProvider({
       store,
       coordinator: () => schedulerForBridgeTools,
+      captureScheduleSubscription: async (schedule, signal) => sessionHostForHelperTools?.captureScheduleSubscription(schedule, signal),
       dedicatedSessions: () => sessionHostForHelperTools && sessionWorktrees ? { host: sessionHostForHelperTools, worktrees: sessionWorktrees,
         groupSession: id => partnerStore.getSessionLink(id)?.role === "group" } : undefined,
       hookScripts: scheduleHookScripts,

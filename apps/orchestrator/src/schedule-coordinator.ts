@@ -1009,13 +1009,15 @@ export class ScheduleCoordinator {
       if (this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId)
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision
         || current.revision !== capturedTarget.revision || currentExecution.workspaceRoot !== target.workspaceRoot
-        || !current.descriptor.trusted) throw new Error("The pre-run hook workspace or Schedule authority changed.");
+        || !current.descriptor.trusted || current.descriptor.remoteWorkspace || currentExecution.remoteWorkspace) {
+        throw new Error("A pre-run hook requires the original trusted workspace on this node.");
+      }
     };
     let result: SchedulePreRunHookResult;
     try {
       assertCurrent();
       await this.#validatePreRunHookBinding({
-        workspaceRoot: target.workspaceRoot,
+        workspaceRoot: capturedTarget.descriptor.workspaceRoot,
         filePath: hook.filePath,
         command: hook.command
       });

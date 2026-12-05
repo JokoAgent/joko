@@ -6,6 +6,7 @@ import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import type { SessionHost } from "./session-host.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { scheduleProjectAutomationOrigin } from "./project-automation-config.js";
 
 import { redactSecrets, type PermissionMode, type PromptInput, type SessionDescriptor } from "@joko/core";
 import {
@@ -24,9 +25,11 @@ import type {
   McpToolDescriptor
 } from "./mcp-router.js";
 import {
+  boundOneShotScheduleProvider,
   defaultScheduleExtensionSnapshot,
   defaultScheduleWorktreeConfiguration,
   scheduleExtensionSnapshot,
+  scheduleNativeSubscriptionKey,
   selectSchedulePluginEvents,
   scheduleWorktreeConfiguration,
   withScheduleExtensionSnapshot,
@@ -88,6 +91,7 @@ export interface SchedulerToolProviderOptions {
   readonly hookScripts: ScheduleHookScriptInstaller;
   readonly runNotifications: ScheduleRunNotificationController;
   readonly now?: () => number;
+  readonly captureScheduleSubscription?: SessionHost["captureScheduleSubscription"];
   readonly dedicatedSessions?: () => { host: Pick<SessionHost, "createServiceSession">; worktrees: Pick<SessionWorktreeCoordinator, "probe">;
     groupSession(id: string): boolean } | undefined;
 }
@@ -308,6 +312,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   readonly #coordinator: () => SchedulerToolCoordinator | undefined;
   readonly #hookScripts: ScheduleHookScriptInstaller;
   readonly #runNotifications: ScheduleRunNotificationController;
+  readonly #captureScheduleSubscription: SchedulerToolProviderOptions["captureScheduleSubscription"];
   readonly #dedicatedSessions: SchedulerToolProviderOptions["dedicatedSessions"];
   readonly #now: () => number;
 
@@ -316,6 +321,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     this.#coordinator = options.coordinator;
     this.#hookScripts = options.hookScripts;
     this.#runNotifications = options.runNotifications;
+    this.#captureScheduleSubscription = options.captureScheduleSubscription;
     this.#dedicatedSessions = options.dedicatedSessions;
     this.#now = options.now ?? Date.now;
   }
@@ -358,7 +364,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
         case "schedule_create":
           return toolResult(await this.#create(arguments_, caller, context, signal));
         case "schedule_update":
-          return toolResult(publicSchedule(await this.#update(arguments_, caller)));
+          return toolResult(publicSchedule(await this.#update(arguments_, caller, context, signal)));
         case "schedule_delete": {
           assertKeys(arguments_, ["id", "expectedRevision"]);
           const schedule = this.#requireOwnedSchedule(requiredId(arguments_, "id"), context.targetId);
@@ -426,7 +432,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
           return toolResult(this.#store.listScheduleRuns(scheduleId, limit).map(publicScheduleRun));
         }
         case "schedule_set_pre_run_hook":
-          return toolResult(await this.#setPreRunHook(arguments_, caller, signal));
+          return toolResult(await this.#setPreRunHook(arguments_, caller, context, signal));
         case "schedule_notify_current_run": {
           assertKeys(arguments_, ["runId"]);
           const runId = this.#setRunNotification("notify", context, arguments_["runId"]);
@@ -524,8 +530,9 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   }
 
   #assertScriptWorkspace(extension: ScheduleExtensionSnapshot, targetId: string): void {
-    if (extension.executionMode === "script" && this.#store.getTarget(targetId).descriptor.remoteWorkspace !== undefined) {
-      throw new SchedulerToolError("INVALID_PARAMS", "Script schedules require a project on this node.");
+    if ((extension.executionMode === "script" || extension.preRunHook) && this.#store.getTarget(targetId).descriptor.remoteWorkspace !== undefined) {
+      const owner = extension.executionMode === "script" ? "Script schedules" : "Pre-run hooks";
+      throw new SchedulerToolError("INVALID_PARAMS", `${owner} require a project on this node.`);
     }
   }
 
@@ -582,7 +589,13 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       expectedRevision: 0n,
       now
     };
-    if (dedicated === undefined) return publicSchedule(this.#store.upsertSchedule(draft));
+    if (dedicated === undefined) {
+      const account = boundOneShotScheduleProvider(draft) === undefined ? undefined : await this.#captureScheduleSubscription?.(draft, signal);
+      signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context); account?.assertCurrent();
+      return publicSchedule(this.#store.upsertSchedule(account === undefined ? draft : {
+        ...draft, executionSnapshot: { ...executionSnapshot, nativeSubscriptionAccountKey: account.accountKey }
+      }));
+    }
     if (!isRecord(dedicated) || binding.mode !== "fresh" || extension.executionMode !== "agent") {
       throw new SchedulerToolError("INVALID_ARGS", "A dedicated agent task cannot be combined with a bound, persistent or script schedule.");
     }
@@ -592,6 +605,9 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     const permissions: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "bypassPermissions"];
     if (permissions.indexOf(permissionModeValue(executionSnapshot.permissionMode)) > permissions.indexOf(caller.permissionMode)) {
       throw new SchedulerToolError("INVALID_ARGS", "A dedicated schedule inherits the source task's permission limit.");
+    }
+    if (caller.planMode && executionSnapshot.planMode !== true) {
+      throw new SchedulerToolError("INVALID_ARGS", "A dedicated schedule from a task in Plan mode must keep Plan mode enabled.");
     }
     assertKeys(dedicated, Object.keys(dedicatedSessionSchema.properties));
     if (dedicated.sourceSessionId !== undefined && dedicated.sourceSessionId !== caller.id) throw new SchedulerToolError("STALE_SCOPE", "The source must be the calling task.");
@@ -635,16 +651,22 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
         throw new SchedulerToolError("WORKTREE_UNAVAILABLE", "The original repository cannot provide this managed worktree: " + probe.eligibility);
       }
     }
+    const boundDraft = { ...draft, sessionMode: "bound" as const, sessionId: caller.id };
+    const account = boundOneShotScheduleProvider(boundDraft) === undefined ? undefined : await this.#captureScheduleSubscription?.(boundDraft, signal);
+    assertCurrent(); account?.assertCurrent();
     await port.host.createServiceSession({
-      serviceKind: "dedicated_schedule", operationId: "schedule-task-" + requestId, assertServiceScope: assertCurrent,
+      serviceKind: "dedicated_schedule", operationId: "schedule-task-" + requestId,
+      assertServiceScope: () => { assertCurrent(); account?.assertCurrent(); },
       originSessionId: caller.id, originSessionGeneration: caller.binding.generation, targetId: caller.targetId, title,
-      providerId: caller.providerId, modelId: caller.modelId, effort: caller.effort, fastMode: caller.fastMode,
-      permissionMode: caller.permissionMode, planMode: caller.planMode, worktree,
+      providerId: optionalRecordText(executionSnapshot, "providerId"), modelId: optionalRecordText(executionSnapshot, "modelId"),
+      effort: optionalRecordText(executionSnapshot, "effort"), fastMode: executionSnapshot.fastMode === "ultrafast" ? "ultrafast" : executionSnapshot.fastMode === true,
+      permissionMode: permissionModeValue(executionSnapshot.permissionMode), planMode: executionSnapshot.planMode === true, worktree,
       dedicatedSchedule: { requestHash: hash!, adopt: (store, created) => {
-        assertCurrent();
+        assertCurrent(); account?.assertCurrent();
         if (created.descriptor.projectId !== caller.projectId) store.moveSessionProject({
           sessionId: created.descriptor.id, expectedRevision: created.revision, projectId: caller.projectId, movedAt: this.#now() });
-        const row = store.upsertSchedule({ ...draft, sessionMode: "bound", sessionId: created.descriptor.id });
+        const row = store.upsertSchedule({ ...boundDraft, sessionId: created.descriptor.id,
+          ...(account === undefined ? {} : { executionSnapshot: { ...executionSnapshot, nativeSubscriptionAccountKey: account.accountKey } }) });
         const checkout = created.descriptor.worktree;
         const result = { ...publicSchedule(row), dedicatedSession: { sessionId: created.descriptor.id, title: created.descriptor.title,
           ...(checkout ? { worktreeStatus: "ready", worktreePath: checkout.path } : useWorktree === "auto" ? { worktreeStatus: "skipped-non-git" } : {}) } };
@@ -657,11 +679,14 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     return saved.result;
   }
 
-  async #update(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor): Promise<ScheduleRecord> {
+  async #update(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal): Promise<ScheduleRecord> {
     assertKeys(input, ["id", "expectedRevision", ...Object.keys(CREATE_PROPERTIES)]);
     validateAgentKind(input["agentKind"], caller.backendId);
     const id = requiredId(input, "id");
     const current = this.#requireOwnedSchedule(id, caller.targetId);
+    if (scheduleProjectAutomationOrigin(current.executionSnapshot)) {
+      throw new SchedulerToolError("INVALID_PARAMS", "Edit this Schedule in the project automation configuration.");
+    }
     const expectedRevision = optionalRevision(input["expectedRevision"]) ?? current.revision;
     const now = this.#now();
     const timing = updateTiming(input, current, now);
@@ -698,7 +723,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       prompt
     );
     this.#assertScriptWorkspace(extension, current.targetId);
-    return this.#store.upsertSchedule({
+    const draft: UpsertScheduleInput = {
       id: current.id,
       backendId: current.backendId,
       targetId: current.targetId,
@@ -718,19 +743,39 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ...(current.lastRunAt === undefined ? {} : { lastRunAt: current.lastRunAt }),
       expectedRevision,
       now
+    };
+    const account = boundOneShotScheduleProvider(draft) === undefined
+      || scheduleNativeSubscriptionKey(executionSnapshot) !== undefined && !hasAny(input, ["providerId", "model"])
+      ? undefined : await this.#captureScheduleSubscription?.(draft, signal);
+    signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context); account?.assertCurrent();
+    return this.#store.upsertSchedule(account === undefined ? draft : {
+      ...draft, executionSnapshot: { ...(isRecord(executionSnapshot) ? executionSnapshot : {}), nativeSubscriptionAccountKey: account.accountKey }
     });
   }
 
   async #setPreRunHook(
     input: Readonly<Record<string, unknown>>,
     caller: SessionDescriptor,
+    context: BridgeToolCallContext,
     signal: AbortSignal | undefined
   ): Promise<Readonly<Record<string, unknown>>> {
     assertKeys(input, ["scheduleId", "script", "description", "workingDir", "scheduleName", "timeoutMs"]);
     const schedule = input["scheduleId"] === undefined
       ? undefined
       : this.#requireOwnedSchedule(requiredId(input, "scheduleId"), caller.targetId);
-    const target = this.#store.getTarget(caller.targetId).descriptor;
+    const owner = this.#store.getTarget(caller.targetId), target = owner.descriptor;
+    if (target.remoteWorkspace || caller.remoteWorkspace) throw new SchedulerToolError("INVALID_PARAMS", "Pre-run hooks require a project on this node.");
+    if (schedule && scheduleProjectAutomationOrigin(schedule.executionSnapshot)) {
+      throw new SchedulerToolError("INVALID_PARAMS", "Edit this Schedule in the project automation configuration.");
+    }
+    const assertCurrent = () => {
+      signal?.throwIfAborted(); context.assertCurrent?.(); this.#requireCaller(context);
+      if (this.#store.getTarget(target.id).revision !== owner.revision
+        || schedule && this.#store.findSchedule(schedule.id)?.revision !== schedule.revision) {
+        throw new SchedulerToolError("STALE_SCOPE", "The hook's Schedule or workspace changed.");
+      }
+    };
+    assertCurrent();
     if (input["workingDir"] !== undefined) {
       const requested = requiredText(input, "workingDir", 4_096);
       if (resolveComparablePath(requested) !== resolveComparablePath(target.workspaceRoot)) {
@@ -743,9 +788,14 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     const execution = schedule === undefined || !isRecord(schedule.executionSnapshot)
       ? {}
       : schedule.executionSnapshot;
+    const timeoutMs = input["timeoutMs"] === undefined
+      ? extension?.preRunHook?.timeoutMs
+      : requiredInteger(input["timeoutMs"], "timeoutMs", 1, Number.MAX_SAFE_INTEGER);
     const installed = await this.#hookScripts.install({
       backendId: caller.backendId,
       workspaceRoot: target.workspaceRoot,
+      draft: true,
+      assertCurrent,
       ...(schedule === undefined ? {} : { scheduleId: schedule.id }),
       scheduleName: schedule?.name ?? optionalText(input["scheduleName"], "scheduleName", 256),
       ...(input["script"] === undefined ? {} : { script: requiredText(input, "script", 262_144) }),
@@ -755,9 +805,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ...(typeof execution["modelId"] !== "string" ? {} : { modelId: execution["modelId"] }),
       ...(signal === undefined ? {} : { signal })
     });
-    const timeoutMs = input["timeoutMs"] === undefined
-      ? extension?.preRunHook?.timeoutMs
-      : requiredInteger(input["timeoutMs"], "timeoutMs", 1, Number.MAX_SAFE_INTEGER);
+    assertCurrent();
     let attached = false;
     let attachedSchedule: ScheduleRecord | undefined;
     if (schedule !== undefined && extension !== undefined) {
