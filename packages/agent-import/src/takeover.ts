@@ -43,9 +43,9 @@ export async function resolveSourceCli(source: ImportSource, home: string, host:
 
 /** Native commands own the source lock/gateway. Never edit a live cron JSON or SQLite file. */
 export async function changeSourceAutomationState(source: ImportSource, item: { automation?: Pick<NonNullable<ImportItem["automation"]>, "sourceId" | "original"> }, enabled: boolean,
-  readers: SourceReaderDeps, assertOwner: () => void, resumeInterruptedPause = false, selectedEnvironment: Record<string, string> = {}): Promise<void> {
+  readers: SourceReaderDeps, assertOwner: () => void, resumeInterruptedPause = false): Promise<void> {
   const original = item.automation;
-  if (!original || !/^[a-zA-Z0-9_-]{1,128}$/.test(original.sourceId)) throw new AgentImportError('SOURCE_AUTOMATION_INVALID');
+  if (!original || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u.test(original.sourceId)) throw new AgentImportError('SOURCE_AUTOMATION_INVALID');
   const readCurrent = async () => {
     const snapshot = await inspectImportSource(source, readers); assertOwner();
     const current = snapshot.items.find(row => row.automation?.sourceId === original.sourceId);
@@ -60,8 +60,8 @@ export async function changeSourceAutomationState(source: ImportSource, item: { 
     throw new AgentImportError('SOURCE_AUTOMATION_CHANGED');
   }
   const cli = await resolveSourceCli(source, readers.home, readers.env); assertOwner();
-  const env = importedProcessEnvironment({ ...selectedEnvironment,
-    ...(source.kind === 'hermes' ? { HERMES_HOME: source.root } : { OPENCLAW_STATE_DIR: source.root, OPENCLAW_CONFIG_PATH: source.configFile }) }, readers.env);
+  const env = importedProcessEnvironment(source.kind === 'hermes' ? { HERMES_HOME: source.root }
+    : { OPENCLAW_STATE_DIR: source.root, OPENCLAW_CONFIG_PATH: source.configFile }, readers.env);
   const args = ['cron', source.kind === 'hermes' ? enabled ? 'resume' : 'pause' : enabled ? 'enable' : 'disable', original.sourceId];
   let commandFailed = false;
   try {

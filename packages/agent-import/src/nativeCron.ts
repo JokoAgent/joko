@@ -4,10 +4,18 @@ import { AgentImportError } from "./types.js";
 /** Static read-only SQL; native records travel as data and include committed WAL rows. */
 const CRON_WORKER = `
 const { DatabaseSync } = require('node:sqlite');
+const { lstatSync, realpathSync } = require('node:fs');
 const { parentPort, workerData } = require('node:worker_threads');
 const { database, storeKey, agentId, defaultAgent } = workerData;
 let db;
 try {
+  for (const suffix of ['', '-wal', '-shm', '-journal']) {
+    const file = database + suffix;
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if ((info === undefined && suffix === '') || (info !== undefined && (!info.isFile() || realpathSync(file) !== file))) {
+      throw new Error('The native cron database path is not a regular file.');
+    }
+  }
   db = new DatabaseSync(database, { readOnly: true, timeout: 5000 });
   const rows = db.prepare(\`SELECT job_json, state_json FROM cron_jobs
     WHERE store_key = ? AND (COALESCE(agent_id, owner_agent_id) = ?

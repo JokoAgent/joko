@@ -403,11 +403,11 @@ export async function createPartnerImportEffects(options: {
     pauseSource: (item: ImportItem, source: typeof snapshot, resumeInterrupted: boolean) => changeSourceAutomationState(source.source, item, false,
       { home: options.home, env: options.environment, assertOwner: () => { assertPartner(importedPartnerId(selection.requestId)); }, parseRoutineInput,
         readCronDatabase: input => readOpenClawCronDatabase(input, () => { assertPartner(importedPartnerId(selection.requestId)); }) },
-      () => { assertPartner(importedPartnerId(selection.requestId)); }, resumeInterrupted, selectedImportEnvironment(selected)),
+      () => { assertPartner(importedPartnerId(selection.requestId)); }, resumeInterrupted),
     resumeSource: (item: ImportItem, source: typeof snapshot) => changeSourceAutomationState(source.source, item, true,
       { home: options.home, env: options.environment, assertOwner: () => { assertPartner(importedPartnerId(selection.requestId)); }, parseRoutineInput,
         readCronDatabase: input => readOpenClawCronDatabase(input, () => { assertPartner(importedPartnerId(selection.requestId)); }) },
-      () => { assertPartner(importedPartnerId(selection.requestId)); }, false, selectedImportEnvironment(selected)),
+      () => { assertPartner(importedPartnerId(selection.requestId)); }),
     async enableRoutine(partnerId: string, routineId: string, item: ImportItem) {
       const partner = assertPartner(partnerId); const value = await environment(partnerId); const binding = value?.automations[routineId];
       if (!binding) throw new AgentImportError("AUTOMATION_NOT_FOUND"); if (binding.handover === "ready") return;
