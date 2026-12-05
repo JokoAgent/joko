@@ -150,13 +150,14 @@ static bool open_hid(void) {
   }
   IOHIDDeviceRef device = NULL;
   CFSetApplyFunction(devices, pick_first_hid, &device);
-  CFRelease(devices);
   if (!device) {
+    CFRelease(devices);
     IOHIDManagerClose(manager, kIOHIDOptionsTypeNone);
     CFRelease(manager);
     return false;
   }
   IOHIDDeviceRegisterInputReportCallback(device, g_hid_buffer, sizeof(g_hid_buffer), hid_report, NULL);
+  CFRelease(devices);
   IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
   g_hid_manager = manager;
   return true;

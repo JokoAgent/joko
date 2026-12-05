@@ -871,7 +871,7 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
       : join(sourceRoot, "windows-input", "src", "main.rs");
     const digest = createHash("sha256").update(await readFile(source)).update(process.arch).update("v1-O");
     if (platform === "darwin") {
-      digest.update(await readFile(join(sourceRoot, "macos-caller.swift")));
+      digest.update(await readFile(join(sourceRoot, "macos-caller.swift"))).update("\0").update(process.execPath);
     } else {
       for (const file of [
         join(sourceRoot, "windows-input", "src", "desktop.rs"),

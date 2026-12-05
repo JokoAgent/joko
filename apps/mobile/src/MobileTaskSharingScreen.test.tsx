@@ -9,6 +9,11 @@ import { buildTaskShareInvitation, JoinTaskShareResponseSchema, ListTaskSharesRe
 import type { MobileClient, MobileState } from "./mobile-client";
 import { MobileTaskSharingScreen } from "./MobileTaskSharingScreen";
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("./MobileKeyboardAvoidingView", () => ({
+  useMobileKeyboardState: () => ({ visible: false, height: 0 }),
+  MobileKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children)
+}));
 vi.mock("react-native", () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
   View: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),

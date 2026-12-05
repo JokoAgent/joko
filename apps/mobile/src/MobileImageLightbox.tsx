@@ -487,7 +487,7 @@ export function MobileImageLightbox({
         const nextPage = mobileLightboxSwipePageIndex({ currentIndex: current.pageIndex, pageCount: current.descriptor.pages.length,
           translationX: gestureState.dx, translationY: gestureState.dy, velocityX: gestureState.vx * 1_000,
           scale: transformRef.current.scale, annotating: annotatingRef.current });
-        if (reducedMotionRef.current) {
+        if (reducedMotionRef.current !== false) {
           resetPage();
           if (nextPage !== undefined) current.onNavigate(nextPage);
           return;
@@ -511,7 +511,7 @@ export function MobileImageLightbox({
         // PanResponder velocity is points per millisecond; the dismissal threshold uses points per second.
         if (mobileLightboxShouldDismiss(gestureState.dy, gestureState.vy * 1_000, transformRef.current.scale)) {
           close();
-        } else if (reducedMotionRef.current) {
+        } else if (reducedMotionRef.current !== false) {
           resetDismiss();
         } else {
           Animated.spring(dismissY, { toValue: 0, damping: 20, stiffness: 240, useNativeDriver: true }).start();

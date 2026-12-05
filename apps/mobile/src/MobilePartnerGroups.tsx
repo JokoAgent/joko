@@ -116,7 +116,7 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   }).current;
   const interactions = state.detail?.interactions.flatMap(context => context.interactions) ?? [];
   const act = (label: string, run: (signal: AbortSignal) => Promise<unknown>) => <MobileGroupAction label={label} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => void view.action(run)} />;
-  return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom}>
+  return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
     <View style={[styles.header, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} /><View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
       <GroupIconAction name="settings" label={m.settings} colors={colors} disabled={!group || state.busy} onPress={() => setSettings(true)} /></View>
     {(state.error || localError) && <View style={styles.notice}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{state.error || localError}</Text><MobileGroupAction label={m.refresh} colors={colors} onPress={() => { setLocalError(undefined); view.setActive(true); }} /></View>}
@@ -143,7 +143,9 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
       running={detail?.roundRunning ?? false}
       onSent={() => { following.current = true; list.current?.scrollToEnd({ animated: false }); }} />}
     {settings && group && <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal={false} onRequestClose={() => setSettings(false)}>
-      <SafeAreaView style={styles.screen}><MobilePartnerGroupSettings view={view} group={group} partners={partners} colors={colors} locale={locale} onBack={() => setSettings(false)} onDeleted={onBack} /></SafeAreaView></Modal>}
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} behavior="height">
+        <MobilePartnerGroupSettings view={view} group={group} partners={partners} colors={colors} locale={locale} onBack={() => setSettings(false)} onDeleted={onBack} />
+      </MobileKeyboardAvoidingView></SafeAreaView></Modal>}
     <MobileInteractionSheet visible={!!decision && interactions.length > 0} profileId={retainedProfile.current} interactions={interactions} selectedId={decision} busy={state.busy || state.status !== "ready"} colors={colors} locale={locale}
       onSelect={setDecision} onMinimize={() => setDecision(undefined)} onError={setLocalError}
       onResolve={async (interaction, submission) => !!await view.action(async signal => { const resolution = createMobileInteractionResolution(interaction, submission, view.api.ownerKey); if (!resolution.decision.case) throw new Error(m.decision);
@@ -171,7 +173,7 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
   </View></View>;
   const avatar = <MobilePartnerAvatar preset={author?.avatar ?? "orbit"} partner={author} colors={colors} size={28} />;
   const mention = member && onMention ? () => onMention(member.partnerId) : undefined;
-  return <View style={[styles.partnerMessage, continued && styles.partnerContinued]}>{continued ? <View style={styles.avatarSpacer} /> : mention ? <Pressable accessibilityRole="button" accessibilityLabel={`@${member!.name}`}
+  return <View style={[styles.partnerMessage, continued && styles.partnerContinued]}>{continued ? <View style={styles.avatarSpacer} /> : mention ? <Pressable accessibilityRole="button" accessibilityLabel={`@${member!.name}`} hitSlop={8}
       accessibilityActions={[{ name: "activate", label: `@${member!.name}` }]} onLongPress={mention}
       onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") mention(); }}>{avatar}</Pressable> : avatar}<View style={styles.partnerBody}>
     {!continued && <View style={styles.authorRow}><Text style={[styles.authorName, { color: colors.ink }]}>{isPlan ? plan!.organizerName : message.authorName}</Text>{isPlan && <View style={[styles.organizerBadge, { backgroundColor: colors.brandBackground }]}><Text style={[styles.organizerText, { color: colors.muted }]}>{m.organizer}</Text></View>}</View>}

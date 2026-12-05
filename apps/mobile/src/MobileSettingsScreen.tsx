@@ -389,7 +389,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
         onPress={() => void changeTheme(preference)} />)}
     </View>
     {theme.error && <ErrorNotice colors={colors} text={t("settings.theme.error")} />}
-    {props.wallpaper?.supported && <View style={styles.card}>
+    {props.wallpaper?.supported && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.section, { color: colors.muted }]}>{t("settings.wallpaper")}</Text>
       <View style={styles.actionRow}>
         <Button label={t("settings.wallpaperPick")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(async () => {

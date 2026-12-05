@@ -146,6 +146,7 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
   const quoteSelectionRef = useRef<WorkspaceEditorSelection | undefined>(undefined);
   const baselineRef = useRef(baseline);
   const editorTextRef = useRef(editorText);
+  const mounted = useRef(false);
   const savingRef = useRef(false);
   const pendingSave = useRef(recovered?.pendingSave);
   const diskFileRef = useRef(file);
@@ -154,6 +155,10 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
   editorTextRef.current = editorText;
 
   const dirty = workspaceFileEditorDirty(baseline, editorText);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useLayoutEffect(() => {
     if (reconnectDraft) reconnectDraft.current = dirty ? { baseline, editorText, pendingSave: pendingSave.current } : undefined;
   }, [baseline, dirty, editorText, reconnectDraft]);
@@ -184,7 +189,7 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
   }, [file.path, file.revision, file.text, onExternalConflict, onTextChange]);
 
   const save = useCallback(async (overwrite?: WorkspaceFileEditorBaseline): Promise<boolean> => {
-    if (saveDisabled || savingRef.current) return false;
+    if (!mounted.current || saveDisabled || savingRef.current) return false;
     const currentBaseline = overwrite ?? baselineRef.current;
     const currentText = editorTextRef.current;
     const draft = prepareWorkspaceFileSave(currentBaseline, currentText, pendingSave.current);
@@ -200,13 +205,17 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
       setSaveError(undefined);
       return true;
     }
+    const stillEditing = () => mounted.current && diskFileRef.current.path === draft.path;
     pendingSave.current = draft;
-    if (reconnectDraft) reconnectDraft.current = { baseline: baselineRef.current, editorText: currentText, pendingSave: draft };
+    if (reconnectDraft && (!reconnectDraft.current || reconnectDraft.current.baseline.path === draft.path)) {
+      reconnectDraft.current = { baseline: baselineRef.current, editorText: currentText, pendingSave: draft };
+    }
     savingRef.current = true;
     setSaving(true);
     setSaveError(undefined);
     try {
       const result = await onSave(draft);
+      if (!stillEditing()) return true;
       pendingSave.current = undefined;
       const saved = reconcileWorkspaceFileSaveSuccess(
         currentBaseline,
@@ -230,9 +239,10 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
       onTextChange?.(nextText, workspaceFileEditorDirty(next.baseline, nextText));
       return true;
     } catch (error) {
+      if (!stillEditing()) return false;
       if (error instanceof ConnectError && ![Code.Unavailable, Code.DeadlineExceeded, Code.Canceled, Code.Unknown, Code.NotFound].includes(error.code)) {
         pendingSave.current = undefined;
-        if (reconnectDraft?.current) reconnectDraft.current = { baseline: baselineRef.current, editorText: editorTextRef.current };
+        if (reconnectDraft?.current?.baseline.path === draft.path) reconnectDraft.current = { baseline: baselineRef.current, editorText: editorTextRef.current };
       }
       setSaveError(isWorkspaceFileStaleError(error)
         ? labels.externalChange
@@ -240,7 +250,7 @@ export const WorkspaceFileEditorPane = forwardRef<WorkspaceFileEditorPaneHandle,
       return false;
     } finally {
       savingRef.current = false;
-      setSaving(false);
+      if (stillEditing()) setSaving(false);
     }
   }, [labels.externalChange, labels.saveFailed, onSave, onTextChange, reconnectDraft, saveDisabled]);
 

@@ -22,11 +22,9 @@ impl InputDesktop {
     }
 
     /// Call only on the input thread, which must never own windows or hooks.
-    /// Returns true after a transition; callers discard the transition batch
-    /// so characters intended for the previous screen cannot reach a password
-    /// prompt or another user's desktop. The error is the Win32 status of the
-    /// call that failed, so a machine that cannot bind can be told apart in the
-    /// field without a debugger.
+    /// Once bound, true means a different desktop is active. The worker stays
+    /// on the original desktop until it releases its held input and exits.
+    /// On failure, return the Win32 status of the call that failed.
     pub fn bind(&mut self) -> Result<bool, u32> {
         unsafe {
             let next = OpenInputDesktop(
@@ -60,22 +58,18 @@ impl InputDesktop {
                 return Err(status);
             }
             name.truncate((needed as usize / 2).min(name.len()));
-            if !self.handle.is_null() && name == self.name {
+            if !self.handle.is_null() {
                 CloseDesktop(next);
-                return Ok(false);
+                return Ok(name != self.name);
             }
             if SetThreadDesktop(next) == 0 {
                 let status = GetLastError();
                 CloseDesktop(next);
                 return Err(status);
             }
-            let changed = !self.handle.is_null();
-            if changed {
-                CloseDesktop(self.handle);
-            }
             self.handle = next;
             self.name = name;
-            Ok(changed)
+            Ok(false)
         }
     }
 }
