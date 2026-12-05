@@ -75,7 +75,22 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     const joined = (await visitorApi.joinTaskShare({ operationId: randomUUID(), invitation, displayName: "Visitor" })).intent!.joined!;
     expect(joined.share?.sessionId).toBe(sessionId);
     expect((await sharing(home, sibling).listTaskShares({})).joined[0]?.joinId).toBe(joined.joinId);
+    const backendId = host.adapter().id, unrelatedBackend = "unrelated-fixture";
+    host.application.store.upsertBackend({ ...host.application.store.getBackend(backendId).descriptor, id: unrelatedBackend });
     const initial = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
+    expect(initial.server?.pairingEnabled).toBe(false);
+    expect(initial.backends.map(backend => backend.backendId)).toEqual([backendId]);
+    expect(initial.models.some(model => model.key?.modelId === "text")).toBe(true);
+    expect(initial.models.every(model => model.backendId === backendId)).toBe(true);
+    const catalog = await invoke<contract.ListBackendsResponse>(visitorApi, joined.joinId, contract.TaskShareMethod.LIST_BACKENDS, {});
+    expect(catalog.backends.map(backend => backend.backendId)).toEqual([backendId]);
+    const models = await invoke<contract.ListModelsResponse>(visitorApi, joined.joinId, contract.TaskShareMethod.LIST_MODELS, { backendId });
+    expect(models.models.map(model => model.key)).toEqual(initial.models.map(model => model.key));
+    for (const method of [contract.TaskShareMethod.GET_BACKEND, contract.TaskShareMethod.LIST_PROVIDERS, contract.TaskShareMethod.LIST_MODELS]) {
+      for (const id of [unrelatedBackend, "no-such-backend"]) {
+        await expect(invoke(visitorApi, joined.joinId, method, { backendId: id })).rejects.toMatchObject({ code: Code.PermissionDenied });
+      }
+    }
     host.application.store.appendEvent({ id: "private-command-result", backendId: host.adapter().id, targetId: host.targetId(), sessionId,
       generation: host.application.store.getSession(sessionId).descriptor.binding.generation, traceId: "private-command-result", emittedAt: Date.now(),
       payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private-command-result-text" }], backgroundCommandContinuation: true } });
@@ -90,7 +105,8 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     expect((await submit(owner.clients.operation, owner.connectionId, pinMutation(unrelatedId, true))).state).toBe(contract.OperationState.SUCCEEDED);
     expect((await submit(owner.clients.operation, owner.connectionId, pinMutation(sessionId, true))).state).toBe(contract.OperationState.SUCCEEDED);
     const pinned = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
-    expect(pinned.sessions[0]?.pinned).toBe(true);
+    expect((await owner.clients.session.getSession({ sessionId })).session?.pinned).toBe(true);
+    expect(pinned.sessions[0]?.pinned).toBe(false);
     expect((await submit(owner.clients.operation, owner.connectionId, pinMutation(unrelatedId, false))).state).toBe(contract.OperationState.SUCCEEDED);
     expect((await submit(owner.clients.operation, owner.connectionId, pinMutation(sessionId, false))).state).toBe(contract.OperationState.SUCCEEDED);
     const sparse = (await visitorApi.readJoinedTaskEvents({ joinId: joined.joinId, after: pinned.resumeCursor })).batch!;
@@ -112,6 +128,14 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     const generation = initial.sessions[0]!.nativeBinding!.runtimeGeneration;
     const control = (await owner.clients.queue.getQueueControl({ sessionId })).queueControl!;
     await submit(owner.clients.operation, owner.connectionId, pauseQueueMutation(control));
+    expect((await owner.clients.queue.getQueueControl({ sessionId })).queueControl?.pausedBy?.id).toBe(owner.connectionId);
+    const sharedPause = await invoke<contract.GetQueueControlResponse>(visitorApi, joined.joinId, contract.TaskShareMethod.GET_QUEUE_CONTROL, { sessionId });
+    expect(sharedPause.queueControl?.dispatchState).toBe(contract.QueueDispatchState.PAUSED);
+    expect(sharedPause.queueControl?.pausedBy).toBeUndefined();
+    const pauseEvents = (await visitorApi.readJoinedTaskEvents({ joinId: joined.joinId, after: empty.resumeCursor })).batch!.events;
+    const pause = pauseEvents.map(event => event.payload?.kind).find(kind => kind?.case === "queueControlChanged");
+    expect(pause?.case === "queueControlChanged" && pause.value.queueControl).toMatchObject({ dispatchState: contract.QueueDispatchState.PAUSED });
+    if (pause?.case === "queueControlChanged") expect(pause.value.queueControl?.pausedBy).toBeUndefined();
     const requestId = randomUUID(), mutation = sendInputMutation(sessionId, generation, "Guest draft");
     const parentTrace = "00-6c515db677934f10a3fcac9cc44cd816-c705d1261f7a4487-00";
     const retryTrace = "00-42e49c33f0bb4c1b914b478651273309-c4c4f6eb5e454ad8-00";
@@ -121,12 +145,16 @@ it("keeps two-node shared Task, authors, receipts, attachments and joined direct
     const lockToken = randomUUID();
     item = queueItemFrom(await guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(item, lockToken, true)));
     const edit = editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken);
+    const privateEdit = editQueuedInputMutation(item, "Edited guest draft", contract.QueueDeliveryMode.PROMPT, lockToken);
+    if (privateEdit.payload.case !== "editQueueItem" || !privateEdit.payload.value.input) throw new Error("Missing edit input");
+    privateEdit.payload.value.input.quotesEncoded = true;
+    await expect(guestSubmit(visitorApi, joined.joinId, privateEdit)).rejects.toMatchObject({ code: Code.PermissionDenied });
     const editId = randomUUID(), editReceipt = await guestSubmit(visitorApi, joined.joinId, edit, editId);
     item = queueItemFrom(editReceipt);
     await guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(item, lockToken, false));
     const ordinaryOperationId = randomUUID(), ordinaryItem = queueItemFrom(await submit(owner.clients.operation, owner.connectionId, sendInputMutation(sessionId, generation, "Owner pending"), ordinaryOperationId));
     await expect(invoke(visitorApi, joined.joinId, contract.TaskShareMethod.GET_OPERATION, { operationId: ordinaryOperationId }))
-      .rejects.toMatchObject({ code: Code.PermissionDenied });
+      .rejects.toMatchObject({ code: Code.NotFound });
     await expect(guestSubmit(visitorApi, joined.joinId, setQueueItemEditLockMutation(ordinaryItem, randomUUID(), true))).rejects.toMatchObject({ code: Code.PermissionDenied });
 
     const bytes = Buffer.from("Shared text attachment\n"), begin = (await visitorApi.transferJoinedTaskAttachment({ joinId: joined.joinId,

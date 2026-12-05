@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { create, fromBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { TaskShareStore, operationBodyHash, type OperationalStore, type TaskShareRecord, type TaskShareMemberRecord, type TaskShareActionReceipt } from "@joko/store";
@@ -7,6 +7,7 @@ import { fromProtoEventCursor, toProtoEventCursor, fromProtoInputContent } from 
 import type { TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { TaskSharingHostMedia } from "./task-sharing-host-media.js";
+import { sharedTaskOperationReceipt } from "./task-sharing-projection.js";
 import { isSharedInteractionVisible, isSharedQueueItemVisible, isSharedRunVisible, isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 export type { TaskShareLease, TaskSharingRuntimePort, PreparedTaskShareOperation } from "./task-sharing-host-types.js";
 
@@ -138,7 +139,10 @@ export class TaskSharingHost {
       memberGeneration: member.memberGeneration, credentialSha256Hex: hash(secret) };
     const scope = create(contract.TaskShareScopeSchema, { hostServerId: this.options.serverId, shareId: share.shareId,
       shareGeneration: BigInt(share.shareGeneration), sessionId: share.sessionId, memberId: member.memberId, memberGeneration: BigInt(member.memberGeneration) });
-    if (expected) contract.assertTaskShareScope(expected, this.publicShare(share), member.memberId, BigInt(member.memberGeneration));
+    if (expected) {
+      try { contract.assertTaskShareScope(expected, this.publicShare(share), member.memberId, BigInt(member.memberGeneration)); }
+      catch { throw denied("This task membership does not match the requested scope."); }
+    }
     const controller = new AbortController();
     const lease: TaskShareLease = { proof, scope, author: this.shares.author(proof), signal: controller.signal,
       assertCurrent: () => {
@@ -201,7 +205,7 @@ export class TaskSharingHost {
       }
       return { effect: operation.execute };
     });
-    if ("receipt" in prepared) return replay(prepared.receipt!);
+    if ("receipt" in prepared) return replay(prepared.receipt!, lease);
     if ("response" in prepared) { prepared.afterCommit?.(); lease.assertCurrent(); return prepared.response!; }
     let response: Uint8Array;
     try {
@@ -268,7 +272,9 @@ export class TaskSharingHost {
     this.options.authorizeShare?.(share.shareId, share.sessionId);
   }
   private invitation(value: string): contract.TaskShareInvitation {
-    const parsed = contract.parseTaskShareInvitation(value);
+    let parsed: contract.TaskShareInvitation;
+    try { parsed = contract.parseTaskShareInvitation(value); }
+    catch { throw new ConnectError("The shared task invitation is invalid.", Code.InvalidArgument); }
     if (parsed.hostServerId !== this.options.serverId || parsed.endpointPublicKey !== this.options.endpointPublicKey) throw denied("This invitation belongs to another Host.");
     return parsed;
   }
@@ -356,7 +362,7 @@ function safeGeneration(value: bigint): number {
   const result = Number(value); if (!Number.isSafeInteger(result) || result < 1) throw denied("The task sharing generation is invalid."); return result;
 }
 function denied(message: string): ConnectError { return new ConnectError(message, Code.PermissionDenied); }
-function replay(receipt: TaskShareActionReceipt): Uint8Array {
+function replay(receipt: TaskShareActionReceipt, lease: TaskShareLease): Uint8Array {
   if (receipt.status !== "completed" || receipt.responseHex === undefined) throw new ConnectError("The original shared-task operation is awaiting confirmation; it will not be replayed.", Code.FailedPrecondition);
-  return Buffer.from(receipt.responseHex, "hex");
+  return toBinary(contract.SubmitOperationResponseSchema, sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), receipt.operationId, lease));
 }

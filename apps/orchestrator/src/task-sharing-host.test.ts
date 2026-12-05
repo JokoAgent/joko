@@ -28,7 +28,7 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
     pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), ingestRoots: [directory], repository: new OperationalArtifactRepository(store) });
   await artifacts.initialize();
-  const prepare = vi.fn<TaskSharingRuntimePort["prepareOperation"]>(() => ({ kind: "transactional", commit: () => Uint8Array.of(1, 2) }));
+  const prepare = vi.fn<TaskSharingRuntimePort["prepareOperation"]>((_lease, request) => ({ kind: "transactional", commit: () => reply(request.operationId) }));
   const canShare = vi.fn<(sessionId: string) => boolean>(() => true);
   const runtime: TaskSharingRuntimePort = { canShare, snapshot: async lease => create(contract.SnapshotSchema, {
     scope: { kind: { case: "session", value: { sessionId: lease.scope.sessionId } } } }), read: async () => new Uint8Array(), prepareOperation: prepare,
@@ -44,6 +44,9 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
   return { store, artifacts, host, prepare, member, share, invitation, canShare };
 }
 const signal = () => new AbortController().signal;
+function reply(operationId: string): Uint8Array {
+  return toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: { operationId } }));
+}
 
 it("invalidates an existing invitation and guest lease when its task is no longer shareable", async () => {
   const f = await fixture(), guest = f.member("a");
@@ -109,6 +112,22 @@ it("binds a private invitation to this endpoint key before accepting its secret"
   expect(() => f.host.acceptJoin({ intentId: "substituted-pin", invitation: replaced,
     credentialSha256Hex: createHash("sha256").update("credential").digest("hex"), displayName: "Guest", homeServerId: "home", homeDeviceId: "device" })).toThrow();
   expect(f.host.get(f.share.shareId).members).toHaveLength(0);
+});
+it("returns the same public denial for absent, retired and mismatched invitations", async () => {
+  const f = await fixture();
+  const guest = createClient(contract.TaskSharingGuestService, createRouterTransport(router =>
+    router.service(contract.TaskSharingGuestService, createTaskSharingGuestConnectService(f.host))));
+  const link = contract.parseTaskShareInvitation(f.invitation);
+  const verify = async (invitation: string) => {
+    const refused = { code: Code.PermissionDenied, rawMessage: "The task invitation is no longer available." };
+    await expect(guest.inspectTaskShareInvitation({ invitation })).rejects.toMatchObject(refused);
+    await expect(guest.acceptTaskShareJoin({ invitation, intentId: "join", displayName: "Visitor", homeServerId: "home",
+      homeDeviceId: "device", credentialSha256Hex: "1".repeat(64) })).rejects.toMatchObject(refused);
+  };
+  await verify(contract.buildTaskShareInvitation({ ...link, shareId: "absent" }));
+  await verify(contract.buildTaskShareInvitation({ ...link, inviteSecret: "z".repeat(43) }));
+  f.host.end({ operationId: "end", shareId: f.share.shareId });
+  await verify(f.invitation);
 });
 it("does not let a task guest dispatch, resume, approve or switch through an owner remote Agent source", async () => {
   const f = await fixture(), guest = f.member("a");
@@ -191,14 +210,43 @@ it("omits the execution computer's private Lead origin from a guest Session and 
 });
 it("replays only an exact durable member receipt and denies it immediately after removal", async () => {
   const f = await fixture(), member = f.member("a"), request = operation("request");
-  expect(Array.from(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal()))).toEqual([1, 2]);
-  expect(Array.from(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal()))).toEqual([1, 2]);
+  expect(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).toEqual(reply("request"));
+  expect(await f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).toEqual(reply("request"));
   expect(f.prepare).toHaveBeenCalledTimes(1);
   expect(f.host.shares.getAuthorForOperation("request")).toEqual(member.lease.author);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
   expect(member.lease.signal.aborted).toBe(true);
   await expect(f.host.invoke(member.lease, contract.TaskShareMethod.SUBMIT_OPERATION, request, signal())).rejects.toThrow();
   expect(f.prepare).toHaveBeenCalledTimes(1);
+});
+it("projects historical v1 Session receipts on lookup and exact replay", async () => {
+  const f = await fixture(), { lease } = f.member("a"), operationId = "old-session-receipt", bytes = operation(operationId);
+  const original = toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: {
+    operationId, result: { payload: { case: "session", value: { sessionId: "session", displayName: "Original title", pinned: true,
+      localWorkspace: { path: "/owner/work" }, provisionalDraftId: "draft", taskTags: [{ name: "tag" }],
+      derivationOrigin: { sourceSessionId: "parent" }, automationOrigin: { scheduleId: "schedule" },
+      snooze: {}, location: { kind: { case: "sshHost", value: { hostId: "ssh", workspaceRootDisplay: "/remote/work" } } }
+    } } }
+  } }));
+  f.store.transaction(() => {
+    f.store.runOperation({ id: operationId, kind: "resumeSession", body: {} }, () => ({ accepted: true }));
+    f.host.shares.recordAuthor(operationId, lease.author);
+    f.host.shares.admit(lease.proof, operationId, bytes);
+    f.host.shares.settle(lease.proof, operationId, bytes, { status: "completed", responseHex: Buffer.from(original).toString("hex") });
+  });
+  const replay = fromBinary(contract.SubmitOperationResponseSchema,
+    await f.host.invoke(lease, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, signal()));
+  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const lookup = fromBinary(contract.GetOperationResponseSchema, await reads.read(lease, contract.TaskShareMethod.GET_OPERATION,
+    toBinary(contract.GetOperationRequestSchema, create(contract.GetOperationRequestSchema, { operationId })), signal()));
+  expect(lookup.operation).toEqual(replay.operation);
+  const result = replay.operation?.result?.payload;
+  expect(result?.case).toBe("session");
+  if (result?.case !== "session") throw new Error("Missing session receipt");
+  expect(result.value).toMatchObject({ displayName: "Original title", pinned: false, taskTags: [], provisionalDraftId: "",
+    location: { kind: { case: "serviceNode" } } });
+  for (const field of ["localWorkspace", "derivationOrigin", "automationOrigin", "snooze"] as const) expect(result.value[field]).toBeUndefined();
+  expect(f.prepare).not.toHaveBeenCalled();
 });
 it("replays an answered question only for its original member, request and operation", async () => {
   const f = await fixture(), member = f.member("a"), other = f.member("b");
@@ -214,12 +262,12 @@ it("replays an answered question only for its original member, request and opera
     } } } }));
   f.prepare.mockReturnValueOnce({ kind: "transactional", commit: store => {
     store.resolveInteraction(question.id, 1, { kind: "question", answers: { answer: { kind: "boolean", value: true } } }, "answer");
-    return Uint8Array.of(7);
+    return reply("answer");
   } });
   const method = contract.TaskShareMethod.SUBMIT_OPERATION;
-  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  expect(await f.host.invoke(member.lease, method, answer("answer", true), signal())).toEqual(reply("answer"));
   expect(f.store.getInteraction(question.id).status).toBe("resolved");
-  expect(Array.from(await f.host.invoke(member.lease, method, answer("answer", true), signal()))).toEqual([7]);
+  expect(await f.host.invoke(member.lease, method, answer("answer", true), signal())).toEqual(reply("answer"));
   await expect(f.host.invoke(other.lease, method, answer("answer", true), signal())).rejects.toThrow();
   await expect(f.host.invoke(member.lease, method, answer("answer", false), signal())).rejects.toThrow();
   await expect(f.host.invoke(member.lease, method, answer("new-answer", true), signal())).rejects.toThrow();
@@ -269,7 +317,7 @@ it("rolls failed synchronous admission back and never repeats an admitted unknow
 it("replays the completed native effect after the guest disconnects before receiving the reply", async () => {
   const f = await fixture(), member = f.member("a");
   const request = operation("disconnect-after-effect"), controller = new AbortController();
-  const result = Uint8Array.of(3, 4);
+  const result = reply("disconnect-after-effect");
   const execute = vi.fn(async () => {
     controller.abort(new Error("Guest disconnected"));
     return result;
@@ -347,6 +395,9 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   expect(Buffer.from((await f.host.transfer(member.lease, read, signal())).data).toString()).toBe("share");
   await expect(f.host.transfer(other.lease, read, signal())).rejects.toThrow(/does not belong/);
   const foreign = await f.artifacts.ingestBytes(Buffer.from("unrelated"), { fileName: "other.txt" });
+  for (const id of ["absent-attachment", foreign.id]) {
+    expect(() => f.host.media!.assertVisibleBlob(member.lease, id)).toThrow(expect.objectContaining({ code: Code.PermissionDenied }));
+  }
   await expect(f.host.transfer(member.lease, create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: foreign.id, maximumBytes: 5 } } }), signal())).rejects.toThrow(/does not belong/);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
   await expect(f.host.transfer(member.lease, read, signal())).rejects.toThrow();

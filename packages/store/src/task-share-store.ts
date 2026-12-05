@@ -1,5 +1,5 @@
 import { operationBodyHash } from "./serialization.js";
-import { StoreError } from "./errors.js";
+import { AuthorizationError, StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 
 const SCOPE = "task-sharing.host.v1";
@@ -46,7 +46,7 @@ export class TaskShareStore {
   active(shareId: string): TaskShareRecord {
     const share = this.get(shareId), session = this.store.getSession(share.sessionId).descriptor;
     if (share.status !== "active" || session.deletedAt !== undefined || session.archived
-      || session.createdAt !== share.sessionCreatedAt) throw new StoreError("Task sharing is unavailable.");
+      || session.createdAt !== share.sessionCreatedAt) throw new AuthorizationError("Task sharing is unavailable.");
     return share;
   }
   create(input: { readonly shareId: string; readonly sessionId: string; readonly invitationSha256Hex: string }): TaskShareRecord {

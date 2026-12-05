@@ -7,7 +7,7 @@ import { fromProtoInputContent } from "./proto-mapper.js";
 import { coreTurnOverrides, interactionDecisionSubmission, outcomeFromRecord, toProtoOperation,
   validatePreconditions, QUEUE_LOCK_TTL_MS, wakeQueueAfterLockExpiry, type ConnectServiceDependencies } from "./connect-services.js";
 import type { PreparedTaskShareOperation, TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
-import { minimizeSharedTaskOperation } from "./task-sharing-reads.js";
+import { minimizeSharedTaskOperation } from "./task-sharing-projection.js";
 import { isSharedInteractionVisible, isSharedRunVisible, isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 
 type Outcome = { readonly accepted: boolean; readonly resultCase?: "queueItem" | "queueControl" | "session" | "interaction";
