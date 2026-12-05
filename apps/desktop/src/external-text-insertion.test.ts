@@ -188,14 +188,13 @@ describe("captured external text insertion", () => {
 
   it("retries clipboard restoration while retaining the process-wide lease", async () => {
     const state = clipboardHarness();
-    const originalClear = state.clipboard.clear.bind(state.clipboard);
-    let clearAttempts = 0;
+    const beforeRestoration = deferred<void>();
+    let restoreAttempts = 0;
     const clipboard: ExternalClipboard = {
       ...state.clipboard,
-      clear: () => {
-        clearAttempts += 1;
-        if (clearAttempts < 3) throw new Error("clipboard temporarily unavailable");
-        originalClear();
+      write: data => {
+        if (data.text === "before" && ++restoreAttempts < 3) throw new Error("clipboard temporarily unavailable");
+        state.clipboard.write(data);
       }
     };
     const coordinator = new ExternalTextInsertionCoordinator();
@@ -203,13 +202,14 @@ describe("captured external text insertion", () => {
     const result = await coordinator.insertCaptured("private transcript", {
       clipboard,
       paste: async () => true,
-      delay: async () => undefined
+      delay: () => beforeRestoration.promise
     });
 
     expect(result.inserted).toBe(true);
     expect(coordinator.busy()).toBe(true);
+    beforeRestoration.resolve();
     await result.restored;
-    expect(clearAttempts).toBe(3);
+    expect(restoreAttempts).toBe(3);
     expect(state.text()).toBe("before");
     expect(coordinator.busy()).toBe(false);
   });

@@ -90,7 +90,8 @@ describe("Linux actual input receipt and held-state release", () => {
     vi.useFakeTimers();
     try {
       let released = false; const release = input.release().then(() => { released = true; });
-      await vi.advanceTimersByTimeAsync(1500); expect(first.process.kill).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(750); expect(first.process.kill).toHaveBeenNthCalledWith(1, "SIGTERM");
+      await vi.advanceTimersByTimeAsync(750); expect(first.process.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
       first.process.emit("exit", 0, null); await Promise.resolve(); expect(released).toBe(false);
       const replacement = input.start("hyprland:DP-2", new AbortController().signal); await vi.advanceTimersByTimeAsync(0);
       expect(deps.spawn).toHaveBeenCalledOnce(); first.stdout.write("ok\n"); first.process.emit("close", 0, null);

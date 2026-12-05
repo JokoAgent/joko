@@ -11,7 +11,7 @@ import { AndroidAutomationRuntime } from "./runtime.js";
 describe("AndroidAutomationRuntimeFactory", () => {
   it("applies owner settings without exposing runtime internals", async () => {
     const runner = functionalRunner(async (request) => {
-      if (request.arguments?.[0] === "version") return result("Android Debug Bridge 35");
+      if (request.arguments?.[0] === "version") return result("Android Debug Bridge version 1.0.41\nVersion 35.0.2");
       if (request.arguments?.[0] === "devices") {
         return result("List of devices attached\nserial2 device model:Pixel\n");
       }
@@ -90,7 +90,7 @@ describe("Android runtime activity state", () => {
     const states: string[] = [];
     const runner = functionalRunner(async (request) => {
       if (request.command === "adb") throw new Error("not found");
-      if (request.arguments?.[0] === "version") return result("Android Debug Bridge 36");
+      if (request.arguments?.[0] === "version") return result("Android Debug Bridge version 1.0.41\nVersion 36.0.0");
       if (request.arguments?.[0] === "devices") return result("List of devices attached\n");
       throw new Error("Unexpected command");
     });

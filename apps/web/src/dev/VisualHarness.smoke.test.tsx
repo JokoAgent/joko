@@ -134,14 +134,20 @@ describe("Visual harness smoke matrix", () => {
       .find((button) => !button.dataset.homeSuggestionId?.startsWith("extension:"));
     expect(suggestion).toBeDefined();
 
-    await act(async () => {
-      suggestion!.click();
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    const actions = new Set<string>();
+    const observer = new MutationObserver(records => {
+      for (const record of records) if (record.oldValue !== null) actions.add(record.oldValue);
+      const current = document.documentElement.dataset.harnessLastAction;
+      if (current !== undefined) actions.add(current);
     });
-    await vi.waitFor(() => expect(container.querySelector("[data-session-id='session-100']")).not.toBeNull());
-    expect(container.querySelector("h1")?.textContent).not.toBe("New task");
-    await vi.waitFor(() => expect(document.documentElement.dataset.harnessLastAction).toMatch(/^send:session-100:prompt/u));
-    expect(container.querySelector(".full-state__error")).toBeNull();
+    observer.observe(document.documentElement, { attributeFilter: ["data-harness-last-action"], attributeOldValue: true });
+    try {
+      await act(async () => suggestion!.click());
+      await vi.waitFor(() => expect(container.querySelector("[data-session-id='session-100']")).not.toBeNull());
+      expect(container.querySelector("h1")?.textContent).not.toBe("New task");
+      await vi.waitFor(() => expect(actions).toContain("send:session-100:prompt"));
+      expect(container.querySelector(".full-state__error")).toBeNull();
+    } finally { observer.disconnect(); }
   }, 10_000);
 });
 

@@ -9,6 +9,36 @@ import { initialConnectionEntries, activateConnectionEntry } from '@joko/connect
 
 afterEach(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(window, 'jokoDesktop'); });
 
+function connectionDatabase(stores: Map<string, Map<IDBValidKey, unknown>> = new Map()): IDBDatabase {
+  vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+  const request = <T>(result: T) => {
+    const operation = { result, onsuccess: null as (() => void) | null };
+    queueMicrotask(() => operation.onsuccess?.());
+    return operation;
+  };
+  return { transaction: () => {
+    const transaction = { oncomplete: null as (() => void) | null, objectStore: (name: string) => {
+      let records = stores.get(name);
+      if (records === undefined) { records = new Map(); stores.set(name, records); }
+      const store = records;
+      return {
+        get: (key: IDBValidKey) => request(store.get(key)),
+        getAll: () => request([...store.values()]),
+        put: (value: unknown, key: IDBValidKey) => store.set(key, value),
+        delete: (key: IDBValidKey | { lower: string; upper: string }) => {
+          if (typeof key === "object" && "lower" in key) {
+            for (const candidate of store.keys()) {
+              if (typeof candidate === "string" && candidate >= key.lower && candidate <= key.upper) store.delete(candidate);
+            }
+          } else store.delete(key);
+        }
+      };
+    } };
+    setTimeout(() => transaction.oncomplete?.(), 0);
+    return transaction;
+  } } as unknown as IDBDatabase;
+}
+
 it('reads a managed bootstrap credential only for the current Desktop service identity before a profile is saved', async () => {
   const connection = { profileId: 'managed-bootstrap', deviceId: 'desktop-device', serverId: 'managed-node',
     name: 'Local Joko', origin: 'http://127.0.0.1:4318', endpointPublicKey: `ed25519:${'7'.repeat(64)}` };
@@ -41,14 +71,7 @@ it('reads a managed bootstrap credential only for the current Desktop service id
 it('reopens prepared entrances privately and releases a credential only within the same node and device owner', async () => {
   vi.stubGlobal('crypto', webcrypto); vi.stubGlobal('isSecureContext', true);
   const stores = new Map<string, Map<IDBValidKey, unknown>>();
-  const database = { transaction: () => {
-    const transaction = { oncomplete: null as (() => void) | null, objectStore: (name: string) => {
-      let records = stores.get(name); if (!records) { records = new Map(); stores.set(name, records); }
-      return { get: (id: IDBValidKey) => { const request = { result: records!.get(id), onsuccess: null as (() => void) | null };
-        queueMicrotask(() => request.onsuccess?.()); return request; },
-      put: (value: unknown, id: IDBValidKey) => records!.set(id, value), delete: (id: IDBValidKey) => records!.delete(id) };
-    } }; setTimeout(() => transaction.oncomplete?.(), 0); return transaction;
-  } } as unknown as IDBDatabase;
+  const database = connectionDatabase(stores);
   const profile: ConnectionProfile = { id: 'one-node', serverId: 'node', deviceId: 'device', name: 'Node', origin: 'https://home.example', endpointPublicKey: `ed25519:${'a'.repeat(64)}` };
   const owner = { ...profile, profileId: profile.id, endpointPublicKey: profile.endpointPublicKey! };
   const initial = initialConnectionEntries(owner, profile);
@@ -64,7 +87,7 @@ it('reopens prepared entrances privately and releases a credential only within t
   expect(await reopened.readAuthKey({ ...profile, origin: 'https://away.example', transportKind: 'tailcat' })).toBe('original-device-credential');
   await expect(reopened.readAuthKey({ ...profile, origin: 'https://uninvited.example' })).resolves.toBeUndefined();
   await expect(reopened.readAuthKey({ ...profile, deviceId: 'other-device' })).resolves.toBeUndefined();
-  await expect(reopened.readConnectionEntries({ ...profile, endpointPublicKey: `ed25519:${'c'.repeat(64)}` })).rejects.toThrow();
+  await expect(reopened.readConnectionEntries({ ...profile, endpointPublicKey: `ed25519:${'c'.repeat(64)}` })).resolves.toBeUndefined();
   await reopened.deleteAuthKey(profile.id);
   expect(await reopened.readConnectionEntries(profile)).toBeUndefined();
 });
@@ -98,18 +121,13 @@ it.each(['tailcat', 'http-connect'] as const)('stores %s locators privately and 
   const locator = kind === 'tailcat' ? { kind: 'tailcat', address: 'tcPrivate-address-psk', endpointId: `nodekey:${'8'.repeat(64)}`, port: 4318 } as const
     : { kind: 'http-connect', proxyOrigin: 'https://private-proxy.example:8443', authority: `desktop-${kind}-storage.example:443` } as const;
   rememberEndpointTransport(profile.origin, profile.endpointPublicKey!, locator);
-  const secrets = new Map<string, string>(), records = new Map<string, unknown>(), read = vi.fn(async (id: string) => secrets.get(id));
+  const secrets = new Map<string, string>(), records = new Map<IDBValidKey, unknown>(), read = vi.fn(async (id: string) => secrets.get(id));
   vi.stubGlobal('crypto', webcrypto);
   Object.defineProperty(window, 'jokoDesktop', { configurable: true, value: { credentials: {
     set: async (id: string, value: string) => { secrets.set(id, value); }, get: read,
     delete: async (id: string) => { secrets.delete(id); }
   } } });
-  const database = { transaction: () => {
-    const transaction = { oncomplete: null as (() => void) | null, objectStore: () => ({
-      put: (value: unknown, id: string) => records.set(id, value), delete: (id: string) => records.delete(id)
-    }) };
-    setTimeout(() => transaction.oncomplete?.(), 0); return transaction;
-  } } as unknown as IDBDatabase;
+  const database = connectionDatabase(new Map([["profiles", records]]));
   const page = Reflect.construct(LocalState as unknown as Function, [database]) as LocalState;
   await page.saveProfile(profile, 'business-auth-key');
   expect(JSON.stringify([...records])).not.toContain(locator.kind === 'tailcat' ? locator.address : locator.proxyOrigin);
@@ -139,20 +157,7 @@ describe("credentials in a restricted LAN HTTP Web page", () => {
     vi.stubGlobal("isSecureContext", false);
     // Even a present subtle implementation cannot make an HTTP page trusted.
     vi.stubGlobal("crypto", { subtle: { encrypt, decrypt, generateKey } });
-    const database = { transaction: () => {
-      const transaction = { error: null, oncomplete: null as (() => void) | null,
-        objectStore: (name: string) => {
-          const records = stores.get(name);
-          if (!records) throw new Error(`Unexpected credential store: ${name}`);
-          return { get: (key: IDBValidKey) => {
-            const request = { result: records.get(key), onsuccess: null as (() => void) | null };
-            queueMicrotask(() => request.onsuccess?.()); return request;
-          }, put: (value: unknown, key: IDBValidKey) => records.set(key, value), delete: (key: IDBValidKey) => records.delete(key) };
-        }
-      };
-      setTimeout(() => transaction.oncomplete?.(), 0);
-      return transaction;
-    } } as unknown as IDBDatabase;
+    const database = connectionDatabase(stores);
     const page = Reflect.construct(LocalState as unknown as Function, [database]) as LocalState;
     await page.saveProfile(profile, secret);
     expect(await page.readAuthKey(profile)).toBe(secret);

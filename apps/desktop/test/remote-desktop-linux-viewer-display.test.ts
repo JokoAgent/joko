@@ -129,10 +129,11 @@ describe("Linux temporary viewer mirror", () => {
     expect(f.child.kill).not.toHaveBeenCalled();
   });
 
-  it("keeps failed or timed-out cleanup owed and uses only SIGTERM until exact restoration succeeds", async () => {
+  it("waits for the exact mirror to close and restore geometry after the native stop deadline", async () => {
     vi.useFakeTimers(); const f = await create();
     const restoring = f.handle.restore(() => true); const failure = expect(restoring).rejects.toThrowError("REMOTE_DESKTOP_VIEWER_DISPLAY_UNAVAILABLE");
-    await vi.advanceTimersByTimeAsync(12_000); await failure; expect(f.child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    await vi.advanceTimersByTimeAsync(12_000); expect(f.child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    await vi.advanceTimersByTimeAsync(10_001); await failure; expect(f.child.kill).toHaveBeenNthCalledWith(2, "SIGKILL");
     await expect(createDesktopRemoteDesktopLinuxViewerDisplay("hyprland:DP-1", () => true, vi.fn(), undefined, f.runtime))
       .rejects.toThrowError("REMOTE_DESKTOP_DISPLAY_BUSY");
     f.state.monitors = [{ ...original, width: 1280 }]; f.close();

@@ -10,6 +10,7 @@ const binding = readFileSync(new URL(
   "modules/joko-remote-presentation/src/index.ts",
   project
 ), "utf8");
+const audioSession = readFileSync(new URL("modules/joko-partner-audio/ios/JokoAudioSession.swift", project), "utf8");
 const plugin = readFileSync(new URL("with-joko-remote-desktop-presentation.cjs", project), "utf8");
 const app = JSON.parse(readFileSync(new URL("app.json", project), "utf8")).expo;
 
@@ -18,11 +19,14 @@ describe("native Remote Desktop presentation boundary", () => {
     expect(binding).toContain("playback?(enabled: boolean)");
     expect(swift).toContain("import AVFoundation");
     expect(swift).toContain('AsyncFunction("playback")');
-    expect(swift).toContain("self.previousAudio == nil");
+    expect(swift).toContain("guard self.audioLease == nil else { return }");
+    expect(swift).toContain("self.audioLease = try JokoAudioSession.acquire(replacing: nil)");
     expect(swift).toContain(".playback, mode: .moviePlayback, options: [.mixWithOthers]");
-    expect(swift).toContain("session.category == .playback && session.mode == .moviePlayback");
-    expect(swift).toContain("session.categoryOptions == [.mixWithOthers]");
-    expect(swift).toContain(".notifyOthersOnDeactivation");
+    expect(swift).toContain("JokoAudioSession.release(audioLease)");
+    expect(audioSession).toContain("current.lease == lease");
+    expect(audioSession).toContain("Configuration(session) == current.installed");
+    expect(audioSession).toContain(".notifyOthersOnDeactivation");
+    expect(audioSession).toContain("current.previous.restore(session)");
   });
 
   it("adds only the PiP audio background mode and keeps Expo audio foreground-only", () => {

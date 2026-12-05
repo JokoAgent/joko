@@ -155,7 +155,7 @@ async function render(methods: Partial<AppController>): Promise<HTMLDivElement> 
   const root = createRoot(container);
   roots.push(root);
   await act(async () => root.render(<TaskHistoryMaintenanceCard
-    controller={methods as AppController}
+    controller={{ state: { connectionGeneration: 1 }, ...methods } as AppController}
     t={(key, values) => translate("en", key, values)}
   />));
   return container;
