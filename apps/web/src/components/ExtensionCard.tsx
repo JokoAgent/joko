@@ -12,7 +12,7 @@ import type { TaskModelGroupsApi } from "../provider-group-settings.js";
 import { dialogueBackends, resolveNewSessionExecutionOptions } from "./new-session-options.js";
 import { ModelPicker } from "./ModelPicker.js";
 import type { Translator } from "./types.js";
-import { Button, Modal, SelectControl, Spinner } from "./ui.js";
+import { Button, Modal, Spinner } from "./ui.js";
 import { ExtensionCardForm } from "./ExtensionCardForm.js";
 import "./extension-card.css";
 import { ExtensionMailLinkContext } from "./ExtensionMailReader.js";
@@ -168,14 +168,14 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
     finally { authorizationOperation.current = undefined; if (!lifetime.current.signal.aborted) setBusy(false); }
   };
-  const commitGroup = async (groupId: string, currentModel?: AppDefaultModelRouteValue) => {
+  const commitGroup = async (groupId: string) => {
     if (!activePicker || !groupApi || !pickerGroups?.groups.some(group => group.groupId === groupId)) return;
     const group = { groupId, expectedRevision: pickerGroups.revision };
-    const preview = currentModel ? undefined : await groupApi.preview({ ...group, hasImages: false }, lifetime.current.signal);
+    const preview = await groupApi.preview({ ...group, hasImages: false }, lifetime.current.signal);
     if (pickerRef.current !== activePicker || actions.taskModels?.() !== groupApi || lifetime.current.signal.aborted) return;
     const source = preview?.selected?.source;
-    const model = currentModel ?? (source && preview?.selected?.available ? { backendId: source.backendId, providerId: source.providerId,
-      modelId: source.modelId, effort: preview.effortId, fastMode: false } : undefined);
+    const model = source && preview?.selected?.available ? { backendId: source.backendId, providerId: source.providerId,
+      modelId: source.modelId, effort: preview.effortId, fastMode: false } : undefined;
     if (!model) throw new Error("The card model group has no available model.");
     setPicker(undefined); await act(activePicker.actionId, "", { picker: activePicker, model, group });
   };
@@ -235,12 +235,6 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     {preview && api && <ExtensionCardMediaPreview key={preview.uri} api={api} sessionId={card.sessionId} cardId={card.cardId} initial={preview.uri} sources={preview.gallery} initialIndex={preview.index} ownerKey={actions.ownerKey} t={t} onClose={() => setPreview(undefined)} />}
     {activePicker && <Modal open title={t("controls.model")} size="small" showClose closeLabel={t("common.close")} onClose={() => setPicker(undefined)}>
       {activePicker.clearAction && <Button onClick={() => { setPicker(undefined); void act(activePicker.clearAction!.id, "", { picker: activePicker }); }}>{activePicker.clearAction.label}</Button>}
-      {activePicker.current && pickerGroups && pickerGroups.groups.length > 0 && <label className="field">{t("extensionCards.attachModelGroup")}
-        <SelectControl value="" onChange={event => { if (event.currentTarget.value) void commitGroup(event.currentTarget.value, activePicker.current).catch(() => { if (!lifetime.current.signal.aborted) setFailed(true); }); }}>
-          <option value="" disabled>{t("modelGroups.title")}</option>
-          {pickerGroups.groups.map(group => <option key={group.groupId} value={group.groupId}>{group.name}</option>)}
-        </SelectControl>
-      </label>}
       <ModelPicker models={actions.models?.() ?? []} ownerId={actions.modelOwnerId} value={activePicker.current} t={t} allowDefault={false}
         taskGroups={pickerGroups ? { choices: pickerGroups.groups.map(group => ({ id: group.groupId, name: group.name })),
           selectedId: activePicker.current?.modelGroup, select: id => commitGroup(id) } : undefined}

@@ -52,5 +52,13 @@ export function readExtensionCardModelPickers(html: string): Map<string, Extensi
     }
   };
   visit(parseFragment(html));
+  const clearCounts = new Map<string, number>();
+  for (const { clearAction } of pickers.values()) {
+    if (clearAction) clearCounts.set(clearAction.id, (clearCounts.get(clearAction.id) ?? 0) + 1);
+  }
+  for (const [id, picker] of pickers) {
+    const { clearAction, ...selection } = picker;
+    if (clearAction && (pickers.has(clearAction.id) || clearCounts.get(clearAction.id) !== 1)) pickers.set(id, selection);
+  }
   return pickers;
 }

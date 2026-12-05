@@ -192,13 +192,16 @@ export class ExtensionCardsManager {
     const mail = readMailCard(scope.html), attachment = Boolean(!input.change && mail && !mail.supersededBy && ["draft", "syncing", "error"].includes(mail.state)
       && mail.fields.some(field => field.kind === "mail-attachments") && ["attach", "image"].some(action => input.actionId === `mail:${action}:${mail.key}`));
     const pickers = readExtensionCardModelPickers(scope.html);
-    const clear = [...pickers.values()].find(picker => picker.clearAction?.id === input.actionId);
+    const picker = pickers.get(input.actionId);
+    const clear = [...pickers.values()].find(declaration => declaration.clearAction?.id === input.actionId);
+    const modelAction = picker ?? clear;
     const modelSelection = parseExtensionCardModelSelection(input.modelSelection);
     if (modelSelection?.modelGroup !== undefined || input.modelGroup && (!modelSelection || input.modelGroup.hasImages || !validTaskModelGroupRevision(input.modelGroup.groupId, input.modelGroup.expectedRevision)
       || !parseExtensionCardModelSelection({ ...modelSelection, modelGroup: input.modelGroup.groupId }))) return false;
-    if (input.modelSelection !== undefined && (!modelSelection || !pickers.has(input.actionId) || !this.options.captureModelSelection || !connectionId)) return false;
-    if ((modelSelection || clear) && (input.change || input.prompt || hasValues || input.uploadId)) return false;
-    if (!(input.change ? declarations.changes : declarations.actions).has(input.actionId) && !attachment && !clear) return false;
+    if (Boolean(picker) !== (input.modelSelection !== undefined)) return false;
+    if (picker && (!modelSelection || !this.options.captureModelSelection || !connectionId)) return false;
+    if (modelAction && (input.change || input.prompt || hasValues || input.uploadId)) return false;
+    if (!(input.change ? declarations.changes : declarations.actions).has(input.actionId) && !attachment && !modelAction) return false;
     if (Boolean(input.uploadId) !== attachment || attachment && (!this.options.media || !hasValues || !connectionId || input.prompt)) return false;
     if (input.prompt && !declarations.prompts.has(input.actionId)) return false;
     const actionKey = `${scope.callId}\0${input.actionId}`;
@@ -218,9 +221,9 @@ export class ExtensionCardsManager {
       const beforeDelivery = () => {
         assertCurrent();
         const latest = this.#read(input.sessionId, input.cardId).row;
-        if (modelSelection || clear) {
+        if (modelAction) {
           const currentPickers = readExtensionCardModelPickers(latest.html);
-          if (modelSelection ? !currentPickers.has(input.actionId) : currentPickers.get(clear!.actionId)?.clearAction?.id !== input.actionId) {
+          if (JSON.stringify(currentPickers.get(modelAction.actionId)) !== JSON.stringify(modelAction)) {
             throw new Error("Extension card model action changed.");
           }
         } else if (latest.html !== scope.html) throw new Error("Extension card action changed before delivery.");
@@ -317,7 +320,7 @@ function cardDeclarations(html: string): { actions: Set<string>; changes: Set<st
   for (const element of elements(parseFragment(html))) {
     const attrs = Object.fromEntries(element.attrs.map(attr => [attr.name, attr.value]));
     if (Object.hasOwn(attrs, "disabled")) continue;
-    if (attrs["data-joko-action"]) {
+    if (attrs["data-joko-action"] && !Object.hasOwn(attrs, "data-joko-model-select")) {
       result.actions.add(attrs["data-joko-action"]);
       if (Object.hasOwn(attrs, "data-joko-prompt")) result.prompts.add(attrs["data-joko-action"]);
     }
