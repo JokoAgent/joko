@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, createRouterTransport, type HandlerContext } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OperationalStore, PartnerStore, PartnerRoutineStore, partnerHomeDirectoryName } from "@joko/store";
+import { OperationalStore, PartnerStore, PartnerRoutineStore, TaskShareStore, partnerHomeDirectoryName } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { createPartnerImportApi, PartnerImportService, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportEditor, PartnerImportReceipts,
   PartnerImportStatus, StartPartnerImportRequestSchema, GetPartnerImportStatusRequestSchema,
@@ -168,6 +168,22 @@ describe("native import service and owning effects", () => {
       expect(await runtime.callTool("setup_status", {}, signal, callContext(canonical))).toMatchObject({ isError: true,
         content: [{ text: "IMPORT_OWNER_CHANGED" }] });
     } finally { remote.mockRestore(); }
+    expect(runtime.ownerOnlyInSharedTask).toBe(true);
+    expect(await runtime.callTool("setup_status", {}, signal, callContext(canonical))).toMatchObject({ isError: false });
+    const operationId = "shared-turn", sessionId = canonical.id;
+    f.store.runOperation({ id: operationId, kind: "sendInput", body: { sessionId } }, () => {
+      f.store.createRun({ id: "shared-run", sessionId, source: "user", state: "queued", createdAt: 1 });
+      f.store.createAttempt({ id: "shared-attempt", runId: "shared-run", ordinal: 1, generation: canonical.binding.generation, startedAt: 1 });
+      f.store.enqueueQueueItem({ id: "shared-item", sessionId, runId: "shared-run", attemptId: "shared-attempt", operationId,
+        disposition: "prompt", body: { text: "Hello", disposition: "prompt", images: [], files: [], mentions: [] } });
+      new TaskShareStore(f.store).recordAuthor(operationId, { shareId: "share", sessionId, shareGeneration: 1, memberId: "guest",
+        memberGeneration: 1, displayName: "Participant" });
+      expect(f.store.claimNextQueueItem({ sessionId, backendInstanceGeneration: f.store.getBackend(canonical.backendId).descriptor.instanceGeneration })?.id).toBe("shared-item");
+    });
+    const read = vi.spyOn(f.storage.environment, "read");
+    expect(await runtime.callTool("setup_status", {}, signal, callContext(canonical))).toMatchObject({ isError: true, content: [{ text: "IMPORT_OWNER_CHANGED" }] });
+    expect(read).not.toHaveBeenCalled();
+    await expect(f.host.authorizeNativeBridgeTool(sessionId, "joko_contacts", "list_tools", {}, signal, true)).rejects.toThrow("task owner");
   }, 20_000);
 
   it.skipIf(process.platform !== "win32")("runs an imported command with a quoted executable path and arguments on Windows", async () => {

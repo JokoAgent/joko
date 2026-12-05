@@ -18893,13 +18893,7 @@ export class SessionHost {
     let revision = authority?.capture();
     const guard = () => {
       signal.throwIfAborted(); authority?.assertCurrent(revision);
-      if (ownerOnly) {
-        const shares = new TaskShareStore(this.#store);
-        const admitted = this.#store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"], limit: 500 });
-        if (admitted.some(item => shares.getAuthorForOperation(item.operationId)?.sessionId === sessionId)) {
-          throw new AuthorizationError("This tool requires the task owner.");
-        }
-      }
+      if (ownerOnly && this.#store.hasAdmittedTaskGuestInput(sessionId)) throw new AuthorizationError("This tool requires the task owner.");
       memoryMaintenance?.assertCurrent();
       if (messageQueue) {
         if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');

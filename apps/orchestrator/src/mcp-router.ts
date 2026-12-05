@@ -1371,7 +1371,11 @@ export class McpRouter {
     if (input.serverId === CONTACT_TOOL_PROVIDER_ID && contactsToolEffect(input.toolName, input.arguments) !== "read"
       && this.#nativeToolAdmission === undefined) throw new Error("The Contacts approval owner is unavailable.");
     const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal, ownerOnly);
-    const assertDelegated = () => { input.assertCallerCurrent?.(); admission?.assertCurrent(); };
+    const assertDelegated = () => {
+      input.assertCallerCurrent?.(); admission?.assertCurrent();
+      if (ownerOnly && !admission && this.#store.hasAdmittedTaskGuestInput(input.sessionId))
+        throw new Error("This tool requires the task owner.");
+    };
     assertDelegated?.();
     let appCapture: McpAppCapture | undefined;
     let modelTask: CreateTaskResult | undefined;

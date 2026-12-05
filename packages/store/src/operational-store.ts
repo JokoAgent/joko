@@ -10694,6 +10694,16 @@ export class OperationalStore {
     return numberValue(row["count"]);
   }
 
+  hasAdmittedTaskGuestInput(sessionId: string): boolean {
+    this.assertOpen();
+    const filter = queueItemSqlFilter({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"] });
+    return this.database.prepare(`
+      SELECT 1 FROM queue_items item
+      JOIN settings author ON author.scope_type = 'service' AND author.scope_id = ? AND author.key = 'author:' || item.operation_id
+      ${filter.where} AND json_extract(author.value_json, '$.sessionId') = item.session_id LIMIT 1
+    `).get(TaskShareStore.hostScope, ...filter.params) !== undefined;
+  }
+
   hasPairedWorkerReport(leadSessionId: string, workerId: string, assignmentOperationId: string): boolean {
     this.assertOpen();
     return this.database.prepare(`
