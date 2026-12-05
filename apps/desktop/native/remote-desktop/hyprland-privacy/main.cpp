@@ -356,19 +356,26 @@ static void axis(CInputManager *self, IPointer::SAxisEvent event,
                                                                  pointer);
 }
 static void motion(CInputManager *self, IPointer::SMotionEvent event) {
-  if (active() && ((!event.device || !event.device->isVirtual())
-                       ? gate.phase != PrivacyGate::Confirming
-                       : gate.phase != PrivacyGate::Active))
-    return;
+  if (active()) {
+    if (!event.device || !event.device->isVirtual()) {
+      if (gate.phase == PrivacyGate::Confirming) Pointer::mgr()->move(event.delta);
+      return;
+    }
+    if (gate.phase != PrivacyGate::Active) return;
+  }
   reinterpret_cast<void (*)(CInputManager *, IPointer::SMotionEvent)>(
       moveHook->m_original)(self, event);
 }
 static void warp(CInputManager *self, IPointer::SMotionAbsoluteEvent event) {
   auto pointer = dynamicPointerCast<IPointer>(event.device);
-  if (active() && ((!pointer || !pointer->isVirtual())
-                       ? gate.phase != PrivacyGate::Confirming
-                       : gate.phase != PrivacyGate::Active))
-    return;
+  if (active()) {
+    if (!pointer || !pointer->isVirtual()) {
+      if (gate.phase == PrivacyGate::Confirming && event.device)
+        Pointer::mgr()->warpAbsolute(event.absolute, event.device);
+      return;
+    }
+    if (gate.phase != PrivacyGate::Active) return;
+  }
   reinterpret_cast<void (*)(CInputManager *, IPointer::SMotionAbsoluteEvent)>(
       warpHook->m_original)(self, event);
 }
@@ -594,9 +601,21 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         if (!event.device || event.device->isVirtual())
           return;
         if (gate.phase == PrivacyGate::Confirming) {
-          for (const auto &monitor : State::monitorState()->allMonitors())
-            if (monitor->m_name == event.device->m_boundOutput)
-              clickDialog(monitor, event.pos * monitor->m_transformedSize);
+          PHLMONITOR selected;
+          auto point = Pointer::mgr()->position();
+          for (const auto &monitor : State::monitorState()->allMonitors()) {
+            if (!monitor->enabled() || !physicalOutput(monitor)) continue;
+            if (!event.device->m_boundOutput.empty()) {
+              if (monitor->m_name == event.device->m_boundOutput) { selected = monitor; break; }
+              continue;
+            }
+            if (!selected) selected = monitor;
+            const auto local = point - monitor->m_position;
+            if (local.x >= 0 && local.y >= 0 && local.x < monitor->m_size.x && local.y < monitor->m_size.y) {
+              selected = monitor; break;
+            }
+          }
+          if (selected) clickDialog(selected, event.pos * selected->m_transformedSize);
         } else
           consume(true, 4096, false, true);
       }));

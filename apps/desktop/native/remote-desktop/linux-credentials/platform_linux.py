@@ -111,6 +111,8 @@ def lockers():
         if not entry.name.isdecimal():
             continue
         try:
+            if entry.stat().st_uid != os.getuid():
+                continue
             if (entry / "comm").read_text().strip() == "hyprlock":
                 matches.append(locker_identity(int(entry.name)))
         except (FileNotFoundError, PermissionError, ProcessLookupError):

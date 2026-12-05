@@ -83,8 +83,9 @@ class LinuxViewerDisplay implements DesktopRemoteDesktopLinuxViewerDisplayHandle
 
   async start(): Promise<void> {
     await this.#proof(this.#initialCurrent);
-    const monitors = await this.#runtime.monitors(this.#signal);
+    const monitors = await this.#runtime.monitors(this.#signal, true);
     await this.#proof(this.#initialCurrent);
+    if (monitors.some(monitor => monitor.name.startsWith("JokoRemote-"))) throw new Error("REMOTE_DESKTOP_DISPLAY_BUSY");
     const original = this.#sourceId === "wayland-portal" && monitors.length === 1 ? monitors[0]
       : monitors.find(monitor => `hyprland:${monitor.name}` === this.#sourceId);
     if (original === undefined || original.name.startsWith("JokoRemote-")) throw unavailable();
@@ -97,6 +98,7 @@ class LinuxViewerDisplay implements DesktopRemoteDesktopLinuxViewerDisplayHandle
     const child = this.#runtime.spawn(PYTHON, ["-I", "-u", script, original.name, this.#id!.slice(9)]); this.#child = child;
     this.#close = new Promise(resolve => child.once("close", code => {
       this.#actualClosed = true; clearInterval(this.#heartbeat); clearTimeout(this.#termination);
+      if (active === this) active = undefined;
       this.#signal.removeEventListener("abort", this.#aborted);
       this.#rejectPending?.(); if (!this.#disposed) this.#fail(); resolve(code);
     }));
@@ -181,7 +183,7 @@ class LinuxViewerDisplay implements DesktopRemoteDesktopLinuxViewerDisplayHandle
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const code = await Promise.race([this.#close, new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(unavailable()), 12_000);
+        timer = setTimeout(() => reject(unavailable()), 22_000);
       })]);
       await this.#proof(current, true);
       if (!this.#actualClosed || code !== 0 || this.#original === undefined) throw unavailable();
@@ -193,7 +195,7 @@ class LinuxViewerDisplay implements DesktopRemoteDesktopLinuxViewerDisplayHandle
       const actual = linuxRemoteDesktopDisplay(source ?? this.#original);
       const original = linuxRemoteDesktopDisplay(this.#original);
       if (source !== undefined && (actual.width !== original.width || actual.height !== original.height
-        || source.x !== this.#original.x || source.y !== this.#original.y || source.scale !== this.#original.scale
+        || source.scale !== this.#original.scale
         || source.transform !== this.#original.transform)) throw unavailable();
       if (active === this) active = undefined;
       this.#id = undefined;
@@ -208,7 +210,14 @@ class LinuxViewerDisplay implements DesktopRemoteDesktopLinuxViewerDisplayHandle
     const child = this.#child;
     if (child === undefined || this.#actualClosed) return;
     try { child.stdin.end(); } catch { /* SIGTERM also executes the same restoration finally block. */ }
-    this.#termination = setTimeout(() => { if (!this.#actualClosed) { try { child.kill("SIGTERM"); } catch { /* Restore remains owed. */ } } }, 10_000);
+    this.#termination = setTimeout(() => {
+      if (this.#actualClosed) return;
+      try { child.kill("SIGTERM"); } catch { /* The lease still owns the child until close. */ }
+      this.#termination = setTimeout(() => {
+        if (!this.#actualClosed) { try { child.kill("SIGKILL"); } catch { /* Closure remains authoritative. */ } }
+      }, 10_000);
+      this.#termination.unref?.();
+    }, 10_000);
     this.#termination.unref?.();
   }
   #fail(): void {

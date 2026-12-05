@@ -519,7 +519,8 @@ final class MenubarStore: ObservableObject {
     guard let view else { return [] }
     guard let draft = draftOrder else { return view.manage }
     let byId = Dictionary(uniqueKeysWithValues: view.manage.map { ($0.id, $0) })
-    return draft.compactMap { byId[$0] }
+    let ordered = Set(draft)
+    return draft.compactMap { byId[$0] } + view.manage.filter { !ordered.contains($0.id) }
   }
 
   /// Live reorder while dragging: the dragged row takes the slot of the row it enters, so
@@ -2484,7 +2485,7 @@ struct UsageChart: View {
             .onContinuousHover { phase in
               switch phase {
               case .active(let location):
-                guard let plotFrame = proxy.plotFrame else { return }
+                guard !dates.isEmpty, let plotFrame = proxy.plotFrame else { selection = nil; return }
                 let origin = geometry[plotFrame].origin
                 let x = location.x - origin.x
                 guard let date: Date = proxy.value(atX: x) else { return }
@@ -2838,7 +2839,7 @@ struct UsagePage: View {
   @ViewBuilder
   private func summary(days: [String], daily: [MBDaily], total: Double) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      if let selection, selection < daily.count {
+      if let selection, days.indices.contains(selection), daily.indices.contains(selection) {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
         bigNumber(Fmt.money(row.money.reduce(0, +)))
@@ -3092,6 +3093,15 @@ struct ManagePage: View {
     }
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
+    .onDisappear {
+      if let dragging { cancelDrag(dragging) }
+    }
+  }
+
+  private func cancelDrag(_ id: String) {
+    guard dragging == id else { return }
+    dragging = nil
+    store.draftOrder = nil
   }
 
   /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
@@ -3224,12 +3234,10 @@ struct ManagePage: View {
             store: store,
             row: row,
             showDivider: index > 0,
-            dragging: dragging == row.id
+            dragging: dragging == row.id,
+            beginDrag: { dragging = row.id },
+            cancelDrag: { cancelDrag(row.id) }
           )
-          .onDrag {
-            dragging = row.id
-            return NSItemProvider(object: row.id as NSString)
-          }
           .onDrop(of: [.text], delegate: ReorderDropDelegate(target: row.id, store: store, dragging: $dragging))
         }
       }
@@ -3302,14 +3310,18 @@ struct ReorderDropDelegate: DropDelegate {
   @Binding var dragging: String?
 
   func dropEntered(info: DropInfo) {
-    guard let dragging, dragging != target else { return }
-    Task { @MainActor in store.move(dragging, into: target) }
+    guard let id = dragging, id != target else { return }
+    Task { @MainActor in
+      if dragging == id { store.move(id, into: target) }
+    }
   }
 
   func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 
   func performDrop(info: DropInfo) -> Bool {
+    guard let id = dragging else { return false }
     Task { @MainActor in
+      guard dragging == id else { return }
       store.commitOrder()
       dragging = nil
     }
@@ -3319,11 +3331,54 @@ struct ReorderDropDelegate: DropDelegate {
   func dropExited(info: DropInfo) {}
 }
 
+struct ManageDragHandle: NSViewRepresentable {
+  let id: String
+  let beginDrag: () -> Void
+  let cancelDrag: () -> Void
+
+  func makeNSView(context: Context) -> Source { Source(frame: .zero) }
+
+  func updateNSView(_ source: Source, context: Context) {
+    source.id = id
+    source.begin = beginDrag
+    source.cancel = cancelDrag
+  }
+
+  class Source: NSView, NSDraggingSource {
+    var id = ""
+    var begin: () -> Void = {}
+    var cancel: () -> Void = {}
+    private var dragging = false
+
+    override func mouseDragged(with event: NSEvent) {
+      guard !dragging else { return }
+      let pasteboard = NSPasteboardItem()
+      pasteboard.setString(id, forType: .string)
+      let item = NSDraggingItem(pasteboardWriter: pasteboard)
+      item.setDraggingFrame(bounds, contents: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil))
+      dragging = true
+      begin()
+      beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+      context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) {
+      dragging = false
+      if operation.isEmpty { cancel() }
+    }
+  }
+}
+
 struct ManageRow: View {
   @ObservedObject var store: MenubarStore
   let row: MBManageRow
   let showDivider: Bool
   let dragging: Bool
+  let beginDrag: () -> Void
+  let cancelDrag: () -> Void
   @State private var hovering = false
   @State private var shake: CGFloat = 0
 
@@ -3333,6 +3388,7 @@ struct ManageRow: View {
         .font(.system(size: 10, weight: .semibold))
         .foregroundStyle(Palette.ink3)
         .frame(width: 14, height: 24)
+        .overlay { ManageDragHandle(id: row.id, beginDrag: beginDrag, cancelDrag: cancelDrag) }
         .accessibilityHidden(true)
       ZStack {
         RoundedRectangle(cornerRadius: 2).fill(Palette.ink5)

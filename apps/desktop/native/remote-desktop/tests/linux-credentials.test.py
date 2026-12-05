@@ -397,10 +397,21 @@ class StorageTests(unittest.TestCase):
         admit_attempt(self.directory, 1065)
         self.assertEqual(decode((self.directory / "credential-attempt-window.json").read_bytes()), [1065])
 
-    def test_corrupt_or_future_attempts_fail_closed(self):
+    def test_backward_clock_keeps_the_budget_until_a_fresh_window(self):
+        from storage import admit_attempt
+        for i in range(5):
+            admit_attempt(self.directory, 1000 + i)
+        with self.assertRaisesRegex(Error, "UNAVAILABLE"):
+            admit_attempt(self.directory, 950)
+        with self.assertRaisesRegex(Error, "UNAVAILABLE"):
+            admit_attempt(self.directory, 955)
+        admit_attempt(self.directory, 1010)
+        self.assertEqual(decode((self.directory / "credential-attempt-window.json").read_bytes()), [1010])
+
+    def test_corrupt_attempts_fail_closed(self):
         from storage import admit_attempt
         path = self.directory / "credential-attempt-window.json"
-        for data in (b"{}", b"[true]", b"[1001]", b"[999,998]", b"[NaN]"):
+        for data in (b"{}", b"[true]", b"[999,998]", b"[NaN]"):
             path.write_bytes(data)
             path.chmod(0o600)
             with self.subTest(data=data), self.assertRaisesRegex(Error, "UNAVAILABLE"):

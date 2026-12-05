@@ -200,7 +200,7 @@ class ViewerDisplay:
             source = next((m for m in layout if m["name"] == self.source), None)
             if not any(m["name"] == self.name for m in layout) and (source is None or
                     (source.get("mirrorOf", "none") == "none" and all(source[k] == self.original[k]
-                     for k in ("width", "height", "x", "y", "scale", "transform")))):
+                     for k in ("width", "height", "scale", "transform")))):
                 break
             time.sleep(0.05)
         else:
@@ -246,6 +246,7 @@ def main():
         socket = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "hypr",
                               os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", ""), ".socket.sock")
         attempt = 0
+        restore_deadline = time.monotonic() + 16
         while True:
             try:
                 owner.restore()
@@ -253,6 +254,8 @@ def main():
             except Exception:
                 if not os.path.exists(socket):
                     return 0
+                if time.monotonic() >= restore_deadline:
+                    return 3
                 attempt += 1
                 time.sleep(min(5, 0.2 * attempt))
 
