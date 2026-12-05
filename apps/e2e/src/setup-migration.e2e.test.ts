@@ -30,8 +30,14 @@ const publicNames = { "openai/gpt-6.2-sol": { name: "Study Sol", description: "S
   "qwen/qwen3.5-4b": { name: "Study four" } };
 let browser: Browser | undefined;
 afterEach(async () => {
-  await browser?.close(); browser = undefined;
-  await Promise.all(fixtures.splice(0).map(fixture => fixture.close({ removeRoot: true })));
+  const activeBrowser = browser;
+  browser = undefined;
+  const results = await Promise.allSettled([
+    activeBrowser?.close(),
+    ...fixtures.splice(0).map(fixture => fixture.close({ removeRoot: true }))
+  ]);
+  const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (failures.length) throw new AggregateError(failures, "Unable to close the settings migration fixtures.");
 });
 const change = (actor: PairedClient, payload: Payload, id = randomUUID()) =>
   submit(actor.clients.operation, actor.connectionId, create(OperationMutationSchema, { payload }), id);
@@ -1064,6 +1070,7 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await pairMountedNode(page, source, "Source settings connection");
   await page.getByRole("button", { name: "Disconnect", exact: true }).click({ timeout: 20_000 });
   await pairMountedNode(page, destination, "Receiving settings connection");
+  page.setDefaultTimeout(20_000);
   await page.goto(`${destination.baseUrl}/#/settings/general`);
   const section = page.locator("section.settings-card").filter({ has: page.getByRole("heading", { name: "Migrate settings", exact: true }) });
   const select = section.getByRole("combobox");
@@ -1249,4 +1256,6 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await section.getByText("Model catalog corrections · 1 copied · 0 kept locally during apply", { exact: true }).waitFor();
   expect(JSON.parse(await readFile(catalogFile(destination), "utf8"))).toEqual({ version: 1, localModels: packageCatalog, baseModels: publicNames });
   expect(sourceReads).toBe(26);
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await page.locator(".connection-card").waitFor();
 });

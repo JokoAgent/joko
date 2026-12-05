@@ -619,11 +619,11 @@ class ProviderResponseGate {
 }
 
 async function closeHttpServer(server: Server): Promise<void> {
-  server.closeIdleConnections();
-  await new Promise<void>((resolvePromise, reject) => {
+  return new Promise<void>((resolvePromise, reject) => {
     server.close((error) => error === undefined ? resolvePromise() : reject(error));
+    // The test provider can still own an unfinished response when the fixture stops.
+    server.closeAllConnections();
   });
-  server.closeAllConnections();
 }
 
 interface LoopbackPortReservation {
