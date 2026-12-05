@@ -47,7 +47,7 @@ interface Entry {
   binding?: ProviderGroupHostedBinding; capture?: ProviderGroupNativeCapture; port?: HostedAgentRunPort & { detach(): void };
   actualRoot?: string; pump?: Promise<void>; closing?: Promise<void>; closed?: number;
   attempt?: AbortController; modelChanging?: boolean;
-  startupComplete: boolean; offered?: boolean; turn?: string; lastUsage?: UsageSnapshot; touched: number;
+  startupComplete: boolean; offered?: boolean; turn?: string; acceptedTurn?: string; lastUsage?: UsageSnapshot; touched: number;
 }
 /** A group computer owns selection and forwarding. All SDK messages, tools,
  * approvals and artifacts keep the original Source call identities. A member
@@ -171,6 +171,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     const value = Promise.resolve().then(async () => {
       await entry.opening; this.#assertEntry(entry, principal); entry.touched = this.#now();
       if (entry.modelChanging && (command.kind === "send" || command.kind === "set_model" || command.kind === "derive")) throw new HostedAgentHostError("CONFLICT");
+      let dispatchedTurn: string | undefined;
       if (command.kind === "send") {
         if (entry.turn) throw new HostedAgentHostError("CONFLICT");
         if (command.newGroupRound) this.options.runtime.router.clearTurn(this.#session(entry));
@@ -179,7 +180,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         const attribution = this.#attribution(entry);
         const state = await entry.capture!.client.call(runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState;
         this.#assertEntry(entry); this.#liveMember(entry); entry.lastUsage = state.usage;
-        entry.turn = hash([entry.input.runId, callId]);
+        dispatchedTurn = entry.turn = hash([entry.input.runId, callId]);
         this.options.runtime.usage.usage.captureNative(entry.turn, [attribution], state.usage, entry.principal.trust === "guest" || entry.binding!.member.kind === "share");
         const member = entry.binding!.member;
         this.options.runtime.leases.started({ sessionId: this.#session(entry), memberKey: member.key, backendId: member.backendId, providerId: member.providerId });
@@ -210,6 +211,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       }
       try {
         const result = await entry.capture!.client.call(runId, callId, forwarded, entry.lifetime.signal); this.#assertEntry(entry);
+        if (dispatchedTurn !== undefined && entry.turn === dispatchedTurn) entry.acceptedTurn = dispatchedTurn;
         if (modelChange) {
           try { entry.binding = this.options.runtime.store.updateHostedModel(modelChange.binding, modelChange.modelId, modelChange.outerModelId); }
           catch { throw unknown(); }
@@ -507,8 +509,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         void this.#close(entry).catch(() => {});
         return;
       }
-      const failure = entry.turn ? unknown().publicError : { code: "HOSTED_SOURCE_DISCONNECTED", message: "The group member connection ended.", phase: "transport", retryable: true,
-        stateMayHaveChanged: false, recovery: "Wait for the original task to reconnect or hand off." } as const;
+      const activeTurn = entry.turn !== undefined;
+      const failure = activeTurn && entry.acceptedTurn !== entry.turn ? unknown().publicError
+        : { code: "HOSTED_SOURCE_DISCONNECTED", message: "The group member connection ended.", phase: "transport", retryable: !activeTurn,
+          stateMayHaveChanged: activeTurn, recovery: "Wait for the original task to reconnect or hand off." } as const;
       this.#offer(entry, failure);
       entry.exchange.emit({ type: "error", terminal: true, error: failure }); entry.exchange.emit({ type: "done", outcome: "failed" }); }
       void error; if (!signal.aborted && entry.startupComplete) entry.exchange.finish(); });
@@ -543,7 +547,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       backend: entry.input.backendId, provider: entry.input.providerId, model: binding.outerModelId, at: this.#now() }); entry.exchange.forward({ kind: "group_switch", offer: value });
   }
   async #finishTurn(entry: Entry): Promise<void> {
-    const turn = entry.turn; if (!turn) return; entry.turn = undefined;
+    const turn = entry.turn; if (!turn) return; entry.turn = undefined; entry.acceptedTurn = undefined;
     try {
       const state = await entry.capture?.client.call(entry.input.runId, randomUUID(), { kind: "state" }, entry.lifetime.signal) as NativeSessionState | undefined;
       if (state?.usage) entry.lastUsage = state.usage;
@@ -570,7 +574,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       await entry.pump;
       const binding = this.options.runtime.store.hostedBinding(entry.scope);
       if (entry.capture && binding && binding.phase !== "admission_rejected") this.options.runtime.store.settleHostedBinding(entry.scope, "closed");
-      if (entry.turn) { this.options.runtime.usage.usage.finishNative(entry.turn, entry.lastUsage, this.#now()); entry.turn = undefined; }
+      if (entry.turn) { this.options.runtime.usage.usage.finishNative(entry.turn, entry.lastUsage, this.#now()); entry.turn = undefined; entry.acceptedTurn = undefined; }
       this.options.runtime.leases.ended(this.#session(entry)); entry.closed = this.#now(); this.#notify();
     })().finally(() => { entry.closing = undefined; });
   }

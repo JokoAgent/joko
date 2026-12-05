@@ -228,7 +228,7 @@ it("still reports an active member transport failure to its original guest witho
   });
   const events = result.frames.flatMap(frame => frame.payload.kind === "event" ? [frame.payload.event] : []);
   expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ type: "error", terminal: true,
-    error: expect.objectContaining({ code: "HOSTED_SOURCE_DISCONNECTED" }) }), { type: "done", outcome: "failed" }]));
+    error: expect.objectContaining({ code: "HOSTED_SOURCE_DISCONNECTED", stateMayHaveChanged: true, retryable: false }) }), { type: "done", outcome: "failed" }]));
   expect(events.filter(event => event.type === "error")).toHaveLength(1);
   expect(events.filter(event => event.type === "done")).toHaveLength(1);
   expect(f.nativeAlive()).toBe(true); expect(f.leases.count("remote")).toBe(1);

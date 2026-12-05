@@ -42,7 +42,8 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   const message = signals.message ?? "", reason = signals.reason ?? "", code = errorCode(signals);
   if (message === PROVIDER_GROUP_SUPERSEDED_ERROR) return stay("user");
   // An uncertain native effect must be inspected; switching must never replay it.
-  if (phase !== "run" && signals.stateMayHaveChanged || code === "DISPATCH_UNKNOWN" || code === "NATIVE_DISPATCH_UNKNOWN" || code === "RUNTIME_HANDOFF_UNKNOWN") return stay("unknown-effect");
+  if (phase !== "run" && signals.stateMayHaveChanged || code === "DISPATCH_UNKNOWN" || code === "NATIVE_DISPATCH_UNKNOWN" || code === "RUNTIME_HANDOFF_UNKNOWN"
+    || code === "HOSTED_SOURCE_DISCONNECTED" && signals.stateMayHaveChanged) return stay("unknown-effect");
   if (code === "PROVIDER_GROUP_UNAVAILABLE" || code === "PROVIDER_GROUP_FULL") return stay("group-unavailable");
   if (code === "HOSTED_AGENT_CAPACITY_REJECTED" && signals.stateMayHaveChanged === false) return phase === "start" ? change("unavailable") : stay("local");
   if (code === "SESSION_CLOSED_MID_TURN" || code === "HOSTED_AGENT_LOCAL_ADMISSION") return stay("local");
