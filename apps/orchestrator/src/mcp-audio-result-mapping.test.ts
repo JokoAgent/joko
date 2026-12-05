@@ -103,7 +103,8 @@ describe("MCP structured audio result mapping", () => {
   it("classifies public result addresses without admitting local, reserved or mapped-private ranges", () => {
     expect(isPublicAudioResultAddress("8.8.8.8")).toBe(true);
     expect(isPublicAudioResultAddress("2001:4860:4860::8888")).toBe(true);
-    for (const address of ["127.0.0.1", "10.0.0.1", "169.254.1.1", "192.168.1.1", "192.0.2.1", "198.51.100.2", "203.0.113.3", "::1", "2001:db8::1", "::ffff:127.0.0.1"]) {
+    for (const address of ["127.0.0.1", "10.0.0.1", "169.254.1.1", "192.168.1.1", "192.0.2.1", "198.51.100.2", "203.0.113.3",
+      "::1", "2001:0db8::1", "3fff::1", "::ffff:127.0.0.1"]) {
       expect(isPublicAudioResultAddress(address)).toBe(false);
     }
   });

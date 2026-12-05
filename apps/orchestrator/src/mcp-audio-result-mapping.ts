@@ -6,6 +6,7 @@ import {
   AUDIO_ARTIFACT_MAXIMUM_TRACKS,
   AUDIO_ARTWORK_MAXIMUM_BYTES
 } from "@joko/core";
+import { isPublicAddress as isPublicAudioResultAddress } from "@joko/messaging/wechat";
 import { fileTypeFromBuffer } from "file-type";
 
 import type { McpCallResult } from "./mcp-router.js";
@@ -470,30 +471,7 @@ function mappedHttpsUrl(raw: string, allowedUrlHosts: readonly string[]): URL {
   return url;
 }
 
-export function isPublicAudioResultAddress(value: string): boolean {
-  const family = isIP(value);
-  if (family === 4) {
-    const [a, b, c] = value.split(".").map(Number);
-    if (a === undefined || b === undefined || c === undefined) return false;
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
-    if (a === 100 && b >= 64 && b <= 127) return false;
-    if (a === 169 && b === 254) return false;
-    if (a === 172 && b >= 16 && b <= 31) return false;
-    if (a === 192 && (b === 0 || b === 168)) return false;
-    if (a === 198 && b >= 18 && b <= 19) return false;
-    if (a === 192 && b === 0 && c === 2) return false;
-    if (a === 198 && b === 51 && c === 100) return false;
-    if (a === 203 && b === 0 && c === 113) return false;
-    return true;
-  }
-  if (family === 6) {
-    const normalized = value.toLowerCase();
-    return (normalized.startsWith("2") || normalized.startsWith("3"))
-      && !normalized.startsWith("2001:db8:")
-      && !normalized.includes(".");
-  }
-  return false;
-}
+export { isPublicAudioResultAddress };
 
 async function pinnedHttpsRequest(input: PinnedHttpsRequestInput): Promise<PinnedHttpsResponse> {
   return await new Promise<PinnedHttpsResponse>((resolve, reject) => {
