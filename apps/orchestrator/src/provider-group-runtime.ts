@@ -179,7 +179,7 @@ export class ProviderGroupRuntime {
     }
     return result;
   }
-  captureHosted(member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void): ProviderGroupNativeCapture {
+  captureHosted(member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string): ProviderGroupNativeCapture {
     const options = this.#options;
     if (member.kind === "share") {
       const sharing = options.sharing; if (!sharing || !member.received) throw new Error("The original Provider share authority is unavailable.");
@@ -191,12 +191,12 @@ export class ProviderGroupRuntime {
       const recipient = principal.providerGrant?.recipient; if (!recipient) throw new Error("The original guest recipient is unavailable.");
       return options.sources.captureGuestForGroup(member.backendId, recipient, member.providerId, modelIds, assertCurrent, principal.providerGrant?.purgeRequested);
     }
-    const captures = new Map<string, ReturnType<HostedAgentSources["captureNativeForGroup"]>>();
-    const first = options.sources.captureNativeForGroup(member.backendId, "group-capture");
-    return { client: { open: (input, signal) => { const captured = options.sources.captureNativeForGroup(member.backendId, input.runId); captures.set(input.runId, captured); return captured.client.open(input, signal); },
-      call: (...args) => first.client.call(...args), infer: (request, signal) => { assertCurrent(); first.assertCurrent(); return first.client.infer(request, signal); },
-      poll: (...args) => first.client.poll(...args), reply: (...args) => first.client.reply(...args), readArtifact: (...args) => first.client.readArtifact(...args) },
-      poller: first.pool.poller, assertCurrent: () => { assertCurrent(); first.assertCurrent(); }, close: async (runId, signal) => { const captured = captures.get(runId); if (!captured) throw new Error("The original group cleanup was not captured."); await captured.close(signal); } };
+    const captured = options.sources.captureNativeForGroup(member.backendId, runId);
+    return { client: captured.client, poller: captured.pool.poller, assertCurrent: () => { assertCurrent(); captured.assertCurrent(); },
+      close: async (requestedRunId, signal) => {
+        if (requestedRunId !== runId) throw new Error("The native group cleanup belongs to another run.");
+        await captured.close(signal);
+      } };
   }
   connectOptions(authenticate: ProviderGroupConnectOptions["authenticate"]): ProviderGroupConnectOptions {
     return { service: this.service, usage: this.usage, taskModels: this.taskModels, localOpenAiPools: this.localOpenAiPools, authenticate, assertRemoteAllowed: this.#options.assertRemoteAllowed,

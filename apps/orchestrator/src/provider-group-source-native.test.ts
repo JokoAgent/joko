@@ -121,7 +121,7 @@ async function fixture(waitForModelResponse?: Promise<void>, shortUsed?: Readonl
       assertRemoteAllowed: key => { if (!native.settings.providerEnabled(key.backendId, key.providerId)) throw new Error("Disabled Provider."); },
       refreshSources: async signal => { signal.throwIfAborted(); await sources.refresh(connection); signal.throwIfAborted(); }, ...(sharing ? { sharing } : {}) }); host.installProviderGroupRuntime(groups);
     native.installEndpoint(createProviderGroupHostedEndpoint({ base: native.host, runtime: groups, root: join(directory, "native"), assertSelection: (principal, input) => native.assertGuestSelection(principal, input),
-      capture: (member, principal, models, current) => groups.captureHosted(member, principal, models, current) }));
+      capture: (member, principal, models, current, runId) => groups.captureHosted(member, principal, models, current, runId) }));
     await host.registerTarget({ id: "target", backendId: local.id, displayName: "Original", workspaceRoot: workspace, managed: false, trusted: true });
     const value: Node = { id, root: directory, store, registry, host, sources, peers, native, groups, artifacts, router, connection,
       close: async () => { await host.dispose(); await sources.close(); await native.close(); await groups.close(); await peers.shutdown(); await router.dispose(); store.close(); } }; nodes.push(value); return value;

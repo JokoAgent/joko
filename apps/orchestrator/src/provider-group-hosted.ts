@@ -31,7 +31,7 @@ export interface ProviderGroupHostedOptions {
   readonly assertSelection: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId" | "modelId">) => void | (() => void);
   readonly captureWorkflowReadAccess?: (principal: HostedAgentPrincipal, input: Pick<HostedAgentOpen, "backendId" | "providerId">) => () => void;
   /** Captured native-only authority, never a URL, bearer or caller-selected trust. */
-  readonly capture: (member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void) => ProviderGroupNativeCapture;
+  readonly capture: (member: ProviderGroupMember, principal: HostedAgentPrincipal, modelIds: readonly string[], assertCurrent: () => void, runId: string) => ProviderGroupNativeCapture;
   readonly now?: () => number;
 }
 interface Offer { readonly principal: string; readonly device: string; readonly session: string; readonly target: string; readonly backend: string; readonly provider: string; readonly model: string; readonly at: number; }
@@ -118,7 +118,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
               backendId: member.nativeBackendId, providerId: member.providerId, modelIds: [selected.profile.modelId], assertCurrent: () => entry.assertCurrent() } } : {}) };
           result = await base.infer(localPrincipal, forwarded, active);
         } else {
-          capture = this.options.capture(member, principal, [selected.profile.modelId], () => { assertCurrent(); selected.assertCurrent(); });
+          capture = this.options.capture(member, principal, [selected.profile.modelId], () => { assertCurrent(); selected.assertCurrent(); }, request.requestId);
           entry.assertCurrent(); if (!capture.client.infer) throw new HostedAgentHostError("UNAVAILABLE");
           result = await capture.client.infer(forwarded, active);
         }
@@ -259,7 +259,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
             providerId: member.providerId, modelIds: [], assertCurrent } } : {}) };
         result = await base.call(localPrincipal, runId, callId, forwarded, active);
       } else {
-        const capture = this.options.capture(member, principal, [], assertCurrent); capture.assertCurrent();
+        const capture = this.options.capture(member, principal, [], assertCurrent, runId); capture.assertCurrent();
         result = await capture.client.call(runId, callId, forwarded, active); capture.assertCurrent();
       }
       assertCurrent(); return result;
@@ -291,7 +291,7 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
           providerId: member.providerId, modelIds: [binding.modelId], assertCurrent } } : {}) };
       result = await this.options.base.call(localPrincipal, runId, callId, forwarded);
     } else {
-      const capture = this.options.capture(member, principal, [binding.modelId], assertCurrent); capture.assertCurrent();
+      const capture = this.options.capture(member, principal, [binding.modelId], assertCurrent, runId); capture.assertCurrent();
       result = await capture.client.call(runId, callId, forwarded, AbortSignal.timeout(30_000)); capture.assertCurrent();
     }
     assertCurrent(); store.store.transaction(() => {
@@ -417,14 +417,17 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
       }
       const binding = entry.binding!; const member = binding.member;
       const assertCurrent = () => { this.#assertEntry(entry); entry.principal.providerGrant?.assertCurrent(); };
+      let staged = false, opening = false;
       try {
         const source = runtime.directory.sourceForMember(member);
         if (!source) throw new ProviderGroupUnavailableError(); source.assertCurrent(); assignment?.assertCurrent();
         const models = source.models.filter(model => entry.principal.trust === "owner" || entry.principal.providerGrant!.modelIds.includes(model.modelId) || entry.principal.providerGrant!.modelIds.includes(model.logicalId ?? model.modelId));
         if (!models.some(model => model.modelId === binding.modelId)) throw new HostedAgentHostError("ACCESS_DENIED");
-        runtime.store.stageHostedBinding({ ...binding, id: entry.scope });
-        entry.capture = member.kind === "local" ? this.#local(entry, models.map(model => model.modelId), assertCurrent) : this.options.capture(member, entry.principal, models.map(model => model.modelId), assertCurrent);
+        entry.capture = member.kind === "local" ? this.#local(entry, models.map(model => model.modelId), assertCurrent)
+          : this.options.capture(member, entry.principal, models.map(model => model.modelId), assertCurrent, entry.input.runId);
         entry.capture.assertCurrent();
+        runtime.store.stageHostedBinding({ ...binding, id: entry.scope }); staged = true;
+        entry.lifetime.signal.throwIfAborted(); opening = true;
         const opened = await entry.capture.client.open({ ...entry.input, backendId: member.nativeBackendId, providerId: member.providerId, modelId: binding.modelId,
           nativeSessionId: hash([entry.input.nativeSessionId, member.key]), start: retained ? "resume" : "create", groupSwitch: undefined }, entry.lifetime.signal);
         entry.actualRoot = opened.virtualRoot; this.#pump(entry);
@@ -437,9 +440,11 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         entry.startupComplete = true; assignment?.release(); return;
       } catch (error) {
         assignment?.release();
-        try { await this.#closeNative(entry); } catch { runtime.store.settleHostedBinding(entry.scope, "unknown"); throw unknown(); }
+        if (opening) {
+          try { await this.#closeNative(entry); } catch { runtime.store.settleHostedBinding(entry.scope, "unknown"); throw unknown(); }
+        } else entry.capture = undefined;
         const capacity = error instanceof HostedAgentLimitError || error instanceof ConnectError && error.code === Code.ResourceExhausted && ["device", "total"].includes(error.metadata.get("x-joko-native-capacity") ?? "");
-        runtime.store.settleHostedBinding(entry.scope, capacity ? "admission_rejected" : "closed");
+        if (staged) runtime.store.settleHostedBinding(entry.scope, capacity ? "admission_rejected" : "closed");
         if (capacity) {
           // Owner tasks retain the controller's exact original pick/creation
           // receipt. Its Router selects the next member after this closed
@@ -502,8 +507,10 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
         void this.#close(entry).catch(() => {});
         return;
       }
-      this.#offer(entry, { code: "HOSTED_SOURCE_DISCONNECTED" });
-      entry.exchange.emit({ type: "error", terminal: true, error: { code: "HOSTED_SOURCE_DISCONNECTED", message: "The group member connection ended.", phase: "transport", retryable: true, stateMayHaveChanged: false, recovery: "Wait for the original task to reconnect or hand off." } }); entry.exchange.emit({ type: "done", outcome: "failed" }); }
+      const failure = entry.turn ? unknown().publicError : { code: "HOSTED_SOURCE_DISCONNECTED", message: "The group member connection ended.", phase: "transport", retryable: true,
+        stateMayHaveChanged: false, recovery: "Wait for the original task to reconnect or hand off." } as const;
+      this.#offer(entry, failure);
+      entry.exchange.emit({ type: "error", terminal: true, error: failure }); entry.exchange.emit({ type: "done", outcome: "failed" }); }
       void error; if (!signal.aborted && entry.startupComplete) entry.exchange.finish(); });
     // Cleanup still awaits this original promise. Observe a failure immediately
     // without changing its rejection or releasing any native ownership.
@@ -560,7 +567,9 @@ export class ProviderGroupHostedEndpoint implements HostedAgentEndpointPort {
     if (entry.closed !== undefined) return Promise.resolve();
     return entry.closing ??= (async () => {
       entry.lifetime.abort(); entry.port?.detach(); entry.exchange.finish(); await this.#closeNative(entry); await entry.opening.catch(() => {}); await this.#closeNative(entry);
-      await entry.pump; if (entry.binding && this.options.runtime.store.hostedBinding(entry.scope)?.phase !== "admission_rejected") this.options.runtime.store.settleHostedBinding(entry.scope, "closed");
+      await entry.pump;
+      const binding = this.options.runtime.store.hostedBinding(entry.scope);
+      if (entry.capture && binding && binding.phase !== "admission_rejected") this.options.runtime.store.settleHostedBinding(entry.scope, "closed");
       if (entry.turn) { this.options.runtime.usage.usage.finishNative(entry.turn, entry.lastUsage, this.#now()); entry.turn = undefined; }
       this.options.runtime.leases.ended(this.#session(entry)); entry.closed = this.#now(); this.#notify();
     })().finally(() => { entry.closing = undefined; });
