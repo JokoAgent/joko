@@ -646,7 +646,8 @@ describe("Connect Extension catalog boundary", () => {
       previewExtensionPackage,
       prepareExtensionPackage,
       prepareRemove,
-      completePreparedMutation
+      completePreparedMutation,
+      discardPreparedMutation: vi.fn(async () => undefined)
     };
     const operations = new Map<string, OperationRecord<unknown>>();
     const store = {
