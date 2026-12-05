@@ -1,5 +1,7 @@
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 export { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import {
   ActorKind, TaskSharingService, TaskShareMethod, OperationState, SessionMessageSearchSemanticMode,

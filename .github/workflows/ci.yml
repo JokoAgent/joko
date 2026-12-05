@@ -324,6 +324,16 @@ jobs:
           $directory | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - *regression_linkspan
       - *regression_build
+      - name: Verify Mobile draft retirement and joined attachment reads
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts|opens and shares images from a joined task' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
+      - name: Verify remote Pi mirror limits and local publication
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
       - name: Verify account discovery, native request compatibility and scoped configuration snapshots
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -540,8 +550,6 @@ jobs:
         run: |
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-update-runtime.test.ts src/mobile-update-controller.test.ts src/mobile-collaboration.test.ts src/MobileCollaborationSheet.test.tsx src/mobile-history-disk-storage.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile.log"
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'cold-reads only the original paired execution receipt' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-worker-receipt.log"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'retires only the original Home drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-drafts.log"
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/connection-storage.test.ts -t 'recovers interrupted retirement of legacy joined drafts' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/mobile-profile-recovery.log"
       - name: Check edited file bytes, sheet column windows and refreshed usage periods
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -591,7 +599,6 @@ jobs:
         run: |
           pnpm --filter @joko/remote-ssh exec vitest run src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
       - name: Check the published Pi launcher, paired Skills, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash

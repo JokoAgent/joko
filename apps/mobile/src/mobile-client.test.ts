@@ -2421,7 +2421,7 @@ describe("shared task source on the native task client", () => {
     await storage.saveAutomaticProfile(credential.profileId);
     await storage.saveSelection(credential.profileId, "session");
     const network = fakeNetwork(), value = sharedFixture();
-    const instance = client(network, storage, undefined, undefined, ids(), undefined,
+    const instance = client(network, storage, undefined, undefined, randomUUID, undefined,
       { composer, newTask, values: plain.values }, attachments.files);
     await instance.start();
     vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);
