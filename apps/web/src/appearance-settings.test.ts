@@ -114,4 +114,14 @@ describe("appearance preferences", () => {
     expect(rootCss).toContain(".startup-update-overlay__spinner, .startup-update-overlay__spinner::before { animation: none !important; }");
     expect(rootCss).toContain("@media (prefers-reduced-motion: reduce) {\n  .model-picker { animation: none; background: var(--surface-raised); }");
   });
+
+  it("applies task control hover feedback only on hover-capable devices", () => {
+    const styles = readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8");
+    const hoverMedia = /@media\s*\(any-hover:\s*hover\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/gu;
+    const otherRules = styles.replace(hoverMedia, "");
+    for (const control of [".message-user__collapse-toggle", ".error-tail-banner__dismiss", ".pinned-plan-pill", ".context-capacity-ring--button"]) {
+      expect(styles).toContain(`${control}:hover { opacity:`);
+      expect(otherRules).not.toContain(`${control}:hover`);
+    }
+  });
 });

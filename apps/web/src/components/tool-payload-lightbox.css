@@ -9,13 +9,13 @@
   padding: 0;
   background: transparent;
   color: var(--text-faint);
-  opacity: 0;
   transition: opacity .15s ease, background .15s ease, color .15s ease;
 }
 .tool-block__payload-heading { min-height: 24px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tool-block__payload-heading h4 { margin: 0; }
-.tool-block__payload-heading:hover .tool-payload-open-button,
-.tool-block__payload-heading:focus-within .tool-payload-open-button { opacity: 1; }
+@media (min-width: 701px) and (any-hover: hover) and (not (any-pointer: coarse)) {
+  .tool-block__payload-heading:not(:hover):not(:focus-within) .tool-payload-open-button { opacity: 0; pointer-events: none; }
+}
 @media (any-hover: hover) { .tool-payload-open-button:hover { background: var(--surface-hover); color: var(--text); } }
 .tool-payload-open-button:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: 1px; opacity: 1; }
 .tool-payload-open-button svg { width: 13px; height: 13px; }
@@ -139,7 +139,6 @@
 @media (max-width: 700px) {
   .tool-payload-lightbox { padding: 10px; }
   .tool-payload-lightbox__card { width: 100%; height: calc(100dvh - 20px); border-radius: var(--radius); }
-  .tool-payload-open-button { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tool-payload-lightbox, .tool-payload-lightbox__card, .tool-payload-open-button { transition: none; }
