@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import { lstatSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { OperationalStore, QueueItemRecord, StoredSession, StoredRun } from "@joko/store";
 import { resourceExtensionIds, type ExtensionCatalogManager } from "./extension-catalog.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
@@ -15,6 +15,7 @@ import { modelRoutingEnabled } from "./backend-model-access.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { stageExtensionMessageImages, withExtensionMessageImages, type ExtensionMessageImage } from "./extension-message-attachments.js";
+import { nativeTaskFilePath } from "./extension-task-native-reviewer.js";
 
 export interface ExtensionTaskRoute {
   readonly backendId: string; readonly providerId: string; readonly modelId: string;
@@ -735,7 +736,9 @@ export class ExtensionTasks {
 function nativeTaskPolicy(policy: PolicySnapshot, request: NativeToolAuthorizationRequest): "allow" | "deny" | "ask" | undefined {
   const input = request.input && typeof request.input === "object" && !Array.isArray(request.input) ? request.input as Record<string, unknown> : {};
   const aliases: Readonly<Record<string, string>> = { Read: "read", Glob: "find", Grep: "grep", LS: "ls", Write: "write", Edit: "edit", MultiEdit: "edit", Bash: "bash", command: "bash" };
-  const call = { name: aliases[request.toolName] ?? request.toolName, args: { ...input, ...(input.file_path === undefined ? {} : { path: input.file_path }) } };
+  const path = nativeTaskFilePath(request.toolName, input);
+  if (path === null) return "deny";
+  const call = { name: aliases[request.toolName] ?? request.toolName, args: path === undefined ? input : { ...input, path: resolve(policy.workspaceRoot, path) } };
   const context: PolicyContext = { workspaceRoot: policy.workspaceRoot, extraReadOnlyRoots: [], mode: "ask", explicitAllowTools: new Set(), explicitDenyTools: new Set() };
   if (request.toolName === "file_change" && Array.isArray(input.changes)) {
     const decisions = input.changes.flatMap(change => {

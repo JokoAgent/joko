@@ -5,6 +5,24 @@ import type { ExtensionTaskReviewScope } from "./extension-tasks.js";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 import { requestPluginTextInference, type ModelRouteCatalog } from "./personalization-inference.js";
 
+const READ_FILE_TOOLS = new Set(["read", "find", "grep", "ls", "Read", "Glob", "Grep", "LS"]);
+const WRITE_FILE_TOOLS = new Set(["write", "edit", "Write", "Edit", "MultiEdit"]);
+
+/** Use one path for native review and ordered policy. A missing read path can use the task root. */
+export function nativeTaskFilePath(toolName: string, input: unknown): string | null | undefined {
+  if ((!READ_FILE_TOOLS.has(toolName) && !WRITE_FILE_TOOLS.has(toolName)) || !input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const args = input as Record<string, unknown>;
+  let selected: string | undefined;
+  for (const key of ["path", "file_path", "filePath", "directory"]) {
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !value.trim() || value.length > 4096 || value.includes("\0")
+      || (selected !== undefined && selected !== value)) return null;
+    selected = value;
+  }
+  return selected;
+}
+
 export function createExtensionTaskNativeReviewer(options: { readonly store: OperationalStore; readonly routes: ModelRouteCatalog;
   readonly adapters: () => readonly BackendAdapter[]; readonly redact: (text: string) => string;
   readonly infer?: typeof requestPluginTextInference }) {
@@ -66,14 +84,15 @@ export function createExtensionTaskNativeReviewer(options: { readonly store: Ope
  * assesses their material destination; arbitrary tools retain exact arguments. */
 export function nativeToolReviewEvidence(toolName: string, input: unknown): unknown | undefined {
   if (typeof toolName !== "string" || !toolName || toolName.length > 256) return;
+  const path = nativeTaskFilePath(toolName, input);
+  if (path === null) return;
   let value = input;
   if (toolName === "file_change" && input && typeof input === "object" && !Array.isArray(input)) {
     const args = input as Record<string, unknown>;
     if (args.evidenceUnavailable === true || !Array.isArray(args.changes) || !args.changes.length) return;
   }
-  if (["write", "edit", "Write", "Edit", "MultiEdit"].includes(toolName) && input && typeof input === "object" && !Array.isArray(input)) {
-    const args = input as Record<string, unknown>, path = args.path ?? args.file_path;
-    if (typeof path !== "string" || !path || path.length > 4096) return;
+  if (WRITE_FILE_TOOLS.has(toolName)) {
+    if (path === undefined) return;
     value = { path };
   }
   try { const serialized = JSON.stringify(value); return serialized && serialized.length <= 8192 ? JSON.parse(serialized) as unknown : undefined; } catch { return; }

@@ -378,6 +378,9 @@ it("reviews safe native reads against the registered task and revalidates approv
   const task = await f.request({ kind: "create", requestKey: "native-read", title: "Review project" }) as { taskId: string };
   await f.request({ kind: "setTeamPlan", taskId: task.taskId, plan: { concurrency: 1, task: "Review only README", items: [{ label: "Reader", workingDir: f.root, route: f.route, task: "Read README" }] } });
   const authority = f.tasks.nativeToolAuthorization(task.taskId)!, revision = authority.capture();
+  await expect(authority.review({ toolName: "Read", input: { path: "README.md", file_path: "notes.md" },
+    signal: new AbortController().signal })).resolves.toMatchObject({ verdict: "block" });
+  expect(reviewer).not.toHaveBeenCalled();
   const result = authority.review({ toolName: "Read", input: { file_path: join(f.root, "README.md") }, signal: new AbortController().signal });
   await vi.waitFor(() => expect(reviewer).toHaveBeenCalledOnce());
   expect(scope).toMatchObject({ role: "coordinator", task: "Review only README", userInstructions: [], route: f.route });
