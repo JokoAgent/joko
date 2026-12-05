@@ -5,11 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 
 const ARCHIVE_NAME = "settled-task-sharing-actions.sqlite";
 
-/** Cold leave receipts retain exact Operation replay without expanding every Home write. */
-export class SettledTaskSharingActions {
+/** Durable receipts and unresolved submissions outside the Home directory snapshot. */
+export class TaskSharingHomeReceipts {
   private constructor(private readonly database: DatabaseSync) {}
 
-  static async open(directory: string, serverId: string, createIfMissing: boolean): Promise<SettledTaskSharingActions | undefined> {
+  static async open(directory: string, serverId: string, createIfMissing: boolean): Promise<TaskSharingHomeReceipts | undefined> {
     const path = join(directory, ARCHIVE_NAME);
     let info = await lstat(path).catch(missing);
     if (!info) {
@@ -22,13 +22,17 @@ export class SettledTaskSharingActions {
       throw new Error("The shared task receipt archive must be a private regular file.");
     }
     const database = new DatabaseSync(path, { allowExtension: false, defensive: true });
-    const archive = new SettledTaskSharingActions(database);
+    const archive = new TaskSharingHomeReceipts(database);
     try {
       database.exec("PRAGMA trusted_schema = OFF");
-      await archive.transaction(() => {
+      archive.transaction(() => {
         database.exec(`
           CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id = 1), server_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS actions (operation_id TEXT PRIMARY KEY, receipt TEXT NOT NULL) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS pending_writes (
+            join_id TEXT NOT NULL, operation_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+            PRIMARY KEY (join_id, operation_id)
+          ) WITHOUT ROWID;
         `);
         database.prepare("INSERT OR IGNORE INTO home (id, server_id) VALUES (1, ?)").run(serverId);
         if (database.prepare("SELECT server_id FROM home WHERE id = 1").get()?.server_id !== serverId) {
@@ -54,12 +58,51 @@ export class SettledTaskSharingActions {
     }
   }
 
-  async transaction<T>(work: () => T | Promise<T>): Promise<T> {
+  writeDigest(joinId: string, operationId: string): string | undefined {
+    const row = this.database.prepare("SELECT request_digest FROM pending_writes WHERE join_id = ? AND operation_id = ?").get(joinId, operationId);
+    return typeof row?.request_digest === "string" ? row.request_digest : undefined;
+  }
+
+  reserveWrite(joinId: string, operationId: string, requestDigest: string): boolean {
+    const result = this.database.prepare(`
+      INSERT OR IGNORE INTO pending_writes (join_id, operation_id, request_digest) VALUES (?, ?, ?)
+    `).run(joinId, operationId, requestDigest);
+    return result.changes === 1 || result.changes === 1n;
+  }
+
+  restoreWrite(joinId: string, operationId: string, requestDigest: string): void {
+    if (!this.reserveWrite(joinId, operationId, requestDigest) && this.writeDigest(joinId, operationId) !== requestDigest) {
+      throw new Error("The shared task write receipt changed.");
+    }
+  }
+
+  settleWrite(joinId: string, operationId: string, requestDigest: string): void {
+    this.database.prepare("DELETE FROM pending_writes WHERE join_id = ? AND operation_id = ? AND request_digest = ?")
+      .run(joinId, operationId, requestDigest);
+  }
+
+  retireWrites(joinId: string): void {
+    this.database.prepare("DELETE FROM pending_writes WHERE join_id = ?").run(joinId);
+  }
+
+  transaction<T>(work: () => T): T {
     this.database.exec("BEGIN IMMEDIATE");
     try {
-      const result = await work();
+      const result = work();
       this.database.exec("COMMIT");
       return result;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Startup owns the archive exclusively while it reads the legacy file. */
+  async importLegacy(work: () => Promise<void>): Promise<void> {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      await work();
+      this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
       throw error;

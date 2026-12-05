@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import { CredentialVault } from "./credential-vault.js";
 import { TaskSharingHome, type TaskSharingHomeAuthority, type TaskSharingHomeRemote } from "./task-sharing-home.js";
+import { TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
 import { mkdtemp } from "./test-paths.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -216,16 +217,38 @@ describe("TaskSharingHome", () => {
     const { joined } = await home.join("join-operation", invitation, "Guest", auth), joinId = joined!.joinId;
     const submit = (operationId: string) => home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION,
       toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId })), auth);
-    const storedWrites = async () => JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes;
     value.invoke.mockResolvedValueOnce({ responseBytes: toBinary(contract.SubmitOperationResponseSchema,
       create(contract.SubmitOperationResponseSchema, { operation: { operationId: "confirmed-write" } })) });
     await submit("confirmed-write");
-    expect(await storedWrites()).toEqual([]);
     await expect(submit("unconfirmed-write")).rejects.toMatchObject({ code: Code.Unavailable });
-    expect(await storedWrites()).toMatchObject([{ operationId: "unconfirmed-write", status: "unknown" }]);
-    await home.leave("leave-operation", joinId, auth);
-    expect(await storedWrites()).toEqual([]);
+    const receipts = (await TaskSharingHomeReceipts.open(directory, "home-server", false))!;
+    try {
+      expect(receipts.writeDigest(joinId, "confirmed-write")).toBeUndefined();
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toMatch(/^[a-f0-9]{64}$/u);
+      expect(JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes).toEqual([]);
+      await home.leave("leave-operation", joinId, auth);
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toBeUndefined();
+    } finally { receipts.close(); }
     await home.dispose();
+  });
+
+  it("migrates a legacy write receipt without dispatching the original mutation again", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = await home.join("legacy-write-join", invitation, "Guest", auth);
+    await home.dispose();
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const operationId = "legacy-write", joinId = joined.joined!.joinId;
+    const request = toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId }));
+    disk.writes = [{ joinId, operationId, requestSha256Hex: createHash("sha256").update(request).digest("hex"), status: "sent" }];
+    await writeFile(path, JSON.stringify(disk));
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      expect(await reopened.initialize()).toBe(true);
+      const result = await reopened.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, request, auth);
+      expect(fromBinary(contract.SubmitOperationResponseSchema, result).operation?.operationId).toBe(operationId);
+      expect(value.invoke.mock.calls.map(([call]) => call.method)).toEqual([contract.TaskShareMethod.GET_OPERATION]);
+      expect(JSON.parse(await readFile(path, "utf8")).writes).toEqual([]);
+    } finally { await reopened.dispose(); }
   });
 
   it("keeps a shared Leave alive for its remaining caller and binds it to the original action", async () => {
