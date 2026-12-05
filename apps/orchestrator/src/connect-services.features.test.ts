@@ -4928,6 +4928,7 @@ describe("Connect typed feature boundaries", () => {
     };
     const store = {
       findOperation: () => undefined,
+      findSetting: () => undefined,
       getSession: () => session,
       listSessions: () => [session],
       getBackend: () => ({ descriptor: { capabilities: new Map([["session.rewind", { key: "session.rewind", supported: true }]]) } }),

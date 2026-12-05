@@ -1569,7 +1569,8 @@ describe("RemoteDesktopCoordinator", () => {
       { leaseId: "lease-1", attemptId: "attempt", offerSdp: "v=0\r\n", cursorOverlay: false }, signal);
     expect(getConfiguration).toHaveBeenCalledTimes(2);
     expect(getConfiguration).toHaveBeenLastCalledWith({ controllerDeviceId: connection.deviceId,
-      targetDeviceId: identity.targetDeviceId, leaseId: "lease-1", signal: expect.any(AbortSignal), assertCurrent: expect.any(Function) });
+      targetDeviceId: identity.targetDeviceId, leaseId: "lease-1", signal: expect.any(AbortSignal),
+      lifetimeSignal: expect.any(AbortSignal), assertCurrent: expect.any(Function) });
     const command = fake.calls.find(call => call.input.action === "createRemoteDesktopOffer")?.input.payload as contract.DevicePeerCommand;
     expect(command.action.value).toMatchObject({ iceServers: [{ username: "temporary", credential: "secret" }] });
   });
