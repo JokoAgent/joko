@@ -122,6 +122,7 @@ jobs:
           src/composer-draft-store.test.ts src/interaction-draft-store.test.ts
           src/MobileAutomationsScreen.test.tsx src/MobileTaskSharingScreen.test.tsx src/MobilePartnerNetworkScreen.test.tsx
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/mobile-release-artifact.test.mjs
+          src/native-remote-desktop-presentation-boundary.test.mjs
 
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs

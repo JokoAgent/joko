@@ -164,10 +164,12 @@ describe("file host key pin store", () => {
     }
   });
 
-  it("keeps algorithm-specific pins separate", async () => {
+  it("does not extend an existing host pin to an unapproved algorithm", async () => {
     const { store } = await initializedStore();
     await expect(store.compareAndPin(pin("example.com:22|ssh-ed25519", Uint8Array.of(1)))).resolves.toBe("pinned");
-    await expect(store.compareAndPin(pin("example.com:22|rsa-sha2-512", Uint8Array.of(2)))).resolves.toBe("pinned");
+    await expect(store.compareAndPin(pin("example.com:22|rsa-sha2-512", Uint8Array.of(2))))
+      .rejects.toMatchObject({ code: "HOST_KEY_CHANGED" });
+    await expect(store.compareAndPin(pin("other.example.com:22|rsa-sha2-512", Uint8Array.of(2)))).resolves.toBe("pinned");
   });
 });
 

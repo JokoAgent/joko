@@ -85,7 +85,8 @@ describe("normalizeFeishuUpdates", () => {
         })
       })
     ]);
-    expect(result.groupObservations).toHaveLength(4);
+    expect(result.groupObservations.map(observation => observation.messageId))
+      .toEqual(["m-guest", "m-owner-unmentioned", "m-owner-mentioned"]);
     expect(result.groupObservations[0]).toMatchObject({
       messageId: "m-guest",
       text: "context from guest",

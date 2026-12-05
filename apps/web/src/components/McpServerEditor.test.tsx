@@ -78,6 +78,7 @@ describe("MCP server editor", () => {
       settings: { ...snapshot.settings, credentials, mcpServers: [server()] }
     };
     const controller = {
+      state: { connectionGeneration: 1 },
       saveMcpServer: vi.fn(async () => undefined),
       restartMcpServer: vi.fn(async () => undefined),
       deleteMcpServer: vi.fn(async () => undefined)
@@ -144,8 +145,11 @@ describe("MCP server editor", () => {
     const configured = { ...snapshot, settings: { ...snapshot.settings, credentials, mcpServers: [server()] } };
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container); roots.push(root);
+    const activeProfile = { id: "local-mcp", name: "Local service", serverId: "local", deviceId: "test-device", origin: "https://joko.example.test" };
     const render = (saveMcpServer: AppController["saveMcpServer"]) => act(async () => root.render(<McpSettings
-      controller={{ saveMcpServer } as AppController} snapshot={configured} runAction={() => undefined} t={(key, values) => translate("en", key, values)}
+      controller={{ saveMcpServer, state: { activeProfile, connectionState: "connected", snapshot: configured,
+        connectionGeneration: saveMcpServer === oldSave ? 1 : 2 } } as unknown as AppController}
+      snapshot={configured} runAction={() => undefined} t={(key, values) => translate("en", key, values)}
     />));
     await render(oldSave);
     const trigger = required(container.querySelector<HTMLButtonElement>('[aria-label="Edit Saved server"]'));
