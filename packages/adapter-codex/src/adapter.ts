@@ -898,20 +898,19 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
    * then install them only after the exact audited app-server has identified
    * itself. No product Session can receive the provisional host.
    */
-  async #ensureLocalHostStarted(): Promise<number> {
+  async #ensureLocalHostStarted(signal?: AbortSignal): Promise<number> {
     this.#assertOpen();
-    if (this.#smartRoutingHostReady) return await this.#host.ensureStarted();
-    if (this.#smartRoutingHostFlight !== undefined) return await this.#smartRoutingHostFlight;
+    signal?.throwIfAborted();
+    if (this.#smartRoutingHostReady) return await waitForAbortable(this.#host.ensureStarted(), signal);
+    if (this.#smartRoutingHostFlight !== undefined) return await waitForAbortable(this.#smartRoutingHostFlight, signal);
     const flight = this.#configureSmartRoutingHost().then((generation) => {
       this.#smartRoutingHostReady = true;
       return generation;
+    }).finally(() => {
+      if (this.#smartRoutingHostFlight === flight) this.#smartRoutingHostFlight = undefined;
     });
     this.#smartRoutingHostFlight = flight;
-    try {
-      return await flight;
-    } finally {
-      if (this.#smartRoutingHostFlight === flight) this.#smartRoutingHostFlight = undefined;
-    }
+    return await waitForAbortable(flight, signal);
   }
 
   async #configureSmartRoutingHost(): Promise<number> {
@@ -2920,7 +2919,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           const thread = parseThreadResult(response.value);
           if (thread.id !== runtime.threadId || thread.historyMode !== "paginated") throw new ProtocolShapeError("revert thread identity changed");
           this.#assertRuntimeFence(runtime, context, response.hostGeneration);
-          await waitForHistoryRead(assertNativeThreadTarget(thread, runtime.threadId, runtime.targetWorkspaceRoot, "probe"),
+          await waitForAbortable(assertNativeThreadTarget(thread, runtime.threadId, runtime.targetWorkspaceRoot, "probe"),
             confirmationSignal, rewindUnknown);
         }
         // A lost acknowledgement is never resent. Only the exact retained
@@ -3162,7 +3161,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     let observationEpoch = this.#nativeAuthenticationEpoch;
     let replacementEvidenceEpoch: number | undefined;
     try {
-      await this.#ensureLocalHostStarted();
+      await this.#ensureLocalHostStarted(signal);
       observationEpoch = this.#nativeAuthenticationEpoch;
       replacementEvidenceEpoch = this.#nativeAuthenticationLogoutCompletedEpoch === observationEpoch
         ? observationEpoch
@@ -3245,7 +3244,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     this.#assertOpen();
     signal?.throwIfAborted();
     const epoch = this.#nativeAuthenticationEpoch, loginEpoch = this.#accountUsageLoginEpoch;
-    const generation = await this.#ensureLocalHostStarted(), host = this.#host;
+    const generation = await this.#ensureLocalHostStarted(signal), host = this.#host;
     signal?.throwIfAborted();
     const assertCurrent = () => {
       this.#assertOpen();
@@ -6834,7 +6833,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     let bytes = 0;
     const request = async (method: string, params: JsonObject): Promise<JsonValue> => {
       assertCurrent();
-      const result = await waitForHistoryRead(input.host.request(method, params, {
+      const result = await waitForAbortable(input.host.request(method, params, {
         signal, timeoutMs: Math.max(1, Math.ceil(deadline - performance.now())), beforeDispatch: assertCurrent
       }), signal, () => nativeHistoryReadFailure(timedOut.signal.aborted ? "TIMEOUT" : "CANCELLED"));
       assertCurrent();
@@ -6850,7 +6849,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
         throw new ProtocolShapeError("thread metadata must not contain history turns");
       }
       const thread = parseThreadResult(value);
-      await waitForHistoryRead(assertNativeThreadTarget(
+      await waitForAbortable(assertNativeThreadTarget(
         thread, input.threadId, input.workspaceRoot, "probe", input.remote
       ), signal, () => nativeHistoryReadFailure(timedOut.signal.aborted ? "TIMEOUT" : "CANCELLED"));
       assertCurrent();
@@ -9741,9 +9740,10 @@ function fullTurnSignature(turn: NativeTurn | undefined): string | undefined {
   return turn === undefined ? undefined : JSON.stringify({ ...turn, itemsView: "full" });
 }
 
-function waitForHistoryRead<T>(pending: Promise<T>, signal: AbortSignal, cancelled: () => Error): Promise<T> {
+function waitForAbortable<T>(pending: Promise<T>, signal?: AbortSignal, cancelled?: () => unknown): Promise<T> {
+  if (signal === undefined) return pending;
   return new Promise<T>((resolveWait, reject) => {
-    const onAbort = (): void => reject(cancelled());
+    const onAbort = (): void => reject(cancelled === undefined ? signal.reason : cancelled());
     signal.addEventListener("abort", onAbort, { once: true });
     if (signal.aborted) {
       signal.removeEventListener("abort", onAbort);

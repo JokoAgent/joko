@@ -3,6 +3,8 @@
   "files": [],
   "references": [
     { "path": "./packages/connection-transport" },
+    { "path": "./packages/code-host" },
+    { "path": "./packages/node-sync" },
     { "path": "./packages/agent-import" },
     { "path": "./packages/contracts" },
     { "path": "./packages/core" },
@@ -10,6 +12,7 @@
     { "path": "./packages/outbound-network" },
     { "path": "./packages/local-model-runtime" },
     { "path": "./packages/remote-ssh" },
+    { "path": "./packages/remote-desktop-sync" },
     { "path": "./packages/runtime-governance" },
     { "path": "./packages/store" },
     { "path": "./packages/adapter-dictation-refinement" },
@@ -23,9 +26,11 @@
     { "path": "./packages/tool-computer" },
     { "path": "./packages/tool-lsp" },
     { "path": "./packages/voice-input" },
+    { "path": "./packages/voice-speaker" },
     { "path": "./packages/worktree" },
     { "path": "./apps/orchestrator" },
     { "path": "./apps/web" },
+    { "path": "./apps/mobile" },
     { "path": "./apps/desktop" },
     { "path": "./packages/testkit" },
     { "path": "./apps/e2e" }

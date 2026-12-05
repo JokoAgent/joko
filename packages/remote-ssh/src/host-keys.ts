@@ -93,6 +93,13 @@ export class FileSshHostKeyPinStore implements SshHostKeyPinStorePort {
           }
           return "matched";
         }
+        const separator = request.id.lastIndexOf("|");
+        if (separator > 0) {
+          const endpoint = request.id.slice(0, separator + 1);
+          if (Object.keys(current.pins).some(id => id.startsWith(endpoint))) {
+            throw new RemoteSshError("HOST_KEY_CHANGED", "The remote host key changed. Connection was refused.", false);
+          }
+        }
         const pins = { ...current.pins, [request.id]: request.fingerprint };
         await writeFileAtomic(
           this.#filePath,

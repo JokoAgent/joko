@@ -164,8 +164,11 @@ export class OpenAiTranscriptionProvider implements AsrProvider {
         redirect: "error",
         signal: controller.signal
       });
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new OpenAiTranscriptionError(categoryForStatus(response.status));
+      }
       const body = await readBoundedText(response, MAXIMUM_RESPONSE_BYTES);
-      if (!response.ok) throw new OpenAiTranscriptionError(categoryForStatus(response.status));
       const transcript = parseTranscript(body);
       if (this.#state !== "stopped") this.#emit({ type: "stable", text: transcript });
     } catch (error) {

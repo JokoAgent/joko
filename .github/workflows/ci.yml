@@ -1078,7 +1078,7 @@ jobs:
           retention-days: 3
 
       - name: Check production Web device authorization
-        if: ${{ matrix.workload == 'device-authorization' && !cancelled() && steps.source_check.outcome == 'success' }}
+        if: ${{ matrix.workload == 'device-authorization' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
         timeout-minutes: 20
         shell: bash
         run: |
@@ -1163,7 +1163,7 @@ jobs:
       - name: Run Connect end-to-end tests and Browser chains (Linux)
         id: workspace_e2e_linux
         timeout-minutes: 35
-        if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.dependencies.outcome == 'success' && steps.codex_sandbox.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
+        if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && steps.codex_sandbox.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
         env:
@@ -1173,7 +1173,7 @@ jobs:
       - name: Run Connect end-to-end tests (Windows/macOS)
         id: workspace_e2e_desktop
         timeout-minutes: 35
-        if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.dependencies.outcome == 'success' && runner.os != 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
+        if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
 
@@ -1219,7 +1219,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/connection-layout-mounted-browser.e2e.test.ts -t 'en-XA'
 
       - name: Check pairing layouts, theme changes and the docked input queue in Chromium
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/connection-layout-mounted-browser.e2e.test.ts src/queue-attachments-mounted-browser.e2e.test.ts
 
@@ -1241,13 +1241,13 @@ jobs:
           WAYLAND_DISPLAY: ""
 
       - name: Send a prepared real Pi draft through a model group in production Chromium
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' }}
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
         timeout-minutes: 4
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
 
       - name: Run the affected production Web chains (Linux)
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os == 'Linux' }}
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 25
         shell: bash
         run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/timeline-markdown.e2e.test.ts src/timeline-media-mounted-browser.e2e.test.ts src/browser-external-tab-lifecycle.e2e.test.ts src/codex-session.e2e.test.ts src/claude-extra-directories.e2e.test.ts src/extension-library-mounted-browser.e2e.test.ts src/extension-message-hooks.e2e.test.ts src/workspace-file-tree-mounted-browser.e2e.test.ts src/remote-host-directories.e2e.test.ts src/usage-limit-recovery-mounted-browser.e2e.test.ts src/paired-backends.e2e.test.ts src/discord-messaging.e2e.test.ts src/provider-configuration-mounted-browser.e2e.test.ts src/worktree-branch-sync-mounted-browser.e2e.test.ts src/question-answer-mounted-browser.e2e.test.ts src/task-tags-mounted-browser.e2e.test.ts src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
@@ -1287,7 +1287,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-regressions.log"
 
       - name: Exercise the offline Mobile PDF reader with the installed browser
-        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' }}
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
         shell: bash
         env:
           JOKO_BROWSER_EXECUTABLE: ${{ steps.browser.outputs.executable }}
@@ -1356,7 +1356,7 @@ jobs:
         run: pnpm --filter @joko/mobile test 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-regressions.log"
 
       - name: Amplify the short queue soak and fault matrix
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.dependencies.outcome == 'success' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: pnpm test:soak 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/soak.log"
         env:
@@ -1391,7 +1391,7 @@ jobs:
 
       - name: Build and verify isolated Desktop Orchestrator runtime
         id: desktop_runtime
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.dependencies.outcome == 'success' && inputs.scope != 'windows-native' }}
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope != 'windows-native' }}
         timeout-minutes: 45
         shell: bash
         run: pnpm stage:desktop:orchestrator-runtime 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-runtime.log"
