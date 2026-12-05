@@ -8804,7 +8804,8 @@ function copyAdapterOptions(options: PiAdapterOptions, agentHome: string, sessio
             skills: [...managedResources.skills],
             prompts: [...managedResources.prompts],
             packages: [...managedResources.packages],
-            resources: managedResources.resources.map((resource) => ({ ...resource }))
+            resources: managedResources.resources.map((resource) => ({ ...resource })),
+            ...(managedResources.copyWithAuthority === undefined ? {} : { copyWithAuthority: managedResources.copyWithAuthority })
           }
         })
   };
@@ -8843,12 +8844,16 @@ export function mergeManagedResourceSnapshots(
     }
     return [...values.values()];
   };
+  const copyGlobal = global.copyWithAuthority, copyTarget = target?.copyWithAuthority;
+  const copyWithAuthority = copyGlobal && copyTarget ? <T>(copy: () => Promise<T>) => copyGlobal(() => copyTarget(copy))
+    : copyGlobal ?? copyTarget;
   return {
     extensions: uniquePaths(target?.extensions ?? [], global.extensions),
     skills: uniquePaths(target?.skills ?? [], global.skills),
     prompts: uniquePaths(target?.prompts ?? [], global.prompts),
     packages: uniquePaths(target?.packages ?? [], global.packages),
     resources: [...resources.values()],
+    ...(copyWithAuthority === undefined ? {} : { copyWithAuthority }),
     ...(global.excludedExtensions?.length || target?.excludedExtensions?.length
       ? { excludedExtensions: [...(global.excludedExtensions ?? []), ...(target?.excludedExtensions ?? [])] } : {})
   };

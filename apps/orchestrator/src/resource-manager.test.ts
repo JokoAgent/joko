@@ -1227,9 +1227,21 @@ describe("PiResourceManager", () => {
       await manager.install(discovered.id);
     }
     expect(new Set(manager.list().map((item) => item.scope))).toEqual(new Set(["user", "global", "project", "managed"]));
-    expect((await manager.targetRuntimeSnapshot("pi", "target-package")).resources).toMatchObject([
+    const snapshot = await manager.targetRuntimeSnapshot("pi", "target-package");
+    expect(snapshot.resources).toMatchObject([
       { id: "project-npm", source: "npm:same-package" }
     ]);
+    registerTarget(store, { id: "target-package", root: workspace, trusted: false });
+    await expect(manager.targetRuntimeSnapshot("pi", "target-package")).rejects.toThrow(/not trusted/u);
+    await expect(snapshot.copyWithAuthority(async () => { throw new Error("Copy must remain fenced."); })).rejects.toThrow(/not trusted/u);
+    registerTarget(store, { id: "target-package", root: workspace, trusted: true });
+    const restored = await manager.targetRuntimeSnapshot("pi", "target-package");
+    const [path] = restored.packages;
+    await expect(restored.copyWithAuthority(async () => {
+      await manager.remove(project.id);
+      expect((await lstat(path!)).isDirectory()).toBe(true);
+    })).rejects.toThrow(/authority changed/u);
+    await expect(lstat(path!)).rejects.toMatchObject({ code: "ENOENT" });
     store.close();
   });
 
