@@ -35,9 +35,9 @@ export function minimizeSharedTaskOperation(operation: contract.Operation, lease
   if (!payload?.case) return operation;
   if ("sessionId" in payload.value && payload.value.sessionId !== lease.scope.sessionId) throw outsideTask();
   switch (payload.case) {
-    case "session": return create(contract.OperationSchema, { ...operation, result: { payload: { case: payload.case, value: minimizeSharedTaskSession(payload.value, lease) } } });
-    case "queueControl": return create(contract.OperationSchema, { ...operation, result: { payload: { case: payload.case, value: sharedTaskQueueControl(payload.value) } } });
-    case "queueItem": return create(contract.OperationSchema, { ...operation, result: { payload: { case: payload.case, value: sharedTaskQueueItem(payload.value) } } });
+    case "session": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: minimizeSharedTaskSession(payload.value, lease) } }) };
+    case "queueControl": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: sharedTaskQueueControl(payload.value) } }) };
+    case "queueItem": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: sharedTaskQueueItem(payload.value) } }) };
     case "acknowledgement": case "run": case "interaction": return operation;
     default: throw outsideTask();
   }

@@ -170,7 +170,7 @@ it("admits plain shared input and rejects owner-only input references before pre
     { replyQuote: { generation: 1n, eventId: "event", messageId: "message", role: "user" } },
     { quotesEncoded: true }
   ].entries()) {
-    await expect(input(`reference-${index}`, create(contract.InputContentSchema, { ...text, ...extra })))
+    await expect(input(`reference-${index}`, create(contract.InputContentSchema, { parts: text.parts, ...extra })))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
   }
   expect(f.prepare).toHaveBeenCalledTimes(1);
