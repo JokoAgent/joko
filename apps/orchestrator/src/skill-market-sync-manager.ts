@@ -242,7 +242,7 @@ export class SkillMarketSyncManager {
     const now = this.#now();
     for (const [id, job] of this.#jobs) {
       if (job.state !== "running" && job.state !== "cancelling") continue;
-      this.#jobs.set(id, {
+      this.#jobs.set(id, job.state === "cancelling" ? cancelledJob(job, now) : {
         ...withoutTerminalJobFields(job),
         revision: increment(job.revision),
         state: "pending_revalidation",
@@ -556,9 +556,11 @@ export class SkillMarketSyncManager {
     } catch (error) {
       await prepared?.cancel().catch(() => undefined);
       if (this.#isTerminal(jobId)) return;
-      if (this.#closing) {
+      if (this.#jobs.get(jobId)?.state === "cancelling") {
+        await this.#finishJob(jobId, "cancelled", "CANCELLED").catch(() => undefined);
+      } else if (this.#closing) {
         await this.#returnToPending(jobId).catch(() => undefined);
-      } else if (isAbort(error) || this.#jobs.get(jobId)?.state === "cancelling") {
+      } else if (isAbort(error)) {
         await this.#finishJob(jobId, "cancelled", "CANCELLED").catch(() => undefined);
       } else if (error instanceof SyncAuthorityError) {
         await this.#finishJob(jobId, "blocked", error.outcome, undefined, error.message, error.disablePolicy).catch(() => undefined);
@@ -742,11 +744,12 @@ export class SkillMarketSyncManager {
     await this.#mutate(async () => {
       const current = this.#jobs.get(jobId);
       if (current === undefined || TERMINAL_STATES.has(current.state)) return;
-      const next: StoredSyncJob = {
+      const now = this.#now();
+      const next: StoredSyncJob = current.state === "cancelling" ? cancelledJob(current, now) : {
         ...withoutTerminalJobFields(current),
         revision: increment(current.revision),
         state: "pending_revalidation",
-        updatedAt: this.#now()
+        updatedAt: now
       };
       const jobs = new Map(this.#jobs).set(jobId, next);
       this.#persist(this.#policies, jobs);
@@ -1027,22 +1030,18 @@ function withoutTerminalJobFields(value: StoredSyncJob): Omit<StoredSyncJob, "st
 }
 
 function cancelledOrCancelling(job: StoredSyncJob, now: number): StoredSyncJob {
-  if (job.state === "pending_revalidation") {
-    return {
-      ...withoutTerminalJobFields(job),
-      revision: increment(job.revision),
-      state: "cancelled",
-      outcome: "CANCELLED",
-      updatedAt: now,
-      completedAt: now
-    };
-  }
+  if (job.state === "pending_revalidation") return cancelledJob(job, now);
   return {
     ...withoutTerminalJobFields(job),
     revision: increment(job.revision),
     state: "cancelling",
     updatedAt: now
   };
+}
+
+function cancelledJob(job: StoredSyncJob, now: number): StoredSyncJob {
+  return { ...withoutTerminalJobFields(job), revision: increment(job.revision), state: "cancelled", outcome: "CANCELLED",
+    updatedAt: now, completedAt: now };
 }
 
 function validateStoredCatalog(value: unknown, maximumJobs: number): StoredSyncCatalog {

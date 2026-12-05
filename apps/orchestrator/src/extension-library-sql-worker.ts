@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
 
 import {
-  ExtensionLibrarySqlCore,
+  ExtensionLibrarySqlCore, ExtensionLibrarySqlShutdownError,
   type ExtensionLibrarySqlWorkerReply,
   type ExtensionLibrarySqlWorkerRequest,
   type ExtensionLibrarySqlWorkerStartup
@@ -51,17 +51,21 @@ process.on("message", (value: unknown) => {
   tail = tail.then(async () => {
     const request = validateRequest(value);
     if (request === undefined) throw new ExtensionLibraryError("PATH_INVALID", "Library SQL worker request is invalid.");
+    let owner: ExtensionLibrarySqlCore | undefined;
     try {
-      const owner = await core;
+      owner = await core;
       const result = await dispatch(owner, request);
       process.send?.({ id: request.id, ok: true, value: result } satisfies ExtensionLibrarySqlWorkerReply);
     } catch (error) {
+      if (error instanceof ExtensionLibrarySqlShutdownError) throw error;
       const failure = error instanceof ExtensionLibraryError
         ? error
         : new ExtensionLibraryError("SQL_FAILED", "Library SQL worker operation failed.", { cause: error });
       process.send?.({
         id: request.id,
         ok: false,
+        ...(request.operation === "migrate" && owner !== undefined && !owner.hasHandle(request.handleId)
+          ? { retiredHandleId: request.handleId } : {}),
         error: { code: failure.code, message: boundedMessage(failure.message) }
       } satisfies ExtensionLibrarySqlWorkerReply);
     }

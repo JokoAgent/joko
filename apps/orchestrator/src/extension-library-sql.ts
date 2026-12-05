@@ -90,7 +90,8 @@ export type ExtensionLibrarySqlWorkerRequest =
 
 export type ExtensionLibrarySqlWorkerReply =
   | { readonly id: number; readonly ok: true; readonly value: unknown }
-  | { readonly id: number; readonly ok: false; readonly error: { readonly code: ExtensionLibraryFailureCode; readonly message: string } };
+  | { readonly id: number; readonly ok: false; readonly error: { readonly code: ExtensionLibraryFailureCode; readonly message: string };
+      readonly retiredHandleId?: string };
 
 export interface ExtensionLibrarySqlWorkerStartup {
   readonly root: string;
@@ -99,10 +100,14 @@ export interface ExtensionLibrarySqlWorkerStartup {
   readonly limits: ExtensionLibrarySqlLimits;
 }
 
+/** An unconfirmed SQLite close requires the worker process to release its files. */
+export class ExtensionLibrarySqlShutdownError extends Error {}
+
 interface PendingWorkerCall {
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: ExtensionLibraryError) => void;
   readonly timer: ReturnType<typeof setTimeout>;
+  readonly migrationHandleId?: string;
 }
 
 const ALLOWED_FIRST_KEYWORDS = new Set(["SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "WITH", "REPLACE"]);
@@ -290,12 +295,11 @@ export class ExtensionLibrarySqlService {
     validateMigrationShape(migrations, this.#limits);
     await this.#vault.assertWritable();
     await this.#vault.assertMutationAuthority("sqlite");
-    const result = await this.#call<number>({ id: this.#requestId(), operation: "migrate", handleId, migrations });
-    // The worker committed the schema and its usage record. Refresh the parent
-    // cache on its next operation rather than writing a second usage record here.
-    this.#vault.invalidateUsage();
-    await this.#vault.assertCurrentRoot();
-    return result;
+    try {
+      const version = await this.#call<number>({ id: this.#requestId(), operation: "migrate", handleId, migrations });
+      await this.#vault.assertCurrentRoot();
+      return version;
+    } finally { this.#vault.invalidateUsage(); }
   }
 
   async backup(handleId: string, targetPath: string): Promise<{ readonly path: string; readonly userVersion: number }> {
@@ -342,7 +346,8 @@ export class ExtensionLibrarySqlService {
       this.#pending.set(request.id, {
         resolve: (value) => resolve(value as T),
         reject,
-        timer
+        timer,
+        ...(request.operation === "migrate" ? { migrationHandleId: request.handleId } : {})
       });
       try {
         worker.send(request, (error) => {
@@ -425,7 +430,14 @@ export class ExtensionLibrarySqlService {
     this.#pending.delete(value.id);
     clearTimeout(pending.timer);
     if (value.ok) pending.resolve(value.value);
-    else pending.reject(new ExtensionLibraryError(value.error.code, value.error.message));
+    else {
+      if (value.retiredHandleId !== undefined && value.retiredHandleId === pending.migrationHandleId) {
+        const handle = this.#handles.get(value.retiredHandleId);
+        this.#handles.delete(value.retiredHandleId);
+        if (handle !== undefined) this.#releaseDatabase(handle.release);
+      }
+      pending.reject(new ExtensionLibraryError(value.error.code, value.error.message));
+    }
   }
 
   #retireWorker(worker: ChildProcess, failure: ExtensionLibraryError): void {
@@ -663,6 +675,8 @@ export class ExtensionLibrarySqlCore {
     }
   }
 
+  hasHandle(handleId: string): boolean { return this.#handles.has(handleId); }
+
   async migrate(handleId: string, migrations: readonly ExtensionLibrarySqlMigration[]): Promise<number> {
     const entry = this.#handle(handleId);
     if (entry.readonly) throw new ExtensionLibraryError("READ_ONLY", "Library database handle is read-only.");
@@ -706,10 +720,11 @@ export class ExtensionLibrarySqlCore {
     if (pending.length === 0) return current;
     await this.#vault.assertWritable();
     const backupPath = await this.#vault.allocateTemporaryPath(".sqlite-backup");
-    await backup(entry.database, sqliteFilesystemPath(backupPath), { rate: 4_096 }).catch((error) => {
-      throw sqlFailure(error);
-    });
+    let backupReady = false;
+    let databaseOpen = true;
     try {
+      await backup(entry.database, sqliteFilesystemPath(backupPath), { rate: 4_096 });
+      backupReady = true;
       await this.#assertDatabaseCurrent(entry, true);
       this.#begin(entry, true);
       try {
@@ -728,9 +743,11 @@ export class ExtensionLibrarySqlCore {
       await this.#vault.reconcileUsage();
       return pending.at(-1)!.version;
     } catch (error) {
+      if (!backupReady) throw sqlFailure(error);
       try {
         await this.#assertDatabaseCurrent(entry, true);
         entry.database.close();
+        databaseOpen = false;
         const source = new DatabaseSync(sqliteFilesystemPath(backupPath), { readOnly: true, allowExtension: false, readBigInts: true });
         try {
           await backup(source, sqliteFilesystemPath(entry.absolutePath), { rate: 4_096 });
@@ -738,10 +755,14 @@ export class ExtensionLibrarySqlCore {
           source.close();
         }
         entry.database = this.#createDatabase(entry.absolutePath, false, entry.gate);
+        databaseOpen = true;
         entry.identity = await databaseIdentity(entry.absolutePath);
         await this.#assertDatabaseCurrent(entry, false);
         await this.#vault.reconcileUsage();
       } catch (restoreError) {
+        try { if (databaseOpen) entry.database.close(); }
+        catch (closeError) { throw new ExtensionLibrarySqlShutdownError("Library database handle did not close.", { cause: closeError }); }
+        this.#handles.delete(handleId);
         throw new ExtensionLibraryError("INTERNAL", "Library database migration and protected rollback both failed.", {
           cause: new AggregateError([error, restoreError])
         });
@@ -1236,7 +1257,8 @@ function validWorkerReply(value: unknown): value is ExtensionLibrarySqlWorkerRep
   if (!Number.isSafeInteger(candidate["id"]) || (candidate["id"] as number) < 1 || typeof candidate["ok"] !== "boolean") return false;
   if (candidate["ok"] === true) return Object.keys(candidate).every((key) => ["id", "ok", "value"].includes(key)) && "value" in candidate;
   const error = candidate["error"];
-  return Object.keys(candidate).every((key) => ["id", "ok", "error"].includes(key))
+  return Object.keys(candidate).every((key) => ["id", "ok", "error", "retiredHandleId"].includes(key))
+    && (candidate["retiredHandleId"] === undefined || typeof candidate["retiredHandleId"] === "string")
     && error !== null && typeof error === "object" && !Array.isArray(error)
     && Object.keys(error).every((key) => ["code", "message"].includes(key))
     && typeof (error as Record<string, unknown>)["code"] === "string"
