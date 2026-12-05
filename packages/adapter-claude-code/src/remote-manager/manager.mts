@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
@@ -25,6 +25,7 @@ const MAX_INPUT_RECEIPTS = 4096;
 const MAX_QUEUED_INPUTS = 256;
 const MAX_QUEUED_INPUT_BYTES = 32 * 1024 * 1024;
 const MAX_TERMINAL_QUERIES = 128;
+const QUERY_GROUP_ENV = "JOKO_CLAUDE_QUERY_GROUP";
 const MAX_CALLBACKS_PER_CONNECTION = 256;
 const CALLBACK_TIMEOUT_MS = 30 * 60_000;
 const MAX_HOOK_PAYLOAD_BYTES = 1024 * 1024;
@@ -839,12 +840,10 @@ async function retireExactQuery(query, timeoutMs) {
     const gracefulWait = Math.max(0, (deadline - termReserve - killReserve) - Date.now());
     if (gracefulWait > 0 && await waitForExit(owned, gracefulWait)) continue;
     if (owned.exited && !processGroupAlive(owned.child.pid)) continue;
-    if (!(await exactProcessAlive(owned))) throw fault("retirement_unconfirmed", true);
-    signalProcessGroup(owned.child.pid, "SIGTERM");
+    signalOwnedProcessGroup(owned.fingerprint, owned.groupIdentity, "SIGTERM");
     const termWait = Math.min(1000, Math.max(0, (deadline - killReserve) - Date.now()));
     if (await waitForExit(owned, termWait)) continue;
-    if (!(await exactProcessAlive(owned))) throw fault("retirement_unconfirmed", true);
-    signalProcessGroup(owned.child.pid, "SIGKILL");
+    signalOwnedProcessGroup(owned.fingerprint, owned.groupIdentity, "SIGKILL");
     if (!(await waitForExit(owned, Math.min(1000, Math.max(0, deadline - Date.now()))))) {
       throw fault("retirement_unconfirmed", true);
     }
@@ -1356,16 +1355,18 @@ function failedHookResult(event) {
 }
 
 function spawnOwned(query, options) {
+  const tracksGroupIdentity = process.platform === "linux" || process.platform === "darwin";
+  const groupIdentity = tracksGroupIdentity ? randomUUID() : undefined;
   const child = spawn(options.command, options.args, {
     cwd: options.cwd,
-    env: options.env,
+    env: groupIdentity === undefined ? options.env : { ...(options.env ?? process.env), [QUERY_GROUP_ENV]: groupIdentity },
     signal: options.signal,
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
     windowsHide: true
   });
   child.stderr.resume();
-  const owned = { child, exited: child.exitCode !== null || child.signalCode !== null, exit: undefined, birth: undefined };
+  const owned = { child, exited: child.exitCode !== null || child.signalCode !== null, exit: undefined, groupIdentity };
   owned.exit = new Promise((resolvePromise) => child.once("exit", () => {
     owned.exited = true;
     resolvePromise();
@@ -1377,10 +1378,6 @@ function spawnOwned(query, options) {
   }
   query.processes.push(owned);
   return child;
-}
-
-async function exactProcessAlive(owned) {
-  return fingerprintsMatch(await processFingerprint(owned.child.pid), owned.fingerprint);
 }
 
 async function waitForExit(owned, timeoutMs) {
@@ -1445,6 +1442,7 @@ function persistProcessManifest(query, owned, executable) {
     commandHash: fingerprint.commandHash,
     executableHash: fingerprint.executableHash,
     uid: fingerprint.uid,
+    ...(owned.groupIdentity === undefined ? {} : { groupIdentity: owned.groupIdentity }),
     createdAt: Date.now()
   };
   const temporaryPath = `${path}.${randomUUID()}.tmp`;
@@ -1496,6 +1494,7 @@ async function readProcessManifests(ownerKey) {
         || typeof value.birth !== "string" || value.birth.length === 0 || value.birth.length > 512
         || !sha256(value.commandHash) || !sha256(value.executableHash)
         || !Number.isSafeInteger(value.uid) || value.uid < 0 || value.uid !== file.uid
+        || (value.groupIdentity !== undefined && (typeof value.groupIdentity !== "string" || !UUID.test(value.groupIdentity)))
         || !Number.isSafeInteger(value.createdAt) || value.createdAt < 0) throw fault("process_manifest_invalid", true);
       if (value.ownerKey === ownerKey) values.push({ ...value, path });
     } catch (error) {
@@ -1508,17 +1507,9 @@ async function readProcessManifests(ownerKey) {
 
 async function retireManifest(manifest, timeoutMs) {
   const expected = manifestFingerprint(manifest);
-  let current = await processFingerprint(manifest.pid);
-  if (!fingerprintsMatch(current, expected)) {
-    if (processGroupAlive(manifest.pid)) throw fault("retirement_unconfirmed", true);
-    await removeManifest(manifest.path);
-    return;
-  }
-  signalProcessGroup(manifest.pid, "SIGTERM");
+  signalOwnedProcessGroup(expected, manifest.groupIdentity, "SIGTERM");
   if (!(await waitGroupGone(manifest.pid, Math.min(timeoutMs, 2_000)))) {
-    current = await processFingerprint(manifest.pid);
-    if (!fingerprintsMatch(current, expected)) throw fault("retirement_unconfirmed", true);
-    signalProcessGroup(manifest.pid, "SIGKILL");
+    signalOwnedProcessGroup(expected, manifest.groupIdentity, "SIGKILL");
     if (!(await waitGroupGone(manifest.pid, Math.min(timeoutMs, 2_000)))) throw fault("retirement_unconfirmed", true);
   }
   await removeManifest(manifest.path);
@@ -1650,11 +1641,111 @@ async function requirePrivateDirectory(path) {
 function processGroupAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(process.platform === "win32" ? pid : -pid, 0); return true; }
-  catch { return false; }
+  catch (error) { return error?.code === "EPERM"; }
 }
 
 function signalProcessGroup(pid, signal) {
   try { process.kill(process.platform === "win32" ? pid : -pid, signal); } catch {}
+}
+
+function linuxProcessGroupMember(pid, owner, identity) {
+  const directory = `/proc/${pid}`;
+  try {
+    const state = readFileSync(`${directory}/stat`, "utf8");
+    const fields = state.slice(state.lastIndexOf(")") + 2).trim().split(/\s+/u);
+    if (fields[0] === "Z" || Number(fields[2]) !== owner.pid || Number(fields[3]) !== owner.pid
+      || lstatSync(directory).uid !== owner.uid) return false;
+    const file = openSync(`${directory}/environ`, "r");
+    try {
+      const buffer = Buffer.allocUnsafe(256 * 1024);
+      const bytes = buffer.subarray(0, readSync(file, buffer, 0, buffer.byteLength, null));
+      const field = Buffer.from(`${QUERY_GROUP_ENV}=${identity}\0`);
+      const offset = bytes.indexOf(field);
+      return offset >= 0 && (offset === 0 || bytes[offset - 1] === 0);
+    } finally { closeSync(file); }
+  } catch { return false; }
+}
+
+function darwinProcessGroupHasOwner(owner, identity) {
+  if (process.arch !== "arm64" && process.arch !== "x64") return false;
+  const listing = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,uid="], { encoding: "utf8", timeout: 1_000, maxBuffer: 1024 * 1024 });
+  if (listing.status !== 0) return false;
+  const candidates = [];
+  for (const line of listing.stdout.split("\n")) {
+    const [pid, group, uid] = line.trim().split(/\s+/u).map(Number);
+    if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff || group !== owner.pid || uid !== owner.uid) continue;
+    const mib = Buffer.alloc(12);
+    mib.writeInt32LE(1, 0); // CTL_KERN
+    mib.writeInt32LE(49, 4); // KERN_PROCARGS2
+    mib.writeInt32LE(pid, 8);
+    candidates.push([pid, mib.toString("base64")]);
+    if (candidates.length === 64) break;
+  }
+  if (candidates.length === 0) return false;
+  const maximumArguments = 256 * 1024 + 4;
+  const size = Buffer.alloc(8);
+  size.writeBigUInt64LE(BigInt(maximumArguments));
+  // Match the inherited marker inside the original session. Return only the proof.
+  const proof = spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", `
+    ObjC.import('Foundation');
+    ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'unsigned long long', 'void *', 'int']]);
+    ObjC.bindFunction('getpgid', ['int', ['int']]);
+    ObjC.bindFunction('getsid', ['int', ['int']]);
+    ObjC.bindFunction('sysctl', ['int', ['void *', 'unsigned int', 'void *', 'void *', 'void *', 'unsigned long']]);
+    function decode(value) { return $.NSMutableData.alloc.initWithBase64EncodedStringOptions(value, 0); }
+    function bytes(data) { return ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSISOLatin1StringEncoding)); }
+    function word(value, offset) {
+      return (value.charCodeAt(offset) | value.charCodeAt(offset + 1) << 8 |
+        value.charCodeAt(offset + 2) << 16 | value.charCodeAt(offset + 3) << 24) >>> 0;
+    }
+    function birth(pid) {
+      if ($.getpgid(pid) !== ${owner.pid} || $.getsid(pid) !== ${owner.pid}) return null;
+      var info = $.NSMutableData.dataWithLength(136);
+      if ($.proc_pidinfo(pid, 3, 1, info.mutableBytes, 136) !== 136) return null;
+      var state = bytes(info);
+      if (!state || state.length !== 136 || word(state, 12) !== pid || word(state, 20) !== ${owner.uid} || word(state, 4) === 5) return null;
+      return state.slice(120, 136);
+    }
+    function matches(value) {
+      var nul = String.fromCharCode(0);
+      var argc = word(value, 0);
+      var start = value.indexOf(nul, 4) + 1;
+      if (argc < 1 || argc > 4096 || start <= 4) return false;
+      while (value.charAt(start) === nul) start++;
+      for (var index = 0; index < argc; index++) {
+        start = value.indexOf(nul, start) + 1;
+        if (start === 0) return false;
+      }
+      return value.indexOf(${JSON.stringify(`\0${QUERY_GROUP_ENV}=${identity}\0`)}, start - 1) >= 0;
+    }
+    function run() {
+      var args = $.NSMutableData.dataWithLength(${maximumArguments});
+      return ${JSON.stringify(candidates)}.some(function(candidate) {
+        var pid = candidate[0], first = birth(pid);
+        if (!first) return false;
+        var mib = decode(candidate[1]), length = decode('${size.toString("base64")}');
+        if ($.sysctl(mib.bytes, 3, args.mutableBytes, length.mutableBytes, null, 0) !== 0) return false;
+        var count = word(bytes(length), 0);
+        return count >= 8 && count <= ${maximumArguments} && matches(bytes(args).slice(0, count)) && birth(pid) === first;
+      });
+    }`], { encoding: "utf8", timeout: 2_000, maxBuffer: 1024 });
+  return proof.status === 0 && proof.stdout.trim() === "true";
+}
+
+function signalOwnedProcessGroup(owner, identity, signal) {
+  const leader = processFingerprintSync(owner.pid);
+  if (fingerprintsMatch(leader, owner)) { signalProcessGroup(owner.pid, signal); return; }
+  if (!processGroupAlive(owner.pid)) return;
+  // Only a live member of the original detached session may stand in
+  // for its reaped leader. A reused group number grants no signal authority.
+  if (leader === undefined && identity !== undefined && (
+    process.platform === "linux" && readdirSync("/proc").some(name => /^[1-9][0-9]*$/u.test(name) && linuxProcessGroupMember(name, owner, identity))
+    || process.platform === "darwin" && darwinProcessGroupHasOwner(owner, identity)
+  )) {
+    signalProcessGroup(owner.pid, signal);
+    return;
+  }
+  if (processGroupAlive(owner.pid)) throw fault("retirement_unconfirmed", true);
 }
 
 async function waitGroupGone(pid, timeoutMs) {
