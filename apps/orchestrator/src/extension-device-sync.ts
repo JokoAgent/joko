@@ -85,14 +85,16 @@ export class ExtensionDeviceSync {
   }
   #peers(): readonly Peer[] {
     if (this.options.peerDirectory) return this.options.peerDirectory();
-    const result = new Map<string, Peer>();
-    for (const relation of this.options.store.listDeviceControlRelations()) {
-      if (!relation.outboundEnabled || !relation.inboundAllowed || result.has(relation.targetDeviceId)) continue;
+    const local = this.options.peers.captureLocalDesktopController();
+    if (!local) return [];
+    const result: Peer[] = [];
+    const capabilities = ["extension_sync"] as const;
+    for (const peer of this.options.peers.listForCapabilities(local.connection, capabilities, { kind: "desktop" })) {
+      if (this.options.peers.isLocalDesktopRoute(peer)) continue;
       try {
-        const target = this.options.store.getDevice(relation.targetDeviceId); if (target.kind !== "desktop") continue;
-        const authority = this.options.peers.captureBinding(relation.controllerDeviceId, target.id, ["extension_sync"]);
-        const current = () => authority.assertCurrent(["extension_sync"]);
-        result.set(target.id, { id: target.id, name: target.name,
+        const authority = this.options.peers.capture(local.connection, peer, capabilities);
+        const current = () => { local.assertCurrent(); authority.assertCurrent(capabilities); };
+        result.push({ id: peer.targetDeviceId, name: peer.displayName,
           epoch: JSON.stringify([authority.controllerDeviceId, authority.identity], (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value),
           assertCurrent: current, exchange: async (bytes, signal) => {
             current(); signal.throwIfAborted();
@@ -108,7 +110,7 @@ export class ExtensionDeviceSync {
           } });
       } catch { /* Only currently authorized, supported Desktop routes are candidates. */ }
     }
-    return [...result.values()];
+    return result;
   }
   async request(extensionId: string, raw: unknown, signal: AbortSignal, assertCaller: () => void): Promise<unknown> {
     try {

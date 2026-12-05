@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fromBinary } from "@bufbuild/protobuf";
 import { ExtensionDeviceSyncEnvelopeSchema } from "@joko/contracts";
+import { createInProcessDevicePeerHarness } from "@joko/device-peer";
 import { OperationalStore } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { CredentialVault, type EncryptedCredential } from "./credential-vault.js";
@@ -56,6 +57,40 @@ it("exchanges only ciphertext between matching approved plugin namespaces and le
     expect(await f.sender.request("plugin-0", { op: "request", peer: "desktop-b", data: "other" }, signal, () => {})).toMatchObject({ ok: false });
     expect(f.events).toHaveLength(1);
   } finally { await f.close(); }
+});
+
+it("lists and uses only relationships owned by the active local Desktop", async () => {
+  const f = await fixture();
+  const store = f.stores[0]!;
+  const desktop = store.createConnection({ id: "local-desktop-connection", deviceId: "local-desktop", name: "My Desktop",
+    authKeyDigest: "local-desktop-key", device: { defaultName: "My Desktop", kind: "desktop", platform: "windows" } });
+  const target = store.createConnection({ id: "target-desktop-connection", deviceId: "target-desktop", name: "Paired Desktop",
+    authKeyDigest: "target-desktop-key", device: { defaultName: "Paired Desktop", kind: "desktop", platform: "linux" } });
+  const phone = store.createConnection({ id: "phone-connection", deviceId: "phone", name: "Phone",
+    authKeyDigest: "phone-key", device: { defaultName: "Phone", kind: "mobile", platform: "ios" } });
+  store.setDeviceRemoteControlEnabled(target.deviceId, true);
+  store.setDeviceRemoteControlEnabled(desktop.deviceId, true);
+  store.setDeviceControlRelation({ controllerDeviceId: phone.deviceId, targetDeviceId: target.deviceId, outboundEnabled: true, inboundAllowed: true });
+  store.setDeviceControlRelation({ controllerDeviceId: phone.deviceId, targetDeviceId: desktop.deviceId, outboundEnabled: true, inboundAllowed: true });
+  const peers = new DevicePeerOwner({ store, localDesktopHostConnection: connection => connection.id === desktop.id });
+  const dispatched = vi.fn(async () => { throw new Error("This test only checks discovery and preflight admission."); });
+  for (const connection of [desktop, target]) {
+    peers.registerRoute(connection, createInProcessDevicePeerHarness({ targetDeviceId: connection.deviceId,
+      capabilities: ["extension_sync"], agent: { handle: dispatched } }).transport);
+  }
+  const { peerDirectory: _peerDirectory, ...options } = f.sender.options;
+  const sync = new ExtensionDeviceSync({ ...options, peers });
+  sync.setActive(true);
+  const signal = new AbortController().signal;
+  const status = () => sync.request("plugin-0", { op: "status" }, signal, () => undefined);
+  try {
+    expect(await status()).toMatchObject({ ok: true, peers: [] });
+    expect(await sync.request("plugin-0", { op: "request", peer: target.deviceId, data: "directory preview" }, signal, () => undefined))
+      .toEqual({ ok: false, errorCode: "SYNC_OFFLINE" });
+    expect(dispatched).not.toHaveBeenCalled();
+    store.setDeviceControlRelation({ controllerDeviceId: desktop.deviceId, targetDeviceId: target.deviceId, outboundEnabled: true, inboundAllowed: true });
+    expect(await status()).toMatchObject({ ok: true, peers: [{ deviceId: target.deviceId }] });
+  } finally { sync.close(); peers.shutdown(); await f.close(); }
 });
 
 it("reopens the same sealed identity and refuses tampered or redacted keys without rotating or sending", async () => {
