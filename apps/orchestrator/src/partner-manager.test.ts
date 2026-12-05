@@ -227,6 +227,10 @@ describe("PartnerManager", () => {
     const frozen = f.manager.resolveTaskModel(sessionId); expect(frozen.route).toEqual(route);
     expect(f.operationalStore.getSession(sessionId).descriptor.backendId).toBe(primary.id);
     expect(f.sessionHost.getSessionRuntimeControl(sessionId).effective?.modelId).toBe("text");
+    f.operationalStore.setSetting("service", "orchestrator", `settings.backend.${secondary.id}`, { enabled: false });
+    expect(() => frozen.assertCurrent()).toThrow();
+    expect(f.manager.routineModels(profile.id).some(choice => choice.route.backendId === secondary.id)).toBe(false);
+    f.operationalStore.setSetting("service", "orchestrator", `settings.backend.${secondary.id}`, { enabled: true });
     f.operationalStore.setSetting("service", "orchestrator", `settings.model_access.${secondary.id}`, { disabledProviderIds: ["test"], disabledModels: [] });
     expect(() => frozen.assertCurrent()).toThrow(); expect(() => f.manager.resolveTaskModel(sessionId)).toThrow();
     profile = await f.manager.updatePartner(profile.id, profile.revision, { taskModelOverride: null });
@@ -871,6 +875,13 @@ describe("PartnerManager", () => {
     const partner = await fixture.manager.createPartner({ ...createInput(fixture.partnerStore, "Five routes"),
       capabilities: { ...capabilities(), modelChain } });
     expect(partner.capabilities.modelChain).toEqual(modelChain);
+    const channel = fixture.partnerStore.bindChannelSession({ partnerId: partner.id, expectedRevision: partner.revision,
+      profileVersion: partner.profileVersion, sessionId: "channel-with-fixed-routes", key: "tool-channel", operationId: "channel-route-test" });
+    const linked = { sessionId: channel.sessionId, current: modelChain[0]!, currentHop: 0, visitedRoutes: [] };
+    expect(partnerSessionRuntimeFallback(fixture.partnerStore, { ...linked, routeEnabled: route => route.modelId !== modelChain[1]!.modelId }))
+      .toEqual({ owned: true, candidate: modelChain[2] });
+    expect(partnerSessionRuntimeFallback(fixture.partnerStore, { ...linked, current: { ...linked.current, modelId: "owner-selected" } }))
+      .toEqual({ owned: true });
     for (let hop = 0; hop < modelChain.length; hop++) {
       expect(partnerSessionRuntimeFallback(fixture.partnerStore, { sessionId: partner.canonicalSessionId!,
         current: modelChain[hop]!, currentHop: hop,

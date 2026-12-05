@@ -123,6 +123,7 @@ import { createHostedAgentClaudeAdapter } from "./hosted-agent-claude-factory.js
 import { policySnapshotFor } from "./policy-settings.js";
 import {
   backendModelAccessRestricted,
+  backendRoutingEnabled,
   modelRoutingEnabled,
   providerRoutingEnabled
 } from "./backend-model-access.js";
@@ -288,6 +289,7 @@ import { ContactManager } from "./contact-manager.js";
 import { ContactSyncManager } from "./contact-sync-manager.js";
 import { ContactToolBridgeProvider } from "./contact-tool-provider.js";
 import { PartnerManager, partnerSessionRuntimeFallback } from "./partner-manager.js";
+import type { PartnerFallbackInput } from "./partner-task-route.js";
 import { PartnerHomeOwner, PartnerHomeStorage } from "./partner-home-owner.js";
 import { PartnerHomeFiles } from "./partner-home-files.js";
 import { PartnerHomeRuntimeAdapter } from "./partner-home-runtime.js";
@@ -2129,6 +2131,9 @@ export async function createOrchestratorApplication(
     if (backend.capabilities.get(MANAGED_PROVIDER_CATALOG_CAPABILITY)?.supported !== true) return true;
     return providers.list(backendId).find((provider) => provider.provider.id === providerId)?.enabled !== false;
   };
+  const configuredModelRouteEnabled = (backendId: string, providerId: string, modelId: string): boolean =>
+    modelRoutingEnabled(store, backendId, providerId, modelId) && configuredProviderRouteEnabled(backendId, providerId)
+    && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false;
   const partnerRuntimePrompt = new PartnerRuntimePromptResolver(partnerStore, store, partnerMemoryPreferences,
     (partnerId, assertCurrent) => partnerImportStorage.environment.read(partnerId, assertCurrent), makerMemory,
     (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true);
@@ -2185,16 +2190,10 @@ export async function createOrchestratorApplication(
       providerId,
       modelId
     ),
-    backendEnabled: (backendId) => store.findSetting<{ readonly enabled?: boolean }>(
-      "service",
-      "orchestrator",
-      `settings.backend.${backendId}`
-    )?.value.enabled ?? true,
+    backendEnabled: (backendId) => backendRoutingEnabled(store, backendId),
     providerRoutingEnabled: (backendId, providerId) => providerRoutingEnabled(store, backendId, providerId)
       && configuredProviderRouteEnabled(backendId, providerId),
-    modelRoutingEnabled: (backendId, providerId, modelId) => modelRoutingEnabled(store, backendId, providerId, modelId)
-      && configuredProviderRouteEnabled(backendId, providerId)
-      && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false,
+    modelRoutingEnabled: configuredModelRouteEnabled,
     modelAccessRestricted: (backendId) => backendModelAccessRestricted(store, backendId)
       || (
         store.getBackend(backendId).descriptor.capabilities.get("provider.managed_catalog")?.supported === true
@@ -2207,12 +2206,16 @@ export async function createOrchestratorApplication(
         return target.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined
           ? providerGroups?.taskModels.localFallbacks(groupId) : undefined;
       };
-      const task = partnerSessionTasks?.fallback(input, localGroupRoutes);
+      const fallback: PartnerFallbackInput = { ...input, routeEnabled: ({ backendId, providerId, modelId }) => {
+        try { return sessionHost.listSelectableTaskModels(backendId).some(model => model.providerId === providerId && model.modelId === modelId); }
+        catch { return false; }
+      } };
+      const task = partnerSessionTasks?.fallback(fallback, localGroupRoutes);
       if (task?.owned) return task;
-      const group = partnerGroupRuntime?.fallback(input, localGroupRoutes);
+      const group = partnerGroupRuntime?.fallback(fallback, localGroupRoutes);
       if (group?.owned) return group;
-      const routine = partners.routineFallback(input, localGroupRoutes);
-      return routine.owned ? routine : partnerSessionRuntimeFallback(partnerStore, input, localGroupRoutes);
+      const routine = partners.routineFallback(fallback, localGroupRoutes);
+      return routine.owned ? routine : partnerSessionRuntimeFallback(partnerStore, fallback, localGroupRoutes);
     },
     partnerSessionRetiring: (sessionId) => partnerStore.isPartnerSessionRetiring(sessionId)
       || partners.isRoutineSessionRetiring(sessionId)
@@ -2577,6 +2580,7 @@ export async function createOrchestratorApplication(
   const partners: PartnerManager = new PartnerManager({
     store: partnerStore,
     operationalStore: store,
+    modelRouteEnabled: configuredModelRouteEnabled,
     homeChanging: partnerId => partnerHomeStorage.changing(partnerId),
     remoteHomeModelAvailable: (targetId, route) => partnerHomeRuntime?.executionHome(targetId) !== undefined
       && route.backendId === piBackendId && partnerHomeInference?.available(route.backendId, route.providerId, route.modelId) === true,
@@ -3260,6 +3264,7 @@ export async function createOrchestratorApplication(
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
+    modelRouteEnabled: configuredModelRouteEnabled,
     planWorkspaces: new PartnerNetworkPlanWorkspaces(store, networkLaneStore, partnerGroupWorkspaces),
     decidePlan: async (input, signal, stillCurrent) => {
       const plan = auxiliaryText.capture(), members = new Set(input.members.map(member => member.partnerId));
