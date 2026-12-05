@@ -217,8 +217,8 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
       await expect(secondOwner.clients.portableSession.importPortableTaskCopy({ ...transfer, grant: prepared })).rejects.toMatchObject({ code: Code.Unavailable });
     } finally { failLead.mockRestore(); }
     const leadTarget = `task-copy-${abandoned.operationId}`, workerTarget = `${leadTarget}-worker-0`;
-    const worker = store.listSessions({ targetId: workerTarget })[0]!.descriptor;
-    expect(worker.hidden).toBe(true);
+    const stagedWorker = store.listSessions({ targetId: workerTarget })[0]!.descriptor;
+    expect(stagedWorker.hidden).toBe(true);
     const paths = [leadTarget, workerTarget].map(id => store.getTarget(id).descriptor.workspaceRoot);
     app.connections.revoke(secondOwner.connectionId);
 
@@ -228,7 +228,7 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
       allowInsecureLoopback: app.config.allowInsecureLoopback, allowInsecureLan: app.config.allowInsecureLan });
     try {
       await maintenance.reconcileAbandonedCopies();
-      expect(store.findSession(worker.id)?.descriptor.deletedAt).toBeDefined();
+      expect(store.findSession(stagedWorker.id)?.descriptor.deletedAt).toBeDefined();
       for (const id of [leadTarget, workerTarget]) expect(store.getTarget(id).metadata).toMatchObject({ state: "archived" });
       for (const path of paths) await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
       expect(store.findSetting("target", leadTarget, "portable-task-copy.v1")).toBeUndefined();
