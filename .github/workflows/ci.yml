@@ -262,8 +262,8 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-goal-manager.test.ts src/collaboration-peer-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/collaboration-worker-workspace.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/task-sharing-host.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/artifact-store.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'imports portable media only after receiving bytes are readable'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/artifact-store.test.ts
           pnpm --filter @joko/store exec vitest run --reporter=verbose src/task-share-store.test.ts src/partner-network-plans.test.ts src/partner-network-store.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/task-sharing.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/paired-worker.e2e.test.ts
