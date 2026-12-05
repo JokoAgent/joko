@@ -7,9 +7,10 @@ interface EntryReceipt { readonly format: 1; readonly operationId: string; reado
 /** Only the input digest and operation identity survive; invitation secrets stay out of browser storage. */
 export class PartnerNetworkEntryJournal {
   constructor(readonly storage: PartnerNetworkOutboxStorage, readonly owner: string) {}
-  async #key(body: string): Promise<string> {
+  async #keys(body: string): Promise<{ current: string; legacy: string }> {
     const bytes = new TextEncoder().encode(JSON.stringify([this.owner, body]));
-    return `joko.conversation-entry.v1:${await sha256Hex(bytes.buffer)}`;
+    const digest = await sha256Hex(bytes.buffer);
+    return { current: `joko.conversation-entry.v1:${encodeURIComponent(this.owner)}:${digest}`, legacy: `joko.conversation-entry.v1:${digest}` };
   }
   async #read(key: string): Promise<EntryReceipt | undefined> {
     const saved = await this.storage.getItem(key);
@@ -25,23 +26,28 @@ export class PartnerNetworkEntryJournal {
     if (await this.storage.getItem(key) !== value) throw new Error("The group entry identity was not saved.");
   }
   async read(body: string): Promise<string | undefined> {
-    const row = await this.#read(await this.#key(body));
+    const { current, legacy } = await this.#keys(body);
+    const row = await this.#read(current) ?? await this.#read(legacy);
     return row?.confirmed ? undefined : row?.operationId;
   }
   async prepare(body: string): Promise<string> {
-    const key = await this.#key(body);
+    const { current: key, legacy } = await this.#keys(body);
     return withLocalReceiptLock(window, key, async () => {
       const row = await this.#read(key);
-      if (row && !row.confirmed) return row.operationId;
+      const pending = row ?? await this.#read(legacy);
+      if (pending && !pending.confirmed) {
+        if (!row) await this.#save(key, pending);
+        return pending.operationId;
+      }
       const operationId = randomUuid();
       await this.#save(key, { format: 1, operationId, confirmed: false });
       return operationId;
     });
   }
   async confirm(body: string, id: string): Promise<void> {
-    const key = await this.#key(body);
+    const { current: key, legacy } = await this.#keys(body);
     await withLocalReceiptLock(window, key, async () => {
-      const row = await this.#read(key);
+      const row = await this.#read(key) ?? await this.#read(legacy);
       if (!row) throw new Error("The original group entry identity changed.");
       if (row.operationId !== id || row.confirmed) return;
       await this.#save(key, { ...row, confirmed: true });

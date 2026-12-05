@@ -1,7 +1,7 @@
 import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ConnectionProfile, LocalePreference, MachineCacheView, NewSessionLocalDraft, PendingExtensionSuggestionView, PendingExtensionUseView, PermissionMode, Theme } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
-import { normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
+import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
 import { savedTaskDeletion, type PendingTaskDeletion } from "./task-deletion-receipt.js";
 import { validTaskInput, type PendingTaskInput, type TaskInputRecovery } from "./task-input-admission.js";
@@ -615,6 +615,62 @@ function taskInputProfilePrefix(profile: ConnectionProfile): string {
   return `input-admission-v1:${extensionSettingsProfileKey(profile)}\u0000`;
 }
 
+function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile): void {
+  const arrayPrefix = (owner: readonly string[]) => `${JSON.stringify(owner).slice(0, -1)},`;
+  const session = arrayPrefix([profile.serverId, profile.id]);
+  const settings = `{"id":${JSON.stringify(profile.id)},"deviceId":`;
+  for (const prefix of [
+    session, `message-edit-v1:${session}`, `deleted-task-draft-v1:${session}`,
+    arrayPrefix(["side-chat-v1", profile.serverId, profile.id]), arrayPrefix(["message-fork-v1", profile.serverId, profile.id]),
+    `iroh-relay-request\u0000${arrayPrefix([profile.id])}`, `input-admission-v1:${settings}`,
+    ...["task-deletion-v1", "setup-settings-group", "setup-skill", "setup-extension", "setup-git", "setup-mcp",
+      "setup-provider", "extension-settings-operation", "memory-tidy", "setup-first-preview"].map(key => `${key}\u0000${settings}`)
+  ]) store.delete(IDBKeyRange.bound(prefix, `${prefix}\uffff`));
+  const scope = `${profile.serverId}\u0000${profile.id}`;
+  for (const key of [newSessionDraftKey, recentProjectsKey, pendingExtensionUseKey, pendingExtensionSuggestionKey, recentExtensionSuggestionsKey]) {
+    const root = key(scope);
+    store.delete(root);
+    store.delete(IDBKeyRange.bound(`${root}\u0000`, `${root}\u0000\uffff`));
+  }
+}
+
+async function removeProfileStorage(id: string, profile?: ConnectionProfile): Promise<void> {
+  try {
+    const storage = window.localStorage;
+    if (!storage) return;
+    const offline = offlineInboxProfileKeyPrefix(id);
+    const own = profile && JSON.stringify([profile.serverId, profile.id, profile.deviceId]);
+    const owned = (key: string) => {
+      if (key.startsWith(offline)) return true;
+      if (!profile || !own) return false;
+      const colon = key.indexOf(":");
+      if (colon < 0) return false;
+      const kind = key.slice(0, colon), identity = key.slice(colon + 1);
+      if (kind === "joko.conversation-entry.v1") return identity.startsWith(`${encodeURIComponent(own)}:`);
+      if (["joko.partner.creation.v1", "joko.partner.deletion.v1", "joko.partner.restart.v1"].includes(kind)) {
+        return identity.startsWith(encodeURIComponent(`${own.slice(0, -1)},`));
+      }
+      try {
+        const values: unknown = JSON.parse(kind === "joko.partner-routine-creation.v1" ? decodeURIComponent(identity) : identity);
+        if (!Array.isArray(values)) return false;
+        if (kind === "joko.worktree.branch-sync.v1" && typeof values[0] === "string") {
+          const owner: unknown = JSON.parse(values[0]);
+          return Array.isArray(owner) && owner[0] === id && owner[1] === profile.serverId && owner[2] === profile.deviceId;
+        }
+        if (kind === "joko.partner-routine-creation.v1" && typeof values[0] === "string") {
+          return values[0].startsWith(`${own.slice(0, -1)},`);
+        }
+        if (!["joko.group-pins.v1", "joko.group-creation.v1", "joko.group-reactions.v1", "joko.conversation-outbox.v1"].includes(kind)) return false;
+        const deviceIndex = kind === "joko.group-pins.v1" || kind === "joko.group-creation.v1" ? 3 : 2;
+        return values[0] === profile.serverId && values[1] === id && values[deviceIndex] === profile.deviceId;
+      } catch { return false; }
+    };
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index))
+      .filter((key): key is string => key !== null && owned(key));
+    for (const key of keys) await withLocalReceiptLock(window, key, async () => storage.removeItem(key));
+  } catch { /* Optional browser storage can be disabled or cleared independently. */ }
+}
+
 function taskInputPrefix(profile: ConnectionProfile, id: string, surface: SessionDraftSurface): string {
   return taskInputProfilePrefix(profile) + sessionDraftKey(profile.serverId, profile.id, id, surface);
 }
@@ -652,6 +708,11 @@ export class LocalState {
     this.#entryChanges = result.catch(() => undefined); return result;
   }
   async readConnectionEntries(profile: ConnectionProfile): Promise<SavedConnectionEntries | undefined> {
+    try { return await this.#readConnectionEntries(profile); }
+    catch { return undefined; }
+  }
+
+  async #readConnectionEntries(profile: ConnectionProfile): Promise<SavedConnectionEntries | undefined> {
     const owner = entriesOwner(profile), aad = connectionEntryOwnerKey(owner), id = `entries_${profile.id}`;
     let raw: string | undefined;
     if (window.jokoDesktop?.credentials) raw = await window.jokoDesktop.credentials.get(await connectionEntriesCredentialId(profile.id));
@@ -686,6 +747,11 @@ export class LocalState {
     await this.writeProtectedDeviceDraft('device-transport-request-v1', draft ? (await import('@joko/connection-transport/device-authorization')).parseDeviceTransportRequestDraft(draft) : undefined);
   }
   private async readProtectedDeviceDraft(key: string): Promise<unknown> {
+    try { return await this.#readProtectedDeviceDraft(key); }
+    catch { return undefined; }
+  }
+
+  async #readProtectedDeviceDraft(key: string): Promise<unknown> {
     const desktop = window.jokoDesktop?.credentials;
     let raw: string | undefined;
     if (desktop) raw = await desktop.get(key);
@@ -966,7 +1032,15 @@ export class LocalState {
     }
     const values = await this.getAll<unknown>(MACHINE_CACHE_STORE);
     const normalized = values.map(normalizeMachineCache).filter((value): value is MachineCacheView => value !== undefined);
-    if (window.jokoDesktop?.credentials !== undefined) return normalized;
+    const desktop = window.jokoDesktop?.credentials;
+    if (desktop !== undefined) {
+      const profiles = new Map((await this.listProfiles()).map(profile => [profile.id, profile]));
+      const verified = await Promise.all(normalized.map(async cache => {
+        const profile = profiles.get(cache.profileId);
+        try { return profile && (await this.readAuthKey(profile)) ? cache : undefined; } catch { return undefined; }
+      }));
+      return verified.filter((cache): cache is MachineCacheView => cache !== undefined);
+    }
     const transaction = this.#database.transaction(SECRET_STORE, "readonly");
     const secretKeys = await requestResult<IDBValidKey[]>(transaction.objectStore(SECRET_STORE).getAllKeys());
     await transactionDone(transaction);
@@ -1131,40 +1205,45 @@ export class LocalState {
   }
 
   async deleteAuthKey(profileId: string): Promise<void> {
-    this.#volatileMachineCaches.delete(profileId);
-    this.#volatileSecrets.delete(`entries_${profileId}`);
-    if (window.jokoDesktop?.credentials) await window.jokoDesktop.credentials.delete(await connectionEntriesCredentialId(profileId));
-    this.#volatileSecrets.delete(profileId);
-    this.#volatileSecrets.delete(`transport:${profileId}`);
-    await window.jokoDesktop?.credentials.delete(profileId);
-    if (window.jokoDesktop?.credentials !== undefined) await window.jokoDesktop.credentials.delete(await endpointTransportCredentialId(profileId));
-    const transaction = this.#database.transaction([SECRET_STORE, MACHINE_CACHE_STORE], "readwrite");
-    transaction.objectStore(MACHINE_CACHE_STORE).delete(profileId);
-    transaction.objectStore(SECRET_STORE).delete(profileId);
-    transaction.objectStore(SECRET_STORE).delete(`entries_${profileId}`);
-    transaction.objectStore(SECRET_STORE).delete(`transport:${profileId}`);
-    await transactionDone(transaction);
+    await this.#deleteConnectionState(profileId, false);
   }
 
   async deleteProfile(id: string): Promise<void> {
+    await this.#deleteConnectionState(id, true);
+  }
+
+  async #deleteConnectionState(id: string, forget: boolean): Promise<void> {
+    const profiles = await this.listProfiles();
+    const original = profiles.find(profile => profile.id === id);
+    const aliases = original?.endpointPublicKey ? await this.readConnectionEntries(original) : undefined;
     this.#volatileMachineCaches.delete(id);
     this.#volatileSecrets.delete(`entries_${id}`);
-    if (window.jokoDesktop?.credentials) await window.jokoDesktop.credentials.delete(await connectionEntriesCredentialId(id));
     this.#volatileSecrets.delete(id);
     this.#volatileSecrets.delete(`transport:${id}`);
-    await window.jokoDesktop?.credentials.delete(id);
-    if (window.jokoDesktop?.credentials !== undefined) await window.jokoDesktop.credentials.delete(await endpointTransportCredentialId(id));
-    const transaction = this.#database.transaction([PROFILE_STORE, SECRET_STORE, MACHINE_CACHE_STORE], "readwrite");
-    transaction.objectStore(PROFILE_STORE).delete(id);
+    const desktop = window.jokoDesktop?.credentials;
+    if (desktop) await Promise.allSettled([
+      Promise.resolve().then(() => desktop.delete(id)),
+      connectionEntriesCredentialId(id).then(key => desktop.delete(key)),
+      endpointTransportCredentialId(id).then(key => desktop.delete(key))
+    ]);
+    const transaction = this.#database.transaction([PROFILE_STORE, SECRET_STORE, MACHINE_CACHE_STORE, DRAFT_STORE], "readwrite");
+    if (forget) transaction.objectStore(PROFILE_STORE).delete(id);
     transaction.objectStore(SECRET_STORE).delete(`entries_${id}`);
     transaction.objectStore(SECRET_STORE).delete(id);
     transaction.objectStore(SECRET_STORE).delete(`transport:${id}`);
     transaction.objectStore(MACHINE_CACHE_STORE).delete(id);
+    if (original) removeProfileDrafts(transaction.objectStore(DRAFT_STORE), original);
     await transactionDone(transaction);
-    const prefix = offlineInboxProfileKeyPrefix(id), storage = window.localStorage;
-    if (!storage) return;
-    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index)).filter((key): key is string => key?.startsWith(prefix) === true);
-    for (const key of keys) await withLocalReceiptLock(window, key, async () => storage.removeItem(key));
+    if (original?.endpointPublicKey) {
+      const remaining = profiles.filter(profile => profile.id !== id && profile.endpointPublicKey === original.endpointPublicKey);
+      const shared = new Set(remaining.map(profile => endpointOrigin(profile.origin)));
+      const remainingEntries = await Promise.all(remaining.map(profile => this.readConnectionEntries(profile)));
+      for (const directory of remainingEntries) for (const entry of directory?.entries ?? []) shared.add(endpointOrigin(entry.origin));
+      for (const origin of [original.origin, ...(aliases?.entries.map(entry => entry.origin) ?? [])]) {
+        if (!shared.has(endpointOrigin(origin))) retireEndpointTrust({ ...original, origin });
+      }
+    }
+    await removeProfileStorage(id, original);
   }
 
   async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application"): Promise<void> {

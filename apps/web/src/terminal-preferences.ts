@@ -13,7 +13,8 @@ export function readTerminalShellPreference(): string {
 
 export function writeTerminalShellPreference(shellId: string): void {
   if (shellId.length === 0 || shellId.length > 128) throw new Error("Invalid terminal shell preference.");
-  window.localStorage.setItem(TERMINAL_PREFERENCES_KEY, JSON.stringify({ shellId }));
+  try { window.localStorage.setItem(TERMINAL_PREFERENCES_KEY, JSON.stringify({ shellId })); }
+  catch { /* The active terminal can still use the selected shell. */ }
   window.dispatchEvent(new Event(TERMINAL_PREFERENCES_EVENT));
 }
 

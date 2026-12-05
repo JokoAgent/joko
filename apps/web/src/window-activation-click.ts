@@ -117,12 +117,16 @@ export function installActivationClickGuard(target: ActivationClickInstallTarget
   };
 }
 
-export function readActivationClickPreference(storage: Pick<Storage, "getItem"> = window.localStorage): boolean {
+export function readActivationClickPreference(storage?: Pick<Storage, "getItem">): boolean {
   try {
-    return storage.getItem(STORAGE_KEY) === "true";
+    return (storage ?? window.localStorage).getItem(STORAGE_KEY) === "true";
   } catch {
     return false;
   }
+}
+
+function readWindowActivationClickPreference(targetWindow: Pick<Window, "localStorage">): boolean {
+  try { return readActivationClickPreference(targetWindow.localStorage); } catch { return false; }
 }
 
 export function writeActivationClickPreference(
@@ -147,7 +151,7 @@ export function subscribeActivationClickPreference(
       return;
     }
     if (event instanceof StorageEvent && event.key !== STORAGE_KEY) return;
-    listener(readActivationClickPreference(targetWindow.localStorage));
+    listener(readWindowActivationClickPreference(targetWindow));
   };
   targetWindow.addEventListener(PREFERENCE_EVENT, changed);
   targetWindow.addEventListener("storage", changed);
@@ -188,6 +192,6 @@ export function installCurrentWindowActivationClickGuard(targetWindow: Window = 
     window: targetWindow,
     platform: window.jokoDesktop?.platform ?? "",
     now: () => performance.now(),
-    isEnabled: () => readActivationClickPreference(window.localStorage)
+    isEnabled: () => readWindowActivationClickPreference(targetWindow)
   });
 }

@@ -1,5 +1,5 @@
 import { isPrivateLanDiscoveryHost } from '@joko/contracts';
-import { assertHttpConnectOrigin, normalizeEndpointTransport, rememberEndpointTransport, selectEndpointTransport, type EndpointTransport, type EndpointTransportKind } from './endpoint-transport.js';
+import { assertHttpConnectOrigin, normalizeEndpointTransport, rememberEndpointTransport, retireEndpointTransport, selectEndpointTransport, type EndpointTransport, type EndpointTransportKind } from './endpoint-transport.js';
 export * from './new-device.js';
 export * from './endpoint-transport.js';
 
@@ -155,6 +155,15 @@ export function rememberEndpointTrust(input: EndpointTrust): string | undefined 
 }
 
 export function trustedEndpointPublicKey(origin: string): string | undefined { return pins.get(endpointOrigin(origin)); }
+export function retireEndpointTrust(input: EndpointTrust): void {
+  const origin = endpointOrigin(input.origin);
+  if (input.endpointPublicKey === undefined || pins.get(origin) !== normalizeEndpointPublicKey(input.endpointPublicKey)) return;
+  const serverId = nodeIds.get(origin);
+  if (serverId !== undefined && serverId !== input.serverId) return;
+  pins.delete(origin);
+  nodeIds.delete(origin);
+  retireEndpointTransport(origin, input.endpointPublicKey);
+}
 export function assertTrustedEndpointServerId(origin: string, serverId: string): void {
   const expected = nodeIds.get(endpointOrigin(origin));
   if (expected !== undefined && expected !== serverId) throw new EndpointTrustError('This address returned a different node identity from the trusted invitation or saved connection. Verify it through explicit node recovery before pairing.');

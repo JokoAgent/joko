@@ -1872,7 +1872,7 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
                 onSelectionQuote={commitSelectionQuote}
               />}
           {editorPreview !== undefined && selectedPreview?.kind !== "text" && <p role="status">{t("workspace.changedToBinary")}</p>}
-          {selectedPreview?.kind === "image" && selectedPreview.blobId !== undefined && <AuthenticatedImage blobId={selectedPreview.blobId} getUrl={controller.getArtifactUrl} alt={selectedPreview.name} unavailableLabel={t("browser.screenshotUnavailable")} loadingLabel={t("workspace.loadingPreview")} />}
+          {selectedPreview?.kind === "image" && selectedPreview.blobId !== undefined && <AuthenticatedImage blobId={selectedPreview.blobId} getUrl={controller.acquireArtifactUrl} alt={selectedPreview.name} unavailableLabel={t("browser.screenshotUnavailable")} loadingLabel={t("workspace.loadingPreview")} />}
           {(selectedPreview?.kind === "binary" || selectedPreview?.kind === "blob") && <p className="muted">{selectedPreview.summary || selectedPreview.mediaType || t("workspace.binary")}</p>}
           {selectedPreview?.truncated === true && <Pill tone="warning">{t("workspace.previewTruncated")}</Pill>}
         </>}
@@ -3215,13 +3215,6 @@ export function BrowserPanel({ controller, browsers, browserSettings, session, c
   const pageSessions = useMemo(() => [session], [session]);
   const source = scopedBrowsers.find((browser) => browser.id === selectedBrowserId) ?? scopedBrowsers[0];
   const liveTakeover = useLiveBrowserTakeover(source?.takeover);
-  const capturedRef = useRef(captured);
-  const controllerRef = useRef(controller);
-  capturedRef.current = captured;
-  controllerRef.current = controller;
-  useEffect(() => () => {
-    for (const blobId of Object.values(capturedRef.current)) controllerRef.current.releaseArtifactUrl(blobId);
-  }, []);
   useEffect(() => {
     if (focusRequest === undefined) return;
     setSelectedBrowserId(focusRequest.browserId);
@@ -3239,12 +3232,7 @@ export function BrowserPanel({ controller, browsers, browserSettings, session, c
     ?? browser.pages.find((page) => page.id === browser.activePageId)
     ?? browser.pages[0];
   const storeCapture = (browserId: string, pageId: string, blobId: string): void => {
-    setCaptured((current) => {
-      const key = browserPageKey(browserId, pageId);
-      const previous = current[key];
-      if (previous !== undefined && previous !== blobId) controller.releaseArtifactUrl(previous);
-      return { ...current, [key]: blobId };
-    });
+    setCaptured(current => ({ ...current, [browserPageKey(browserId, pageId)]: blobId }));
   };
   const capture = (browserId: string, pageId: string): void => {
     runAction(`browser-capture:${browserPageKey(browserId, pageId)}`, async () => {

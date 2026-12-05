@@ -82,6 +82,7 @@ const tableLabelsFacet = Facet.define<WorkspaceMarkdownTableLabels, WorkspaceMar
 });
 
 const menuCleanup = new WeakMap<HTMLElement, () => void>();
+const tableResizeCleanup = new WeakMap<HTMLElement, () => void>();
 const tableCellInlinePattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/giu;
 
 /** Markdown-only extensions used by the shared workspace CodeMirror surface. */
@@ -887,6 +888,7 @@ class WorkspaceMarkdownTableWidget extends WidgetType {
   }
 
   override destroy(dom: HTMLElement): void {
+    tableResizeCleanup.get(dom)?.();
     closeTableMenu(dom);
   }
 
@@ -986,6 +988,12 @@ class WorkspaceMarkdownTableWidget extends WidgetType {
     event.preventDefault();
     event.stopPropagation();
     this.commit(view, root, { preserveFocus: true });
+    if (!root.isConnected) return;
+    const document = root.ownerDocument;
+    const owner = document.defaultView;
+    const originalDoc = view.state.doc;
+    if (originalDoc.sliceString(this.block.from, this.block.to) !== this.block.source) return;
+    tableResizeCleanup.get(root)?.();
 
     const startX = event.clientX;
     const resizeStepPx = Math.max(1, estimateWorkspaceMarkdownCharacterWidth(root) * 0.25);
@@ -998,15 +1006,26 @@ class WorkspaceMarkdownTableWidget extends WidgetType {
     applyWorkspaceMarkdownColumnWidths(root, startWidths);
 
     const onPointerMove = (moveEvent: PointerEvent): void => {
+      if (moveEvent.pointerId !== event.pointerId) return;
       moveEvent.preventDefault();
       const deltaCharacters = Math.round((moveEvent.clientX - startX) / resizeStepPx);
       nextWidths = [...startWidths];
       nextWidths[column] = Math.max(3, (startWidths[column] ?? 3) + deltaCharacters);
       applyWorkspaceMarkdownColumnWidths(root, nextWidths);
     };
-    const onPointerUp = (upEvent: PointerEvent): void => {
+    const cleanup = () => {
       document.removeEventListener("pointermove", onPointerMove, true);
       document.removeEventListener("pointerup", onPointerUp, true);
+      document.removeEventListener("pointercancel", cancelPointer, true);
+      owner?.removeEventListener("blur", cancelResize);
+      tableResizeCleanup.delete(root);
+    };
+    const cancelResize = () => { cleanup(); applyWorkspaceMarkdownColumnWidths(root, startWidths); };
+    const cancelPointer = (end: PointerEvent) => { if (end.pointerId === event.pointerId) cancelResize(); };
+    const onPointerUp = (upEvent: PointerEvent): void => {
+      if (upEvent.pointerId !== event.pointerId) return;
+      if (!root.isConnected || view.state.doc !== originalDoc || view.state.readOnly) { cancelResize(); return; }
+      cleanup();
       upEvent.preventDefault();
       const model = tableModelFromDom(root, this.block.model);
       const insert = serializeWorkspaceMarkdownTable(model, nextWidths);
@@ -1017,6 +1036,9 @@ class WorkspaceMarkdownTableWidget extends WidgetType {
     };
     document.addEventListener("pointermove", onPointerMove, true);
     document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", cancelPointer, true);
+    owner?.addEventListener("blur", cancelResize);
+    tableResizeCleanup.set(root, cleanup);
   }
 
   private createMenu(view: EditorView, root: HTMLElement): HTMLElement {
@@ -1161,7 +1183,9 @@ function tableModelFromDom(root: HTMLElement, fallback: WorkspaceMarkdownTableMo
 
 function openTableMenu(root: HTMLElement, cell: HTMLTableCellElement, clientX: number, clientY: number): void {
   const menu = root.querySelector<HTMLElement>(".cm-md-table-menu");
-  if (menu === null) return;
+  const document = root.ownerDocument;
+  const window = document.defaultView;
+  if (menu === null || !window) return;
   root.dataset.menuOpen = "true";
   const row = Number(cell.dataset.row);
   const columns = root.querySelectorAll("thead th").length;
@@ -1182,7 +1206,7 @@ function openTableMenu(root: HTMLElement, cell: HTMLTableCellElement, clientX: n
   menu.style.top = `${top}px`;
 
   const closeOnOutsidePointer = (event: PointerEvent): void => {
-    if (event.target instanceof Node && root.contains(event.target)) return;
+    if (event.target && "nodeType" in event.target && root.contains(event.target as Node)) return;
     closeTableMenu(root);
   };
   const closeOnEscape = (event: KeyboardEvent): void => {
