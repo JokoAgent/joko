@@ -211,7 +211,7 @@ it("keeps native creation with an unknown outcome fenced to the same worker and 
   const worker = f.store.listCollaborationWorkers()[0]!;
   expect(worker.status).toBe("dispatch_unknown");
   expect(f.store.getOperation(`session:${createHash("sha256").update(request.operationId).digest("hex")}`).status).toBe("started");
-  expect((await f.manager.createWorker(request)).worker.id).toBe(worker.id);
+  expect((await f.manager.createWorker(request)).worker).toMatchObject({ id: worker.id, status: "dispatch_unknown" });
   expect(f.adapter.directories).toHaveLength(2);
 });
 

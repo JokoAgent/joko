@@ -442,11 +442,11 @@ export class CollaborationGoalManager {
         const worker = await this.#withLock(existing.id, () => {
           const current = this.#store.getCollaborationWorker(existing.id);
           const operation = this.#store.getOperation(input.operationId);
-          if (operation.status === "failed") throw new OperationPreviouslyFailedError(operation.id, operation.error);
-          if (occupiesCapacity(current)) this.#ensureRestoredLease(current);
-          if (current.status === "dispatch_unknown" && current.lastError?.code === "COLLABORATION_WORKER_CREATE_UNKNOWN") {
-            throw new CollaborationGoalManagerError("COLLABORATION_WORKER_CREATE_UNKNOWN", current.lastError.message);
+          const uncertainCreation = current.status === "dispatch_unknown" && current.lastError?.code === "COLLABORATION_WORKER_CREATE_UNKNOWN";
+          if (operation.status === "failed" && !(uncertainCreation && interruptedEffect(operation.error))) {
+            throw new OperationPreviouslyFailedError(operation.id, operation.error);
           }
+          if (occupiesCapacity(current)) this.#ensureRestoredLease(current);
           return this.#resumeProvisioning(current.id, false, assertCurrent);
         });
         assertCurrent();
