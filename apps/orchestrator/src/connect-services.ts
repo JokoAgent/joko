@@ -2182,7 +2182,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     streamEvents: async function* (request, context) {
       const authenticated = authenticate(context);
-      const ownerCatalog = request.scope?.kind.case === undefined || request.scope.kind.case === "owner";
+      const projection = request.scope?.kind.case === undefined || request.scope.kind.case === "owner" ? "ownerCatalog" : "node";
       const signal = projectionShutdownSignal ? AbortSignal.any([context.signal, projectionShutdownSignal]) : context.signal;
       const queue = new AsyncEventQueue(signal, 4_096);
       let overflowed = false;
@@ -2208,7 +2208,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
             advanced = true;
             if (eventMatchesScope(item, request.scope, dependencies)) {
               dependencies.connections.fence(authenticated);
-              yield { event: eventWithServiceCursor(item, dependencies, generation, ownerCatalog) };
+              yield { event: eventWithServiceCursor(item, dependencies, generation, projection) };
             }
           }
           if (!advanced) {
@@ -2234,7 +2234,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           observed = item.globalCursor;
           if (!eventMatchesScope(item, request.scope, dependencies)) continue;
           dependencies.connections.fence(authenticated);
-          yield { event: eventWithServiceCursor(item, dependencies, generation, ownerCatalog) };
+          yield { event: eventWithServiceCursor(item, dependencies, generation, projection) };
         }
       } finally {
         unsubscribe();
@@ -8753,11 +8753,11 @@ function validateStreamCursor(cursor: contract.EventCursor, generation: bigint, 
 }
 
 export function eventWithServiceCursor(item: PersistedEvent, dependencies: ConnectServiceDependencies, generation: bigint,
-  ownerCatalog = false): contract.Event {
-  const context = eventContext(item, dependencies);
+  projection: "node" | "ownerCatalog" | "sharedTask" = "node"): contract.Event {
+  const context = eventContext(item, dependencies, projection === "sharedTask");
   const mapped = toProtoEvent(withObservedNativeUserPresentation(item, context.session?.descriptor.binding,
     () => dependencies.store.findLatestNativeSessionChange(item.sessionId)), context);
-  const deleted = ownerCatalog && item.payload.type === "session_changed" && context.session?.descriptor.deletedAt !== undefined
+  const deleted = projection === "ownerCatalog" && item.payload.type === "session_changed" && context.session?.descriptor.deletedAt !== undefined
     ? context.session : undefined;
   return create(contract.EventSchema, {
     ...mapped,
@@ -8774,7 +8774,8 @@ export function eventWithServiceCursor(item: PersistedEvent, dependencies: Conne
 
 function eventContext(
   item: PersistedEvent,
-  dependencies: ConnectServiceDependencies
+  dependencies: ConnectServiceDependencies,
+  sharedTask: boolean
 ): EventMappingContext {
   if (item.payload.type === "device_changed" || item.payload.type === "extension_oauth_changed") return {};
   const store = dependencies.store;
@@ -8798,7 +8799,7 @@ function eventContext(
     try { queueControl = store.getQueueControl(item.sessionId); } catch { /* Historical tombstone. */ }
   }
   const artifact = item.payload.type === "artifact" ? store.findArtifact(item.payload.artifact.id) : undefined;
-  const artifactSourceRevealAvailable = artifact === undefined ? false : store.hasArtifactSource(artifact.blob.id);
+  const artifactSourceRevealAvailable = !sharedTask && artifact !== undefined && store.hasArtifactSource(artifact.blob.id);
   const sessionActiveRun = item.payload.type === "session_changed" && session !== undefined
     ? activeRun(store, session.descriptor.id)
     : undefined;
@@ -8820,11 +8821,11 @@ function eventContext(
       readSideChatHistoryBoundary(store, session.descriptor)) ? { hideSideChatHistoryPrefix: true as const } : {}),
     sharedTaskAuthor: dependencies.taskShares === undefined ? undefined : taskShareEventAuthor(store, item),
     inputTrace: acceptedInputTrace(store, item),
-    ...(item.payload.type !== "message_complete" || item.payload.role !== "assistant" ? {} : {
+    ...(sharedTask || item.payload.type !== "message_complete" || item.payload.role !== "assistant" ? {} : {
       learning: store.getPartnerLearningFeedback(item.id)
     }),
     ...(opening === undefined ? {} : { partnerPackageOpening: { ...opening, starterAvailable:
-      session?.descriptor.binding.generation === item.generation
+      !sharedTask && session?.descriptor.binding.generation === item.generation
       && dependencies.isPartnerStarterTaskActive?.(item.sessionId) === true
       && partnerPackageStarterAvailable(store, item.sessionId) } }),
     ...(session === undefined ? {} : { session }),
