@@ -417,7 +417,9 @@ export function useMobileVoiceInput(options: UseMobileVoiceInputOptions): Mobile
         } : {}),
       onCapability: (capability) => { refinementSupportedRef.current = capability.supportsRefinement; },
       onCaptureStopped: playMobileVoiceInputEndCue,
-      onUpdate: (update) => handleUpdate(update, transport.surfaceOwnerKey, draftOwnerKey)
+      onUpdate: (update) => {
+        if (runRef.current === run) handleUpdate(update, transport.surfaceOwnerKey, draftOwnerKey);
+      }
     });
     runRef.current = run;
     if (press) press.run = run;

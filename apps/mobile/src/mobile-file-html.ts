@@ -52,6 +52,7 @@ function htmlNavigationScript(token: string, fragment: string): string {
         if (!bridge || typeof bridge.postMessage !== 'function') return;
         var post = bridge.postMessage.bind(bridge);
         var stringify = JSON.stringify;
+        var recipient = stringify(config[0]);
         var path = Function.call.bind(Event.prototype.composedPath);
         var get = Function.call.bind(Element.prototype.getAttribute);
         var prevent = Function.call.bind(Event.prototype.preventDefault);
@@ -66,7 +67,7 @@ function htmlNavigationScript(token: string, fragment: string): string {
                 var target = get(node, 'target');
                 if (event.isTrusted && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
                     && (!target || /^_self$/i.test(target)) && get(node, 'download') === null && href.length <= 4096) {
-                    post(stringify([config[0], href]));
+                    post('[' + recipient + ',' + stringify(href) + ']');
                 }
                 return;
             }

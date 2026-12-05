@@ -383,7 +383,7 @@ export class MobileVoiceInputRun {
       if (!this.#isGeneration(generation)) return undefined;
       const current = this.#acceptSession(result);
       if (isMobileVoiceTerminal(current)) {
-        await this.#finishTerminal(current);
+        await this.#finishTerminal(current, generation);
       } else {
         this.#schedulePoll(generation, true);
       }
@@ -467,7 +467,7 @@ export class MobileVoiceInputRun {
       if (!this.#isGeneration(generation)) return;
       if (isMobileVoiceTerminal(result)) {
         const current = this.#acceptSession(result);
-        if (isMobileVoiceTerminal(current)) await this.#finishTerminal(current);
+        if (isMobileVoiceTerminal(current)) await this.#finishTerminal(current, generation);
         return;
       }
       if (result.nextChunkSequence !== sequence + 1n
@@ -499,7 +499,7 @@ export class MobileVoiceInputRun {
       const result = await this.#transport.get(this.#session.id, abort.signal);
       if (!this.#isGeneration(generation) || abort.signal.aborted) return;
       const current = this.#acceptSession(result);
-      if (isMobileVoiceTerminal(current)) await this.#finishTerminal(current);
+      if (isMobileVoiceTerminal(current)) await this.#finishTerminal(current, generation);
       else {
         if (current.state === "submitting" || current.state === "refining") this.#setState("submitting", current);
         this.#schedulePoll(generation);
@@ -545,13 +545,14 @@ export class MobileVoiceInputRun {
     return session;
   }
 
-  async #finishTerminal(session: MobileVoiceSession): Promise<void> {
+  async #finishTerminal(session: MobileVoiceSession, generation: number): Promise<void> {
     this.#discardAudioGate();
     this.#recognitionContext = undefined;
     this.#pollAbort?.abort();
     this.#pollAbort = undefined;
     this.#clearPoll();
     await this.#finishCapture();
+    if (this.#disposed || !this.#isGeneration(generation) || this.#state === "done" || this.#state === "error") return;
     this.#abort = undefined;
     if (session.state === "done" && session.outcome === "success") {
       this.#setState("done", session);
@@ -568,7 +569,7 @@ export class MobileVoiceInputRun {
 
   async #fail(error: MobileVoiceRunError, generation: number): Promise<void> {
     if (!this.#isGeneration(generation) || ["cancelled", "done", "error"].includes(this.#state)) return;
-    ++this.#generation;
+    const failureGeneration = ++this.#generation;
     this.#recognitionContext = undefined;
     const id = this.#session?.id;
     this.#stopRequested = false;
@@ -580,6 +581,7 @@ export class MobileVoiceInputRun {
     this.#clearPoll();
     this.#releaseBarrier();
     await this.#finishCapture();
+    if (this.#disposed || !this.#isGeneration(failureGeneration)) return;
     this.#setState("error", this.#session, error);
     if (id !== undefined) await this.#transport.cancel(id).catch(() => undefined);
   }

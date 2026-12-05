@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppState, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { GLM_REALTIME_VOICES } from "@joko/contracts";
 import type { MobileClient } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -21,6 +21,7 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
   client: Pick<MobileClient, "state" | "subscribe" | "partnerVoiceTransport" | "carPlayVoiceTransport">;
   colors: MobilePartnersColors; locale: MobileSupportedLocale; enabled: boolean; children: ReactNode;
 }) {
+  const { bottom } = useSafeAreaInsets();
   const [voice] = useState(() => new MobilePartnerVoice(createPartnerAudio()));
   const state = useSyncExternalStore(voice.subscribe, () => voice.state);
   const [visible, setVisible] = useState(false), [error, setError] = useState(""), [working, setWorking] = useState(false);
@@ -97,7 +98,7 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
   return <Context.Provider value={{ open: id => { void open(id); }, active: voice.active }}>
     {children}
     {enabled && voice.active && !visible && <Pressable accessibilityRole="button" onPress={() => setVisible(true)}
-      style={[styles.banner, { backgroundColor: colors.surface, borderColor: colors.accent }]}>
+      style={[styles.banner, { backgroundColor: colors.surface, borderColor: colors.accent, paddingBottom: 8 + bottom, minHeight: 44 + bottom }]}>
       <Text style={{ color: colors.ink }}>{title} · {labels[state.phase]}</Text></Pressable>}
     {enabled && visible && <Modal visible animationType="slide" onRequestClose={close}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>

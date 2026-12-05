@@ -1217,7 +1217,8 @@ export class MobileClient {
     private readonly deviceNameSource: MobileDeviceNameSourceProvider = () => mobileDeviceNameSource(undefined, platform),
     private readonly partnerCreationReceipts?: MobilePartnerCreationReceipts,
     private readonly partnerDeletionReceipts?: MobilePartnerDeletionReceipts,
-    private readonly partnerRestartReceipts?: MobilePartnerRestartReceipts
+    private readonly partnerRestartReceipts?: MobilePartnerRestartReceipts,
+    private readonly clearInteractionDraftsForProfile?: (profileId: string) => Promise<void>
   ) {
     this.#filesThumbnails = new MobileFilesThumbnailReader(filesThumbnailDisk);
     if (composerDrafts) this.#taskOutbox = new MobileTaskOutboxStore(composerDrafts.driver);
@@ -5988,8 +5989,7 @@ export class MobileClient {
     const cleanupFailures: string[] = [];
     try { await this.#offlineInboxFor(profile)?.journal.forget(); }
     catch (error) { cleanupFailures.push(`offline task inbox: ${message(error)}`); }
-    try { await this.#taskOutbox?.clearProfile(profileId); this.#publishTaskOutbox(); }
-    catch (error) { cleanupFailures.push(`task outbox: ${message(error)}`); }
+    cleanupFailures.push(...await this.#clearConnectionDrafts(profileId));
     try { await this.storage.saveSelection(profileId); }
     catch (error) { cleanupFailures.push(`task selection: ${message(error)}`); }
     try { await this.#dropPendingConnections([profile]); }
@@ -6022,6 +6022,20 @@ export class MobileClient {
       owner: undefined, detail: undefined, selectedId: undefined,
       older: [], window: undefined, live: [], liveStatus: "paused", historyBusy: false,
       historyEnd: false, before: undefined, pending: [], offlineSnapshotAt: undefined, error: cleanupError });
+  }
+
+  async #clearConnectionDrafts(profileId: string): Promise<string[]> {
+    const cleanup: [string, () => Promise<unknown> | undefined][] = [
+      ["task outbox", () => this.#taskOutbox?.clearProfile(profileId)],
+      ["task drafts", () => this.composerDrafts?.clearProfile(profileId)],
+      ["interaction drafts", () => this.clearInteractionDraftsForProfile?.(profileId)]
+    ];
+    const failures: string[] = [];
+    for (const [label, remove] of cleanup) {
+      try { await remove(); } catch (error) { failures.push(`${label}: ${message(error)}`); }
+    }
+    this.#publishTaskOutbox();
+    return failures;
   }
 
   #beginCatalogAttempt(): { readonly generation: number; readonly controller: AbortController } {
@@ -11697,7 +11711,7 @@ export class MobileClient {
     if (!sourceKey || !session || !generation || generation < 1n || !backend || !supportsText(backend)) throw new Error("The answer's task is unavailable.");
     const sessionId = session.sessionId;
     const current = () => !signal.aborted && this.#current(epoch) && this.#foreground && this.#credential === credential
-      && this.#state.status === "connected" && this.taskHeaderSourceKey() === sourceKey
+      && this.#state.status === "connected" && this.#state.window === undefined && this.taskHeaderSourceKey() === sourceKey
       && !this.#selectedSession()?.archived && ![SessionState.CLOSED, SessionState.ARCHIVED].includes(this.#selectedSession()?.state ?? SessionState.CLOSED);
     if (!current()) return false;
     const intent = ["rich-answer", credential.serverId, credential.connectionId, this.taskDraftProfileId(), sessionId, receiptKey, text];
@@ -18615,12 +18629,12 @@ export class MobileClient {
       try {
         await this.storage.deleteConnection(profile.profileId);
         if (wasAutomatic) this.#automaticProfileId = undefined;
-        await this.storage.saveSelection(profile.profileId).catch(() => undefined);
-        await this.newTaskDrafts?.clear({ profileId: profile.profileId }).catch(() => undefined);
+        await this.storage.saveSelection(profile.profileId).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
+        await this.newTaskDrafts?.clear({ profileId: profile.profileId }).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
         try { await this.#offlineInboxFor(profile)?.journal.forget(); }
         catch (error) { localCleanupFailures.push(`${profile.displayName}: ${message(error)}`); }
-        await this.#taskOutbox?.clearProfile(profile.profileId).catch(() => undefined);
-        await this.attachmentFiles?.clearProfile(profile.profileId).catch(() => undefined);
+        for (const failure of await this.#clearConnectionDrafts(profile.profileId)) localCleanupFailures.push(`${profile.displayName}: ${failure}`);
+        await this.attachmentFiles?.clearProfile(profile.profileId).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
         const offlineCacheFailure = await this.#clearOfflineCache(profile.profileId);
         if (offlineCacheFailure) localCleanupFailures.push(`${profile.displayName}: ${offlineCacheFailure}`);
         removed.add(profile.profileId);

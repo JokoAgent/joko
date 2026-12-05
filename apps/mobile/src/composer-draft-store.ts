@@ -34,6 +34,7 @@ export class MobileComposerDraftStore {
   readonly #operations = new Map<string, Promise<void>>();
   readonly #listeners = new Set<MobileComposerDraftErrorListener>();
   readonly #revisions = new Map<string, number>();
+  readonly #retiredProfiles = new Set<string>();
 
   constructor(readonly driver: MobilePlainStorageDriver) {}
 
@@ -43,6 +44,7 @@ export class MobileComposerDraftStore {
   }
 
   readSync(identity: MobileComposerDraftIdentity): MobileComposerDraft | null {
+    if (this.#retiredProfiles.has(identity.profileId)) return null;
     const key = identityKey(identity);
     if (this.#cleared.has(key)) return null;
     const draft = this.#memory.get(key);
@@ -51,6 +53,7 @@ export class MobileComposerDraftStore {
 
   async read(identity: MobileComposerDraftIdentity): Promise<MobileComposerDraft | null> {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     const key = identityKey(exact);
     const current = this.#memory.get(key);
     if (current !== undefined) return cloneMobileComposerDraft(current);
@@ -65,6 +68,7 @@ export class MobileComposerDraftStore {
       throw error;
     }
 
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     const newer = this.#memory.get(key);
     if (newer !== undefined) return cloneMobileComposerDraft(newer);
     if (this.#cleared.has(key) || stored === null) return null;
@@ -82,9 +86,10 @@ export class MobileComposerDraftStore {
 
   async readDurable(identity: MobileComposerDraftIdentity): Promise<MobileComposerDraft | null> {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     try {
       const stored = await this.driver.getItem(storageKey(exact));
-      return stored === null ? null : cloneMobileComposerDraft(readRecord(stored, exact));
+      return stored === null || this.#retiredProfiles.has(exact.profileId) ? null : cloneMobileComposerDraft(readRecord(stored, exact));
     } catch (cause) {
       const error = storageError("read", cause);
       this.#notify(exact, error);
@@ -102,8 +107,9 @@ export class MobileComposerDraftStore {
 
   async readOperationInput(identity: MobileComposerDraftIdentity, operationId: string): Promise<MobileComposerDraft | null> {
     const exact = normalizeIdentity(identity); assertLocalId(operationId, "operation");
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     const raw = await this.driver.getItem(operationInputKey(exact, operationId));
-    if (raw === null) return null;
+    if (raw === null || this.#retiredProfiles.has(exact.profileId)) return null;
     const value = readRecord(raw, exact);
     if (value.attachments.length !== 0 || value.slashCommands.length !== 0) throw new Error("Saved operation input contains unavailable attachment leases or commands.");
     return cloneMobileComposerDraft(value);
@@ -116,6 +122,7 @@ export class MobileComposerDraftStore {
 
   save(identity: MobileComposerDraftIdentity, draft: MobileComposerDraft): void {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return;
     const value = normalizeMobileComposerDraft(draft);
     const key = identityKey(exact);
     this.#cancelTimer(key);
@@ -142,6 +149,7 @@ export class MobileComposerDraftStore {
 
   async clear(identity: MobileComposerDraftIdentity): Promise<void> {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return;
     const key = identityKey(exact);
     this.#cancelTimer(key);
     this.#bumpRevision(key);
@@ -150,6 +158,26 @@ export class MobileComposerDraftStore {
     this.#dirty.add(key);
     this.#identities.set(key, exact);
     await this.#removeIfCurrent(exact);
+  }
+
+  async clearProfile(profileId: string): Promise<void> {
+    assertLocalId(profileId, "connection profile");
+    this.#retiredProfiles.add(profileId);
+    const prefix = `${profileId}\u001f`;
+    const known = [];
+    for (const [key, identity] of this.#identities) {
+      if (identity.profileId !== profileId) continue;
+      known.push(storageKey(identity));
+      this.#cancelTimer(key);
+      this.#memory.delete(key); this.#dirty.delete(key); this.#cleared.delete(key);
+      this.#identities.delete(key); this.#revisions.delete(key);
+    }
+    await Promise.allSettled([...this.#operations].filter(([key]) => key.startsWith(prefix)).map(([, operation]) => operation));
+    const storageScope = `${storagePrefix}.${encodeURIComponent(profileId)}.`;
+    const keys = await this.driver.getAllKeys?.();
+    const targets = keys?.filter(key => key.startsWith(storageScope)) ?? known;
+    const results = await Promise.allSettled(targets.map(key => this.driver.removeItem(key)));
+    if (results.some(result => result.status === "rejected")) throw new Error("Some task drafts could not be removed.");
   }
 
   async clearIfEqual(identity: MobileComposerDraftIdentity, expected: MobileComposerDraft): Promise<boolean> {
@@ -179,7 +207,7 @@ export class MobileComposerDraftStore {
   ): boolean {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0
+    if (this.#retiredProfiles.has(exact.profileId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
       || (this.#revisions.get(key) ?? 0) !== expectedRevision) return false;
     this.save(exact, draft);
     return true;
@@ -191,7 +219,7 @@ export class MobileComposerDraftStore {
   ): Promise<boolean> {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0
+    if (this.#retiredProfiles.has(exact.profileId) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0
       || (this.#revisions.get(key) ?? 0) !== expectedRevision) return false;
     await this.clear(exact);
     return true;
@@ -241,6 +269,7 @@ export class MobileComposerDraftStore {
   }
 
   #enqueue(identity: MobileComposerDraftIdentity, effect: () => Promise<void>): Promise<void> {
+    if (this.#retiredProfiles.has(identity.profileId)) return Promise.resolve();
     const key = identityKey(identity);
     const previous = this.#operations.get(key) ?? Promise.resolve();
     const operation = previous.catch(() => undefined).then(effect).catch((cause) => {

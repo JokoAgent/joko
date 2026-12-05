@@ -28,8 +28,13 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
   const [shareMode, setShareMode] = useState<'qr' | 'code'>('qr');
   const [entrances, setEntrances] = useState<import('@joko/contracts').NodeConnectionEntry[]>([]), [entryId, setEntryId] = useState('direct');
   const [requestLink, setRequestLink] = useState(''), [entranceReady, setEntranceReady] = useState(true), [carrierOpen, setCarrierOpen] = useState(false);
-  const [scanningRequest, setScanningRequest] = useState(false);
-  useEffect(() => { const subscription = AppState.addEventListener('change', state => { if (state !== 'active') setScanningRequest(false); }); return () => subscription.remove(); }, []);
+  const [scanningRequest, setScanningRequest] = useState<{ readonly owner: string }>();
+  const scanRef = useRef<typeof scanningRequest>(undefined);
+  const retireScan = () => { scanRef.current = undefined; setScanningRequest(undefined); };
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => { if (state !== 'active') retireScan(); });
+    return () => { scanRef.current = undefined; subscription.remove(); };
+  }, []);
   const [now, setNow] = useState(Date.now());
   const [detailsOpen, setDetailsOpen] = useState(false), [lookupOpen, setLookupOpen] = useState(false);
   const zh = locale.startsWith('zh');
@@ -67,6 +72,13 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
   const chosen = rows.find(row => reviewRequest ? row.invitationId === reviewRequest.invitationId && row.requestId === reviewRequest.requestId : row.invitationId === selected);
   const invited = rows.find(row => row.invitationId === invitation?.invitationId);
   const shareable = invitation && invitation.expiresAt > now && (invited === undefined || invited.state === 'invited');
+  const scanOwner = shareable && !chosen && !selected && invitation
+    ? JSON.stringify([invitation.invitationId, entryId, route?.serverId, origin]) : undefined;
+  const scanAuthority = useRef(scanOwner);
+  scanAuthority.current = scanOwner;
+  useEffect(() => {
+    if (scanRef.current && scanRef.current.owner !== scanOwner) retireScan();
+  }, [scanOwner]);
   let link: string | undefined;
   if (shareable && entranceReady) { try { link = formatDeviceInvitation({ ...invitation, origin }); } catch { /* Keep secure-address drafts editable. */ } }
   const target = link && invitation ? formatDeviceTarget({ ...invitation, origin }) : undefined;
@@ -146,7 +158,11 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
             {entry.requiresServerSetup && <Text style={caption}>{zh ? '需先在服务端配置中允许此设备。' : 'The server must admit this device in its carrier configuration first.'}</Text>}
           </View>)}
             {!entranceReady && <>{selectedEntry?.requiresClientIdentity && <>
-              {button(zh ? '扫描新设备请求' : 'Scan the new device request', () => setScanningRequest(true))}
+              {button(zh ? '扫描新设备请求' : 'Scan the new device request', () => {
+                if (!scanOwner || AppState.currentState !== 'active') return;
+                const scan = { owner: scanOwner };
+                scanRef.current = scan; setScanningRequest(scan);
+              })}
               <View style={{ gap: 7 }}><Text style={text}>{zh ? '新设备的请求链接' : 'Request link from the new device'}</Text>
                 <TextInput style={field} value={requestLink} onChangeText={setRequestLink} maxLength={512} autoCapitalize="none" accessibilityLabel={zh ? '新设备的请求链接' : 'Request link from the new device'} />
                 <Text style={caption}>{zh ? '在新设备选择“通过私有入口连接”，再分享它的请求链接。' : 'Choose “Connect through a private entrance” on the new device and share its request link here.'}</Text></View>
@@ -192,7 +208,13 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
           }), busy || row.expiresAt <= now)}</View>)}
       </View></>}
     {error !== '' && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
-    {scanningRequest && <MobileDeviceInvitationScanner locale={locale} mode="request" onClose={() => setScanningRequest(false)} onResult={value => { setRequestLink(value); setScanningRequest(false); }} />}
+    {scanningRequest && scanningRequest.owner === scanOwner && <MobileDeviceInvitationScanner locale={locale} mode="request"
+      onClose={() => { if (scanRef.current === scanningRequest) retireScan(); }}
+      onResult={value => {
+        if (!alive.current || AppState.currentState !== 'active' || scanRef.current !== scanningRequest || scanningRequest.owner !== scanAuthority.current
+          || !invitation || invitation.expiresAt <= Date.now()) return;
+        setRequestLink(value); retireScan();
+      }} />}
   </View>;
 }
 function InvitationQr({ value }: { readonly value: string }) {

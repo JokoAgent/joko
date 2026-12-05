@@ -30,6 +30,7 @@ export class MobileInteractionDraftStore {
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #operations = new Map<string, Promise<void>>();
   readonly #listeners = new Set<MobileInteractionDraftErrorListener>();
+  readonly #retiredProfiles = new Set<string>();
 
   constructor(readonly driver: MobilePlainStorageDriver) {}
 
@@ -39,6 +40,7 @@ export class MobileInteractionDraftStore {
   }
 
   readSync(identity: MobileInteractionDraftIdentity): MobileInteractionDraft | null {
+    if (this.#retiredProfiles.has(identity.profileId)) return null;
     const key = identityKey(identity);
     if (this.#cleared.has(key)) return null;
     const draft = this.#memory.get(key);
@@ -47,6 +49,7 @@ export class MobileInteractionDraftStore {
 
   async read(identity: MobileInteractionDraftIdentity): Promise<MobileInteractionDraft | null> {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     const key = identityKey(exact);
     const current = this.#memory.get(key);
     if (current !== undefined) return cloneDraft(current);
@@ -59,6 +62,7 @@ export class MobileInteractionDraftStore {
       this.#notify(exact, error);
       throw error;
     }
+    if (this.#retiredProfiles.has(exact.profileId)) return null;
     const newer = this.#memory.get(key);
     if (newer !== undefined) return cloneDraft(newer);
     if (this.#cleared.has(key) || stored === null) return null;
@@ -81,6 +85,7 @@ export class MobileInteractionDraftStore {
 
   save(identity: MobileInteractionDraftIdentity, draft: MobileInteractionDraft): void {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return;
     const value = normalizeDraft(draft, exact.kind);
     const serialized = serializeRecord(exact, value);
     const key = identityKey(exact);
@@ -98,6 +103,7 @@ export class MobileInteractionDraftStore {
 
   async clear(identity: MobileInteractionDraftIdentity): Promise<void> {
     const exact = normalizeIdentity(identity);
+    if (this.#retiredProfiles.has(exact.profileId)) return;
     const key = identityKey(exact);
     this.#cancelTimer(key);
     this.#memory.delete(key);
@@ -105,6 +111,26 @@ export class MobileInteractionDraftStore {
     this.#dirty.add(key);
     this.#identities.set(key, exact);
     await this.#removeIfCurrent(exact);
+  }
+
+  async clearProfile(profileId: string): Promise<void> {
+    assertIdentity(profileId, "connection profile");
+    this.#retiredProfiles.add(profileId);
+    const prefix = `${profileId}\u001f`;
+    const known = [];
+    for (const [key, identity] of this.#identities) {
+      if (identity.profileId !== profileId) continue;
+      known.push(storageKey(identity));
+      this.#cancelTimer(key);
+      this.#memory.delete(key); this.#dirty.delete(key); this.#cleared.delete(key);
+      this.#identities.delete(key);
+    }
+    await Promise.allSettled([...this.#operations].filter(([key]) => key.startsWith(prefix)).map(([, operation]) => operation));
+    const storageScope = `${storagePrefix}.${encodeURIComponent(profileId)}.`;
+    const keys = await this.driver.getAllKeys?.();
+    const targets = keys?.filter(key => key.startsWith(storageScope)) ?? known;
+    const results = await Promise.allSettled(targets.map(key => this.driver.removeItem(key)));
+    if (results.some(result => result.status === "rejected")) throw new Error("Some interaction drafts could not be removed.");
   }
 
   async flush(identity?: MobileInteractionDraftIdentity): Promise<void> {
@@ -151,6 +177,7 @@ export class MobileInteractionDraftStore {
   }
 
   #enqueue(identity: MobileInteractionDraftIdentity, effect: () => Promise<void>): Promise<void> {
+    if (this.#retiredProfiles.has(identity.profileId)) return Promise.resolve();
     const key = identityKey(identity);
     const previous = this.#operations.get(key) ?? Promise.resolve();
     const operation = previous.catch(() => undefined).then(effect).catch((cause) => {
