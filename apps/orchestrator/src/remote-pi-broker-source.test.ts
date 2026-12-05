@@ -1770,9 +1770,11 @@ try {
       const secondTarget = await upstream();
       let first: Awaited<ReturnType<typeof startBridge>> | undefined;
       let provisional: ChildProcess | undefined;
+      let ownerPid: number | undefined;
       try {
         const firstValue = bootstrap(fixture, 1, "rotation-committed-bearer-0000000", firstTarget.port);
         first = await startBridge(fixture, firstValue);
+        ownerPid = (await brokerMetadata(fixture)).owner.pid;
         first.process.kill("SIGKILL");
         await processExit(first.process);
         const secondValue = bootstrap(
@@ -1805,6 +1807,7 @@ try {
         provisional.kill("SIGKILL");
         await processExit(provisional);
         await exactKill(metadata.owner.pid, "owner", fixture.sourcePath);
+        ownerPid = undefined;
         await waitUntil(async () => {
           try { await readFile(`/proc/${metadata.child.pid}/stat`); return false; } catch { return true; }
         });
@@ -1825,6 +1828,7 @@ try {
       } finally {
         first?.process.kill("SIGKILL");
         provisional?.kill("SIGKILL");
+        if (ownerPid !== undefined) await exactKill(ownerPid, "owner", fixture.sourcePath).catch(() => undefined);
         await closeServer(firstTarget.server);
         await closeServer(secondTarget.server);
         try { await exactKill(await managerPid(fixture), "daemon", fixture.sourcePath); } catch { /* already stopped */ }
