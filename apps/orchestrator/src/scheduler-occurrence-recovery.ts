@@ -45,6 +45,7 @@ interface OccurrenceFence {
 interface TrackedOccurrence {
   occurrence: ScheduleRuntimeOccurrenceRecord;
   readonly abort: () => unknown;
+  readonly signal?: AbortSignal;
   readonly forceReleased: Promise<void>;
   readonly resolveForceReleased: () => void;
   stall?: {
@@ -69,6 +70,7 @@ export interface ScheduleOccurrenceBeginInput {
   readonly executionMode?: ScheduleRuntimeExecutionMode;
   readonly scheduledAt: number;
   readonly phase?: ScheduleRunPhase;
+  readonly signal?: AbortSignal;
   readonly abort: () => unknown;
 }
 
@@ -103,7 +105,7 @@ export class SchedulerOccurrenceRecovery {
   readonly #canForceRelease: (occurrence: ScheduleRuntimeOccurrenceRecord) => boolean;
   readonly #tracked = new Map<string, TrackedOccurrence>();
   readonly #recovering = new Map<string, RecoveringOccurrence>();
-  readonly #forceReleased = new Set<string>();
+  readonly #forceReleased = new WeakSet<AbortSignal>();
   #owner: SchedulerRuntimeOwnerRecord | undefined;
   #timer: NodeJS.Timeout | undefined;
   #pulsing = false;
@@ -116,7 +118,15 @@ export class SchedulerOccurrenceRecovery {
   ) {
     this.#store = store;
     this.#runtime = runtime;
-    this.#now = options.now ?? Date.now;
+    const wallNow = options.now ?? Date.now;
+    const monotonicNow = options.now === undefined ? () => Math.floor(performance.now()) : () => 0;
+    let lastAt = wallNow(), lastTick = monotonicNow();
+    this.#now = () => {
+      const tick = monotonicNow();
+      lastAt = Math.max(wallNow(), lastAt + tick - lastTick);
+      lastTick = tick;
+      return lastAt;
+    };
     this.#heartbeatIntervalMs = positiveDuration(
       options.heartbeatIntervalMs ?? DEFAULT_SCHEDULE_HEARTBEAT_INTERVAL_MS,
       "Schedule heartbeat interval"
@@ -200,6 +210,7 @@ export class SchedulerOccurrenceRecovery {
     this.#tracked.set(input.runId, {
       occurrence,
       abort: input.abort,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
       forceReleased,
       resolveForceReleased
     });
@@ -227,7 +238,7 @@ export class SchedulerOccurrenceRecovery {
     }
     tracked.occurrence = occurrence;
     tracked.stall = undefined;
-    this.#runtime.transition(runId, phase, patch);
+    this.#runtime.transition(runId, phase, { ...patch, progressAt: occurrence.lastProgressAt });
     return true;
   }
 
@@ -249,8 +260,8 @@ export class SchedulerOccurrenceRecovery {
     }
     tracked.occurrence = occurrence;
     tracked.stall = undefined;
-    if (resumedPhase === undefined) this.#runtime.progress(runId);
-    else this.#runtime.transition(runId, resumedPhase);
+    if (resumedPhase === undefined) this.#runtime.progress(runId, occurrence.lastProgressAt);
+    else this.#runtime.transition(runId, resumedPhase, { progressAt: occurrence.lastProgressAt });
     return true;
   }
 
@@ -276,10 +287,6 @@ export class SchedulerOccurrenceRecovery {
   async race<T>(runId: string, work: Promise<T>): Promise<ScheduleOccurrenceRaceResult<T>> {
     const tracked = this.#tracked.get(runId);
     if (tracked === undefined) return { forceReleased: false, value: await work };
-    void work.then(
-      () => this.#acknowledgeLateSettle(runId),
-      () => this.#acknowledgeLateSettle(runId)
-    );
     const forced = Symbol("schedule-force-release");
     const result = await Promise.race<T | typeof forced>([
       work,
@@ -288,8 +295,8 @@ export class SchedulerOccurrenceRecovery {
     return result === forced ? { forceReleased: true } : { forceReleased: false, value: result };
   }
 
-  wasForceReleased(runId: string): boolean {
-    return this.#forceReleased.has(runId);
+  wasForceReleased(signal: AbortSignal): boolean {
+    return this.#forceReleased.has(signal);
   }
 
   pulse(): void {
@@ -414,7 +421,7 @@ export class SchedulerOccurrenceRecovery {
     tracked.occurrence = claimed;
     this.#runtime.transition(claimed.runId, "recovering", { markProgress: false });
     this.#tracked.delete(claimed.runId);
-    this.#forceReleased.add(claimed.runId);
+    if (tracked.signal) this.#forceReleased.add(tracked.signal);
     try {
       this.#onForceRelease(claimed, "stalled", Math.max(0, now - claimed.lastProgressAt));
     } catch (error) {
@@ -510,11 +517,14 @@ export class SchedulerOccurrenceRecovery {
     if (lastPulseAt === undefined || this.#suspendGapMs === 0) return;
     const gapMs = now - lastPulseAt - this.#heartbeatIntervalMs;
     if (gapMs <= this.#suspendGapMs) return;
-    this.#runtime.absorbClockGap(gapMs);
+    const shiftFor = (run: ScheduleRuntimeOccurrenceRecord) => Math.min(gapMs,
+      Math.max(0, now - Math.max(run.startedAt, run.lastProgressAt, run.stallDetectedAt ?? 0, run.abortRequestedAt ?? 0)));
     for (const tracked of [...this.#tracked.values()]) {
+      const shift = shiftFor(tracked.occurrence);
+      if (shift === 0) continue;
       const shifted = this.#store.shiftScheduleRuntimeOccurrenceClock({
         ...fenceInput(tracked.occurrence),
-        gapMs,
+        gapMs: shift,
         heartbeatAt: now,
         leaseExpiresAt: now + this.#heartbeatLeaseMs
       });
@@ -523,18 +533,21 @@ export class SchedulerOccurrenceRecovery {
         continue;
       }
       tracked.occurrence = shifted;
+      this.#runtime.absorbClockGap(shifted.runId, shift);
       if (tracked.stall !== undefined) {
         tracked.stall = {
-          lastProgressAt: tracked.stall.lastProgressAt + gapMs,
-          abortRequestedAt: tracked.stall.abortRequestedAt + gapMs,
+          lastProgressAt: tracked.stall.lastProgressAt + shift,
+          abortRequestedAt: tracked.stall.abortRequestedAt + shift,
           previousPhase: tracked.stall.previousPhase
         };
       }
     }
     for (const [runId, recovery] of [...this.#recovering]) {
+      const shift = shiftFor(recovery.occurrence);
+      if (shift === 0) continue;
       const shifted = this.#store.shiftScheduleRuntimeOccurrenceClock({
         ...fenceInput(recovery.occurrence),
-        gapMs,
+        gapMs: shift,
         heartbeatAt: now,
         leaseExpiresAt: now + this.#heartbeatLeaseMs
       });
@@ -543,9 +556,10 @@ export class SchedulerOccurrenceRecovery {
         this.#runtime.finish(runId);
         continue;
       }
+      this.#runtime.absorbClockGap(runId, shift);
       this.#recovering.set(runId, {
         occurrence: shifted,
-        deadline: recovery.deadline + gapMs
+        deadline: recovery.deadline + shift
       });
     }
   }
@@ -553,23 +567,19 @@ export class SchedulerOccurrenceRecovery {
   #fenceTracked(tracked: TrackedOccurrence): void {
     const runId = tracked.occurrence.runId;
     if (!this.#tracked.delete(runId)) return;
+    if (tracked.signal) this.#forceReleased.add(tracked.signal);
     try {
       const result = tracked.abort();
       if (isPromiseLike(result)) void Promise.resolve(result).catch((error) => this.#report(error));
     } catch (error) {
       this.#report(error);
     }
-    this.#forceReleased.add(runId);
     this.#runtime.finish(runId);
     tracked.resolveForceReleased();
   }
 
   #fenceAllTracked(): void {
     for (const tracked of [...this.#tracked.values()]) this.#fenceTracked(tracked);
-  }
-
-  #acknowledgeLateSettle(runId: string): void {
-    if (this.#forceReleased.has(runId)) this.#forceReleased.delete(runId);
   }
 
   #report(error: unknown): void {

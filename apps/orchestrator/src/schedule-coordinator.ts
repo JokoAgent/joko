@@ -103,6 +103,7 @@ export class ScheduleCoordinator {
   readonly #recovery: SchedulerOccurrenceRecovery;
   readonly #pullRequests: SchedulePullRequestWatcher | undefined;
   readonly pluginEvents: SchedulePluginEventQueue;
+  retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly #activeOccurrences = new Map<string, Map<AbortController, string>>();
   readonly #deletionFences = new Map<string, string>();
   readonly #deletionCreationReceipts = new Map<string, {
@@ -139,7 +140,7 @@ export class ScheduleCoordinator {
       ...(options.onRuntimeStateChange === undefined ? {} : { onChange: options.onRuntimeStateChange })
     });
     this.#recovery = new SchedulerOccurrenceRecovery(store, this.#runtime, {
-      now: this.#now,
+      ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
       ...(options.heartbeatLeaseMs === undefined ? {} : { heartbeatLeaseMs: options.heartbeatLeaseMs }),
       ...(options.runStallMs === undefined ? {} : { runStallMs: options.runStallMs }),
@@ -300,9 +301,13 @@ export class ScheduleCoordinator {
     for (const [controller, runId] of this.#activeOccurrences.get(scheduleId) ?? []) {
       if (runId !== invokingRunId) controller.abort();
     }
+    const errors: unknown[] = [];
     for (const occurrence of linkedOccurrences) {
-      if (occurrence.runId !== invokingRunId) await this.abortAdmittedOccurrence(scheduleId, occurrence);
+      if (occurrence.runId === invokingRunId) continue;
+      try { await this.abortAdmittedOccurrence(scheduleId, occurrence); }
+      catch (error) { errors.push(error); }
     }
+    if (errors.length) throw errors[0];
   }
 
   private async abortOccurrence(scheduleId: string, occurrence: LinkedScheduleOccurrence): Promise<void> {
@@ -320,7 +325,12 @@ export class ScheduleCoordinator {
     if (queueItem?.state === "accepted") {
       this.#store.cancelQueueItem({ queueItemId: queueItem.id, traceId: `schedule:${scheduleId}:cancelled` });
     } else {
-      await this.#host.abort(occurrence.sessionId, occurrence.runId).catch(() => undefined);
+      try {
+        await this.#host.abort(occurrence.sessionId, occurrence.runId);
+      } catch (error) {
+        const current = this.#store.findRun(occurrence.runId)?.descriptor;
+        if (current && activeScheduleRunState(current.state)) throw error;
+      }
     }
   }
 
@@ -366,8 +376,12 @@ export class ScheduleCoordinator {
     this.#deletionFences.set(scheduleId, ownerId);
     try {
       await this.abortSchedule(scheduleId, linkedOccurrences, invokingRunId);
-      // The admitted run may be calling its own schedule_delete tool.
-      if (invokingRunId === undefined) await this.waitForScheduleIdle(scheduleId);
+      await this.waitForScheduleIdle(scheduleId, invokingRunId);
+      if (linkedOccurrences.some(occurrence => {
+        const run = this.#store.findRun(occurrence.runId)?.descriptor;
+        return occurrence.runId !== invokingRunId && (this.#scriptBroker.hasActiveCalls?.(occurrence.runId)
+          || run && run.sessionId === occurrence.sessionId && activeScheduleRunState(run.state));
+      })) throw new Error("An admitted Schedule run has yet to confirm cancellation.");
       return occurrenceRunIds;
     } finally {
       if (receipt?.operationId === ownerId && this.#deletionCreationReceipts.get(scheduleId) === receipt) {
@@ -383,7 +397,7 @@ export class ScheduleCoordinator {
   }
 
   isScheduleDeletionFenced(scheduleId: string): boolean {
-    return this.#deletionFences.has(scheduleId);
+    return this.#deletionFences.has(scheduleId) || this.#store.findPendingScheduleDeletionCleanupForSchedule(scheduleId) !== undefined;
   }
 
   /** Includes the pre-Session/pre-Run window once an occurrence starts resolving. */
@@ -486,7 +500,7 @@ export class ScheduleCoordinator {
       return history?.scheduleId === schedule.id && history.status !== "preflight_passed";
     };
     if (recorded()) return true;
-    if (!current() || !this.#runtime.hasCapacity() || this.#activeOccurrences.has(schedule.id) || this.#deletionFences.has(schedule.id)) return false;
+    if (!current() || !this.#runtime.hasCapacity() || this.#activeOccurrences.has(schedule.id) || this.isScheduleDeletionFenced(schedule.id)) return false;
     if (schedule.sessionId && !this.pullRequestTaskIdle(schedule.sessionId)) return false;
     try {
       await this.dispatchOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
@@ -509,7 +523,7 @@ export class ScheduleCoordinator {
     isCurrent: () => boolean
   ): Promise<boolean> {
     if (!isCurrent() || !this.#runtime.hasCapacity() || (this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0 ||
-      this.#deletionFences.has(schedule.id) || !this.pullRequestTaskIdle(schedule.sessionId)) return false;
+      this.isScheduleDeletionFenced(schedule.id) || !this.pullRequestTaskIdle(schedule.sessionId)) return false;
     const runId = scheduledRunId(wakeup.operationId);
     const recorded = () => {
       const run = this.#store.findScheduleRunByRunId(runId);
@@ -549,7 +563,7 @@ export class ScheduleCoordinator {
       readonly pluginBatch?: SchedulePluginBatch;
     } = {}
   ): Promise<ScheduleDispatchResult> {
-    if (this.#deletionFences.has(schedule.id)) {
+    if (this.isScheduleDeletionFenced(schedule.id)) {
       throw new Error("Schedule deletion is in progress.");
     }
     const scheduledAt = options.scheduledAt ?? schedule.nextRunAt ?? this.#now();
@@ -594,6 +608,7 @@ export class ScheduleCoordinator {
       ...(executionMode === undefined ? {} : { executionMode }),
       scheduledAt,
       phase: "loading",
+      signal: controller.signal,
       abort: () => {
         controller.abort();
         const history = this.#store.findScheduleRunByRunId(runtimeRunId);
@@ -625,11 +640,8 @@ export class ScheduleCoordinator {
         // A generation-fenced recovery already owns terminal persistence.
       }
       controllers.delete(controller);
-      if (controllers.size === 0) {
-        this.#activeOccurrences.delete(schedule.id);
-        for (const resolveIdle of this.#scheduleIdleWaiters.get(schedule.id) ?? []) resolveIdle();
-        this.#scheduleIdleWaiters.delete(schedule.id);
-      }
+      if (controllers.size === 0) this.#activeOccurrences.delete(schedule.id);
+      for (const checkIdle of this.#scheduleIdleWaiters.get(schedule.id) ?? []) checkIdle();
       this.#inFlightDispatches -= 1;
       this.#notifyActivityTransition();
       try {
@@ -642,15 +654,19 @@ export class ScheduleCoordinator {
     }
   }
 
-  private waitForScheduleIdle(scheduleId: string): Promise<void> {
-    if ((this.#activeOccurrences.get(scheduleId)?.size ?? 0) === 0) return Promise.resolve();
+  private waitForScheduleIdle(scheduleId: string, exceptRunId?: string): Promise<void> {
+    const idle = () => !Array.from(this.#activeOccurrences.get(scheduleId)?.values() ?? []).some(id => id !== exceptRunId);
+    if (idle()) return Promise.resolve();
     return new Promise((resolveIdle) => {
-      let waiters = this.#scheduleIdleWaiters.get(scheduleId);
-      if (waiters === undefined) {
-        waiters = new Set();
-        this.#scheduleIdleWaiters.set(scheduleId, waiters);
-      }
-      waiters.add(resolveIdle);
+      const waiters = this.#scheduleIdleWaiters.get(scheduleId) ?? new Set<() => void>();
+      this.#scheduleIdleWaiters.set(scheduleId, waiters);
+      const checkIdle = () => {
+        if (!idle()) return;
+        waiters.delete(checkIdle);
+        if (waiters.size === 0) this.#scheduleIdleWaiters.delete(scheduleId);
+        resolveIdle();
+      };
+      waiters.add(checkIdle);
     });
   }
 
@@ -776,8 +792,8 @@ export class ScheduleCoordinator {
         subscription?.assertCurrent();
         accountMatches = subscription?.accountKey === savedKey;
       } catch { /* The account must still be provable before this occurrence starts. */ }
-      if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
-      if (signal.aborted || this.#deletionFences.has(schedule.id) || options.canDispatch?.() === false
+      if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
+      if (signal.aborted || this.isScheduleDeletionFenced(schedule.id) || options.canDispatch?.() === false
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision) return { runId, status: "aborted" };
       if (!projectIsTrusted()) return projectTrustFailed();
       if (!accountMatches) {
@@ -821,7 +837,7 @@ export class ScheduleCoordinator {
           assertProjectTrust();
           const current = this.#store.findSchedule(schedule.id);
           if (!current || current.revision !== schedule.revision || current.sessionId !== session.descriptor.id
-            || this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId) || options.canDispatch?.() === false) {
+            || this.isScheduleDeletionFenced(schedule.id) || this.#recovery.wasForceReleased(signal) || options.canDispatch?.() === false) {
             throw new Error("The Schedule changed or was cancelled before its task could be restored.");
           }
         } });
@@ -836,7 +852,7 @@ export class ScheduleCoordinator {
     };
     if (options.canDispatch?.() === false) return { runId, status: "aborted" };
     const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, assertTriggerCurrent);
-    if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
+    if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     if ((options.pullRequestUrl !== undefined || options.pluginBatch !== undefined) && (signal.aborted || options.canDispatch?.() === false)) {
       return { runId, status: "aborted" };
     }
@@ -899,6 +915,14 @@ export class ScheduleCoordinator {
     }
     if (!projectIsTrusted()) return projectTrustFailed();
     if (extension.executionMode === "script") {
+      if (schedule.overlapPolicy === "skip" && (
+        Array.from(this.#activeOccurrences.get(schedule.id)?.values() ?? []).some(id => id !== runId)
+        || schedule.sessionId !== undefined && this.#store.listRuns({ sessionId: schedule.sessionId, activeOnly: true }).length > 0
+      )) {
+        this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt, status: "skipped",
+          ...(nextRunAt === undefined ? {} : { nextRunAt }), detail: { reason: "The Schedule or bound task is already running.", costAttribution: "zero" } });
+        return { runId, status: "skipped" };
+      }
       return this.executeScriptOccurrence({
         schedule,
         extension,
@@ -914,10 +938,10 @@ export class ScheduleCoordinator {
       });
     }
     const resolved = await this.resolveSession(schedule, operationId, runId, worktree, signal, options.canDispatch);
-    if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
+    if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     schedule = resolved.schedule;
     const sessionId = resolved.sessionId;
-    if (signal.aborted || this.#deletionFences.has(schedule.id) || options.canDispatch?.() === false) {
+    if (signal.aborted || this.isScheduleDeletionFenced(schedule.id) || options.canDispatch?.() === false) {
       if (options.pullRequestUrl !== undefined) return { runId, sessionId, status: "aborted" };
       const current = this.#store.findSchedule(schedule.id);
       if (current !== undefined) {
@@ -1006,7 +1030,7 @@ export class ScheduleCoordinator {
         && this.#store.findSession(schedule.sessionId)?.descriptor.deletedAt === undefined) this.requireUsableSession(schedule, schedule.sessionId);
       const current = this.#store.getTarget(schedule.targetId);
       const currentExecution = isolated ? this.#host.scheduledExecutionTarget(schedule.sessionId!) : current.descriptor;
-      if (this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId)
+      if (this.isScheduleDeletionFenced(schedule.id) || this.#recovery.wasForceReleased(signal)
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision
         || current.revision !== capturedTarget.revision || currentExecution.workspaceRoot !== target.workspaceRoot
         || !current.descriptor.trusted || current.descriptor.remoteWorkspace || currentExecution.remoteWorkspace) {
@@ -1135,7 +1159,7 @@ export class ScheduleCoordinator {
       return { runId: input.runId, status: "failed" };
     }
     input.signal.throwIfAborted();
-    if (this.#store.findSchedule(input.schedule.id)?.revision !== input.schedule.revision || this.#deletionFences.has(input.schedule.id)) {
+    if (this.#store.findSchedule(input.schedule.id)?.revision !== input.schedule.revision || this.isScheduleDeletionFenced(input.schedule.id)) {
       throw new Error("The Schedule changed before script execution.");
     }
     const routing = { backendId: input.schedule.backendId, targetId: input.schedule.targetId,
@@ -1179,7 +1203,7 @@ export class ScheduleCoordinator {
       const currentSchedule = this.#store.findSchedule(runningSchedule.id);
       // Configuration edits belong to the next occurrence. Pause/delete still
       // abort the captured signal, and a direct disable also retires this scope.
-      if (!scopeOpen || this.#recovery.wasForceReleased(input.runId) || this.#deletionFences.has(runningSchedule.id)
+      if (!scopeOpen || this.#recovery.wasForceReleased(input.signal) || this.isScheduleDeletionFenced(runningSchedule.id)
         || currentSchedule === undefined || runningSchedule.enabled && !currentSchedule.enabled
         || input.canDispatch?.() === false || !ownsOccurrence()) {
         throw new Error("The Schedule occurrence is no longer active.");
@@ -1233,7 +1257,7 @@ export class ScheduleCoordinator {
       });
       return { runId: input.runId, ...(sessionId === undefined ? {} : { sessionId }), status: "success" };
     } catch (error) {
-      if (this.#recovery.wasForceReleased(input.runId) || !ownsOccurrence()) return { runId: input.runId, status: "failed" };
+      if (this.#recovery.wasForceReleased(input.signal) || !ownsOccurrence()) return { runId: input.runId, status: "failed" };
       const status = input.signal.aborted ? "aborted" : "failed";
       const current = this.#store.findSchedule(runningSchedule.id);
       if (current !== undefined) {
@@ -1446,8 +1470,7 @@ export class ScheduleCoordinator {
 
   private expireSchedule(schedule: ScheduleRecord, now: number): void {
     const current = this.#store.findSchedule(schedule.id);
-    if (!current?.enabled || current.revision !== schedule.revision || this.#deletionFences.has(schedule.id)
-      || this.#store.findPendingScheduleDeletionCleanupForSchedule(schedule.id) !== undefined) return;
+    if (!current?.enabled || current.revision !== schedule.revision || this.isScheduleDeletionFenced(schedule.id)) return;
     this.#store.upsertSchedule(copyScheduleForCoordinator(current, {
       enabled: false,
       expectedRevision: current.revision,
@@ -1464,7 +1487,7 @@ export class ScheduleCoordinator {
     canDispatch?: () => boolean
   ): Promise<{ readonly schedule: ScheduleRecord; readonly sessionId: string }> {
     const assertOwner = () => {
-      if (this.#recovery.wasForceReleased(runId) || canDispatch?.() === false) {
+      if (this.#recovery.wasForceReleased(signal) || canDispatch?.() === false) {
         throw new Error("The Schedule occurrence authority changed before task admission.");
       }
     };
@@ -1474,8 +1497,7 @@ export class ScheduleCoordinator {
       if (!isProjectScheduleTargetTrusted(this.#store, schedule.executionSnapshot, schedule.targetId)) {
         throw new JokoError(projectScheduleTrustFailure);
       }
-      if (this.#store.findSchedule(schedule.id)?.revision !== schedule.revision || this.#deletionFences.has(schedule.id)
-        || this.#store.findPendingScheduleDeletionCleanupForSchedule(schedule.id) !== undefined) {
+      if (this.#store.findSchedule(schedule.id)?.revision !== schedule.revision || this.isScheduleDeletionFenced(schedule.id)) {
         throw new Error("The Schedule changed before task admission.");
       }
     };
@@ -1533,7 +1555,7 @@ export class ScheduleCoordinator {
       } : {})
     });
     const sessionId = created.value.sessionId;
-    if (this.#deletionFences.has(schedule.id)) return { schedule, sessionId };
+    if (this.isScheduleDeletionFenced(schedule.id)) return { schedule, sessionId };
     if (schedule.sessionMode === "fresh") return { schedule, sessionId };
 
     // Persist the generated Session before the prompt is queued. If an edit

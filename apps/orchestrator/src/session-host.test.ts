@@ -11559,6 +11559,8 @@ describe("SessionHost", () => {
     });
     const receipt = JSON.parse((history.detail as { script: { resultText: string } }).script.resultText) as { run_id: string };
     expect(receipt).toMatchObject({ wake_kind: wakeKind === "created" ? "created" : "queued", target_session_id: taskId });
+    expect(fixture.store.findQueueItemByRunId(taskId, receipt.run_id, { includeCleared: true })?.executionOverrides)
+      .toMatchObject({ permissionMode: "ask", planMode: false });
     if (wakeKind === "restored") expect(fixture.store.getSession(taskId).descriptor.archived).toBe(false);
     if (wakeKind === "queued") {
       expect(fixture.store.findQueueItemByRunId(taskId, receipt.run_id)?.state).toBe("accepted");

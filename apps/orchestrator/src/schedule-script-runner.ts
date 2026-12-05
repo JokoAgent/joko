@@ -62,6 +62,7 @@ export interface ScheduleScriptCapabilityBroker {
     context: ScheduleScriptCapabilityContext
   ): Promise<unknown>;
   finalizeActiveCalls?(runId: string): void;
+  hasActiveCalls?(runId: string): boolean;
 }
 
 export interface ExecuteScheduleScriptInput {
@@ -245,6 +246,7 @@ export async function executeScheduleScript(
     lifetime.abort();
     if (childExited || killStarted) return;
     killStarted = true;
+    forceExitSettlement();
     stopProcessTree(child, forceExitSettlement);
   };
 
@@ -336,7 +338,8 @@ export async function executeScheduleScript(
       }
     })();
     activeCalls.add(task);
-    void task.finally(() => activeCalls.delete(task));
+    const cleanup = () => activeCalls.delete(task);
+    void task.then(cleanup, cleanup);
   };
 
   const handleComplete = (frame: CompleteFrame): void => {
@@ -352,8 +355,9 @@ export async function executeScheduleScript(
     finalizeCompletion(frame);
   };
 
+  const acceptsStdout = () => !signal.aborted && protocolError === undefined;
   const handleLine = (line: string): void => {
-    if (protocolError !== undefined || line.trim() === "") return;
+    if (!acceptsStdout() || line.trim() === "") return;
     if (Buffer.byteLength(line, "utf8") > FRAME_CAP_BYTES) {
       failProtocol("Schedule script emitted a protocol frame larger than 256 KiB.");
       return;
@@ -392,20 +396,20 @@ export async function executeScheduleScript(
 
   const consumeStdout = (text: string): void => {
     stdoutBuffer += text;
-    while (protocolError === undefined) {
+    while (acceptsStdout()) {
       const newline = stdoutBuffer.indexOf("\n");
       if (newline < 0) break;
       const line = stdoutBuffer.slice(0, newline);
       stdoutBuffer = stdoutBuffer.slice(newline + 1);
       handleLine(line);
     }
-    if (protocolError === undefined && Buffer.byteLength(stdoutBuffer, "utf8") > FRAME_CAP_BYTES) {
+    if (acceptsStdout() && Buffer.byteLength(stdoutBuffer, "utf8") > FRAME_CAP_BYTES) {
       failProtocol("Schedule script emitted a protocol frame larger than 256 KiB.");
     }
   };
 
   const onStdout = (chunk: Buffer | string): void => {
-    if (protocolError !== undefined) return;
+    if (!acceptsStdout()) return;
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
     try {
       stdoutValidator.decode(bytes, { stream: true });
@@ -461,16 +465,16 @@ export async function executeScheduleScript(
 
   const exit = await exitPromise;
   try {
-    if (protocolError === undefined) {
+    if (acceptsStdout()) {
       try {
         stdoutValidator.decode();
       } catch {
         failProtocol("Schedule script stdout ended with invalid UTF-8.");
       }
     }
-    if (protocolError === undefined) consumeStdout(stdoutDecoder.end());
+    if (acceptsStdout()) consumeStdout(stdoutDecoder.end());
     stderrOutput.append(stderrDecoder.end());
-    if (protocolError === undefined && stdoutBuffer.trim() !== "") {
+    if (acceptsStdout() && stdoutBuffer.trim() !== "") {
       const tail = stdoutBuffer;
       stdoutBuffer = "";
       handleLine(tail);
@@ -549,6 +553,7 @@ export async function executeScheduleScript(
     } catch {
       // Finalization is cleanup only and must not replace the execution outcome.
     }
+    if (activeCalls.size) await waitForActiveCalls(activeCalls, Math.min(postExitCallTimeoutMs, FORCE_EXIT_TIMEOUT_MS), () => undefined);
   }
 }
 

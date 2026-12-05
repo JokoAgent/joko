@@ -37,12 +37,26 @@ export class ScheduleScriptCapabilityError extends Error {
  * a deterministic operation ID and is committed to the durable queue before
  * SessionHost starts adapter dispatch. */
 export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabilityBroker {
+  readonly #active = new Map<string, Set<Promise<unknown>>>();
+
   constructor(
     private readonly store: OperationalStore,
     private readonly host: SessionHost
   ) {}
 
-  async call(
+  hasActiveCalls(runId: string): boolean { return this.#active.has(runId); }
+
+  call(request: ScheduleScriptCapabilityCall, granted: ReadonlySet<ScheduleScriptCapability>, context: ScheduleScriptCapabilityContext): Promise<unknown> {
+    const active = this.#active.get(context.runId) ?? new Set<Promise<unknown>>();
+    const work = Promise.resolve().then(() => this.#call(request, granted, context));
+    active.add(work);
+    this.#active.set(context.runId, active);
+    const finish = () => { active.delete(work); if (!active.size) this.#active.delete(context.runId); };
+    void work.then(finish, finish);
+    return work;
+  }
+
+  async #call(
     request: ScheduleScriptCapabilityCall,
     granted: ReadonlySet<ScheduleScriptCapability>,
     context: ScheduleScriptCapabilityContext
@@ -84,12 +98,17 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       ? await this.createSession(schedule, title, operationId, context)
       : await this.prepareTargetSession(schedule, requestedSessionId, operationId, context);
     context.assertCurrent();
-    if (requestedSessionId !== undefined) this.requireTargetSession(schedule, requestedSessionId, false);
+    const session = this.requireTargetSession(schedule, sessionId, false);
+    const execution = scheduleCreationSnapshot(schedule.executionSnapshot);
+    const permissions: readonly PermissionMode[] = ["ask", "acceptEdits", "auto", "bypassPermissions"];
     const sent = this.host.enqueueServiceInput({
       operationId: `${operationId}-send`,
       sessionId,
       prompt: promptInput(message),
-      source: "schedule"
+      source: "schedule",
+      overrides: { ...execution, planMode: execution.planMode || session.planMode,
+        permissionMode: permissions.indexOf(execution.permissionMode) <= permissions.indexOf(session.permissionMode)
+          ? execution.permissionMode : session.permissionMode }
     });
     return {
       target_session_id: sessionId,
@@ -104,7 +123,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       throw new ScheduleScriptCapabilityError("NOT_FOUND", "Schedule no longer exists.");
     }
     const target = this.store.getTarget(schedule.targetId).descriptor;
-    if (!target.trusted) {
+    if (!target.trusted || target.remoteWorkspace) {
       throw new ScheduleScriptCapabilityError("UNTRUSTED_TARGET", "Schedule workspace is not trusted.");
     }
     return schedule;
@@ -150,6 +169,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
       await this.host.restoreScheduledTarget({
         sessionId,
         operationId: `${operationId}-restore`,
+        signal: context.signal,
         assertCurrent: () => {
           context.assertCurrent();
           this.requireTargetSession(schedule, sessionId, allowRestore);
@@ -162,7 +182,7 @@ export class HostScheduleScriptCapabilityBroker implements ScheduleScriptCapabil
   private requireTargetSession(schedule: ScheduleRecord, sessionId: string, allowRestore: boolean): SessionDescriptor {
     let session: SessionDescriptor | undefined;
     try {
-      session = this.store.getSession(sessionId).descriptor;
+      session = this.host.requireScheduleScriptTarget(sessionId, schedule.id, allowRestore);
     } catch {
       session = undefined;
     }

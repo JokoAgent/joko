@@ -32,6 +32,9 @@ describe("SchedulerOccurrenceRecovery", () => {
     });
     now = 125;
     recovery.progress("run-progress");
+    now = 124;
+    recovery.pulse();
+    expect(store.getScheduleRuntimeOccurrence("run-progress")).toMatchObject({ heartbeatAt: 125, lastProgressAt: 125 });
     now = 150;
     recovery.pulse();
 
@@ -52,6 +55,7 @@ describe("SchedulerOccurrenceRecovery", () => {
     const store = scheduleStore();
     const runtime = new SchedulerRuntimeState({ instanceId: "owner-stall", now: () => now });
     const abort = vi.fn(() => new Promise<void>(() => undefined));
+    const signal = new AbortController().signal;
     const releases: Array<{ readonly generation: number; readonly reason: string }> = [];
     const recovery = new SchedulerOccurrenceRecovery(store, runtime, {
       now: () => now,
@@ -71,6 +75,7 @@ describe("SchedulerOccurrenceRecovery", () => {
       executionMode: "agent",
       scheduledAt: 100,
       phase: "running",
+      signal,
       abort
     });
     const original = store.getScheduleRuntimeOccurrence("run-stall");
@@ -90,6 +95,8 @@ describe("SchedulerOccurrenceRecovery", () => {
     recovery.pulse();
 
     await expect(raced).resolves.toEqual({ forceReleased: true });
+    expect(recovery.wasForceReleased(signal)).toBe(true);
+    expect(recovery.wasForceReleased(new AbortController().signal)).toBe(false);
     expect(releases).toEqual([{ generation: original.ownerGeneration + 1, reason: "stalled" }]);
     expect(runtime.snapshot()).toMatchObject({ inFlight: 0, slotsInUse: 0 });
     expect(store.findScheduleRuntimeOccurrence("run-stall")).toBeUndefined();
@@ -173,6 +180,8 @@ describe("SchedulerOccurrenceRecovery", () => {
       abort
     });
 
+    now = 199;
+    recovery.begin({ scheduleId: "schedule-one", runId: "run-after-wake", source: "run-now", scheduledAt: now, phase: "running", abort });
     now = 200;
     recovery.pulse();
 
@@ -188,7 +197,10 @@ describe("SchedulerOccurrenceRecovery", () => {
       heartbeatAt: 200,
       leaseExpiresAt: 240
     });
+    expect(runtime.find("run-after-wake")).toMatchObject({ startedAt: 200, lastProgressAt: 200 });
+    expect(store.getScheduleRuntimeOccurrence("run-after-wake")).toMatchObject({ startedAt: 200, lastProgressAt: 200, heartbeatAt: 200 });
     recovery.finish("run-suspended");
+    recovery.finish("run-after-wake");
     store.close();
   });
 
