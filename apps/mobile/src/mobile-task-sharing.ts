@@ -1,7 +1,6 @@
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@joko/connection-transport";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+export { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import {
   ActorKind, TaskSharingService, TaskShareMethod, OperationState, SessionMessageSearchSemanticMode,
   createTaskSharingApi, type TaskSharingApi, type TaskSharingRpc, type JoinedTaskShare,
@@ -17,10 +16,6 @@ export interface MobileJoinedTaskSource {
   readonly joined: JoinedTaskShare;
 }
 export type MobileTaskSource = { readonly kind: "own" } | MobileJoinedTaskSource;
-
-export function mobileSharedTaskDraftProfileId(homeProfileId: string, homeServerId: string, homeOrigin: string, joinId: string): string {
-  return `shared-${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([homeProfileId, homeServerId, homeOrigin, joinId]))))}`;
-}
 
 export function mobileTaskSharingApi(credential: PairedCredential, current: () => boolean): TaskSharingApi {
   const rpc = createClient(TaskSharingService, createConnectTransport({ baseUrl: credential.origin,

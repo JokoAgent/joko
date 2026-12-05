@@ -96,6 +96,28 @@ export class MobileWorkerStorage {
       }
     });
   }
+  async clearProfile(owner: MobileConnectionProfile): Promise<void> {
+    await this.#serialize(async () => {
+      await this.driver.removeItem(preferenceKey(owner.profileId));
+      const current = `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.`;
+      const legacy = `joko.mobile.worker-form.v1.${encodeURIComponent(owner.profileId)}.`;
+      for (const key of await this.driver.getAllKeys?.() ?? []) {
+        if (key.startsWith(current) || key.startsWith(legacy)) {
+          await this.driver.removeItem(key);
+        } else if (key.startsWith("joko.mobile.worker-form.v2.")) {
+          // A previous origin can have a different digest for this same local profile.
+          const raw = await this.driver.getItem(key);
+          if (!raw || raw.length > 270_000) continue;
+          let matches = false;
+          try {
+            const form = JSON.parse(raw) as StoredWorkerForm;
+            matches = form?.version === 2 && form.identity?.profileId === owner.profileId && formKey(form.identity) === key;
+          } catch { /* Leave records whose owner cannot be identified. */ }
+          if (matches) await this.driver.removeItem(key);
+        }
+      }
+    });
+  }
   async #record(identity: MobileWorkerFormIdentity): Promise<StoredWorkerForm | undefined> {
     const key = formKey(identity), oldKey = legacyFormKey(identity);
     const current = await this.driver.getItem(key);
