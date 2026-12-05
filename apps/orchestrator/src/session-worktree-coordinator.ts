@@ -560,8 +560,8 @@ export class SessionWorktreeCoordinator {
   }
 
   async registerWorkerWorkspace(binding: WorkerWorkspaceBinding, displayName: string, trusted: boolean, restoring = false): Promise<void> {
-    const current = binding.selectedDirectory === undefined ? undefined : () => workerDirectoryCurrent(binding);
-    if (!restoring && current?.() === false) throw new StoreError("The selected Worker directory changed.");
+    const current = () => workerDirectoryCurrent(binding);
+    if (!restoring && !current()) throw new StoreError("The selected Worker directory changed.");
     await this.#workspaces.register({ id: binding.workspaceId, root: binding.path, displayName, trusted }, current);
   }
 

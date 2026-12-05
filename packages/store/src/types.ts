@@ -1396,6 +1396,7 @@ export interface OperationInput {
 
 export interface OperationQuery {
   readonly connectionId?: ConnectionId;
+  readonly kind?: string;
   readonly status?: OperationRecord["status"];
   /** Matches a canonical request/response field whose key ends in `sessionId`. */
   readonly sessionId?: SessionId;

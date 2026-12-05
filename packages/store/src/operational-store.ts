@@ -559,6 +559,10 @@ function operationSqlFilter(options: OperationQuery): SqlFilter {
     clauses.push("operation.connection_id = ?");
     params.push(options.connectionId);
   }
+  if (options.kind !== undefined) {
+    clauses.push("operation.kind = ?");
+    params.push(options.kind);
+  }
   if (options.status !== undefined) {
     clauses.push("operation.status = ?");
     params.push(options.status);
@@ -5013,7 +5017,8 @@ export class OperationalStore {
     `).get(goalId, label) as Row | undefined;
     if (!row || row["id"] === currentWorkerId) return label;
     if (row["status"] !== "archived" && Number(row["archived"]) !== 1 && row["deleted_at"] === null) {
-      throw new CollaborationWorkerLabelConflictError(row["session_id"] === null ? "creating" : "duplicate");
+      const creating = row["session_id"] === null && (row["status"] === "provisioning" || row["status"] === "dispatch_unknown");
+      throw new CollaborationWorkerLabelConflictError(creating ? "creating" : "duplicate");
     }
 
     // Keep the historical row and its references. The v1 table retains a unique
@@ -15526,7 +15531,7 @@ export class OperationalStore {
     const pendingEffects = this.database.prepare(`
       SELECT operation.id FROM operations AS operation
       WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
-        AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset')
+        AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
         AND NOT (operation.kind = 'applySetupSettingsGroup' AND
           COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
         AND NOT EXISTS (
@@ -15626,7 +15631,7 @@ export class OperationalStore {
       const effectRows = this.database.prepare(`
         SELECT operation.id, operation.kind FROM operations AS operation
         WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
-          AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset')
+          AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
           AND NOT (operation.kind = 'applySetupSettingsGroup' AND
             COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
           AND NOT EXISTS (

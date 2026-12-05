@@ -94,6 +94,7 @@ export async function planWorkerWorkspace(options: {
   options.signal?.throwIfAborted();
   const plan: WorkerWorkspacePlan = { format: 1, targetId: target.id, targetRevision: revision, projectRoot,
     directory, realDirectory, createWorktree: request?.createWorktree === true, ...worktree,
+    ...(request?.createWorktree === true ? {} : { pinProjectDirectory: true as const }),
     ...(inherited === undefined || !lead ? {} : { inherited: { sessionId: lead.id, generation: lead.binding.generation,
       ...(lead.worktree === undefined ? {} : { worktreeLeaseId: lead.worktree.leaseId }) } }) };
   assertWorkerWorkspacePlan(store, plan);
@@ -126,8 +127,9 @@ export async function prepareWorkerRuntimeWorkspace(store: OperationalStore, pla
     if (plan.relativeDirectory) {
       let selected = false;
       try {
-        const subproject = await realpath(join(root, plan.relativeDirectory));
-        if (workerPathWithin(root, subproject) && (await stat(subproject)).isDirectory()) { path = subproject; selected = true; }
+        const directory = resolve(root, plan.relativeDirectory), subproject = await realpath(directory);
+        if (workerPathWithin(root, subproject) && (plan.allowRootFallback || subproject === directory)
+          && (await stat(subproject)).isDirectory()) { path = subproject; selected = true; }
       } catch { /* The selected revision may not contain this subproject. */ }
       if (!selected && !plan.allowRootFallback) throw new AuthorizationError("This source revision does not contain the approved worker subproject.");
     }
@@ -180,17 +182,20 @@ export function workerWorkspaceTarget(store: Pick<OperationalStore, "findSetting
     throw new AuthorizationError("The worker project is unavailable.");
   }
   if (binding.inheritedWorktreeLeaseId) {
-    const source = binding.inheritedSessionId ? store.findSession(binding.inheritedSessionId)?.descriptor : undefined;
-    if (!source || source.worktree?.leaseId !== binding.inheritedWorktreeLeaseId) throw new AuthorizationError("The inherited worker checkout is unavailable.");
+    const checkout = binding.inheritedSessionId ? store.findSession(binding.inheritedSessionId)?.descriptor.worktree : undefined;
+    if (!checkout || checkout.leaseId !== binding.inheritedWorktreeLeaseId || !workerPathWithin(checkout.path, binding.path)) {
+      throw new AuthorizationError("The inherited worker checkout is unavailable.");
+    }
   }
   return { ...target, workspaceRoot: binding.path };
 }
 
 export function workerDirectoryCurrent(binding: WorkerWorkspaceBinding): boolean {
-  if (binding.selectedDirectory === undefined) return true;
   try {
-    return realpathSync.native(binding.targetRoot) === binding.projectRoot && realpathSync.native(binding.selectedDirectory) === binding.path
-      && realpathSync.native(binding.path) === binding.path && workerPathWithin(binding.projectRoot, binding.path) && statSync(binding.path).isDirectory();
+    if (realpathSync.native(binding.path) !== binding.path || !statSync(binding.path).isDirectory()) return false;
+    return binding.selectedDirectory === undefined || realpathSync.native(binding.targetRoot) === binding.projectRoot
+      && realpathSync.native(binding.selectedDirectory) === binding.path
+      && (binding.inheritedWorktreeLeaseId !== undefined || workerPathWithin(binding.projectRoot, binding.path));
   } catch { return false; }
 }
 
