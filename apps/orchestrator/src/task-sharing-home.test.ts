@@ -210,6 +210,7 @@ describe("TaskSharingHome", () => {
   it("loads an oversized legacy active directory and can leave an existing membership", { timeout: 60_000 }, async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     const initial = await home.join("kept-join", invitation, "Guest", auth), joined = initial.joined!;
+    const originalShare = joined.share!;
     await home.dispose();
     const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
     const members = [joined.member!, ...Array.from({ length: 255 }, (_, index) => create(contract.TaskShareMemberSchema,
@@ -217,7 +218,7 @@ describe("TaskSharingHome", () => {
     const { endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
     for (let index = 0; index < 360; index++) {
       const joinId = `legacy-active-join-${index}`;
-      const share = create(contract.TaskShareSchema, { ...joined.share, shareId: `legacy-share-${index}`, members });
+      const share = create(contract.TaskShareSchema, { ...originalShare, shareId: `legacy-share-${index}`, members });
       const membership = create(contract.JoinedTaskShareSchema, { ...joined, joinId, share });
       const credentialReference = `task-sharing-guest:home-server:${joinId}:${share.hostServerId}:${share.shareId}:${share.shareGeneration}:${share.sessionId}:${joined.member!.memberId}:${joined.member!.memberGeneration}:${share.hostOrigin}:${endpointPublicKey}`;
       disk.joined.push({ value: toJsonString(contract.JoinedTaskShareSchema, membership), endpointPublicKey, credentialReference,
@@ -459,7 +460,8 @@ describe("TaskSharingHome", () => {
   });
   it("can locally close a legacy revoked membership whose original Leave is still unknown", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
-    const { joined } = await home.join("legacy-revoked-join", invitation, "Guest", auth), joinId = joined!.joinId;
+    const joined = (await home.join("legacy-revoked-join", invitation, "Guest", auth)).joined!;
+    const { joinId } = joined;
     value.leave.mockRejectedValueOnce(new ConnectError("The original reply is unknown.", Code.Unavailable));
     await expect(home.leave("legacy-unknown-leave", joinId, auth)).rejects.toMatchObject({ code: Code.Unavailable });
     await home.dispose();
