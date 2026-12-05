@@ -159,9 +159,15 @@ it("materializes only explicit read-only input/resource mounts on the peer and c
   const f = fixture(); await f.peer.initialize();
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-peer-resource-"))), file = join(root, "readme.md"); await writeFile(file, "APPROVED_RESOURCE");
   cleanups.push(async () => { if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe cleanup"); await rm(root, { recursive: true, force: true }); });
-  const virtual = f.peer.mountPath(file, () => f.peer.assertCurrent()); await f.peer.synchronize(f.context.signal);
+  let inputCurrent = true;
+  const virtual = f.peer.mountPath(file, () => { if (!inputCurrent) throw new Error("Input retired"); });
+  expect(f.peer.mountPath(file, () => f.peer.assertCurrent())).toBe(virtual);
+  await f.peer.synchronize(f.context.signal);
   expect(f.data.get(virtual)?.content?.toString()).toBe("APPROVED_RESOURCE");
   await expect(f.peer.write(virtual, Buffer.from("changed"), f.context.signal)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+  inputCurrent = false;
+  await expect(f.peer.synchronize(f.context.signal)).rejects.toThrow("Input retired");
+  inputCurrent = true;
   f.put(virtual, "TAMPERED"); await expect(f.peer.synchronize(f.context.signal)).rejects.toMatchObject({ code: "STALE_AUTHORITY" });
   await f.peer.dispose(); expect(f.data.has(virtual)).toBe(false); expect(f.files.remove).toHaveBeenCalledWith(expect.stringContaining("/peer/tmp/joko-source-"), expect.objectContaining({ recursive: true }));
 });
