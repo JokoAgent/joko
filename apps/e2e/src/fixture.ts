@@ -71,7 +71,7 @@ import {
 } from "@joko/testkit";
 
 import { createE2eClients, type E2eClients, type PairedClient } from "./connect-clients.js";
-import { conditionTimeoutMs } from "./test-deadlines.js";
+import { conditionTimeoutMs, nativeRunTimeoutMs } from "./test-deadlines.js";
 
 export type { E2eClients, PairedClient } from "./connect-clients.js";
 
@@ -865,14 +865,20 @@ export async function closeCompactNavigationDrawer(page: Page): Promise<void> {
 }
 
 export async function pairMountedNode(page: Page, fixture: Pick<OrchestratorE2eFixture, "anonymous" | "baseUrl" | "pairingCode">, name: string): Promise<void> {
-  const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
-  await page.locator(".connection-tabs > button").nth(2).click({ timeout: 20_000 });
+  const chooser = page.locator(".connection-card");
+  try {
+    await chooser.getByRole("button", { name: "Add Joko node", exact: true }).click({ timeout: Math.max(20_000, nativeRunTimeoutMs) });
+  } catch (cause) {
+    const alerts = await page.getByRole("alert").allTextContents().catch(() => []);
+    throw new Error(`The mounted browser did not open the pairing form for ${name}. ${JSON.stringify(alerts.slice(0, 4).map(text => text.slice(0, 240)))}`, { cause });
+  }
   await page.locator("details.device-authorization__manual > summary").click();
   await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge!.challengeId));
   await page.getByLabel("Device name").fill(name);
+  const { challenge } = await fixture.anonymous.connection.beginPairing({ deviceDisplayName: name });
+  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge!.challengeId));
   await page.locator("form.pair-form button[type=submit]").click();
-  await page.locator(".connection-card").waitFor({ state: "hidden", timeout: 25_000 });
+  await chooser.waitFor({ state: "hidden", timeout: 25_000 });
 }
 
 export async function waitForMountedConnection(page: Page): Promise<void> {

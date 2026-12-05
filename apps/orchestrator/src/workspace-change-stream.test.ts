@@ -34,32 +34,41 @@ describe("local workspace watcher", () => {
     await writeFile(join(root, path), "Original");
     const events: Array<Parameters<WorkspaceWatcherObserver["change"]>[0]> = [];
     const overflow = vi.fn();
+    const readyPath = "watch-ready.txt";
+    let watchReady = false;
     const realTimer = setTimeout;
-    const waitForObservation = async (observed: () => boolean): Promise<void> => {
-      const deadline = Date.now() + 2_000;
-      while (!observed() && Date.now() < deadline) await new Promise<void>(resolve => realTimer(resolve, 5));
-      expect(observed()).toBe(true);
+    const waitForObservation = async (label: string, observed: () => boolean, probe?: () => Promise<void>): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+      while (!observed() && Date.now() < deadline) {
+        await probe?.();
+        await new Promise<void>(resolve => realTimer(resolve, 25));
+      }
+      expect(observed(), label).toBe(true);
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let subscription: WorkspaceWatcherSubscription | undefined;
     try {
       subscription = await new NodeWorkspaceWatcherProvider().watch({ ...WORKSPACE, root }, {
-        change: event => { events.push(event); }, overflow
+        change: event => {
+          if (event.path === readyPath) watchReady = true;
+          else events.push(event);
+        }, overflow
       });
+      await waitForObservation("native watcher readiness", () => watchReady, () => writeFile(join(root, readyPath), "Ready"));
       await rename(join(root, path), prior);
-      await waitForObservation(() => vi.getTimerCount() === 1);
+      await waitForObservation("queued removal of the original file", () => vi.getTimerCount() === 1);
       await writeFile(join(root, path), "A replacement with different bytes");
-      await waitForObservation(() => events.some(event => event.kind === "created" && event.path === path));
+      await waitForObservation("creation of the replacement file", () => events.some(event => event.kind === "created" && event.path === path));
       if (disposition === "returns at another path") {
         await rename(prior, join(root, "moved.txt"));
-        await waitForObservation(() => events.some(event => event.path === "moved.txt"));
+        await waitForObservation("the original file at its new path", () => events.some(event => event.path === "moved.txt"));
         expect(events).toContainEqual(expect.objectContaining({ kind: "created", path: "moved.txt" }));
       }
       await vi.runAllTimersAsync();
       expect(events.some(event => event.kind === "deleted" && event.path === path || event.previousPath === path)).toBe(false);
 
       await rm(join(root, path));
-      await waitForObservation(() => vi.getTimerCount() === 1);
+      await waitForObservation("queued removal of the replacement file", () => vi.getTimerCount() === 1);
       await vi.runAllTimersAsync();
       expect(events.at(-1)).toMatchObject({ kind: "deleted", path });
       expect(overflow).not.toHaveBeenCalled();
@@ -68,7 +77,7 @@ describe("local workspace watcher", () => {
       vi.useRealTimers();
       await rm(directory, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 class FakeWatcherProvider implements WorkspaceWatcherProvider {

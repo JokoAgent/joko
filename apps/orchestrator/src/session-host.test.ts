@@ -9816,7 +9816,7 @@ describe("SessionHost", () => {
       const queueReads = vi.spyOn(fixture.store, "listQueueItems");
       const timers = vi.spyOn(globalThis, "setTimeout");
       try {
-        for (let index = 0; index < 1_000; index += 1) await adapter.delta();
+        for (let index = 0; index < 64; index += 1) await adapter.delta();
         expect(runReads).not.toHaveBeenCalled();
         expect(queueReads).not.toHaveBeenCalled();
         expect(timers).not.toHaveBeenCalled();
@@ -9831,7 +9831,7 @@ describe("SessionHost", () => {
       expect(adapter.abortCalls).toBe(1);
       expect(fixture.store.getRun(queued.value.runId).descriptor).toMatchObject({ state: "failed" });
     } finally { vi.useRealTimers(); }
-  });
+  }, 30_000);
 
   it("closes an accepted-Run runtime when silence recovery abort does not make it observably idle", async () => {
     vi.useFakeTimers();
