@@ -693,7 +693,7 @@ describe("SessionHost", () => {
     expect(f.store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
   });
   it.each(["ask", "auto", "group"] as const)("binds Contacts approval to the active %s input", async mode => {
-    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     vi.spyOn(adapter, "send").mockResolvedValue(undefined);
     const { host, store, connection } = await createFixture(adapter);
     const { sessionId } = (await host.createSession({ operationId: "create-contacts-approval-task", connection,
@@ -5651,8 +5651,9 @@ describe("SessionHost", () => {
       state: "dispatch_unknown",
       error: { code: "PI_STEER_DISPATCH_UNKNOWN", stateMayHaveChanged: true }
     });
+    expect(adapter.nativeSettlements).toBe(1);
     expect(fixture.store.listEvents({ sessionId }).filter((event) =>
-      event.runId === steer.value.runId && event.payload.type === "done")).toHaveLength(1);
+      event.runId === steer.value.runId && event.payload.type === "done")).toHaveLength(0);
   });
 
   it("durably accepts an idempotent prompt and settles only from the adapter done event", async () => {
@@ -11773,7 +11774,7 @@ describe("SessionHost", () => {
   });
 
   it("dispatches bound scripts only to their existing task and keeps that task's own configuration", async () => {
-    const f = await createFixture();
+    const f = await createFixture(new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE));
     const makeTask = (operationId: string) => f.host.createSession({ operationId, connection: f.connection, targetId: "target-one", title: "Existing task",
       providerId: "vision", modelId: "multimodal", effort: "high", fastMode: false, permissionMode: "auto", planMode: true });
     const boundId = (await makeTask("bound-task")).value.sessionId, otherId = (await makeTask("other-task")).value.sessionId;
