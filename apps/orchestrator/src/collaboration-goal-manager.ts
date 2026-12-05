@@ -18,6 +18,7 @@ import {
   InvalidStateTransitionError,
   isTargetDeleted,
   OperationInProgressError,
+  OperationPreviouslyFailedError,
   RevisionConflictError,
   StoreError,
   collaborationWorkerSessionOperationId,
@@ -69,7 +70,7 @@ export type CollaborationGoalManagerErrorCode =
   | "COLLABORATION_WORKER_RELEASE_UNKNOWN"
   | "COLLABORATION_WORKER_ROUTE_UNAVAILABLE";
 
-export type CollaborationInterruptStopOutcome = "stopped" | "not_running" | "unconfirmed" | "already_queued";
+export type CollaborationInterruptStopOutcome = "stopped" | "not_running" | "requested" | "unconfirmed" | "already_queued";
 
 export class CollaborationGoalManagerError extends Error {
   constructor(readonly code: CollaborationGoalManagerErrorCode, message: string) {
@@ -438,10 +439,16 @@ export class CollaborationGoalManager {
       const existing = this.#store.findCollaborationWorkerByCreateOperation(input.operationId);
       if (existing !== undefined) {
         this.#assertWorkerOperationBody(input.operationId, createWorkerOperationBody(input));
-        if (occupiesCapacity(existing)) this.#ensureRestoredLease(existing);
-        const worker = existing.status === "provisioning"
-          ? await this.#resumeProvisioning(existing.id, false, assertCurrent)
-          : this.#store.getCollaborationWorker(existing.id);
+        const worker = await this.#withLock(existing.id, () => {
+          const current = this.#store.getCollaborationWorker(existing.id);
+          const operation = this.#store.getOperation(input.operationId);
+          if (operation.status === "failed") throw new OperationPreviouslyFailedError(operation.id, operation.error);
+          if (occupiesCapacity(current)) this.#ensureRestoredLease(current);
+          if (current.status === "dispatch_unknown" && current.lastError?.code === "COLLABORATION_WORKER_CREATE_UNKNOWN") {
+            throw new CollaborationGoalManagerError("COLLABORATION_WORKER_CREATE_UNKNOWN", current.lastError.message);
+          }
+          return this.#resumeProvisioning(current.id, false, assertCurrent);
+        });
         assertCurrent();
         const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent);
         assertCurrent();
@@ -530,7 +537,7 @@ export class CollaborationGoalManager {
         }
         reserved = true;
         this.#leases.set(workerId, lease);
-        const worker = await this.#resumeProvisioning(workerId, false, assertCurrent);
+        const worker = await this.#withLock(workerId, () => this.#resumeProvisioning(workerId, false, assertCurrent));
         assertCurrent();
         const assigned = await this.#ensureInitialAssignment(worker.id, assertCurrent);
         assertCurrent();
@@ -994,10 +1001,12 @@ export class CollaborationGoalManager {
   }> {
     return this.#withLock(input.workerId, async () => {
       assertCaller?.();
+      const receiptKey = "collaboration.interrupt:" + input.operationId;
       const replay = this.#store.findCollaborationDispatchByOperation(input.operationId);
       if (replay !== undefined) {
         this.#assertDispatchReplay(replay, input);
-        return { tree: this.#tree(replay.goalId), dispatch: replay, stopOutcome: "already_queued" };
+        const stopOutcome = this.#store.findSetting<CollaborationInterruptStopOutcome>("service", input.workerId, receiptKey)?.value ?? "already_queued";
+        return { tree: this.#tree(replay.goalId), dispatch: replay, stopOutcome };
       }
       const worker = this.#store.getCollaborationWorker(input.workerId);
       assertWorkerRevision(worker, input.expectedWorkerRevision);
@@ -1024,16 +1033,19 @@ export class CollaborationGoalManager {
         existingWorkerId: worker.id,
         route: this.#store.getSession(worker.sessionId).descriptor
       });
-      const activeRunIds = activeRunsFor(this.#store, worker.sessionId)
-        .filter((run) => run.descriptor.state !== "queued")
-        .map((run) => run.descriptor.id);
-      const pending = this.#store.listCollaborationDispatches({
+      const assigned = this.#store.listCollaborationDispatches({
         workerId: worker.id,
         statuses: ["queued"]
       }).flatMap((dispatch) => {
-        if (dispatch.queueItemId === undefined) return [];
+        if (dispatch.queueItemId === undefined || dispatch.callerLeadSessionId !== input.callerLeadSessionId) return [];
         const queueItem = this.#store.getQueueItem(dispatch.queueItemId);
-        return queueItem.state === "accepted" ? [{ dispatch, queueItem }] : [];
+        return queueItem.sessionId === worker.sessionId ? [{ dispatch, queueItem }] : [];
+      });
+      const pending = assigned.filter(({ queueItem }) => queueItem.state === "accepted");
+      const active = assigned.flatMap(({ queueItem }) => {
+        if (!["dispatching", "backend_accepted"].includes(queueItem.state) || !queueItem.attemptId) return [];
+        const run = this.#store.getRun(queueItem.runId).descriptor;
+        return run.source === "system" && run.activeAttemptId === queueItem.attemptId && !run.parentRunId ? [queueItem] : [];
       });
       const admittedWorker = worker;
       const execution = this.#sessionHost.enqueueServiceInput({
@@ -1068,6 +1080,7 @@ export class CollaborationGoalManager {
             queueItemId: result.queueItemId,
             updatedAt: this.#now()
           });
+          store.setSetting("service", input.workerId, receiptKey, active.length === 0 ? "not_running" : "unconfirmed");
           for (const prior of pending) {
             const currentDispatch = store.getCollaborationDispatch(prior.dispatch.id);
             const currentQueue = store.getQueueItem(prior.queueItem.id);
@@ -1090,15 +1103,31 @@ export class CollaborationGoalManager {
           `Queue admission ${execution.value.queueItemId} has no collaboration dispatch binding.`
         );
       }
-      let stopOutcome: CollaborationInterruptStopOutcome = activeRunIds.length === 0 ? "not_running" : "stopped";
-      for (const runId of activeRunIds) {
-        assertCaller?.();
+      let stopOutcome: CollaborationInterruptStopOutcome = active.length === 0 ? "not_running" : "stopped";
+      for (const target of active) {
         try {
-          await this.#sessionHost.abort(worker.sessionId, runId);
+          const assertAttempt = () => {
+            assertCaller?.();
+            this.#assertWorkerAdmission?.(input.callerLeadSessionId);
+            const currentWorker = this.#store.getCollaborationWorker(worker.id);
+            const currentGoal = this.#store.getCollaborationGoal(goal.id);
+            const lead = this.#store.getSession(input.callerLeadSessionId).descriptor;
+            const queue = this.#store.getQueueItem(target.id), run = this.#store.getRun(target.runId).descriptor;
+            if (currentGoal.status !== "active" || currentGoal.leadSessionId !== lead.id || currentGoal.sessionGeneration !== lead.binding.generation
+              || currentWorker.sessionId !== worker.sessionId || currentWorker.sessionGeneration !== input.expectedSessionGeneration
+              || queue.attemptId !== target.attemptId || run.activeAttemptId !== target.attemptId
+              || !["dispatching", "backend_accepted"].includes(queue.state)) throw new StoreError("The original collaboration Attempt changed.");
+            this.#sessionHost.assertGroupWorkerCurrent?.(queue.sessionId);
+          };
+          assertAttempt();
+          await this.#sessionHost.abort(worker.sessionId, target.runId, assertAttempt);
+          const run = this.#store.getRun(target.runId).descriptor;
+          if (stopOutcome !== "unconfirmed" && (run.state !== "aborted" || run.activeAttemptId !== target.attemptId)) stopOutcome = "requested";
         } catch {
           stopOutcome = "unconfirmed";
         }
       }
+      this.#store.setSetting("service", input.workerId, receiptKey, stopOutcome);
       assertCaller?.();
       const lease = this.#leases.get(worker.id);
       if (lease !== undefined) this.#capacity.markActive(lease.leaseId);
@@ -1484,7 +1513,7 @@ export class CollaborationGoalManager {
     const goal = this.#store.getCollaborationGoal(worker.goalId);
     const sessionOperationId = collaborationWorkerSessionOperationId(worker.createOperationId);
     const sessionOperation = this.#store.findOperation<{ readonly sessionId: string }>(sessionOperationId);
-    if (sessionOperation?.status === "started") {
+    if (sessionOperation?.status === "started" || (sessionOperation?.status === "failed" && interruptedEffect(sessionOperation.error))) {
       worker = this.#markWorkerUnknown(worker.id, "COLLABORATION_WORKER_CREATE_UNKNOWN",
         new Error("Worker Session creation was interrupted before its outcome was confirmed."));
       if (!recovering) throw new CollaborationGoalManagerError(
@@ -1494,11 +1523,14 @@ export class CollaborationGoalManager {
       return worker;
     }
     if (sessionOperation?.status === "failed") {
-      return this.#markWorkerFailed(worker.id, sessionOperation.error);
+      worker = this.#markWorkerFailed(worker.id, sessionOperation.error);
+      if (!recovering) throw new OperationPreviouslyFailedError(worker.createOperationId, sessionOperation.error);
+      return worker;
     }
     try {
       const workspace = this.#store.findSetting<WorkerWorkspacePlan>("service", workerId, WORKER_WORKSPACE_PLAN_KEY)?.value;
       const operation = this.#store.getOperation(worker.createOperationId);
+      if (operation.status === "failed") throw new OperationPreviouslyFailedError(operation.id, operation.error);
       const assertScope = () => {
         assertCaller?.();
         this.#assertWorkerAdmission?.(goal.leadSessionId);
@@ -1561,7 +1593,7 @@ export class CollaborationGoalManager {
         if (!this.#closed && !this.#modelComputerRetries.has(workerId)) {
           const timer = setTimeout(() => {
             this.#modelComputerRetries.delete(workerId);
-            if (!this.#closed) void this.#withLock(`goal:${goal.id}`, () => this.#resumeProvisioning(workerId, true))
+            if (!this.#closed) void this.#withLock(workerId, () => this.#resumeProvisioning(workerId, true))
               .then(() => this.#ensureInitialAssignment(workerId)).catch(() => undefined);
           }, 5_000);
           timer.unref(); this.#modelComputerRetries.set(workerId, timer);
@@ -1569,27 +1601,35 @@ export class CollaborationGoalManager {
         if (!recovering) throw error;
         return worker;
       }
-      const effect = this.#store.findOperation(sessionOperationId);
-      if (effect?.status === "started") {
+      worker = this.#store.getCollaborationWorker(workerId);
+      if (worker.status !== "provisioning") {
+        if (!recovering) throw error;
+        return worker;
+      }
+      const effect = this.#store.findOperation<{ readonly sessionId: string }>(sessionOperationId);
+      if (effect?.status === "started" || (effect?.status === "failed" && interruptedEffect(effect.error))) {
         worker = this.#markWorkerUnknown(worker.id, "COLLABORATION_WORKER_CREATE_UNKNOWN", error);
       } else {
-        if (sessionOperation?.kind === "create_collaboration_worker_session" && sessionOperation.status === "completed" &&
-          sessionOperation.response?.sessionId === serviceSessionIdForOperation(sessionOperationId) && !worker.sessionId) {
-          const childId = sessionOperation.response.sessionId, child = this.#store.findSession(childId);
+        if (effect?.kind === "create_collaboration_worker_session" && effect.status === "completed" &&
+          effect.response?.sessionId === serviceSessionIdForOperation(sessionOperationId) && !worker.sessionId) {
+          const childId = effect.response.sessionId, child = this.#store.findSession(childId);
           const unused = () => !this.#store.findCollaborationWorkerBySession(childId) && !this.#store.listCollaborationGoals({ leadSessionId: childId }).length
             && !this.#store.listQueueItems({ sessionId: childId, limit: 1 }).length && !this.#store.listRuns({ sessionId: childId, limit: 1 }).length;
           if (child && child.descriptor.targetId === worker.targetId && !child.descriptor.pinned && !child.descriptor.archived && unused()) {
-            await this.#sessionHost.closeIfActive(childId);
+            try {
+              await this.#sessionHost.closeIfActive(childId);
+              if (this.#sessionHost.isSessionActive(childId)) throw new StoreError("The unadopted Worker runtime remains active.");
+            } catch (cleanupError) {
+              worker = this.#markWorkerUnknown(worker.id, "COLLABORATION_WORKER_CREATE_UNKNOWN", cleanupError);
+              if (!recovering) throw new CollaborationGoalManagerError("COLLABORATION_WORKER_CREATE_UNKNOWN", "The unadopted Worker runtime could not be retired.");
+              return worker;
+            }
             if (!this.#sessionHost.isSessionActive(childId) && this.#store.getSession(childId).revision === child.revision && unused()) {
               this.#store.updateSession(childId, { archived: true }, child.revision, this.#now());
             }
           }
         }
         worker = this.#markWorkerFailed(worker.id, error);
-        const operation = this.#store.findOperation(worker.createOperationId);
-        if (operation?.status === "started") {
-          this.#store.failEffectOperation(operation.id, operation.bodyHash, error);
-        }
       }
       if (!recovering) throw error;
       return worker;
@@ -1633,6 +1673,13 @@ export class CollaborationGoalManager {
     let worker = this.#store.getCollaborationWorker(workerId);
     if (worker.status !== "stopping") return worker;
     try {
+      const operation = this.#store.getOperation(
+        this.#findStartedWorkerOperation(worker.id, "stop_collaboration_worker")
+      );
+      if (isRecord(operation.body) && typeof operation.body["expectedSessionGeneration"] === "number"
+        && operation.body["expectedSessionGeneration"] !== worker.sessionGeneration) {
+        throw new StoreError("The Worker Session generation changed since the stop was admitted.");
+      }
       if (worker.sessionId !== undefined) {
         const sessionId = worker.sessionId;
         const mustAbort = activeRunsFor(this.#store, sessionId).filter(({ descriptor }) => {
@@ -1670,9 +1717,6 @@ export class CollaborationGoalManager {
           }
         }
       }
-      const operation = this.#store.getOperation(
-        this.#findStartedWorkerOperation(worker.id, "stop_collaboration_worker")
-      );
       const completed = this.#store.completeDeferredEffectOperation(
         operation.id,
         operation.bodyHash,
@@ -1880,7 +1924,11 @@ export class CollaborationGoalManager {
   }
 
   #recoverInterruptedLifecycleEffects(): void {
-    for (const operation of this.#store.listOperations({ status: "started", limit: 100_000 })) {
+    const kinds = ["wake_collaboration_worker", "release_collaboration_worker"] as const;
+    const operations = kinds.flatMap(kind => this.#store.listOperations({ kind, limit: 100_000 }))
+      .filter(operation => operation.status === "started" || operation.status === "failed" && interruptedEffect(operation.error))
+      .sort((left, right) => right.createdAt - left.createdAt);
+    for (const operation of operations) {
       const code = operation.kind === "wake_collaboration_worker"
         ? "COLLABORATION_WORKER_WAKE_UNKNOWN" as const
         : operation.kind === "release_collaboration_worker"
@@ -1891,7 +1939,9 @@ export class CollaborationGoalManager {
       if (typeof workerId !== "string") continue;
       const worker = this.#store.findCollaborationWorker(workerId);
       if (worker === undefined || worker.status === "archived" || worker.status === "stopped") continue;
-      if (worker.status === "dispatch_unknown" && worker.lastError?.code === code) continue;
+      if (typeof operation.body["expectedSessionGeneration"] === "number" && operation.body["expectedSessionGeneration"] !== worker.sessionGeneration) continue;
+      if (operation.status === "failed" && worker.updatedAt > operation.updatedAt) continue;
+      if (worker.status === "dispatch_unknown" && worker.lastError && unresolvedWorkerEffectCode(worker.lastError.code)) continue;
       this.#markWorkerUnknown(
         worker.id,
         code,
@@ -2030,15 +2080,19 @@ export class CollaborationGoalManager {
   }
 
   #markWorkerFailed(workerId: string, error: unknown): CollaborationWorkerRecord {
-    const current = this.#store.getCollaborationWorker(workerId);
-    const failed = this.#store.updateCollaborationWorkerState({
-      workerId: current.id,
-      expectedRevision: current.revision,
-      status: "failed",
-      runtimeReleased: true,
-      idleSince: this.#now(),
-      error: collaborationPublicError("COLLABORATION_WORKER_CREATE_FAILED", error, false),
-      updatedAt: this.#now()
+    const failed = this.#store.transaction((store) => {
+      const current = store.getCollaborationWorker(workerId);
+      const operation = store.getOperation(current.createOperationId);
+      if (operation.status === "started") store.failEffectOperation(operation.id, operation.bodyHash, error);
+      return store.updateCollaborationWorkerState({
+        workerId: current.id,
+        expectedRevision: current.revision,
+        status: "failed",
+        runtimeReleased: true,
+        idleSince: this.#now(),
+        error: collaborationPublicError("COLLABORATION_WORKER_CREATE_FAILED", error, false),
+        updatedAt: this.#now()
+      });
     });
     const lease = this.#leases.get(workerId);
     if (lease !== undefined) this.#capacity.release(lease.leaseId);
@@ -2047,9 +2101,8 @@ export class CollaborationGoalManager {
   }
 
   #findStartedWorkerOperation(workerId: string, kind: string): string {
-    const operation = this.#store.listOperations({ status: "started", limit: 100_000 })
-      .find((candidate) => candidate.kind === kind && isRecord(candidate.body)
-        && candidate.body["workerId"] === workerId);
+    const operation = this.#store.listOperations({ kind, status: "started", limit: 100_000 })
+      .find((candidate) => isRecord(candidate.body) && candidate.body["workerId"] === workerId);
     if (operation === undefined) {
       throw new OperationInProgressError(`missing-${kind}-${workerId}`);
     }
@@ -2115,6 +2168,10 @@ function unresolvedWorkerEffectCode(code: string): boolean {
     || code === "COLLABORATION_WORKER_WAKE_UNKNOWN"
     || code === "COLLABORATION_WORKER_STOP_UNKNOWN"
     || code === "COLLABORATION_WORKER_RELEASE_UNKNOWN";
+}
+
+function interruptedEffect(error: unknown): boolean {
+  return isRecord(error) && error["code"] === "EFFECT_OUTCOME_UNKNOWN" && error["stateMayHaveChanged"] === true;
 }
 
 function activeRunsFor(store: OperationalStore, sessionId: string): StoredRun[] {

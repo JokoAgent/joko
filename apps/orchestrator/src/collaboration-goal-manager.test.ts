@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,7 +14,7 @@ import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { CollaborationToolBridgeProvider } from "./collaboration-tool-provider.js";
 import { COLLABORATION_WORKER_HARD_LIMIT_CODE, CollaborationService, CollaborationWorkerStatus, ErrorInfoSchema, PermissionMode } from "@joko/contracts";
 import { DEFAULT_COLLABORATION_SETTINGS, WorkerHardLimitError } from "@joko/runtime-governance";
-import { OperationalStore, RevisionConflictError, collaborationWorkerSessionOperationId, operationBodyHash } from "@joko/store";
+import { OperationalStore, OperationPreviouslyFailedError, RevisionConflictError, collaborationWorkerSessionOperationId, operationBodyHash } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -729,6 +728,9 @@ describe("CollaborationGoalManager", () => {
       reason: "test interrupt ordering",
       traceId: "collaboration-test:interrupt-pause"
     });
+    const independentRunId = "interrupt-independent-user-run";
+    fixture.store.createRun({ id: independentRunId, sessionId: created.worker.sessionId!, source: "user", state: "running", createdAt: Date.now() });
+    const abort = vi.spyOn(fixture.host, "abort");
     const send = async (operationId: string, message: string) => {
       const worker = fixture.store.getCollaborationWorker(created.worker.id);
       return (await fixture.manager.sendMessage({
@@ -755,6 +757,8 @@ describe("CollaborationGoalManager", () => {
     };
     const interrupted = await fixture.manager.interruptWorker(interruptInput);
     expect(interrupted.stopOutcome).toBe("not_running");
+    expect(abort).not.toHaveBeenCalled();
+    expect(fixture.store.getRun(independentRunId).descriptor.state).toBe("running");
     expect(fixture.store.getQueueItem(obsoleteOne.queueItemId!).state).toBe("cancelled");
     expect(fixture.store.getQueueItem(obsoleteTwo.queueItemId!).state).toBe("cancelled");
     expect(fixture.store.getQueueItem(interrupted.dispatch.queueItemId!)).toMatchObject({
@@ -769,7 +773,7 @@ describe("CollaborationGoalManager", () => {
     const replay = await fixture.manager.interruptWorker(interruptInput);
     expect(replay).toMatchObject({
       dispatch: { id: interrupted.dispatch.id },
-      stopOutcome: "already_queued"
+      stopOutcome: "not_running"
     });
     await expect(fixture.manager.interruptWorker({
       ...interruptInput,
@@ -1156,7 +1160,25 @@ describe("CollaborationGoalManager", () => {
     expect(nativeCreate).not.toHaveBeenCalled();
   });
 
-  it("recovers an interrupted worker creation as unknown without replaying the native Session effect", async () => {
+  it("closes and archives the exact unadopted Session and replays a failed Worker creation", async () => {
+    const fixture = await createFixture();
+    const goal = fixture.manager.createGoal({ operationId: "worker-admission-failure-goal", leadSessionId: fixture.leadSessionId,
+      expectedSessionGeneration: fixture.leadGeneration, title: "Worker admission", objective: "Retire a Session if Worker admission fails." }).goal;
+    const input = workerInput(goal.id, goal.revision, fixture.leadSessionId,
+      { operationId: "worker-admission-failure", label: "Verifier", role: "verification", assignment: "" });
+    vi.spyOn(fixture.store, "bindCollaborationWorkerSession").mockImplementationOnce(() => { throw new Error("Worker admission failed."); });
+    const release = vi.spyOn(fixture.host, "closeIfActive");
+
+    await expect(fixture.manager.createWorker(input)).rejects.toThrow("Worker admission failed.");
+    const child = fixture.store.getOperation<{ sessionId: string }>(collaborationWorkerSessionOperationId(input.operationId)).response!;
+    expect(release).toHaveBeenCalledExactlyOnceWith(child.sessionId);
+    expect(fixture.store.getSession(child.sessionId).descriptor.archived).toBe(true);
+    expect(fixture.host.isSessionActive(child.sessionId)).toBe(false);
+    expect(fixture.store.findCollaborationWorkerByCreateOperation(input.operationId)).toMatchObject({ status: "failed", runtimeReleased: true });
+    await expect(fixture.manager.createWorker(input)).rejects.toBeInstanceOf(OperationPreviouslyFailedError);
+  });
+
+  it.each([false, true])("recovers a Worker creation after service startup without replaying the Session effect (child admitted=%s)", async childAdmitted => {
     const fixture = await createFixture();
     const goal = fixture.manager.createGoal({
       operationId: "goal-create-recovery",
@@ -1188,12 +1210,12 @@ describe("CollaborationGoalManager", () => {
       softLimit: 4,
       hardLimit: 8
     });
-    const nativeOperationId = serviceOperationIdForTest(reserved.createOperationId, "session");
-    fixture.store.claimDeferredEffectOperation({
-      id: nativeOperationId,
-      kind: "create_collaboration_worker_session",
-      body: { workerId: reserved.id }
-    });
+    const nativeOperationId = collaborationWorkerSessionOperationId(reserved.createOperationId);
+    if (childAdmitted) {
+      fixture.store.claimDeferredEffectOperation({ id: nativeOperationId, kind: "create_collaboration_worker_session",
+        body: { workerId: reserved.id } });
+    }
+    fixture.store.recoverStartup();
 
     const recovered = new CollaborationGoalManager({
       store: fixture.store,
@@ -1202,18 +1224,16 @@ describe("CollaborationGoalManager", () => {
     });
     fixture.managers.push(recovered);
     await recovered.initialize();
-    expect(fixture.store.getCollaborationWorker(reserved.id)).toMatchObject({
-      status: "dispatch_unknown",
-      runtimeReleased: false,
-      lastError: { code: "COLLABORATION_WORKER_CREATE_UNKNOWN", retryable: true }
-    });
+    expect(fixture.store.getCollaborationWorker(reserved.id)).toMatchObject(childAdmitted
+      ? { status: "dispatch_unknown", runtimeReleased: false, lastError: { code: "COLLABORATION_WORKER_CREATE_UNKNOWN", retryable: true } }
+      : { status: "failed", runtimeReleased: true, lastError: { code: "COLLABORATION_WORKER_CREATE_FAILED" } });
     expect(fixture.store.getCollaborationWorker(reserved.id).sessionId).toBeUndefined();
-    expect(fixture.store.getOperation(nativeOperationId).status).toBe("started");
+    expect(fixture.store.findOperation(nativeOperationId)?.status).toBe(childAdmitted ? "failed" : undefined);
     expect(fixture.store.listSessions({ includeArchived: true, includeDeleted: true })
       .filter((session) => session.descriptor.id !== fixture.leadSessionId)).toHaveLength(0);
   });
 
-  it("recovers an interrupted stop with unconfirmed native work as unknown instead of claiming success", async () => {
+  it.each([false, true])("recovers an interrupted stop after service startup (native work remains=%s)", async nativeWorkRemains => {
     const fixture = await createFixture();
     const goal = fixture.manager.createGoal({
       operationId: "goal-stop-recovery",
@@ -1231,13 +1251,9 @@ describe("CollaborationGoalManager", () => {
     await vi.waitFor(() => expect(fixture.store.listRuns({ sessionId: created.worker.sessionId!, activeOnly: true })).toHaveLength(0));
     await fixture.manager.close();
     await fixture.host.closeIfActive(created.worker.sessionId!);
-    fixture.store.createRun({
-      id: "run-stop-recovery",
-      sessionId: created.worker.sessionId!,
-      source: "system",
-      state: "running",
-      createdAt: Date.now()
-    });
+    if (nativeWorkRemains) {
+      fixture.store.createRun({ id: "run-stop-recovery", sessionId: created.worker.sessionId!, source: "system", state: "running", createdAt: Date.now() });
+    }
     fixture.store.claimDeferredEffectOperation({
       id: "stop-worker-recovery",
       kind: "stop_collaboration_worker",
@@ -1252,6 +1268,7 @@ describe("CollaborationGoalManager", () => {
       status: "stopping",
       runtimeReleased: false
     });
+    fixture.store.recoverStartup();
 
     const recovered = new CollaborationGoalManager({
       store: fixture.store,
@@ -1260,13 +1277,11 @@ describe("CollaborationGoalManager", () => {
     });
     fixture.managers.push(recovered);
     await recovered.initialize();
-    expect(fixture.store.getCollaborationWorker(created.worker.id)).toMatchObject({
-      status: "dispatch_unknown",
-      runtimeReleased: false,
-      lastError: { code: "COLLABORATION_WORKER_STOP_UNKNOWN", retryable: true }
-    });
-    expect(fixture.store.getOperation("stop-worker-recovery").status).toBe("started");
-    expect(fixture.store.getRun("run-stop-recovery").descriptor.state).toBe("running");
+    expect(fixture.store.getCollaborationWorker(created.worker.id)).toMatchObject(nativeWorkRemains
+      ? { status: "dispatch_unknown", runtimeReleased: false, lastError: { code: "COLLABORATION_WORKER_STOP_UNKNOWN", retryable: true } }
+      : { status: "stopped", runtimeReleased: true });
+    expect(fixture.store.getOperation("stop-worker-recovery").status).toBe(nativeWorkRemains ? "started" : "completed");
+    if (nativeWorkRemains) expect(fixture.store.getRun("run-stop-recovery").descriptor.state).toBe("running");
   });
 
   it("keeps a dispatched run and its assignment intact if native stop is unconfirmed", async () => {
@@ -1347,6 +1362,7 @@ describe("CollaborationGoalManager", () => {
       kind: "release_collaboration_worker",
       body: { workerId: second.worker.id }
     });
+    fixture.store.recoverStartup();
 
     const recovered = new CollaborationGoalManager({
       store: fixture.store,
@@ -1529,10 +1545,6 @@ function workerInput(
       planMode: false
     }
   };
-}
-
-function serviceOperationIdForTest(seed: string, kind: string): string {
-  return `${kind}:${createHash("sha256").update(seed).digest("hex")}`;
 }
 
 function enqueueRecoveryQueueItem(

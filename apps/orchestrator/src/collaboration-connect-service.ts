@@ -582,6 +582,7 @@ function toProtoInterruptStopOutcome(
     case "stopped": return contract.CollaborationInterruptStopOutcome.STOPPED;
     case "not_running": return contract.CollaborationInterruptStopOutcome.NOT_RUNNING;
     case "unconfirmed": return contract.CollaborationInterruptStopOutcome.UNCONFIRMED;
+    case "requested": return contract.CollaborationInterruptStopOutcome.REQUESTED;
     case "already_queued": return contract.CollaborationInterruptStopOutcome.ALREADY_QUEUED;
   }
 }
