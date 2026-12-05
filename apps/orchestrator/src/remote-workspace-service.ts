@@ -1562,8 +1562,10 @@ async function runRemote(
   signal.throwIfAborted();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
-  const gitArgs = executable !== "git" ? args : args[0] === "status" ? ["-c", "core.fsmonitor=false", ...args]
-    : ["diff", "show", "log"].includes(args[0] ?? "") ? [args[0]!, "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  const commandArgs = executable === "git" && ["diff", "show", "log"].includes(args[0] ?? "")
+    ? [args[0]!, "--no-ext-diff", "--no-textconv", ...args.slice(1)] : args;
+  const gitArgs = executable === "git"
+    ? ["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false", ...commandArgs] : commandArgs;
   let process: RemoteProcessHandle;
   try {
     process = await processes.open({ executable, args: gitArgs, cwd, signal,
@@ -1678,7 +1680,7 @@ function parseGitStatus(value: string): GitState["changes"][number] | undefined 
 async function repositoryRevision(registration: WorkspaceRegistration, transports: RemoteTransports): Promise<string> {
   const { files, processes, assertCurrent } = transports, cwd = registration.root;
   const [status, index, workingTree, untracked] = await Promise.all([
-    runRemote(processes, "git", ["-c", "core.fsmonitor=false", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT),
+    runRemote(processes, "git", ["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-color"], cwd, 30_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", "--no-color"], cwd, 30_000, MAXIMUM_PROCESS_OUTPUT),
     runRemote(processes, "git", ["ls-files", "--others", "--exclude-standard", "-z"], cwd, 20_000, MAXIMUM_PROCESS_OUTPUT)
