@@ -141,6 +141,16 @@ export class DevicePeerOwner {
     return this.isLocalDesktopRoute(identity) ? this.#localDesktopRoutes.get(identity.targetDeviceId)?.connection.id : undefined;
   }
 
+  captureLocalDesktopController(): { readonly connection: ConnectionRecord; readonly assertCurrent: () => void } | undefined {
+    const routes = this.#routes.listRoutes([]).filter(route => this.isLocalDesktopRoute(route));
+    if (routes.length !== 1) return undefined;
+    const route = routes[0]!;
+    const connection = this.#localDesktopRoutes.get(route.targetDeviceId)!.connection;
+    return { connection, assertCurrent: () => {
+      if (this.localDesktopRouteConnectionId(route) !== connection.id) throw staleAuthority();
+    } };
+  }
+
   captureDesktopSetup(controller: ConnectionRecord, expectedOwner?: string): DevicePeerAuthority | undefined {
     const current = this.#currentConnection(controller);
     const required = ["desktop_setup_settings"] as const;

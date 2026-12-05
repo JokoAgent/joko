@@ -222,7 +222,8 @@ describe("Partner home native integration", () => {
     cleanups.push(() => tasks.close());
     const tools = new PartnerSessionTaskTools(tasks);
     const effectIdentity = "b".repeat(64);
-    const caller = { sessionId: session.id, targetId: session.targetId, generation: session.binding.generation, effectIdentity };
+    const active = f.store.getSession(updated.canonicalSessionId!).descriptor;
+    const caller = { sessionId: active.id, targetId: active.targetId, generation: active.binding.generation, effectIdentity };
     expect(tools.includeForSession(session.id, session.targetId)).toBe(true);
     const models = await tools.callTool("get_session_task_models", {}, undefined, caller);
     expect(models.isError, models.content[0]?.text).toBe(false);
