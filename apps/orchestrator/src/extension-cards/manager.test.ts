@@ -83,7 +83,7 @@ it("fences model selection and reset against the original approval, current butt
   const directory = new ProviderGroupDirectory({ sources: () => [{ key: source.sourceKey, kind: "local", backendId: "pi", nativeBackendId: "pi",
     providerId: "work", nodeId: "node", displayName: "Work", providerName: "Work", agentKind: "pi", available, remotelyEnabled: false,
     models: [{ providerId: "work", modelId: "review", displayName: "Review", api: "openai-responses", contextWindow: 8192,
-      maxOutputTokens: 1024, supportsImages: false, thinkingLevels: ["high"] }], assertCurrent: () => {} }],
+      maxOutputTokens: 1024, supportsImages: false, thinkingLevels: ["high"], cost: {} }], assertCurrent: () => {} }],
   running: () => 0, ownerGeneration: () => account,
     quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
   const taskModels = new TaskModelGroups({ store: f.store, ownerId: "node", directory, now: Date.now, modelEnabled: () => true, ownerGeneration: () => account });
