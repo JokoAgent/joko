@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import { clone, create, isMessage, fromBinary, toBinary } from "@bufbuild/protobuf";
-import { DevicePeerCommandSchema, DevicePeerCloseRemoteDesktopCredentialsActionSchema, DevicePeerStopRemoteDesktopActionSchema,
-  DevicePeerCapabilityKind, RemoteDesktopCredentialResultSchema, RemoteDesktopLeaseSchema,
+import { DevicePeerAcknowledgementSchema, DevicePeerCommandSchema, DevicePeerCloseRemoteDesktopCredentialsActionSchema, DevicePeerStopRemoteDesktopActionSchema,
+  DevicePeerCapabilityKind, DevicePeerFailureSchema, RemoteDesktopCredentialResultSchema, RemoteDesktopFailureReason, RemoteDesktopLeaseSchema,
   DevicePeerEffectKind as ContractDevicePeerEffectKind, type DevicePeerCommand,
   CloseHostedAgentRequestSchema, CloseHostedAgentResponseSchema, HostedAgentPeerMethod, DevicePeerHostedAgentResultSchema,
   HostedAgentGuestRelayScopeSchema, HostedAgentGuestRelayRequestSchema } from "@joko/contracts";
@@ -396,7 +396,10 @@ export class DevicePeerOwner {
       const valid = action === "closeRemoteDesktopCredentials" ? isRemoteDesktopCredentialHandle(id)
         : id.length >= 1 && id.length <= 256 && id.trim() === id && !/[\u0000-\u001f\u007f]/u.test(id);
       if (!valid) throw new DevicePeerAuthorityError("invalid_identity", "Invalid Remote Desktop cleanup identity.");
-      if (this.#routes.getRoute(route.targetDeviceId) !== route) return;
+      if (this.#routes.getRoute(route.targetDeviceId) !== route) {
+        if (action === "stopRemoteDesktop") throw routeUnavailable();
+        return;
+      }
       const command = create(DevicePeerCommandSchema, {
         capability: DevicePeerCapabilityKind.REMOTE_DESKTOP,
         effect: ContractDevicePeerEffectKind.SIDE_EFFECT,
@@ -409,7 +412,17 @@ export class DevicePeerOwner {
         routeGeneration: route.routeGeneration, capability: "remote_desktop", effectKind: "side_effect",
         action, payload: injectControllerIdentity(command, controllerDeviceId)
       });
-      try { await this.#routes.dispatch(claim, signal); }
+      try {
+        const response = await this.#routes.dispatch(claim, signal);
+        if (action !== "stopRemoteDesktop") return;
+        const result = response.value as { readonly case?: unknown; readonly value?: unknown } | undefined;
+        if (response.outcome === "completed" && result?.case === "acknowledgement" && isMessage(result.value, DevicePeerAcknowledgementSchema)) return;
+        if (response.outcome === "failed" && isMessage(response.failure, DevicePeerFailureSchema)) {
+          const reason = response.failure.remoteDesktop?.reason;
+          if (reason === RemoteDesktopFailureReason.STOPPED || reason === RemoteDesktopFailureReason.LEASE_EXPIRED) return;
+        }
+        throw routeUnavailable();
+      }
       finally {
         try { this.#routes.forgetClaim(claim); }
         catch (error) { if (!(error instanceof DevicePeerRegistryError)) throw error; }
