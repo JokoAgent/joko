@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { redactSecrets, type RoutineSource } from "@joko/core";
 import type { OperationalStore } from "@joko/store";
 import type { ExtensionCatalogManager } from "./extension-catalog.js";
@@ -8,6 +8,7 @@ import type { ExtensionMainViewAuthority, ExtensionMainViewManager, ExtensionMai
 import { parseRoutineEvent } from "./partner-routine-definition.js";
 import type { RoutineEngine, RoutinePublisherSubscription } from "./partner-routine-engine.js";
 import type { ExtensionRoutineEventsDescriptor } from "./extension-surface-manifest.js";
+import { launchExtensionBrowser } from "./extension-browser.js";
 
 interface PublisherAuthority {
   readonly key: string; readonly name: string; readonly surface: ExtensionMainViewAuthority; readonly events: ExtensionRoutineEventsDescriptor;
@@ -152,7 +153,7 @@ export class ExtensionRoutineRuntime {
     if (this.#browser?.isConnected()) return this.#browser;
     if (!this.#browserOpening) {
       this.#browserOpening = (this.options.launch ? this.options.launch() : this.options.executablePath
-        ? chromium.launch({ executablePath: this.options.executablePath, headless: true, timeout: 15000 })
+        ? launchExtensionBrowser(this.options.executablePath)
         : Promise.reject(new Error("Routine publisher browser unavailable."))).then(async browser => {
           if (this.#stopped) { await browser.close().catch(() => undefined); throw new Error("Routine runtime stopped."); }
           this.#browser = browser;
@@ -181,7 +182,8 @@ export class ExtensionRoutineRuntime {
     publisher.surface = await this.options.surfaces.open({ authority: publisher.authority.surface, connectionId: publisher.connectionId, assertAuthorityCurrent });
     assertAuthorityCurrent();
     publisher.stage = "document";
-    const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false }); publisher.context = context;
+    const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false, permissions: [] }); publisher.context = context;
+    await context.routeWebSocket("**/*", socket => socket.close());
     const page = await context.newPage(); publisher.page = page;
     page.on("close", () => this.#retire(publisher)); page.on("crash", () => this.#retire(publisher));
     const url = new URL(publisher.surface.endpoint, "https://joko-extension.invalid");

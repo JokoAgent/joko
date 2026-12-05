@@ -98,4 +98,26 @@ describe("managed download streaming transport", () => {
     await Promise.resolve();
     expect(requests).toBe(0);
   });
+
+  it("rejects a host without public addresses before resolving its proxy", async () => {
+    let proxyReads = 0;
+    const fetchDownload = createOutboundStreamingFetch({ publicDestination: true,
+      resolveAddresses: async () => ["192.0.2.10"], environmentProxyForTarget: () => { proxyReads++; return undefined; } });
+    await expect(fetchDownload("https://files.example.test/asset")).rejects.toThrow("public destination");
+    expect(proxyReads).toBe(0);
+  });
+
+  it("uses the verified public address as the HTTP proxy tunnel authority", async () => {
+    let authority: string | undefined;
+    const proxy = createServer();
+    proxy.on("connect", (request, socket) => {
+      authority = request.url;
+      socket.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    });
+    const port = await listen(proxy);
+    const fetchDownload = createOutboundStreamingFetch({ publicDestination: true,
+      resolveAddresses: async () => ["93.184.216.34"], environmentProxyForTarget: () => `http://127.0.0.1:${port}` });
+    await expect(fetchDownload("https://files.example.test/asset", { signal: AbortSignal.timeout(3_000) })).rejects.toThrow();
+    expect(authority).toBe("93.184.216.34:443");
+  });
 });

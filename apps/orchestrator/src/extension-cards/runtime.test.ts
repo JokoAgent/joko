@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { chromium } from "playwright-core";
 import { createClient, createRouterTransport } from "@connectrpc/connect";
 import { OperationalStore } from "@joko/store";
 import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardService, encodeExtensionFormValues, readMailCard, type WatchDesktopExtensionFormsResponse } from "@joko/contracts";
@@ -15,6 +14,7 @@ import type { ExtensionCatalogDescriptor } from "../extension-catalog.js";
 import type { PiInstalledPackageLease, PiResourceDescriptor } from "../resource-manager.js";
 import type { BridgeToolProvider } from "../mcp-router.js";
 import { parseExtensionRuntime, type ExtensionRuntimeDescriptor } from "../extension-surface-manifest.js";
+import { launchExtensionBrowser } from "../extension-browser.js";
 import { ExtensionCardRuntime, validateExtensionEnvelope, validateExtensionRuntimeRequest } from "./runtime.js";
 import { ExtensionCardsManager } from "./manager.js";
 import { createExtensionCardConnectService } from "./connect-service.js";
@@ -225,7 +225,7 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     } },
     workspaces: { listRegistrations: () => [registration] },
     launch: async () => {
-      const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE, headless: true, chromiumSandbox: true })
+      const browser = await launchExtensionBrowser(process.env.JOKO_BROWSER_EXECUTABLE!)
         .catch(error => { startupErrors.push(String(error)); throw error; });
       const open = browser.newContext.bind(browser);
       browser.newContext = async options => {
