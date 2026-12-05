@@ -744,7 +744,7 @@ async function startRejectedBridge(
     value.launchHash,
     randomUUID()
   ], {
-    env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 },
+    env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: fixture.sourceHash ?? REMOTE_PI_BROKER_SOURCE_SHA256 },
     stdio: ["pipe", "pipe", "pipe"]
   });
   child.stdin.end(`${JSON.stringify(value)}\n`);
@@ -1755,14 +1755,21 @@ try {
     30_000
   );
 
-  it.runIf(process.platform === "linux")(
-    "keeps the committed authority valid if rotation dies before host persistence",
-    async () => {
-      const fixture = await brokerFixture();
+  it.runIf(process.platform === "linux").each(["before owner metadata", "before host persistence"])(
+    "reaps the original Pi child if the relay rotation owner exits %s",
+    async boundary => {
+      const publishMetadata = "await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));";
+      const source = boundary === "before owner metadata"
+        ? REMOTE_PI_BROKER_SOURCE.replace(publishMetadata,
+            'await atomicJson(join(session.runtimeRoot, "rotation-checkpoint.json"), { epoch: nextEnvelope.epoch });\n'
+            + 'await new Promise(() => {});\n' + publishMetadata)
+        : REMOTE_PI_BROKER_SOURCE;
+      if (boundary === "before owner metadata") expect(source).not.toBe(REMOTE_PI_BROKER_SOURCE);
+      const fixture = { ...await brokerFixture(source), sourceHash: digest(source) };
       const firstTarget = await upstream();
       const secondTarget = await upstream();
       let first: Awaited<ReturnType<typeof startBridge>> | undefined;
-      let provisional: Awaited<ReturnType<typeof startBridge>> | undefined;
+      let provisional: ChildProcess | undefined;
       try {
         const firstValue = bootstrap(fixture, 1, "rotation-committed-bearer-0000000", firstTarget.port);
         first = await startBridge(fixture, firstValue);
@@ -1775,10 +1782,28 @@ try {
           secondTarget.port,
           first.authority
         );
-        provisional = await startBridge(fixture, secondValue, false);
+        if (boundary === "before owner metadata") {
+          const before = await brokerMetadata(fixture);
+          const relay = secondValue.relay as { descriptor: { nativeAuthLease: { catalogGeneration: number } } };
+          relay.descriptor.nativeAuthLease.catalogGeneration = 2;
+          provisional = spawn(process.execPath, [
+            fixture.sourcePath, "bridge", fixture.managedRoot, fixture.identity, secondValue.launchHash, randomUUID()
+          ], { env: { ...process.env, JOKO_REMOTE_BROKER_SOURCE_HASH: fixture.sourceHash }, stdio: ["pipe", "ignore", "ignore"] });
+          provisional.stdin!.end(`${JSON.stringify(secondValue)}\n`);
+          const checkpoint = join(fixture.runtimeRoot, "rotation-checkpoint.json");
+          await waitUntil(() => lstat(checkpoint).then(info => info.isFile(), (error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+            return false;
+          }));
+          expect(JSON.parse(await readFile(checkpoint, "utf8"))).toEqual({ epoch: first.authority.epoch + 1 });
+          expect(JSON.parse(await readFile(fixture.descriptorPath, "utf8"))).toMatchObject({ nativeAuthLease: { catalogGeneration: 2 } });
+          expect(await brokerMetadata(fixture)).toEqual(before);
+        } else {
+          provisional = (await startBridge(fixture, secondValue, false)).process;
+        }
         const metadata = await brokerMetadata(fixture);
-        provisional.process.kill("SIGKILL");
-        await processExit(provisional.process);
+        provisional.kill("SIGKILL");
+        await processExit(provisional);
         await exactKill(metadata.owner.pid, "owner", fixture.sourcePath);
         await waitUntil(async () => {
           try { await readFile(`/proc/${metadata.child.pid}/stat`); return false; } catch { return true; }
@@ -1799,7 +1824,7 @@ try {
         await expect(lstat(join(fixture.managedRoot, "sessions", fixture.identity))).rejects.toThrow();
       } finally {
         first?.process.kill("SIGKILL");
-        provisional?.process.kill("SIGKILL");
+        provisional?.kill("SIGKILL");
         await closeServer(firstTarget.server);
         await closeServer(secondTarget.server);
         try { await exactKill(await managerPid(fixture), "daemon", fixture.sourcePath); } catch { /* already stopped */ }
