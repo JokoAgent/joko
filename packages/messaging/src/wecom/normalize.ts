@@ -9,7 +9,7 @@ import type {
   MessagingSpeaker,
   MessagingUnsupportedPart
 } from "../types.js";
-import { weComAddress, weComAttachmentCoordinate } from "./codec.js";
+import { weComAddress, weComAttachmentCoordinate, weComMediaUrl } from "./codec.js";
 import { WECOM_MAXIMUM_IMAGE_BYTES, WECOM_MAXIMUM_MEDIA_BYTES } from "./media.js";
 import type { WeComCallbackUpdate, WeComInboundContent, WeComInboundPart } from "./model.js";
 
@@ -189,7 +189,7 @@ function mediaPart(
   if (!isRecord(value)) return null;
   const providerUrl = stringValue(value["url"]).trim();
   const aesKey = stringValue(value["aeskey"]).trim();
-  if (!validTransientValue(providerUrl, 8_192) || (aesKey !== "" && !validTransientValue(aesKey, 4_096))) return null;
+  if (weComMediaUrl(providerUrl) === undefined || (aesKey !== "" && !validTransientValue(aesKey, 4_096))) return null;
   return { kind, providerUrl, aesKey: aesKey || null, fileName, mimeType, maximumBytes };
 }
 

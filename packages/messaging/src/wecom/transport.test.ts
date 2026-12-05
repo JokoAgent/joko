@@ -3,8 +3,11 @@ import type { BaseMessage, WSClientOptions, WsFrame } from "@wecom/aibot-node-sd
 import { describe, expect, it, vi } from "vitest";
 
 import { MessagingTransportError, type MessagingAddress } from "../types.js";
+import { downloadWeComMedia } from "./download.js";
 import type { WeComSdkClient } from "./stream.js";
 import { WeComTransport } from "./transport.js";
+
+vi.mock("./download.js", () => ({ downloadWeComMedia: vi.fn() }));
 
 type Listener = (...args: never[]) => void;
 
@@ -17,7 +20,6 @@ class FakeClient {
   readonly uploadMedia = vi.fn(async (_buffer: Buffer, _options: unknown) => ({ media_id: "media-1" }));
   readonly replyMedia = vi.fn(async (_frame: WsFrame<BaseMessage>, _type: string, _mediaId: string) => ({}));
   readonly sendMediaMessage = vi.fn(async (_chatId: string, _type: string, _mediaId: string) => ({}));
-  readonly downloadFile = vi.fn(async (_url: string, _aesKey?: string) => ({ buffer: Buffer.from("file"), filename: "file.txt" }));
 
   on(event: string, listener: Listener): this {
     const listeners = this.listeners.get(event) ?? [];
@@ -180,8 +182,9 @@ describe("WeCom transport", () => {
 
   it("fences an in-flight media download when closed", async () => {
     const client = new FakeClient();
+    const fetchMedia = vi.mocked(downloadWeComMedia);
     let finish!: () => void;
-    client.downloadFile.mockImplementationOnce(() => new Promise((resolve) => {
+    fetchMedia.mockImplementationOnce(() => new Promise((resolve) => {
       finish = () => resolve({ buffer: Buffer.from("file"), filename: "file.txt" });
     }));
     const { transport } = await setup({ client });
@@ -189,8 +192,6 @@ describe("WeCom transport", () => {
       headers: { req_id: "r-file" },
       body: { msgid: "file", aibotid: "bot-1", chattype: "single", from: { userid: "owner" }, msgtype: "file", file: { url: "https://provider.invalid/file", aeskey: "a" } }
     } as WsFrame<BaseMessage>]);
-    const normalized = transport.normalize([]);
-    void normalized;
     const attachment = {
       providerFileId: "wecom-attachment:ZmlsZQ:0",
       providerUniqueFileId: null,
@@ -200,8 +201,9 @@ describe("WeCom transport", () => {
       byteLength: null
     };
     const download = transport.downloadAttachment(attachment);
-    await vi.waitFor(() => expect(client.downloadFile).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(fetchMedia).toHaveBeenCalledOnce());
     await transport.close();
+    expect(fetchMedia.mock.calls[0]?.[1].aborted).toBe(true);
     finish();
     await expect(download).rejects.toMatchObject({ code: "cancelled" });
     await expect(transport.beginReply({ address, messageId: "file" }))
