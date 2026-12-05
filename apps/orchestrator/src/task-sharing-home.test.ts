@@ -17,9 +17,13 @@ vi.mock("node:fs/promises", async importOriginal => {
 
 const invitation = contract.buildTaskShareInvitation({ hostOrigin: "http://127.0.0.1:34567", hostServerId: "host-server",
   endpointPublicKey: `ed25519:${"a".repeat(64)}`, shareId: "share-one", shareGeneration: 1n, inviteSecret: "a".repeat(43) });
-function authority(): TaskSharingHomeAuthority {
-  const controller = new AbortController();
+function authority(controller = new AbortController()): TaskSharingHomeAuthority {
   return { deviceId: "home-device", signal: controller.signal, assertCurrent: () => controller.signal.throwIfAborted() };
+}
+function pause(): { promise: Promise<void>; resolve: () => void } {
+  let resolve!: () => void;
+  const promise = new Promise<void>(finish => { resolve = finish; });
+  return { promise, resolve };
 }
 function fixture() {
   const share = create(contract.TaskShareSchema, { shareId: "share-one", shareGeneration: 1n, revision: 1n,
@@ -57,6 +61,27 @@ async function owner(remote: TaskSharingHomeRemote) {
 }
 
 describe("TaskSharingHome", () => {
+  it("settles an original Join when one of two authorized callers disconnects", async () => {
+    const value = fixture(), { home } = await owner(value.remote);
+    const accepting = pause(), finish = pause();
+    const accept = value.accept.getMockImplementation()!;
+    value.accept.mockImplementationOnce(async request => {
+      accepting.resolve();
+      await finish.promise;
+      return accept(request);
+    });
+    const first = new AbortController();
+    const disconnected = home.join("shared-join", invitation, "Guest", authority(first));
+    await accepting.promise;
+    const current = home.join("shared-join", invitation, "Guest", authority());
+    first.abort();
+    try { await expect(disconnected).rejects.toMatchObject({ name: "AbortError" }); }
+    finally { finish.resolve(); }
+    await expect(current).resolves.toMatchObject({ operationId: "shared-join", status: "joined" });
+    expect(value.accept).toHaveBeenCalledOnce();
+    await home.dispose();
+  });
+
   it("settles a verified Host denial after preview without retrying the original Join", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     await home.preview(invitation, auth);
@@ -164,6 +189,46 @@ describe("TaskSharingHome", () => {
     expect(value.invoke.mock.calls.map(([request]) => request.method)).toEqual([contract.TaskShareMethod.SUBMIT_OPERATION, contract.TaskShareMethod.GET_OPERATION]);
     await home.dispose();
   });
+  it("keeps local mutation recovery records only while the original Host outcome is unconfirmed", async () => {
+    const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("join-operation", invitation, "Guest", auth), joinId = joined!.joinId;
+    const submit = (operationId: string) => home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION,
+      toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId })), auth);
+    const storedWrites = async () => JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes;
+    value.invoke.mockResolvedValueOnce({ responseBytes: toBinary(contract.SubmitOperationResponseSchema,
+      create(contract.SubmitOperationResponseSchema, { operation: { operationId: "confirmed-write" } })) });
+    await submit("confirmed-write");
+    expect(await storedWrites()).toEqual([]);
+    await expect(submit("unconfirmed-write")).rejects.toMatchObject({ code: Code.Unavailable });
+    expect(await storedWrites()).toMatchObject([{ operationId: "unconfirmed-write", status: "unknown" }]);
+    await home.leave("leave-operation", joinId, auth);
+    expect(await storedWrites()).toEqual([]);
+    await home.dispose();
+  });
+
+  it("keeps a shared Leave alive for its remaining caller and binds it to the original action", async () => {
+    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("join-operation", invitation, "Guest", auth), joinId = joined!.joinId;
+    const leaving = pause(), finish = pause();
+    const leave = value.leave.getMockImplementation()!;
+    value.leave.mockImplementationOnce(async () => {
+      leaving.resolve();
+      await finish.promise;
+      return leave();
+    });
+    const first = new AbortController(), disconnected = home.leave("shared-leave", joinId, authority(first));
+    await leaving.promise;
+    const current = home.leave("shared-leave", joinId, auth);
+    first.abort();
+    try {
+      await expect(disconnected).rejects.toMatchObject({ name: "AbortError" });
+      await expect(home.leave("different-leave", joinId, auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    } finally { finish.resolve(); }
+    await expect(current).resolves.toMatchObject({ status: "left" });
+    expect(value.leave).toHaveBeenCalledOnce();
+    await home.dispose();
+  });
+
   it("persists a confirmed Leave receipt and accepts the retired member generation without reissuing it", async () => {
     const value = fixture(), { home, directory, vault } = await owner(value.remote), auth = authority();
     const joined = await home.join("join-operation", invitation, "Guest", auth), joinId = joined.joined!.joinId;

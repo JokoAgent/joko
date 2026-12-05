@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { create, fromBinary, fromJsonString, toBinary, toJsonString } from "@bufbuild/protobuf";
@@ -68,6 +69,12 @@ interface HomeDisk {
   readonly writes: readonly StoredWrite[];
   readonly actions: readonly string[];
 }
+interface HomeFlight {
+  readonly binding: string | undefined;
+  readonly controller: AbortController;
+  readonly callers: Set<TaskSharingHomeAuthority>;
+  readonly pending: Promise<unknown>;
+}
 const MAXIMUM_HOME_BYTES = 16 * 1024 * 1024;
 /** Same-Home directory and sealed foreign credentials, never a second Session store. */
 export class TaskSharingHome {
@@ -75,8 +82,7 @@ export class TaskSharingHome {
   readonly #joined = new Map<string, StoredJoin>();
   readonly #writes = new Map<string, StoredWrite>();
   readonly #actions = new Map<string, contract.TaskSharingActionReceipt>();
-  readonly #joinInputs = new Map<string, string>();
-  readonly #flights = new Map<string, Promise<unknown>>();
+  readonly #flights = new Map<string, HomeFlight>();
   readonly #lifetimes = new Map<string, AbortController>();
   #saveFlight: Promise<void> = Promise.resolve();
   #closed = false;
@@ -104,7 +110,8 @@ export class TaskSharingHome {
         || !["prepared", "sent", "joined", "unknown", "failed"].includes(item.status) || this.#intents.has(item.operationId)) throw new Error("The shared task intent is invalid.");
       this.#intents.set(item.operationId, { ...item, status: item.status === "sent" || item.status === "prepared" ? "unknown" : item.status });
     }
-    let erased = false;
+    let compacted = false;
+    const closedJoins = new Set<string>();
     for (const item of value.joined) {
       const joined = fromJsonString(contract.JoinedTaskShareSchema, item.value);
       contract.taskShareEndpointPublicKey(item.endpointPublicKey);
@@ -113,21 +120,23 @@ export class TaskSharingHome {
       if (this.#joined.has(joined.joinId)) throw new Error("The joined task identity is duplicated.");
       let stored = item;
       if (["revoked", "ended", "left"].includes(joined.status)) {
+        closedJoins.add(joined.joinId);
         let empty = false;
         try { empty = this.options.vault.open(item.sealed, item.credentialReference) === "{}"; } catch { /* Terminal access needs no credential recovery. */ }
-        if (!empty) { stored = { ...item, sealed: this.options.vault.seal("{}", item.credentialReference) }; erased = true; }
+        if (!empty) { stored = { ...item, sealed: this.options.vault.seal("{}", item.credentialReference) }; compacted = true; }
       }
       this.#joined.set(joined.joinId, stored); this.#lifetimes.set(joined.joinId, new AbortController());
     }
     for (const item of value.writes) {
       if (!/^[a-f0-9]{64}$/u.test(item.requestSha256Hex) || !["sent", "unknown", "complete"].includes(item.status)) throw new Error("The shared task receipt is invalid.");
-      this.#writes.set(`${item.joinId}:${item.operationId}`, { ...item, status: item.status === "sent" ? "unknown" : item.status });
+      if (item.status === "complete" || closedJoins.has(item.joinId)) { compacted = true; continue; }
+      this.#writes.set(writeKey(item.joinId, item.operationId), { ...item, status: "unknown" });
     }
     for (const item of value.actions) {
       const receipt = fromJsonString(contract.TaskSharingActionReceiptSchema, item); contract.taskShareIdentity(receipt.operationId);
       this.#actions.set(receipt.operationId, create(contract.TaskSharingActionReceiptSchema, { ...receipt, status: receipt.status === "sent" ? "unknown" : receipt.status }));
     }
-    if (erased) {
+    if (compacted) {
       try { await this.#save(); }
       catch (error) {
         if (!(error instanceof ConnectError) || error.code !== Code.ResourceExhausted) throw error;
@@ -157,13 +166,11 @@ export class TaskSharingHome {
     const fingerprint = digest(JSON.stringify([invitation, name, auth.deviceId]));
     const previous = this.#intents.get(operationId);
     if (previous && previous.requestSha256Hex !== fingerprint) throw new ConnectError("The join operation has different input.", Code.AlreadyExists);
-    const activeFingerprint = this.#joinInputs.get(operationId);
-    if (activeFingerprint !== undefined && activeFingerprint !== fingerprint) throw new ConnectError("The join operation has different input.", Code.AlreadyExists);
-    this.#joinInputs.set(operationId, fingerprint);
-    return this.#single(`join:${operationId}`, async () => {
+    return this.#single(`join:${operationId}`, auth, async shared => {
       const old = this.#intents.get(operationId);
-      if (old) return old.status === "joined" || old.status === "failed" ? this.#intent(old) : this.#recover(old, auth);
-      await this.preview(invitation, auth); auth.assertCurrent();
+      if (old && old.requestSha256Hex !== fingerprint) throw new ConnectError("The join operation has different input.", Code.AlreadyExists);
+      if (old) return old.status === "joined" || old.status === "failed" ? this.#intent(old) : this.#recover(old, shared);
+      await this.preview(invitation, shared); shared.assertCurrent();
       const secret = randomBytes(32).toString("base64url"), joinId = randomUUID();
       const intent: StoredIntent = { operationId, requestSha256Hex: fingerprint, joinId, hostOrigin: parsed.hostOrigin,
         endpointPublicKey: parsed.endpointPublicKey,
@@ -173,62 +180,67 @@ export class TaskSharingHome {
         status: "prepared", errorCode: "" };
       this.#intents.set(operationId, intent);
       try { await this.#save(); } catch (error) { this.#intents.delete(operationId); throw error; }
-      auth.assertCurrent();
-      intent.status = "sent"; await this.#save(); auth.assertCurrent();
+      shared.assertCurrent();
+      intent.status = "sent"; await this.#save(); shared.assertCurrent();
       let rejected = false;
       try {
-        const remote = this.#remote(parsed.hostOrigin, parsed.endpointPublicKey); await remote.verify(parsed.hostServerId, auth.signal); auth.assertCurrent();
+        const remote = this.#remote(parsed.hostOrigin, parsed.endpointPublicKey); await remote.verify(parsed.hostServerId, shared.signal); shared.assertCurrent();
         const response = await remote.guest.acceptTaskShareJoin({ intentId: operationId, invitation, credentialSha256Hex: intent.credentialSha256Hex,
-          displayName: name, homeServerId: this.options.serverId, homeDeviceId: auth.deviceId }, { signal: auth.signal }).catch((error: unknown) => {
+          displayName: name, homeServerId: this.options.serverId, homeDeviceId: auth.deviceId }, { signal: shared.signal }).catch((error: unknown) => {
           // The verified Host rejects an invalid invitation before admitting this join.
           rejected = error instanceof ConnectError && error.code === Code.PermissionDenied;
           throw error;
         });
-        auth.assertCurrent(); await this.#accept(intent, response.share, response.member, secret, auth);
+        shared.assertCurrent(); await this.#accept(intent, response.share, response.member, secret, shared);
       } catch (error) {
-        if (rejected) await this.#settleJoin(intent, "failed", safeCode(error), auth);
+        if (rejected) await this.#settleJoin(intent, "failed", safeCode(error), shared);
         else { intent.status = "unknown"; intent.errorCode = safeCode(error); await this.#save(); }
       }
-      auth.assertCurrent();
+      shared.assertCurrent();
       return this.#intent(intent);
-    }).finally(() => this.#joinInputs.delete(operationId));
+    }, fingerprint);
   }
   async lookup(operationId: string, auth: TaskSharingHomeAuthority): Promise<contract.TaskShareJoinIntent> {
     this.#assertStorage();
+    auth.assertCurrent();
     const intent = this.#intents.get(contract.taskShareIdentity(operationId));
     if (!intent) throw new ConnectError("The join operation was not found.", Code.NotFound);
-    return this.#single(`join:${operationId}`, () => intent.status === "joined" || intent.status === "failed"
-      ? Promise.resolve(this.#intent(intent)) : this.#recover(intent, auth));
+    const key = `join:${operationId}`, pending = this.#flights.get(key);
+    if (pending && auth.deviceId !== intent.homeDeviceId) {
+      await awaitHomeCaller(pending.pending.then(() => undefined, () => undefined), auth);
+    }
+    return this.#single(key, auth, shared => intent.status === "joined" || intent.status === "failed"
+      ? Promise.resolve(this.#intent(intent)) : this.#recover(intent, shared), intent.requestSha256Hex);
   }
   async refreshDirectory(auth: TaskSharingHomeAuthority): Promise<void> {
     this.#assertStorage();
     auth.assertCurrent();
-    await this.#single("directory-refresh", async () => {
+    await this.#single("directory-refresh", auth, async shared => {
       const ids = [...this.#joined.keys()], start = this.#directoryOffset % Math.max(1, ids.length);
       const pending = [...ids.slice(start), ...ids.slice(0, start)];
-      const signal = AbortSignal.any([auth.signal, AbortSignal.timeout(5_000)]);
+      const signal = AbortSignal.any([shared.signal, AbortSignal.timeout(5_000)]);
       const worker = async () => {
         for (;;) {
-          if (signal.aborted) { auth.assertCurrent(); return; }
+          if (signal.aborted) { shared.assertCurrent(); return; }
           const joinId = pending.shift(); if (joinId === undefined) return;
-          const bounded: TaskSharingHomeAuthority = { ...auth, signal,
-            assertCurrent: () => { auth.assertCurrent(); signal.throwIfAborted(); } };
+          const bounded: TaskSharingHomeAuthority = { ...shared, signal,
+            assertCurrent: () => { shared.assertCurrent(); signal.throwIfAborted(); } };
           const leave = this.#pendingLeave(joinId);
           if (leave) {
             try { await this.lookupAction(leave.operationId, bounded); }
-            catch { auth.assertCurrent(); }
+            catch { shared.assertCurrent(); }
             if (this.#pendingLeave(joinId)) continue;
           }
           const stored = this.#joined.get(joinId); if (!stored) continue;
           const before = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
           if (!["active", "disconnected"].includes(before.status)) continue;
           try {
-            const state = await this.snapshot(joinId, bounded); auth.assertCurrent();
+            const state = await this.snapshot(joinId, bounded); shared.assertCurrent();
             if (this.#joined.get(joinId) !== stored) continue;
             stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema,
               { ...before, share: state.share, member: state.member, status: "active", errorCode: "" }));
           } catch {
-            auth.assertCurrent();
+            shared.assertCurrent();
             if (this.#joined.get(joinId) !== stored) continue;
             stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema,
               { ...before, status: "disconnected", errorCode: "UNAVAILABLE" }));
@@ -237,8 +249,8 @@ export class TaskSharingHome {
       };
       await Promise.all([worker(), worker(), worker()]);
       this.#directoryOffset = (start + ids.length - pending.length) % Math.max(1, ids.length);
-      auth.assertCurrent(); await this.#save();
-    }).finally(() => { if (this.#joinInputs.get(operationId) === fingerprint) this.#joinInputs.delete(operationId); });
+      shared.assertCurrent(); await this.#save();
+    });
     auth.assertCurrent();
   }
 
@@ -268,7 +280,7 @@ export class TaskSharingHome {
       let write: StoredWrite | undefined;
       if (method === contract.TaskShareMethod.SUBMIT_OPERATION) {
         const request = fromBinary(contract.SubmitOperationRequestSchema, requestBytes); contract.taskShareIdentity(request.operationId);
-        const key = `${joinId}:${request.operationId}`, hash = digest(requestBytes); write = this.#writes.get(key);
+        const key = writeKey(joinId, request.operationId), hash = digest(requestBytes); write = this.#writes.get(key);
         if (write && write.requestSha256Hex !== hash) throw new ConnectError("The task operation has different input.", Code.AlreadyExists);
         if (write) {
           const response = await remote.guest.invokeSharedTask({ scope, method: contract.TaskShareMethod.GET_OPERATION,
@@ -278,12 +290,25 @@ export class TaskSharingHome {
           return toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, { operation: receipt.operation }));
         }
         write = { joinId, operationId: request.operationId, requestSha256Hex: hash, status: "sent" };
-        this.#writes.set(key, write); await this.#save(); auth.assertCurrent();
+        this.#writes.set(key, write);
+        try { await this.#save(); } catch (error) {
+          if (this.#writes.get(key) === write) this.#writes.delete(key);
+          throw error;
+        }
+        auth.assertCurrent();
       }
       try {
+        options.signal.throwIfAborted();
         const result = await remote.guest.invokeSharedTask({ scope, method, requestBytes }, write && traceparent
           ? { ...options, headers: { ...options.headers, traceparent } } : options);
-        if (write) { write.status = "complete"; await this.#save(); }
+        if (write) {
+          const receipt = fromBinary(contract.SubmitOperationResponseSchema, result.responseBytes);
+          if (receipt.operation?.operationId !== write.operationId) throw unavailable();
+          // A successful submission has a durable, fingerprinted receipt at the Host.
+          write.status = "complete"; await this.#save();
+          const key = writeKey(write.joinId, write.operationId);
+          if (this.#writes.get(key) === write) this.#writes.delete(key);
+        }
         return result.responseBytes;
       } catch (error) { if (write) { write.status = "unknown"; await this.#save(); } throw error; }
     });
@@ -291,32 +316,36 @@ export class TaskSharingHome {
   async leave(operationId: string, joinId: string, auth: TaskSharingHomeAuthority): Promise<contract.JoinedTaskShare> {
     this.#assertStorage();
     contract.taskShareIdentity(operationId);
-    const oldReceipt = this.#actions.get(operationId);
-    if (oldReceipt) {
-      if (oldReceipt.kind !== "task_share_leave" || oldReceipt.joined?.joinId !== joinId) throw new ConnectError("The action has different input.", Code.AlreadyExists);
-      if (oldReceipt.status === "applied" && oldReceipt.joined) return oldReceipt.joined;
-      if (oldReceipt.status === "failed" && oldReceipt.errorCode === "NOT_FOUND") throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
-      throw new ConnectError("Check the original leave receipt before taking another action.", Code.FailedPrecondition);
-    }
-    if (this.#pendingLeave(joinId)) throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
-    return this.#single(`leave:${joinId}`, async () => {
+    return this.#single(`leave:${joinId}`, auth, async shared => {
+      const oldReceipt = this.#actions.get(operationId);
+      if (oldReceipt) {
+        if (oldReceipt.kind !== "task_share_leave" || oldReceipt.joined?.joinId !== joinId) throw new ConnectError("The action has different input.", Code.AlreadyExists);
+        if (oldReceipt.status === "applied" && oldReceipt.joined) return oldReceipt.joined;
+        if (oldReceipt.status === "failed" && oldReceipt.errorCode === "NOT_FOUND") throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
+        throw new ConnectError("Check the original leave receipt before taking another action.", Code.FailedPrecondition);
+      }
+      if (this.#pendingLeave(joinId)) throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
       const stored = this.#joined.get(joinId); if (!stored) throw unavailable();
       const before = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
       if (["revoked", "ended", "left"].includes(before.status)) {
-        return this.#adoptLeave(operationId, undefined, stored, before, auth);
+        return this.#adoptLeave(operationId, undefined, stored, before, shared);
       }
       const sent = create(contract.TaskSharingActionReceiptSchema, { operationId, kind: "task_share_leave", status: "sent", joined: before });
       this.#actions.set(operationId, sent);
-      await this.#save(); auth.assertCurrent(); this.#lifetimes.get(joinId)?.abort();
+      try { await this.#save(); } catch (error) {
+        if (this.#actions.get(operationId) === sent) this.#actions.delete(operationId);
+        throw error;
+      }
+      shared.assertCurrent(); this.#lifetimes.get(joinId)?.abort();
       try {
-        await this.#withRemote(joinId, auth, async (remote, scope, options) => {
-          const response = await remote.guest.leaveSharedTask({ scope, operationId }, options); auth.assertCurrent();
+        await this.#withRemote(joinId, shared, async (remote, scope, options) => {
+          const response = await remote.guest.leaveSharedTask({ scope, operationId }, options); shared.assertCurrent();
           if (!response.share || !response.member || response.share.shareId !== scope.shareId || response.share.sessionId !== scope.sessionId
             || response.share.hostServerId !== scope.hostServerId || response.member.memberId !== scope.memberId
             || response.member.memberGeneration < scope.memberGeneration) throw unavailable();
         }, true);
         const joined = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
-        return await this.#adoptLeave(operationId, sent, stored, joined, auth);
+        return await this.#adoptLeave(operationId, sent, stored, joined, shared);
       } catch (error) {
         if (this.#actions.get(operationId) === sent) {
           this.#actions.set(operationId, create(contract.TaskSharingActionReceiptSchema, { ...sent, status: "unknown", errorCode: safeCode(error) }));
@@ -324,7 +353,7 @@ export class TaskSharingHome {
         }
         throw error;
       }
-    });
+    }, operationId);
   }
   async lookupAction(operationId: string, auth?: TaskSharingHomeAuthority): Promise<contract.TaskSharingActionReceipt | undefined> {
     this.#assertStorage();
@@ -334,7 +363,7 @@ export class TaskSharingHome {
       const joinId = value.joined.joinId;
       auth.assertCurrent();
       if (!this.#flights.has(`leave:${joinId}`)) {
-        return this.#single(`leave-receipt:${operationId}`, () => this.#recoverLeave(value, joinId, auth));
+        return this.#single(`leave-receipt:${operationId}`, auth, shared => this.#recoverLeave(value, joinId, shared));
       }
     }
     return create(contract.TaskSharingActionReceiptSchema, value);
@@ -382,7 +411,12 @@ export class TaskSharingHome {
     });
   }
   async dispose(): Promise<void> {
-    this.#closed = true; for (const lifetime of this.#lifetimes.values()) lifetime.abort(); await this.#saveFlight;
+    this.#closed = true;
+    for (const lifetime of this.#lifetimes.values()) lifetime.abort();
+    const pending = [...this.#flights.values()];
+    for (const flight of pending) flight.controller.abort();
+    await Promise.allSettled(pending.map(flight => flight.pending));
+    await this.#saveFlight;
   }
   async #withRemote<T>(joinId: string, auth: TaskSharingHomeAuthority,
     work: (remote: TaskSharingHomeRemote, scope: contract.TaskShareScope, options: { signal: AbortSignal; headers: { authorization: string } }) => Promise<T>, leaving = false): Promise<T> {
@@ -420,16 +454,20 @@ export class TaskSharingHome {
         if (this.#joined.get(joinId) === stored) {
           this.#joined.set(joinId, { ...stored, value: toJsonString(contract.JoinedTaskShareSchema, next),
             sealed: this.options.vault.seal("{}", stored.credentialReference) });
+          this.#forgetWrites(joinId);
           lifetime.abort(); await this.#save();
         }
       }
-      if (error instanceof ConnectError && [Code.InvalidArgument, Code.FailedPrecondition, Code.AlreadyExists, Code.NotFound, Code.OutOfRange, Code.PermissionDenied, Code.Unauthenticated].includes(error.code)) throw new ConnectError("The shared task request could not be completed.", error.code);
+      if (error instanceof ConnectError && [Code.InvalidArgument, Code.FailedPrecondition, Code.AlreadyExists, Code.NotFound, Code.OutOfRange, Code.PermissionDenied, Code.Unauthenticated, Code.ResourceExhausted].includes(error.code)) throw new ConnectError("The shared task request could not be completed.", error.code);
       throw unavailable();
     }
   }
   #pendingLeave(joinId: string): contract.TaskSharingActionReceipt | undefined {
     return [...this.#actions.values()].find(action => action.kind === "task_share_leave"
       && action.joined?.joinId === joinId && ["sent", "unknown"].includes(action.status));
+  }
+  #forgetWrites(joinId: string): void {
+    for (const [key, write] of this.#writes) if (write.joinId === joinId) this.#writes.delete(key);
   }
   async #recover(intent: StoredIntent, auth: TaskSharingHomeAuthority): Promise<contract.TaskShareJoinIntent> {
     auth.assertCurrent();
@@ -505,9 +543,41 @@ export class TaskSharingHome {
     const share = joined.share!, member = joined.member!;
     return `task-sharing-guest:${this.options.serverId}:${joined.joinId}:${share.hostServerId}:${share.shareId}:${share.shareGeneration}:${share.sessionId}:${member.memberId}:${member.memberGeneration}:${share.hostOrigin}:${contract.taskShareEndpointPublicKey(endpointPublicKey)}`;
   }
-  #single<T>(key: string, work: () => Promise<T>): Promise<T> {
-    const old = this.#flights.get(key); if (old) return old as Promise<T>;
-    const pending = work().finally(() => { if (this.#flights.get(key) === pending) this.#flights.delete(key); }); this.#flights.set(key, pending); return pending;
+  #single<T>(key: string, caller: TaskSharingHomeAuthority, work: (shared: TaskSharingHomeAuthority) => Promise<T>, binding?: string): Promise<T> {
+    caller.assertCurrent();
+    if (this.#closed) throw unavailable();
+    let flight = this.#flights.get(key);
+    if (flight && flight.binding !== binding) throw new ConnectError("A different shared task action is in progress.", Code.AlreadyExists);
+    if (flight?.controller.signal.aborted) {
+      const retired = flight.pending.then(() => undefined, () => undefined);
+      return awaitHomeCaller(retired, caller).then(() => this.#single(key, caller, work, binding));
+    }
+    if (!flight) {
+      const controller = new AbortController(), callers = new Set<TaskSharingHomeAuthority>();
+      const signal = controller.signal;
+      const shared: TaskSharingHomeAuthority = { deviceId: caller.deviceId, signal, assertCurrent: () => {
+        signal.throwIfAborted();
+        for (const current of callers) {
+          try { current.signal.throwIfAborted(); current.assertCurrent(); return; } catch { /* Continue with another authorized caller. */ }
+        }
+        controller.abort();
+        signal.throwIfAborted();
+      } };
+      const pending = Promise.resolve().then(() => {
+        shared.assertCurrent();
+        return work(shared);
+      }).finally(() => {
+        if (this.#flights.get(key)?.pending === pending) this.#flights.delete(key);
+      });
+      flight = { binding, controller, callers, pending };
+      this.#flights.set(key, flight);
+    }
+    const currentFlight = flight, auth = { deviceId: caller.deviceId, signal: caller.signal, assertCurrent: () => caller.assertCurrent() };
+    currentFlight.callers.add(auth);
+    return awaitHomeCaller(currentFlight.pending as Promise<T>, caller).finally(() => {
+      currentFlight.callers.delete(auth);
+      if (!currentFlight.callers.size) currentFlight.controller.abort();
+    });
   }
   #assertStorage(): void {
     if (this.#oversizedStorage) throw new ConnectError("The shared task directory exceeds its storage limit.", Code.ResourceExhausted);
@@ -517,6 +587,7 @@ export class TaskSharingHome {
     const departure = transition?.kind === "leave" ? transition : undefined;
     const assertCurrent = () => {
       transition?.assertCurrent();
+      if (adoption && this.#intents.get(adoption.intent.operationId) !== adoption.original) throw unavailable();
       if (departure && (this.#actions.get(departure.receipt.operationId) !== departure.original ||
         this.#joined.get(departure.joinId) !== departure.stored)) throw unavailable();
     };
@@ -529,7 +600,8 @@ export class TaskSharingHome {
       if (departure && departure.original === undefined) actions.push(departure.receipt);
       const snapshot: HomeDisk = { format: 1, serverId: this.options.serverId,
         intents: [...this.#intents.values()].map(value => adoption && value === adoption.original ? adoption.intent : value), joined,
-        writes: [...this.#writes.values()], actions: actions.map(value => toJsonString(contract.TaskSharingActionReceiptSchema, value)) };
+        writes: [...this.#writes.values()].filter(write => write.status !== "complete" && !(departure?.joined && departure.joinId === write.joinId)),
+        actions: actions.map(value => toJsonString(contract.TaskSharingActionReceiptSchema, value)) };
       const data = JSON.stringify(snapshot);
       if (Buffer.byteLength(data) > MAXIMUM_HOME_BYTES) throw new ConnectError("The shared task directory has reached its storage limit.", Code.ResourceExhausted);
       const temporary = join(this.options.directory, `.home-${randomUUID()}.tmp`), destination = join(this.options.directory, "home.json");
@@ -551,6 +623,7 @@ export class TaskSharingHome {
           this.#actions.set(departure.receipt.operationId, departure.receipt);
           if (departure.joined) {
             this.#joined.set(departure.joinId, departure.joined);
+            this.#forgetWrites(departure.joinId);
             this.#lifetimes.get(departure.joinId)?.abort();
           } else if (!this.#closed && this.#joined.get(departure.joinId) === departure.stored &&
             ["active", "disconnected"].includes(departure.receipt.joined?.status ?? "")) {
@@ -573,6 +646,20 @@ export function createTaskSharingHomeRemote(origin: string, endpointPublicKey: s
     if (response.server?.serverId !== serverId) throw new ConnectError("The shared task server identity changed.", Code.PermissionDenied);
   } };
 }
+async function awaitHomeCaller<T>(pending: Promise<T>, caller: TaskSharingHomeAuthority): Promise<T> {
+  let subscription: ReturnType<typeof addAbortListener> | undefined;
+  const canceled = new Promise<never>((_resolve, reject) => {
+    subscription = addAbortListener(caller.signal, () => reject(caller.signal.reason));
+  });
+  try {
+    const result = await Promise.race([pending, canceled]);
+    caller.assertCurrent();
+    return result;
+  } finally {
+    subscription?.[Symbol.dispose]();
+  }
+}
+function writeKey(joinId: string, operationId: string): string { return JSON.stringify([joinId, operationId]); }
 function digest(value: string | Uint8Array): string { return createHash("sha256").update(value).digest("hex"); }
 function safeCode(error: unknown): string {
   const code = error instanceof ConnectError ? Code[error.code] : undefined;
