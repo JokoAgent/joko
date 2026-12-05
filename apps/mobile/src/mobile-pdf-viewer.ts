@@ -547,9 +547,9 @@ export function buildMobilePdfViewerHtml({
           if (!current() || (error && error.name === 'RenderingCancelledException')) return;
           var message = document.createElement('p'); message.className = 'page-error'; message.setAttribute('role','alert');
           message.textContent = text(labels.pageError, { page: pageNumber }); section.appendChild(message);
+          emit('error', error);
         } finally {
           if (!retained) { removePageContent(content); release?.(); }
-          emit('error', error);
         }
       }
       function sizeTextSelection(selection, rect) {

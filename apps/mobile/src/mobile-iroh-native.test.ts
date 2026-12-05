@@ -45,6 +45,7 @@ it('rejects a retired native reply after background and foreground replace the e
   state.module!.request.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
   const pending = mobileIrohNativeBridge.request(message);
   const retired = expect(pending).rejects.toMatchObject({ code: 'closed' });
+  await vi.waitFor(() => expect(state.module!.request).toHaveBeenCalledOnce());
   suspendMobileIrohNative(); resumeMobileIrohNative();
   await expect(mobileIrohNativeBridge.request(message)).resolves.toEqual({ publicKey: 'a'.repeat(64) });
   finish(JSON.stringify({ success: true, value: { publicKey: 'b'.repeat(64) } }));

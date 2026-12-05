@@ -431,10 +431,11 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     if (commentEpochRef.current !== expectedEpoch) return "aborted";
     const freshBlobId = await controller.captureBrowserScreenshot(browser.id, page.id, false);
     let screenshot: File;
-    const lease = await controller.acquireArtifactUrl(freshBlobId);
+    const lease = controller.acquireArtifactUrl(freshBlobId);
     try {
+      const source = await lease.url;
       if (commentEpochRef.current !== expectedEpoch) return "aborted";
-      screenshot = await annotateBrowserScreenshotUrl(lease.url, placements);
+      screenshot = await annotateBrowserScreenshotUrl(source, placements);
       if (commentEpochRef.current !== expectedEpoch) return "aborted";
       onStoreCapture(browser.id, page.id, freshBlobId);
     } finally { lease.release(); }
@@ -713,15 +714,13 @@ function RemoteBrowserCanvas({ browserId, blobId, page, enabled, commentMode, co
   }, []);
   useEffect(() => {
     let current = true;
-    let release: (() => void) | undefined;
+    const lease = getUrl(blobId);
     setSource(undefined);
     setFailed(false);
-    void getUrl(blobId).then(lease => {
-      if (!current) { lease.release(); return; }
-      release = () => lease.release();
-      setSource(lease.url);
+    void lease.url.then(url => {
+      if (current) setSource(url);
     }).catch(() => { if (current) setFailed(true); });
-    return () => { current = false; release?.(); };
+    return () => { current = false; lease.release(); };
   }, [blobId, getUrl]);
   useEffect(() => {
     if (source === undefined) return;
