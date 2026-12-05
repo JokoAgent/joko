@@ -127,8 +127,7 @@ describe("Inspector Browser panel", () => {
     const perform = vi.fn(async () => `capture-${perform.mock.calls.length}`);
     const controller = {
       state: { preferences: DEFAULT_UI_PREFERENCES, activeProfile: { id: "connection-one" } },
-      getArtifactUrl: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
-      releaseArtifactUrl: vi.fn(),
+      acquireArtifactUrl: vi.fn(() => ({ url: Promise.resolve("data:image/png;base64,iVBORw0KGgo="), release: vi.fn() })),
       restartBrowser: vi.fn(async () => undefined),
       endBrowserTakeover: vi.fn(async () => undefined),
       captureBrowserScreenshot: vi.fn(async () => "capture"),
