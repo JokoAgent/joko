@@ -73,8 +73,7 @@ export class HostedAgentHost {
   readonly #inferences = new Map<string, { readonly principal: HostedAgentPrincipal; readonly digest: string; readonly expiresAt: number;
     readonly owner: AbortController; readonly promise: Promise<string>; readonly assertAccess: () => void }>();
   readonly #entries = new Map<string, Entry>();
-  readonly #expired = new Set<string>();
-  readonly #expiredOwners = new Map<string, { readonly deviceId: string; readonly trust: "owner" | "guest" }>();
+  readonly #expired = new Map<string, { readonly deviceId: string; readonly trust: "owner" | "guest"; readonly expiresAt: number }>();
   readonly #nativeOwners = new Map<string, Entry>();
   readonly #polling = new Set<string>();
   readonly #wake = new Set<() => void>();
@@ -88,6 +87,8 @@ export class HostedAgentHost {
   }
   async infer(principal: HostedAgentPrincipal, value: HostedNativeInferenceRequest, signal: AbortSignal): Promise<string> {
     this.#assertPrincipal(principal); signal.throwIfAborted();
+    const now = this.#now();
+    this.#retireInferenceReceipts(now);
     const request = decodeHostedAgentInference(value), key = JSON.stringify([principal.id, principal.deviceId, principal.trust, request.requestId]);
     const digest = createHash("sha256").update(JSON.stringify(request)).digest("hex"), existing = this.#inferences.get(key);
     if (existing) {
@@ -97,8 +98,9 @@ export class HostedAgentHost {
       return existing.promise.then(result => { this.#assertPrincipal(principal); existing.assertAccess(); signal.throwIfAborted(); return result; });
     }
     if (!this.#options.infer) throw new HostedAgentHostError("UNAVAILABLE");
-    for (const [id, entry] of this.#inferences) if (entry.expiresAt <= this.#now()) { entry.owner.abort(); this.#inferences.delete(id); }
-    if (this.#inferences.size >= 128) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
+    if (this.#inferences.size >= 128 || [...this.#inferences.values()].filter(entry => entry.principal.id === principal.id).length >= 16) {
+      throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
+    }
     const assertAccess = this.#options.authorizeInference?.(principal, request) ?? (() => this.#assertPrincipal(principal)); assertAccess();
     const owner = new AbortController(), active = AbortSignal.any([owner.signal, signal, AbortSignal.timeout(request.timeoutMs)]);
     const promise = Promise.resolve().then(async () => {
@@ -108,7 +110,7 @@ export class HostedAgentHost {
       if (typeof text !== "string" || text.length > 4_000_000) throw new HostedAgentHostError("UNAVAILABLE");
       return text;
     });
-    this.#inferences.set(key, { principal, digest, owner, promise, assertAccess, expiresAt: this.#now() + 180_000 });
+    this.#inferences.set(key, { principal, digest, owner, promise, assertAccess, expiresAt: now + 180_000 });
     void promise.catch(() => {}); return promise;
   }
   open(principal: HostedAgentPrincipal, input: HostedAgentOpen): Promise<HostedAgentRun> {
@@ -119,7 +121,9 @@ export class HostedAgentHost {
       if (existing.digest !== digest) throw new HostedAgentHostError("CONFLICT");
       existing.touchedAt = this.#now(); return existing.opening;
     }
-    if (this.#expired.has(key)) throw new HostedAgentHostError("UNAVAILABLE");
+    const closed = this.#expired.get(key);
+    if (closed && closed.expiresAt > this.#now()) throw new HostedAgentHostError("UNAVAILABLE");
+    if (closed) this.#expired.delete(key);
     const nativeKey = JSON.stringify([principal.id, principal.deviceId, input.sessionId, input.targetId, input.backendId, input.nativeSessionId]);
     if (this.#nativeOwners.has(nativeKey)) throw new HostedAgentHostError("CONFLICT");
     if (this.#entries.size + this.#expired.size >= 65_536) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
@@ -263,6 +267,8 @@ export class HostedAgentHost {
   }
   async sweep(): Promise<void> {
     const now = this.#now();
+    this.#retireInferenceReceipts(now);
+    for (const [key, owner] of this.#expired) if (owner.expiresAt <= now) this.#expired.delete(key);
     let idleMinutes: number | undefined;
     // An unreadable setting does not authorize closing an idle native runtime.
     try { idleMinutes = this.#options.providerIdleMinutes?.(); } catch { /* Retry on the next ordinary sweep. */ }
@@ -275,8 +281,8 @@ export class HostedAgentHost {
         catch { /* Unconfirmed native cleanup retains the owner and its slot. */ }
       }
       if (entry.closedAt !== undefined && now - entry.closedAt >= (entry.run?.idleReclaimed ? 180_000 : 60_000)) {
-        entry.detach?.(); entry.run?.disposeExchange(); this.#entries.delete(key); this.#expired.add(key);
-        this.#expiredOwners.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust });
+        entry.detach?.(); entry.run?.disposeExchange(); this.#entries.delete(key);
+        this.#expired.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000 });
       }
     }));
   }
@@ -286,7 +292,7 @@ export class HostedAgentHost {
     const results = await Promise.allSettled([...this.#entries.values()].map(entry => this.#closeEntry(entry)));
     for (const result of results) if (result.status === "rejected") throw new HostedAgentHostError("UNAVAILABLE");
     for (const entry of this.#entries.values()) { entry.detach?.(); entry.run?.disposeExchange(); }
-    this.#entries.clear(); this.#expired.clear(); this.#expiredOwners.clear(); this.#nativeOwners.clear();
+    this.#entries.clear(); this.#expired.clear(); this.#nativeOwners.clear();
     this.#inferences.clear();
   }
   #closeEntry(entry: Entry): Promise<void> {
@@ -317,10 +323,17 @@ export class HostedAgentHost {
     if (!validId(runId)) throw new HostedAgentHostError("INVALID_REQUEST"); return JSON.stringify([principal.id, runId]);
   }
   #confirmedClosed(principal: HostedAgentPrincipal, runId: string): boolean {
-    const owner = this.#expiredOwners.get(this.#key(principal, runId));
-    if (!owner) return false;
+    const owner = this.#expired.get(this.#key(principal, runId));
+    if (!owner || owner.expiresAt <= this.#now()) return false;
     if (owner.deviceId !== principal.deviceId || owner.trust !== principal.trust) throw new HostedAgentHostError("ACCESS_DENIED");
     return true;
+  }
+  #retireInferenceReceipts(now: number): void {
+    for (const [key, entry] of this.#inferences) {
+      if (entry.expiresAt > now) continue;
+      entry.owner.abort();
+      this.#inferences.delete(key);
+    }
   }
   #now(): number { return (this.#options.now ?? Date.now)(); }
   #notify(): void { for (const wake of [...this.#wake]) wake(); }
