@@ -101,20 +101,26 @@ export function createScheduleHookConnectMethods(options: {
       }
       if (request.source.case !== "script" && request.source.case !== "description") throw new ConnectError("Script content or a generation description is required.", Code.InvalidArgument);
       const source = request.source;
-      if (!options.installer) throw new ConnectError("Script preparation is unavailable.", Code.Unimplemented);
+      const installer = options.installer;
+      if (!installer) throw new ConnectError("Script preparation is unavailable.", Code.Unimplemented);
+      let discardDraft: (() => Promise<void>) | undefined;
       return effect(request.operationId, "prepareScheduleHook", toJsonString(contract.PrepareScheduleHookRequestSchema, request),
         contract.PrepareScheduleHookResponseSchema, caller.connection, owner.assertCurrent, async () => {
-      const installed = await options.installer!.install({ backendId: owner.input.backendId, workspaceRoot: owner.target.workspaceRoot,
-        scheduleName: owner.input.scheduleName, scheduleId: owner.input.scheduleId || undefined,
-        ...(source.case === "script" ? { script: source.value } : { description: source.value }),
-        ...(current?.filePath ? { currentFilePath: current.filePath } : {}),
-        ...(owner.session
-          ? owner.session.providerId && owner.session.modelId ? { providerId: owner.session.providerId, modelId: owner.session.modelId } : {}
-          : owner.input.model ? { providerId: owner.input.model.providerId, modelId: owner.input.model.modelId } : {}),
-        draft: true, signal: caller.signal, assertCurrent: owner.assertCurrent });
-      owner.assertCurrent();
-      return create(contract.PrepareScheduleHookResponseSchema, { hook: { command: installed.command, filePath: installed.filePath, timeout: current?.timeout },
-        content: installed.content, test: result(installed.test) });
+          const installed = await installer.install({ backendId: owner.input.backendId, workspaceRoot: owner.target.workspaceRoot,
+            scheduleName: owner.input.scheduleName, scheduleId: owner.input.scheduleId || undefined,
+            ...(source.case === "script" ? { script: source.value } : { description: source.value }),
+            ...(current?.filePath ? { currentFilePath: current.filePath } : {}),
+            ...(owner.session
+              ? owner.session.providerId && owner.session.modelId ? { providerId: owner.session.providerId, modelId: owner.session.modelId } : {}
+              : owner.input.model ? { providerId: owner.input.model.providerId, modelId: owner.input.model.modelId } : {}),
+            draft: true, signal: caller.signal, assertCurrent: owner.assertCurrent });
+          discardDraft = installed.discardDraft;
+          owner.assertCurrent();
+          return create(contract.PrepareScheduleHookResponseSchema, { hook: { command: installed.command, filePath: installed.filePath, timeout: current?.timeout },
+            content: installed.content, test: result(installed.test) });
+      }).catch(async (error: unknown) => {
+        if (discardDraft && options.store.findOperation(request.operationId)?.status !== "completed") await discardDraft();
+        throw error;
       });
     }),
     testScheduleHook: (request, context) => invoke(context, async caller => {
