@@ -722,7 +722,7 @@ const styles = StyleSheet.create({
   sourceActions: { gap: 8 },
   groupAvatars: { width: 54, height: 54, flexDirection: "row", flexWrap: "wrap" },
   groupAvatar: { width: 27, height: 27 },
-  header: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14 },
+  header: { minHeight: 54, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 14 },
   grow: { flex: 1, minWidth: 0 },
   title: { fontSize: 23, lineHeight: 29, fontWeight: "700" },
   name: { flexShrink: 1, fontSize: 18, lineHeight: 28, fontWeight: "500" },

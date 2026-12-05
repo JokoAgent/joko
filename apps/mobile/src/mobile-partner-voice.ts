@@ -51,6 +51,8 @@ interface VoiceOwner {
   port: MobilePartnerVoiceTransport; partner: VoicePartner; abort: AbortController; car: boolean;
   callId: string; startId: string; preferenceRevision: bigint; started: boolean; prompted?: boolean; sentStart?: boolean;
   discardInput?: () => void;
+  playbackUntil?: number;
+  playbackEpoch?: number;
 }
 
 export class MobilePartnerVoice {
@@ -198,9 +200,16 @@ export class MobilePartnerVoice {
         await this.interrupt(result.interruptThroughResponse);
       }
       this.#current(owner);
-      if (result.pcm.length) await this.audio.play(result.pcm, result.realtimePlayback);
+      if (result.pcm.length) {
+        const playbackEpoch = owner.playbackEpoch;
+        await this.audio.play(result.pcm, result.realtimePlayback);
+        if (owner.playbackEpoch === playbackEpoch) {
+          const now = performance.now();
+          owner.playbackUntil = Math.max(now, owner.playbackUntil ?? 0) + result.pcm.length / 48;
+        }
+      }
       this.#current(owner);
-      const phase = result.realtimeReconnecting ? "reconnecting" : result.pcm.length ? "speaking" : "listening";
+      const phase = result.realtimeReconnecting ? "reconnecting" : (owner.playbackUntil ?? 0) > performance.now() ? "speaking" : "listening";
       if (phase === "reconnecting") owner.discardInput?.();
       if (phase !== this.#state.phase) this.#set({ ...this.#state, phase });
       if (Date.now() >= nextSnapshot) {
@@ -243,6 +252,9 @@ export class MobilePartnerVoice {
   }
   async interrupt(through?: number) {
     const owner = this.#owner; if (!owner?.started) return;
+    owner.playbackEpoch = (owner.playbackEpoch ?? 0) + 1;
+    owner.playbackUntil = undefined;
+    if (this.#state.phase === "speaking") this.#set({ ...this.#state, phase: "listening" });
     const played = await this.audio.interrupt(); this.#current(owner);
     await this.#command(owner, Action.INTERRUPT, { ...(played ? { realtimePlayback: { $typeName: "joko.v1.DesktopRealtimePlaybackPosition", ...played } } : {}),
       interruptThroughResponse: through });

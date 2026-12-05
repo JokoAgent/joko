@@ -62,6 +62,7 @@ import {
   type MobileTouchPoint
 } from "./mobile-image-lightbox";
 import { useMobileAnnotationBurn } from "./use-mobile-annotation-burn";
+import { useMobileReducedMotion } from "./use-mobile-reduced-motion";
 import { mobileImageGalleryDimensionsMatch, mobileImageGalleryNativeAnimationMatches,
   type MobileImageGalleryNativeDecode, type MobileImageGalleryDescriptor, type MobileImageGalleryPageSession } from "./mobile-image-gallery";
 import type { MobileTimelineImagePreview } from "./mobile-timeline-images";
@@ -163,6 +164,9 @@ export function MobileImageLightbox({
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [chromeBusy, setChromeBusy] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const reducedMotion = useMobileReducedMotion();
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const { burnIn, host } = useMobileAnnotationBurn();
   const strokesRef = useRef(strokes);
   const draftStrokeRef = useRef(draftStroke);
@@ -483,6 +487,11 @@ export function MobileImageLightbox({
         const nextPage = mobileLightboxSwipePageIndex({ currentIndex: current.pageIndex, pageCount: current.descriptor.pages.length,
           translationX: gestureState.dx, translationY: gestureState.dy, velocityX: gestureState.vx * 1_000,
           scale: transformRef.current.scale, annotating: annotatingRef.current });
+        if (reducedMotionRef.current) {
+          resetPage();
+          if (nextPage !== undefined) current.onNavigate(nextPage);
+          return;
+        }
         const id = {};
         const timer = setTimeout(() => { if (pageAnimationRef.current?.id === id) { resetPage(); setChromeBusy(false); } }, 1_000);
         pageAnimationRef.current = { id, timer }; setChromeBusy(true);
@@ -502,6 +511,8 @@ export function MobileImageLightbox({
         // PanResponder velocity is points per millisecond; the dismissal threshold uses points per second.
         if (mobileLightboxShouldDismiss(gestureState.dy, gestureState.vy * 1_000, transformRef.current.scale)) {
           close();
+        } else if (reducedMotionRef.current) {
+          resetDismiss();
         } else {
           Animated.spring(dismissY, { toValue: 0, damping: 20, stiffness: 240, useNativeDriver: true }).start();
           const deadline = setTimeout(() => {

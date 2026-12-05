@@ -453,28 +453,67 @@ export function buildMobilePdfViewerHtml({
             var section = document.getElementById('page-' + String(number));
             return !section || !visible(section);
           });
-          if (index < 0) break;
+          if (index < 0) index = 0;
           var retired = resident.splice(index, 1)[0];
           var retiredSection = document.getElementById('page-' + String(retired));
           if (retiredSection) removePageContent(retiredSection.querySelector('.page-content'));
-          rendered.delete(retired);
+          rendered.get(retired)?.release(); rendered.delete(retired);
         }
       }
-      function renderPage(pageNumber) {
+      var activeDraws = 0;
+      var pageUses = new Map();
+      function holdPage(page) {
+        pageUses.set(page, (pageUses.get(page) || 0) + 1);
+        return function () {
+          var count = pageUses.get(page) || 0;
+          if (count > 1) { pageUses.set(page, count - 1); return; }
+          pageUses.delete(page);
+          try { page.cleanup?.(); } catch (_) {}
+        };
+      }
+      function cancelPageRender(holder) {
+        holder.cancelled = true; holder.cancel();
+        if (!holder.running) {
+          if (renderTasks.get(holder.number) === holder) renderTasks.delete(holder.number);
+          holder.resolve(undefined);
+        }
+      }
+      function pumpPageRenders() {
+        for (const holder of renderTasks.values()) {
+          if (activeDraws >= 2) break;
+          if (holder.running) continue;
+          if (disposed || holder.generation !== renderGeneration || (!holder.force && !visible(holder.section))) {
+            cancelPageRender(holder); continue;
+          }
+          startPageRender(holder);
+        }
+      }
+      function startPageRender(holder) {
+        holder.running = true; activeDraws++;
+        void drawPage(holder.number, holder.section, holder, holder.generation).then(holder.resolve, function () { holder.resolve(undefined); }).finally(function () {
+          activeDraws--;
+          if (renderTasks.get(holder.number) === holder) renderTasks.delete(holder.number);
+          pumpPageRenders();
+        });
+      }
+      function renderPage(pageNumber, force) {
         if (disposed || !pdfDocument) return;
         var active = renderTasks.get(pageNumber);
-        if (active) return active.result;
+        if (active && !active.cancelled) { active.force ||= force; return active.result; }
         if (rendered.has(pageNumber)) return rendered.get(pageNumber);
         var section = document.getElementById('page-' + String(pageNumber)); if (!section) return;
-        var holder = { cancel: function () {}, result: undefined }; renderTasks.set(pageNumber, holder);
-        holder.result = drawPage(pageNumber, section, holder, renderGeneration).finally(function () {
-          if (renderTasks.get(pageNumber) === holder) renderTasks.delete(pageNumber);
-        });
+        var holder = { number: pageNumber, section: section, generation: renderGeneration, force: force, cancel: function () {} };
+        holder.result = new Promise(function (resolve) { holder.resolve = resolve; });
+        renderTasks.set(pageNumber, holder); pumpPageRenders();
         return holder.result;
       }
       async function drawPage(pageNumber, section, holder, generation) {
+        var release, retained = false, content;
+        var current = function () { return !disposed && generation === renderGeneration && !holder.cancelled
+          && (holder.force || visible(section)); };
         try {
-          var page = await pdfDocument.getPage(pageNumber); if (disposed || generation !== renderGeneration) return;
+          var page = await pdfDocument.getPage(pageNumber); release = holdPage(page);
+          if (!current()) return;
           var base = page.getViewport({ scale: 1 });
           var available = Math.max(240, pages.clientWidth - 34);
           var scale = fit ? Math.min(2.5, Math.max(0.25, available / base.width)) * zoom : zoom;
@@ -488,24 +527,28 @@ export function buildMobilePdfViewerHtml({
           var canvas = document.createElement('canvas'); canvas.width = pixelWidth; canvas.height = pixelHeight;
           canvas.style.width = String(Math.ceil(viewport.width)) + 'px'; canvas.style.height = String(Math.ceil(viewport.height)) + 'px';
           canvas.setAttribute('aria-label', text(labels.renderedPage, { page: pageNumber, pages: pageCount }));
-          var content = document.createElement('div'); content.className = 'page-content'; content.appendChild(canvas);
+          content = document.createElement('div'); content.className = 'page-content'; content.appendChild(canvas);
           section.style.width = String(Math.ceil(viewport.width) + 2) + 'px';
           section.style.height = String(Math.ceil(viewport.height) + 2) + 'px'; section.appendChild(content);
           var context = canvas.getContext('2d', { alpha: false }); if (!context) throw new Error('Canvas rendering is unavailable.');
           var task = page.render({ canvasContext: context, viewport: viewport, transform: dpr === 1 ? null : [dpr,0,0,dpr,0,0] });
           holder.cancel = function () { try { task.cancel(); } catch (_) {} };
-          await task.promise; if (disposed || generation !== renderGeneration) return;
-          var drawing = { canvas: canvas, viewport: viewport, view: page.view, scale: scale };
+          await task.promise; if (!current()) return;
+          var drawing = { canvas: canvas, viewport: viewport, view: page.view, scale: scale, release: release };
+          retained = true;
           rendered.set(pageNumber, drawing); seen.add(pageNumber); touchResident(pageNumber);
           emit(seen.size === pageCount ? 'complete' : 'rendering', null);
-          if (textSelectionAllowed) void renderPageText(page, content, viewport).catch(function () {});
-          void renderPageLinks(page, content, viewport, generation).catch(function () {});
+          void Promise.allSettled([
+            textSelectionAllowed ? renderPageText(page, content, viewport) : undefined,
+            renderPageLinks(page, content, viewport, generation)
+          ]).finally(holdPage(page));
           return drawing;
         } catch (error) {
-          if (disposed || generation !== renderGeneration || (error && error.name === 'RenderingCancelledException')) return;
-          removePageContent(section.querySelector('.page-content'));
+          if (!current() || (error && error.name === 'RenderingCancelledException')) return;
           var message = document.createElement('p'); message.className = 'page-error'; message.setAttribute('role','alert');
           message.textContent = text(labels.pageError, { page: pageNumber }); section.appendChild(message);
+        } finally {
+          if (!retained) { removePageContent(content); release?.(); }
           emit('error', error);
         }
       }
@@ -563,7 +606,7 @@ export function buildMobilePdfViewerHtml({
         function current() { return !disposed && generation === renderGeneration && request === linkRequest && link.isConnected; }
         var index = await pdfDocument.getPageIndex(ref);
         if (!current() || !Number.isSafeInteger(index) || index < 0 || index >= pageCount) return;
-        var target = await renderPage(index + 1);
+        var target = await renderPage(index + 1, true);
         if (!current() || !target || !target.canvas.isConnected) return;
         var viewport = target.viewport;
         var point = viewport.convertToViewportPoint(dest[2] ?? target.view[0], dest[3] ?? target.view[3]);
@@ -575,7 +618,10 @@ export function buildMobilePdfViewerHtml({
       }
       function renderVisiblePages() {
         if (disposed || !pdfDocument) return;
-        document.querySelectorAll('.page').forEach(function (section) { if (visible(section)) void renderPage(Number(section.dataset.page)); });
+        renderTasks.forEach(function (holder) { if (!holder.force && !visible(holder.section)) cancelPageRender(holder); });
+        var visiblePages = Array.from(document.querySelectorAll('.page')).filter(visible);
+        visiblePages.sort(function (a, b) { return Math.abs(Number(a.dataset.page) - currentPage) - Math.abs(Number(b.dataset.page) - currentPage); });
+        for (const section of visiblePages.slice(0, MAX_RESIDENT)) void renderPage(Number(section.dataset.page));
       }
       function updateCurrentPage() {
         if (!pageCount) return;
@@ -591,8 +637,8 @@ export function buildMobilePdfViewerHtml({
         if (bestPage !== currentPage) { currentPage = bestPage; emit(currentState, null); }
       }
       function resetRenderedPages() {
-        renderGeneration += 1; renderTasks.forEach(function (task) { task.cancel(); }); renderTasks.clear();
-        rendered.clear(); seen.clear(); resident = [];
+        renderGeneration += 1; renderTasks.forEach(cancelPageRender); renderTasks.clear();
+        rendered.forEach(function (drawing) { drawing.release(); }); rendered.clear(); seen.clear(); resident = [];
         document.querySelectorAll('.page-content').forEach(removePageContent);
         document.querySelectorAll('.page').forEach(function (section) { section.style.removeProperty('width'); });
         renderVisiblePages(); emit(seen.size === pageCount ? 'complete' : 'rendering', null);
@@ -618,7 +664,7 @@ export function buildMobilePdfViewerHtml({
         zoom = toFit ? 1 : Math.max(0.5, Math.min(3, Math.round(scale * 100) / 100)); fit = toFit;
         resetRenderedPages();
         var generation = renderGeneration;
-        void Promise.resolve(renderPage(anchor.number)).then(function (drawing) {
+        void Promise.resolve(renderPage(anchor.number, true)).then(function (drawing) {
           if (disposed || generation !== renderGeneration || request !== linkRequest || !drawing?.canvas.isConnected) return;
           var rect = drawing.canvas.getBoundingClientRect();
           pages.scrollTo({ left: pages.scrollLeft + rect.left + anchor.rx * rect.width - x,
@@ -723,10 +769,10 @@ export function buildMobilePdfViewerHtml({
         if (disposed) return; disposed = true; bytes = null; resourceCache = Object.create(null);
         window.removeEventListener('resize', refitOnResize);
         passwordReply = null; passwordText.value = ''; passwordForm.hidden = true; closeFind(); cancelGesture();
-        if (observer) observer.disconnect(); observer = null; renderTasks.forEach(function (task) { task.cancel(); }); renderTasks.clear();
+        if (observer) observer.disconnect(); observer = null; renderTasks.forEach(cancelPageRender); renderTasks.clear();
         if (textLayerResizer) textLayerResizer.disconnect();
         document.querySelectorAll('.page-content').forEach(removePageContent);
-        rendered.clear();
+        rendered.forEach(function (drawing) { drawing.release(); }); rendered.clear();
         try { if (loadingTask) await loadingTask.destroy(); else if (pdfDocument) await pdfDocument.destroy(); } catch (_) {}
         loadingTask = null; pdfDocument = null; pages.replaceChildren();
       }
@@ -801,8 +847,11 @@ export function buildMobilePdfViewerHtml({
         var matches = 0, first = 0;
         for (var number = 1; number <= pageCount; number++) {
           var page = await pdfDocument.getPage(number);
-          if (generation !== findGeneration) return;
-          var found = await pageMatches(page, query, generation);
+          var release = holdPage(page), found;
+          try {
+            if (generation !== findGeneration) return;
+            found = await pageMatches(page, query, generation);
+          } finally { release(); }
           if (generation !== findGeneration) return;
           if (found) { matches++; if (!first) first = number; }
         }

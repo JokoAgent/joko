@@ -442,7 +442,8 @@ const client = new MobileClient(
   () => mobileDeviceNameSource(Constants.deviceName, Platform.OS),
   mobilePartnerCreationReceipts,
   mobilePartnerDeletionReceipts,
-  mobilePartnerRestartReceipts
+  mobilePartnerRestartReceipts,
+  (profileId) => mobileInteractionDrafts.clearProfile(profileId)
 );
 client.connectionEntrySupported = mobileEntrySupported;
 client.connectionEntryIrohMode = mobileEntryIrohMode();
@@ -7319,8 +7320,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ? <MobileDelegatedTaskCard key={entry.key} entry={entry} entries={delegatedEntries} readClient={client}
       controls={delegatedControls} colors={colors} locale={locale} enabled={state.status === "connected"} />
     : undefined;
-  const richAnswerSourceKey = state.status === "connected" && !workerReadOnly && !session?.archived
-    && !conversationShare.active ? headerSourceKey : undefined;
+  const richAnswerSourceKey = state.status === "connected" && headerRole.role !== undefined && !workerReadOnly
+    && state.window === undefined && composerOwnerReady && !session?.archived && !conversationShare.active ? headerSourceKey : undefined;
   const sendRichAnswer = richAnswerSourceKey === undefined ? undefined : async (text: string, receiptKey: string) => {
     if (!taskMountedRef.current || AppState.currentState !== "active" || client.state.taskSource !== state.taskSource) return false;
     return client.sendRichAnswer(richAnswerSourceKey, text, receiptKey);
