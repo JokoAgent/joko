@@ -1,4 +1,5 @@
-import { stat } from 'node:fs/promises';
+import { rmdir, stat, unlink } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AskpassHost, askpassTemporaryRoot } from '../host.js';
 
@@ -23,5 +24,20 @@ describe('askpass socket location', () => {
     expect((await stat(helper)).mode & 0o777).toBe(0o700);
     await host.close();
     await expect(stat(socket)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.skipIf(process.platform === 'win32')('restores the helper path held by an existing shell after a temporary-directory sweep', async () => {
+    host = new AskpassHost({ startTerminalPrompt: () => ({ ok: false }), isDisabledForSession: async () => false, baseEnv: {} });
+    await host.prepare();
+    const socket = host.socketPath!, helper = host.helperPath!, original = host.envFor('session-one');
+    await host.prepare();
+    await unlink(helper);
+    await unlink(socket);
+    await rmdir(dirname(socket));
+    await host.prepare();
+    expect(host.envFor('session-one')).toEqual(original);
+    expect(host.socketPath).toBe(socket);
+    expect((await stat(socket)).isSocket()).toBe(true);
+    expect((await stat(helper)).mode & 0o777).toBe(0o700);
   });
 });

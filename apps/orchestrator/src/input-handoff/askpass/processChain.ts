@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { readlink } from 'node:fs/promises';
+import { readFile, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { TerminalProgram } from '../terminalPrompt.js';
+import { readDarwinProcessArguments, readDarwinProcessExecutable } from './nativeProbe.js';
 
 const exec = promisify(execFile);
 
@@ -24,6 +25,7 @@ export interface ProcessFacts {
   /** Effective uid. */
   uid: number;
   args: string;
+  argv?: readonly string[];
 }
 
 export interface ProcessProbe {
@@ -58,14 +60,18 @@ const SYSTEM_ROOTS: RegExp[] = [
 const SSH_NAMES = new Set(['ssh', 'ssh-add']);
 const GIT_TRANSPORTS = new Set(['git-remote-http', 'git-remote-https']);
 const COMMAND_MAX = 1000;
+const MAX_PROCESS_ARGUMENT_BYTES = 256 * 1024;
+export const ASKPASS_CURL_OPTIONS = ['-q', '-sS', '-f', '--no-buffer', '--max-time', '3700'] as const;
+export const ASKPASS_ROUTE_HEADER = 'x-joko-route';
+export const ASKPASS_URL = 'http://joko/askpass';
 
 function isSystemPath(file: string): boolean {
   const normal = path.posix.normalize(file);
   return normal === file && SYSTEM_ROOTS.some((root) => root.test(normal));
 }
 
-function argv0Name(args: string): string {
-  return path.posix.basename(args.trim().split(/\s+/)[0] ?? '');
+function argv0Name(process: ProcessFacts): string {
+  return path.posix.basename(process.argv?.[0] ?? process.args.trim().split(/\s+/)[0] ?? '');
 }
 
 function shorten(command: string): string {
@@ -73,86 +79,31 @@ function shorten(command: string): string {
   return clean.length > COMMAND_MAX ? `${clean.slice(0, COMMAND_MAX - 1)}…` : clean;
 }
 
-function tokenizeSimpleArgs(args: string): string[] | null {
-  const tokens: string[] = [];
-  let current = '';
-  let quote: '"' | "'" | null = null;
-  for (let i = 0; i < args.length; i += 1) {
-    const ch = args[i]!;
-    if (quote !== null) {
-      if (ch === quote) quote = null;
-      else current += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (/\s/u.test(ch)) {
-      if (current.length > 0) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (quote !== null) return null;
-  if (current.length > 0) tokens.push(current);
-  return tokens;
+interface AskpassRequestIdentity {
+  readonly socketPath: string;
+  readonly route: string;
+  readonly prompt: string;
 }
 
-function isSafeAskpassCurlArgs(args: string, expectSocket: string): boolean {
-  const tokens = tokenizeSimpleArgs(args.trim());
-  if (!tokens || tokens.length < 3) return false;
-  if (path.posix.basename(tokens[0] ?? '') !== 'curl') return false;
-  let sawSocket = false;
-  let sawUrl = false;
-  for (let i = 1; i < tokens.length; i += 1) {
-    const token = tokens[i]!;
-    if (token === '-sS' || token === '-s' || token === '-S' || token === '-f' || token === '--no-buffer') continue;
-    if (token === '--max-time') {
-      const value = tokens[++i];
-      if (!value || !/^\d{1,5}$/u.test(value)) return false;
-      continue;
-    }
-    if (token === '--unix-socket') {
-      const value = tokens[++i];
-      if (value !== expectSocket) return false;
-      sawSocket = true;
-      continue;
-    }
-    if (token === '-H') {
-      const value = tokens[++i];
-      if (!value || (!value.toLowerCase().startsWith('x-joko-route:') && !value.toLowerCase().startsWith('x-joko-pid:'))) return false;
-      continue;
-    }
-    if (token === '--data-urlencode') {
-      const value = tokens[++i];
-      if (value === undefined) return false;
-      continue;
-    }
-    if (token === 'http://joko/askpass') {
-      sawUrl = true;
-      continue;
-    }
-    return false;
-  }
-  return sawSocket && sawUrl;
+function isSafeAskpassCurlArgs(process: ProcessFacts, request: AskpassRequestIdentity): boolean {
+  const argv = process.argv;
+  if (!argv || argv[0] !== '/usr/bin/curl') return false;
+  const expected = [...ASKPASS_CURL_OPTIONS, '--unix-socket', request.socketPath,
+    '-H', `${ASKPASS_ROUTE_HEADER}: ${request.route}`, '--data-urlencode', `prompt=${request.prompt}`, ASKPASS_URL];
+  return argv.length === expected.length + 1 && expected.every((value, index) => argv[index + 1] === value);
 }
 
 /**
- * @param helperPid pid the helper reported for itself (the curl it exec'd into)
- * @param expectHelperArg text that must appear in that process's arguments (the private socket path)
+ * @param helperPid kernel peer PID of the curl the helper exec'd into
  */
 export async function verifyAskpassChain(
   probe: ProcessProbe,
   helperPid: number,
-  expectHelperArg: string,
+  request: AskpassRequestIdentity,
   userUid: number,
 ): Promise<ChainVerdict> {
   const helper = await probe.facts(helperPid);
-  if (!helper || helper.uid !== userUid || !isSafeAskpassCurlArgs(helper.args, expectHelperArg))
+  if (!helper || helper.uid !== userUid || !isSafeAskpassCurlArgs(helper, request))
     return { ok: false, reason: 'helper' };
   const helperExe = await probe.executable(helperPid);
   if (!helperExe || !isSystemPath(helperExe) || path.posix.basename(helperExe) !== 'curl')
@@ -160,7 +111,7 @@ export async function verifyAskpassChain(
 
   const parent = await probe.facts(helper.ppid);
   if (!parent) return { ok: false, reason: 'parent' };
-  const name = argv0Name(parent.args);
+  const name = argv0Name(parent);
 
   // sudo is setuid root: an imitation cannot run with an effective uid of 0.
   if (name === 'sudo') {
@@ -191,7 +142,7 @@ async function gitCommand(probe: ProcessProbe, transport: ProcessFacts): Promise
   let ppid = transport.ppid;
   for (let depth = 0; depth < 3; depth++) {
     const up = await probe.facts(ppid);
-    if (!up || argv0Name(up.args) !== 'git') break;
+    if (!up || argv0Name(up) !== 'git') break;
     command = up.args;
     if (!/^\S+\s+remote-https?\b/.test(up.args)) break;
     ppid = up.ppid;
@@ -199,7 +150,7 @@ async function gitCommand(probe: ProcessProbe, transport: ProcessFacts): Promise
   return command;
 }
 
-/** `ps` for process facts; `/proc` on Linux and `lsof` on macOS for the executable. */
+/** Use ps for ownership and command display, and read original argv separately. */
 export function createSystemProcessProbe(platform: NodeJS.Platform = process.platform): ProcessProbe {
   return {
     async facts(pid) {
@@ -211,7 +162,14 @@ export function createSystemProcessProbe(platform: NodeJS.Platform = process.pla
         });
         const match = stdout.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/s);
         if (!match || Number(match[1]) !== pid) return null;
-        return { pid, ppid: Number(match[2]), uid: Number(match[3]), args: match[4]! };
+        const facts = { pid, ppid: Number(match[2]), uid: Number(match[3]), args: match[4]! };
+        const cmdline = platform === 'linux' ? await readFile(`/proc/${pid}/cmdline`).catch(() => null)
+          : platform === 'darwin' ? await readDarwinProcessArguments(pid) : null;
+        // A privileged parent can be visible in ps even when its argv is protected.
+        // A directly connected helper always needs its original argv.
+        if (!cmdline || cmdline.length < 2 || cmdline.length > MAX_PROCESS_ARGUMENT_BYTES || cmdline.at(-1) !== 0) return facts;
+        const argv = new TextDecoder('utf-8', { fatal: true }).decode(cmdline.subarray(0, -1)).split('\0');
+        return { ...facts, argv };
       } catch {
         return null;
       }
@@ -219,16 +177,7 @@ export function createSystemProcessProbe(platform: NodeJS.Platform = process.pla
     async executable(pid) {
       if (!Number.isSafeInteger(pid) || pid <= 1) return null;
       if (platform === 'linux') return readlink(`/proc/${pid}/exe`).catch(() => null);
-      try {
-        const { stdout } = await exec('/usr/sbin/lsof', ['-n', '-P', '-a', '-p', String(pid), '-d', 'txt', '-Fn'], {
-          timeout: 3000,
-          maxBuffer: 256 * 1024,
-        });
-        const first = stdout.split('\n').find((line) => line.startsWith('n/'));
-        return first ? first.slice(1) : null;
-      } catch {
-        return null;
-      }
+      return platform === 'darwin' ? readDarwinProcessExecutable(pid) : null;
     },
   };
 }
