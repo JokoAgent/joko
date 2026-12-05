@@ -522,6 +522,7 @@ export interface PiRuntimeResourceSnapshot {
   readonly themes: readonly string[];
   readonly packages: readonly string[];
   readonly resources: readonly RuntimeResource[];
+  readonly copyWithAuthority: <T>(copy: () => Promise<T>) => Promise<T>;
 }
 
 export interface PiInstalledPackageLeaseInput {
@@ -2792,24 +2793,31 @@ export class PiResourceManager {
 
   async #runtimeSnapshot(backendId: string, targetId: string | undefined, targetOnly: boolean): Promise<PiRuntimeResourceSnapshot> {
     this.#assertInitialized();
+    return this.#mutate(() => this.#buildRuntimeSnapshot(backendId, targetId, targetOnly));
+  }
+
+  async #buildRuntimeSnapshot(backendId: string, targetId: string | undefined, targetOnly: boolean): Promise<PiRuntimeResourceSnapshot> {
     const paths: Record<PiResourceKind, string[]> = { extension: [], skill: [], prompt: [], theme: [], package: [] };
     const resources: RuntimeResource[] = [];
+    const records: StoredResource[] = [];
+    const eligible = (record: StoredResource) => record.enabled && record.canToggle && !record.requiresExtensionApproval
+      && (record.extensionContentFingerprint === undefined || record.extensionContentFingerprint === record.extensionApprovedRevision)
+      && this.#backendSupportsResourceKind(record.backendId, record.kind);
     for (const record of this.#records.values()) {
-      if (record.backendId !== backendId || !record.enabled || record.state === "removed" || record.state === "error") continue;
-      if (record.kind === "theme") continue;
-      if (!this.#backendSupportsResourceKind(record.backendId, record.kind)) continue;
+      if (record.backendId !== backendId || record.kind === "theme" || !eligible(record)) continue;
       if (targetOnly ? record.targetId !== targetId : record.targetId !== undefined && targetId !== record.targetId) continue;
       let path: string;
       if (isDirectProjectResource(record)) {
         if (!(record.state === "approved" || record.state === "installed" || record.state === "loaded")) continue;
-        this.#assertStoredProjectTargetTrusted(record);
         await this.#assertSourceUnchanged(record);
         path = record.canonicalPath;
       } else {
         if (record.installedPath === undefined || !(record.state === "installed" || record.state === "loaded")) continue;
+        this.#assertStoredProjectTargetTrusted(record);
         await this.#assertInstalledSafe(record);
         path = record.installedPath;
       }
+      records.push(record);
       paths[record.kind].push(path);
       resources.push({
         id: record.id,
@@ -2840,13 +2848,42 @@ export class PiResourceManager {
           : {})
       });
     }
+    const assertCurrent = () => {
+      for (const record of records) {
+        const current = this.#records.get(record.id);
+        const sameIncarnation = current === record || current?.state === "loaded"
+          && (record.state === "approved" || record.state === "installed")
+          && BigInt(current.versionNumber) === BigInt(record.versionNumber) + 1n
+          && current.discoveredRevision === record.discoveredRevision;
+        if (!current || !sameIncarnation || !eligible(current)) throw new Error("Runtime resource authority changed before copying completed.");
+        this.#assertStoredProjectTargetTrusted(current);
+      }
+    };
+    assertCurrent();
+    const generationKeys = [...new Set(records.flatMap(record => record.installedPath === undefined
+      ? [] : [pathIdentity(installedGenerationContainer(this.#managedRoot, record))]))];
     return {
       extensions: paths.extension.sort(),
       skills: paths.skill.sort(),
       prompts: paths.prompt.sort(),
       themes: paths.theme.sort(),
       packages: paths.package.sort(),
-      resources
+      resources,
+      copyWithAuthority: async <T>(copy: () => Promise<T>): Promise<T> => {
+        await this.#mutate(async () => {
+          assertCurrent();
+          for (const key of generationKeys) this.#generationLeases.set(key, (this.#generationLeases.get(key) ?? 0) + 1);
+        });
+        let result: T;
+        try {
+          result = await copy();
+          for (const record of records) if (isDirectProjectResource(record)) await this.#assertSourceUnchanged(record);
+        } finally {
+          await Promise.all(generationKeys.map(key => this.#releaseGeneration(key)));
+        }
+        assertCurrent();
+        return result;
+      }
     };
   }
 
@@ -4397,9 +4434,10 @@ export class PiResourceManager {
       ? extensionFingerprint
       : undefined;
     const requiresExtensionApproval = extensionFingerprint !== undefined && extensionApprovedRevision === undefined;
-    const { extensionApprovedRevision: _previousApproval, ...base } = record;
+    const { extensionApprovedRevision: _previousApproval, extensionContentFingerprint: _previousFingerprint, ...base } = record;
     return {
       ...base,
+      enabled: record.enabled && inspection.canToggle && !requiresExtensionApproval,
       ...(record.kind === "package" ? { packageIdentity: inspection.name } : {}),
       ...compatibilityFields(inspection, requiresExtensionApproval),
       ...(extensionApprovedRevision === undefined ? {} : { extensionApprovedRevision })
@@ -5303,6 +5341,7 @@ function copyRecommendations(
 
 function resourceCompatibilityIdentity(record: StoredResource): string {
   return JSON.stringify({
+    enabled: record.enabled,
     resourceDetails: record.resourceDetails,
     runtimeRequirements: record.runtimeRequirements,
     warnings: record.warnings,

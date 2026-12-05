@@ -44,6 +44,8 @@ export interface PiManagedRuntimeResourceSnapshot {
   readonly prompts: readonly string[];
   readonly packages: readonly string[];
   readonly resources: readonly RuntimeResource[];
+  /** Retains and revalidates the host-owned generations through the copy. */
+  readonly copyWithAuthority?: <T>(copy: () => Promise<T>) => Promise<T>;
   /** Host-owned project exclusions, sampled before the native process starts. */
   readonly excludedExtensions?: readonly PiManagedExtensionExclusion[];
 }
@@ -285,6 +287,13 @@ function directoriesThroughBoundary(start: string, boundary: string): string[] {
 }
 
 export async function snapshotManagedRuntimeResources(
+  options: ManagedRuntimeResourceSnapshotOptions
+): Promise<ManagedRuntimeResourceSnapshot> {
+  const copy = () => copyManagedRuntimeResources(options);
+  return options.snapshot?.copyWithAuthority ? options.snapshot.copyWithAuthority(copy) : copy();
+}
+
+async function copyManagedRuntimeResources(
   options: ManagedRuntimeResourceSnapshotOptions
 ): Promise<ManagedRuntimeResourceSnapshot> {
   const destinationRoot = resolve(options.destinationRoot);
