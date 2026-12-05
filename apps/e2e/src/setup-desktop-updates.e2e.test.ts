@@ -1128,8 +1128,8 @@ mounted("copies approved appearance fields between real renderer databases and r
 
     await routeFixtureDiscovery(controlling, destination.baseUrl);
     const page = await controlling.newPage();
-    const document = await page.goto(destination.baseUrl + "/#/tasks");
-    expect(document?.ok(), `The controlling browser received HTTP ${document?.status() ?? "no response"}`).toBe(true);
+    const navigationResponse = await page.goto(destination.baseUrl + "/#/tasks");
+    expect(navigationResponse?.ok(), `The controlling browser received HTTP ${navigationResponse?.status() ?? "no response"}`).toBe(true);
     await pairBrowserWithDesktop(page, source, from.owner, "Source appearance");
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();
     const reviewer = await pairBrowserWithDesktop(page, destination, to.owner, "Target appearance");
