@@ -243,7 +243,10 @@ export class ExtensionEngineAccountPool {
     const lifetime = login ? AbortSignal.any([this.lifetime.signal, login.controller.signal]) : this.lifetime.signal;
     const signal = AbortSignal.any([lifetime, controller.signal]);
     const guard = () => { this.assertCurrent(); signal.throwIfAborted(); };
-    const superseded = Promise.withResolvers<{ readonly replacement: Promise<Observation> }>();
+    let replace!: (replacement: Promise<Observation>) => void;
+    const superseded = new Promise<{ readonly replacement: Promise<Observation> }>(resolve => {
+      replace = replacement => resolve({ replacement });
+    });
     const work: Promise<Observation> = Promise.resolve().then(async (): Promise<Observation> => {
       const directory = await this.directory(id);
       guard();
@@ -288,10 +291,10 @@ export class ExtensionEngineAccountPool {
       if (!isDeepStrictEqual(known?.status, status) || !isDeepStrictEqual(known?.quota, quota)) this.changed();
       return observation;
     });
-    const read: Promise<Observation> = Promise.race([work.then(observation => ({ observation })), superseded.promise])
+    const read: Promise<Observation> = Promise.race([work.then(observation => ({ observation })), superseded])
       .then(result => "replacement" in result ? result.replacement : result.observation)
       .finally(() => { if (this.reads.get(id)?.result === read) this.reads.delete(id); });
-    this.reads.set(id, { result: read, controller, login, refresh, replace: replacement => superseded.resolve({ replacement }) });
+    this.reads.set(id, { result: read, controller, login, refresh, replace });
     if (active !== undefined && active.login === login) active.replace(read);
     active?.controller.abort();
     return waitForObservation(read, caller);

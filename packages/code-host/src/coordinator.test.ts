@@ -87,10 +87,12 @@ describe("code-host Provider conformance and cache", () => {
 
   it("refreshes the original Session's new references after the previous observation settles", async () => {
     const newReference = { ...reference, number: 43, key: "code.example/acme/widgets#43", webUrl: "https://code.example/acme/widgets/pull/43" };
-    const firstObserved = Promise.withResolvers<void>();
-    const releaseFirst = Promise.withResolvers<void>();
+    let firstObserved!: () => void;
+    let releaseFirst!: () => void;
+    const observed = new Promise<void>(resolve => { firstObserved = resolve; });
+    const released = new Promise<void>(resolve => { releaseFirst = resolve; });
     const provider = fakeProvider(async item => {
-      if (item.key === reference.key) { firstObserved.resolve(); await releaseFirst.promise; }
+      if (item.key === reference.key) { firstObserved(); await released; }
       return providerResult;
     });
     const repository = new MemoryRepository();
@@ -100,10 +102,10 @@ describe("code-host Provider conformance and cache", () => {
       if (!firstCurrent) throw new Error("First observation retired.");
     });
     const retired = expect(first).rejects.toThrow("First observation retired.");
-    await firstObserved.promise;
+    await observed;
     firstCurrent = false;
     const updated = coordinator.refreshSession("session-a", [newReference]);
-    releaseFirst.resolve();
+    releaseFirst();
     await retired;
     const result = await updated;
     expect(result.projection.references.map(entry => entry.reference.key)).toEqual([newReference.key]);

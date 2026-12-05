@@ -4,8 +4,10 @@ import { DurableEventHub } from "./event-hub.js";
 
 it("continues from the durable cursor when a session append overlaps its first read", async () => {
   const rows: EventEnvelope[] = [];
-  const firstRead = Promise.withResolvers<void>();
-  const releaseFirstRead = Promise.withResolvers<void>();
+  let firstRead!: () => void;
+  let releaseFirstRead!: () => void;
+  const readingFirstPage = new Promise<void>(resolve => { firstRead = resolve; });
+  const continueFirstRead = new Promise<void>(resolve => { releaseFirstRead = resolve; });
   let readingInitialPage = true;
   const hub = new DurableEventHub({
     appendEvent: async event => {
@@ -18,8 +20,8 @@ it("continues from the durable cursor when a session append overlaps its first r
       const page = rows.filter(row => row.sequence > cursor && (sessionId === undefined || row.sessionId === sessionId)).slice(0, limit);
       if (readingInitialPage) {
         readingInitialPage = false;
-        firstRead.resolve();
-        await releaseFirstRead.promise;
+        firstRead();
+        await continueFirstRead;
       }
       return page;
     },
@@ -28,10 +30,10 @@ it("continues from the durable cursor when a session append overlaps its first r
   const abort = new AbortController();
   const feed = hub.watch(0n, { sessionId: "task", signal: abort.signal });
   const first = feed.next();
-  await firstRead.promise;
+  await readingFirstPage;
   const saved = await hub.publish({ id: "event", backendId: "engine", targetId: "workspace", sessionId: "task",
     emittedAt: 1, generation: 1, traceId: "trace", payload: { type: "session_changed" } });
-  releaseFirstRead.resolve();
+  releaseFirstRead();
   expect(await first).toEqual({ value: saved, done: false });
   const reading = feed.next();
   abort.abort();
