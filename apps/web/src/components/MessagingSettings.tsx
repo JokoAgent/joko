@@ -1667,7 +1667,7 @@ function MessagingRouteDialog({ open, connectionId, existing, fallback, snapshot
     if (target === undefined) return;
     onSubmit({
       ...(connectionId === undefined ? {} : { connectionId }),
-      expectedRevision: baselineRevision ?? 0n,
+      ...(baselineRevision === undefined ? {} : { expectedRevision: baselineRevision }),
       targetId: target.id,
       ...(model === undefined ? {} : { providerId: model.providerId, modelId: model.modelId }),
       ...(model === undefined || effort === "" ? {} : { effort }),

@@ -112,7 +112,6 @@ describe("Messaging settings", () => {
     await act(async () => button(dialog, "Save").click());
     expect(controller.putMessagingRoute).toHaveBeenCalledWith({
       targetId: "target-one",
-      expectedRevision: 0n,
       fastMode: false,
       permissionMode: "ask",
       planMode: false
