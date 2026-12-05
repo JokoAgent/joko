@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,6 +111,7 @@ describe("scheduled isolated workspaces", () => {
     expect((await call(fields, "1")).structuredContent).toEqual(first.structuredContent);
     expect((await call({ ...fields, name: "Changed body" }, "1")).isError).toBe(true);
     expect(f.adapter.creationRoots).toHaveLength(before + 1);
+    mkdirSync(target.worktree!.path, { recursive: true });
     const gate = await bridge.callTool("schedule_set_pre_run_hook", { scheduleId: data.id, script: "process.exit(0);" }, undefined,
       { sessionId: caller.id, generation: caller.binding.generation, targetId: caller.targetId });
     expect(gate.isError, JSON.stringify(gate.structuredContent)).toBe(false);
