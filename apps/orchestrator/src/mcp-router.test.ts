@@ -3226,8 +3226,9 @@ describe("McpRouter", () => {
       router.registerBridgeToolProvider(provider);
       if (reuseGeminiKey) expect(provider.listModels()).toEqual([expect.objectContaining({ providerId: "my-gemini-account", id: modelId })]);
       const scope = bridgeScope(1);
-      const granted = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+      const captureImageGrant = () => router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
         targetId: scope.targetId, sessionId: scope.sessionId, expectedPiGeneration: 1 });
+      let granted = captureImageGrant();
       expect(granted.mcpBridge.tools).toEqual(expect.arrayContaining([expect.objectContaining({ runtimeName: "image_edit", requiresNativeRoot: true })]));
       expect(provider.toolsForSession("session-remote").map(tool => tool.name)).toEqual(["image_generate"]);
 
@@ -3309,7 +3310,7 @@ describe("McpRouter", () => {
 
       holdProxy = true;
       const disabled = edit(["input:1"]);
-      await proxyEntered.promise;
+      expect(await Promise.race([proxyEntered.promise.then(() => "entered"), disabled.then(() => "settled")])).toBe("entered");
       const access = { providerId: identity.providerId, modelId };
       writeBackendModelAccess(store, identity.backendId, create(BackendModelAccessUpdateSchema, { ...access, enabled: false }));
       expect(credentialSurfaces.listConfigured({ capability: "image_generation", executionApi })).toEqual([]);
@@ -3317,9 +3318,10 @@ describe("McpRouter", () => {
       await expect(disabled).resolves.toMatchObject({ isError: true });
       expect(requests).toHaveLength(1);
       writeBackendModelAccess(store, identity.backendId, create(BackendModelAccessUpdateSchema, { ...access, enabled: true }));
+      granted = captureImageGrant();
       proxyEntered = deferred<void>(); releaseProxy = deferred<void>();
       const denied = edit(["input:1"]);
-      await proxyEntered.promise;
+      expect(await Promise.race([proxyEntered.promise.then(() => "entered"), denied.then(() => "settled")])).toBe("entered");
       store.revokeConnection(connection.id);
       releaseProxy.resolve();
       await expect(denied).resolves.toMatchObject({ isError: true });

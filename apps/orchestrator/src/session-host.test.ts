@@ -10411,10 +10411,11 @@ describe("SessionHost", () => {
     class ScheduleAdapter extends FakeBackendAdapter {
       override async send(input: PromptInput, context: AdapterContext): Promise<void> {
         if (input.text !== "default silence") {
-          const run = fixture.store.listRuns({ sessionId: context.sessionId, states: ["running"], limit: 1 })[0]!.descriptor;
-          const queue = fixture.store.findQueueItemByRunId(context.sessionId, run.id)!;
+          expect(context.inputQueueItemId).toBeDefined();
+          expect(context.inputAttemptId).toBeDefined();
+          const queue = fixture.store.getQueueItem(context.inputQueueItemId!);
           notifications.notify({ sessionId: context.sessionId, targetId: context.target.id, generation: context.generation,
-            inputQueueItem: { id: queue.id, runId: run.id, attemptId: run.activeAttemptId! } });
+            inputQueueItem: { id: queue.id, runId: queue.runId, attemptId: context.inputAttemptId! } });
         }
         return super.send(input, context);
       }
