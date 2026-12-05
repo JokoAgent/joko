@@ -10,6 +10,7 @@ import {
   type MessagingSendReceipt
 } from "../types.js";
 import { requiredWeComIdentifier, weComAddress, weComAttachmentCoordinate } from "./codec.js";
+import { downloadWeComMedia } from "./download.js";
 import { classifyWeComOutbound, validateWeComDownload } from "./media.js";
 import type { WeComCallbackUpdate, WeComTransientMediaCoordinate } from "./model.js";
 import { normalizeWeComUpdates, parseWeComContent, type WeComNormalizationResult } from "./normalize.js";
@@ -58,6 +59,7 @@ export class WeComTransport {
   readonly #responses = new Map<string, PendingResponse>();
   readonly #consumedCallbacks = new Set<string>();
   readonly #media = new Map<string, WeComTransientMediaCoordinate>();
+  readonly #downloads = new AbortController();
   #ownerUserId: string | null;
   #probed = false;
   #closed = false;
@@ -110,14 +112,20 @@ export class WeComTransport {
     signal?.throwIfAborted();
     const coordinate = this.#media.get(attachment.providerFileId);
     if (coordinate === undefined) throw providerRejected("WeCom attachment download information is no longer available.");
-    let downloaded: Awaited<ReturnType<WeComSdkClient["downloadFile"]>>;
+    const lifetime = signal === undefined ? this.#downloads.signal : AbortSignal.any([this.#downloads.signal, signal]);
+    let downloaded: Awaited<ReturnType<typeof downloadWeComMedia>>;
     try {
-      downloaded = await this.#stream.client.downloadFile(coordinate.providerUrl, coordinate.aesKey ?? undefined);
+      downloaded = await downloadWeComMedia(coordinate, lifetime);
     } catch (error) {
+      this.#assertOpen();
+      signal?.throwIfAborted();
       throw downloadFailure(error);
     }
     this.#assertOpen();
     signal?.throwIfAborted();
+    if (this.#media.get(attachment.providerFileId) !== coordinate) {
+      throw providerRejected("WeCom attachment download information is no longer available.");
+    }
     return validateWeComDownload({ bytes: downloaded.buffer, fileName: downloaded.filename, fallbackName: coordinate.fileName, maximumBytes: coordinate.maximumBytes });
   }
 
@@ -237,6 +245,7 @@ export class WeComTransport {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#downloads.abort();
     this.#frames.clear(); this.#responses.clear(); this.#consumedCallbacks.clear(); this.#media.clear();
     await this.#stream.close();
   }

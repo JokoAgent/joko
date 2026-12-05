@@ -25,7 +25,6 @@ export interface WeComSdkClient {
   uploadMedia(buffer: Buffer, options: { readonly type: "image" | "file" | "voice" | "video"; readonly filename: string }): Promise<{ readonly media_id: string }>;
   replyMedia(frame: WsFrame<BaseMessage>, type: "image" | "file" | "voice" | "video", mediaId: string): Promise<unknown>;
   sendMediaMessage(chatId: string, type: "image" | "file" | "voice" | "video", mediaId: string): Promise<unknown>;
-  downloadFile(url: string, aesKey?: string): Promise<{ readonly buffer: Buffer; readonly filename?: string }>;
 }
 
 export interface WeComStreamOptions {

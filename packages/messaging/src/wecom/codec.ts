@@ -1,8 +1,19 @@
 import { Buffer } from "node:buffer";
+import { isIP } from "node:net";
 
 import type { MessagingAddress } from "../types.js";
 
 const ATTACHMENT_PREFIX = "wecom-attachment:";
+
+export function weComMediaUrl(value: string, previous?: URL): URL | undefined {
+  if (value.length < 1 || value.length > 8_192 || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
+  try {
+    const url = new URL(value, previous);
+    if (url.protocol === "https:" && !url.port && !url.username && !url.password && !url.hash
+      && url.hostname.includes(".") && !url.hostname.endsWith(".") && isIP(url.hostname) === 0) return url;
+  } catch { /* Invalid callback or redirect. */ }
+  return undefined;
+}
 
 export function weComAddress(input: {
   readonly connectionId: string;
