@@ -399,6 +399,8 @@ export interface ImportPortableNativeSessionInput {
   readonly target: TargetDescriptor;
   readonly bytes: Uint8Array;
   readonly generation: number;
+  /** Receiving task's approved route, when it has an explicit model selection. */
+  readonly modelSelection?: { readonly providerId: string; readonly modelId: string };
   /** Optional package-local identity. An Adapter may replace it to avoid collisions. */
   readonly nativeSessionId?: string;
   /** Product message identities to verify against the native persistence being imported. */

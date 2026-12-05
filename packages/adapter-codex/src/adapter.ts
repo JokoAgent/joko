@@ -2741,14 +2741,18 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
 
   async importPortableNativeSession(input: ImportPortableNativeSessionInput, signal: AbortSignal): Promise<ImportPortableNativeSessionResult> {
     signal.throwIfAborted();
-    const scope = await this.#portableReadScope(input.target, signal);
+    const originalScope = await this.#portableReadScope(input.target, signal);
+    const smart = this.#smartRoutingApplied;
+    const processProviderId = this.#ownedHostOptions?.transport?.command === undefined
+      ? undefined : this.#defaultTaskProviderProcess(input.modelSelection, smart);
+    const scope = processProviderId === undefined ? originalScope : await this.#providerProcessScope(originalScope, processProviderId, smart);
     const hostGeneration = scope.hostGeneration;
     const assertCurrent = (): void => { signal.throwIfAborted(); scope.assertCurrent(); };
     const currentConfig = await scope.host.request("config/read", { cwd: scope.workspaceRoot, includeLayers: false }, { signal, beforeDispatch: assertCurrent });
     assertCurrent();
     const provider = objectValue(objectValue(currentConfig.value, "receiving configuration")["config"], "effective configuration")["model_provider"] ?? "openai";
     if (currentConfig.hostGeneration !== hostGeneration || typeof provider !== "string" || provider.trim() === ""
-      || provider.length > 256 || /[\u0000-\u001F\u007F]/u.test(provider)) {
+      || provider.length > 256 || /[\u0000-\u001F\u007F]/u.test(provider) || processProviderId !== undefined && provider !== processProviderId) {
       throw codexPortableUnavailable("Codex did not confirm the receiving workspace's active Provider.");
     }
     const staged = await stageCodexPortableRollout({ home: this.#profileDirectory, workspace: scope.workspaceRoot, bytes: input.bytes, provider,
@@ -4077,16 +4081,14 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     if (scope.remote || this.#ownedHostOptions?.transport?.command === undefined
       || versionFromUserAgent(scope.host.initializeResult?.userAgent) !== CODEX_APP_SERVER_VERSION) return scope;
     const smart = this.#smartRoutingApplied && context.runtimePolicy !== "review_read_only";
-    const managed = selection?.providerId !== undefined && selection.modelId !== undefined
-      && this.#managedProviders?.hasProvider(selection.providerId) === true;
-    if (!smart && !managed) return scope;
-    let processProviderId = smart ? SMART_PROCESS_PROVIDER : MANAGED_PROCESS_PROVIDER;
+    let processProviderId = this.#defaultTaskProviderProcess(selection, smart);
+    if (processProviderId === undefined) return scope;
     if (context.binding !== undefined) {
       const stored = await this.#readValidatedNativeThread(threadIdFromBinding(context.binding), context.target,
         "provision", context.signal, parseNativeReference(context.binding.opaqueRef).profileKey, scope);
       const previous = stored.processProviderId;
       const providerId = selection?.providerId;
-      const previousManaged = managed && !smart && providerId !== undefined && (previous === providerId
+      const previousManaged = !smart && providerId !== undefined && (previous === providerId
         || previous === nativeManagedChatProviderId(providerId));
       if (previous !== undefined && (previousManaged || smart && /^joko-smart-[0-9a-f]{32}$/u.test(previous))) {
         processProviderId = previous;
@@ -4095,7 +4097,15 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     return this.#providerProcessScope(scope, processProviderId, smart);
   }
 
-  async #providerProcessScope(scope: CodexReadScope, providerId: string, smart: boolean): Promise<CodexReadScope> {
+  #defaultTaskProviderProcess(selection: { readonly providerId?: string; readonly modelId?: string } | undefined, smart: boolean): string | undefined {
+    if (smart) return SMART_PROCESS_PROVIDER;
+    if (selection?.providerId !== undefined && selection.modelId !== undefined && this.#managedProviders?.hasProvider(selection.providerId)) {
+      return MANAGED_PROCESS_PROVIDER;
+    }
+    return undefined;
+  }
+
+  async #providerProcessScope(scope: CodexReadScope, providerId: string, smart: boolean): Promise<CodexReadScope & { readonly hostGeneration: number }> {
     scope.assertCurrent();
     const launch = this.#ownedHostOptions;
     if (launch?.transport?.command === undefined || scope.remote || !/^[A-Za-z0-9_.-]{1,128}$/u.test(providerId)) {
