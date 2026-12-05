@@ -36,6 +36,24 @@ describe("native exec-server effects and Source path mapping", () => {
     expect(input.argv[0]).toBe("/model/project/runtime α space/node.exe");
   });
 
+  it("restores the shell advertised at initialization before translating its script and reviewing it", () => {
+    const workspace = new ExecutorWorkspace({ workingDir: "/source/project",
+      remote: { pathStyle: "posix", home: "/source/home", temporary: "/source/tmp" },
+      aliases: [{ from: "/model/project", to: "/source/project" }, { from: "/model/project/additional/runtime-1", to: "/usr/bin" },
+        { from: "/model/project/additional/approved", to: "/source/approved notes" }] });
+    workspace.setVirtualRoot("/model/project");
+    const reply = { result: { environmentInfo: { shell: { name: "bash", path: "/usr/bin/bash" } } } };
+    const projected = mapExecServerResult(reply, workspace) as typeof reply;
+    expect(projected.result.environmentInfo.shell.path).toBe("/model/project/additional/runtime-1/bash");
+    const request = { cwd: "file:///model/project", argv: [projected.result.environmentInfo.shell.path,
+      "-c", 'cat "/model/project/additional/approved/day one.txt"'] };
+    const mapped = mapExecServerParams(request, workspace, "process/start", false);
+    const script = 'cat "/source/approved notes/day one.txt"';
+    expect(mapped).toMatchObject({ argv: ["/usr/bin/bash", "-c", script] });
+    expect(execServerActions("process/start", mapped, "/source/project", "posix"))
+      .toEqual([{ kind: "exec", cwd: "/source/project", command: script }]);
+  });
+
   it("rejects incomplete native file and capability requests before policy review", () => {
     expect(() => execServerActions("fs/readFile", {}, "/project", "posix")).toThrow("Missing native file path");
     expect(() => execServerActions("fs/copy", { sourcePath: "/project/readme.txt" }, "/project", "posix")).toThrow("Invalid native copy paths");

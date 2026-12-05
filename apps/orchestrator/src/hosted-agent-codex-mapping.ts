@@ -125,11 +125,16 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   if (method === 'capabilityRoots/discoverV1' && Array.isArray(result.roots)) {
     result.roots = result.roots.map(root => mapExecServerParams(root, workspace, undefined, false));
   }
-  if (systemShellArgv(result.argv, windowsAgent ? "win32" : "posix")) {
-    const [executable, flag, command] = result.argv;
-    result.argv = [workspace.mapAlias(executable), flag, workspace.mapCommand(command, "bash")];
-  } else if (Array.isArray(result.argv)) {
-    result.argv = result.argv.map(part => typeof part === 'string' ? workspace.mapAlias(part) : part);
+  if (Array.isArray(result.argv)) {
+    const argv = [...result.argv];
+    // The initialization reply projects the Source shell path through the same aliases as other paths.
+    if (typeof argv[0] === 'string') argv[0] = workspace.mapAlias(argv[0]);
+    if (systemShellArgv(argv, sourceUsesWindowsPaths(workspace) ? 'win32' : 'posix')) {
+      argv[2] = workspace.mapCommand(argv[2], 'bash');
+      result.argv = argv;
+    } else {
+      result.argv = argv.map((part, index) => index > 0 && typeof part === 'string' ? workspace.mapAlias(part) : part);
+    }
   }
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);

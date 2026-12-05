@@ -207,7 +207,7 @@ jobs:
         shell: bash
         run: |
           test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
