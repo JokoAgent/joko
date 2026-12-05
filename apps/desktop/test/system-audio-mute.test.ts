@@ -24,6 +24,19 @@ function fakeBackend(initialMuted: boolean): SystemAudioMuteBackend & {
 }
 
 describe("SystemAudioMuteGuard", () => {
+  it("retries the platform client after a transient load error", async () => {
+    let attempts = 0;
+    const backend = createSystemAudioMuteBackend("win32", async () => {
+      if (++attempts === 1) throw new Error("Temporary unavailable");
+      return fakeBackend(false);
+    });
+    await expect(backend.getMuted()).rejects.toThrow("Temporary unavailable");
+    await expect(backend.getMuted()).resolves.toBe(false);
+    await backend.setMuted(true);
+    await expect(backend.getMuted()).resolves.toBe(true);
+    expect(attempts).toBe(2);
+  });
+
   it("mutes for the first owner and restores the original unmuted state", async () => {
     const backend = fakeBackend(false);
     const guard = new SystemAudioMuteGuard<string>(backend);

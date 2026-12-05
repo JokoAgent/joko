@@ -23,6 +23,7 @@ export interface DedicatedHardwareMainActionRuntime<TWindow> {
   readonly cancelModel: (model: DedicatedHardwareModelId, reason: DedicatedHardwareCancellationReason) => void;
   readonly cancelAll: (reason: DedicatedHardwareCancellationReason) => void;
   readonly retireWindow: (window: TWindow) => void;
+  readonly retireSystemVoice: () => void;
 }
 
 /**
@@ -124,6 +125,10 @@ export function createDedicatedHardwareMainActionRuntime<TWindow>(options: {
     },
     retireWindow: (window) => {
       for (const cancellation of options.router.retireWindow(window)) dispatchCancellation(cancellation);
+      releaseUnheldSources();
+    },
+    retireSystemVoice: () => {
+      options.router.retireSystemVoice();
       releaseUnheldSources();
     }
   };

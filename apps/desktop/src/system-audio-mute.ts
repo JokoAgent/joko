@@ -21,7 +21,10 @@ export function createSystemAudioMuteBackend(
     });
   }
   let client: Promise<LoudnessClient> | undefined;
-  const requireClient = (): Promise<LoudnessClient> => client ??= loadClient();
+  const requireClient = (): Promise<LoudnessClient> => client ??= loadClient().catch(error => {
+    client = undefined;
+    throw error;
+  });
   return Object.freeze({
     supported: true,
     getMuted: async () => (await requireClient()).getMuted(),

@@ -214,11 +214,15 @@ describe("captured external text insertion", () => {
     expect(coordinator.busy()).toBe(false);
   });
 
-  it("remains unavailable when clipboard restoration cannot be proven", async () => {
+  it("reports failed restoration to the original caller and lets idle waiters and later insertions proceed", async () => {
     const state = clipboardHarness();
+    let restoredAvailable = false;
     const clipboard: ExternalClipboard = {
       ...state.clipboard,
-      clear: () => { throw new Error("clipboard unavailable"); }
+      write: data => {
+        if (!restoredAvailable && !data.html?.includes("joko-external-text-owner-v1")) throw new Error("clipboard unavailable");
+        state.clipboard.write(data);
+      }
     };
     const coordinator = new ExternalTextInsertionCoordinator();
 
@@ -231,15 +235,18 @@ describe("captured external text insertion", () => {
     expect(result.inserted).toBe(true);
     await expect(result.restored).rejects.toThrow("External clipboard restoration failed");
     expect(state.text()).toBe("private transcript");
-    expect(coordinator.busy()).toBe(true);
-    await expect(coordinator.waitForIdle()).rejects.toThrow("External clipboard restoration failed");
+    expect(coordinator.busy()).toBe(false);
+    await expect(coordinator.waitForIdle()).resolves.toBeUndefined();
 
+    restoredAvailable = true;
+    clipboard.writeText("new clipboard data");
     const later = await coordinator.insertCaptured("later transcript", {
       clipboard,
-      paste: async () => true
+      paste: async () => true,
+      delay: async () => undefined
     });
-    expect(later.inserted).toBe(false);
-    await expect(later.restored).rejects.toThrow("External clipboard restoration failed");
-    expect(state.text()).toBe("private transcript");
+    expect(later.inserted).toBe(true);
+    await expect(later.restored).resolves.toBeUndefined();
+    expect(state.text()).toBe("new clipboard data");
   });
 });
