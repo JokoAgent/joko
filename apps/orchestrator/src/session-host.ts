@@ -17494,7 +17494,7 @@ export class SessionHost {
               );
             } else {
               await this.finishSettledSession(sessionId, pendingAcceptance.settlement, run.descriptor.id,
-                pendingAcceptance.learningSettlement, pendingAcceptance.openPlanReview, pendingAcceptance.nativeReply);
+                pendingAcceptance.learningSettlement, pendingAcceptance.openPlanReview, pendingAcceptance.nativeReply, attemptId);
             }
           }
         } catch (error) {
@@ -18111,6 +18111,8 @@ export class SessionHost {
         const learningTurn = this.#partnerLearningEmissions.get(payload);
         const streamingDelta = payload.type === "text_delta" || payload.type === "thinking_delta";
         if (this.#disposed) return Promise.resolve();
+        if ((payload.type === "done" || payload.type === "retry") && runId !== undefined && attemptId !== undefined
+          && !this.isActiveRunAttempt(sessionId, runId, attemptId)) return Promise.resolve();
         const originalOwner = this.backendInstanceContextOwner(
           sessionId,
           backendInstanceGeneration,
@@ -18329,6 +18331,7 @@ export class SessionHost {
             void this.drain(sessionId);
           }
           if (payload.type === "done") {
+            if (runId !== undefined && attemptId !== undefined && !this.isActiveRunAttempt(sessionId, runId, attemptId)) return;
             const nativeReply = metadata?.fields["nativeReply"];
             const kind = this.#store.getBackend(target.backendId).descriptor.adapterKind;
             const supported = kind === "pi" && metadata?.namespace === "pi" || kind === "claude-agent-sdk-stdio" && metadata?.namespace === "claude-code";
@@ -18339,7 +18342,7 @@ export class SessionHost {
             openCompletedPlanReview = undefined;
             const pendingAcceptance = runId === undefined ? undefined : this.#pendingDispatchAcceptances.get(runId);
             if (pendingAcceptance === undefined) {
-              await this.finishSettledSession(sessionId, payload.outcome, runId, learningTurn, openPlanReview, reply);
+              await this.finishSettledSession(sessionId, payload.outcome, runId, learningTurn, openPlanReview, reply, attemptId);
             } else {
               pendingAcceptance.settlement ??= payload.outcome;
               pendingAcceptance.nativeReply ??= reply;
@@ -18349,7 +18352,8 @@ export class SessionHost {
           }
           else if (payload.type === "retry" && !isTerminalRetryState(payload.state) && runId !== undefined) {
             const current = this.#store.getRun(runId);
-            if (current.descriptor.state === "running" || current.descriptor.state === "waiting") {
+            if ((current.descriptor.state === "running" || current.descriptor.state === "waiting")
+              && (attemptId === undefined || current.descriptor.activeAttemptId === attemptId)) {
               this.#store.updateRunState({ runId, state: "retrying", traceId: `retry:${runId}`, operationId });
             }
           } else if (payload.type === "retry" && payload.state === "succeeded" && codexRetryProgressKind(payload.error?.code)
@@ -19420,8 +19424,18 @@ export class SessionHost {
     settledRunId?: string,
     learningTurn?: PartnerLearningTurnRecord,
     openPlanReview?: () => void,
-    nativeReply?: SilentStopObservation | "visible"
+    nativeReply?: SilentStopObservation | "visible",
+    settlementAttemptId?: string
   ): Promise<void> {
+    const owner = this.#store.getSession(sessionId).descriptor;
+    const backendGeneration = this.#store.getBackend(owner.backendId).descriptor.instanceGeneration;
+    const settlementCurrent = () => {
+      const current = this.#store.findSession(sessionId)?.descriptor;
+      return !this.#disposed && current?.backendId === owner.backendId && current.binding.generation === owner.binding.generation
+        && this.#store.getBackend(owner.backendId).descriptor.instanceGeneration === backendGeneration
+        && (settledRunId === undefined || settlementAttemptId === undefined || this.isActiveRunAttempt(sessionId, settledRunId, settlementAttemptId));
+    };
+    if (!settlementCurrent()) return;
     this.clearRunSilenceWatchdog(sessionId);
     this.#providerGroups?.service.turnSettled(sessionId, outcome === "completed");
     this.#providerGroups?.reporter.leasesChanged();
@@ -19433,16 +19447,19 @@ export class SessionHost {
     await this.synchronizeNativeHistory(sessionId, {}, outcome === "aborted" && settledRunId !== undefined
       ? { interruptedRunId: settledRunId } : undefined)
       .catch((error: unknown) => this.recordFailure("native_history_settled_sync", error));
+    if (!settlementCurrent()) return;
     const terminalUsageObserved = await this.refreshRuntimeUsage(sessionId, true, settledRunId)
       .catch((error: unknown) => {
         this.recordFailure("runtime_usage_settled_sync", error);
         return false;
       });
+    if (!settlementCurrent()) return;
     const active = this.#active.get(sessionId);
     if (active !== undefined) {
       await this.refreshRuntimeCommands(sessionId, active)
         .catch((error: unknown) => this.recordFailure("runtime_commands_settled_sync", error));
     }
+    if (!settlementCurrent()) return;
     const runs = listAllRuns(this.#store, { sessionId, activeOnly: true })
       .filter((run) => run.descriptor.state !== "queued" && run.descriptor.state !== "dispatch_unknown")
       .filter((run) => settledRunId === undefined || run.descriptor.id === settledRunId);
@@ -19455,6 +19472,9 @@ export class SessionHost {
       const silent = outcome === "completed" && empty && openPlanReview === undefined
         && run.descriptor.id === settledRunId && run.descriptor.activeAttemptId
         ? await this.prepareSilentStop(sessionId, empty, run.descriptor.activeAttemptId) : undefined;
+      if (!settlementCurrent()) return;
+      const latestRun = this.#store.findRun(run.descriptor.id)?.descriptor;
+      if (!latestRun || latestRun.endedAt !== undefined || latestRun.activeAttemptId !== run.descriptor.activeAttemptId) continue;
       if (empty) {
         this.#silentStop.forget(sessionId, empty);
         if (this.#disposed || this.#store.getRun(run.descriptor.id).descriptor.endedAt !== undefined) continue;
@@ -19501,7 +19521,7 @@ export class SessionHost {
         } catch (reason) {
           this.recordFailure("silent-stop-admission", reason);
           this.recordSilentStopFailure(sessionId, run.descriptor.id, run.descriptor.activeAttemptId!, "The automatic continuation could not be admitted.");
-          return this.finishSettledSession(sessionId, "failed", run.descriptor.id, learningTurn);
+          return this.finishSettledSession(sessionId, "failed", run.descriptor.id, learningTurn, undefined, undefined, settlementAttemptId);
         }
       } else if (planReviewSettlesWithRun) {
         // Subscribers see the completed source and its pending review together.
@@ -19511,7 +19531,7 @@ export class SessionHost {
           openPlanReview();
           settleInput(store);
         });
-      } else this.#store.updateRunState(runUpdate);
+      } else this.#store.transaction((store) => { store.updateRunState(runUpdate); settleInput(store); });
       if (run.descriptor.source === "schedule") {
         this.#store.finalizeScheduleRunUsage(
           run.descriptor.id,
@@ -19524,7 +19544,6 @@ export class SessionHost {
         this.#store.deleteSetting("session", sessionId, `provider.group-error:${run.descriptor.id}`);
         if (this.#providerGroupWaits.get(sessionId)?.runId === run.descriptor.id) this.#cancelProviderGroupWait(sessionId);
       }
-      if (!silent?.admit && !planReviewSettlesWithRun) settleInput(this.#store);
       await this.restoreTurnOverrideLease(run.descriptor.id);
       if (this.#workspaceCapture !== undefined) {
         const session = this.#store.getSession(sessionId);
@@ -21070,6 +21089,13 @@ export class SessionHost {
     attemptId?: string
   ): boolean {
     return this.backendInstanceContextOwner(sessionId, expected, runId, attemptId) !== undefined;
+  }
+
+  private isActiveRunAttempt(sessionId: string, runId: string, attemptId: string): boolean {
+    const run = this.#store.findRun(runId)?.descriptor;
+    if (run?.sessionId !== sessionId || run.activeAttemptId !== attemptId || run.endedAt !== undefined) return false;
+    const attempt = this.#store.getAttempt(attemptId).descriptor;
+    return attempt.runId === runId && attempt.endedAt === undefined;
   }
 
   private backendInstanceContextOwner(sessionId: string, expected: number, runId?: string, attemptId?: string): StoredSession | undefined {
