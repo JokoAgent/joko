@@ -95,6 +95,35 @@ it("retires a late issuance when the original media authorization changes before
   expect(String(fetcher.mock.calls[1]?.[0])).toMatch(/\/revoke$/u);
 });
 
+it("keeps issuance shared when the first viewer request is cancelled", async () => {
+  let issue!: (response: Response) => void;
+  const issuing = new Promise<Response>(resolve => { issue = resolve; });
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async url => String(url).endsWith("/revoke")
+    ? new Response(null, { status: 204 }) : issuing);
+  const f = await fixture(fetcher), caller = new AbortController();
+  const first = f.provider.getConfiguration({ ...input(), signal: caller.signal });
+  const cancelled = expect(first).rejects.toMatchObject({ name: "AbortError" });
+  const second = f.provider.getConfiguration(input());
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  caller.abort();
+  await cancelled;
+  issue(Response.json(material, { status: 201 }));
+  expect((await second)[0]?.credential).toBe("short-lived-password");
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it("settles exact Cloudflare cleanup after the issued credential expires", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json(material, { status: 201 }));
+  const f = await fixture(fetcher), request = input();
+  await f.provider.getConfiguration(request);
+  vi.setSystemTime(Date.now() + 601_000);
+  await f.provider.releaseConfiguration(request.leaseId);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(f.credentials.list({ providerId: "cloudflare.turn" })).toHaveLength(0);
+  expect(f.store.listSettingsByKeyPrefix("service", "orchestrator", "runtime.linkspan.turn.")[0]?.value).toMatchObject({ state: "closed" });
+});
+
 it("does not relabel a definite provider rejection as an unknown external effect", async () => {
   const f = await fixture(vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 403 })));
   expect((await f.provider.getConfiguration(input()))[0]?.credential).toBeUndefined();

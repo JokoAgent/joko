@@ -87,6 +87,7 @@ export interface RemoteDesktopIceConfigurationProvider {
     readonly targetDeviceId: string;
     readonly leaseId: string;
     readonly signal: AbortSignal;
+    readonly lifetimeSignal?: AbortSignal;
     /** Revalidate the original lease immediately before external effects and adoption. */
     readonly assertCurrent?: () => void;
   }): Promise<readonly contract.RemoteDesktopIceServer[]>;
@@ -553,6 +554,12 @@ export class RemoteDesktopCoordinator {
         this.#assertOpen();
         authority.assertCurrent(["remote_desktop"]);
       }
+    } catch (error) {
+      if (retainUntilActualStop && isConfirmedDesktopRetirement(error)) {
+        this.#forget(state);
+        if (!input.lockScreen) return;
+      }
+      throw error;
     } finally {
       state.displayStopPending = false;
       routeSubscription?.dispose();
@@ -676,6 +683,7 @@ export class RemoteDesktopCoordinator {
         targetDeviceId: identity.targetDeviceId,
         leaseId,
         signal: AbortSignal.any([signal, state.mediaAbort.signal]),
+        lifetimeSignal: state.mediaAbort.signal,
         assertCurrent: () => this.#revalidateLeaseCompletion(state, connection, identity, authority)
       }));
     validateIceServers(servers, this.#now());
@@ -841,6 +849,7 @@ export class RemoteDesktopCoordinator {
     }
     const authority = this.#capture(connection, identity);
     state.displayModePending = true;
+    clearTimeout(state.timer);
     state.displayRevision += 1;
     this.#stopPresentationPolling(state);
     let retainPending = false;
@@ -872,7 +881,6 @@ export class RemoteDesktopCoordinator {
           controlGeneration: value.lease.controlGeneration
         }));
         state.expiresAt = this.#now() + REMOTE_DESKTOP_LEASE_MS;
-        clearTimeout(state.timer); state.timer = this.#leaseTimer(state);
       } else {
         if (value.lease !== undefined) throw invalidTargetResponse();
         this.#forget(state);
@@ -883,12 +891,12 @@ export class RemoteDesktopCoordinator {
         if (state.viewerDisplayActive && this.#leases.get(state.leaseId) === state) {
           retainPending = true;
           state.displayOutcomeUnknown = true;
-          clearTimeout(state.timer);
+          this.#scheduleDisplayRetirement(state);
         } else this.#forget(state);
       }
       throw error;
     } finally {
-      if (!retainPending) state.displayModePending = false;
+      if (!retainPending) this.#resumeDisplayLeaseTimer(state);
     }
   }
 
@@ -936,6 +944,7 @@ export class RemoteDesktopCoordinator {
       input.controlGeneration, contract.RemoteDesktopFailureReason.LEASE_EXPIRED);
     const authority = this.#capture(connection, identity);
     state.displayModePending = true;
+    clearTimeout(state.timer);
     state.displayRevision += 1;
     const revision = state.displayRevision;
     this.#stopPresentationPolling(state);
@@ -957,20 +966,19 @@ export class RemoteDesktopCoordinator {
         controlling: value.lease.controlling, controlGeneration: value.lease.controlGeneration
       }));
       state.expiresAt = this.#now() + REMOTE_DESKTOP_LEASE_MS;
-      clearTimeout(state.timer); state.timer = this.#leaseTimer(state);
       return value;
     } catch (error) {
-      this.#revalidateLeaseCompletion(state, connection, identity, authority);
       outcomeUnknown = displayModeFailureRequiresRetirement(error);
       if (outcomeUnknown && this.#leases.get(state.leaseId) === state) {
         state.displayOutcomeUnknown = true;
-        clearTimeout(state.timer);
+        this.#scheduleDisplayRetirement(state);
       }
+      this.#revalidateLeaseCompletion(state, connection, identity, authority);
       throw error;
     } finally {
       // An accepted write without an actual result cannot make old coordinates
       // reusable. Keep the same occurrence for explicit stop and target cleanup.
-      if (!outcomeUnknown) state.displayModePending = false;
+      if (!outcomeUnknown) this.#resumeDisplayLeaseTimer(state);
     }
   }
 
@@ -1234,7 +1242,7 @@ export class RemoteDesktopCoordinator {
     validateIdentifier(leaseId, "lease_id");
     const state = this.#leases.get(leaseId);
     if (state === undefined) throw leaseFailure(contract.RemoteDesktopFailureReason.STOPPED);
-    if (!state.displayOutcomeUnknown && state.expiresAt <= this.#now()) {
+    if (!state.displayModePending && state.expiresAt <= this.#now()) {
       this.#rememberExpiredResume(state);
       this.#forget(state);
       void this.#bestEffortStop(state);
@@ -1306,6 +1314,32 @@ export class RemoteDesktopCoordinator {
     }, Math.max(1, state.expiresAt - this.#now()));
     timer.unref?.();
     return timer;
+  }
+
+  #resumeDisplayLeaseTimer(state: RemoteDesktopLeaseState): void {
+    state.displayModePending = false;
+    if (this.#leases.get(state.leaseId) === state) {
+      clearTimeout(state.timer);
+      state.timer = this.#leaseTimer(state);
+    }
+  }
+
+  #scheduleDisplayRetirement(state: RemoteDesktopLeaseState): void {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => { void this.#retireUncertainDisplay(state); }, REMOTE_DESKTOP_LEASE_MS);
+    state.timer.unref?.();
+  }
+
+  async #retireUncertainDisplay(state: RemoteDesktopLeaseState): Promise<void> {
+    if (this.#leases.get(state.leaseId) !== state) return;
+    if (state.displayStopPending) { this.#scheduleDisplayRetirement(state); return; }
+    state.displayStopPending = true;
+    try {
+      await state.stopCapturedLease(state.leaseId, AbortSignal.timeout(2_000));
+      this.#forget(state);
+    } catch {
+      if (this.#leases.get(state.leaseId) === state) this.#scheduleDisplayRetirement(state);
+    } finally { state.displayStopPending = false; }
   }
 
   #forget(state: RemoteDesktopLeaseState): void {
@@ -1581,7 +1615,7 @@ export class RemoteDesktopCoordinator {
     authority: DevicePeerAuthority
   ): void {
     this.#assertOpen();
-    if (state.expiresAt <= this.#now()) {
+    if (!state.displayModePending && state.expiresAt <= this.#now()) {
       if (this.#leases.get(state.leaseId) === state) {
         this.#rememberExpiredResume(state);
         this.#forget(state);
@@ -2207,4 +2241,9 @@ function displayModeFailureRequiresRetirement(error: unknown): boolean {
     && error.detail?.reason !== contract.RemoteDesktopFailureReason.DISPLAY_MODE_MISSING
     && error.detail?.reason !== contract.RemoteDesktopFailureReason.DISPLAY_BUSY
     && error.detail?.reason !== contract.RemoteDesktopFailureReason.VIEW_ONLY;
+}
+
+function isConfirmedDesktopRetirement(error: unknown): boolean {
+  return error instanceof RemoteDesktopCoordinatorError && !(error instanceof RemoteDesktopOutcomeUnknownError)
+    && (error.detail?.reason === contract.RemoteDesktopFailureReason.STOPPED || error.detail?.reason === contract.RemoteDesktopFailureReason.LEASE_EXPIRED);
 }

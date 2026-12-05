@@ -947,10 +947,27 @@ describe("RemoteDesktopCoordinator", () => {
       await expect(coordinator.stop(connection, identity, exit, signal)).rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.DISPLAY_RESTORE_UNAVAILABLE } });
       await expect(start(coordinator)).rejects.toMatchObject({ detail: { reason: contract.RemoteDesktopFailureReason.DISPLAY_BUSY } });
       stopFails = false;
+      if (action === "setRemoteDesktopViewerDisplay") {
+        fake.dispatchHandler = async (authority, request) => request.action === "stopRemoteDesktop"
+          ? failedRemoteDesktop(contract.RemoteDesktopFailureReason.STOPPED) : previous(authority, request);
+      }
       await coordinator.stop(connection, identity, exit, signal);
       await expect(start(coordinator)).resolves.toMatchObject({ leaseId: lease.leaseId });
       expect(fake.actions().filter(value => value === action)).toHaveLength(1);
     });
+
+  it("retries the original display stop after losing the viewer's retirement request", async () => {
+    vi.useFakeTimers();
+    const fake = new FakeDevicePeerOwner(), coordinator = fakeCoordinator(fake).coordinator;
+    const lease = await start(coordinator), previous = fake.dispatchHandler;
+    fake.dispatchHandler = async (authority, input) => input.action === "setRemoteDesktopViewerDisplay"
+      ? { ...completed(undefined), outcome: "outcome_unknown", errorCode: "receipt_lost" } : previous(authority, input);
+    await expect(coordinator.setViewerDisplay(connection, identity, { leaseId: lease.leaseId, controlGeneration: lease.controlGeneration,
+      width: 800, height: 1200 }, signal)).rejects.toMatchObject({ code: "aborted" });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(fake.actions().filter(action => action === "stopRemoteDesktop")).toHaveLength(1);
+    await expect(start(coordinator)).resolves.toMatchObject({ leaseId: lease.leaseId });
+  });
 
   it("adopts a temporary physical mode on the same lease with actual geometry and a fresh control generation", async () => {
     const fake = new FakeDevicePeerOwner(), coordinator = fakeCoordinator(fake).coordinator;
