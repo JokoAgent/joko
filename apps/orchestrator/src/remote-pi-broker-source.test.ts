@@ -1245,6 +1245,43 @@ process.stdout.write(JSON.stringify({stale,route,reservation,headers:request.sli
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it("restores the original Pi relay descriptor if its owner metadata cannot be published", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-relay-publication-")), source = join(root, "publication.mjs");
+    const harness = REMOTE_PI_BROKER_SOURCE.replace("main().catch(() => process.exit(1));", String.raw`
+const working = await realpath(dirname(process.argv[1]));
+const descriptorPath = join(working, "relay.json");
+const metadataPath = join(working, "metadata.json");
+const session = { childGeneration: 1, relayPort: 9000 };
+const relay = (port, name) => ({ port, descriptorPath, descriptor: { endpoint: "http://127.0.0.1:" + port + "/internal/mcp", name } });
+session.relayTarget = await prepareRelay(session, relay(9001, "original"));
+const original = await privateRegularFile(descriptorPath, 4096);
+await mkdir(metadataPath, { mode: 0o700 });
+let rejected = false;
+try {
+  await configureRelay(session, relay(9002, "replacement"), async target => {
+    await atomicJson(metadataPath, { port: target.port });
+    session.relayTarget = target;
+  });
+} catch { rejected = true; }
+const restored = (await privateRegularFile(descriptorPath, 4096)).equals(original);
+const originalTarget = session.relayTarget?.port;
+await configureRelay(session, relay(9002, "replacement"), async target => {
+  await atomicJson(join(working, "new-metadata.json"), { port: target.port });
+  session.relayTarget = target;
+});
+const remainingFiles = await readdir(working);
+process.stdout.write(JSON.stringify({ rejected, restored, originalTarget, currentTarget: session.relayTarget?.port,
+  leakedTemporary: remainingFiles.some(name => name.endsWith(".tmp")) }));
+`);
+    try {
+      await writeFile(source, harness, { mode: 0o600 });
+      const result = spawnSync(process.execPath, [source], { encoding: "utf8", timeout: 10_000, windowsHide: true });
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ rejected: true, restored: true, originalTarget: 9001, currentTarget: 9002, leakedTemporary: false });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it.runIf(process.platform === "win32")("queries exact Windows identities without module auto-loading", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-broker-query-"));
     const sourcePath = join(root, "query.mjs");

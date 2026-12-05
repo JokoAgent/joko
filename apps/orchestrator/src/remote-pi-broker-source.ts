@@ -127,10 +127,18 @@ async function secureDirectory(path) {
   return canonical;
 }
 async function atomicJson(path, value) {
+  await atomicFile(path, JSON.stringify(value));
+}
+async function atomicFile(path, content) {
   const temporary = path + "." + randomUUID() + ".tmp";
-  await writeFile(temporary, JSON.stringify(value), { mode: 0o600, flag: "wx" });
-  if (process.platform !== "win32") await chmod(temporary, 0o600);
-  await rename(temporary, path);
+  const file = await open(temporary, "wx", 0o600);
+  try {
+    try { await file.writeFile(content); } finally { await file.close(); }
+    if (process.platform !== "win32") await chmod(temporary, 0o600);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
 }
 async function acquireProcessLock(lockPath, value) {
   await privateDirectory(dirname(lockPath));
@@ -3327,7 +3335,7 @@ function relayConnection(session, incoming, connections) {
     upstream?.destroy();
   });
 }
-async function prepareRelay(session, relay) {
+async function prepareRelay(session, relay, write = atomicJson) {
   if (!relay) return undefined;
   const descriptor = structuredClone(relay.descriptor);
   const endpoint = new URL(String(descriptor.endpoint || ""));
@@ -3354,7 +3362,7 @@ async function prepareRelay(session, relay) {
         || modelEndpoint.search || modelEndpoint.hash || provider.apiKey !== "$JOKO_PI_MCP_TOKEN" || provider.authHeader !== true) fail();
       modelEndpoint.port = String(session.relayPort); provider.baseUrl = modelEndpoint.toString();
     }
-    await atomicJson(modelsPath, models);
+    await write(modelsPath, models);
   }
   if (descriptor.nativeAuthLease !== undefined) {
     if (!descriptor.nativeAuthLease || typeof descriptor.nativeAuthLease !== "object" || Array.isArray(descriptor.nativeAuthLease)) fail();
@@ -3372,8 +3380,41 @@ async function prepareRelay(session, relay) {
   }
   await mkdir(dirname(relay.descriptorPath), { recursive: true, mode: 0o700 });
   await privateDirectory(dirname(relay.descriptorPath));
-  await atomicJson(relay.descriptorPath, descriptor);
+  await write(relay.descriptorPath, descriptor);
   return { host, port: relay.port };
+}
+async function writeRelayChange(changes, path, value) {
+  await privateDirectory(dirname(path));
+  const previous = await privateRegularFile(path, 16 * 1024 * 1024).catch(error => {
+    if (error?.code === "ENOENT") return undefined;
+    throw error;
+  });
+  const current = Buffer.from(JSON.stringify(value));
+  if (previous?.equals(current)) return;
+  await atomicFile(path, current);
+  changes.push({ path, previous, current });
+}
+async function restoreRelayChanges(changes) {
+  let restored = true;
+  for (const { path, previous, current } of changes.reverse()) {
+    try {
+      await privateDirectory(dirname(path));
+      if (!(await privateRegularFile(path, 16 * 1024 * 1024)).equals(current)) { restored = false; continue; }
+      if (previous === undefined) await rm(path);
+      else await atomicFile(path, previous);
+    } catch { restored = false; }
+  }
+  return restored;
+}
+async function configureRelay(session, relay, commit) {
+  const changes = [];
+  try {
+    const target = await prepareRelay(session, relay, (path, value) => writeRelayChange(changes, path, value));
+    await commit(target);
+  } catch (error) {
+    if (!(await restoreRelayChanges(changes))) session.relayTarget = undefined;
+    throw error;
+  }
 }
 function appendOutput(session, type, content) {
   const sequence = ++session.outputSequence;
@@ -4153,37 +4194,39 @@ async function runSessionOwner(root, request, ownerIdentity) {
                 for (const connection of relayConnections) connection.destroy();
                 await session.inputTail;
                 const outputHighWater = session.outputSequence;
-                const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
-                const values = {
-                  targetId: nextAuthority.targetId,
-                  routeIdentity: nextAuthority.routeIdentity,
-                  recoveryIdentity: nextAuthority.recoveryIdentity,
-                  spawnIdentity: nextAuthority.spawnIdentity,
-                  runtimeGeneration: nextAuthority.runtimeGeneration,
-                  compatibilityHash: nextAuthority.compatibilityHash,
-                  epoch: session.authorityEpoch + 1,
-                  issuedAt: Date.now()
-                };
-                const nextEnvelope = currentAuthority(session, values);
-                const nextCommittedAuthority = verification.source === "provisional" ? currentAuthority(session) : session.committedAuthority;
-                await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));
-                recoveryOutputHighWater = outputHighWater;
-                session.discardStdoutUntilLf = !session.stdoutAtLineBoundary;
-                session.currentBearer = nextBearer;
-                session.currentNativeAuthReservationToken = nextNativeAuthReservationToken;
-                session.relayTarget = relayTarget;
-                session.authority = { ...nextAuthority, recovery: undefined };
-                session.authorityEpoch = values.epoch;
-                session.authorityIssuedAt = values.issuedAt;
-                session.committedAuthority = nextCommittedAuthority;
+                await configureRelay(session, normalizeRelay(value.relay, session.runtimeRoot), async relayTarget => {
+                  const values = {
+                    targetId: nextAuthority.targetId,
+                    routeIdentity: nextAuthority.routeIdentity,
+                    recoveryIdentity: nextAuthority.recoveryIdentity,
+                    spawnIdentity: nextAuthority.spawnIdentity,
+                    runtimeGeneration: nextAuthority.runtimeGeneration,
+                    compatibilityHash: nextAuthority.compatibilityHash,
+                    epoch: session.authorityEpoch + 1,
+                    issuedAt: Date.now()
+                  };
+                  const nextEnvelope = currentAuthority(session, values);
+                  const nextCommittedAuthority = verification.source === "provisional" ? currentAuthority(session) : session.committedAuthority;
+                  await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));
+                  recoveryOutputHighWater = outputHighWater;
+                  session.discardStdoutUntilLf = !session.stdoutAtLineBoundary;
+                  session.currentBearer = nextBearer;
+                  session.currentNativeAuthReservationToken = nextNativeAuthReservationToken;
+                  session.relayTarget = relayTarget;
+                  session.authority = { ...nextAuthority, recovery: undefined };
+                  session.authorityEpoch = values.epoch;
+                  session.authorityIssuedAt = values.issuedAt;
+                  session.committedAuthority = nextCommittedAuthority;
+                });
               } finally {
                 session.rotating = false;
               }
             }
           } else {
-            const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
-            session.relayTarget = relayTarget;
-            await session.inputTail;
+            await configureRelay(session, normalizeRelay(value.relay, session.runtimeRoot), async relayTarget => {
+              await session.inputTail;
+              session.relayTarget = relayTarget;
+            });
           }
           if (nextCursor > session.outputAcknowledged) acknowledgeOutput(session, nextCursor);
           const authority = currentAuthority(session);
