@@ -5,7 +5,7 @@ import JSON5 from 'json5';
 import { redactEnvironmentValues } from './process.js';
 import yaml from 'js-yaml';
 import { parse as parseEnv } from 'dotenv';
-import { createImportBudget, fingerprint, optionalText, readImportFile, readImportTree, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
+import { createImportBudget, fingerprint, inside, optionalText, readImportFile, readImportTree, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import { discoverImportSkills } from './skills.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
@@ -26,6 +26,12 @@ async function directories(folder: string): Promise<string[]> {
 
 function sourcePath(home: string, value: string, relativeTo: string): string {
   return value === '~' ? home : value.startsWith('~/') ? path.join(home, value.slice(2)) : path.resolve(relativeTo, value);
+}
+
+function importFileRoot(file: string, roots: readonly string[]): string {
+  const root = roots.find(candidate => inside(candidate, file));
+  if (root === undefined) throw new AgentImportError('SOURCE_LINK_OUTSIDE_FOLDER');
+  return root;
 }
 
 async function config(root: string, file: string, budget = createImportBudget(), ancestors: string[] = [], readText = optionalText, cache?: Map<string, Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -242,7 +248,7 @@ async function nativeBots(source: ImportSource, values: Record<string, unknown>,
           const tokenFile = string(settings.tokenFile).trim();
           if (tokenFile) {
             const file = sourcePath(deps.home, tokenFile, source.root);
-            token = resolvedBotToken(await readText(path.dirname(file), file, budget), env);
+            token = resolvedBotToken(await readText(importFileRoot(file, [source.root]), file, budget), env);
           }
           if (!token) token = resolvedBotToken(settings.botToken, env);
           if (token) break;
@@ -365,7 +371,7 @@ async function connections(items: ImportItem[], source: ImportSource, values: Re
     const references = [...token.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(match => match[1]!);
     if (!token && typeof settings.tokenFile === 'string') {
       const file = sourcePath(deps.home, settings.tokenFile, source.root);
-      token = (await readText(path.dirname(file), file, budget))?.trim() ?? '';
+      token = (await readText(importFileRoot(file, [source.root]), file, budget))?.trim() ?? '';
     }
     if (token) items.push({ view: { id: entryId('telegram', account), name: `Telegram · ${account}`, category: 'connections', selected: true, dependsOn: references.map(key => entryId('env', key)) }, envDependencies: { names: references, entries: [] }, credential: { format: 'telegram', value: { token, account } } });
   }
@@ -485,14 +491,21 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
     const defaultAgent = (rows.find(row => row.default === true) ?? rows[0])?.id === source.agentId;
     const storeKey = sourcePath(deps.home, string(object(values.cron).store) || path.join(source.root, 'cron', 'jobs.json'), source.root);
     const database = path.join(source.root, 'state', 'openclaw.sqlite');
-    try {
-      await fs.access(database);
-      // If the current DB is unreadable, do not fall back to a stale JSON backup.
-      jobs = await deps.readCronDatabase({ database, storeKey, agentId: source.agentId, defaultAgent });
+    const cronRoot = importFileRoot(storeKey, [source.root, workspace]);
+    const databaseInfo = await fs.lstat(database).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (databaseInfo !== undefined) {
+      if (!databaseInfo.isFile()) throw new AgentImportError('SOURCE_LINK_OUTSIDE_FOLDER');
+      const root = await fs.realpath(source.root);
+      const nativeDatabase = await fs.realpath(database);
+      if (!inside(root, nativeDatabase)) throw new AgentImportError('SOURCE_LINK_OUTSIDE_FOLDER');
+      deps.assertOwner();
+      jobs = await deps.readCronDatabase({ database: nativeDatabase, storeKey, agentId: source.agentId, defaultAgent });
       budget.reserve(Buffer.byteLength(JSON.stringify(jobs)));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      const raw = await optionalText(path.dirname(storeKey), storeKey, budget);
+    } else {
+      const raw = await optionalText(cronRoot, storeKey, budget);
       let data: Record<string, unknown>;
       try { data = object(raw ? JSON.parse(raw) : {}); } catch { throw new AgentImportError('SOURCE_AUTOMATIONS_INVALID'); }
       jobs = (Array.isArray(data.jobs) ? data.jobs : []).map(object).filter(job => (job.agentId ?? (defaultAgent ? source.agentId : undefined)) === source.agentId);
@@ -521,11 +534,11 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
   const avatar = string(object(row.identity).avatar) || string(row.avatar) || /^\s*[-*]?\s*\*{0,2}Avatar\*{0,2}:\s*(.+)$/im.exec(identity)?.[1]?.trim() || '';
   let avatarImageBase64: string | undefined;
   if (/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(avatar) && avatar.length < 2_000_000) avatarImageBase64 = avatar.split(',')[1];
-  else if (avatar && !/^[a-z][a-z0-9+.-]*:/i.test(avatar)) {
+  else if (avatar && !/^[a-z][a-z0-9+.-]*:/i.test(avatar) && /\.(png|jpe?g|webp)$/i.test(avatar)) {
     const file = sourcePath(deps.home, avatar, workspace);
     try {
-      const bytes = (await readImportFile(path.dirname(file), file, budget)).bytes;
-      if (bytes.length < 1_500_000 && (/\.(png|jpe?g|webp)$/i.test(file))) avatarImageBase64 = bytes.toString('base64');
+      const bytes = (await readImportFile(importFileRoot(file, [workspace, source.root]), file, budget)).bytes;
+      if (bytes.length < 1_500_000) avatarImageBase64 = bytes.toString('base64');
     } catch (error) {
       if (error instanceof AgentImportError && error.code === 'SOURCE_SNAPSHOT_TOO_LARGE') throw error;
       // A stale source portrait falls back to the existing portrait picker.
