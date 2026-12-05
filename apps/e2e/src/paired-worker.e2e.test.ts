@@ -325,11 +325,14 @@ async function waitForNativeReport(fixture: RealPiSystemFixture, operator: Paire
 it("moves the same paired Worker to the execution owner's selected model computer after restart", { timeout: 240_000 }, async (context) => {
   const startedAt = performance.now();
   let phase = "start the Lead service", failedPhase: string | undefined;
-  context.onTestFailed(() => console.error("[paired-worker-migration]", { phase, failedPhase, elapsedMs: Math.round(performance.now() - startedAt) }));
+  const errors: unknown[] = [];
+  context.onTestFailed(() => console.error("[paired-worker-migration]", {
+    phase, failedPhase, elapsedMs: Math.round(performance.now() - startedAt),
+    errors: errors.map(error => error instanceof Error ? error.message : String(error))
+  }));
   const lead = await RealPiSystemFixture.start({ enableInternalServer: true });
   let execution: RealPiSystemFixture | undefined, physical: Awaited<ReturnType<typeof startPairedWorkerService>> | undefined;
   let bridge: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined;
-  const errors: unknown[] = [];
   let ownedSessionId: string | undefined;
   try {
     phase = "start the execution service";
@@ -457,18 +460,23 @@ it("moves the same paired Worker to the execution owner's selected model compute
     expect(store.getQueueItem(queued.lastQueueItemId).state).toBe("accepted");
     expect(store.getSession(sessionId).descriptor.binding).toEqual(adopted.binding);
     expect(execution.providerRequests).toHaveLength(0); expect(await modelNode.count()).toBe(requests);
-    phase = "settle the accepted assignment after the owner's selection";
-    await selectLocal(operator);
     const control = async () => (await operator.clients.queue.getQueueControl({ sessionId })).queueControl!;
-    for (const command of [pauseQueueMutation, resumeQueueMutation]) {
-      const result = await submit(operator.clients.operation, operator.connectionId, command(await control()));
-      expect(result.state, result.error?.message).toBe(contract.OperationState.SUCCEEDED);
-    }
+    phase = "hold the accepted assignment during the replacement selection";
+    const held = await submit(operator.clients.operation, operator.connectionId, pauseQueueMutation(await control()));
+    expect(held.state, held.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    phase = "select the original local Backend as the current Worker owner";
+    await selectLocal(operator);
+    phase = "resume the same accepted assignment";
+    const resumed = await submit(operator.clients.operation, operator.connectionId, resumeQueueMutation(await control()));
+    expect(resumed.state, resumed.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    phase = "settle and report the same accepted assignment";
     await waitFor(async () => {
       const current = store.getQueueItem(queued.lastQueueItemId);
-      if (current.state === "failed") throw new Error(JSON.stringify(store.getRun(current.runId).descriptor.error));
-      if (current.state === "completed") return lead.application.store.listQueueItems({ sessionId: leadId }).find(row => row.body.text.includes(REAL_PI_RESPONSE_TEXT));
-    }, Boolean, "the same accepted assignment's native settlement after a fresh owner selection", 40_000);
+      const run = store.getRun(current.runId).descriptor;
+      if (current.state === "failed") throw new Error(JSON.stringify(run.error));
+      const reported = lead.application.store.listQueueItems({ sessionId: leadId }).some(row => row.body.text.includes(REAL_PI_RESPONSE_TEXT));
+      return { queue: current.state, run: run.state, reported, localRequests: execution!.providerRequests.length };
+    }, state => state.queue === "completed" && state.reported, "the same accepted assignment's native settlement after a fresh owner selection", 40_000);
     expect(store.getSession(sessionId).descriptor).toMatchObject({ id: first.id, targetId: first.targetId, backendId: "pi", permissionMode: first.permissionMode });
     expect((await api.managePairedWorker(second)).worker?.lastQueueItemId).toBe(queued.lastQueueItemId);
     expect(store.getQueueItem(queued.lastQueueItemId).state).toBe("completed");
