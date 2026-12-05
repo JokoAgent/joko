@@ -3783,6 +3783,51 @@ describe("CodexBackendAdapter", () => {
       .resolves.toEqual({ decision: "cancel" });
   });
 
+  it.each(["joko-managed", "joko-smart"] as const)("forks, verifies Side Chat history and releases each child on its %s host", async processProvider => {
+    const account = new FakeCodexAppServer(), provider = new FakeCodexAppServer();
+    const { managedProviders, smartRouting, managedModel } = smartAuthenticationOptions(true);
+    const smart = processProvider === "joko-smart";
+    const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), "joko-codex-provider-fork-")));
+    const target: TargetDescriptor = { id: "target-codex", backendId: "codex-test", displayName: "Project", workspaceRoot, managed: false, trusted: true };
+    const adapter = new CodexBackendAdapter({ id: target.backendId, instanceGeneration: 7,
+      appServer: { transport: { command: "codex" }, transportFactory: options =>
+        (options?.args?.includes(`model_provider=${JSON.stringify(processProvider)}`) ? provider : account).createTransport() },
+      ...(smart ? { smartRouting, managedProviders } : { managedProviders: { ...managedProviders,
+        hasProvider: id => id === managedModel.providerId,
+        prepare: async (): Promise<ManagedProviderRouteBinding> => ({
+          providerId: managedModel.providerId, model: managedModel, protocol: "openai-responses", revision: "managed-revision",
+          baseUrl: "http://127.0.0.1:1234/managed", apiKeyEnvironment: "JOKO_PROVIDER_PROXY_TOKEN", thinkingLevelMap: {},
+          assertCurrent: () => undefined, dispose: () => undefined, activate: async () => ({ release: () => undefined })
+        })
+      } })
+    });
+    cleanups.push(async () => { try { await adapter.dispose(); } finally { await rm(workspaceRoot, { recursive: true, force: true }); } });
+    const input = smart ? sessionInput(target) : { ...sessionInput(target), providerId: managedModel.providerId, modelId: managedModel.modelId };
+    const original = context(target, [], { backendInstanceGeneration: 7 });
+    const binding = await adapter.createSession(input, original);
+    const bound = { ...original, binding };
+    const started = provider.transport!.requests.find(request => request.method === "thread/start")!.params as JsonObject;
+    expect(started["modelProvider"]).toBe(processProvider);
+    const routes = (started["config"] as JsonObject)["model_providers"];
+    expect(routes).toHaveProperty(processProvider);
+    const parent = provider.threads.get(binding.nativeSessionId!)!;
+    parent.turns.push(historyTurn(0), historyTurn(1));
+    const recordBinding = vi.fn();
+    const cloned = await adapter.clone(bound, { sessionId: "cloned", target, recordBinding });
+    const side = await adapter.fork("history-turn-0", bound, { sessionId: "side", target, recordBinding,
+      completedSnapshot: { kind: "completed_assistant", nativeBoundaryId: "history-turn-0" } });
+    expect(recordBinding.mock.calls).toEqual([[cloned], [side.binding]]);
+    expect(provider.threads.get(side.binding.nativeSessionId!)!.turns).toEqual(parent.turns.slice(0, 1));
+    const requests = provider.transport!.requests;
+    const forks = requests.filter(request => request.method === "thread/fork");
+    expect(forks).toHaveLength(2);
+    for (const fork of forks) expect(fork.params).toMatchObject({ threadId: binding.nativeSessionId, modelProvider: processProvider,
+      model: input.modelId, config: { model_providers: routes, "shell_environment_policy.exclude": managedProviders.secretEnvironmentNames } });
+    expect(requests.filter(request => request.method === "thread/unsubscribe").map(request => request.params))
+      .toEqual([{ threadId: cloned.nativeSessionId }, { threadId: side.binding.nativeSessionId }]);
+    expect(account.transport!.requests.some(request => request.method === "thread/fork" || request.method === "thread/unsubscribe")).toBe(false);
+  });
+
   it("forks only through a proven native turn boundary and detaches the derived binding without closing the source", async () => {
     const setup = await createSetup();
     const events: EventPayload[] = [];
@@ -6541,7 +6586,7 @@ async function createSkillInputSetup(duplicateCommandName = false, builtin = fal
   return { ...setup, active, mention, source, mountedPath, authority };
 }
 
-async function createSmartAuthenticationSetup(includeNativeRoute: boolean) {
+function smartAuthenticationOptions(includeNativeRoute: boolean) {
   const managedModel: ProviderModel = {
     providerId: "managed-smart",
     modelId: "managed-worker",
@@ -6604,12 +6649,12 @@ async function createSmartAuthenticationSetup(includeNativeRoute: boolean) {
     unavailableReason: "",
     cleanup: async () => undefined
   };
-  return {
-    ...await createSetup(7, { managedProviders: port, smartRouting }),
-    managedModel,
-    routeDispose,
-    registerDescendant
-  };
+  return { managedProviders: port, smartRouting, managedModel, routeDispose, registerDescendant };
+}
+
+async function createSmartAuthenticationSetup(includeNativeRoute: boolean) {
+  const { managedProviders, smartRouting, ...fixture } = smartAuthenticationOptions(includeNativeRoute);
+  return { ...await createSetup(7, { managedProviders, smartRouting }), ...fixture };
 }
 
 async function createRemoteSkillInputSetup() {
