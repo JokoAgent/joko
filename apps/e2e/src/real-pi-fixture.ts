@@ -400,19 +400,28 @@ export class RealPiSystemFixture {
     this.#providerResponseGate?.release();
   }
 
-  async close(options: { readonly removeRoot?: boolean } = {}): Promise<void> {
+  async close(options: { readonly removeRoot?: boolean; readonly onPhase?: (phase: string) => void } = {}): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
     this.#providerResponseGate?.release();
     this.#removePairingListener();
     const errors: unknown[] = [];
-    for (const release of [() => this.application.hostedAgentSources?.releaseTransportSessions(), () => this.#linkspan.close(),
-      () => this.#publicServer.close(), () => this.#internalServer?.close(), () => this.application.close(), () => closeHttpServer(this.#providerServer)]) {
+    const resources = [
+      ["hosted Source transports", () => this.application.hostedAgentSources?.releaseTransportSessions()],
+      ["Linkspan", () => this.#linkspan.close()],
+      ["public HTTP listener", () => this.#publicServer.close()],
+      ["internal HTTP listener", () => this.#internalServer?.close()],
+      ["application", () => this.application.close()],
+      ["fixture Provider", () => closeHttpServer(this.#providerServer)]
+    ] as const;
+    for (const [phase, release] of resources) {
+      options.onPhase?.(phase);
       try { await release(); } catch (error) { errors.push(error); }
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length) throw new AggregateError(errors, "The Pi service fixture could not confirm resource cleanup.");
     if (options.removeRoot ?? this.#removeRootOnClose) {
+      options.onPhase?.("temporary directory");
       await rm(this.rootDirectory, { recursive: true, force: true, maxRetries: 3 });
     }
   }
