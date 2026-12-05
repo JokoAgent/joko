@@ -99,6 +99,8 @@ export interface RemoteGitCheckoutExecutionOptions {
   readonly signal?: AbortSignal;
 }
 
+const DEVICE_PEER_NODE = "joko-runtime:node";
+
 export class RemoteGitCheckoutService {
   readonly #storageRoot: string;
   readonly #execute: RemoteGitCheckoutServiceOptions["execute"];
@@ -111,7 +113,8 @@ export class RemoteGitCheckoutService {
     this.#pathStyle = options.pathStyle;
     this.#paths = options.pathStyle === "win32" ? win32 : posix;
     this.#storageRoot = nativeAbsolute(options.storageRoot, "storageRoot", this.#paths);
-    this.#nodeExecutable = nativeAbsolute(options.nodeExecutable, "nodeExecutable", this.#paths);
+    this.#nodeExecutable = options.nodeExecutable === DEVICE_PEER_NODE
+      ? DEVICE_PEER_NODE : nativeAbsolute(options.nodeExecutable, "nodeExecutable", this.#paths);
     if (typeof options.execute !== "function" || typeof options.assertCurrent !== "function") {
       throw new RemoteGitCheckoutError("INVALID_ARGUMENT");
     }
@@ -284,6 +287,9 @@ export class RemoteGitCheckoutService {
     signal?: AbortSignal
   ): Promise<RemoteResponse> {
     const authority = "authority" in data ? data.authority : data.remote;
+    if (this.#nodeExecutable === DEVICE_PEER_NODE && authority.binding.kind !== "device_peer") {
+      throw new RemoteGitCheckoutError("AUTHORITY_CHANGED");
+    }
     try {
       await this.#assertCurrent(authority, operation);
     } catch {

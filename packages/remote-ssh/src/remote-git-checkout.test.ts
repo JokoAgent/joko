@@ -94,7 +94,7 @@ describe("remote Git checkout authority", () => {
     let helperError: unknown;
     const execute = vi.fn(async (request: RemoteGitCheckoutExecutionOptions): Promise<RemoteSshExecutionResult> => {
       expect(request).toMatchObject({
-        executable: "C:\\Joko\\runtime\\node.exe",
+        executable: "joko-runtime:node",
         args: ["-e", expect.any(String)]
       });
       expect(JSON.parse(request.input ?? "")).toMatchObject({ pathStyle: "win32" });
@@ -106,7 +106,7 @@ describe("remote Git checkout authority", () => {
     });
     const service = new RemoteGitCheckoutService({
       storageRoot: "C:\\Joko\\runtime\\worktrees",
-      nodeExecutable: "C:\\Joko\\runtime\\node.exe",
+      nodeExecutable: "joko-runtime:node",
       pathStyle: "win32",
       execute,
       assertCurrent: () => undefined
