@@ -68,6 +68,7 @@ export class GhCliTokenSource {
   readonly #positiveCacheTtlMs: number;
   readonly #negativeCacheTtlMs: number;
   #generation = 0;
+  #authorityRevision = 0;
   #cache: { readonly state: GhCliCredentialState; readonly expiresAt: number } | undefined;
   #inflight: Promise<GhCliCredentialState> | undefined;
   #rejectedFingerprint: string | undefined;
@@ -138,8 +139,11 @@ export class GhCliTokenSource {
       && credential.generation === this.#generation;
   }
 
+  get authorityRevision(): number { return this.#authorityRevision; }
+
   invalidate(): void {
     this.#generation += 1;
+    this.#authorityRevision += 1;
     this.#cache = undefined;
     this.#inflight = undefined;
   }
@@ -172,6 +176,12 @@ export class GhCliTokenSource {
       // An inaccessible executable or environment cannot establish sign-in eligibility.
     }
     if (this.#generation !== startingGeneration) return { kind: "unavailable" };
+    const previous = this.#cache?.state;
+    if (previous !== undefined) {
+      const previousToken = previous.kind === "credential" ? previous.credential.token : undefined;
+      const currentToken = state.kind === "credential" ? state.credential.token : undefined;
+      if (previousToken !== currentToken) this.#authorityRevision += 1;
+    }
     if (state.kind === "credential") this.#rejectedFingerprint = undefined;
     this.#generation += 1;
     this.#cache = {

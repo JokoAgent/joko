@@ -57,3 +57,33 @@ it("routes new forms to the focused document and keeps a started form with its o
     expect(await next).toMatchObject({ outcome: "cancel" });
   } finally { stopFirst(); stopSecond(); }
 });
+
+it("falls back to the remaining Desktop window and throttles only an admitted unanswered form", async () => {
+  let now = 0;
+  const host = new ExtensionFormHost(60_000, () => now);
+  const spec = parseExtensionForm({ title: "Configure", fields: [{ type: "text", key: "path", label: "Path" }] });
+  const allowed = () => undefined, request = (signal = new AbortController().signal) => host.request("ext", "Installed", spec, signal, allowed);
+  const first: WatchDesktopExtensionFormsResponse[] = [];
+  expect(await request()).toMatchObject({ errorCode: "UNAVAILABLE" });
+  const stopFirst = host.watch({ connectionId: "host", documentId: "first", assertCurrent: allowed, send: item => first.push(item) });
+  const stopSecond = host.watch({ connectionId: "host", documentId: "second", assertCurrent: allowed, send: () => undefined });
+  stopSecond();
+  try {
+    const cancelled = new AbortController(), admitted = request(cancelled.signal);
+    expect(await request()).toMatchObject({ errorCode: "BUSY" });
+    cancelled.abort();
+    expect(await admitted).toMatchObject({ outcome: "cancel" });
+    now = 900;
+    expect(await request()).toMatchObject({ errorCode: "RATE_LIMITED" });
+    now = 1000;
+    const opened = request();
+    const answer = create(AnswerDesktopExtensionFormRequestSchema, { documentId: "first", requestId: first.at(-1)!.requestId,
+      outcome: "submit", values: encodeExtensionFormValues({ path: "work" }) });
+    expect(host.answer("host", answer)).toBe(true);
+    expect(await opened).toMatchObject({ outcome: "submit" });
+    const reopened = request();
+    expect(first.at(-1)?.spec?.title).toBe("Configure");
+    stopFirst();
+    expect(await reopened).toMatchObject({ outcome: "cancel" });
+  } finally { stopFirst(); }
+});

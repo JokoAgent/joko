@@ -1,21 +1,27 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import type { ConnectionManager } from "./connection-manager.js";
+import { ConnectionAuthenticationError, type ConnectionManager } from "./connection-manager.js";
 import type { TaskSharingHomeAuthority } from "./task-sharing-home.js";
 import type { PartnerIdentityDirectory } from "./partner-identity-directory.js";
 
 export function createPartnerIdentityService(directory: PartnerIdentityDirectory, connections: ConnectionManager): ServiceImpl<typeof contract.PartnerIdentityService> {
   const owner = async <T>(context: HandlerContext, work: (auth: TaskSharingHomeAuthority) => T | Promise<T>): Promise<T> => {
+    const revoked = new AbortController();
     let stop: (() => void) | undefined;
     try {
-      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined), revoked = new AbortController();
+      const connection = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       stop = connections.onRevoked(connection.id, () => revoked.abort());
       const signal = AbortSignal.any([context.signal, revoked.signal]);
       const auth: TaskSharingHomeAuthority = { deviceId: connection.deviceId, signal,
         assertCurrent: () => { signal.throwIfAborted(); connections.fence(connection); } };
       auth.assertCurrent(); const value = await work(auth); auth.assertCurrent(); return value;
-    } catch (error) { return publicError(error, context.signal); }
+    } catch (error) {
+      if (revoked.signal.aborted || error instanceof ConnectionAuthenticationError) {
+        throw new ConnectError("The original connection is missing or was revoked.", Code.Unauthenticated);
+      }
+      return publicError(error, context.signal);
+    }
     finally { stop?.(); }
   };
   return {

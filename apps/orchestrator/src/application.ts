@@ -2591,7 +2591,7 @@ export async function createOrchestratorApplication(
     homesRoot: join(config.dataDirectory, "partner-homes"),
     onReady: async partnerId => {
       await partnerImports?.activatePackage(partnerId);
-      await partnerRoutines?.ensureNightlyLearning(partnerId).catch(() => undefined);
+      await partnerRoutines?.ensureNightlyLearning(partnerId);
     },
     isSavedPackageMissingDefault: (profile, assertCurrent) => isSavedPackageMissingDefault(profile, partnerImportStorage, assertCurrent),
     routineModel: (partnerId, key) => partnerRoutines?.engine.list(partnerId).find(routine =>
@@ -2657,7 +2657,8 @@ export async function createOrchestratorApplication(
     remoteProjects: partnerHomeProjects, homeTransit: partnerHomeWorkbench, homeChanging: partnerId => partnerHomeStorage.changing(partnerId),
     homeLocation: partnerId => partnerHomeRuntime ? partnerHomeStorage.current(partnerId, partnerHomeRuntime.local).location : undefined,
     briefs: new PartnerWorkbenchBriefReader(projectCodeHost), sessionTasks: () => partnerSessionTasks, routines: () => partnerRoutines,
-    pullRequestProviders: (authorization) => composeCodeHostProviders(dependencies.codeHostProviders, authorization, codeHostCredentials) });
+    pullRequestProviders: (authorization) => composeCodeHostProviders(dependencies.codeHostProviders, authorization, codeHostCredentials),
+    pullRequestCredentialRevision: () => codeHostCredentials?.authorityRevision ?? 0 });
   const partnerTaskGroupPublisher = new PartnerSessionTaskGroupPublisher(store, {
     capture: sessionId => partnerNetwork?.ownerTaskScope(sessionId), homeServerId: () => serverId, locale: () => persistedLocale(store),
     publish: async (origin, request, signal) => {

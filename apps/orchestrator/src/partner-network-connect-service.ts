@@ -12,16 +12,21 @@ export function createPartnerNetworkService(options: { readonly host: PartnerNet
   readonly ownerControls?: (request: contract.GetPartnerNetworkOwnerControlsRequest, auth: PartnerNetworkAuthority) => Promise<contract.GetPartnerNetworkOwnerControlsResponse>;
   readonly respondOwnerInteraction?: (request: contract.RespondPartnerNetworkOwnerInteractionRequest, auth: PartnerNetworkAuthority) => Promise<contract.RespondPartnerNetworkOwnerInteractionResponse> }): ServiceImpl<typeof contract.PartnerNetworkService> {
   const owner = async <T>(context: HandlerContext, action: (auth: PartnerNetworkAuthority) => T | Promise<T>): Promise<T> => {
+    const revoked = new AbortController();
     let stop: (() => void) | undefined;
     try {
-      const connection = options.connections.authenticate(context.requestHeader.get("authorization") ?? undefined), revoked = new AbortController();
+      const connection = options.connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
       stop = options.connections.onRevoked(connection.id, () => revoked.abort());
       const signal = AbortSignal.any([revoked.signal, context.signal]), authority: PartnerNetworkAuthority = { deviceId: connection.deviceId, signal,
         assertCurrent: () => { signal.throwIfAborted(); options.connections.fence(connection); } };
       authority.assertCurrent(); const result = await action(authority); authority.assertCurrent(); return result;
-    } catch (error) { if (context.signal.aborted) throw new ConnectError("The conversation request was cancelled.", Code.Canceled);
-      if (error instanceof ConnectionAuthenticationError) throw new ConnectError("The original connection is missing or was revoked.", Code.Unauthenticated);
-      return partnerNetworkError(error); }
+    } catch (error) {
+      if (revoked.signal.aborted || error instanceof ConnectionAuthenticationError) {
+        throw new ConnectError("The original connection is missing or was revoked.", Code.Unauthenticated);
+      }
+      if (context.signal.aborted) throw new ConnectError("The conversation request was cancelled.", Code.Canceled);
+      return partnerNetworkError(error);
+    }
     finally { stop?.(); }
   };
   return {

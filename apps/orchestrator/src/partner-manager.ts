@@ -43,6 +43,13 @@ import { nextPartnerFallback, type PartnerFallbackInput, type PartnerGroupRoutes
 import type { WorkspaceService } from "./workspace-service.js";
 import { partnerTopicRootMessage } from './partner-topic-context.js';
 
+const PARTNER_READY_CALLBACK_SCOPE = "partner-ready-callbacks";
+interface PartnerReadyCallback {
+  readonly profileVersion: number;
+  readonly targetId: string;
+  readonly sessionId: string;
+}
+
 export interface PartnerTemplateDefinition {
   readonly templateId: string;
   readonly displayName: string;
@@ -1162,6 +1169,7 @@ export class PartnerManager {
       await this.#routineLifecycle?.(deletion.partnerId, "deleted");
       await this.#prepareImportDeletion?.(deletion.partnerId);
       this.#retireWorkbench?.(deletion.partnerId, deletion.homeTargetId);
+      this.#operationalStore.deleteSetting("service", PARTNER_READY_CALLBACK_SCOPE, deletion.partnerId);
       this.#workspaceService.unregister(deletion.homeTargetId);
       try {
         const target = this.#operationalStore.getTarget(deletion.homeTargetId);
@@ -1284,7 +1292,8 @@ export class PartnerManager {
       await this.#serialized(deletion.partnerId, () => this.#advanceDeletion(deletion));
     }
     for (const partner of this.#store.listPartners({ lifecycle: "active" })) {
-      if (partner.initializationState !== "pending") continue;
+      if (partner.initializationState !== "pending"
+        && (partner.initializationState !== "ready" || this.#readyCallback(partner) === undefined)) continue;
       await this.#serialized(partner.id, () => this.#initializeCurrent(partner.id));
     }
     for (const message of this.#store.listPendingPrivateMessages()) {
@@ -1511,7 +1520,8 @@ export class PartnerManager {
   async #initializeCurrent(partnerId: string): Promise<PartnerProfileRecord> {
     let current = this.#store.getPartner(partnerId);
     if (current.lifecycle === "paused") { await this.#preparePausedProfile(current); return this.#store.getPartner(partnerId); }
-    if (current.lifecycle !== "active" || current.initializationState === "ready") return current;
+    if (current.lifecycle !== "active") return current;
+    if (current.initializationState === "ready") return this.#finishReadyCallback(current);
     if (current.canonicalSessionId !== undefined) {
       try { await this.#sessionHost.retryPartnerPolicyRetirement(current.canonicalSessionId); }
       catch { return this.#recordFailure(current, "session_unavailable"); }
@@ -1591,20 +1601,26 @@ export class PartnerManager {
             });
       }
       current = this.#store.getPartner(current.id);
+      if (this.#optionsOnReady !== undefined && current.canonicalSessionId !== undefined && this.#readyCallback(current) === undefined) {
+        this.#operationalStore.setSetting("service", PARTNER_READY_CALLBACK_SCOPE, current.id, {
+          profileVersion: current.profileVersion, targetId: current.homeTargetId, sessionId: current.canonicalSessionId
+        } satisfies PartnerReadyCallback);
+      }
       const ready = this.#store.markReady(current.id, current.revision);
+      current = ready;
       for (const link of this.#store.listSessionLinks(ready.id, 'routine')) {
         const session = this.#operationalStore.findSession(link.sessionId)?.descriptor;
         if (!session || session.archived || session.deletedAt !== undefined || this.isRoutineSessionRetiring(session.id)) continue;
-        const route = this.#routineModel?.(ready.id, link.routineKey!) ?? ready.capabilities.modelChain[0]!;
-        await this.#applyCanonicalSettings({ ...ready, capabilities: { ...ready.capabilities, modelChain: [route] } }, session.id, session.title);
-        this.#store.advanceRoutineSessionProfile(session.id, link.profileVersion, ready.revision);
+        try {
+          const route = this.#routineModel?.(ready.id, link.routineKey!) ?? ready.capabilities.modelChain[0]!;
+          await this.#applyCanonicalSettings({ ...ready, capabilities: { ...ready.capabilities, modelChain: [route] } }, session.id, session.title);
+          this.#store.advanceRoutineSessionProfile(session.id, link.profileVersion, ready.revision);
+        } catch {
+          this.#operationalStore.appendDiagnostic({ severity: "warning", component: "partner",
+            code: "PARTNER_ROUTINE_PROFILE_PENDING", message: "The routine will reconcile its settings before its next run.",
+            details: { partnerId: ready.id, sessionId: session.id } });
+        }
       }
-      if (this.#optionsOnReady) {
-        const scope = { key: current.id, active: true };
-        try { await this.#importScope.run(scope, () => this.#optionsOnReady!(ready.id)); }
-        finally { scope.active = false; }
-      }
-      return this.#store.getPartner(ready.id);
     } catch (error) {
       const code: PartnerInitializationErrorCode = error instanceof PartnerStoreError
         && (error.code === "PARTNER_CHANGED" || error.code === "PARTNER_SESSION_CONFLICT")
@@ -1612,6 +1628,33 @@ export class PartnerManager {
         : "session_unavailable";
       return this.#recordFailure(current, code);
     }
+    return this.#finishReadyCallback(current);
+  }
+
+  #readyCallback(profile: PartnerProfileRecord) {
+    const receipt = this.#operationalStore.findSetting<PartnerReadyCallback>("service", PARTNER_READY_CALLBACK_SCOPE, profile.id);
+    return receipt?.value.profileVersion === profile.profileVersion && receipt.value.targetId === profile.homeTargetId
+      && receipt.value.sessionId === profile.canonicalSessionId ? receipt : undefined;
+  }
+
+  async #finishReadyCallback(profile: PartnerProfileRecord): Promise<PartnerProfileRecord> {
+    const callback = this.#optionsOnReady, receipt = this.#readyCallback(profile);
+    const running = this.#importScope.getStore();
+    if (callback === undefined || receipt === undefined || (running?.active && running.key === profile.id)) return profile;
+    const scope = { key: profile.id, active: true };
+    try {
+      await this.#importScope.run(scope, () => callback(profile.id));
+    } catch {
+      const current = this.#store.getPartner(profile.id);
+      if (current.lifecycle === "active" && current.initializationState === "ready" && this.#readyCallback(current)?.revision === receipt.revision) {
+        return this.#store.failInitialization(current.id, current.revision, "session_unavailable");
+      }
+      return current;
+    } finally { scope.active = false; }
+    if (this.#operationalStore.findSetting("service", PARTNER_READY_CALLBACK_SCOPE, profile.id)?.revision === receipt.revision) {
+      this.#operationalStore.deleteSetting("service", PARTNER_READY_CALLBACK_SCOPE, profile.id);
+    }
+    return this.#store.getPartner(profile.id);
   }
 
   #canonicalSession(profile: PartnerProfileRecord): { readonly sessionId: string; readonly replace: boolean; readonly missing?: true } | undefined {

@@ -91,6 +91,10 @@ export class CodeHostProjectionCoordinator {
     return request;
   }
 
+  retireSession(sessionOwnerId: string): void {
+    this.sessionInflight.delete(sessionOwnerId);
+  }
+
   private async refreshSessionUnshared(
     sessionOwnerId: string,
     references: readonly CodeHostPullRequestReference[],

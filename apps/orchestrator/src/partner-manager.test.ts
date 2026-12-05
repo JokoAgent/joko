@@ -1143,11 +1143,24 @@ describe("PartnerManager", () => {
   });
 });
 
+it("keeps a failed Partner activation visible and retries it on the same canonical task", async () => {
+  const onReady = vi.fn(async (_id: string) => undefined).mockRejectedValueOnce(new Error("Activation failed"));
+  const f = await createFixture(undefined, undefined, undefined, [], onReady);
+  const failed = await f.manager.createPartner(createInput(f.partnerStore, "Activation"));
+  expect(failed).toMatchObject({ initializationState: "error", initializationErrorCode: "session_unavailable" });
+  expect(failed.canonicalSessionId).toBeDefined();
+  const restored = await f.manager.retryInitialization(failed.id, failed.revision);
+  expect(restored).toMatchObject({ initializationState: "ready", canonicalSessionId: failed.canonicalSessionId });
+  await f.manager.recoverPending();
+  expect(onReady.mock.calls).toEqual([[failed.id], [failed.id]]);
+});
+
 async function createFixture(
   prepareAvatar?: (input: { readonly partner: PartnerProfileRecord; readonly homePath: string }) => Promise<void>,
   adapter: FakeBackendAdapter = new FakeBackendAdapter(PARTNER_PROFILE),
   pauseGoal?: PartnerManagerOptions["pauseGoal"],
-  additionalAdapters: readonly FakeBackendAdapter[] = []
+  additionalAdapters: readonly FakeBackendAdapter[] = [],
+  onReady?: PartnerManagerOptions["onReady"]
 ) {
   const directory = mkdtempSync(join(tmpdir(), "joko-partner-manager-"));
   const operationalStore = new OperationalStore(join(directory, "operational.db"));
@@ -1187,6 +1200,7 @@ async function createFixture(
     sessionHost,
     workspaceService,
     homesRoot,
+    ...(onReady === undefined ? {} : { onReady }),
     ...(pauseGoal === undefined ? {} : { pauseGoal }),
     ...(prepareAvatar === undefined ? {} : { prepareAvatar })
   });
