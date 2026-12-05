@@ -2863,6 +2863,7 @@ export class SessionHost {
     readonly allowNativeProviderHandoff?: boolean;
     readonly ownerOperationId?: string;
     readonly sharedTaskBackendId?: string;
+    readonly assertSharedMembership?: () => void;
   }): Promise<SessionRuntimeMutationResult> {
     this.#assertOpen();
     if (!Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0) {
@@ -2968,16 +2969,28 @@ export class SessionHost {
         );
       }
       const source = input.source ?? "agent";
-      if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
+      const assertSharedRoute = input.sharedTaskBackendId === undefined ? undefined : (selection: SessionRuntimeProfile) => {
+        input.assertSharedMembership?.();
+        const session = this.#store.getSession(input.sessionId);
+        if (session.descriptor.backendId !== input.sharedTaskBackendId || selection.backendId !== session.descriptor.backendId
+          || !this.sharedTaskModelOptions(session).some(model => model.providerId === selection.providerId && model.modelId === selection.modelId))
+          throw new AuthorizationError("This selection is unavailable for the shared task.");
+      };
+      const assertCurrent = () => {
         input.assertAuthority?.();
+        assertSharedRoute?.(profile);
+        if (pendingProfile) assertSharedRoute?.(pendingProfile);
+      };
+      assertCurrent();
+      if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
         if (routeExplicit) {
-          this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective);
+          this.#sessionRuntimeControl.acceptDeferred(input.sessionId, source, profile, snapshot.effective, assertSharedRoute);
         } else {
           this.#sessionRuntimeControl.acceptDeferredAxis(
             input.sessionId,
             source,
             snapshot.effective ?? baseline,
-            pendingProfile ?? profile
+            pendingProfile ?? profile, assertSharedRoute
           );
         }
         const accepted = this.#sessionRuntimeControl.snapshot(input.sessionId, baseline);
@@ -2993,12 +3006,12 @@ export class SessionHost {
       this.#sessionRuntimeControlEffects.add(input.sessionId);
       try {
         const active = await this.activate(input.sessionId);
-        input.assertAuthority?.();
+        assertCurrent();
         if (!this.#sessionRuntimeControl.generationMatches(input.sessionId, input.expectedGeneration)) {
           throw new SessionRuntimeControlError("CONFLICT", "The task runtime selection changed while it was being applied.");
         }
-        await this.#applySessionRuntimeProfile(input.sessionId, active, profile, input.assertAuthority);
-        input.assertAuthority?.();
+        await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent);
+        assertCurrent();
         if (routeExplicit) {
           this.#sessionRuntimeControl.acceptApplied(input.sessionId, source, profile, snapshot.effective);
         } else {
@@ -7902,6 +7915,17 @@ export class SessionHost {
         states: ["running", "waiting", "retrying", "dispatch_unknown"],
         limit: 1
       }).length > 0 || this.#dispatchPreparations.has(sessionId)) return false;
+      const sharedRouteRetired = () => {
+        try { pending.assertSharedRoute?.(pending.profile); return false; }
+        catch {
+          if (!this.#sessionRuntimeControl.generationMatches(sessionId, pending.generation)) return false;
+          this.#sessionRuntimeControl.cancelPending(sessionId, true);
+          this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId));
+          return true;
+        }
+      };
+      if (sharedRouteRetired()) return true;
+      const assertCurrent = () => { assertAuthority?.(); pending.assertSharedRoute?.(pending.profile); };
       // A logout may revoke an already accepted deferred route. Keep that
       // mutation pending so an explicit post-login resend can apply it; never
       // resume or mutate the native runtime with the revoked credential.
@@ -7911,14 +7935,15 @@ export class SessionHost {
       this.#sessionRuntimeControlEffects.add(sessionId);
       try {
         const active = await this.activate(sessionId);
-        assertAuthority?.();
+        assertCurrent();
         if (!this.#sessionRuntimeControl.generationMatches(sessionId, pending.generation)) return false;
-        await this.#applySessionRuntimeProfile(sessionId, active, pending.profile, assertAuthority);
-        assertAuthority?.();
+        await this.#applySessionRuntimeProfile(sessionId, active, pending.profile, assertCurrent);
+        assertCurrent();
         if (!this.#sessionRuntimeControl.settlePending(sessionId, pending.generation)) return false;
         this.#publishSessionRuntimeControlChanged(this.#store.getSession(sessionId));
         return true;
       } catch (error) {
+        if (sharedRouteRetired()) return true;
         this.recordFailure("session_runtime_control_boundary", error);
         return false;
       } finally {

@@ -303,6 +303,7 @@ import {
   toProtoConnection,
   toProtoContextUsage,
   toProtoDuration,
+  toProtoRuntimeProfile,
   toProtoEntityVersion,
   toProtoDeviceContent,
   toProtoEvent,
@@ -3047,9 +3048,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const connection = authenticate(context);
       context.signal.throwIfAborted(); dependencies.connections.fence(connection);
       const control = dependencies.sessionHost.getSessionRuntimeControl(request.sessionId);
-      return { control: { generation: BigInt(control.generation), baseline: control.baseline && { ...control.baseline, ...contract.encodeModelSpeed(control.baseline.fastMode) },
-        effective: control.effective && { ...control.effective, ...contract.encodeModelSpeed(control.effective.fastMode) },
-        ...(control.pending ? { pending: { ...control.pending.profile, ...contract.encodeModelSpeed(control.pending.profile.fastMode) }, pendingGeneration: BigInt(control.pending.generation) } : {}),
+      return { control: { generation: BigInt(control.generation), baseline: toProtoRuntimeProfile(control.baseline),
+        effective: toProtoRuntimeProfile(control.effective),
+        ...(control.pending ? { pending: toProtoRuntimeProfile(control.pending.profile), pendingGeneration: BigInt(control.pending.generation) } : {}),
         handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) } };
     },
     listSessions: async (request, context) => {

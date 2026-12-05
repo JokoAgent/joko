@@ -2587,6 +2587,18 @@ describe("SessionHost", () => {
     });
   });
 
+  it.each(["ACP", "remote execution"] as const)("excludes %s Backends from task sharing on a local target", async (kind) => {
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const descriptor = await adapter.describe();
+    vi.spyOn(adapter, "describe").mockResolvedValue(kind === "ACP"
+      ? { ...descriptor, adapterKind: "plugin-acp" }
+      : { ...descriptor, capabilities: new Map(descriptor.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
+    const f = await createFixture(adapter);
+    const session = await f.host.createSession({ operationId: "local-target-sharing", connection: f.connection,
+      targetId: "target-one", title: "Local task", fastMode: false, permissionMode: "ask", planMode: false });
+    expect(f.host.canShareSession(session.value.sessionId)).toBe(false);
+  });
+
   it("limits guest model changes to the Partner's current routes and protects an active turn", async () => {
     const adapter = new RuntimeRecoveryFakeAdapter();
     const allowed = { backendId: adapter.id, providerId: "provider-a", modelId: "reasoner" };
@@ -2595,12 +2607,6 @@ describe("SessionHost", () => {
       targetId: "target-one", title: "Shared", providerId: allowed.providerId, modelId: allowed.modelId, effort: "medium",
       fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
     expect(f.host.canShareSession(sessionId)).toBe(true);
-    const backend = f.store.getBackend(adapter.id).descriptor;
-    f.store.upsertBackend({ ...backend, adapterKind: "plugin-acp" });
-    expect(f.host.canShareSession(sessionId)).toBe(false);
-    f.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
-    expect(f.host.canShareSession(sessionId)).toBe(false);
-    f.store.upsertBackend(backend);
     expect(f.host.sharedTaskModelOptions(f.store.getSession(sessionId)).map(model => model.providerId)).toEqual(["provider-a"]);
     const commit = vi.fn(), select = (providerId: string) => f.host.applyAuthorizedSessionModel({ sessionId, providerId,
       modelId: allowed.modelId, fastMode: false, assertCurrent: () => undefined, commit });
@@ -7936,6 +7942,33 @@ describe("SessionHost", () => {
     await adapter.settleHeld(sessionId);
     await eventually(() => fixture.store.getRun(afterOwner.value.runId).descriptor.state === "completed");
     expect(adapter.resumeCalls).toBe(1);
+  });
+
+  it.each(["membership", "model"] as const)("retires a deferred guest selection when its %s changes", async change => {
+    const adapter = new ProviderAuthRuntimeRetirementFakeAdapter();
+    adapter.holdNativeAcceptance = true;
+    const original = { backendId: adapter.id, providerId: "provider-a", modelId: "model-a" };
+    const candidate = { backendId: adapter.id, providerId: "provider-b", modelId: "model-b" };
+    let activeMember = true, routes = [original, candidate];
+    const fixture = await createFixture(adapter, {
+      partnerSessionPolicy: () => ({ identity: "shared-partner", status: "ready", modelChain: routes })
+    });
+    const sessionId = (await fixture.host.createSession({ operationId: "shared-deferred", connection: fixture.connection,
+      targetId: "target-one", title: "Shared", providerId: original.providerId, modelId: original.modelId,
+      fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const turn = fixture.host.enqueueInput({ operationId: "active", connection: fixture.connection, sessionId,
+      prompt: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => fixture.store.getQueueItem(turn.value.queueItemId).state === "backend_accepted");
+    const selection = await fixture.host.setSessionRuntimeControl({ sessionId, sharedTaskBackendId: adapter.id,
+      expectedGeneration: fixture.host.getSessionRuntimeControl(sessionId).generation, patch: candidate,
+      assertSharedMembership: () => { if (!activeMember) throw new Error("Member retired"); } });
+    expect(selection.status).toBe("deferred");
+    if (change === "membership") activeMember = false;
+    else routes = [original];
+    await adapter.settleHeld(sessionId);
+    await eventually(() => fixture.store.getRun(turn.value.runId).descriptor.state === "completed"
+      && fixture.host.getSessionRuntimeControl(sessionId).pending === undefined);
+    expect(fixture.host.getSessionRuntimeControl(sessionId).effective).toMatchObject(original);
   });
 
   it("keeps a claimed Provider route exact when a later runtime switch is deferred", async () => {

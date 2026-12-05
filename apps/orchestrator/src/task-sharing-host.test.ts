@@ -86,6 +86,10 @@ it("omits private Partner messages from both guest events and the shared search 
   const response = fromBinary(contract.SearchSessionMessagesResponseSchema, raw);
   expect(response.page?.totalSize).toBe(1n);
   expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
+  const around = (aroundEventId: string) => reads.read(lease, contract.TaskShareMethod.LIST_SESSION_TIMELINE,
+    toBinary(contract.ListSessionTimelineRequestSchema, create(contract.ListSessionTimelineRequestSchema, { sessionId: "session", aroundEventId, limit: 1 })), signal());
+  for (const id of ["untagged-reply", "absent"]) await expect(around(id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  expect(fromBinary(contract.ListSessionTimelineResponseSchema, await around(visible.id)).events.some(event => event.eventId === visible.id)).toBe(true);
   const stats = await reads.read(lease, contract.TaskShareMethod.GET_SESSION_STATISTICS, toBinary(contract.GetSessionStatisticsRequestSchema,
     create(contract.GetSessionStatisticsRequestSchema, { sessionId: "session" })), signal());
   expect(fromBinary(contract.GetSessionStatisticsResponseSchema, stats).statistics?.messageCount).toBe(1n);
@@ -101,6 +105,18 @@ it("omits private Partner messages from both guest events and the shared search 
     expect(fromBinary(contract.GetBackgroundTaskOutputResponseSchema, raw).output?.state).toBe(contract.BackgroundTaskOutputState.UNAVAILABLE);
   }
   expect(nativeOutput).not.toHaveBeenCalled();
+});
+it("preserves Fast and Ultrafast on each permitted guest runtime profile", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const model = { backendId: "backend", providerId: "source", modelId: "model" };
+  const reads = new TaskSharingReads({ store: f.store, sessionHost: {
+    sharedTaskModelOptions: () => [model], getSessionRuntimeControl: () => ({ generation: 3, baseline: { ...model, fastMode: true },
+      effective: { ...model, fastMode: "ultrafast" }, pending: { generation: 3, profile: { ...model, fastMode: false } } })
+  } } as unknown as ConnectServiceDependencies, () => 3n);
+  const raw = await reads.read(lease, contract.TaskShareMethod.GET_RUNTIME_CONTROL, toBinary(contract.GetRuntimeControlRequestSchema,
+    create(contract.GetRuntimeControlRequestSchema, { sessionId: "session" })), signal());
+  const control = fromBinary(contract.GetRuntimeControlResponseSchema, raw).control!;
+  expect([control.baseline, control.effective, control.pending].map(profile => contract.decodeModelSpeed(profile!))).toEqual([true, "ultrafast", false]);
 });
 it("uses the current entrance for new invitations and preserves the exact original private operation reply", async () => {
   let origin = "http://127.0.0.1:4327";
