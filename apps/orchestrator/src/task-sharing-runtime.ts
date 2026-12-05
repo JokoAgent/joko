@@ -228,6 +228,7 @@ export function createTaskSharingRuntime(
             ...(value.fastMode === undefined && value.ultrafastMode === undefined ? {} : { fastMode: contract.decodeModelSpeed(value) }) };
           return effect(async (signal, complete) => {
             await host.setSessionRuntimeControl({ sessionId, expectedGeneration, patch, sharedTaskBackendId: currentBackendId,
+              assertSharedMembership: lease.assertMembershipCurrent,
               assertAuthority: () => { lease.assertCurrent(); signal.throwIfAborted(); } });
             return complete();
           }, { accepted: true });

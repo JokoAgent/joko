@@ -7938,6 +7938,33 @@ describe("SessionHost", () => {
     expect(adapter.resumeCalls).toBe(1);
   });
 
+  it.each(["membership", "model"] as const)("retires a deferred guest selection when its %s changes", async change => {
+    const adapter = new ProviderAuthRuntimeRetirementFakeAdapter();
+    adapter.holdNativeAcceptance = true;
+    const original = { backendId: adapter.id, providerId: "provider-a", modelId: "model-a" };
+    const candidate = { backendId: adapter.id, providerId: "provider-b", modelId: "model-b" };
+    let activeMember = true, routes = [original, candidate];
+    const fixture = await createFixture(adapter, {
+      partnerSessionPolicy: () => ({ identity: "shared-partner", status: "ready", modelChain: routes })
+    });
+    const sessionId = (await fixture.host.createSession({ operationId: "shared-deferred", connection: fixture.connection,
+      targetId: "target-one", title: "Shared", providerId: original.providerId, modelId: original.modelId,
+      fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    const turn = fixture.host.enqueueInput({ operationId: "active", connection: fixture.connection, sessionId,
+      prompt: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+    await eventually(() => fixture.store.getQueueItem(turn.value.queueItemId).state === "backend_accepted");
+    const selection = await fixture.host.setSessionRuntimeControl({ sessionId, sharedTaskBackendId: adapter.id,
+      expectedGeneration: fixture.host.getSessionRuntimeControl(sessionId).generation, patch: candidate,
+      assertSharedMembership: () => { if (!activeMember) throw new Error("Member retired"); } });
+    expect(selection.status).toBe("deferred");
+    if (change === "membership") activeMember = false;
+    else routes = [original];
+    await adapter.settleHeld(sessionId);
+    await eventually(() => fixture.store.getRun(turn.value.runId).descriptor.state === "completed"
+      && fixture.host.getSessionRuntimeControl(sessionId).pending === undefined);
+    expect(fixture.host.getSessionRuntimeControl(sessionId).effective).toMatchObject(original);
+  });
+
   it("keeps a claimed Provider route exact when a later runtime switch is deferred", async () => {
     const adapter = new ProviderAuthRuntimeRetirementFakeAdapter();
     adapter.holdNativeAcceptance = true;

@@ -144,12 +144,16 @@ export class TaskSharingHost {
       catch { throw denied("This task membership does not match the requested scope."); }
     }
     const controller = new AbortController();
+    const assertMembershipCurrent = () => {
+      if (this.#closed) throw denied("Task sharing is closed.");
+      this.assertShareEligible(share);
+      this.shares.authorize(proof);
+    };
     const lease: TaskShareLease = { proof, scope, author: this.shares.author(proof), signal: controller.signal,
+      assertMembershipCurrent,
       assertCurrent: () => {
         controller.signal.throwIfAborted();
-        if (this.#closed) throw denied("Task sharing is closed.");
-        this.assertShareEligible(share);
-        this.shares.authorize(proof);
+        assertMembershipCurrent();
       } };
     this.#leases.add({ lease, controller });
     return lease;

@@ -6,6 +6,7 @@ export interface TaskShareLease {
   readonly scope: contract.TaskShareScope;
   readonly author: SharedTaskAuthor;
   readonly signal: AbortSignal;
+  assertMembershipCurrent(): void;
   assertCurrent(): void;
 }
 export type PreparedTaskShareOperation =

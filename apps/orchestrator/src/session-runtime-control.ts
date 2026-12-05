@@ -29,6 +29,7 @@ export interface PendingSessionRuntimeMutation {
   readonly generation: number;
   readonly source: SessionRuntimeMutationSource;
   readonly profile: SessionRuntimeProfile;
+  readonly assertSharedRoute?: (profile: SessionRuntimeProfile) => void;
 }
 
 export interface SessionRuntimeControlSnapshot {
@@ -77,8 +78,12 @@ export class SessionRuntimeControlRegistry {
   generationMatches(sessionId: string, expectedGeneration: number): boolean {
     return (this.#states.get(sessionId)?.generation ?? 0) === expectedGeneration;
   }
-  cancelPending(sessionId: string): void {
-    const state = this.#states.get(sessionId); if (state) state.pending = undefined;
+  cancelPending(sessionId: string, advanceGeneration = false): void {
+    const state = this.#states.get(sessionId);
+    if (state?.pending) {
+      state.pending = undefined;
+      if (advanceGeneration) state.generation += 1;
+    }
   }
 
   acceptApplied(
@@ -99,11 +104,12 @@ export class SessionRuntimeControlRegistry {
     sessionId: string,
     source: SessionRuntimeMutationSource,
     profile: SessionRuntimeProfile,
-    previous?: SessionRuntimeProfile
+    previous?: SessionRuntimeProfile,
+    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"]
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
-    state.pending = { generation: state.generation, source, profile };
+    state.pending = { generation: state.generation, source, profile, assertSharedRoute };
     this.#recordRouteMutation(state, source, profile, previous);
     return this.snapshot(sessionId, undefined);
   }
@@ -132,13 +138,14 @@ export class SessionRuntimeControlRegistry {
     sessionId: string,
     source: SessionRuntimeMutationSource,
     effectiveProfile: SessionRuntimeProfile,
-    pendingProfile: SessionRuntimeProfile
+    pendingProfile: SessionRuntimeProfile,
+    assertSharedRoute?: PendingSessionRuntimeMutation["assertSharedRoute"]
   ): SessionRuntimeControlSnapshot {
     const state = this.#stateFor(sessionId);
     state.generation += 1;
     state.pending = state.pending === undefined
-      ? { generation: state.generation, source, profile: pendingProfile }
-      : { ...state.pending, generation: state.generation, profile: pendingProfile };
+      ? { generation: state.generation, source, profile: pendingProfile, assertSharedRoute }
+      : { ...state.pending, generation: state.generation, profile: pendingProfile, assertSharedRoute: assertSharedRoute ?? state.pending.assertSharedRoute };
     this.#recordAxisMutation(state, source);
     return this.snapshot(sessionId, undefined);
   }
