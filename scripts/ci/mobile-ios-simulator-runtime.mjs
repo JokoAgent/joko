@@ -25,7 +25,8 @@ const observationDeadlineAt = observationStartedAt + observationBudgetMs;
 // An Intel startup has recovered the exact installed App almost 150 seconds
 // after installation began. Allow the original installer to finish first.
 const simulatorInstallTimeoutMs = 180_000;
-const simulatorLaunchTimeoutMs = 120_000;
+// Under hosted runner pressure SpringBoard can take more than two minutes to start the installed app.
+const simulatorLaunchTimeoutMs = 180_000;
 // A cold Intel runner can finish the real Debug graph after four minutes.
 const metroBundleTimeoutMs = 300_000;
 const observationDeadlineError = new Error("iOS startup and UI operation deadline exceeded.");
@@ -295,7 +296,7 @@ async function launch(metroLocation) {
       || receipt.timeoutMs !== simulatorLaunchTimeoutMs || receipt.elapsedMs < receipt.timeoutMs || receipt.cancelled !== false
       || receipt.killed !== true || receipt.signal !== "SIGTERM" || receipt.exitCode !== null || receipt.errorCode !== null) throw error;
     // A timed-out host launcher can leave a running Simulator application.
-    // Query that exact occurrence once; never issue a second launch command.
+    // Let launchd finish publishing the original occurrence within the recovery observation.
     const launchStage = stage;
     stage = "launch timeout process identity lookup";
     const pid = await findOwnedApplicationProcess("launch-timeout-recovery");
@@ -323,30 +324,38 @@ async function findOwnedApplicationProcess(phase) {
       throw new Error("No unchanged owned Simulator application is available for the process query.");
     }
   };
-  assertOwner();
-  const processes = await command("xcrun", ["simctl", "spawn", owner.udid, "launchctl", "list"], { startupLabel: label });
-  const receipt = startupCommandReceipts.at(-1);
-  if (receipt?.step !== label || receipt.result !== "passed") throw new Error("The owned application process query has no successful command receipt.");
-  const lookup = { phase, category: "rejected", exactCandidateCount: 0, unique: false, safePid: false, installedExecutableMatches: false };
-  receipt.processLookup = lookup;
-  try {
+  const maximumAttempts = phase === "launch-timeout-recovery" ? 2 : 1;
+  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+    if (attempt > 1) await delay(3_000, undefined, { signal: abort.signal });
     assertOwner();
-    const escaped = owner.bundleId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    const exactLabel = new RegExp(`^UIKitApplication:${escaped}(?:\\[[^\\[\\]\\s]+\\])+$`, "u");
-    const rows = processes.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
-      .filter(columns => columns.length === 3 && exactLabel.test(columns[2]));
-    lookup.exactCandidateCount = rows.length;
-    lookup.unique = rows.length === 1;
-    if (!lookup.unique) throw new Error("The owned application process query did not return one exact application occurrence.");
-    const pid = Number(rows[0][0]);
-    lookup.safePid = /^[1-9][0-9]*$/u.test(rows[0][0]) && Number.isSafeInteger(pid) && pid > 1;
-    if (!lookup.safePid) throw new Error("The owned application process query returned no safe native PID.");
-    lookup.installedExecutableMatches = await alive(pid);
-    assertOwner();
-    if (!lookup.installedExecutableMatches) throw new Error("The queried native process does not own the verified installed Joko executable.");
-    lookup.category = phase === "launch-timeout-recovery" ? "recovered-existing-process" : "matched-ui-test-process";
-    return pid;
-  } finally { save("startup-command-receipts.json", { commands: startupCommandReceipts }); }
+    const processes = await command("xcrun", ["simctl", "spawn", owner.udid, "launchctl", "list"], { startupLabel: label });
+    const receipt = startupCommandReceipts.at(-1);
+    if (receipt?.step !== label || receipt.result !== "passed") throw new Error("The owned application process query has no successful command receipt.");
+    const lookup = { phase, attempt, category: "rejected", exactCandidateCount: 0, unique: false, safePid: false, installedExecutableMatches: false };
+    receipt.processLookup = lookup;
+    try {
+      assertOwner();
+      const escaped = owner.bundleId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      const exactLabel = new RegExp(`^UIKitApplication:${escaped}(?:\\[[^\\[\\]\\s]+\\])+$`, "u");
+      const rows = processes.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
+        .filter(columns => columns.length === 3 && exactLabel.test(columns[2]));
+      lookup.exactCandidateCount = rows.length;
+      lookup.unique = rows.length === 1;
+      if (rows.length === 0 && attempt < maximumAttempts) {
+        lookup.category = "awaiting-existing-process";
+        continue;
+      }
+      if (!lookup.unique) throw new Error("The owned application process query did not return one exact application occurrence.");
+      const pid = Number(rows[0][0]);
+      lookup.safePid = /^[1-9][0-9]*$/u.test(rows[0][0]) && Number.isSafeInteger(pid) && pid > 1;
+      if (!lookup.safePid) throw new Error("The owned application process query returned no safe native PID.");
+      lookup.installedExecutableMatches = await alive(pid);
+      assertOwner();
+      if (!lookup.installedExecutableMatches) throw new Error("The queried native process does not own the verified installed Joko executable.");
+      lookup.category = phase === "launch-timeout-recovery" ? "recovered-existing-process" : "matched-ui-test-process";
+      return pid;
+    } finally { save("startup-command-receipts.json", { commands: startupCommandReceipts }); }
+  }
 }
 
 async function assertReopenedApplicationProcess(expectedPid, phase) {
