@@ -76,6 +76,7 @@ interface HomeFlight {
   readonly pending: Promise<unknown>;
 }
 const MAXIMUM_HOME_BYTES = 16 * 1024 * 1024;
+const MAXIMUM_LEGACY_HOME_BYTES = 2 * MAXIMUM_HOME_BYTES;
 /** Same-Home directory and sealed foreign credentials, never a second Session store. */
 export class TaskSharingHome {
   readonly #intents = new Map<string, StoredIntent>();
@@ -96,10 +97,20 @@ export class TaskSharingHome {
     const file = join(this.options.directory, "home.json");
     let text: string;
     try {
-      if ((await stat(file)).size > MAXIMUM_HOME_BYTES) { this.#oversizedStorage = true; return false; }
+      if ((await stat(file)).size > MAXIMUM_LEGACY_HOME_BYTES) { this.#oversizedStorage = true; return false; }
       text = await readFile(file, "utf8");
     } catch (error) { if (isMissing(error)) return true; throw error; }
-    if (Buffer.byteLength(text) > MAXIMUM_HOME_BYTES) { this.#oversizedStorage = true; return false; }
+    const bytes = Buffer.byteLength(text);
+    if (bytes > MAXIMUM_LEGACY_HOME_BYTES) { this.#oversizedStorage = true; return false; }
+    const legacy = bytes > MAXIMUM_HOME_BYTES;
+    try { return await this.#restore(text, legacy); }
+    catch (error) {
+      if (!legacy) throw error;
+      this.#oversizedStorage = true;
+      return false;
+    }
+  }
+  async #restore(text: string, legacy: boolean): Promise<boolean> {
     const value = JSON.parse(text) as HomeDisk;
     if (value.format !== 1 || value.serverId !== this.options.serverId || !Array.isArray(value.intents)
       || !Array.isArray(value.joined) || !Array.isArray(value.writes) || !Array.isArray(value.actions)) throw new Error("The private shared task directory is invalid.");
@@ -110,7 +121,7 @@ export class TaskSharingHome {
         || !["prepared", "sent", "joined", "unknown", "failed"].includes(item.status) || this.#intents.has(item.operationId)) throw new Error("The shared task intent is invalid.");
       this.#intents.set(item.operationId, { ...item, status: item.status === "sent" || item.status === "prepared" ? "unknown" : item.status });
     }
-    let compacted = false;
+    let compacted = legacy;
     const closedJoins = new Set<string>();
     for (const item of value.joined) {
       const joined = fromJsonString(contract.JoinedTaskShareSchema, item.value);

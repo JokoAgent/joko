@@ -143,6 +143,21 @@ describe("TaskSharingHome", () => {
     await restarted.dispose();
   });
 
+  it("compacts an oversized legacy Home and preserves its original Join receipt", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = await home.join("legacy-large-join", invitation, "Guest", auth);
+    await home.dispose();
+    const path = join(directory, "home.json"), data = await readFile(path, "utf8");
+    const limit = 16 * 1024 * 1024;
+    await writeFile(path, data + " ".repeat(limit));
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    await expect(reopened.initialize()).resolves.toBe(true);
+    await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual(joined);
+    expect((await readFile(path)).byteLength).toBeLessThan(limit);
+    expect(value.accept).toHaveBeenCalledOnce();
+    await reopened.dispose();
+  });
+
   it("recovers a lost Join response after restart with the sealed original secret and no second Join", async () => {
     const fixtureValue = fixture(), original = fixtureValue.accept.getMockImplementation()!;
     fixtureValue.accept.mockImplementationOnce(async request => { await original(request); throw new ConnectError("Response lost.", Code.Unavailable); });
