@@ -234,6 +234,7 @@ export class ExtensionNetwork {
           if (hop === 3) throw new Error();
           const next = extensionNetworkUrl(new URL(location, url).href, destinations());
           if (response.status === 303 || [301, 302].includes(response.status) && currentMethod === "POST") { currentMethod = "GET"; body = undefined; }
+          if (next.origin !== url.origin && currentMethod !== "GET" && currentMethod !== "HEAD") throw new Error();
           url = next;
         }
         if (!response) throw new Error();

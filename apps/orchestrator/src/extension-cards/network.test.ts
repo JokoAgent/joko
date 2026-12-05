@@ -64,6 +64,16 @@ it("revalidates every redirect, rebuilds host-only credentials and strips author
   expect(await network.request(scope(), { url: "https://api.example.test/start" })).toMatchObject({ ok: false }); expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
+it("keeps a redirected write on its original approved origin", async () => {
+  const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, {
+    status: 307, headers: { location: "https://static.example.test/archive" }
+  }));
+  const network = new ExtensionNetwork({ fetch: fetchMock, resolveCredential: () => "credential", redact: value => value });
+  expect(await network.request(scope(), { url: "https://api.example.test/archive", method: "POST",
+    body: JSON.stringify({ title: "Meeting notes" }), headers: { "content-type": "application/json" } })).toMatchObject({ ok: false });
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
 it("blocks unapproved URLs, review writes and unsupported response modes before a network call", async () => {
   const fetchMock = vi.fn<typeof fetch>(); const network = new ExtensionNetwork({ fetch: fetchMock, resolveCredential: () => "private-key", redact: value => value });
   for (const payload of [

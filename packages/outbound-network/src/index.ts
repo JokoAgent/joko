@@ -1,4 +1,4 @@
-import { connect as netConnect, type Socket, type TcpNetConnectOpts } from "node:net";
+import { connect as netConnect, isIP, type Socket, type TcpNetConnectOpts } from "node:net";
 
 import { Agent, buildConnector, type Dispatcher } from "undici";
 
@@ -20,12 +20,18 @@ interface Socks5ProxyTarget {
 export interface Socks5DispatcherOptions {
   readonly webSocket?: { readonly maxPayloadSize?: number; readonly maxFragments?: number };
   readonly signal?: AbortSignal;
+  /** Optional address selected by the caller's independent destination policy. */
+  readonly pinnedAddress?: string;
 }
 
-/** Create an undici dispatcher whose SOCKS5 CONNECT request always carries the upstream hostname. */
+/** Use proxy DNS by default and a numeric SOCKS destination for an explicitly pinned address. */
 export function createSocks5Dispatcher(proxyUrl: string, options?: Socks5DispatcherOptions): Dispatcher {
   const proxy = parseSocks5Proxy(proxyUrl);
   const signal = options?.signal;
+  const pinnedAddress = options?.pinnedAddress;
+  if (pinnedAddress !== undefined && (isIP(pinnedAddress) === 0 || pinnedAddress.includes("%"))) {
+    throw new TypeError("The pinned SOCKS destination must be an IP address.");
+  }
   const tlsConnector = buildConnector({ timeout: HANDSHAKE_TIMEOUT_MS });
   const connect: buildConnector.connector = (target, callback) => {
     const protocol = target.protocol === "https:" ? "https:" : "http:";
@@ -33,7 +39,7 @@ export function createSocks5Dispatcher(proxyUrl: string, options?: Socks5Dispatc
     const fail = (error: unknown): void => callback(
       error instanceof Error ? error : new Error("The SOCKS5 connection failed."), null
     );
-    void connectSocks5Target(proxy, stripIpv6Brackets(target.hostname), port, signal).then(socket => {
+    void connectSocks5Target(proxy, pinnedAddress ?? stripIpv6Brackets(target.hostname), port, signal, pinnedAddress !== undefined).then(socket => {
       if (signal?.aborted) {
         socket.destroy();
         fail(abortedHandshake());
@@ -62,10 +68,11 @@ async function connectSocks5Target(
   proxy: Socks5ProxyTarget,
   destinationHostname: string,
   destinationPort: number,
-  signal: AbortSignal | undefined
+  signal: AbortSignal | undefined,
+  pinned = false
 ): Promise<Socket> {
   if (signal?.aborted) throw abortedHandshake();
-  const destination = encodeDestination(destinationHostname, destinationPort, proxy.safeUrl);
+  const destination = encodeDestination(destinationHostname, destinationPort, proxy.safeUrl, pinned);
   const socket = netConnect({
     host: proxy.hostname,
     port: proxy.port,
@@ -182,7 +189,7 @@ function parseSocks5Proxy(value: string): Socks5ProxyTarget {
   };
 }
 
-function encodeDestination(hostname: string, port: number, safeProxyUrl: string): Buffer {
+function encodeDestination(hostname: string, port: number, safeProxyUrl: string, pinned: boolean): Buffer {
   const host = Buffer.from(stripIpv6Brackets(hostname), "utf8");
   if (
     host.byteLength < 1
@@ -193,6 +200,17 @@ function encodeDestination(hostname: string, port: number, safeProxyUrl: string)
   ) throw new Error(`SOCKS5 proxy ${safeProxyUrl} received an invalid destination.`);
   const portBytes = Buffer.allocUnsafe(2);
   portBytes.writeUInt16BE(port);
+  if (pinned) {
+    if (isIP(hostname) === 4) return Buffer.concat([Buffer.of(1), Buffer.from(hostname.split(".").map(Number)), portBytes]);
+    const [left, right] = new URL(`https://[${hostname}]/`).hostname.slice(1, -1).split("::");
+    const leading = left ? left.split(":") : [];
+    const trailing = right ? right.split(":") : [];
+    const parts = [...leading, ...Array<string>(8 - leading.length - trailing.length).fill("0"), ...trailing];
+    const address = Buffer.alloc(17);
+    address[0] = 4;
+    parts.forEach((value, index) => address.writeUInt16BE(Number.parseInt(value, 16), 1 + index * 2));
+    return Buffer.concat([address, portBytes]);
+  }
   return Buffer.concat([Buffer.from([DOMAIN_ADDRESS, host.byteLength]), host, portBytes]);
 }
 

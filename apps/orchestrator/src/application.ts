@@ -1251,9 +1251,10 @@ export async function createOrchestratorApplication(
   const extensionConnections = new ExtensionNetworkConnections({ store, credentials });
   const extensionNetwork = new ExtensionNetworkSettings({ catalog: extensionCatalog, connections: extensionConnections, credentials });
   await extensionNetwork.initialize();
+  const extensionFetch = createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy, publicDestination: true,
+    environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) });
   const extensionOAuthAccounts = new ExtensionOAuthAccounts({ catalog: extensionCatalog, store, vault: credentialVault, credentials,
-    fetch: createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy,
-      environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) }) });
+    fetch: extensionFetch });
   await extensionOAuthAccounts.initialize();
   const extensionOAuth = new ExtensionOAuthSettings({ accounts: extensionOAuthAccounts, credentials, catalog: extensionCatalog });
   const extensionPackagePublisher = new ExtensionPackagePublisher({
@@ -1288,8 +1289,7 @@ export async function createOrchestratorApplication(
   let extensionCardRuntime: ExtensionCardRuntime | undefined;
   const extensionSettings = new ExtensionSettingsManager({ store, vault: credentialVault, credentials, catalog: extensionCatalog,
     notifyRoutingChanged: (authority, assertCurrent) => extensionCardRuntime?.notifyRoutingChanged(authority, assertCurrent),
-    fetch: createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy,
-      environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) }) });
+    fetch: extensionFetch });
   const imageGenerationBridge = new ImageGenerationBridgeToolProvider({
     store,
     credentialSurfaces: providerCredentialSurfaces,
@@ -3109,8 +3109,7 @@ export async function createOrchestratorApplication(
     registerProvider: provider => mcpRouter.registerBridgeToolProvider(provider), redact: value => credentials.redactText(value),
     locale: () => persistedLocale(store),
     imageModels: listExtensionImageModels,
-    fetch: createOutboundStreamingFetch({ resolveProxy: dependencies.resolveOutboundProxy,
-      environmentProxyForTarget: target => environmentProxyForTarget(target, process.env) }),
+    fetch: extensionFetch,
     resolveCredential: reference => credentials.resolve(reference),
     continueTask: (scope, text, guard) => sessionHost.enqueueExtensionCardMessage(scope.sessionId, scope.extensionId, text, guard),
     ...(config.browser ? { executablePath: config.browser.executablePath } : {}) });
