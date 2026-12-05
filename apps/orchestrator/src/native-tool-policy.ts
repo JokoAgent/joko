@@ -5,6 +5,7 @@ import {
   type PolicySnapshot, type ToolCall
 } from "@joko/core";
 import { realPathOrAncestor } from "./hosted-agent-workspace.js";
+import { quoteExecServerArgv } from "./hosted-agent-codex-mapping.js";
 
 const ALIASES: Readonly<Record<string, string>> = {
   Read: "read", read_file: "read", Glob: "find", Grep: "grep", LS: "ls", Write: "write", Edit: "edit", MultiEdit: "edit",
@@ -41,7 +42,7 @@ function callsFor(request: NativeToolAuthorizationRequest, root: string): readon
   const command = input.command ?? input.cmd;
   return [{ name, args: { ...input,
     ...(["read", "write", "edit", "ls", "find", "grep"].includes(name) ? { path: typeof path === "string" ? path : root } : {}),
-    ...(name === "bash" ? { command: Array.isArray(command) ? command.join(" ") : command } : {}) } }];
+    ...(name === "bash" ? { command: Array.isArray(command) ? quoteExecServerArgv(command) : command } : {}) } }];
 }
 
 /** Shared service policy for native automatic tools and native approvals.
