@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SchedulePluginSource } from "@joko/contracts";
 import type { RoutineEvent, RoutineSource } from "@joko/core";
-import { SCHEDULE_PLUGIN_EVENT_SCOPE as scope, type OperationalStore, type ScheduleRecord } from "@joko/store";
+import { isTargetDeleted, SCHEDULE_PLUGIN_EVENT_SCOPE as scope, type OperationalStore, type ScheduleRecord } from "@joko/store";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { untrustedJsonBlock } from "./partner-group-prompt-data.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
@@ -10,7 +10,8 @@ const receiptTtl = 24 * 60 * 60_000;
 const debounce = 15_000;
 const minimumGap = 5 * 60_000;
 type Observation = { sourceId: string; id: string; type: string; occurredAt: number; subject?: string; fields: Record<string, string | number | boolean>; truncated?: boolean };
-export interface SchedulePluginBatch { operationId: string; firstAt: number; events: Observation[]; omitted: number }
+export interface SchedulePluginBatch { operationId: string; firstAt: number; events: Observation[]; omitted: number; creationRetries?: number }
+export type SchedulePluginDispatchResult = boolean | "retry_creation";
 interface Inbox {
   binding: string;
   receipts: [string, number][];
@@ -64,7 +65,7 @@ export class SchedulePluginEventQueue {
   private lastSubscriptions = "";
   private lifecycle?: symbol;
   constructor(private readonly store: OperationalStore, private readonly now: () => number,
-    private readonly dispatch: (schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean) => Promise<boolean>,
+    private readonly dispatch: (schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean) => Promise<SchedulePluginDispatchResult>,
     private readonly ownsScheduler: () => boolean) {}
 
   subscriptionsChanged?: () => void;
@@ -86,8 +87,15 @@ export class SchedulePluginEventQueue {
   private currentSelection(schedule: ScheduleRecord | undefined, now: number): Selection | undefined {
     const rule = selection(schedule, now);
     if (!rule || !schedule || this.store.findPendingScheduleDeletionCleanupForSchedule(schedule.id)) return;
-    const target = this.store.getTarget(schedule.targetId).descriptor;
-    return target.trusted && !target.remoteWorkspace ? rule : undefined;
+    try {
+      const target = this.store.getTarget(schedule.targetId);
+      if (!target.descriptor.trusted || target.descriptor.remoteWorkspace || isTargetDeleted(target)) return;
+      if (schedule.sessionMode === "bound") {
+        const session = schedule.sessionId === undefined ? undefined : this.store.findSession(schedule.sessionId)?.descriptor;
+        if (!session || session.deletedAt !== undefined || !this.store.scheduleMatchesSession(schedule, session)) return;
+      }
+      return rule;
+    } catch { return; }
   }
   subscriptions(sourceId: string): SchedulePluginSource[] {
     if (!this.lifecycle) return [];
@@ -158,11 +166,16 @@ export class SchedulePluginEventQueue {
         this.store.transaction(store => {
           const latest = store.findSetting<Inbox>("service", scope, row.key)?.value;
           if (latest?.preparing?.operationId !== batch.operationId || latest.binding !== inbox.binding) return;
-          delete latest.preparing;
-          latest.lastStarted = this.now();
+          if (admitted === "retry_creation") {
+            latest.preparing = { ...batch, operationId: `${batch.operationId}-retry`, creationRetries: (batch.creationRetries ?? 0) + 1 };
+          } else {
+            delete latest.preparing;
+            latest.lastStarted = this.now();
+          }
           store.setSetting("service", scope, row.key, latest);
         });
-        this.retry.delete(row.key);
+        if (admitted === "retry_creation") this.retry.set(row.key, this.now() + 30_000);
+        else this.retry.delete(row.key);
       }).catch(() => { if (current()) this.retry.set(row.key, this.now() + 30_000); }).finally(() => this.working.delete(row.key));
     }
   }

@@ -20,7 +20,7 @@ import {
   type ScheduleWorktreeConfiguration
 } from "./schedule-extensions.js";
 import { validateScheduleHookScriptBinding } from "./schedule-hook-script-installer.js";
-import { SchedulePluginEventQueue, schedulePluginEventContext, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
+import { SchedulePluginEventQueue, schedulePluginEventContext, type SchedulePluginBatch, type SchedulePluginDispatchResult } from "./schedule-plugin-event-queue.js";
 import {
   SchedulePullRequestAuthorization,
   SchedulePullRequestWatcher,
@@ -479,7 +479,7 @@ export class ScheduleCoordinator {
     });
   }
 
-  private async dispatchPluginBatch(schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean): Promise<boolean> {
+  private async dispatchPluginBatch(schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean): Promise<SchedulePluginDispatchResult> {
     const runId = scheduledRunId(batch.operationId);
     const recorded = () => {
       const history = this.#store.findScheduleRunByRunId(runId);
@@ -488,8 +488,18 @@ export class ScheduleCoordinator {
     if (recorded()) return true;
     if (!current() || !this.#runtime.hasCapacity() || this.#activeOccurrences.has(schedule.id) || this.#deletionFences.has(schedule.id)) return false;
     if (schedule.sessionId && !this.pullRequestTaskIdle(schedule.sessionId)) return false;
-    await this.dispatchOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
-      ignoreMisfire: true, pluginBatch: batch, canDispatch: current });
+    try {
+      await this.dispatchOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
+        ignoreMisfire: true, pluginBatch: batch, canDispatch: current });
+    } catch (error) {
+      if (recorded()) return true;
+      const creation = this.#store.findOperation(`${batch.operationId}-session`);
+      if (!current() || creation?.kind !== "create_scheduled_session" || creation.status !== "failed") throw error;
+      if (isRecord(creation.error) && creation.error.stateMayHaveChanged === false && creation.error.retryable === true
+        && (batch.creationRetries ?? 0) < 2) return "retry_creation";
+      this.recordPreSessionOutcome({ schedule, operationId: batch.operationId, runId, scheduledAt: batch.firstAt, status: "failed",
+        detail: { reason: "The task for these plugin events could not be created.", costAttribution: "zero" } });
+    }
     return recorded();
   }
 

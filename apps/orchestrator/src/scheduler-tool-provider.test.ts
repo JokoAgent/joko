@@ -119,6 +119,34 @@ describe("SchedulerToolBridgeProvider", () => {
     } finally { queue.stop(); }
   });
 
+  it("retries a confirmed failed plugin task creation without losing the batch", async () => {
+    let now = NOW;
+    const source = { id: "extension:calendar", name: "Calendar", status: "listening" as const,
+      events: [{ type: "change", name: "Change", fields: [] }] };
+    const { store, provider } = fixture({ pluginEvents: { listSources: () => [source],
+      validateSources: (...args) => queue.validateSources(...args) } });
+    const dispatch = vi.fn<(schedule: unknown, batch: SchedulePluginBatch) => Promise<boolean | "retry_creation">>()
+      .mockResolvedValueOnce("retry_creation").mockResolvedValue(true);
+    const queue = new SchedulePluginEventQueue(store, () => now, dispatch, () => true);
+    queue.listSources = () => [source];
+    queue.start();
+    try {
+      const schedule = resultData(await call(provider, "schedule_create", { name: "Inbox", manual: true, prompt: "Observe",
+        pluginEventSources: [{ sourceId: source.id, events: [], filters: [] }] })) as { id: string };
+      const event = { type: "change", occurredAt: now, data: {} };
+      queue.publish(source.id, { ...event, id: "first" }, () => true);
+      now += 15_000; queue.tick();
+      await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
+        .toMatchObject({ preparing: { creationRetries: 1 } }));
+      queue.publish(source.id, { ...event, id: "second" }, () => true);
+      now += 30_000; queue.tick();
+      await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
+        .toMatchObject({ lastStarted: now, pending: { events: [{ id: "second" }] } }));
+      expect(dispatch.mock.calls[0]?.[1].events).toEqual(dispatch.mock.calls[1]?.[1].events);
+      expect(dispatch.mock.calls[0]?.[1].operationId).not.toBe(dispatch.mock.calls[1]?.[1].operationId);
+    } finally { queue.stop(); }
+  });
+
   it("rolls back both plugin-event subscribers when the routine snapshot write fails", async () => {
     const source = { id: "extension:calendar", name: "Calendar", status: "listening" as const,
       events: [{ type: "change", name: "Change", fields: [] }] };
