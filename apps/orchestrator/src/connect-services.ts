@@ -1405,6 +1405,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     const owner = taskCopy;
     taskCopyHosts.set(application, owner);
     application.registerServiceCleanup?.(() => owner.close());
+    if (typeof application.store.listSettings === "function") owner.startMaintenance();
   }
   const providerLoginFlows = new Map<string, NativeProviderLoginFlow>();
   const providerLoginEvidence = new Map<string, BackendProviderAuthenticationEvidence>();

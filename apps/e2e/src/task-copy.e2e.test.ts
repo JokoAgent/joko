@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { create } from "@bufbuild/protobuf";
@@ -8,7 +8,7 @@ import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import { CreateTargetMutationSchema, OperationMutationSchema, OperationState, PermissionMode, PortableSessionService, PortableTaskCopyPartKind,
   RunState, SetWorkspaceTrustMutationSchema, WorkspaceKind } from "@joko/contracts";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { chromium, type Browser, type Request } from "playwright-core";
 import { pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -204,6 +204,36 @@ it("copies a settled Pi Goal with distinct worker files and native history to an
     expect(timelineText(destination, copiedWorker.sessionId!)).toContain("Original worker report");
     await waitForSuccess(receivingOwner, await send(receivingOwner, copiedLead, generation(destination, copiedLead), "Continue the copied task"));
     expect(JSON.stringify(destination.providerRequests.at(-1)?.body)).toContain("Lead carries the first history");
+
+    const abandoned = request(randomUUID());
+    const prepared = (await originalOwner.clients.portableSession.preparePortableTaskCopy(abandoned)).grant!;
+    const app = destination.application;
+    const importSession = app.sessionHost.importPortableSession.bind(app.sessionHost);
+    const failLead = vi.spyOn(app.sessionHost, "importPortableSession").mockImplementation(async input => {
+      if (input.operationId === abandoned.operationId) throw new ConnectError("The Lead import was interrupted before admission.", Code.Unavailable);
+      return importSession(input);
+    });
+    try {
+      await expect(secondOwner.clients.portableSession.importPortableTaskCopy({ ...transfer, grant: prepared })).rejects.toMatchObject({ code: Code.Unavailable });
+    } finally { failLead.mockRestore(); }
+    const leadTarget = `task-copy-${abandoned.operationId}`, workerTarget = `${leadTarget}-worker-0`;
+    const worker = store.listSessions({ targetId: workerTarget })[0]!.descriptor;
+    expect(worker.hidden).toBe(true);
+    const paths = [leadTarget, workerTarget].map(id => store.getTarget(id).descriptor.workspaceRoot);
+    app.connections.revoke(secondOwner.connectionId);
+
+    const { TaskCopyHost } = await import(new URL("../../orchestrator/src/task-copy-host.ts", import.meta.url).href);
+    const maintenance = new TaskCopyHost({ store, host: app.sessionHost, connections: app.connections, artifacts: app.artifacts,
+      dataDirectory: app.config.dataDirectory, serverId: app.serverId, applicationVersion: "0.1.0",
+      allowInsecureLoopback: app.config.allowInsecureLoopback, allowInsecureLan: app.config.allowInsecureLan });
+    try {
+      await maintenance.reconcileAbandonedCopies();
+      expect(store.findSession(worker.id)?.descriptor.deletedAt).toBeDefined();
+      for (const id of [leadTarget, workerTarget]) expect(store.getTarget(id).metadata).toMatchObject({ state: "archived" });
+      for (const path of paths) await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(store.findSetting("target", leadTarget, "portable-task-copy.v1")).toBeUndefined();
+      expect(await readFile(join(copiedRoot, "notes.txt"), "utf8")).toBe("dirty\n");
+    } finally { await maintenance.close(); }
   } finally { release(); }
 });
 
