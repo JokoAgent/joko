@@ -83,11 +83,13 @@ describe('trusted endpoint inputs', () => {
     for (const origin of ['http://192.168.10.20:4318', 'http://10.2.3.4:4318', 'http://[fd00::1234]:4318', 'http://node.local:4318']) {
       expect(requireEndpointTrust({ origin })).toBeUndefined();
     }
-    for (const origin of ['http://8.8.8.8:4318', 'http://public.example', 'http://169.254.169.254', 'http://[fe80::1]', 'http://[fd00:ec2::254]', 'http://metadata', 'http://metadata.local', 'http://instance-data']) {
+    for (const origin of ['http://8.8.8.8:4318', 'http://public.example']) {
       expect(() => requireEndpointTrust({ origin })).toThrow(/public key/u);
     }
-    for (const origin of ['https://169.254.169.254', 'https://[fe80::1]', 'https://[fd00:ec2::254]', 'https://metadata', 'https://metadata.google.internal', 'https://instance-data', 'https://0.0.0.0', 'https://[::]']) {
-      expect(() => requireEndpointTrust({ origin, endpointPublicKey: first })).toThrow(/Link-local, cloud metadata/u);
+    for (const protocol of ['http:', 'https:']) {
+      for (const host of ['169.254.169.254', '[fe80::1]', '[fd00:ec2::254]', 'metadata', 'metadata.google.internal', 'instance-data', '0.0.0.0', '[::]']) {
+        expect(() => requireEndpointTrust({ origin: `${protocol}//${host}`, endpointPublicKey: first })).toThrow(/Link-local, cloud metadata/u);
+      }
     }
     const origin = 'http://192.168.10.21:4318';
     rememberEndpointTrust({ origin, endpointPublicKey: first });

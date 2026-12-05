@@ -58,8 +58,11 @@ it('keeps WSS by default and explicitly enables only the selected LAN carrier', 
     await endpointConnector(origin, key)({});
     expect(connect).toHaveBeenLastCalledWith(expect.objectContaining({ expectedPublicKey: key, allowInsecureWebSocket: true }));
   }
-  for (const origin of ['http://8.8.8.8', 'http://node.example', 'http://169.254.169.254', 'http://[fe80::1]', 'http://metadata', 'http://[fd00:ec2::254]']) {
+  for (const origin of ['http://8.8.8.8', 'http://node.example']) {
     expect(() => endpointConnector(origin, key)).toThrow(/limited/u);
+  }
+  for (const origin of ['http://169.254.169.254', 'http://[fe80::1]', 'http://metadata', 'http://[fd00:ec2::254]']) {
+    expect(() => endpointConnector(origin, key)).toThrow(/Link-local, cloud metadata/u);
   }
 });
 

@@ -3,7 +3,8 @@ import { isPrivateLanDiscoveryHost } from '@joko/contracts';
 import { captureEndpointTrustFailure, endpointOrigin, isLoopbackEndpoint, normalizeEndpointPublicKey } from './trust.js';
 import { assertEndpointTransportReady, assertHttpConnectOrigin, localHttpConnectClientBinding, localIrohClientBinding, localTailcatClientBinding, localWebRtcClientBinding, normalizeEndpointTransport, prepareEndpointTransportRuntime, trustedEndpointTransport, type EndpointTransport, type EndpointTransportKind } from './endpoint-transport.js';
 
-export function endpointConnector(origin: string, publicKey: string, transportKind?: EndpointTransportKind, privateLocator?: EndpointTransport, reportFailure = true): (options: OperationOptions) => Promise<ByteChannel> {
+export function endpointConnector(requestedOrigin: string, publicKey: string, transportKind?: EndpointTransportKind, privateLocator?: EndpointTransport, reportFailure = true): (options: OperationOptions) => Promise<ByteChannel> {
+  const origin = endpointOrigin(requestedOrigin);
   const expectedPublicKey = normalizeEndpointPublicKey(publicKey);
   const transport = privateLocator === undefined ? trustedEndpointTransport(origin, expectedPublicKey, transportKind) : normalizeEndpointTransport(privateLocator);
   const irohBinding = localIrohClientBinding();
@@ -45,7 +46,7 @@ export function endpointConnector(origin: string, publicKey: string, transportKi
       return channel;
     } catch (error) { failed(error); throw error; }
   };
-  const endpoint = new URL('/_linkspan', endpointOrigin(origin));
+  const endpoint = new URL('/_linkspan', origin);
   const loopbackAlias = endpoint.hostname.toLowerCase().replace(/\.$/u, '').endsWith('.localhost');
   if (endpoint.protocol === 'http:' && !isLoopbackEndpoint(origin) && !isPrivateLanDiscoveryHost(endpoint.hostname) && !loopbackAlias) {
     throw new Error('HTTP carriers are limited to an explicitly selected loopback or private-LAN endpoint.');

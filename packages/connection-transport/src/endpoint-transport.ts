@@ -1,4 +1,4 @@
-import { endpointOrigin, normalizeEndpointPublicKey } from './trust.js';
+import { endpointOrigin, isForbiddenEndpointHostname, normalizeEndpointPublicKey } from './trust.js';
 import type { ByteChannel, OperationOptions } from '@jokoagent/linkspan-core';
 
 export type EndpointTransportKind = 'https' | 'iroh' | 'tailcat' | 'webrtc' | 'http-connect';
@@ -93,18 +93,20 @@ export function normalizeEndpointTransport(value: unknown): EndpointTransport {
     if (Object.keys(input).sort().join(',') !== 'authority,kind,proxyOrigin' || !text(input['proxyOrigin'], 2048) || !text(input['authority'], 260)) throw new Error('The HTTP CONNECT locator is invalid.');
     const proxy = new URL(input['proxyOrigin']);
     if (!['http:', 'https:'].includes(proxy.protocol) || proxy.origin !== input['proxyOrigin'] || proxy.username || proxy.password || proxy.pathname !== '/' || proxy.search || proxy.hash) throw new Error('The HTTP CONNECT proxy must be an HTTP(S) origin without credentials or a path.');
+    endpointOrigin(proxy.origin);
     const separator = input['authority'].lastIndexOf(':');
     const host = input['authority'].slice(0, separator), port = input['authority'].slice(separator + 1);
     if (separator < 1 || !/^[1-9][0-9]{0,4}$/u.test(port) || Number(port) > 65535) throw new Error('The HTTP CONNECT authority requires an explicit valid port.');
     const target = new URL(`http://${host}`);
-    if (target.hostname !== host || target.username || target.password || target.port || target.pathname !== '/' || target.search || target.hash
+    if (target.hostname !== host || isForbiddenEndpointHostname(target.hostname) || target.username || target.password || target.port || target.pathname !== '/' || target.search || target.hash
       || !host.startsWith('[') && !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) throw new Error('The HTTP CONNECT authority hostname is invalid.');
     return Object.freeze({ kind: 'http-connect', proxyOrigin: proxy.origin, authority: `${host}:${port}` });
   }
   if (!text(input['endpointId'], 512)) throw new Error('The transport endpoint identity is invalid.');
   const https = (item: unknown): item is string => {
     if (!text(item, 2048)) return false;
-    try { const url = new URL(item); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash; } catch { return false; }
+    try { const url = new URL(item); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
+      && !isForbiddenEndpointHostname(url.hostname); } catch { return false; }
   };
   if (input['kind'] === 'iroh' && /^[0-9a-f]{64}$/u.test(input['endpointId']) && text(input['ticket'], 8192) && input['ticket'].length >= 16) {
     if (Object.keys(input).some(name => !['kind', 'endpointId', 'ticket', 'clientKey', 'clientEndpointId', 'relayUrls', 'relayToken', 'relayTokenExpiresAt', 'mobileMode'].includes(name))

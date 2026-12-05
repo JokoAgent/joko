@@ -28,9 +28,10 @@ it('preserves the selected private LAN HTTP mode without permitting public HTTP 
   const transport = {} as ReturnType<typeof createConnectTransport>;
   spies.raw.mockImplementationOnce(() => transport as never);
   expect(createConnectTransport({ baseUrl: 'http://192.168.20.50:4318', httpVersion: '1.1' })).toBe(transport);
-  for (const baseUrl of ['http://203.0.113.20', 'http://169.254.169.254', 'https://untrusted-node.example']) {
+  for (const baseUrl of ['http://203.0.113.20', 'https://untrusted-node.example']) {
     expect(() => createConnectTransport({ baseUrl, httpVersion: '1.1' })).toThrow(/trusted endpoint public key/u);
   }
+  expect(() => createConnectTransport({ baseUrl: 'http://169.254.169.254', httpVersion: '1.1' })).toThrow(/Link-local, cloud metadata/u);
   const calls = spies.raw.mock.calls.length;
   replaceEndpointTrust({ origin: 'http://192.168.20.51:4318', endpointPublicKey: `ed25519:${'8'.repeat(64)}` });
   createConnectTransport({ baseUrl: 'http://192.168.20.51:4318', httpVersion: '1.1' });

@@ -74,7 +74,7 @@ export function normalizeEndpointPublicKey(value: string): string {
   return key;
 }
 
-function isForbiddenEndpointHostname(value: string): boolean {
+export function isForbiddenEndpointHostname(value: string): boolean {
   const host = value.trim().toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
   if (host === '' || host === '0.0.0.0' || host === '::' || host === 'fd00:ec2::254'
     || host === 'metadata' || host.startsWith('metadata.')
@@ -111,7 +111,7 @@ export function endpointOrigin(value: string): string {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error("A Joko endpoint must be an HTTP(S) origin without credentials, path, query or fragment.");
   }
-  if (url.protocol === 'https:' && isForbiddenEndpointHostname(url.hostname)) {
+  if (isForbiddenEndpointHostname(url.hostname)) {
     throw new Error("Link-local, cloud metadata, and unspecified addresses cannot be used as Joko endpoints.");
   }
   return url.origin;
