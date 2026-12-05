@@ -3632,7 +3632,7 @@ export async function createOrchestratorApplication(
     await partnerRoutines.hydrate();
     await sessionHost.initialize();
     if (!await taskSharingHome.initialize()) store.appendDiagnostic({ severity: "warning", component: "task-sharing",
-      code: "TASK_SHARING_HOME_CAPACITY", message: "The shared task directory exceeded its storage limit. Its original data remains available for recovery." });
+      code: "TASK_SHARING_HOME_CAPACITY", message: "The shared task directory requires storage recovery. Its original data remains available." });
     await personalDevelopmentCoordinator.initialize();
     personalDevelopmentDoctor.initialize();
     personalDevelopmentCoordinator.setDoctorReports(personalDevelopmentDoctor);

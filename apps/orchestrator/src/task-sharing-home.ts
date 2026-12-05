@@ -7,6 +7,7 @@ import { Code, ConnectError, createClient, type Client } from "@connectrpc/conne
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
+import { readLegacyHomeEntries, SettledTaskSharingActions } from "./task-sharing-home-storage.js";
 
 export interface TaskSharingHomeAuthority {
   readonly deviceId: string;
@@ -76,7 +77,6 @@ interface HomeFlight {
   readonly pending: Promise<unknown>;
 }
 const MAXIMUM_HOME_BYTES = 16 * 1024 * 1024;
-const MAXIMUM_LEGACY_HOME_BYTES = 2 * MAXIMUM_HOME_BYTES;
 /** Same-Home directory and sealed foreign credentials, never a second Session store. */
 export class TaskSharingHome {
   readonly #intents = new Map<string, StoredIntent>();
@@ -85,33 +85,75 @@ export class TaskSharingHome {
   readonly #actions = new Map<string, contract.TaskSharingActionReceipt>();
   readonly #flights = new Map<string, HomeFlight>();
   readonly #lifetimes = new Map<string, AbortController>();
+  #actionArchive: SettledTaskSharingActions | undefined;
   #saveFlight: Promise<void> = Promise.resolve();
   #closed = false;
-  #oversizedStorage = false;
+  #storageUnavailable = false;
   #directoryOffset = 0;
   constructor(readonly options: { readonly directory: string; readonly vault: CredentialVault; readonly serverId: string;
     readonly connect?: (origin: string, endpointPublicKey: string) => TaskSharingHomeRemote; readonly now?: () => number }) {}
 
   async initialize(): Promise<boolean> {
     await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
+    try { this.#actionArchive = await SettledTaskSharingActions.open(this.options.directory, this.options.serverId, false); }
+    catch { this.#storageUnavailable = true; return false; }
     const file = join(this.options.directory, "home.json");
-    let text: string;
+    let bytes: number;
     try {
-      if ((await stat(file)).size > MAXIMUM_LEGACY_HOME_BYTES) { this.#oversizedStorage = true; return false; }
-      text = await readFile(file, "utf8");
+      bytes = (await stat(file)).size;
     } catch (error) { if (isMissing(error)) return true; throw error; }
-    const bytes = Buffer.byteLength(text);
-    if (bytes > MAXIMUM_LEGACY_HOME_BYTES) { this.#oversizedStorage = true; return false; }
-    const legacy = bytes > MAXIMUM_HOME_BYTES;
-    try { return await this.#restore(text, legacy); }
+    if (bytes > MAXIMUM_HOME_BYTES) return this.#migrateLegacyHome(file);
+    const text = await readFile(file, "utf8");
+    if (Buffer.byteLength(text) > MAXIMUM_HOME_BYTES) return this.#migrateLegacyHome(file);
+    if (!this.#restore(JSON.parse(text) as HomeDisk)) return true;
+    try { await this.#save(); }
     catch (error) {
-      if (!legacy) throw error;
-      this.#oversizedStorage = true;
+      if (!(error instanceof ConnectError) || error.code !== Code.ResourceExhausted) throw error;
+      this.#storageUnavailable = true;
+      return false;
+    }
+    return true;
+  }
+  async #migrateLegacyHome(file: string): Promise<boolean> {
+    try {
+      const archive = await this.#openActionArchive();
+      await archive.transaction(async () => {
+        let format: unknown;
+        let serverId: unknown;
+        const intents: StoredIntent[] = [], joined: StoredJoin[] = [], writes: StoredWrite[] = [], actions: string[] = [];
+        let retainedBytes = 0;
+        for await (const entry of readLegacyHomeEntries(file)) {
+          if (entry.field === "format") { format = entry.value; continue; }
+          if (entry.field === "serverId") { serverId = entry.value; continue; }
+          if (entry.field === "actions") {
+            if (typeof entry.value !== "string") throw unavailable();
+            const receipt = readActionReceipt(entry.value);
+            if (isSettledLeaveReceipt(receipt)) {
+              archive.add(receipt.operationId, toJsonString(contract.TaskSharingActionReceiptSchema, receipt));
+              continue;
+            }
+            actions.push(entry.value);
+          } else if (entry.field === "writes") {
+            const write = validateWriteReceipt(entry.value);
+            if (write.status === "complete") continue;
+            writes.push(write);
+          } else if (entry.field === "joined") joined.push(entry.value as StoredJoin);
+          else intents.push(entry.value as StoredIntent);
+          retainedBytes += entry.bytes;
+          if (retainedBytes > MAXIMUM_HOME_BYTES) throw unavailable();
+        }
+        if (format !== 1 || serverId !== this.options.serverId) throw unavailable();
+        this.#restore({ format, serverId: this.options.serverId, intents, joined, writes, actions });
+      });
+      await this.#save();
+      return true;
+    } catch {
+      this.#storageUnavailable = true;
+      this.#intents.clear(); this.#joined.clear(); this.#writes.clear(); this.#actions.clear(); this.#lifetimes.clear();
       return false;
     }
   }
-  async #restore(text: string, legacy: boolean): Promise<boolean> {
-    const value = JSON.parse(text) as HomeDisk;
+  #restore(value: HomeDisk): boolean {
     if (value.format !== 1 || value.serverId !== this.options.serverId || !Array.isArray(value.intents)
       || !Array.isArray(value.joined) || !Array.isArray(value.writes) || !Array.isArray(value.actions)) throw new Error("The private shared task directory is invalid.");
     for (const item of value.intents) {
@@ -121,7 +163,7 @@ export class TaskSharingHome {
         || !["prepared", "sent", "joined", "unknown", "failed"].includes(item.status) || this.#intents.has(item.operationId)) throw new Error("The shared task intent is invalid.");
       this.#intents.set(item.operationId, { ...item, status: item.status === "sent" || item.status === "prepared" ? "unknown" : item.status });
     }
-    let compacted = legacy;
+    let compacted = false;
     const closedJoins = new Set<string>();
     for (const item of value.joined) {
       const joined = fromJsonString(contract.JoinedTaskShareSchema, item.value);
@@ -138,24 +180,18 @@ export class TaskSharingHome {
       }
       this.#joined.set(joined.joinId, stored); this.#lifetimes.set(joined.joinId, new AbortController());
     }
-    for (const item of value.writes) {
-      if (!/^[a-f0-9]{64}$/u.test(item.requestSha256Hex) || !["sent", "unknown", "complete"].includes(item.status)) throw new Error("The shared task receipt is invalid.");
+    for (const stored of value.writes) {
+      const item = validateWriteReceipt(stored);
       if (item.status === "complete" || closedJoins.has(item.joinId)) { compacted = true; continue; }
       this.#writes.set(writeKey(item.joinId, item.operationId), { ...item, status: "unknown" });
     }
     for (const item of value.actions) {
-      const receipt = fromJsonString(contract.TaskSharingActionReceiptSchema, item); contract.taskShareIdentity(receipt.operationId);
+      const receipt = readActionReceipt(item);
+      if (this.#actions.has(receipt.operationId)) throw unavailable();
+      if (isSettledLeaveReceipt(receipt)) compacted = true;
       this.#actions.set(receipt.operationId, create(contract.TaskSharingActionReceiptSchema, { ...receipt, status: receipt.status === "sent" ? "unknown" : receipt.status }));
     }
-    if (compacted) {
-      try { await this.#save(); }
-      catch (error) {
-        if (!(error instanceof ConnectError) || error.code !== Code.ResourceExhausted) throw error;
-        this.#oversizedStorage = true;
-        return false;
-      }
-    }
-    return true;
+    return compacted;
   }
   list(): { readonly joined: contract.JoinedTaskShare[]; readonly intents: contract.TaskShareJoinIntent[] } {
     this.#assertStorage();
@@ -328,7 +364,7 @@ export class TaskSharingHome {
     this.#assertStorage();
     contract.taskShareIdentity(operationId);
     return this.#single(`leave:${joinId}`, auth, async shared => {
-      const oldReceipt = this.#actions.get(operationId);
+      const oldReceipt = this.#actionReceipt(operationId);
       if (oldReceipt) {
         if (oldReceipt.kind !== "task_share_leave" || oldReceipt.joined?.joinId !== joinId) throw new ConnectError("The action has different input.", Code.AlreadyExists);
         if (oldReceipt.status === "applied" && oldReceipt.joined) return oldReceipt.joined;
@@ -368,7 +404,7 @@ export class TaskSharingHome {
   }
   async lookupAction(operationId: string, auth?: TaskSharingHomeAuthority): Promise<contract.TaskSharingActionReceipt | undefined> {
     this.#assertStorage();
-    const value = this.#actions.get(contract.taskShareIdentity(operationId));
+    const value = this.#actionReceipt(contract.taskShareIdentity(operationId));
     if (!value) return undefined;
     if (auth && value.kind === "task_share_leave" && ["unknown", "sent"].includes(value.status) && value.joined) {
       const joinId = value.joined.joinId;
@@ -428,6 +464,8 @@ export class TaskSharingHome {
     for (const flight of pending) flight.controller.abort();
     await Promise.allSettled(pending.map(flight => flight.pending));
     await this.#saveFlight;
+    this.#actionArchive?.close();
+    this.#actionArchive = undefined;
   }
   async #withRemote<T>(joinId: string, auth: TaskSharingHomeAuthority,
     work: (remote: TaskSharingHomeRemote, scope: contract.TaskShareScope, options: { signal: AbortSignal; headers: { authorization: string } }) => Promise<T>, leaving = false): Promise<T> {
@@ -476,6 +514,17 @@ export class TaskSharingHome {
   #pendingLeave(joinId: string): contract.TaskSharingActionReceipt | undefined {
     return [...this.#actions.values()].find(action => action.kind === "task_share_leave"
       && action.joined?.joinId === joinId && ["sent", "unknown"].includes(action.status));
+  }
+  #actionReceipt(operationId: string): contract.TaskSharingActionReceipt | undefined {
+    const current = this.#actions.get(operationId);
+    if (current) return current;
+    const archived = this.#actionArchive?.find(operationId);
+    return archived === undefined ? undefined : readActionReceipt(archived);
+  }
+  async #openActionArchive(): Promise<SettledTaskSharingActions> {
+    this.#actionArchive ??= await SettledTaskSharingActions.open(this.options.directory, this.options.serverId, true);
+    if (!this.#actionArchive) throw unavailable();
+    return this.#actionArchive;
   }
   #forgetWrites(joinId: string): void {
     for (const [key, write] of this.#writes) if (write.joinId === joinId) this.#writes.delete(key);
@@ -591,7 +640,7 @@ export class TaskSharingHome {
     });
   }
   #assertStorage(): void {
-    if (this.#oversizedStorage) throw new ConnectError("The shared task directory exceeds its storage limit.", Code.ResourceExhausted);
+    if (this.#storageUnavailable) throw new ConnectError("The shared task directory requires storage recovery.", Code.ResourceExhausted);
   }
   #save(transition?: SettledJoin | SettledLeave): Promise<void> {
     const adoption = transition?.kind === "join" ? transition : undefined;
@@ -599,15 +648,25 @@ export class TaskSharingHome {
     const assertCurrent = () => {
       transition?.assertCurrent();
       if (adoption && this.#intents.get(adoption.intent.operationId) !== adoption.original) throw unavailable();
-      if (departure && (this.#actions.get(departure.receipt.operationId) !== departure.original ||
-        this.#joined.get(departure.joinId) !== departure.stored)) throw unavailable();
+      if (departure && (this.#actions.get(departure.receipt.operationId) !== departure.original
+        || departure.original === undefined && this.#actionArchive?.find(departure.receipt.operationId) !== undefined
+        || this.#joined.get(departure.joinId) !== departure.stored)) throw unavailable();
     };
     const save = this.#saveFlight.then(async () => {
       assertCurrent();
+      const settled = [...this.#actions.values()].filter(isSettledLeaveReceipt);
+      if (settled.length) {
+        const archive = await this.#openActionArchive();
+        await archive.transaction(() => {
+          for (const receipt of settled) archive.add(receipt.operationId, toJsonString(contract.TaskSharingActionReceiptSchema, receipt));
+        });
+        assertCurrent();
+      }
       const joined = [...this.#joined.entries()].map(([joinId, value]) =>
         departure?.joined && joinId === departure.joinId ? departure.joined : value);
       if (adoption?.joined) joined.push(adoption.joined);
-      const actions = [...this.#actions.values()].map(value => departure && value === departure.original ? departure.receipt : value);
+      const actions = [...this.#actions.values()].filter(value => !isSettledLeaveReceipt(value))
+        .map(value => departure && value === departure.original ? departure.receipt : value);
       if (departure && departure.original === undefined) actions.push(departure.receipt);
       const snapshot: HomeDisk = { format: 1, serverId: this.options.serverId,
         intents: [...this.#intents.values()].map(value => adoption && value === adoption.original ? adoption.intent : value), joined,
@@ -621,6 +680,9 @@ export class TaskSharingHome {
         try { await file.writeFile(data); await file.sync(); } finally { await file.close(); }
         assertCurrent();
         await rename(temporary, destination);
+        for (const receipt of settled) {
+          if (this.#actions.get(receipt.operationId) === receipt) this.#actions.delete(receipt.operationId);
+        }
         if (adoption) {
           Object.assign(adoption.original, adoption.intent);
           if (adoption.joined) {
@@ -671,6 +733,23 @@ async function awaitHomeCaller<T>(pending: Promise<T>, caller: TaskSharingHomeAu
   }
 }
 function writeKey(joinId: string, operationId: string): string { return JSON.stringify([joinId, operationId]); }
+function validateWriteReceipt(value: unknown): StoredWrite {
+  const receipt = value as StoredWrite;
+  if (!receipt || !/^[a-f0-9]{64}$/u.test(receipt.requestSha256Hex) || !["sent", "unknown", "complete"].includes(receipt.status)) {
+    throw new Error("The shared task write receipt is invalid.");
+  }
+  contract.taskShareIdentity(receipt.joinId);
+  contract.taskShareIdentity(receipt.operationId);
+  return receipt;
+}
+function readActionReceipt(json: string): contract.TaskSharingActionReceipt {
+  const receipt = fromJsonString(contract.TaskSharingActionReceiptSchema, json);
+  contract.taskShareIdentity(receipt.operationId);
+  return receipt;
+}
+function isSettledLeaveReceipt(receipt: contract.TaskSharingActionReceipt): boolean {
+  return receipt.kind === "task_share_leave" && !!receipt.joined && (receipt.status === "applied" || receipt.status === "failed");
+}
 function digest(value: string | Uint8Array): string { return createHash("sha256").update(value).digest("hex"); }
 function safeCode(error: unknown): string {
   const code = error instanceof ConnectError ? Code[error.code] : undefined;

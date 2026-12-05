@@ -143,18 +143,25 @@ describe("TaskSharingHome", () => {
     await restarted.dispose();
   });
 
-  it("compacts an oversized legacy Home and preserves its original Join receipt", async () => {
+  it("migrates a legacy Home above the former recovery limit and preserves its original receipts", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     const joined = await home.join("legacy-large-join", invitation, "Guest", auth);
+    const leave = await home.leave("legacy-large-leave", joined.joined!.joinId, auth);
+    const receipt = await home.lookupAction("legacy-large-leave", auth);
     await home.dispose();
     const path = join(directory, "home.json"), data = await readFile(path, "utf8");
     const limit = 16 * 1024 * 1024;
-    await writeFile(path, data + " ".repeat(limit));
+    await writeFile(path, data + " ".repeat(2 * limit));
     const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
     await expect(reopened.initialize()).resolves.toBe(true);
-    await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual(joined);
-    expect((await readFile(path)).byteLength).toBeLessThan(limit);
+    await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual({ ...joined, joined: leave });
+    await expect(reopened.lookupAction("legacy-large-leave", auth)).resolves.toEqual(receipt);
+    await expect(reopened.leave("legacy-large-leave", leave.joinId, auth)).resolves.toEqual(leave);
+    const compacted = await readFile(path, "utf8");
+    expect(Buffer.byteLength(compacted)).toBeLessThan(limit);
+    expect(JSON.parse(compacted).actions).toEqual([]);
     expect(value.accept).toHaveBeenCalledOnce();
+    expect(value.leave).toHaveBeenCalledOnce();
     await reopened.dispose();
   });
 
