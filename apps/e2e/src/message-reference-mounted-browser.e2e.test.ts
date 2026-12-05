@@ -98,7 +98,7 @@ mountedIt("inserts distinct whole-message references at the caret and delivers o
   }
 });
 
-mountedIt("quotes the selected part of a completed tool result and sends it only with the next prompt", { timeout: 90_000 }, async () => {
+mountedIt.each(["keyboard", "touch"] as const)("opens a completed tool payload with %s and sends only the selected output with the next prompt", { timeout: 90_000 }, async input => {
   let fixture: RealPiSystemFixture | undefined;
   let browser: Browser | undefined;
   try {
@@ -122,7 +122,8 @@ mountedIt("quotes the selected part of a completed tool result and sends it only
     const device = "Tool result browser";
     const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge!;
     browser = await chromium.launch({ executablePath: browserPath, headless: true });
-    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 }, reducedMotion: "reduce" });
+    const touch = input === "touch";
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: touch ? 1024 : 1440, height: 960 }, hasTouch: touch, reducedMotion: "reduce" });
     await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
     await page.locator(".connection-tabs > button").nth(2).click();
     await page.locator("details.device-authorization__manual > summary").click();
@@ -135,6 +136,30 @@ mountedIt("quotes the selected part of a completed tool result and sends it only
     await timeline.locator(".work-group__header").click();
     const tool = timeline.locator(`[data-work-child-id="${callId}"] .tool-block`);
     await tool.locator("summary").click();
+    const openInput = tool.getByRole("button", { name: "Open full payload · Input", exact: true });
+    const openOutput = tool.getByRole("button", { name: "Open full payload · Output", exact: true });
+    await page.mouse.move(0, 0);
+    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(touch);
+    for (const button of [openInput, openOutput]) {
+      expect(await button.evaluate(element => [getComputedStyle(element).opacity, getComputedStyle(element).pointerEvents]))
+        .toEqual(touch ? ["1", "auto"] : ["0", "none"]);
+    }
+    if (touch) {
+      await openOutput.tap();
+    } else {
+      await tool.getByRole("heading", { name: "Output", exact: true }).hover();
+      expect(await openOutput.evaluate(element => getComputedStyle(element).opacity)).toBe("1");
+      await page.mouse.move(0, 0);
+      await tool.locator("summary").focus();
+      await page.keyboard.press("Tab");
+      expect(await openInput.evaluate(element => element === document.activeElement && getComputedStyle(element).opacity === "1")).toBe(true);
+      await page.keyboard.press("Enter");
+    }
+    const dialog = page.getByRole("dialog", { name: "bash", exact: true });
+    expect(await dialog.getByRole("textbox").inputValue()).toBe(touch ? `${excerpt}\n${unselectedOutput}` : privateInput);
+    if (touch) await dialog.getByRole("button", { name: "Close", exact: true }).tap();
+    else await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
     const select = async (text: string) => {
       const pre = tool.locator("pre").filter({ hasText: text });
       await pre.scrollIntoViewIfNeeded();
