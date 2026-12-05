@@ -1522,10 +1522,6 @@ async function removeManifest(path) {
   }
 }
 
-async function processFingerprint(pid) {
-  return processFingerprintSync(pid);
-}
-
 function processFingerprintSync(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
   if (process.platform === "linux") {
@@ -1555,6 +1551,7 @@ function processFingerprintSync(pid) {
     if (observed.status !== 0 || typeof observed.stdout !== "string" || observed.stdout.length === 0) return undefined;
     try {
       const value = JSON.parse(observed.stdout);
+      if (value.ProcessId !== pid) return undefined;
       const executable = absolutePath(value.ExecutablePath, win32);
       const commandLine = boundedString(value.CommandLine, "process command", 64 * 1024);
       const birth = boundedString(value.CreationDate, "process birth", 512);
@@ -2019,9 +2016,49 @@ async function readManagerLock(path) {
   }
 }
 
+let managerFingerprint;
+
+function windowsManagerBirth(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
+  // Query the kernel through .NET. Serialize like the existing Win32_Process receipt.
+  const script = `$ErrorActionPreference='Stop'; $p=[Diagnostics.Process]::GetProcessById(${pid}); $start=$p.StartTime; $date=$start.AddTicks(-($start.Ticks % 10)); [Console]::Out.Write(([pscustomobject]@{CreationDate=$date} | ConvertTo-Json -Compress))`;
+  const observed = spawnSync("powershell.exe", [
+    "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script
+  ], { encoding: "utf8", windowsHide: true, timeout: 8_000, maxBuffer: 4096 });
+  if (observed.status !== 0 || !observed.stdout) return undefined;
+  try { return `win32:${boundedString(JSON.parse(observed.stdout).CreationDate, "process birth", 512)}`; }
+  catch { return undefined; }
+}
+
+function currentManagerFingerprint() {
+  if (managerFingerprint) return managerFingerprint;
+  if (process.platform !== "win32") return managerFingerprint ??= processFingerprintSync(process.pid);
+  const birth = windowsManagerBirth(process.pid);
+  if (birth === undefined) return undefined;
+  const command = JSON.stringify([process.argv0, ...process.execArgv, ...process.argv.slice(1)]);
+  const executable = absolutePath(process.execPath, win32).toLowerCase();
+  return managerFingerprint = {
+    pid: process.pid,
+    birth,
+    commandHash: createHash("sha256").update(command).digest("hex"),
+    executableHash: createHash("sha256").update(executable).digest("hex"),
+    uid: 0
+  };
+}
+
 function managerOwnerMayBeAlive(owner) {
-  const current = processFingerprintSync(owner.pid);
-  if (current !== undefined) return current.birth === owner.birth;
+  if (process.platform === "win32") {
+    const birth = owner.pid === process.pid ? currentManagerFingerprint()?.birth : windowsManagerBirth(owner.pid);
+    if (birth !== undefined) {
+      if (birth === owner.birth) return true;
+      // Confirm a mismatch with the original probe for receipts written by earlier managers.
+      const original = processFingerprintSync(owner.pid);
+      if (original !== undefined) return original.birth === owner.birth;
+    }
+  } else {
+    const current = owner.pid === process.pid ? currentManagerFingerprint() : processFingerprintSync(owner.pid);
+    if (current !== undefined) return current.birth === owner.birth;
+  }
   try { process.kill(owner.pid, 0); return true; }
   catch (error) { return error?.code !== "ESRCH"; }
 }
@@ -2064,7 +2101,7 @@ async function reclaimManagerLock(path, info) {
 }
 
 export async function acquireManagerLock(path) {
-  const owner = await processFingerprint(process.pid);
+  const owner = currentManagerFingerprint();
   if (!owner || (typeof process.getuid === "function" && owner.uid !== process.getuid())) throw fault("manager_lock_invalid", true);
   const nonce = randomUUID();
   const pendingDirectory = `${path}.pending-${nonce}`;
