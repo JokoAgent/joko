@@ -236,8 +236,10 @@ interface SetupCredentialTicket {
   readonly credentialReferenceId: string;
   readonly kind: CredentialKind;
   readonly connectionId: string;
+  readonly expiresAt: number;
 }
 
+const MAX_SETUP_UPLOAD_TICKETS = 128;
 const EXTENSION_SETTING_KEY = "extension_catalog";
 const EXTENSION_ID = /^extension_[a-f0-9]{32}$/u;
 const DECIMAL_REVISION = /^(?:0|[1-9][0-9]*)$/u;
@@ -374,6 +376,7 @@ export class ExtensionCatalogManager {
       this.#recoveryPersistencePending = previousRecoveryPersistencePending;
       throw error;
     }
+    this.#pruneSetupTickets();
     this.#notifyAuthorityChanged(changedExtensionIds);
     return this.snapshot();
   }
@@ -520,6 +523,7 @@ export class ExtensionCatalogManager {
     readonly kind: CredentialKind;
     readonly connectionId: string;
   }): { readonly credentialUploadTicketId: string; readonly expiresAt: number; readonly maximumBytes: number } {
+    this.#pruneSetupTickets();
     const definition = this.#requireDefinition(input.extensionId);
     const current = this.#requireRecord(input.extensionId);
     requireActiveAttempt(current, input.attemptId, definition.authorityIdentity);
@@ -531,11 +535,13 @@ export class ExtensionCatalogManager {
     if (existing !== undefined && existing.kind !== input.kind) {
       throw new Error("Revoke the existing setup credential before changing its kind.");
     }
+    if (this.#tickets.size >= MAX_SETUP_UPLOAD_TICKETS) throw new Error("Too many pending extension setup uploads.");
     this.#credentials.reserveManagedSecret({ credentialReferenceId: requirement.credentialReferenceId, kind: input.kind });
     this.#managedCredentialReferences.add(requirement.credentialReferenceId);
+    const connectionId = nonBlank(input.connectionId, "Connection ID");
     const ticket = this.#credentials.createUploadTicket({
       kind: input.kind,
-      connectionId: nonBlank(input.connectionId, "Connection ID"),
+      connectionId,
       credentialReferenceId: requirement.credentialReferenceId
     });
     this.#tickets.set(ticket.credentialUploadTicketId, {
@@ -544,7 +550,8 @@ export class ExtensionCatalogManager {
       fieldId: requirement.id,
       credentialReferenceId: requirement.credentialReferenceId,
       kind: input.kind,
-      connectionId: input.connectionId
+      connectionId,
+      expiresAt: ticket.expiresAt
     });
     return ticket;
   }
@@ -571,6 +578,7 @@ export class ExtensionCatalogManager {
     readonly expectedRevision: bigint;
     readonly assertCurrent?: () => void;
   }): Promise<ExtensionCatalogDescriptor> {
+    this.#pruneSetupTickets();
     const definition = this.#requireDefinition(input.extensionId);
     const current = this.#requireRecord(input.extensionId, input.expectedRevision);
     const attempt = requireActiveAttempt(current, input.attemptId, definition.authorityIdentity);
@@ -585,7 +593,8 @@ export class ExtensionCatalogManager {
       input.assertCurrent?.();
       const live = this.#requireDefinition(input.extensionId);
       const record = this.#requireRecord(input.extensionId, input.expectedRevision);
-      if (live.authorityIdentity !== definition.authorityIdentity || record !== current || this.#tickets.get(input.credentialUploadTicketId) !== ticket) {
+      if (live.authorityIdentity !== definition.authorityIdentity || record !== current
+        || this.#tickets.get(input.credentialUploadTicketId) !== ticket || ticket.expiresAt <= this.#now()) {
         throw new Error("Extension setup changed concurrently.");
       }
       requireActiveAttempt(record, input.attemptId, live.authorityIdentity);
@@ -614,6 +623,11 @@ export class ExtensionCatalogManager {
           this.#tickets.delete(input.credentialUploadTicketId);
         }
       }
+    }).catch(error => {
+      if (this.#tickets.get(input.credentialUploadTicketId) !== ticket) {
+        this.#credentials.retireManagedUpload({ ...ticket, credentialUploadTicketId: input.credentialUploadTicketId });
+      }
+      throw error;
     });
     return this.#descriptor(definition);
   }
@@ -801,7 +815,7 @@ export class ExtensionCatalogManager {
       tools,
       permissions: definition.permissions.map((permission) => ({
         ...permission,
-        granted: permission.id.startsWith("task-engine:") || permission.id === EXTENSION_NODE_PERMISSION_ID
+        granted: permission.id.startsWith("task-engine:") || permission.id.startsWith("task-engine-accounts:") || permission.id === EXTENSION_NODE_PERMISSION_ID
           ? definition.enabled && validAuthorization(definition, record.authorization, this.#credentials)
             && record.authorization?.values[permission.id] === true
           : setup.state === "ready" || setup.state === "not_required"
@@ -837,7 +851,20 @@ export class ExtensionCatalogManager {
       else this.#records.set(next.id, previous);
       throw error;
     }
+    this.#pruneSetupTickets();
     this.#notifyAuthorityChanged([next.id]);
+  }
+
+  #pruneSetupTickets(): void {
+    const now = this.#now();
+    for (const [id, ticket] of this.#tickets) {
+      const definition = this.#definitions.get(ticket.extensionId);
+      const attempt = this.#records.get(ticket.extensionId)?.attempt;
+      if (ticket.expiresAt > now && definition && attempt?.id === ticket.attemptId
+        && attempt.state === "in_progress" && attempt.authorityIdentity === definition.authorityIdentity) continue;
+      this.#tickets.delete(id);
+      this.#credentials.retireManagedUpload({ ...ticket, credentialUploadTicketId: id });
+    }
   }
 
   #notifyAuthorityChanged(extensionIds: Iterable<string>): void {
