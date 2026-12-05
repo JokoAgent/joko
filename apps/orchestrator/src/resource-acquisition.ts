@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, opendir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { nodeExecutableEnvironment, resolveBundledNpmRuntime } from "./npm-runtime.js";
@@ -205,6 +205,7 @@ async function acquireGit(
   const info = await lstat(rootPath).catch(() => undefined);
   if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) throw new Error("Git package acquisition produced no safe package directory.");
   assertContained(canonicalRepo, await realpath(rootPath), "Git package subdirectory");
+  await assertRegularGitPackage(rootPath);
   if (await regularFileExists(join(rootPath, "package.json"))) {
     // Strip any repository-supplied .npmrc files between repo root and package root so untrusted repos cannot redirect registries or cache paths.
     let npmrcCursor = repositoryRoot;
@@ -226,6 +227,25 @@ async function acquireGit(
   }
   const version = await installedPackageVersion(rootPath);
   return { rootPath, ...(version === undefined ? {} : { version }) };
+}
+
+async function assertRegularGitPackage(root: string): Promise<void> {
+  const directories = [root];
+  let entries = 0;
+  // npm may write into several descendants of the selected package directory.
+  // Prove all of them before npm sees any repository-provided paths.
+  while (directories.length > 0) {
+    const directory = directories.pop()!;
+    if (!samePath(directory, await realpath(directory))) throw new Error("Git package contains a directory alias.");
+    for await (const entry of await opendir(directory)) {
+      entries += 1;
+      if (entries > 100_000) throw new Error("Git package is too large to prepare safely.");
+      const path = join(directory, entry.name);
+      const info = await lstat(path);
+      if (info.isDirectory() && !info.isSymbolicLink()) directories.push(path);
+      else if (!info.isFile() || info.isSymbolicLink()) throw new Error("Git package contains a symbolic link or special file.");
+    }
+  }
 }
 
 async function installedPackageVersion(rootPath: string): Promise<string | undefined> {
@@ -379,6 +399,14 @@ async function resolveContainedDependencyRoot(root: string, packageRoot: string,
 
 async function removeNpmBinDirectory(root: string, binPath: string): Promise<void> {
   assertContained(root, binPath, "Npm executable-link directory");
+  const parent = dirname(binPath);
+  const parentInfo = await lstat(parent).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (parentInfo === undefined) return;
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !samePath(parent, await realpath(parent))) {
+    throw new Error("Npm executable-link directory has an unsafe parent.");
+  }
   const info = await lstat(binPath).catch(() => undefined);
   if (info === undefined) return;
   if (info.isSymbolicLink()) await rm(binPath, { force: true });
