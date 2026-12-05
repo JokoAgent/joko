@@ -1522,11 +1522,7 @@ async function removeManifest(path) {
   }
 }
 
-async function processFingerprint(pid) {
-  return processFingerprintSync(pid);
-}
-
-function processFingerprintSync(pid) {
+function processFingerprintSync(pid, windowsTimeoutMs = 5_000) {
   if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
   if (process.platform === "linux") {
     try {
@@ -1551,10 +1547,11 @@ function processFingerprintSync(pid) {
     const script = `$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; if($null -eq $p){exit 3}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); [Console]::Out.Write(($p | Select-Object ProcessId,CreationDate,ExecutablePath,CommandLine | ConvertTo-Json -Compress))`;
     const observed = spawnSync("powershell.exe", [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script
-    ], { encoding: "utf8", windowsHide: true, timeout: 5_000, maxBuffer: 128 * 1024 });
+    ], { encoding: "utf8", windowsHide: true, timeout: windowsTimeoutMs, maxBuffer: 128 * 1024 });
     if (observed.status !== 0 || typeof observed.stdout !== "string" || observed.stdout.length === 0) return undefined;
     try {
       const value = JSON.parse(observed.stdout);
+      if (value.ProcessId !== pid) return undefined;
       const executable = absolutePath(value.ExecutablePath, win32);
       const commandLine = boundedString(value.CommandLine, "process command", 64 * 1024);
       const birth = boundedString(value.CreationDate, "process birth", 512);
@@ -2019,8 +2016,15 @@ async function readManagerLock(path) {
   }
 }
 
+let managerFingerprint;
+
+function currentManagerFingerprint() {
+  // The self probe fits inside the bridge's startup window. Other owners are checked live.
+  return managerFingerprint ??= processFingerprintSync(process.pid, 8_000);
+}
+
 function managerOwnerMayBeAlive(owner) {
-  const current = processFingerprintSync(owner.pid);
+  const current = owner.pid === process.pid ? currentManagerFingerprint() : processFingerprintSync(owner.pid);
   if (current !== undefined) return current.birth === owner.birth;
   try { process.kill(owner.pid, 0); return true; }
   catch (error) { return error?.code !== "ESRCH"; }
@@ -2064,7 +2068,7 @@ async function reclaimManagerLock(path, info) {
 }
 
 export async function acquireManagerLock(path) {
-  const owner = await processFingerprint(process.pid);
+  const owner = currentManagerFingerprint();
   if (!owner || (typeof process.getuid === "function" && owner.uid !== process.getuid())) throw fault("manager_lock_invalid", true);
   const nonce = randomUUID();
   const pendingDirectory = `${path}.pending-${nonce}`;
