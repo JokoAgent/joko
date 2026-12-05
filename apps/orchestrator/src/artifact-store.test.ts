@@ -340,6 +340,15 @@ describe("ArtifactStore garbage collection", () => {
     for await (const chunk of download.stream) chunks.push(Buffer.from(chunk));
     expect(Buffer.concat(chunks).toString("utf8")).toBe("png fixture");
     await expect(artifacts.openDownload(ticket.ticketId, ticket.secret)).rejects.toThrow();
+    const first = await artifacts.ingestBytes(Buffer.from("png fixture"), { distinctRecord: true });
+    const second = await artifacts.ingestBytes(Buffer.from("png fixture"), { distinctRecord: true });
+    expect(first.id).not.toBe(second.id);
+    expect(first.storagePath).toBe(second.storagePath);
+    const rangeTicket = await artifacts.createDownloadTicket(first.id);
+    const { stream } = await artifacts.openDownload(rangeTicket.ticketId, rangeTicket.secret, { offset: 4, length: 3 });
+    const range: Buffer[] = [];
+    for await (const chunk of stream) range.push(Buffer.from(chunk));
+    expect(Buffer.concat(range).toString("utf8")).toBe("fix");
     store.close();
   });
 

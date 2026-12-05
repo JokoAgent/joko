@@ -4,7 +4,7 @@ import { constants, createReadStream, createWriteStream } from "node:fs";
 import { copyFile, type FileHandle, lstat, mkdir, open, realpath, rename, rm, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { isWithin } from "@joko/core/policy";
 import type { BlobRef } from "@joko/core";
 import { workspaceMediaTypeForPath as inferMediaType } from "./workspace-file-media.js";
@@ -187,7 +187,7 @@ export class ArtifactStore {
   /** Materialize service-produced bytes without routing them through a public upload ticket. */
   async ingestBytes(
     bytes: Uint8Array,
-    options?: { fileName?: string; mimeType?: string; expiresAt?: number; assertCurrent?: () => void }
+    options?: { fileName?: string; mimeType?: string; expiresAt?: number; distinctRecord?: boolean; assertCurrent?: () => void }
   ): Promise<ArtifactRecord> {
     options?.assertCurrent?.();
     if (bytes.byteLength > this.#maximumBlobBytes) throw new Error("Artifact exceeds the configured size limit.");
@@ -207,6 +207,7 @@ export class ArtifactStore {
         ...(options?.fileName === undefined ? {} : { fileName: options.fileName }),
         ...(options?.mimeType === undefined ? {} : { mimeType: options.mimeType }),
         ...(options?.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
+        ...(options?.distinctRecord === undefined ? {} : { distinctRecord: options.distinctRecord }),
         ...(options?.assertCurrent === undefined ? {} : { assertCurrent: options.assertCurrent })
       });
     } catch (error) {
@@ -441,22 +442,31 @@ export class ArtifactStore {
     }
   }
 
-  async openDownload(ticketId: string, secret: string): Promise<{ artifact: ArtifactRecord; stream: Readable }> {
+  async openDownload(ticketId: string, secret: string, range?: { readonly offset: number; readonly length: number }): Promise<{ artifact: ArtifactRecord; stream: Readable }> {
     const ticket = await this.consumeTicket(ticketId, secret, "download");
     if (ticket.blobId === undefined) throw new Error("Download ticket has no blob binding.");
     const artifact = await this.requireArtifact(ticket.blobId);
+    const start = range?.offset ?? 0;
+    if (!Number.isSafeInteger(start) || start < 0 || start > artifact.byteLength
+      || range !== undefined && (!Number.isSafeInteger(range.length) || range.length <= 0)) throw new Error("Invalid artifact download range.");
+    const length = range === undefined ? undefined : Math.min(range.length, artifact.byteLength - start);
     const verified = await this.verifyStoragePath(artifact);
     const handle = await open(verified.canonical, "r");
     try {
       const opened = await handle.stat();
-      if (!sameFileIdentity(verified.info, opened)) {
+      if (!sameFileIdentity(verified.info, opened) || opened.size !== artifact.byteLength) {
         throw new Error("Artifact changed while its download stream was being opened.");
       }
       // Bind the stream to the verified handle. Opening by path after the
       // verification would leave a replace-with-symlink race between those
       // two operations. autoClose transfers handle ownership to the stream.
       this.#recordStorageAccess(artifact);
-      return { artifact, stream: handle.createReadStream({ autoClose: true, start: 0 }) };
+      if (length === 0) {
+        await handle.close();
+        return { artifact, stream: Readable.from([]) };
+      }
+      return { artifact, stream: handle.createReadStream({ autoClose: true, start,
+        ...(length === undefined ? {} : { end: start + length - 1 }) }) };
     } catch (error) {
       await handle.close().catch(() => undefined);
       throw error;
@@ -516,6 +526,7 @@ export class ArtifactStore {
   }
 
   private async finalizeIncoming(temporaryPath: string, input: {
+    distinctRecord?: boolean;
     expectedSha256?: string;
     expectedSize?: number;
     fileName?: string;
@@ -540,7 +551,7 @@ export class ArtifactStore {
       await input.beforeFinalize?.({ sha256, byteLength });
       await this.publishIncoming(temporaryPath, { storagePath, sha256, byteLength }, input.assertCurrent);
       input.assertCurrent?.();
-      if (input.expiresAt === undefined) {
+      if (input.expiresAt === undefined && !input.distinctRecord) {
         const existing = await this.#options.repository.findPermanentArtifact({
           storagePath,
           mimeType,
