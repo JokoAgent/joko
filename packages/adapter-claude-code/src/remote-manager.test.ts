@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ListResourcesRequestSchema, ListRootsRequestSchema, ListRootsResultSchema, ReadResourceRequestSchema, JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createManagerState, ManagerConnection } from "./remote-manager/manager.mjs";
+import { acquireManagerLock, createManagerState, ManagerConnection } from "./remote-manager/manager.mjs";
 import * as sessionStoreModule from "./claude-session-store.js";
 import * as freshContextModule from "./fresh-context-owner.js";
 
@@ -37,6 +37,23 @@ afterEach(async () => {
 });
 
 describe("remote Claude manager protocol", () => {
+  it("publishes one owner when opening a runtime with a stale empty startup record", { timeout: 20_000 }, async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-manager-lock-")));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const path = join(root, "manager.lock");
+    await writeFile(path, "", { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    await utimes(path, old, old);
+
+    const claims = (await Promise.all([acquireManagerLock(path), acquireManagerLock(path)]))
+      .filter((release): release is () => Promise<void> => release !== undefined);
+    expect(claims).toHaveLength(1);
+    expect(await readdir(path)).toEqual([expect.stringMatching(/^owner-[0-9a-f-]+\.json$/u)]);
+    expect(await acquireManagerLock(path)).toBeUndefined();
+    await claims[0]!();
+    expect(await readdir(root)).toEqual([]);
+  });
+
   it("carries bidirectional standard MCP outside a waiting Query control and retires the exact transport", async () => {
     const { connection, sdk, managerState } = await freshManagerFixture();
     const started = await connection.request("query.start", {
@@ -477,6 +494,7 @@ describe("remote Claude manager protocol", () => {
       await rm(storeRoot, { recursive: true, force: true });
     });
     const sdk = new FakeSdk();
+    sdk.importEntryCount = 513;
     const managerState = createManagerState(sdk as never, {
       sessionStoreModule,
       sessionStoreRootDirectory: storeRoot
@@ -522,7 +540,7 @@ describe("remote Claude manager protocol", () => {
     await expect(connection.request("store.info", {
       authority, access: sessionAccess, sessionId: FORK_ID, dir: "/srv/project-derived"
     })).resolves.toMatchObject({ sessionId: FORK_ID, cwd: "/srv/project-derived" });
-    await expect(connection.request("store.messages", {
+    const copied = await connection.request("store.messages", {
       authority,
       access: sessionAccess,
       sessionId: FORK_ID,
@@ -530,7 +548,9 @@ describe("remote Claude manager protocol", () => {
       limit: 10,
       offset: 0,
       includeSystemMessages: true
-    })).resolves.toEqual([expect.objectContaining({ session_id: FORK_ID })]);
+    }) as Array<Record<string, unknown>>;
+    expect(copied).toHaveLength(513);
+    expect(copied.at(-1)).toMatchObject({ session_id: FORK_ID, message: { content: "stored source 512" } });
 
     const storedQueryId = "88888888-8888-4888-8888-888888888888";
     await connection.request("query.start", {
@@ -644,6 +664,7 @@ async function freshManagerFixture(module: typeof freshContextModule = freshCont
 
 class FakeSdk {
   queryCalls = 0;
+  importEntryCount = 1;
   forkAppendResolved = false;
   readonly queries: FakeQuery[] = [];
   readonly managedServerCalls: Array<Record<string, unknown>> = [];
@@ -701,12 +722,14 @@ class FakeSdk {
   }
 
   async importSessionToStore(sessionId: string, store: TestSessionStore) {
-    await store.append({ projectKey: "remote-source-project", sessionId }, [{
+    const key = { projectKey: "remote-source-project", sessionId };
+    const entries = Array.from({ length: this.importEntryCount }, (_, index) => ({
       type: "user",
-      uuid: STORE_ENTRY_ID,
+      uuid: index === 0 ? STORE_ENTRY_ID : randomUUID(),
       session_id: sessionId,
-      message: { role: "user", content: "stored source" }
-    }]);
+      message: { role: "user", content: this.importEntryCount === 1 ? "stored source" : `stored source ${index}` }
+    }));
+    for (let offset = 0; offset < entries.length; offset += 500) await store.append(key, entries.slice(offset, offset + 500));
   }
 
   async forkSession(sessionId = SESSION_ID, options?: { readonly dir?: string; readonly sessionStore?: TestSessionStore }) {

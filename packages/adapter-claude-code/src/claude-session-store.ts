@@ -740,12 +740,22 @@ export class ClaudeDurableSessionStore implements SessionStore {
   }
 
   async append(key: SessionKey, entries: SessionStoreEntry[]): Promise<void> {
+    await this.#append(key, entries, false);
+  }
+
+  /** The published SDK writes one complete child snapshot in its fork call. */
+  async appendFork(key: SessionKey, entries: SessionStoreEntry[]): Promise<void> {
+    if (this.#access.kind !== "operation" || this.#hooks.onChildReserved === undefined) throw failure("INVALID_ACCESS");
+    await this.#append(key, entries, true);
+  }
+
+  async #append(key: SessionKey, entries: SessionStoreEntry[], fork: boolean): Promise<void> {
     const normalizedKey = validateKey(key);
-    const prepared = prepareEntries(entries);
+    const prepared = prepareEntries(entries, fork);
     const database = this.#requireDatabase();
     let pendingReservation: ClaudeSessionStoreChildReservation | undefined;
     try {
-      pendingReservation = transaction(database, () => this.#appendInTransaction(database, normalizedKey, prepared));
+      pendingReservation = transaction(database, () => this.#appendInTransaction(database, normalizedKey, prepared, fork));
     } catch (error) {
       throw sanitizeMutationFailure(error);
     }
@@ -868,11 +878,13 @@ export class ClaudeDurableSessionStore implements SessionStore {
   #appendInTransaction(
     database: DatabaseSync,
     key: SessionKey,
-    entries: readonly PreparedEntry[]
+    entries: readonly PreparedEntry[],
+    fork: boolean
   ): ClaudeSessionStoreChildReservation | undefined {
     if (this.#access.kind === "operation") {
       const operation = requireOperation(database, this.#access);
       if (operation.state === "importing") {
+        if (fork) throw failure("OPERATION_NOT_READY");
         appendImportEntries(database, operation, this.#access, key, entries);
         return undefined;
       }
@@ -1466,23 +1478,30 @@ function assertSessionBudget(
   }
 }
 
-function prepareEntries(entries: SessionStoreEntry[]): PreparedEntry[] {
+function prepareEntries(entries: SessionStoreEntry[], fork: boolean): PreparedEntry[] {
   if (!Array.isArray(entries)) throw failure("INVALID_ENTRY");
-  if (entries.length > CLAUDE_SESSION_STORE_LIMITS.maximumBatchEntries) throw failure("LIMIT_EXCEEDED");
+  const maximumEntries = fork ? CLAUDE_SESSION_STORE_LIMITS.maximumSessionEntries : CLAUDE_SESSION_STORE_LIMITS.maximumBatchEntries;
+  const maximumBytes = fork ? CLAUDE_SESSION_STORE_LIMITS.maximumSessionBytes : CLAUDE_SESSION_STORE_LIMITS.maximumBatchBytes;
+  if (entries.length > maximumEntries) throw failure("LIMIT_EXCEEDED");
   const prepared: PreparedEntry[] = [];
   let bytes = 0;
   let nodes = 0;
   for (const entry of entries) {
-    const item = prepareEntry(entry, "INVALID_ENTRY");
+    const item = prepareEntry(fork ? normalizeForkEntry(entry) : entry, "INVALID_ENTRY");
     prepared.push(item);
     bytes += item.bytes;
     nodes += item.nodes;
-    if (bytes > CLAUDE_SESSION_STORE_LIMITS.maximumBatchBytes
-      || nodes > CLAUDE_SESSION_STORE_LIMITS.maximumJsonNodesPerBatch) {
+    if (bytes > maximumBytes || (!fork && nodes > CLAUDE_SESSION_STORE_LIMITS.maximumJsonNodesPerBatch)) {
       throw failure("LIMIT_EXCEEDED");
     }
   }
   return prepared;
+}
+
+function normalizeForkEntry(entry: SessionStoreEntry): unknown {
+  // The SDK fork helper may include own undefined fields in its JSON snapshot.
+  try { return JSON.parse(JSON.stringify(entry)); }
+  catch { throw failure("INVALID_ENTRY"); }
 }
 
 function prepareEntry(value: unknown, invalidCode: "INVALID_ENTRY" | "CORRUPT"): PreparedEntry {

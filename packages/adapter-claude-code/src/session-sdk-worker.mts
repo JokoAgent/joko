@@ -42,6 +42,7 @@ try {
         onChildReserved: async (reservation) => await acknowledgeReservation(port, reservation)
       });
       const sdkStore = sdkStoreBoundary(store, storeModule.CLAUDE_SESSION_STORE_LIMITS.maximumBatchBytes);
+      sdkStore.append = store.appendFork.bind(store);
       value = await sdk.forkSession(request.sessionId, {
         dir: request.options.dir,
         ...(request.options.upToMessageId === undefined ? {} : { upToMessageId: request.options.upToMessageId }),
@@ -106,10 +107,7 @@ async function loadStoreModule(): Promise<StoreModule> {
   return await import(specifier) as StoreModule;
 }
 
-/** The fixed SDK's public fork helper currently includes own `undefined`
- * fields even though SessionStore entries use JSON round-trip semantics.
- * Normalize only at that published serialization boundary; the durable store
- * itself remains strict and never interprets private entry fields. */
+/** Normalize the published SDK's JSON batches before admitting live and import entries. */
 function sdkStoreBoundary(store: ClaudeDurableSessionStore, maximumBatchBytes: number): SessionStore {
   return {
     append: async (key, entries) => {

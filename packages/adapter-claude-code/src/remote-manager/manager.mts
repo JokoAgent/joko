@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, realpath, unlink } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -476,11 +476,13 @@ async function storeOperation(connection, method, params) {
         }
       });
       try {
+        const sdkStore = sdkStoreBoundary(store, storeModule.CLAUDE_SESSION_STORE_LIMITS.maximumBatchBytes);
+        sdkStore.append = store.appendFork.bind(store);
         return await connection.state.sdk.forkSession(uuid(params.sessionId), {
           dir: absolutePath(params.dir),
           signal,
           ...(params.upToMessageId === undefined ? {} : { upToMessageId: uuid(params.upToMessageId) }),
-          sessionStore: sdkStoreBoundary(store, storeModule.CLAUDE_SESSION_STORE_LIMITS.maximumBatchBytes)
+          sessionStore: sdkStore
         });
       } finally { store.close(); }
     });
@@ -1911,7 +1913,7 @@ async function readManagerLock(path) {
       throw fault("manager_lock_invalid", true);
     }
     const value = JSON.parse(await readFile(path, "utf8"));
-    if (!record(value) || value.schema !== 1 || value.managerSha256 !== MANAGER_SHA256
+    if (!record(value) || value.schema !== 1 || !sha256(value.managerSha256)
       || !Number.isSafeInteger(value.pid) || value.pid < 1
       || typeof value.birth !== "string" || value.birth.length === 0 || value.birth.length > 512
       || !sha256(value.commandHash) || !sha256(value.executableHash)
@@ -1921,15 +1923,98 @@ async function readManagerLock(path) {
     }
     return manifestFingerprint(value);
   } catch (error) {
+    if (error?.code === "ENOENT") throw error;
     if (error?.code === "manager_lock_invalid") throw error;
     throw fault("manager_lock_invalid", true);
   }
 }
 
-async function removeManagerLock(path, expected) {
-  const observed = await readManagerLock(path);
-  if (!fingerprintsMatch(observed, expected)) throw fault("manager_lock_changed", true);
-  await unlink(path);
+function managerOwnerMayBeAlive(owner) {
+  const current = processFingerprintSync(owner.pid);
+  if (current !== undefined) return current.birth === owner.birth;
+  try { process.kill(owner.pid, 0); return true; }
+  catch (error) { return error?.code !== "ESRCH"; }
+}
+
+async function removeEmptyManagerLock(path) {
+  try { await rmdir(path); }
+  catch (error) { if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error?.code)) throw error; }
+}
+
+async function reclaimManagerLock(path, info) {
+  if (info.isSymbolicLink() || (process.platform !== "win32" && (info.mode & 0o077) !== 0)
+    || (typeof process.getuid === "function" && info.uid !== process.getuid())
+    || !samePath(await realpath(path), resolve(path))) throw fault("manager_lock_invalid", true);
+  if (info.isDirectory()) {
+    const files = await readdir(path);
+    if (files.length === 0) { await removeEmptyManagerLock(path); return true; }
+    const [file] = files;
+    if (files.length !== 1 || !/^owner-[0-9a-f-]{36}\.json$/u.test(file)) throw fault("manager_lock_invalid", true);
+    const manifest = join(path, file);
+    if (managerOwnerMayBeAlive(await readManagerLock(manifest))) return false;
+    // Only the observed generation has this name. A successor can publish a
+    // different owner before rmdir runs, which then leaves its directory intact.
+    await unlink(manifest).catch(error => { if (error?.code !== "ENOENT") throw error; });
+    await removeEmptyManagerLock(path);
+    return true;
+  }
+  if (!info.isFile() || info.nlink !== 1) throw fault("manager_lock_invalid", true);
+  if (info.size === 0) {
+    // Earlier versions opened the file before writing the process identity.
+    if (Date.now() - info.mtimeMs < 15_000) return false;
+  } else if (managerOwnerMayBeAlive(await readManagerLock(path))) return false;
+  const observed = lstatSync(path, { throwIfNoEntry: false });
+  if (observed === undefined) return true;
+  if (!observed.isFile() || observed.dev !== info.dev || observed.ino !== info.ino
+    || observed.size !== info.size || observed.ctimeMs !== info.ctimeMs || observed.mtimeMs !== info.mtimeMs) return false;
+  // unlink cannot remove another contender's published lock directory.
+  try { unlinkSync(path); }
+  catch (error) { if (!["ENOENT", "EISDIR", "EPERM"].includes(error?.code)) throw error; }
+  return true;
+}
+
+export async function acquireManagerLock(path) {
+  const owner = await processFingerprint(process.pid);
+  if (!owner || (typeof process.getuid === "function" && owner.uid !== process.getuid())) throw fault("manager_lock_invalid", true);
+  const nonce = randomUUID();
+  const pendingDirectory = `${path}.pending-${nonce}`;
+  const name = `owner-${nonce}.json`;
+  const uncommitted = join(pendingDirectory, name);
+  await mkdir(pendingDirectory, { mode: 0o700 });
+  let published = false;
+  try {
+    await writeFile(uncommitted, `${JSON.stringify({ schema: 1, managerSha256: MANAGER_SHA256, ...owner })}\n`,
+      { flag: "wx", mode: 0o600, flush: true });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const current = await lstat(path).catch(error => { if (error?.code !== "ENOENT") throw error; });
+      if (current) {
+        try { if (!await reclaimManagerLock(path, current)) return undefined; }
+        catch (error) {
+          const observed = lstatSync(path, { throwIfNoEntry: false });
+          if (error?.code === "ENOENT" || observed === undefined || observed.ino !== current.ino || observed.dev !== current.dev) continue;
+          throw error;
+        }
+      }
+      try { await rename(pendingDirectory, path); }
+      catch (error) {
+        if (["EEXIST", "ENOTEMPTY", "EISDIR", "ENOTDIR", "EPERM", "EACCES"].includes(error?.code)) continue;
+        throw error;
+      }
+      published = true;
+      return async () => {
+        const manifest = join(path, name);
+        if (!fingerprintsMatch(await readManagerLock(manifest), owner)) throw fault("manager_lock_changed", true);
+        await unlink(manifest);
+        await removeEmptyManagerLock(path);
+      };
+    }
+    return undefined;
+  } finally {
+    if (!published) {
+      await unlink(uncommitted).catch(error => { if (error?.code !== "ENOENT") throw error; });
+      await removeEmptyManagerLock(pendingDirectory);
+    }
+  }
 }
 
 async function runDaemon(socketPath, runtimeRoot, executable) {
@@ -1977,42 +2062,36 @@ async function runDaemon(socketPath, runtimeRoot, executable) {
   catch (error) { if (error?.code !== "EEXIST") throw fault("runtime_layout_invalid", false); }
   await requirePrivateDirectory(queriesRoot);
   const lockPath = join(runRoot, "manager.lock");
-  let lock;
-  try {
-    lock = await open(lockPath, "wx", 0o600);
-  } catch {
-    let observed;
-    try { observed = await readManagerLock(lockPath); }
-    catch { process.exitCode = 74; return; }
-    if (fingerprintsMatch(await processFingerprint(observed.pid), observed)) { process.exitCode = 73; return; }
-    try { await unlink(lockPath); }
-    catch { process.exitCode = 74; return; }
-    try { lock = await open(lockPath, "wx", 0o600); }
-    catch { process.exitCode = 73; return; }
-  }
-  const managerFingerprint = await processFingerprint(process.pid);
-  if (!managerFingerprint || (typeof process.getuid === "function" && managerFingerprint.uid !== process.getuid())) {
-    await lock.close();
-    await unlink(lockPath).catch(() => undefined);
-    process.exitCode = 74;
+  let releaseManagerLock;
+  try { releaseManagerLock = await acquireManagerLock(lockPath); }
+  catch { process.exitCode = 74; return; }
+  if (!releaseManagerLock) { process.exitCode = 73; return; }
+  const existing = await connectSocket(socketPath).catch(() => undefined);
+  if (existing) {
+    existing.destroy();
+    await releaseManagerLock();
+    process.exitCode = 73;
     return;
   }
-  await lock.writeFile(`${JSON.stringify({ schema: 1, managerSha256: MANAGER_SHA256, ...managerFingerprint })}\n`, "utf8");
-  await lock.close();
   if (process.platform !== "win32") await unlink(socketPath).catch(() => undefined);
   const managerState = createManagerState();
   const server = net.createServer((socket) => new ManagerConnection(socket, managerState));
   const finish = async () => {
     server.close();
     if (process.platform !== "win32") await unlink(socketPath).catch(() => undefined);
-    await removeManagerLock(lockPath, managerFingerprint).catch(() => undefined);
+    await releaseManagerLock().catch(() => undefined);
   };
   process.once("SIGTERM", () => void finish().finally(() => process.exit(0)));
   process.once("SIGINT", () => void finish().finally(() => process.exit(0)));
-  await new Promise((resolvePromise, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => resolvePromise());
-  });
+  try {
+    await new Promise((resolvePromise, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, () => resolvePromise());
+    });
+  } catch (error) {
+    await releaseManagerLock().catch(() => undefined);
+    throw error;
+  }
   if (process.platform !== "win32") await chmod(socketPath, 0o600);
 }
 
