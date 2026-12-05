@@ -148,7 +148,7 @@ export class TaskSharingHostMedia {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maximum) || maximum < 1 || maximum > CHUNK_BYTES) {
       throw new ConnectError("The attachment range is invalid.", Code.InvalidArgument);
     }
-    if (offset > visible.byteLength) throw new ConnectError("The attachment range is invalid.", Code.OutOfRange);
+    if (offset > visible.blob.byteLength) throw new ConnectError("The attachment range is invalid.", Code.OutOfRange);
     const ticket = await this.artifacts.createDownloadTicket(input.blobId);
     lease.assertCurrent(); signal.throwIfAborted();
     const { artifact, stream } = await this.artifacts.openDownload(ticket.ticketId, ticket.secret, { offset, length: maximum });
