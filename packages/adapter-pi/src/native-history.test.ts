@@ -18,6 +18,9 @@ describe("Pi native history projection", () => {
     } } };
     const { events } = projectPiNativeHistory("reopened-task", { entries: [assistant, memory], leafId: memory.id });
     expect(events.map(event => event.payload)).toEqual([
+      { type: "tool_start", callId: "memory", name: toolName, input: "[private memory payload withheld]" },
+      { type: "tool_start", callId: "vision", name: "vision", input: "[vision image path and focus withheld]" },
+      { type: "tool_start", callId: "read", name: "read", input: '{"path":"ordinary.txt"}' },
       expect.objectContaining({ type: "message_complete", blocks: [
         { kind: "tool_call", callId: "memory", name: toolName, input: "[private memory payload withheld]" },
         { kind: "tool_call", callId: "vision", name: "vision", input: "[vision image path and focus withheld]" },

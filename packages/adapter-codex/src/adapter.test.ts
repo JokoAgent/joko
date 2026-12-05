@@ -1038,11 +1038,13 @@ describe("CodexBackendAdapter", () => {
     await setup.fake.completeTurn(binding.nativeSessionId!, "done");
     expect(released).toHaveBeenCalledTimes(1);
     expect(() => operations[0]!.assertCurrent()).toThrow();
-    await setup.adapter.send(prompt("second"), operationContext("two"));
     const requests = setup.fake.transport!.requests;
-    const resumeIndex = requests.findIndex((request) => request.method === "thread/resume");
-    expect(requests.slice(0, resumeIndex).at(-1)?.method).toBe("thread/unsubscribe");
-    expect(requests[resumeIndex]?.params).toMatchObject({ threadId: binding.nativeSessionId, modelProvider: nativeProviderId, model: "custom-model",
+    const secondDispatchStart = requests.length;
+    await setup.adapter.send(prompt("second"), operationContext("two"));
+    const secondDispatch = requests.slice(secondDispatchStart);
+    const resumeIndex = secondDispatch.findIndex(request => request.method === "thread/resume");
+    expect(secondDispatch[resumeIndex - 1]?.method).toBe("thread/unsubscribe");
+    expect(secondDispatch[resumeIndex]?.params).toMatchObject({ threadId: binding.nativeSessionId, modelProvider: nativeProviderId, model: "custom-model",
       config: { model_providers: { [nativeProviderId]: { base_url: "http://127.0.0.1:1234/managed/route-2" } } } });
     expect(requests.filter((request) => request.method === "thread/start")).toHaveLength(1);
     expect(requests.filter((request) => request.method === "turn/start")).toHaveLength(2);
