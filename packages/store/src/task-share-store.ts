@@ -139,7 +139,8 @@ export class TaskShareStore {
     if (!previous) this.store.setSetting("service", SCOPE, `author:${id(operationId)}`, { format: 1, ...author });
   }
   getAuthorForOperation(operationId: string): SharedTaskAuthor | undefined {
-    const value = this.store.findSetting<{ format: 1 } & SharedTaskAuthor>("service", SCOPE, `author:${id(operationId)}`)?.value;
+    if (!shareIdentityPattern.test(operationId)) return undefined;
+    const value = this.store.findSetting<{ format: 1 } & SharedTaskAuthor>("service", SCOPE, `author:${operationId}`)?.value;
     if (value === undefined) return undefined;
     if (value.format !== 1) throw new StoreError("The shared input author record is invalid.");
     const { format: _format, ...author } = value;
@@ -186,8 +187,9 @@ export class TaskShareStore {
     return this.get(share.shareId);
   }
 }
+const shareIdentityPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u;
 function id(value: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/u.test(value)) throw new StoreError("A valid task sharing identity is required.");
+  if (!shareIdentityPattern.test(value)) throw new StoreError("A valid task sharing identity is required.");
   return value;
 }
 function digest(value: string): string {

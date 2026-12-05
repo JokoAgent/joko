@@ -700,23 +700,27 @@ export class RemoteHostRegistry {
       return Object.freeze({ ok: false, host, failure: host.status.failure! });
     }
     const managed = this.controllerFor(host);
+    const assertConnectionCurrent = () => {
+      this.assertOpen(); assertCurrent?.();
+      if (this.#controllers.get(controllerKey(targetId, id)) !== managed) {
+        throw new StoreError("The Remote Host connection test was superseded.");
+      }
+    };
     if (fresh && host.status.state === "ready") {
       await managed.controller.disconnect(scopeOf(host));
-      assertCurrent?.();
+      assertConnectionCurrent();
       host = this.get(targetId, id);
     }
     const result = await managed.controller.test(scopeOf(host), {
       ...(signal === undefined ? {} : { signal }),
-      ...(assertCurrent === undefined ? {} : { assertCurrent })
+      assertCurrent: assertConnectionCurrent
     });
-    assertCurrent?.();
-    // A carrier can retire after test settles but before this receipt adopts it.
+    assertConnectionCurrent();
     const snapshot = managed.controller.snapshot(managed.scope);
-    const stillCurrent = this.#controllers.get(controllerKey(targetId, id)) === managed;
-    if (stillCurrent) this.persistSnapshot(snapshot);
+    this.persistSnapshot(snapshot);
     const authoritative = this.get(targetId, id);
     return Object.freeze({
-      ok: stillCurrent && result.ok && snapshot.status === "ready" && authoritative.status.state === "ready",
+      ok: result.ok && snapshot.status === "ready" && authoritative.status.state === "ready",
       host: authoritative,
       ...(authoritative.status.failure === undefined ? {} : { failure: authoritative.status.failure })
     });

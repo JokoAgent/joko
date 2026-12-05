@@ -709,6 +709,7 @@ export class ManagedProviderProxy {
       this.#assertSmartOperation(state, operation);
       const upstream = await this.#fetch(endpoint, { method: "POST", headers, body, redirect: "manual", signal });
       this.#assertSmartOperation(state, operation);
+      selected.assertCurrent?.();
       if (!upstream.ok || upstream.body === null) {
         await upstream.body?.cancel();
         fail(response, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502);
