@@ -43,8 +43,10 @@ it.skipIf(!probeBuilt || process.platform !== 'darwin')('preserves spaces, empty
       expect(original?.subarray(0, -1).toString('utf8').split('\0').slice(1)).toEqual(args);
     });
   } finally {
-    const exited = once(child, 'exit');
-    child.kill();
-    await exited;
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
   }
 });
