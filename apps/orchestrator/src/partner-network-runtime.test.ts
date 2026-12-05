@@ -326,7 +326,7 @@ describe("Built-in conversation authority and execution", () => {
     await f.network.tick(); await finished(f); expect(media.mock.calls.some(call => call[0].action === "read")).toBe(false); expect(f.adapter.infer).not.toHaveBeenCalled();
     expect(f.host.storage.executions(f.room.id).find(job => job.sourceMessageId === source.id)?.failureCode).toBe("input-unavailable");
   });
-  it("exposes pending group approvals and independent-task scope only to the exact active owner execution", async () => {
+  it.each([false, true])("settles approval with the exact active owner and commits Backend retirement=%s", async stale => {
     const f = await fixture(), actor = f.host.storage.get(f.room.id).members.find(member => member.kind === "partner")!;
     let captured: AdapterContext | undefined, release!: () => void;
     f.adapter.beforeGroupSend = async context => { captured = context; await context.requestInteraction({ id: "owner-group-approval", kind: "permission", title: "Execute command", toolName: "command", summary: "Run the required command", risk: "low", choices: ["allow_once", "deny_once"] });
@@ -337,10 +337,30 @@ describe("Built-in conversation authority and execution", () => {
     const controls = await f.owner.getPartnerNetworkOwnerControls({ roomId: f.room.id }); expect(controls.controls).toHaveLength(1); const control = controls.controls[0]!, pending = control.interactions[0]!;
     const unauthenticated = createClient(contract.PartnerNetworkService, createConnectTransport({ baseUrl: f.baseUrl, httpVersion: "1.1" }));
     await expect(unauthenticated.getPartnerNetworkOwnerControls({ roomId: f.room.id })).rejects.toMatchObject({ code: Code.Unauthenticated });
-    await f.owner.respondPartnerNetworkOwnerInteraction({ roomId: f.room.id, executionId: control.executionId, lease: control.lease, interactionId: pending.interactionId, generation: pending.generation, operationId: "approval-once", resolution: { decision: { case: "permission", value: { decision: contract.PermissionDecisionKind.ALLOW_ONCE } } } });
+    const respond = () => f.owner.respondPartnerNetworkOwnerInteraction({ roomId: f.room.id, executionId: control.executionId,
+      lease: control.lease, interactionId: pending.interactionId, generation: pending.generation, operationId: "approval-once",
+      resolution: { decision: { case: "permission", value: { decision: contract.PermissionDecisionKind.ALLOW_ONCE } } } });
+    if (stale) {
+      const current = vi.spyOn(f.sessions, "backendInstanceGenerationOwnsContext").mockReturnValueOnce(false);
+      await expect(respond()).rejects.toThrow();
+      current.mockRestore();
+      expect(f.store.getInteraction(pending.interactionId)).toMatchObject({ status: "dismissed",
+        dismissalReason: "The Backend instance was replaced before this response arrived." });
+    } else {
+      const setSetting = f.store.setSetting.bind(f.store);
+      const receipt = vi.spyOn(f.store, "setSetting").mockImplementation((...args) => {
+        if (args[1] === "partner-network-owner-receipts") throw new Error("Receipt write failed");
+        return setSetting(...args);
+      });
+      await expect(respond()).rejects.toThrow();
+      receipt.mockRestore();
+      expect(f.store.getInteraction(pending.interactionId).status).toBe("open");
+      expect(release).toBeUndefined();
+      await respond();
+    }
     await vi.waitFor(() => expect(release).toBeDefined()); expect(f.store.listInteractions({ status: "open" })).toHaveLength(0); release(); await finished(f);
     expect(() => scope.assertCurrent()).toThrow(); expect(f.network.ownerTaskScope(captured!.sessionId)).toBeUndefined();
-    await expect(f.owner.respondPartnerNetworkOwnerInteraction({ roomId: f.room.id, executionId: control.executionId, lease: control.lease, interactionId: pending.interactionId, generation: pending.generation, operationId: "approval-once", resolution: { decision: { case: "permission", value: { decision: contract.PermissionDecisionKind.ALLOW_ONCE } } } })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(respond()).rejects.toMatchObject({ code: Code.FailedPrecondition });
   });
 
   it("scopes media to exact membership, writes replayed bytes once, and returns only ordinary short-lived download tickets", async () => {

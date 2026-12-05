@@ -50,4 +50,15 @@ describe("Partner group approved work directories", () => {
     await f.work.trashGroup(f.group.id); await f.work.trashGroup(f.group.id);
     await expect(f.work.prepare(f.group, { ...f.plan, workDir: owned.path }, () => undefined)).rejects.toThrow();
   });
+  it("revalidates the original project for a saved ordinary plan", async () => {
+    const f = await fixture(), projectDir = await f.work.validateProject(f.project);
+    const group = { ...f.group, projectDir };
+    const original = await f.work.prepare(group, f.plan, () => undefined);
+    const plan = { ...f.plan, workDir: original.path };
+    await expect(f.work.prepare(group, plan, () => undefined)).resolves.toEqual(original);
+    const replaced = join(f.root, "another-project");
+    await mkdir(replaced);
+    const anotherProject = await f.work.validateProject(replaced);
+    await expect(f.work.prepare({ ...group, projectDir: anotherProject }, plan, () => undefined)).rejects.toThrow("approved group working directory");
+  });
 });
