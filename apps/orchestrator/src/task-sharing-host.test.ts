@@ -14,7 +14,7 @@ import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { TaskSharingReads } from "./task-sharing-reads.js";
 import type { ConnectServiceDependencies } from "./connect-services.js";
 import { createTaskSharingRuntime } from "./task-sharing-runtime.js";
-import { mapSession } from "./connect-services.js";
+import { eventWithServiceCursor, mapSession } from "./connect-services.js";
 import { createTaskSharingGuestConnectService } from "./task-sharing-connect-service.js";
 
 const cleanups: (() => void)[] = [];
@@ -544,4 +544,40 @@ it("lets only the original retired member verify its exact Leave receipt without
   expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/No task leave was admitted/);
   f.host.end({ shareId: f.share.shareId, operationId: "end-after-leave" });
   expect(f.host.lookupLeave(`TaskShareGuest ${member.secret}`, input)).toBe(true);
+});
+
+it("keeps private learning receipts and owner-only starter actions out of guest timelines", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const receipt = { kind: "memory", action: "updated", entryId: "owner-entry", title: "Owner preference" } as const;
+  const lookup = vi.spyOn(f.store, "getPartnerLearningFeedback").mockImplementation(id =>
+    id === "public-answer" ? { revision: "1", receipts: [receipt] } : undefined);
+  const starterActive = vi.fn(() => true);
+  const deps = { store: f.store, server: { pairingEnabled: false }, isPartnerStarterTaskActive: starterActive,
+    sessionHost: { sideChatSourceAllowed: () => false, getSessionRuntimeControl: () => ({}), sharedTaskModelOptions: () => [] }
+  } as unknown as ConnectServiceDependencies;
+  const reads = new TaskSharingReads(deps, () => 3n);
+  const routing = { backendId: "backend", targetId: "target", sessionId: "session", generation: 1 };
+  const digest = "a".repeat(64), opening = { greeting: "Welcome", starterOptions: ["Review code"] };
+  const welcome = f.store.appendEvent({ ...routing, id: `import-message-${digest}`, traceId: `import-message:${digest}`,
+    payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: opening.greeting }], partnerPackageOpening: opening } });
+  const answer = f.store.appendEvent({ ...routing, id: "public-answer", traceId: "answer",
+    payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Public reply" }] } });
+  expect(eventWithServiceCursor(answer, deps, 3n).payload?.kind).toMatchObject({ case: "messageCompleted",
+    value: { learning: { receipts: [{ entryId: receipt.entryId, title: receipt.title }] } } });
+  expect(eventWithServiceCursor(welcome, deps, 3n).payload?.kind).toMatchObject({ case: "messageCompleted",
+    value: { partnerPackageOpening: { ...opening, starterAvailable: true } } });
+  lookup.mockClear();
+  starterActive.mockClear();
+  const snapshot = await reads.snapshot(lease, signal());
+  const timeline = await reads.read(lease, contract.TaskShareMethod.LIST_SESSION_TIMELINE, toBinary(contract.ListSessionTimelineRequestSchema,
+    create(contract.ListSessionTimelineRequestSchema, { sessionId: "session", limit: 20 })), signal());
+  for (const events of [snapshot.timeline, fromBinary(contract.ListSessionTimelineResponseSchema, timeline).events]) {
+    const reply = events.find(event => event.eventId === answer.id)?.payload?.kind;
+    expect(reply).toMatchObject({ case: "messageCompleted", value: { blocks: [{ content: { case: "text", value: "Public reply" } }] } });
+    expect(reply?.case === "messageCompleted" && reply.value.learning).toBeUndefined();
+    expect(events.find(event => event.eventId === welcome.id)?.payload?.kind).toMatchObject({ case: "messageCompleted",
+      value: { partnerPackageOpening: { ...opening, starterAvailable: false } } });
+  }
+  expect(lookup).not.toHaveBeenCalled();
+  expect(starterActive).not.toHaveBeenCalled();
 });

@@ -59,7 +59,7 @@ export class TaskSharingReads {
       const interaction = store.findInteraction(interactionId);
       if (!interaction || !isSharedInteractionVisible(store, lease.author, interaction)) return undefined;
     }
-    const projected = eventWithServiceCursor(event, this.dependencies, this.generation());
+    const projected = eventWithServiceCursor(event, this.dependencies, this.generation(), "sharedTask");
     projected.pi = undefined;
     const kind = projected.payload?.kind;
     if (kind?.case === "queueItemChanged") {
@@ -67,7 +67,6 @@ export class TaskSharingReads {
       kind.value.queueItem = sharedTaskQueueItem(kind.value.queueItem);
     }
     if (kind?.case === "queueControlChanged" && kind.value.queueControl) kind.value.queueControl = sharedTaskQueueControl(kind.value.queueControl);
-    if (kind?.case === "artifactProduced" && kind.value.artifact) kind.value.artifact.sourceRevealAvailable = false;
     if (kind?.case === "messageStarted") {
       if (kind.value.userInput) kind.value.userInput = sharedTaskInput(kind.value.userInput);
       kind.value.automationOrigin = undefined; kind.value.taskMessageOrigin = undefined; kind.value.collaborationReportOrigin = undefined;
