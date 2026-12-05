@@ -405,11 +405,6 @@ export class ExtensionMainViewManager {
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
       const lifecycleScript = surface.authority.mobileSettings ? MOBILE_SETTINGS_LIFECYCLE_SCRIPT : EXTENSION_VIEW_LIFECYCLE_SCRIPT;
-      if (input.assetPath === EXTENSION_VIEW_LIFECYCLE_ASSET && surface.authority.runtime === undefined && surface.authority.routineEvents === undefined) {
-        if (input.isolatedDocument === true || input.materializeAsset === "style" || input.inlineStyle !== undefined) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
-        return { status: 200, mimeType: MIME_TYPES[".js"]!, contentLength: lifecycleScript.byteLength,
-          ...(input.method === "HEAD" ? {} : { body: Buffer.from(lifecycleScript) }), headers: surfaceHeaders(), lifetime: surface.lifetime.signal };
-      }
       const inlineStyle = input.method === "POST" && input.materializeAsset === "style" && input.inlineStyle !== undefined;
       if (input.method !== "GET" && input.method !== "HEAD" && !inlineStyle) throw new ExtensionMainViewError(405, "Extension main views allow only read requests.");
       if (input.inlineStyle !== undefined && !inlineStyle) throw new ExtensionMainViewError(405, "Inline stylesheet transforms require POST.");
@@ -423,6 +418,11 @@ export class ExtensionMainViewManager {
         throw new ExtensionMainViewError(410, "Extension main view was revoked.");
       }
       if (surface.lifetime.signal.aborted) throw new ExtensionMainViewError(410, "Extension main view was revoked.");
+      if (input.assetPath === EXTENSION_VIEW_LIFECYCLE_ASSET && surface.authority.runtime === undefined && surface.authority.routineEvents === undefined) {
+        if (input.isolatedDocument === true || input.materializeAsset === "style" || input.inlineStyle !== undefined) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
+        return { status: 200, mimeType: MIME_TYPES[".js"]!, contentLength: lifecycleScript.byteLength,
+          ...(input.method === "HEAD" ? {} : { body: Buffer.from(lifecycleScript) }), headers: surfaceHeaders(), lifetime: surface.lifetime.signal };
+      }
       if (input.assetPath === LIBRARY_BRIDGE_ASSET && surface.authority.library !== undefined) {
         if (input.isolatedDocument === true || input.materializeAsset === "style" || input.inlineStyle !== undefined) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
         return {
@@ -435,6 +435,7 @@ export class ExtensionMainViewManager {
         };
       }
       if (input.assetPath === TASK_CONTEXT_ASSET && surface.taskContextScript !== undefined) {
+        if (input.isolatedDocument === true || input.materializeAsset === "style" || input.inlineStyle !== undefined) throw new ExtensionMainViewError(404, "Extension transform type does not match its asset.");
         return { status: 200, mimeType: MIME_TYPES[".js"]!, contentLength: surface.taskContextScript.byteLength,
           ...(input.method === "HEAD" ? {} : { body: surface.taskContextScript }), headers: surfaceHeaders(), lifetime: surface.lifetime.signal };
       }

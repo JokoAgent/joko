@@ -23,5 +23,5 @@
     document.close();
   };
   addEventListener("message", receive);
-  parent.postMessage({ type: "joko:isolated-ready", nonce }, "*");
+  parent.postMessage({ type: "joko:isolated-ready", nonce }, parentOrigin);
 })();

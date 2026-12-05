@@ -153,8 +153,8 @@ export class ExtensionRoutineRuntime {
     if (!this.#browserOpening) {
       this.#browserOpening = (this.options.launch ? this.options.launch() : this.options.executablePath
         ? chromium.launch({ executablePath: this.options.executablePath, headless: true, timeout: 15000 })
-        : Promise.reject(new Error("Routine publisher browser unavailable."))).then(browser => {
-          if (this.#stopped) { void browser.close(); throw new Error("Routine runtime stopped."); }
+        : Promise.reject(new Error("Routine publisher browser unavailable."))).then(async browser => {
+          if (this.#stopped) { await browser.close().catch(() => undefined); throw new Error("Routine runtime stopped."); }
           this.#browser = browser;
           browser.on("disconnected", () => { for (const publisher of this.#publishers.values()) this.#retire(publisher); });
           return browser;

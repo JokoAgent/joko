@@ -87,4 +87,17 @@ describe("HelpAssistant", () => {
       { role: "user", content: "Again" }, { role: "assistant", content: "x".repeat(24_000) }, { role: "user", content: "Follow up" }],
     "en", new AbortController().signal, () => {})).resolves.toMatchObject({ text: "Use General settings." });
   });
+
+  it("keeps the latest user request inside the shared managed input limit", async () => {
+    const { help, infer } = setup();
+    infer.mockResolvedValueOnce('["general"]').mockResolvedValueOnce("Use General settings.");
+    await expect(help.ask([{ role: "user", content: "old".repeat(7_500) }, { role: "assistant", content: "a".repeat(24_000) },
+      { role: "user", content: "b".repeat(24_000) }, { role: "assistant", content: "c".repeat(24_000) }, { role: "user", content: "Latest question" }],
+    "en", new AbortController().signal, () => {})).resolves.toMatchObject({ text: "Use General settings." });
+    expect(infer).toHaveBeenCalledTimes(2);
+    for (const [input] of infer.mock.calls) {
+      expect(input.user.endsWith("USER: Latest question")).toBe(true);
+      expect(input.user.length).toBeLessThanOrEqual(64 * 1024);
+    }
+  });
 });

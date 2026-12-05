@@ -97,9 +97,10 @@ export async function createPublicServer(application: OrchestratorApplication, o
     if ((options.secureBridge || !isLoopbackHost(remote)) && localCodeHostLoginRoutes.has(request.routeOptions.url ?? "")) {
       return reply.code(404).send({ error: "GitHub sign-in is only available to the local Desktop host." });
     }
-    const metadata = ["/healthz", "/joko.v1.ConnectionService/GetServerInfo", "/joko.v1.ConnectionService/ListDiscoveredNodes"].includes(request.url);
-    const webAsset = ["GET", "HEAD"].includes(request.method) && (request.url === "/" || request.url.startsWith("/assets/")
-      || ["/favicon.svg", "/favicon.ico", "/manifest.webmanifest", "/isolated-surface.html", "/isolated-surface.js"].includes(request.url));
+    const path = request.url.split("?", 1)[0] ?? "";
+    const metadata = ["/healthz", "/joko.v1.ConnectionService/GetServerInfo", "/joko.v1.ConnectionService/ListDiscoveredNodes"].includes(path);
+    const webAsset = ["GET", "HEAD"].includes(request.method) && (path === "/" || path.startsWith("/assets/")
+      || ["/favicon.svg", "/favicon.ico", "/manifest.webmanifest", "/isolated-surface.html", "/isolated-surface.js"].includes(path));
     const restrictedLanHttp = tls === undefined && application.config.allowInsecureLan && isPrivateLanHost(remote);
     if (!options.secureBridge && !isLoopbackHost(remote) && !restrictedLanHttp && !metadata && !webAsset) {
       return reply.code(426).send({ error: "Use the pinned endpoint's encrypted Linkspan connection." });
@@ -138,8 +139,9 @@ export async function createPublicServer(application: OrchestratorApplication, o
   server.addHook("onRequest", async (request, reply) => {
     const path = request.url.split("?", 1)[0];
     if (path === "/isolated-surface.html") {
-      reply.header("content-security-policy", "sandbox allow-scripts; object-src 'none'; form-action 'none'");
+      reply.header("content-security-policy", "sandbox allow-scripts; object-src 'none'; form-action 'none'; frame-ancestors 'self'");
       reply.header("cache-control", "no-store"); reply.header("x-content-type-options", "nosniff");
+      if (tls !== undefined) reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
       return;
     }
     if (path !== undefined && /^\/mcp-apps\/(?:proxy|resource|bridge)\/[a-f0-9]{64}$/u.test(path)) {

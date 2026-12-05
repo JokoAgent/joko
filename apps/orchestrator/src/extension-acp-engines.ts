@@ -313,7 +313,8 @@ export class ExtensionAcpEngines {
       return { transport: owner.transport, account: reservation, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
         release: async () => { try { await owner.release(); } finally { reservation?.release(); } } };
     } catch (error) {
-      reservation?.release();
+      try { reservation?.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
+      finally { reservation?.release(); }
       throw error;
     }
   }

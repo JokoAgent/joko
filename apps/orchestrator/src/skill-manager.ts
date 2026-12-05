@@ -404,6 +404,7 @@ export class SkillManager {
     return this.#mutate(async () => {
       const session = await this.#requireSession(connectionId, sessionId);
       const parent = resolvePortableKey(session.root, parentKey, true);
+      if (isSensitiveSkillPath(parentKey)) throw new Error("Skill path is excluded from content browsing.");
       const files = await listVisibleChildren(session.root, parent, parentKey, this.#maximumEditBytes);
       return session.lease.resource.sourceKind === "remote_project"
         ? files.map(file => ({ ...file, editable: false })) : files;

@@ -3,7 +3,14 @@ import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type { ConnectionManager } from "./connection-manager.js";
-import type { ExtensionTasks } from "./extension-tasks.js";
+import { ExtensionTaskFailure, type ExtensionTaskFailureCode, type ExtensionTasks } from "./extension-tasks.js";
+
+const taskFailureCodes: Readonly<Record<ExtensionTaskFailureCode, Code>> = {
+  HOST_NOT_READY: Code.Unavailable, IDEMPOTENCY_CONFLICT: Code.AlreadyExists, INVALID_REQUEST: Code.InvalidArgument,
+  PERMISSION_DENIED: Code.PermissionDenied, RECONCILING: Code.Unavailable, ROUTE_UNAVAILABLE: Code.FailedPrecondition,
+  RUN_NOT_FOUND: Code.NotFound, STALE_REVISION: Code.Aborted, TASK_BUSY: Code.FailedPrecondition, TASK_NOT_FOUND: Code.NotFound,
+  UNSUPPORTED_PERMISSION_MODE: Code.FailedPrecondition
+};
 
 /** Host settings and user takeover only; the author runtime cannot call this service. */
 export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefined, connections: ConnectionManager, reconcile: () => void): ServiceImpl<typeof contract.ExtensionTaskService> {
@@ -13,6 +20,13 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
     const assertCurrent = () => { context.signal.throwIfAborted(); connections.fence(connection); reconcile(); };
     assertCurrent(); return { tasks, assertCurrent };
   };
+  const withOwner = async <T>(context: HandlerContext, call: (owned: ReturnType<typeof owner>) => T | Promise<T>): Promise<T> => {
+    try { return await call(owner(context)); }
+    catch (error) {
+      if (error instanceof ExtensionTaskFailure) throw new ConnectError(error.message, taskFailureCodes[error.code]);
+      throw error;
+    }
+  };
   const state = (id: string, value: ReturnType<ExtensionTasks["preferences"]>) => create(contract.ExtensionTaskPreferencesSchema, {
     extensionId: id, revision: { value: value.revision }, model: value.config.model && { ...value.config.model, ...contract.encodeModelSpeed(value.config.model.fastMode) }, targetId: value.config.targetId,
     permissionMode: value.config.permissionMode === "auto" ? contract.PermissionMode.AUTO : value.config.permissionMode === "acceptEdits" ? contract.PermissionMode.ACCEPT_EDITS : contract.PermissionMode.ASK,
@@ -21,9 +35,8 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
     writeRequests: value.writeRequests.map(request => ({ ...request, mode: request.mode === "auto" ? contract.PermissionMode.AUTO : contract.PermissionMode.ACCEPT_EDITS }))
   });
   return {
-    getPreferences: (request, context) => { const owned = owner(context); return { preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId)) }; },
-    updatePreferences: (request, context) => {
-      const owned = owner(context);
+    getPreferences: (request, context) => withOwner(context, owned => ({ preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId)) })),
+    updatePreferences: (request, context) => withOwner(context, owned => {
       if (!request.expectedRevision || ![contract.PermissionMode.ASK, contract.PermissionMode.ACCEPT_EDITS, contract.PermissionMode.AUTO].includes(request.permissionMode)) throw new ConnectError("A settings revision and supported permission mode are required.", Code.InvalidArgument);
       const result = owned.tasks.updatePreferences(request.extensionId, request.expectedRevision.value, {
         ...(request.model ? { model: { backendId: request.model.backendId, providerId: request.model.providerId, modelId: request.model.modelId,
@@ -31,14 +44,14 @@ export function createExtensionTaskConnectService(tasks: ExtensionTasks | undefi
         permissionMode: request.permissionMode === contract.PermissionMode.AUTO ? "auto" : request.permissionMode === contract.PermissionMode.ACCEPT_EDITS ? "acceptEdits" : "ask"
       }, owned.assertCurrent);
       return { preferences: state(request.extensionId, result) };
-    },
-    listBackgroundTasks: (request, context) => {
-      const owned = owner(context); return { tasks: owned.tasks.backgroundTasks(request.extensionId).map(task => ({ ...task, updatedAt: timestampFromMs(task.updatedAt) })) };
-    },
-    revealTask: (request, context) => { const owned = owner(context); owned.tasks.reveal(request.extensionId, request.taskId, owned.assertCurrent); return { taskId: request.taskId }; },
-    retryWriteAccess: async (request, context) => { const owned = owner(context);
+    }),
+    listBackgroundTasks: (request, context) => withOwner(context, owned => ({
+      tasks: owned.tasks.backgroundTasks(request.extensionId).map(task => ({ ...task, updatedAt: timestampFromMs(task.updatedAt) }))
+    })),
+    revealTask: (request, context) => withOwner(context, owned => { owned.tasks.reveal(request.extensionId, request.taskId, owned.assertCurrent); return { taskId: request.taskId }; }),
+    retryWriteAccess: (request, context) => withOwner(context, async owned => {
       const result = await owned.tasks.retryWriteAccess(request.extensionId, request.taskId, context.signal, owned.assertCurrent);
       owned.assertCurrent(); return { granted: result.granted, preferences: state(request.extensionId, owned.tasks.preferences(request.extensionId)) };
-    }
+    })
   };
 }
