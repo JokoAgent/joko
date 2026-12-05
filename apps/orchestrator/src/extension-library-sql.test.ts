@@ -61,7 +61,7 @@ describe("ExtensionLibrarySqlService", () => {
     const { vault } = await fixture();
     const core = new ExtensionLibrarySqlCore(vault);
     cleanups.push(() => core.closeAll());
-    const opened = await core.open("state.sqlite", { create: true });
+    const opened = await core.open({ path: "state.sqlite", create: true });
     let restoring = false;
     const path = vault.resolveDatabasePath.bind(vault);
     const resolve = vi.spyOn(vault, "resolveDatabasePath").mockImplementation(async (...args) => {
@@ -77,7 +77,7 @@ describe("ExtensionLibrarySqlService", () => {
         .rejects.toMatchObject({ code: "INTERNAL" });
       expect(core.hasHandle(opened.handleId)).toBe(false);
     } finally { resolve.mockRestore(); authority.mockRestore(); }
-    const reopened = await core.open("state.sqlite", {});
+    const reopened = await core.open({ path: "state.sqlite" });
     expect(await core.userVersion(reopened.handleId)).toBe(0);
     await expect(core.migrate(reopened.handleId, [{ version: 1, statements: ["CREATE TABLE values_table(value TEXT)"] }])).resolves.toBe(1);
   });
