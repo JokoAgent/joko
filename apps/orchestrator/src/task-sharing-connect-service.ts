@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { AuthorizationError } from "@joko/store";
+import { SessionRuntimeControlError } from "./session-host.js";
 import type { ConnectionManager } from "./connection-manager.js";
 import type { TaskSharingHost, TaskShareLease } from "./task-sharing-host.js";
 import type { TaskSharingHome, TaskSharingHomeAuthority } from "./task-sharing-home.js";
@@ -70,7 +72,12 @@ export function createTaskSharingGuestConnectService(host: TaskSharingHost): Ser
       lease.assertCurrent(); signal.throwIfAborted(); const result = await work(lease, signal);
       if (!terminal) { lease.assertCurrent(); signal.throwIfAborted(); } else context.signal.throwIfAborted();
       return result;
-    } catch (error) { throw publicError(error, context.signal); } finally { host.release(lease); }
+    } catch (error) {
+      if (!context.signal.aborted && error instanceof AuthorizationError) throw new ConnectError("The selection is outside this shared task.", Code.PermissionDenied);
+      if (!context.signal.aborted && error instanceof SessionRuntimeControlError) throw new ConnectError(error.message,
+        error.code === "INVALID_ARGS" ? Code.InvalidArgument : Code.FailedPrecondition);
+      throw publicError(error, context.signal);
+    } finally { host.release(lease); }
   };
   const scope = (value: contract.TaskShareScope | undefined) => {
     if (!value) throw new ConnectError("The shared task owner is required.", Code.InvalidArgument); return value;

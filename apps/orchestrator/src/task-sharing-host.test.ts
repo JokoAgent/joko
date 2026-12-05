@@ -121,6 +121,10 @@ it("does not let a task guest dispatch, resume, approve or switch through an own
     case: "setSessionRuntime", value: { sessionId: "session", backendId: "remote-source", expectedRuntimeGeneration: 1n, providerId: "provider", modelId: "model" }
   } } });
   expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
+  f.store.upsertBackend({ ...local, id: "another-local" });
+  if (switchSource.mutation?.payload.case !== "setSessionRuntime") throw new Error("Missing runtime selection");
+  switchSource.mutation.payload.value.backendId = "another-local";
+  expect(() => runtime.prepareOperation(guest.lease, switchSource)).toThrow(/not available/);
   f.store.upsertBackend({ ...local, capabilities: new Map([["model.remote_execution", { key: "model.remote_execution", supported: true }]]) });
   const requests = [
     create(contract.SubmitOperationRequestSchema, { operationId: "guest-resume", mutation: { payload: { case: "resumeSession", value: { sessionId: "session" } } } }),
@@ -133,6 +137,24 @@ it("does not let a task guest dispatch, resume, approve or switch through an own
     expect(f.store.findOperation(request.operationId)).toBeUndefined();
   }
   expect(f.store.listQueueItems()).toHaveLength(0);
+});
+it("admits plain shared input and rejects owner-only input references before preparation", async () => {
+  const f = await fixture(), { lease } = f.member("a");
+  const input = (id: string, value: contract.InputContent) => f.host.invoke(lease, contract.TaskShareMethod.SUBMIT_OPERATION,
+    toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, {
+      operationId: id, mutation: { payload: { case: "sendInput", value: { sessionId: "session", input: value } } }
+    })), signal());
+  const text = create(contract.InputContentSchema, { parts: [{ content: { case: "text", value: "Hello" } }] });
+  await input("plain", text);
+  for (const [index, extra] of [
+    { todoQuote: { partnerId: "partner", todoId: "todo", revision: 1n } },
+    { replyQuote: { generation: 1n, eventId: "event", messageId: "message", role: "user" } },
+    { quotesEncoded: true }
+  ].entries()) {
+    await expect(input(`reference-${index}`, create(contract.InputContentSchema, { ...text, ...extra })))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+  }
+  expect(f.prepare).toHaveBeenCalledTimes(1);
 });
 it("shares only public application history for the exact task", async () => {
   const f = await fixture(), guest = f.member("a");

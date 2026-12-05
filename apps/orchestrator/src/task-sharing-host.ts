@@ -7,6 +7,7 @@ import { fromProtoEventCursor, toProtoEventCursor, fromProtoInputContent } from 
 import type { TaskShareLease, TaskSharingRuntimePort } from "./task-sharing-host-types.js";
 import type { ArtifactStore } from "./artifact-store.js";
 import { TaskSharingHostMedia } from "./task-sharing-host-media.js";
+import { isSharedInteractionVisible, isSharedQueueItemVisible, isSharedRunVisible, isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 export type { TaskShareLease, TaskSharingRuntimePort, PreparedTaskShareOperation } from "./task-sharing-host-types.js";
 
 export interface TaskSharingHostOptions {
@@ -290,12 +291,19 @@ export class TaskSharingHost {
         switch (entity.kind) {
           case contract.EntityKind.SESSION:
           case contract.EntityKind.QUEUE_CONTROL: permitted = entity.id === lease.scope.sessionId; break;
-          case contract.EntityKind.RUN: permitted = this.options.store.findRun(entity.id)?.descriptor.sessionId === lease.scope.sessionId; break;
+          case contract.EntityKind.RUN: permitted = this.options.store.findRun(entity.id)?.descriptor.sessionId === lease.scope.sessionId
+            && isSharedRunVisible(this.options.store, lease.scope.sessionId, entity.id); break;
           case contract.EntityKind.QUEUE_ITEM:
-            try { permitted = this.options.store.getQueueItem(entity.id).sessionId === lease.scope.sessionId; } catch { /* Missing entities confer no shared-task authority. */ }
+            try {
+              const item = this.options.store.getQueueItem(entity.id);
+              permitted = item.sessionId === lease.scope.sessionId && isSharedQueueItemVisible(this.options.store, item);
+            } catch { /* Missing entities confer no shared-task authority. */ }
             break;
-          case contract.EntityKind.INTERACTION: permitted = this.options.store.findInteraction(entity.id)?.sessionId === lease.scope.sessionId; break;
-          case contract.EntityKind.BACKEND: permitted = this.options.store.listBackends().some(backend => backend.descriptor.id === entity.id); break;
+          case contract.EntityKind.INTERACTION: {
+            const item = this.options.store.findInteraction(entity.id);
+            permitted = item !== undefined && isSharedInteractionVisible(this.options.store, lease.scope.sessionId, item); break;
+          }
+          case contract.EntityKind.BACKEND: permitted = this.options.store.getSession(lease.scope.sessionId).descriptor.backendId === entity.id; break;
         }
       }
       if (!permitted) throw denied("The action precondition is outside this shared task.");
@@ -308,15 +316,18 @@ export class TaskSharingHost {
     }
     if (payload.case === "abortRun") {
       if (payload.value.messageEdit !== undefined) throw denied("Editing a sent message requires the task owner.");
-      if (this.options.store.getRun(payload.value.runId).descriptor.sessionId !== lease.scope.sessionId) throw denied("The Run belongs to another task.");
+      if (this.options.store.findRun(payload.value.runId)?.descriptor.sessionId !== lease.scope.sessionId
+        || !isSharedRunVisible(this.options.store, lease.scope.sessionId, payload.value.runId)) throw denied("The Run is outside this shared task.");
     }
     if (payload.case === "sendInput") {
       if (payload.value.messageEdit !== undefined) throw denied("Editing a sent message requires the task owner.");
+      if (payload.value.partnerStarterEventId !== undefined || payload.value.providerGroupRebalance !== undefined) throw denied("This input requires the task owner.");
       const overrides = payload.value.overrides;
       if (overrides && (overrides.permissionMode !== undefined || overrides.planMode !== undefined || overrides.extraDirectoryIds.length > 0)) throw denied("Task guests cannot change execution permissions.");
     }
     if (payload.case === "setSessionRuntime") {
       const change = payload.value;
+      if (change.backendId !== undefined && change.backendId !== this.options.store.getSession(lease.scope.sessionId).descriptor.backendId) throw denied("Changing Backend requires the task owner.");
       if (change.expectedRuntimeGeneration < 0n || change.expectedRuntimeGeneration > BigInt(Number.MAX_SAFE_INTEGER)
         || [change.backendId, change.providerId, change.modelId].some(field => field !== undefined && (!field || field.length > 256 || /[\u0000-\u001f\u007f]/u.test(field)))
         || change.effort !== undefined && (change.effort.length > 128 || /[\u0000-\u001f\u007f]/u.test(change.effort))
@@ -324,18 +335,15 @@ export class TaskSharingHost {
     }
     if (payload.case === "sendInput" || payload.case === "editQueueItem") {
       const prompt = fromProtoInputContent(payload.value.input);
+      if (!isSharedTaskInputAllowed(prompt)) throw denied("Task guests cannot introduce private or resource references.");
       for (const file of [...prompt.images, ...prompt.files]) {
         if (!this.media) throw denied("Task attachment storage is unavailable.");
         this.media.assertVisibleBlob(lease, file.blob.id);
       }
-      // Mentions can confer workspace/resource/other-task authority. The
-      // fixed guest input boundary accepts its own uploaded attachments.
-      if (prompt.mentions.length) throw denied("Task guests cannot introduce workspace, resource, or other-task references.");
     }
     if (payload.case === "resolveInteraction") {
-      const interaction = this.options.store.getInteraction(payload.value.interactionId);
-      if (interaction.sessionId !== lease.scope.sessionId || interaction.status !== "open"
-        || !["permission", "question", "plan_review"].includes(interaction.kind)) throw denied("This confirmation requires the task owner.");
+      const interaction = this.options.store.findInteraction(payload.value.interactionId);
+      if (!interaction || interaction.status !== "open" || !isSharedInteractionVisible(this.options.store, lease.scope.sessionId, interaction)) throw denied("This confirmation requires the task owner.");
     }
   }
 }

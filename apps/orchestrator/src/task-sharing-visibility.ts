@@ -1,5 +1,10 @@
-import { isInternalContinuation } from "@joko/core";
+import { isInternalContinuation, type PromptInput } from "@joko/core";
 import type { InteractionRecord, OperationalStore, QueueItemRecord } from "@joko/store";
+
+export function isSharedTaskInputAllowed(input: PromptInput): boolean {
+  return input.mentions.length === 0 && !input.messageReferences?.length && input.replyQuote === undefined
+    && input.todoQuote === undefined && input.quotesEncoded !== true;
+}
 
 export function isSharedQueueItemVisible(store: OperationalStore, item: QueueItemRecord): boolean {
   if (isInternalContinuation(item.body)) return false;

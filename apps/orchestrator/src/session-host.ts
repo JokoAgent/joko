@@ -95,6 +95,7 @@ import {
   StaleGenerationError
 } from "@joko/store";
 import { TaskShareStore } from "@joko/store";
+import { isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 import type {
   ConnectionRecord,
   ArtifactRecord,
@@ -306,6 +307,7 @@ function samePolicyBinding(left: NativeSessionBinding, right: NativeSessionBindi
 export interface PartnerSessionPolicyObservation {
   readonly identity: string;
   readonly status: "pending" | "ready" | "error";
+  readonly modelChain?: readonly Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId">[];
 }
 
 interface ActiveResourceCatalog {
@@ -1164,7 +1166,7 @@ export class SessionHost {
   readonly #prewarmReleaseOperations = new Map<string, { readonly operationId: string; readonly bodyHash: string; readonly binding: NativeSessionBinding; closed: boolean }>();
   readonly #assertPrewarmResources: ((target: TargetDescriptor) => string) | undefined;
   readonly #sessionRuntimeControlEffects = new Set<string>();
-  readonly #taskModelGroupSelections = new Set<string>();
+  readonly #exclusiveModelSelections = new Set<string>();
   readonly #taskModelGroupLifetime = new AbortController();
   readonly #sessionRuntimeRecoveries = new Map<string, SessionRuntimeRecoveryState>();
   #providerGroups?: ProviderGroupRuntime;
@@ -2860,6 +2862,7 @@ export class SessionHost {
     readonly assertAuthority?: () => void;
     readonly allowNativeProviderHandoff?: boolean;
     readonly ownerOperationId?: string;
+    readonly sharedTaskBackendId?: string;
   }): Promise<SessionRuntimeMutationResult> {
     this.#assertOpen();
     if (!Number.isSafeInteger(input.expectedGeneration) || input.expectedGeneration < 0) {
@@ -2882,6 +2885,9 @@ export class SessionHost {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The task has no complete model baseline.");
       }
       const snapshot = this.getSessionRuntimeControl(input.sessionId);
+      if (input.sharedTaskBackendId !== undefined && (stored.descriptor.backendId !== input.sharedTaskBackendId
+        || input.patch.backendId !== undefined && input.patch.backendId !== input.sharedTaskBackendId
+        || snapshot.handoffState !== undefined)) throw new AuthorizationError("Changing the shared task's Backend requires its owner.");
       if (snapshot.generation !== input.expectedGeneration) {
         throw new SessionRuntimeControlError("CONFLICT", "The task runtime selection changed; read it again before retrying.");
       }
@@ -2910,7 +2916,7 @@ export class SessionHost {
         ? snapshot.pending?.profile ?? snapshot.effective ?? baseline
         : snapshot.effective ?? baseline;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-      const models = this.sessionModelOptions(stored) ?? backend.models;
+      const models = input.sharedTaskBackendId === undefined ? this.sessionModelOptions(stored) ?? backend.models : this.sharedTaskModelOptions(stored);
       const profile = resolveSessionRuntimeProfile({
         baseline,
         current,
@@ -2919,6 +2925,7 @@ export class SessionHost {
         fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true
       });
       if (profile === undefined) {
+        if (input.sharedTaskBackendId !== undefined) throw new AuthorizationError("This selection is unavailable for the shared task.");
         throw new SessionRuntimeControlError(
           "ROUTE_UNAVAILABLE",
           "The requested same-Backend model, effort, or Fast combination is unavailable."
@@ -3137,7 +3144,7 @@ export class SessionHost {
       if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.nextQueueItemForDispatch(sessionId) !== undefined) {
         throw new StoreError("Wait for the current input to settle before choosing a model group.");
       }
-      this.#taskModelGroupSelections.add(sessionId);
+      this.#exclusiveModelSelections.add(sessionId);
       this.#sessionRuntimeControlEffects.add(sessionId);
       try {
         const models = groups!;
@@ -3180,7 +3187,7 @@ export class SessionHost {
         }
       } finally {
         this.#sessionRuntimeControlEffects.delete(sessionId);
-        this.#taskModelGroupSelections.delete(sessionId);
+        this.#exclusiveModelSelections.delete(sessionId);
         void this.drain(sessionId);
       }
     });
@@ -3315,24 +3322,39 @@ export class SessionHost {
         || this.isReviewReadOnlySession(input.sessionId)) throw new StoreError("The task cannot change its runtime model.");
       const baseline = sessionRuntimeBaseline(stored.descriptor);
       if (!baseline) throw new StoreError("The task has no complete model baseline.");
-      const runtime = this.#sessionRuntimeControl.snapshot(input.sessionId, baseline);
+      const runtime = this.getSessionRuntimeControl(input.sessionId);
+      if (runtime.handoffState !== undefined) throw new AuthorizationError("Changing a pending runtime handoff requires the task owner.");
+      if (this.#sessionRuntimeMutationMustDefer(input.sessionId)) {
+        throw new SessionRuntimeControlError("CONFLICT", "Wait for the current turn to settle before changing the shared task's default model.");
+      }
       const current = runtime.effective ?? baseline;
       const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
+      const models = this.sharedTaskModelOptions(stored);
+      if (!models.some(model => model.providerId === input.providerId && model.modelId === input.modelId)) {
+        throw new AuthorizationError("This model is unavailable for the shared task.");
+      }
       const axisOnly = stored.descriptor.providerId === input.providerId && stored.descriptor.modelId === input.modelId;
       const axes: SessionRuntimeAxisPatch = {
         ...(input.effort === undefined ? {} : { effort: input.effort }), fastMode: input.fastMode };
       const profile = resolveSessionRuntimeProfile({ baseline, current,
         patch: { ...(axisOnly ? {} : { providerId: input.providerId, modelId: input.modelId }),
           ...(input.effort === undefined ? {} : { effort: input.effort }), fastMode: input.fastMode },
-        models: backend.models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
+        models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
       if (!profile) throw new StoreError("The requested model selection is unavailable.");
-      const active = await this.activate(input.sessionId);
-      try {
+      const assertCurrent = () => {
         input.assertCurrent();
-        if (axisOnly) await this.#applySessionRuntimeAxes(input.sessionId, active, current, profile, axes, input.assertCurrent);
-        else await this.#applySessionRuntimeProfile(input.sessionId, active, profile, input.assertCurrent);
+        if (!this.sharedTaskModelOptions(this.#store.getSession(input.sessionId)).some(model =>
+          model.providerId === profile.providerId && model.modelId === profile.modelId)) throw new AuthorizationError("The shared task model changed.");
+      };
+      this.#exclusiveModelSelections.add(input.sessionId);
+      let active: ActiveSession | undefined;
+      try {
+        active = await this.activate(input.sessionId);
+        assertCurrent();
+        if (axisOnly) await this.#applySessionRuntimeAxes(input.sessionId, active, current, profile, axes, assertCurrent);
+        else await this.#applySessionRuntimeProfile(input.sessionId, active, profile, assertCurrent);
         const result = this.#store.transaction(store => {
-          input.assertCurrent();
+          assertCurrent();
           store.updateSession(input.sessionId, { ...(axisOnly ? {} : { providerId: profile.providerId, modelId: profile.modelId }),
             effort: profile.effort ?? null, fastMode: profile.fastMode });
           return input.commit(store);
@@ -3340,15 +3362,20 @@ export class SessionHost {
         if (axisOnly) {
           this.#sessionRuntimeControl.recordUserAxisSelection(input.sessionId, axes, runtime.pending === undefined ? undefined
             : resolveCompatibleSessionRuntimeAxisPatch({ profile: runtime.pending.profile, patch: axes,
-                models: backend.models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true }));
+                models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true }));
           this.#clearSessionRuntimeRecovery(input.sessionId);
           this.#publishSessionRuntimeControlChanged(this.#store.getSession(input.sessionId));
         } else this.recordUserSessionRuntimeSelection(input.sessionId);
         return result;
       } catch (error) {
-        await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored)).catch(() => undefined);
-        this.deleteActiveSession(input.sessionId, active);
+        if (active) {
+          await active.adapter.closeSession(stored.descriptor.binding, this.contextFor(stored)).catch(() => undefined);
+          this.deleteActiveSession(input.sessionId, active);
+        }
         throw error;
+      } finally {
+        this.#exclusiveModelSelections.delete(input.sessionId);
+        void this.drain(input.sessionId);
       }
     });
   }
@@ -4286,7 +4313,9 @@ export class SessionHost {
     if (stored === undefined) return false;
     const session = stored.descriptor;
     const serviceKind = this.#store.sessionCreationServiceKind(sessionId);
+    const backend = this.#store.getBackend(session.backendId).descriptor;
     return !session.archived && session.deletedAt === undefined && !session.hidden
+      && backend.adapterKind !== ACP_ENGINE_KIND && backend.capabilities.get("model.remote_execution")?.supported !== true
       && session.remoteWorkspace === undefined && this.#store.getTarget(session.targetId).descriptor.remoteWorkspace === undefined
       && session.automationOrigin === undefined && session.derivationOrigin?.sideChat !== true
       && this.#store.findSessionRuntimePolicy(sessionId) === undefined
@@ -7919,7 +7948,7 @@ export class SessionHost {
     if (changes.model) {
       const selected = (this.sessionModelOptions(durable) ?? backend.models).find(model =>
         model.providerId === profile.providerId && model.modelId === profile.modelId);
-      if (selected && !supportsConversationOutput(selected) || !this.#modelRoutingEnabled(backend.id, profile.providerId, profile.modelId)) {
+      if (!selected || !supportsConversationOutput(selected) || !this.#modelRoutingEnabled(backend.id, profile.providerId, profile.modelId)) {
         throw new SessionRuntimeControlError("ROUTE_UNAVAILABLE", "The pending model is unavailable for new task routes.");
       }
     }
@@ -16805,7 +16834,7 @@ export class SessionHost {
   }
 
   private async drain(sessionId: string): Promise<void> {
-    if (this.#taskModelGroupSelections.has(sessionId)) return;
+    if (this.#exclusiveModelSelections.has(sessionId)) return;
     // This synchronous prelude also runs when an older dispatcher still owns
     // the per-Session settlement. Newly committed work must become a durable
     // auth failure immediately instead of waiting behind that native turn.
@@ -17853,6 +17882,15 @@ export class SessionHost {
     if (backend.health === "unavailable") return [];
     const saved = this.#store.findSetting<{ binding: string; models: readonly ProviderModel[] }>("session", session.id, "plugin-acp.session-models.v1")?.value;
     return saved?.binding === nativeBindingFingerprint(session.binding.opaqueRef) ? saved.models : [];
+  }
+
+  sharedTaskModelOptions(stored: StoredSession): readonly ProviderModel[] {
+    const { id, backendId } = stored.descriptor;
+    const models = this.listSelectableTaskModels(backendId, this.sessionModelOptions(stored));
+    const partner = this.#partnerSessionPolicy(id);
+    if (!partner) return models;
+    return models.filter(model => partner.modelChain?.some(route => route.backendId === backendId
+      && route.providerId === model.providerId && route.modelId === model.modelId));
   }
 
   private provisionalContext(
@@ -18999,6 +19037,15 @@ export class SessionHost {
 
   async #assertApplicationQueueCurrent(item: QueueItemRecord): Promise<void> {
     this.assertGroupWorkerCurrent(item.sessionId);
+    const overrides = item.executionOverrides;
+    if ((!isSharedTaskInputAllowed(item.body) || overrides?.modelId !== undefined)
+      && new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)?.sessionId === item.sessionId) {
+      if (!isSharedTaskInputAllowed(item.body) || overrides?.modelId !== undefined
+        && !this.sharedTaskModelOptions(this.#store.getSession(item.sessionId)).some(model =>
+          model.providerId === overrides.providerId && model.modelId === overrides.modelId)) {
+        throw new AuthorizationError("The queued input is outside this shared task.");
+      }
+    }
     if (item.body.disposition === "prompt" || item.body.nativeSteerTarget?.assignmentWorkerId) {
       const dispatch = this.#store.findCollaborationDispatchByQueueItem(item.id);
       if (dispatch) {

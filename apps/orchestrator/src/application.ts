@@ -2231,7 +2231,7 @@ export async function createOrchestratorApplication(
       const profile = link?.role === 'routine' ? partnerStore.getPartner(link.partnerId) : partnerStore.findPartnerByCanonicalSession(sessionId);
       return profile === undefined ? undefined : {
         identity: JSON.stringify([profile.id, profile.homeTargetId, profile.canonicalSessionId, profile.profileVersion, profile.capabilities.permissionMode]),
-        status: profile.initializationState
+        status: profile.initializationState, modelChain: profile.capabilities.modelChain
       };
     },
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
