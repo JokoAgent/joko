@@ -721,7 +721,7 @@ jobs:
           src/extension-package-lifecycle.test.ts src/extension-package-publisher.test.ts src/extension-ui-state.test.ts src/help-connect-service.test.ts
           src/resource-manager.test.ts src/resource-manager.skill-market.test.ts
           src/hosted-agent-executor.test.ts src/hosted-agent-host.test.ts src/hosted-agent-auto-review.test.ts src/hosted-agent-claude-provider.test.ts src/hosted-agent-peer-port.test.ts src/hosted-agent-peer-workspace.test.ts src/hosted-agent-sources.test.ts
-          src/hosted-agent-codex-mapping.test.ts src/hosted-agent-source-instructions.test.ts
+          src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-http.test.ts src/hosted-agent-source-instructions.test.ts
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/mcp-apps/interop.test.ts src/android-automation-settings.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts src/partner-network-runtime.test.ts src/partner-group-workspaces.test.ts

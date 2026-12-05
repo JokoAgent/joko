@@ -15,6 +15,7 @@ import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitRead
 import { GitCredentialHistory } from "./hosted-agent-git-credentials.js";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { executeCodexReadOnlyWorkspaceTool } from "@joko/adapter-codex";
+import { isCloudMetadataFetchTarget } from "./hosted-agent-credential-command.js";
 import { tightenNativeCodexFileSystemPolicy } from "./native-codex-filesystem-policy.js";
 import { hostedDirectoryId, hostedDirectoryPath } from "./hosted-agent-directories.js";
 import type { SourceInputMount } from "./hosted-agent-source-attachments.js";
@@ -56,7 +57,7 @@ export interface HostedAgentExecutorOptions {
 }
 export type NativeExecutorAction = { readonly kind: "read"; readonly path: string; readonly scope?: "tree" }
   | { readonly kind: "write"; readonly path: string; readonly scope?: "tree" } | { readonly kind: "exec"; readonly command: string; readonly cwd: string }
-  | { readonly kind: "network"; readonly url: string; readonly method: string };
+  | { readonly kind: "network"; readonly url: string; readonly method: string; readonly resolvedAddresses?: readonly string[] };
 export interface HostedAgentExecutorEffects {
   readonly onOutput?: (chunk: Buffer) => void;
   readonly captureCwd?: boolean;
@@ -137,12 +138,17 @@ export class HostedAgentExecutor {
   async authorizeNativeActions(actions: readonly NativeExecutorAction[], signal: AbortSignal): Promise<() => void> {
     const active = AbortSignal.any([signal, this.#lifetime.signal, this.#options.context.signal]); this.#assertCurrent(active);
     await this.#options.remote?.synchronize(active);
-    if (!Array.isArray(actions) || actions.length > 256) throw new HostedAgentExecutorError("INVALID_REQUEST");
+    if (!Array.isArray(actions as unknown) || actions.length > 256) throw new HostedAgentExecutorError("INVALID_REQUEST");
     const fences: (() => void)[] = [];
     for (const action of actions) {
       const callId = randomUUID(), request: ExecutorRequest = { format: 1, callId, requestId: randomUUID(), operation: "tool.begin", payload: {} };
       if (action.kind === "network") {
-        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: text(action.url, 16_384), method: text(action.method, 32) } }, active));
+        const url = new URL(text(action.url, 16_384));
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new HostedAgentExecutorError("ACCESS_DENIED");
+        const credentialDestination = isCloudMetadataFetchTarget(url.href)
+          || action.resolvedAddresses?.some(address => isCloudMetadataFetchTarget(address.includes(":") ? `[${address}]` : address)) === true;
+        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: url.href, method: text(action.method, 32) } },
+          active, undefined, credentialDestination));
       } else if (action.kind === "exec") {
         const cwd = await this.#canonical(this.#workspace.resolve(text(action.cwd, 16_384)), active);
         const command = this.#workspace.mapCommand(text(action.command, 1024 * 1024));

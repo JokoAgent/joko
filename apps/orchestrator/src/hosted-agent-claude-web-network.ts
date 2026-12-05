@@ -6,6 +6,7 @@ import { isBrowserProxyRequestUrlAllowed, type BrowserProxyLookup } from "@joko/
 import { evaluateOrderedPolicyRules, type AdapterContext } from "@joko/core";
 import { fetchWebPage, type GuardedFetch } from "./hosted-agent-claude-web-fetch.js";
 import { HostedAgentExecutorError, type HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
+import { isCloudMetadataFetchTarget } from "./hosted-agent-credential-command.js";
 
 export class HostedAgentWebFetchBlockedError extends Error {
   constructor() { super("The destination requires Source network approval."); }
@@ -52,6 +53,7 @@ export function createHostedAgentClaudeWebFetch(options: HostedAgentClaudeWebFet
     const delegated = await authorization?.review({ toolName: "WebFetch", input: { ...input }, signal }); assert();
     if (delegated?.unavailable || delegated?.verdict === "block") throw new HostedAgentExecutorError("ACCESS_DENIED");
     const approved = new Set<string>();
+    let originalHttpApproved = false;
     const authorizeTarget = async (current: URL): Promise<readonly string[]> => {
       assert();
       if (current.username || current.password || !["https:", "http:"].includes(current.protocol)) throw new HostedAgentExecutorError("INVALID_REQUEST");
@@ -60,22 +62,26 @@ export function createHostedAgentClaudeWebFetch(options: HostedAgentClaudeWebFet
         options.lookup?.(hostname) ?? lookup(hostname, { all: true }).then(rows => rows.map(row => row.address)), signal);
       assert();
       if (!addresses.length || addresses.length > 64 || addresses.some(address => isIP(address) === 0)) throw new HostedAgentWebFetchBlockedError();
+      const credential = policy.confirmCredentials && (isCloudMetadataFetchTarget(current.href)
+        || addresses.some(address => isCloudMetadataFetchTarget(isIP(address) === 6 ? `[${address}]` : address)));
       const https = new URL(current); https.protocol = "https:";
       const publicTarget = await isBrowserProxyRequestUrlAllowed(https.href,
         { mode: "proxied", server: "https://source-policy.invalid", allowedHostnames: [hostname.toLowerCase().replace(/\.+$/u, "")] },
         (async () => addresses.map(address => ({ address, family: isIP(address) }))) as unknown as BrowserProxyLookup);
       assert();
-      const rule = policy.snapshot ? evaluateOrderedPolicyRules(policy.snapshot, { subjectKind: "network", risk: publicTarget ? "read_only" : "high", toolName: "WebFetch" }) : undefined;
+      const rule = policy.snapshot ? evaluateOrderedPolicyRules(policy.snapshot, { subjectKind: "network", risk: publicTarget && !credential ? "read_only" : "high", toolName: "WebFetch" }) : undefined;
       if (rule?.action === "deny") throw new HostedAgentExecutorError("ACCESS_DENIED");
       const elevated = policy.permissionMode === "bypassPermissions";
-      if (!approved.has(current.href) && (rule?.action === "ask" || delegated?.verdict === "ask" || !publicTarget && !elevated)) {
+      const approvalKey = JSON.stringify([current.href, [...addresses].sort(), credential]);
+      if (!approved.has(approvalKey) && (credential || rule?.action === "ask" || delegated?.verdict === "ask" || !publicTarget && !elevated)) {
         const decision = await options.context.requestInteraction({ id: `hosted-fetch:${options.context.generation}:${globalThis.crypto.randomUUID()}`,
-          kind: "permission", title: "Allow task network access", toolName: "WebFetch",
-          summary: `Fetch ${current.origin}${current.pathname} using this task computer's network?`, risk: publicTarget ? "medium" : "high",
+          kind: "permission", title: credential ? "Allow credential access" : "Allow task network access", toolName: "WebFetch",
+          summary: `Fetch ${current.origin}${current.pathname} using this task computer's network?`, risk: publicTarget && !credential ? "medium" : "high",
           choices: ["allow_once", "deny_once"] }, { signal });
         assert();
         if (!(decision.kind === "confirmed" && decision.confirmed || decision.kind === "selected" && decision.value === "allow_once")) throw new HostedAgentWebFetchBlockedError();
-        approved.add(current.href);
+        approved.add(approvalKey);
+        if (current.href === url.href) originalHttpApproved = true;
       }
       return addresses;
     };
@@ -92,7 +98,7 @@ export function createHostedAgentClaudeWebFetch(options: HostedAgentClaudeWebFet
       return (options.request ?? pinnedSourceRequest)({ url: current, addresses, proxy, init: { ...init, signal }, assertCurrent: assert });
     };
     const response = await fetchWebPage(guarded, { url, startIndex: Number(input.start_index ?? 0),
-      allowPrivateNetwork: policy.permissionMode === "bypassPermissions" || approved.has(url.href), signal });
+      allowPrivateNetwork: policy.permissionMode === "bypassPermissions" || originalHttpApproved, signal });
     assert(); return response;
   };
 }
@@ -118,7 +124,7 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
     const host = address.includes(":") ? `[${address}]` : address;
     const port = input.url.port ? `:${input.url.port}` : "";
     const origin = new URL(`${input.url.protocol}//${host}${port}`).origin;
-    const pinned = createPinnedTransport(input.url, input.proxy, address, assertCurrent, input.init.signal ?? undefined);
+    const pinned = createPinnedSourceTransport(input.url, input.proxy, address, assertCurrent, input.init.signal ?? undefined);
     let requestStarted = false;
     let failedBeforeRequest = false;
     const dispatcher = new class extends Dispatcher {
@@ -170,7 +176,24 @@ export async function pinnedSourceRequest(input: PinnedSourceRequestInput): Prom
   throw connectionError ?? new HostedAgentWebFetchBlockedError();
 }
 
-function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
+export function createPinnedSourceTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
+  const transport = pinnedTransport(url, proxyUrl, address, assertCurrent, signal);
+  return new class extends Dispatcher {
+    override dispatch(options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandlers): boolean {
+      assertCurrent();
+      return transport.dispatch(options, new class extends DecoratorHandler {
+        onConnect(abort: (error?: Error) => void): void {
+          try { assertCurrent(); } catch (error) { abort(error as Error); return; }
+          handler.onConnect?.(abort);
+        }
+      }(handler));
+    }
+    override close(): Promise<void> { return transport.close(); }
+    override destroy(): Promise<void> { return transport.destroy(); }
+  }();
+}
+
+function pinnedTransport(url: URL, proxyUrl: string | null | undefined, address: string, assertCurrent: () => void, signal: AbortSignal | undefined): Dispatcher {
   const originalHost = url.hostname.replace(/^\[|\]$/gu, "");
   const tls = { ...(isIP(originalHost) === 0 ? { servername: originalHost } : {}), timeout: 15_000 };
   if (!proxyUrl) return new Agent({ connect: buildConnector(tls) });
@@ -182,7 +205,7 @@ function createPinnedTransport(url: URL, proxyUrl: string | null | undefined, ad
   const connectTls = buildConnector(tls);
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   return new Agent({ connect: (options, callback) => {
-    assertCurrent();
+    try { assertCurrent(); } catch (error) { callback(error as Error, null); return; }
     void connectSocks5Tunnel(proxy.href, address, port, signal).then(socket => {
       try { assertCurrent(); } catch (error) { socket.destroy(); callback(error as Error, null); return; }
       if (url.protocol === "http:") callback(null, socket);
