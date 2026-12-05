@@ -84,6 +84,7 @@ import type { Event, Operation, OperationMutation, Schedule, ScheduleInput, Sess
 import { mobileDeviceNameSource, type MobileDeviceNameSourceProvider } from "./mobile-device-name";
 import { MobileInteractionDraftStore, type MobileInteractionDraftIdentity } from "./interaction-draft-store";
 import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
+import { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { MobileComposerDraftStore } from "./composer-draft-store";
 import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { EMPTY_MOBILE_VOICE_DICTIONARY } from "./mobile-voice-dictionary";
@@ -2400,10 +2401,18 @@ describe("shared task source on the native task client", () => {
     const plain = memoryPlainStorage(), secure = memoryPlainStorage();
     const driver = { ...plain.driver, getAllKeys: async () => [...plain.values.keys()] };
     const composer = new MobileComposerDraftStore(driver), interactions = new MobileInteractionDraftStore(driver);
+    const outbox = new MobileTaskOutboxStore(driver);
     const storage = createMobileStorage(driver, { ...secure.driver, isAvailable: async () => true }, async scope => {
       await Promise.all([composer.clearProfile(scope), interactions.clearProfile(scope)]);
-    });
-    for (const owner of [credential, otherCredential]) await storage.saveConnection(owner);
+    }, outbox);
+    for (const owner of [credential, otherCredential]) {
+      await storage.saveConnection(owner);
+      await outbox.add({ id: owner.profileId, operationId: owner.connectionId, owner: profileFromCredential(owner),
+        sessionId: "session", backendId: "backend", targetId: "target", runtimeGeneration: "1", createdAt: 1_000,
+        deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: PermissionMode.ASK, planMode: false,
+        input: plainTextMobileComposerDraft("Queued local input"), storageIds: [], state: "failed", attempted: false,
+        failureKind: "preparation", error: "Local preparation failed." });
+    }
     await storage.saveAutomaticProfile(credential.profileId);
     await storage.saveSelection(credential.profileId, "session");
     const network = fakeNetwork(), value = sharedFixture();
@@ -2455,6 +2464,10 @@ describe("shared task source on the native task client", () => {
     }
     expect(ownerKeys(credential).filter(key => plain.values.has(key))).toEqual([]);
     expect(ownerKeys(otherCredential).every(key => plain.values.has(key))).toBe(true);
+    expect(instance.state.taskOutbox?.map(item => item.owner.profileId)).toEqual([otherCredential.profileId]);
+    const coldOutbox = new MobileTaskOutboxStore(driver);
+    await coldOutbox.load();
+    expect(coldOutbox.records.map(item => item.owner.profileId)).toEqual([otherCredential.profileId]);
   });
   it("resumes only the displayed shared Queue revision and keeps an unknown receipt on the same joined task", async () => {
     const value = sharedFixture(), network = fakeNetwork(), instance = client(network, memoryStorage(credential).storage);

@@ -1221,7 +1221,7 @@ export class MobileClient {
     private readonly clearInteractionDraftsForProfile?: (profileId: string) => Promise<void>
   ) {
     this.#filesThumbnails = new MobileFilesThumbnailReader(filesThumbnailDisk);
-    if (composerDrafts) this.#taskOutbox = new MobileTaskOutboxStore(composerDrafts.driver);
+    this.#taskOutbox = storage.taskOutbox ?? (composerDrafts ? new MobileTaskOutboxStore(composerDrafts.driver) : undefined);
   }
 
   get state(): MobileState { return this.#state; }
@@ -6032,7 +6032,7 @@ export class MobileClient {
 
   async #clearConnectionDrafts(profileId: string): Promise<string[]> {
     const cleanup: [string, () => Promise<unknown> | undefined][] = [
-      ["task outbox", () => this.#taskOutbox?.clearProfile(profileId)],
+      ["task outbox", () => this.storage.taskOutbox ? undefined : this.#taskOutbox?.clearProfile(profileId)],
       ["task drafts", () => this.composerDrafts?.clearProfile(profileId)],
       ["interaction drafts", () => this.clearInteractionDraftsForProfile?.(profileId)]
     ];

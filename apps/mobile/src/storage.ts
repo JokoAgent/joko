@@ -7,6 +7,7 @@ import { MobilePartnerCreationReceipts } from "./mobile-partner-creation-receipt
 import { MobilePartnerDeletionReceipts } from "./mobile-partner-deletion";
 import { MobilePartnerRestartReceipts } from "./mobile-partner-restart";
 import { MobileComposerDraftStore } from "./composer-draft-store";
+import { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { MobileInteractionDraftStore } from "./interaction-draft-store";
 import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { MobileAttachmentFiles } from "./mobile-attachment-files";
@@ -84,5 +85,6 @@ export const mobileStorage = createMobileStorage(
   mobileSecureStorage,
   async profileId => {
     await Promise.all([mobileComposerDrafts.clearProfile(profileId), mobileInteractionDrafts.clearProfile(profileId)]);
-  }
+  },
+  new MobileTaskOutboxStore(mobilePlainStorage)
 );

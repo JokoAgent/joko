@@ -6,6 +6,7 @@ import {
 } from "./connection-storage";
 import type { PairedCredential } from "./network";
 import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
+import { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { DeviceKind } from '@joko/contracts';
 import { rememberEndpointTransport, trustedEndpointTransport } from '@joko/connection-transport/trust';
 
@@ -99,20 +100,26 @@ describe("current-v1 mobile connection storage", () => {
       mobileSharedTaskDraftProfileId(owner.profileId, owner.serverId, owner.origin, joinId) + ".session.operation-input.resume";
     await plain.setItem(key(first), "older input");
     await plain.setItem(key(second), "another Home");
+    const outboxKey = "joko.mobile.task-outbox.v1";
+    const olderOutbox = [first, second].map(owner => ({ id: owner.profileId, owner: { profileId: owner.profileId }, olderInput: owner.displayName }));
+    await plain.setItem(outboxKey, JSON.stringify({ format: 1, records: olderOutbox }));
     await storage.savePending([{ connectionId: first.connectionId, operationId: "send", taskJoinId: joinId,
       sessionId: "session", kind: "send", state: "unknown" }]);
-    const interrupted = createMobileStorage({ ...plain, async removeItem(name) {
+    const busy = { ...plain, async removeItem(name: string) {
       if (name === key(first)) throw new Error("Draft storage is busy.");
       await plain.removeItem(name);
-    } }, memory.secure);
+    } };
+    const interrupted = createMobileStorage(busy, memory.secure, undefined, new MobileTaskOutboxStore(busy));
     await expect(interrupted.deleteConnection(first.profileId)).rejects.toThrow("Draft storage is busy.");
-    const restarted = createMobileStorage(plain, memory.secure);
+    const restarted = createMobileStorage(plain, memory.secure, undefined, new MobileTaskOutboxStore(plain));
     expect((await restarted.loadConnectionIndex()).profiles.map(profile => profile.profileId)).toEqual([second.profileId]);
+    expect(JSON.parse((await plain.getItem(outboxKey))!)).toEqual({ format: 1, records: [olderOutbox[1]] });
     expect(await plain.getItem(key(first))).toBeNull();
     expect(await plain.getItem(key(second))).toBe("another Home");
     await expect(restarted.rememberJoinedDrafts!(first, [joinId], () => undefined)).rejects.toThrow("Home connection");
     await restarted.deleteConnection(second.profileId);
     expect(await plain.getItem(key(second))).toBeNull();
+    expect(JSON.parse((await plain.getItem(outboxKey))!)).toEqual({ format: 1, records: [] });
   });
   it('restores the selected HTTP CONNECT locator from protected storage without publishing it in the profile', async () => {
     const memory = drivers(), storage = createMobileStorage(memory.plain, memory.secure);

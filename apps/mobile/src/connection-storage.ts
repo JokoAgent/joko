@@ -1,5 +1,6 @@
 import type { PairedCredential } from "./network";
 import { clearMobileProfileDrafts, rememberMobileJoinedDrafts } from "./mobile-profile-drafts";
+import type { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
 import { parseDeviceAuthorizationDraft, parseDeviceTransportRequestDraft, type DeviceTransportRequestDraft, type DeviceAuthorizationDraft } from '@joko/connection-transport/device-authorization';
@@ -71,6 +72,8 @@ export interface PendingOperation {
 }
 
 export interface MobileStorage {
+  /** Shared with the credential deletion journal so a restart finishes outbox cleanup. */
+  readonly taskOutbox?: MobileTaskOutboxStore;
   rememberJoinedDrafts?(owner: PairedCredential, joinIds: readonly string[], assertCurrent: () => void): Promise<void>;
   readConnectionEntries?(profile: MobileConnectionProfile): Promise<SavedConnectionEntries | undefined>;
   writeConnectionEntries?(profile: MobileConnectionProfile, entries: SavedConnectionEntries): Promise<void>;
@@ -131,7 +134,8 @@ type ConnectionMutationIntent =
 export function createMobileStorage(
   plain: MobilePlainStorageDriver,
   secure: MobileSecureStorageDriver,
-  retireLiveDrafts?: (profileId: string) => Promise<void>
+  retireLiveDrafts?: (profileId: string) => Promise<void>,
+  taskOutbox?: MobileTaskOutboxStore
 ): MobileStorage {
   let mutationTail = Promise.resolve();
   const serialized = <T>(action: () => Promise<T>): Promise<T> => {
@@ -259,6 +263,7 @@ export function createMobileStorage(
         if (owner) {
           const joined = (await readPending(true)).flatMap(operation =>
             operation.connectionId === owner.connectionId && operation.taskJoinId ? [operation.taskJoinId] : []);
+          await taskOutbox?.clearProfile(owner.profileId);
           await clearMobileProfileDrafts(plain, owner, profiles, joined, retireLiveDrafts);
         }
         if (intent.kind === "delete-connection") {
@@ -294,6 +299,7 @@ export function createMobileStorage(
   };
 
   return {
+    ...(taskOutbox ? { taskOutbox } : {}),
     rememberJoinedDrafts: (owner, joinIds, assertCurrent) => serialized(async () => {
       assertCurrent();
       const credential = await readCredential(owner.profileId);
