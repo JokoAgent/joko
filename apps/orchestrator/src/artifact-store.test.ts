@@ -10,6 +10,7 @@ import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
+import { ArtifactMaintenance } from "./artifact-maintenance.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { BrowserTransferCoordinator } from "./browser-transfers.js";
 import { OperationalBrowserState } from "./operational-browser-state.js";
@@ -228,6 +229,28 @@ describe("ArtifactStore publication", () => {
     expect(await f.artifacts.garbageCollect()).toBe(0);
     expect(await readFile(f.storagePath)).toEqual(corrupt);
     expect(await readdir(join(f.directory, "artifacts", "incoming"))).toEqual([]);
+  });
+
+  it.each([false, true])("protects an expiring publication during manual cleanup, with preexisting bytes=%s", async preexisting => {
+    const f = await publicationFixture();
+    if (preexisting) await writeFile(f.storagePath, f.data);
+    const maintenance = new ArtifactMaintenance({ store: f.store, rootDirectory: join(f.directory, "artifacts") });
+    await maintenance.initialize();
+    const receipts: unknown[] = [];
+    publicationFaults.opened = async path => {
+      if (path !== f.storagePath) return;
+      publicationFaults.opened = undefined;
+      const scan = await maintenance.scan();
+      await maintenance.beginCleanup(scan.token);
+      await maintenance.close();
+      receipts.push(scan, maintenance.getCleanup(scan.token), f.store.listArtifacts());
+    };
+    const record = await f.artifacts.ingestBytes(f.data, { expiresAt: Date.now() + 60_000 });
+    expect(receipts).toMatchObject([
+      { orphanBlobCount: 0, missingBlobCount: 0 }, { status: "completed", result: { blobsRemoved: 0 } }, []
+    ]);
+    await expect(f.artifacts.readBlob(record)).resolves.toMatchObject({ data: f.data });
+    expect(f.store.listArtifacts().map(artifact => artifact.blob.id)).toEqual([record.id]);
   });
 
   it.each(["original", "retained", "replaced"])("recovers an interrupted expiring publication after reopening, with the Blob %s", async state => {

@@ -4,6 +4,7 @@ import { existsSync, lstatSync, renameSync, rmSync, type Stats } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import type { ArtifactRecord, MaintenanceEffectRecord, MaintenanceJobRecord, OperationalStore } from "@joko/store";
+import { pendingArtifactPublications } from "./artifact-repository.js";
 import { originalArtifactStoragePath } from "./artifact-store.js";
 
 const ARTIFACT_ROW_PAGE_SIZE = 100_000;
@@ -332,7 +333,8 @@ export class ArtifactMaintenance {
     // Leave replacement rows alone while another live Artifact owns their file.
     const removableReferences = replacedMedia.size === 0 ? expired : expired.filter((record) =>
       !replacedMedia.has(record.blob.id) || !activeStorageKeys.has(resolve(record.storageKey)));
-    const blobWalk = await this.#blobFiles(activeStorageKeys);
+    const reservedKeys = pendingArtifactPublications(this.#store).map(publication => resolve(publication.storagePath));
+    const blobWalk = await this.#blobFiles(new Set([...activeStorageKeys, ...reservedKeys]));
     const temporary = await this.#temporaryFiles(now, true);
     const missingBlobCount = await countMissingStorageKeys(activeStorageKeys, this.#blobsDirectory);
     const trashUnsafeEntryCount = await this.#trashUnsafeEntryCount();
@@ -550,7 +552,7 @@ export class ArtifactMaintenance {
         this.#recordEffect(effect, "unknown");
         throw new ArtifactMaintenanceScanChangedError();
       }
-      if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)) {
+      if (effect.kind === "artifact_blob" && this.#storageInUse(storageKey)) {
         this.#recordEffect(effect, "skipped");
         return;
       }
@@ -559,7 +561,7 @@ export class ArtifactMaintenance {
       this.#recordEffect(effect, "quarantined");
     }
     this.#updateJob(effect.jobId, "deleting", this.#store.getMaintenanceJob("artifact", effect.jobId).percent);
-    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)) {
+    if (effect.kind === "artifact_blob" && this.#storageInUse(storageKey)) {
       if (!existsSync(identity.path)) {
         const current = await safeFileIdentity(quarantine, this.#rootDirectory);
         if (current === undefined || !samePhysicalIdentity(identity, current)) {
@@ -579,7 +581,7 @@ export class ArtifactMaintenance {
       this.#recordEffect(effect, "unknown");
       throw new ArtifactMaintenanceScanChangedError();
     }
-    if (effect.kind === "artifact_blob" && this.#store.hasLiveArtifactStorageKey(storageKey)
+    if (effect.kind === "artifact_blob" && this.#storageInUse(storageKey)
       && !existsSync(identity.path)) {
       renameSync(quarantine, identity.path);
       this.#recordEffect(effect, "skipped");
@@ -588,6 +590,11 @@ export class ArtifactMaintenance {
     this.#recordEffect(effect, "prepared");
     rmSync(quarantine);
     this.#recordEffect(effect, "completed");
+  }
+
+  #storageInUse(storageKey: string): boolean {
+    return this.#store.hasLiveArtifactStorageKey(storageKey)
+      || pendingArtifactPublications(this.#store).some(publication => resolve(publication.storagePath) === storageKey);
   }
 
   #recordEffect(effect: MaintenanceEffectRecord<DurableArtifactEffect>, state: MaintenanceEffectRecord["state"]): void {

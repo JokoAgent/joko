@@ -592,12 +592,21 @@ export class ArtifactStore {
       };
       input.assertCurrent?.();
       const { expiresAt } = record;
-      await this.publishIncoming(temporaryPath, record, input.assertCurrent, expiresAt === undefined ? undefined : async () => {
+      if (expiresAt !== undefined) {
         // A restart between rename and registration must leave GC proof, without exposing an unreadable Artifact.
         const fileIdentity = await publicationFileIdentity(temporaryPath);
         if (fileIdentity === undefined) throw new Error("Staged Artifact is not a private regular file.");
         await this.#options.repository.stagePublication({ id: record.id, storagePath, sha256, expiresAt, fileIdentity });
-      });
+      }
+      try {
+        await this.publishIncoming(temporaryPath, record, input.assertCurrent);
+      } catch (error) {
+        // A staged file still in incoming was never moved to its Blob path.
+        if (expiresAt !== undefined && await lstat(temporaryPath).then(info => info.isFile(), () => false)) {
+          await this.#options.repository.clearPublication(record.id);
+        }
+        throw error;
+      }
       input.assertCurrent?.();
       if (expiresAt === undefined && !input.distinctRecord) {
         const existing = await this.#options.repository.findPermanentArtifact({
@@ -625,7 +634,7 @@ export class ArtifactStore {
   }
 
   private async publishIncoming(temporaryPath: string, published: Pick<ArtifactRecord, "storagePath" | "sha256" | "byteLength">,
-    assertCurrent?: () => void, beforeRename?: () => Promise<void>): Promise<void> {
+    assertCurrent?: () => void): Promise<void> {
     const { storagePath } = published;
     await mkdir(dirname(storagePath), { recursive: true });
     const existing = await lstat(storagePath).catch(ignoreMissingArtifactFile);
@@ -639,10 +648,6 @@ export class ArtifactStore {
         await rm(temporaryPath, { force: true });
         return;
       }
-    }
-    if (beforeRename) {
-      assertCurrent?.();
-      await beforeRename();
     }
     assertCurrent?.();
     try {

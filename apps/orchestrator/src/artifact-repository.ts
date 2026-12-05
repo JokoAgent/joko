@@ -4,6 +4,10 @@ import type { ArtifactRecord, ArtifactRepository, PendingArtifactPublication, Tr
 
 const publicationScope = "artifact.pending-publications.v1";
 
+export function pendingArtifactPublications(store: OperationalStore): readonly PendingArtifactPublication[] {
+  return store.listSettings("service", publicationScope).map(setting => setting.value as PendingArtifactPublication);
+}
+
 export class OperationalArtifactRepository implements ArtifactRepository {
   readonly #store: OperationalStore;
   readonly #tickets = new Map<string, TransferTicket>();
@@ -17,9 +21,7 @@ export class OperationalArtifactRepository implements ArtifactRepository {
   }
 
   async listExpiredPublications(now: number): Promise<readonly PendingArtifactPublication[]> {
-    return this.#store.listSettings("service", publicationScope)
-      .map(setting => setting.value as PendingArtifactPublication)
-      .filter(publication => publication.expiresAt <= now);
+    return pendingArtifactPublications(this.#store).filter(publication => publication.expiresAt <= now);
   }
 
   async clearPublication(id: string): Promise<void> {
