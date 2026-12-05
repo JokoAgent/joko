@@ -156,7 +156,12 @@ export class ExtensionDirectoryPicker {
           if (++scanned > MAX_SCANNED) throw new Error("This directory exceeds the browsing limit. Enter a more specific directory.");
           if (!item.isDirectory() || item.isSymbolicLink()) continue;
           if (!item.name || item.name === "." || item.name === ".." || /[/\\\0]/u.test(item.name)) throw new Error("Invalid directory entry.");
-          entries.push(await this.#entry(picker, path.join(directory.directoryPath, item.name), directory.entryId));
+          try {
+            entries.push(await this.#entry(picker, path.join(directory.directoryPath, item.name), directory.entryId));
+          } catch (error) {
+            this.#assert(picker);
+            if (!["EACCES", "EPERM", "ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+          }
         }
       } finally { await handle.close().catch(() => undefined); }
       const after = await this.#verify(picker, directory);

@@ -91,7 +91,7 @@ describe("Connect Extension Library boundary", () => {
     }
 
     expect(manager.listTrash()).toEqual([trashed]);
-    await manager.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name });
+    await manager.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name, assertCurrent: () => {} });
     const recovered = await manager.openSession({ ...sessionOptions, connectionId: "second-owner" });
     await expect(manager.read(recovered.sessionId, "second-owner", { path: "kept.txt" }))
       .resolves.toMatchObject({ bytes: Buffer.from("kept") });

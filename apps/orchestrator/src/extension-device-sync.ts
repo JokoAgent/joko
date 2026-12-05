@@ -41,6 +41,7 @@ export class ExtensionDeviceSync {
   readonly #outgoing = new Map<string, { readonly extensionId: string; readonly abort: AbortController }>();
   readonly #received = new Map<string, Reception>();
   readonly #peerKeys = new Map<string, string>();
+  readonly #outboundKeys = new Map<string, { readonly peer: Peer; readonly key: string }>();
   readonly #incomingPeers = new Map<string, AbortController>();
   constructor(readonly options: {
     readonly store: OperationalStore; readonly vault: CredentialVault; readonly peers: DevicePeerOwner;
@@ -133,7 +134,7 @@ export class ExtensionDeviceSync {
       try {
         const hello = await bounded(peer.exchange(toBinary(contract.ExtensionDeviceSyncEnvelopeSchema, create(contract.ExtensionDeviceSyncEnvelopeSchema, { format: 1, publicKey: own.publicKey })), active), active);
         current(); const remote = this.#frame(hello); if (remote.data.byteLength || remote.iv || remote.tag || remote.transferId) return failure("SYNC_INVALID_REPLY");
-        this.#pin(`out:${peer.epoch}`, remote.publicKey);
+        this.#pinOutbound(peer, remote.publicKey);
         const packet: Packet = { version: 1, kind: "request", id, plugin: plugin.identity, data: request.data };
         const bytes = this.#encrypt(packet, own, remote.publicKey);
         current(); const response = this.#frame(await bounded(peer.exchange(bytes, active), active)); current();
@@ -198,6 +199,20 @@ export class ExtensionDeviceSync {
     const prior = this.#peerKeys.get(scope); if (prior && prior !== key) return failure("SYNC_PEER_IDENTITY_CHANGED");
     if (!prior && this.#peerKeys.size >= 2048) return failure("SYNC_BUSY"); this.#peerKeys.set(scope, key);
   }
+  #pinOutbound(peer: Peer, key: string): void {
+    const prior = this.#outboundKeys.get(peer.id);
+    if (prior?.peer.epoch === peer.epoch) {
+      if (prior.key !== key) return failure("SYNC_PEER_IDENTITY_CHANGED");
+      return;
+    }
+    if (!prior && this.#outboundKeys.size >= 2048) {
+      for (const [id, pin] of this.#outboundKeys) {
+        try { pin.peer.assertCurrent(); } catch { this.#outboundKeys.delete(id); }
+      }
+      if (this.#outboundKeys.size >= 2048) return failure("SYNC_BUSY");
+    }
+    this.#outboundKeys.set(peer.id, { peer, key });
+  }
   #frame(bytes: Uint8Array): contract.ExtensionDeviceSyncEnvelope {
     if (bytes.byteLength > MAX_FRAME) return failure("SYNC_TOO_LARGE");
     const value = fromBinary(contract.ExtensionDeviceSyncEnvelopeSchema, bytes);
@@ -236,5 +251,5 @@ export class ExtensionDeviceSync {
     else if (!active) this.close();
   }
   close(): void { this.#active = false; this.#lifetime.abort(); for (const value of this.#outgoing.values()) value.abort.abort(); for (const abort of this.#incomingPeers.values()) abort.abort();
-    this.#incoming.clear(); this.#received.clear(); this.#outgoing.clear(); this.#incomingPeers.clear(); this.#peerKeys.clear(); }
+    this.#incoming.clear(); this.#received.clear(); this.#outgoing.clear(); this.#incomingPeers.clear(); this.#peerKeys.clear(); this.#outboundKeys.clear(); }
 }

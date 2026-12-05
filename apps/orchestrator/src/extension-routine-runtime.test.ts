@@ -13,6 +13,36 @@ import type { PiInstalledPackageLease, PiResourceDescriptor } from "./resource-m
 
 const browserIt = process.env.JOKO_BROWSER_EXECUTABLE ? it : it.skip;
 describe("resident Extension event authority", () => {
+  it("lists only current declarations and reconciles siblings after one source hits its quota", async () => {
+    const revision = `sha256:${"a".repeat(64)}`;
+    const events = { html: "ui/index.html", events: [{ type: "changed", name: "Changed", fields: [] }] };
+    const entries = ["first", "second"].map(id => ({
+      id, revision: 1n, name: id, installed: true, enabled: true,
+      owner: { kind: "resource", resourceId: id, resourceVersion: 1n, discoveredRevision: revision },
+      setup: { state: "not_required" }, routineEvents: { ...events, extensionEntry: "main.js" }
+    } as unknown as ExtensionCatalogDescriptor));
+    const engine = new RoutineEngine({ load: async () => null, save: async state => state, execute: async () => ({}),
+      id: () => "unused", now: Date.now, changed: () => undefined, onError: () => undefined });
+    const register = engine.registerSource.bind(engine);
+    vi.spyOn(engine, "registerSource").mockImplementation(source => {
+      if (source.id === "extension:first") throw new Error("Source quota reached");
+      register(source);
+    });
+    const runtime = new ExtensionRoutineRuntime({ engine, surfaces: {} as ExtensionMainViewManager,
+      store: { getBackend: () => ({ revision: 1n, descriptor: { instanceGeneration: 1 } } as StoredBackend) },
+      resources: { get: (id) => ({ id, kind: "package", scope: "managed", state: "installed", enabled: true, backendId: "pi",
+        versionNumber: 1n, discoveredRevision: revision, packageIdentity: id,
+        resourceDetails: [{ kind: "extension", entryPath: "main.js", routineEvents: events }] } as unknown as PiResourceDescriptor) },
+      catalog: { get: id => entries.find(entry => entry.id === id)!,
+        snapshot: () => ({ revision: 1n, entries, recoveredFromCorruption: false }), onAuthorityChanged: () => () => {} } });
+    try {
+      await runtime.start();
+      expect(runtime.availableSources().map(source => source.id)).toEqual(["extension:second"]);
+      entries[1] = { ...entries[1]!, revision: 2n };
+      expect(runtime.availableSources()).toEqual([]);
+    } finally { await runtime.stop(); }
+  });
+
   it("bounds the complete request including ignored fields, cycles, arrays and hostile prototypes", () => {
     validateRoutineRequestSize({ action: "publish", event: { id: "one", data: { scope: "home" } } });
     const cyclic: Record<string, unknown> = {}; cyclic.self = cyclic;
