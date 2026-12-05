@@ -11,6 +11,7 @@ export type { HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
 const MAXIMUM_LINE_BYTES = 48 * 1024 * 1024;
 const MAXIMUM_PENDING_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_CONNECTIONS = 16;
+const sourceExecutionEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SHELL|HOME|USERPROFILE|APPDATA|XDG_(?:CONFIG|DATA)_HOME|BASH_ENV|ENV|ZDOTDIR|NODE_OPTIONS|NODE_PATH|PYTHON(?:HOME|PATH)|RUBYOPT|PERL5OPT|PERL5LIB|GIT_.+|LD_.+|DYLD_.+|BASH_FUNC_.+)$/iu;
 export interface HostedAgentCodexAuthorization {
   readonly assertCurrent: () => void;
   readonly authorize: (actions: readonly HostedAgentCodexAction[], signal: AbortSignal) => Promise<() => void>;
@@ -178,10 +179,21 @@ export class HostedAgentCodexExecServerRelay {
       // Exact termination remains available for cleanup after owner retirement.
       if (method === "process/read" || method === "process/write") owner();
     }
-    const actions = method === "fs/readBlock" ? [{ kind: "read" as const, path: file!.path }]
-      : execServerActions(method, message.params, this.#options.cwd, this.#options.pathStyle);
+    let actions: readonly HostedAgentCodexAction[];
     let assert: () => void;
     try {
+      if (method === "process/start" && params.env !== undefined) {
+        const baseline = this.#options.env ?? (this.#options.openProcess ? {} : process.env);
+        if (!params.env || typeof params.env !== "object" || Array.isArray(params.env)) throw new HostedAgentExecutorError("INVALID_REQUEST");
+        // The native launch keeps the executor's authority over settings that determine which code runs.
+        const source = new Map(Object.entries(baseline).map(([name, value]) => [this.#options.pathStyle === "win32" ? name.toUpperCase() : name, value]));
+        for (const [name, value] of Object.entries(params.env)) {
+          if (typeof value !== "string" || sourceExecutionEnvironment.test(name)
+            && value !== source.get(this.#options.pathStyle === "win32" ? name.toUpperCase() : name)) throw new HostedAgentExecutorError("ACCESS_DENIED");
+        }
+      }
+      actions = method === "fs/readBlock" ? [{ kind: "read", path: file!.path }]
+        : execServerActions(method, message.params, this.#options.cwd, this.#options.pathStyle);
       // MCP declarations and secrets come from the explicit product catalog,
       // never another machine's ambient Codex configuration or environment.
       if (method === "environmentConfig/read" || method === "http/request" && Array.isArray(params.headers)

@@ -28,12 +28,19 @@ describe("native exec-server effects and Source path mapping", () => {
       remote: { pathStyle: source.style, home: source.source, temporary: source.source },
       aliases: [{ from: "/model/project", to: source.source }] });
     workspace.setVirtualRoot("/model/project");
-    const input = { argv: ["/model/project/runtime α space/node.exe", "-e", "console.log('literal script');"],
+    const input = { argv: ["/model/project/runtime α space/node.exe", "-e", "console.log('literal script');", "/model/project/notes for today.txt"],
       cwd: "file:///model/project" };
     expect(mapExecServerParams(input, workspace, "process/start", false)).toEqual({
-      argv: [executable, "-e", "console.log('literal script');"], cwd: uri(source.source, source.style)
+      argv: [executable, "-e", "console.log('literal script');", paths.join(source.source, "notes for today.txt")], cwd: uri(source.source, source.style)
     });
     expect(input.argv[0]).toBe("/model/project/runtime α space/node.exe");
+  });
+
+  it("rejects incomplete native file and capability requests before policy review", () => {
+    expect(() => execServerActions("fs/readFile", {}, "/project", "posix")).toThrow("Missing native file path");
+    expect(() => execServerActions("fs/copy", { sourcePath: "/project/readme.txt" }, "/project", "posix")).toThrow("Invalid native copy paths");
+    expect(() => execServerActions("capabilityRoots/discoverV1", { roots: [{ id: "notes" }] }, "/project", "posix"))
+      .toThrow("Invalid native capability root path");
   });
 
   it.each(mappings)("authorizes every discovered root and maps its nested URI/sandbox for $name", ({ agent, source }) => {

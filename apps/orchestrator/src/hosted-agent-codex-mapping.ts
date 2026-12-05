@@ -23,18 +23,23 @@ function readExistingTextSync(target: string): string | null {
 }
 
 export function execServerCommand(argv: unknown, pathStyle?: "posix" | "win32"): string | null {
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
-  const parts = argv as string[];
-  if (pathStyle !== "win32" && parts.length === 3 && /^-l?c$/u.test(parts[1]!) && /(^|\/)(ba|z|da|k)?sh$/u.test(parts[0]!)) {
-    return parts[2]!;
-  }
+  return systemShellArgv(argv, pathStyle) ? argv[2] : quoteExecServerArgv(argv);
+}
+
+function systemShellArgv(argv: unknown, pathStyle?: "posix" | "win32"): argv is [string, string, string] {
+  return pathStyle !== "win32" && Array.isArray(argv) && argv.length === 3 && argv.every(part => typeof part === "string" && !part.includes("\0"))
+    && /^-l?c$/u.test(argv[1]) && /^(?:\/usr)?\/bin\/(?:ba|z|da|k)?sh$/u.test(argv[0]);
+}
+
+export function quoteExecServerArgv(argv: unknown): string | null {
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every(part => typeof part === "string" && !part.includes("\0"))) return null;
   // The policy scanner reads shell words, while the exec server receives argv.
   // Quote any word that the scanner could split or interpret as shell syntax.
-  return parts.map(part => /^[A-Za-z0-9_./:+,@%=-]+$/u.test(part) ? part : "'" + part.replaceAll("'", "'\"'\"'") + "'").join(" ");
+  return (argv as string[]).map(part => /^[A-Za-z0-9_./:+,@%=-]+$/u.test(part) ? part : "'" + part.replaceAll("'", "'\"'\"'") + "'").join(" ");
 }
 
 function fromFileUrl(value: unknown, base: string, pathStyle?: "posix" | "win32"): string | null {
-  if (typeof value !== 'string' || !value) return null;
+  if (typeof value !== 'string' || !value || value.includes('\0')) return null;
   if (/^file:/iu.test(value)) {
     try {
       return pathStyle === undefined ? fileURLToPath(value) : fileURLToPath(value, { windows: pathStyle === "win32" });
@@ -63,27 +68,35 @@ export function execServerActions(method: string, params: unknown, cwd: string, 
   if (method === 'process/start') {
     const command = execServerCommand(record.argv, pathStyle);
     const processCwd = fromFileUrl(record.cwd, cwd, pathStyle) ?? cwd;
-    return command ? [{ kind: 'exec', command, cwd: processCwd }] : [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    if (!command || record.cwd !== undefined && !fromFileUrl(record.cwd, cwd, pathStyle)) throw new Error("Invalid native process request.");
+    return [{ kind: 'exec', command, cwd: processCwd }];
   }
   if (method === 'http/request') return [{ kind: 'network',
     url: typeof record.url === 'string' ? record.url : '<unknown>',
     method: typeof record.method === 'string' ? record.method : '<unknown>' }];
   if (method === 'capabilityRoots/discoverV1') {
-    const roots = Array.isArray(record.roots) ? record.roots : [];
-    return roots.flatMap(root => {
+    if (!Array.isArray(record.roots) || !record.roots.length) throw new Error("Invalid native capability roots.");
+    return record.roots.map(root => {
       const target = fromFileUrl(asJsonRecord(root)?.path, cwd, pathStyle);
-      return target ? [{ kind: 'read' as const, path: target, scope: 'tree' as const }] : [];
+      if (!target) throw new Error("Invalid native capability root path.");
+      return { kind: 'read' as const, path: target, scope: 'tree' as const };
     });
   }
-  if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
+  if (!method.startsWith('fs/') || method === 'fs/readBlock' || method === 'fs/close') return [];
   const paths = ['path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']
-    .map((key) => fromFileUrl(record[key], cwd, pathStyle))
-    .filter((value): value is string => !!value);
+    .filter(key => Object.hasOwn(record, key)).map(key => {
+      const target = fromFileUrl(record[key], cwd, pathStyle);
+      if (!target) throw new Error("Invalid native file path.");
+      return target;
+    });
+  if (!paths.length) throw new Error("Missing native file path.");
+  if (METADATA_METHODS.has(method)) return [];
   if (TREE_READ_METHODS.has(method)) return paths.map((target) => ({ kind: 'read', path: target, scope: 'tree' }));
   if (method === 'fs/copy') {
     const source = fromFileUrl(record.sourcePath, cwd, pathStyle), destination = fromFileUrl(record.destinationPath, cwd, pathStyle);
-    return [...(source ? [{ kind: 'read' as const, path: source, ...(record.recursive === true ? { scope: 'tree' as const } : {}) }] : []),
-      ...(destination ? [{ kind: 'write' as const, path: destination, ...(record.recursive === true ? { scope: 'tree' as const } : {}) }] : [])];
+    if (!source || !destination) throw new Error("Invalid native copy paths.");
+    const scope = record.recursive === true ? { scope: 'tree' as const } : {};
+    return [{ kind: 'read', path: source, ...scope }, { kind: 'write', path: destination, ...scope }];
   }
   // The pinned fs/open ignores unknown fields, including mode, and always opens for reading.
   // An explicit future write mode therefore needs both effects until its protocol is supported.
@@ -112,11 +125,12 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   if (method === 'capabilityRoots/discoverV1' && Array.isArray(result.roots)) {
     result.roots = result.roots.map(root => mapExecServerParams(root, workspace, undefined, false));
   }
-  if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => typeof part === 'string'
-    // argv[0] is an executable filename, so shell quoting becomes part of the
-    // filename when the native executor calls CreateProcess or exec directly.
-    ? index === 0 ? workspace.mapAlias(part) : workspace.mapCommand(part, resolveExecutorShell().dialect)
-    : part);
+  if (systemShellArgv(result.argv, windowsAgent ? "win32" : "posix")) {
+    const [executable, flag, command] = result.argv;
+    result.argv = [workspace.mapAlias(executable), flag, workspace.mapCommand(command, "bash")];
+  } else if (Array.isArray(result.argv)) {
+    result.argv = result.argv.map(part => typeof part === 'string' ? workspace.mapAlias(part) : part);
+  }
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
