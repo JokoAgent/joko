@@ -14,6 +14,10 @@ export function backendModelAccessSettingKey(backendId: string): string {
   return `settings.model_access.${backendId}`;
 }
 
+export function backendRoutingEnabled(store: Pick<OperationalStore, "findSetting">, backendId: string): boolean {
+  return store.findSetting<{ readonly enabled?: boolean }>("service", "orchestrator", `settings.backend.${backendId}`)?.value.enabled ?? true;
+}
+
 export function readBackendModelAccess(
   store: Pick<OperationalStore, "findSetting">,
   backendId: string

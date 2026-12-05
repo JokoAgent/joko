@@ -11,6 +11,7 @@ export interface PartnerFallbackInput {
   readonly current: SessionRuntimeProfile;
   readonly visitedRoutes: readonly string[];
   readonly currentHop: number;
+  readonly routeEnabled?: (route: SessionRuntimeProfile) => boolean;
 }
 export type PartnerGroupRoutes = (groupId: string) => readonly SessionRuntimeProfile[] | undefined;
 
@@ -28,7 +29,7 @@ export function nextPartnerFallback(saved: readonly PartnerModelRouteRecord[], i
   }
   const current = chain.findIndex(route => route.key === sessionRuntimeRouteKey(input.current));
   const outsideGroup = current < 0 && saved.some(route => route.taskModelGroupId !== undefined);
-  if (input.currentHop >= chain.length - (outsideGroup ? 0 : 1)) return undefined;
+  if (current < 0 && !outsideGroup || input.currentHop >= chain.length - (outsideGroup ? 0 : 1)) return undefined;
   const groupId = chain[current]?.groupId;
   let start = current, end = current + 1;
   if (groupId !== undefined) {
@@ -36,7 +37,7 @@ export function nextPartnerFallback(saved: readonly PartnerModelRouteRecord[], i
     while (end < chain.length && chain[end]!.groupId === groupId) end++;
   }
   const order = [...chain.slice(current + 1, end), ...chain.slice(start, current), ...chain.slice(end)];
-  return order.find(route => !input.visitedRoutes.includes(route.key))?.profile;
+  return order.find(route => !input.visitedRoutes.includes(route.key) && input.routeEnabled?.(route.profile) !== false)?.profile;
 }
 
 /** Placeholder zero and durable totals alone never prove shrink safety.

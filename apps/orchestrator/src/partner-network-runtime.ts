@@ -5,7 +5,7 @@ import { JokoError, redactSecrets, type BackendAdapter, type BlobRef, type Messa
 import { extractPdfText } from "@joko/tool-document";
 import { networkHash, type OperationalStore, type PartnerStore, type PartnerProfileRecord, type PartnerGroupStore } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
-import { modelRoutingEnabled } from "./backend-model-access.js";
+import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import { requestConversationInference, type ModelRouteCatalog } from "./personalization-inference.js";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
@@ -47,6 +47,7 @@ export class PartnerNetworkRuntime {
   constructor(readonly options: { readonly host: PartnerNetworkHost; readonly home: PartnerNetworkHome;
     readonly profiles: PartnerStore; readonly store: OperationalStore; readonly laneStore: PartnerGroupStore;
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
+    readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
     readonly artifacts: ArtifactStore; readonly planWorkspaces?: PartnerNetworkPlanWorkspaces;
     readonly decidePlan?: (input: PlanDecisionInput, signal: AbortSignal, stillCurrent: () => boolean) => Promise<PlanDecision | null> }) {}
   get lanes(): PartnerGroupSessionRuntime { return this.options.lanes; }
@@ -415,13 +416,19 @@ export class PartnerNetworkRuntime {
     const system = `Your public name is ${JSON.stringify(actor.name)}. ${actor.description}\nYou have no tools, private memory, private skills or owner context in this conversation.`;
     let routeAcceptsImages = inputs.images.length === 0, lastFailure: unknown;
     for (const route of work.partner.capabilities.modelChain) {
-      this.#assert(work); if (!modelRoutingEnabled(this.options.store, route.backendId, route.providerId, route.modelId)) continue;
-      const backend = this.options.store.getBackend(route.backendId).descriptor, generation = backend.instanceGeneration;
+      this.#assert(work);
+      const { backendId, providerId, modelId } = route;
+      const routeEnabled = () => backendRoutingEnabled(this.options.store, backendId)
+        && (this.options.modelRouteEnabled?.(backendId, providerId, modelId) ?? modelRoutingEnabled(this.options.store, backendId, providerId, modelId));
+      let backend;
+      try { backend = this.options.store.getBackend(backendId).descriptor; } catch { continue; }
+      if (!routeEnabled()) continue;
+      const generation = backend.instanceGeneration;
       const model = backend.models.find(value => value.providerId === route.providerId && value.modelId === route.modelId);
       if (!model || inputs.images.length && !model.supportsImages) continue;
       routeAcceptsImages = true;
       const current = () => { signal.throwIfAborted(); this.#assert(work); if (this.options.store.getBackend(route.backendId).descriptor.instanceGeneration !== generation
-        || !modelRoutingEnabled(this.options.store, route.backendId, route.providerId, route.modelId)) throw new Error("The selected model route changed."); };
+        || !routeEnabled()) throw new Error("The selected model route changed."); };
       try {
         const managed = this.options.routes.resolve(route);
         if (managed) {

@@ -36,7 +36,7 @@ import {
   type PartnerStore
 } from "@joko/store";
 
-import { modelRoutingEnabled } from "./backend-model-access.js";
+import { backendRoutingEnabled, modelRoutingEnabled } from "./backend-model-access.js";
 import type { CreateServiceSessionInput, SessionHost } from "./session-host.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { nextPartnerFallback, type PartnerFallbackInput, type PartnerGroupRoutes } from "./partner-task-route.js";
@@ -117,7 +117,6 @@ export function partnerSessionRuntimeFallback(
     const link = store.getSessionLink(input.sessionId);
     if (!link || (link.role !== "topic" && link.role !== "channel" && link.role !== "delegation")) return { owned: false };
     chain = store.listProfileVersions(link.partnerId).find(record => record.version === link.profileVersion)?.capabilities.modelChain;
-    if (!chain?.some(route => route.taskModelGroupId)) return { owned: false };
     partner = store.getPartner(link.partnerId);
   }
   if (partner.lifecycle !== "active" || partner.initializationState !== "ready") return { owned: true };
@@ -148,6 +147,7 @@ export interface PartnerManagerOptions {
   readonly workspaceService: Pick<WorkspaceService, "register" | "unregister">;
   readonly homesRoot: string;
   readonly appDefaultModel?: () => PartnerCapabilitiesRecord["modelChain"][number] | undefined;
+  readonly modelRouteEnabled?: (backendId: string, providerId: string, modelId: string) => boolean;
   readonly retireWorkbench?: (partnerId: string, targetId: string) => void;
   readonly ownedIndependentSessions?: (partnerId: string) => readonly string[];
   readonly forgetIndependentTasks?: (partnerId: string) => void;
@@ -216,6 +216,7 @@ export class PartnerManager {
   readonly #workspaceService: PartnerManagerOptions["workspaceService"];
   readonly #homesRoot: string;
   readonly #appDefaultModel: PartnerManagerOptions["appDefaultModel"];
+  readonly #modelRouteEnabled: NonNullable<PartnerManagerOptions["modelRouteEnabled"]>;
   readonly #prepareAvatar: NonNullable<PartnerManagerOptions["prepareAvatar"]>;
   readonly #retireWorkbench: PartnerManagerOptions["retireWorkbench"];
   readonly #ownedIndependentSessions: PartnerManagerOptions["ownedIndependentSessions"];
@@ -231,6 +232,8 @@ export class PartnerManager {
     this.#homeChanging = options.homeChanging ?? (() => false);
     this.#remoteHomeModelAvailable = options.remoteHomeModelAvailable ?? (() => false);
     this.#appDefaultModel = options.appDefaultModel;
+    this.#modelRouteEnabled = options.modelRouteEnabled ?? ((backendId, providerId, modelId) =>
+      modelRoutingEnabled(this.#operationalStore, backendId, providerId, modelId));
     this.#store = options.store;
     this.#operationalStore = options.operationalStore;
     this.#sessionHost = options.sessionHost;
@@ -1838,16 +1841,14 @@ export class PartnerManager {
       const backendId = route.backendId;
       let backend;
       try { backend = this.#operationalStore.getBackend(backendId).descriptor; } catch { throw modelUnavailable(); }
-      if (backend.health === "unavailable" || backend.installationState !== "installed"
+      if (!backendRoutingEnabled(this.#operationalStore, backendId) || backend.health === "unavailable" || backend.installationState !== "installed"
         || backend.authenticationState !== "authenticated" && backend.authenticationState !== "not_required") throw modelUnavailable();
       const identity = `${backendId}\0${route.providerId}\0${route.modelId}`;
       if (identities.has(identity)) throw modelUnavailable();
       identities.add(identity);
       const model = backend.models.find((candidate) =>
         candidate.providerId === route.providerId && candidate.modelId === route.modelId);
-      if (model === undefined || !modelRoutingEnabled(
-        this.#operationalStore, backendId, route.providerId, route.modelId
-      )) throw modelUnavailable();
+      if (model === undefined || !this.#modelRouteEnabled(backendId, route.providerId, route.modelId)) throw modelUnavailable();
       if (route.effort !== undefined && (
         backend.capabilities.get("model.effort")?.supported !== true
         || !model.thinkingLevels.includes(route.effort)
