@@ -4,7 +4,7 @@ import type { OperationalStore } from '@joko/store';
 import type { CredentialManager } from './credential-manager.js';
 import type { RemoteDesktopIceConfigurationProvider } from './remote-desktop-coordinator.js';
 import { LinkspanRemoteDesktopTurnConfiguration } from './linkspan-turn-configuration.js';
-import { LinkspanRemoteDesktopUdpMapping, type RemoteDesktopUdpMappingProvider } from './linkspan-media-udp.js';
+import { assertLinkspanMediaUdpCaptureRetired, LinkspanRemoteDesktopUdpMapping, type RemoteDesktopUdpMappingProvider } from './linkspan-media-udp.js';
 import type { DevicePeerSelectionIdentity } from './device-peer-owner.js';
 import type { AccessHandle, AccessRecord, ServerAccessRuntime } from './server-access-manager.js';
 import { accessDeployment, accessManagement, accessError, bundledCloudflared, type AccessMaterial } from './server-access-configuration.js';
@@ -47,7 +47,11 @@ export class ServerAccessMedia {
     mapAnswer: async (input, sdp) => this.#udpFor(input.leaseId)?.mapAnswer(input, sdp) ?? sdp,
     exchangeIce: (input, after, dispatch) => this.#udpFor(input.leaseId)?.exchangeIce(input, after, dispatch) ?? dispatch(after),
     releaseLease: async leaseId => { await this.#udpLeases.get(leaseId)?.releaseLease(leaseId); this.#udpLeases.delete(leaseId); },
-    retireLocalCapture: async input => { await this.#udpLeases.get(input.leaseId)?.retireLocalCapture(input); },
+    retireLocalCapture: async input => {
+      const selected = this.#udpLeases.get(input.leaseId);
+      if (selected) await selected.retireLocalCapture(input);
+      else assertLinkspanMediaUdpCaptureRetired(this.options.store, input);
+    },
     close: async () => { await this.#udp?.close(); this.#udpLeases.clear(); }
   };
   async start(record: AccessRecord, material: AccessMaterial): Promise<AccessHandle> {
@@ -98,6 +102,7 @@ export class ServerAccessMedia {
       if (!entry.mediaUdp) return accessError('invalid_configuration');
       const udp = new LinkspanRemoteDesktopUdpMapping({ ...this.options, config: { ...this.options.config, remoteDesktopUdp: { entryId: entry.id } }, configuration: entry.mediaUdp });
       await udp.initialize();
+      if (udp.cleanupPending) return accessError('cleanup_failed');
       if (!ephemeral) this.#udp = udp;
       selected = udp;
       retire = async () => {
@@ -107,9 +112,7 @@ export class ServerAccessMedia {
           if (this.#udp === selected) this.#udp = undefined;
         }
         await udp.initialize();
-        if (this.options.store.listSettingsByKeyPrefix('service', 'orchestrator', 'runtime.linkspan.media_udp.').some(({ value }) => {
-          const journal = value as { entryId: string; state: string }; return journal.entryId === entry.id && journal.state !== 'closed';
-        })) throw Object.assign(new Error('Original UDP cleanup is unconfirmed.'), { code: 'cleanup_failed' });
+        if (udp.cleanupPending) return accessError('cleanup_failed');
       };
     }
     let active = true;
@@ -209,20 +212,21 @@ export function createServerAccessRuntime(application: OrchestratorApplication, 
       }
       const sdk = ['iroh', 'tailcat'].includes(record.provider), quick = record.provider === 'cloudflare' && record.mode === 'quick';
       const key = quick ? 'runtime.linkspan.quick' : `runtime.linkspan.${sdk ? 'sdk' : 'connector'}.${record.entryId}`;
-      const journal = application.store.findSetting<{ state: string; requestId: string; resource?: ConnectorResource; processId?: number; processIdentity?: string; resourceProcessIdentity?: string; ownerProcessId?: number; ownerProcessIdentity?: string }>('service', 'orchestrator', key)?.value;
+      const journal = application.store.findSetting<{ state: string; requestId: string; resource?: ConnectorResource; processId?: number; processIdentity?: string; resourceProcessIdentity?: string }>('service', 'orchestrator', key)?.value;
       if (!journal || journal.state === 'closed') return;
       const operation = application.store.getOperation(journal.requestId);
       const expectedKind = quick ? 'connection.public.quick.start' : sdk ? 'connection.sdk.listen' : 'connection.public.start';
-      if (operation.kind !== expectedKind || operation.connectionId !== undefined || operation.completionMode !== 'external_effect'
+      if (operation.kind !== expectedKind || operation.status === 'failed' || operation.connectionId !== undefined || operation.completionMode !== 'external_effect'
         || (operation.body as { serverId?: string; entryId?: string }).serverId !== application.serverId
         || !quick && (operation.body as { entryId?: string }).entryId !== record.entryId) return accessError('query_original_operation');
+      const resource = journal.resource;
+      if (resource && (resource.requestId !== journal.requestId || resource.provider !== record.provider)) return accessError('query_original_operation');
       let retired = sdk || quick ? journal.processId !== undefined && linkspanProcessIsRetired(journal.processId, journal.processIdentity)
         : record.provider === 'cloudflare' ? journal.processId !== undefined && linkspanProcessIsRetired(journal.processId, journal.resourceProcessIdentity)
-          : record.provider !== 'zrok' && (journal.resource?.processId !== undefined ? linkspanProcessIsRetired(journal.resource.processId, journal.resourceProcessIdentity)
-            : journal.ownerProcessId !== undefined && linkspanProcessIsRetired(journal.ownerProcessId, journal.ownerProcessIdentity));
-      if (!retired && journal.resource && record.provider !== 'cloudflare' && !sdk) {
+          : record.provider !== 'zrok' && resource?.processId !== undefined && linkspanProcessIsRetired(resource.processId, journal.resourceProcessIdentity);
+      if (!retired && resource && record.provider !== 'cloudflare' && !sdk) {
         const entry = await accessDeployment(application.config, record.entryId, record.provider, record.mode, material);
-        retired = (await reconcileConnectorResource(entry.connector as ConnectorConfig, journal.resource, { requestId: journal.requestId, signal, deadline: Date.now() + 10_000 })).state === 'retired';
+        retired = (await reconcileConnectorResource(entry.connector as ConnectorConfig, resource, { requestId: journal.requestId, signal, deadline: Date.now() + 10_000 })).state === 'retired';
       }
       signal.throwIfAborted(); if (!retired) return accessError('query_original_operation');
       application.store.transaction(() => {
