@@ -259,14 +259,16 @@ describe("TaskSharingHome", () => {
     expect(connect).not.toHaveBeenCalled();
   });
   it("queries an unknown mutation's original Operation rather than dispatching it again", async () => {
-    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
     const joined = await home.join("join-operation", invitation, "Guest", auth), joinId = joined.joined!.joinId;
     const bytes = toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId: "input-operation" }));
     await expect(home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, auth)).rejects.toMatchObject({ code: Code.Unavailable });
     const response = await home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, auth);
     expect(fromBinary(contract.SubmitOperationResponseSchema, response).operation?.operationId).toBe("input-operation");
     expect(value.invoke.mock.calls.map(([request]) => request.method)).toEqual([contract.TaskShareMethod.SUBMIT_OPERATION, contract.TaskShareMethod.GET_OPERATION]);
-    await home.dispose();
+    const receipts = (await TaskSharingHomeReceipts.open(directory, "home-server", false))!;
+    try { expect(receipts.writeDigest(joinId, "input-operation")).toBeUndefined(); }
+    finally { receipts.close(); await home.dispose(); }
   });
   it("keeps local mutation recovery records only while the original Host outcome is unconfirmed", async () => {
     const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
@@ -282,8 +284,17 @@ describe("TaskSharingHome", () => {
       expect(receipts.writeDigest(joinId, "confirmed-write")).toBeUndefined();
       expect(receipts.writeDigest(joinId, "unconfirmed-write")).toMatch(/^[a-f0-9]{64}$/u);
       expect(JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes).toEqual([]);
-      await home.leave("leave-operation", joinId, auth);
+      const readOriginal = () => home.invoke(joinId, contract.TaskShareMethod.GET_OPERATION,
+        toBinary(contract.GetOperationRequestSchema, create(contract.GetOperationRequestSchema, { operationId: "unconfirmed-write" })), auth);
+      value.invoke.mockRejectedValueOnce(new ConnectError("No receipt has arrived.", Code.NotFound));
+      await expect(readOriginal()).rejects.toMatchObject({ code: Code.NotFound });
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toMatch(/^[a-f0-9]{64}$/u);
+      const response = await readOriginal();
+      expect(fromBinary(contract.GetOperationResponseSchema, response).operation?.operationId).toBe("unconfirmed-write");
       expect(receipts.writeDigest(joinId, "unconfirmed-write")).toBeUndefined();
+      await expect(submit("pending-at-leave")).rejects.toMatchObject({ code: Code.Unavailable });
+      await home.leave("leave-operation", joinId, auth);
+      expect(receipts.writeDigest(joinId, "pending-at-leave")).toBeUndefined();
     } finally { receipts.close(); }
     await home.dispose();
   });
@@ -385,6 +396,40 @@ describe("TaskSharingHome", () => {
       expect(reopened.list().joined[0]).toMatchObject({ joinId, status: "revoked" });
       await expect(reopened.snapshot(joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
       expect(value.snapshot).toHaveBeenCalledTimes(2);
+    } finally { await reopened.dispose(); }
+  });
+  it("keeps the original Leave credential when an older read reports retirement after dispatch", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("join-before-lost-leave", invitation, "Guest", auth), joinId = joined!.joinId;
+    const reading = pause(), release = pause();
+    value.snapshot.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      throw new ConnectError("The member was retired.", Code.Unauthenticated);
+    });
+    const olderRead = home.snapshot(joinId, auth).then(() => undefined, (error: unknown) => error);
+    const leave = value.leave.getMockImplementation()!;
+    value.leave.mockImplementationOnce(async () => { await leave(); throw new ConnectError("The reply was lost.", Code.Unavailable); });
+    try {
+      await reading.promise;
+      await expect(home.leave("original-leave", joinId, auth)).rejects.toMatchObject({ code: Code.Unavailable });
+    } finally { release.resolve(); }
+    expect(await olderRead).toMatchObject({ code: Code.FailedPrecondition });
+    await home.dispose();
+
+    const recoverLeave = vi.fn(async (request: { operationId: string }, options: { headers: { authorization: string } }) => {
+      expect(request.operationId).toBe("original-leave");
+      const credential = options.headers.authorization.slice("TaskShareGuest ".length);
+      expect(createHash("sha256").update(credential).digest("hex")).toBe(value.accept.mock.calls[0]![0].credentialSha256Hex);
+      return { applied: true };
+    });
+    Object.assign(value.remote.guest, { getSharedTaskLeaveReceipt: recoverLeave });
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.lookupAction("original-leave", auth)).resolves.toMatchObject({ status: "applied", joined: { joinId, status: "left" } });
+      expect(recoverLeave).toHaveBeenCalledOnce();
+      expect(value.leave).toHaveBeenCalledOnce();
     } finally { await reopened.dispose(); }
   });
   it.each(["response", "home publish"] as const)("recovers an applied Leave after losing the %s", async failure => {
