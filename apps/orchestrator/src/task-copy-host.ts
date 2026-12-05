@@ -15,7 +15,7 @@ import type { ImportPortableSessionResult, SessionHost } from "./session-host.js
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { packageTaskCopyLayout, taskCopyWorkerName, taskCopyWorkspaceName, unpackTaskCopyLayout,
   type CopiedGoal, type CopiedWorker, type StagedTaskCopyWorker } from "./task-copy-group.js";
-import { captureTaskCopyWorkspace, restoreTaskCopyWorkspace, type TaskCopyWorkspaceSummary } from "./task-copy-workspace.js";
+import { canonicalTaskCopyRoot, captureTaskCopyWorkspace, restoreTaskCopyWorkspace, type TaskCopyWorkspaceSummary } from "./task-copy-workspace.js";
 
 const TRANSFER_TTL_MS = 10 * 60_000;
 const CAPTURE_TTL_MS = 20 * 60_000;
@@ -311,7 +311,7 @@ export class TaskCopyHost {
     const stagedPackages = new Set<string>();
     let published = false;
     try {
-      capture.assertWorkspaceIdle();
+      await capture.assertWorkspaceIdle();
       directory = await createPrivateDirectory(await this.#scratchRoot(), "source-");
       const layout = await createPrivateDirectory(directory.path, "layout-");
       const maximum = this.options.artifacts.maximumBlobBytes;
@@ -320,16 +320,19 @@ export class TaskCopyHost {
       const workers: CopiedWorker[] = [];
       let exported: Awaited<ReturnType<SessionHost["exportPortableSession"]>> | undefined;
       const members = [capture.lead, ...capture.workers.map(worker => worker.source)];
+      const directories: string[] = [];
       const memberWorkspaces: number[] = [];
       for (const member of members) {
-        const root = await realpath(member.root);
+        check();
+        const root = await canonicalTaskCopyRoot(member.root);
+        directories.push(root);
         let workspace = workspaceIndexes.get(root);
         if (workspace === undefined) {
           workspace = workspaceIndexes.size;
           workspaceIndexes.set(root, workspace);
           const stage = await createPrivateDirectory(layout.path, "workspace-");
           try {
-            const snapshot = await captureTaskCopyWorkspace({ root, stage: stage.path, excludedRoots: capture.excludedRoots(member.root),
+            const snapshot = await captureTaskCopyWorkspace({ root: member.root, expectedRoot: root, stage: stage.path, excludedRoots: capture.excludedRoots,
               maximumBytes: remaining, signal, assertCurrent: check });
             remaining -= snapshot.uncompressedBytes;
             await rename(snapshot.archive, join(layout.path, taskCopyWorkspaceName(workspace)));
@@ -338,7 +341,8 @@ export class TaskCopyHost {
         memberWorkspaces.push(workspace);
       }
       for (const [index, member] of members.entries()) {
-        capture.assertWorkspaceIdle();
+        await capture.assertWorkspaceIdle();
+        if (await canonicalTaskCopyRoot(member.root) !== directories[index]) throw conflict();
         const history = await this.options.host.exportPortableSession({ sessionId: member.sessionId, taskCopyRoot: member.root,
           applicationVersion: this.options.applicationVersion, expiresAt: Date.now() + CAPTURE_TTL_MS + TRANSFER_TTL_MS }, check);
         stagedPackages.add(history.artifact.id);
@@ -355,7 +359,8 @@ export class TaskCopyHost {
         workers.push({ ...capture.workers[index - 1]!.values, workspace: memberWorkspaces[index]! });
       }
       if (exported === undefined) throw invalidGrant();
-      capture.assertWorkspaceIdle();
+      await capture.assertWorkspaceIdle();
+      for (const [index, member] of members.entries()) if (await canonicalTaskCopyRoot(member.root) !== directories[index]) throw conflict();
       const assembled = await packageTaskCopyLayout(layout.path, { format: 1, workspaces: workspaceIndexes.size,
         goal: capture.goal === undefined ? undefined : { ...capture.goal, workers } });
       const archive = join(directory.path, "copy.tar");
