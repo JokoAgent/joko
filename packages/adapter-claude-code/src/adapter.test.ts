@@ -4836,6 +4836,10 @@ describe("ClaudeCodeAdapter", () => {
     const childId = runningRun?.run.children?.[0]?.id;
     expect(childId).toBe(`${publicTaskId}:child`);
 
+    query.push({ type: "system", subtype: "task_updated", task_id: rawTaskId, tool_use_id: parentToolUseId,
+      patch: { status: "completed" }, session_id: binding.nativeSessionId!, uuid: randomUUID() });
+    await eventually(() => active.events.some((event) =>
+      event.type === "background_task" && event.taskId === publicTaskId && event.state === "completed"));
     query.push(assistantMessage(binding.nativeSessionId!, "parent-finish", [{ type: "text", text: "parent answer" }]));
     const foregroundResult = resultMessage(binding.nativeSessionId!, { result: "parent answer", totalCostUsd: 0.2 });
     query.push(foregroundResult);
@@ -4850,8 +4854,8 @@ describe("ClaudeCodeAdapter", () => {
       toolUses: 2,
       durationMs: 500
     }));
-    await eventually(() => active.events.some((event) =>
-      event.type === "background_task" && event.taskId === publicTaskId && event.state === "completed"));
+    await eventually(() => active.events.some((event) => event.type === "background_task"
+      && event.taskId === publicTaskId && event.detail === "Finished [REDACTED]"));
     query.push(assistantMessage(binding.nativeSessionId!, "parent-continuation", [{
       type: "text",
       text: "continued parent answer"
@@ -4911,6 +4915,28 @@ describe("ClaudeCodeAdapter", () => {
     expect(active.events).toHaveLength(beforeLateProgress);
     await adapter.cancelBackgroundTask(active.context, publicTaskId);
     expect(query.stopTaskCalls).toEqual([]);
+    await adapter.closeSession(binding, contextFor(binding).context);
+  });
+
+  test("publishes buffered native child messages before the first task notification closes the transcript", async () => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+    const adapter = adapterFor(runtime);
+    const binding = await adapter.createSession(createInput(), contextFor().context);
+    const active = contextFor(binding, { operationId: "native-child-before-notification" });
+    await adapter.send(textPrompt("Inspect the project"), active.context);
+    const nativeSessionId = binding.nativeSessionId!;
+    const query = runtime.queries[0]!;
+    const toolId = "agent-child-before-notification";
+    query.push(assistantMessage(nativeSessionId, "parent-delegation", [{ type: "tool_use", id: toolId, name: "Agent", input: { prompt: "Inspect" } }]));
+    query.push(childAssistantMessage(nativeSessionId, "buffered-child-answer", toolId, [{ type: "text", text: "Child answer" }], "child-model"));
+    query.push({ ...taskNotification(nativeSessionId, "native-child-result", toolId, {
+      status: "completed", summary: "Child finished", outputFile: "", totalTokens: 1, toolUses: 0, durationMs: 1
+    }), task_type: "local_agent" });
+
+    await eventually(() => active.events.some((event) => event.type === "subagent_transcript" && event.entry.role === "system"));
+    const transcript = active.events.filter((event) => event.type === "subagent_transcript").map((event) => event.entry);
+    expect(transcript.map((entry) => entry.role)).toEqual(["parent", "subagent", "system"]);
+    expect(transcript[1]?.content).toBe("Child answer");
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
