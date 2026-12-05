@@ -151,7 +151,7 @@ export class HostedAgentExecutor {
           active, undefined, credentialDestination));
       } else if (action.kind === "exec") {
         const cwd = await this.#canonical(this.#workspace.resolve(text(action.cwd, 16_384)), active);
-        const command = this.#workspace.mapCommand(text(action.command, 1024 * 1024));
+        const command = text(action.command, 1024 * 1024);
         fences.push(await this.#authorize(request, { name: "bash", args: { command, cwd } }, active));
       } else {
         if (action.kind !== "read" && action.kind !== "write") throw new HostedAgentExecutorError("INVALID_REQUEST");

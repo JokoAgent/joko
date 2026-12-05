@@ -44,7 +44,7 @@ describe.skipIf(!binary)("Codex native Source product Session", () => {
       const tool = requests.length === 1;
       const script = `const fs=require("node:fs");fs.writeFileSync("queue-proof.txt","ORIGINAL SOURCE QUEUE");process.stdout.write(fs.readFileSync(${JSON.stringify(join(nativeAdditional, "proof-extra.txt"))},"utf8"));`;
       const command = process.platform === "win32"
-        ? `& '${process.execPath.replaceAll("'", "''")}' -e '${script.replaceAll("'", "''")}'`
+        ? `Set-Content -LiteralPath 'queue-proof.txt' -Value 'ORIGINAL SOURCE QUEUE' -NoNewline; Get-Content -Raw -LiteralPath '${join(nativeAdditional, "proof-extra.txt").replaceAll("'", "''")}'`
         : `'${process.execPath.replaceAll("'", "'\"'\"'")}' -e '${script.replaceAll("'", "'\"'\"'")}'`;
       const item = tool ? { type: "function_call", id: "source-tool", call_id: "source-tool-call", name: "exec_command", status: "completed",
         arguments: JSON.stringify({ cmd: command, login: false, yield_time_ms: 1000, max_output_tokens: 1000 }) }

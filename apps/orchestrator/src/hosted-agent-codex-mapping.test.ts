@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { execServerActions, execServerCommand, mapExecServerFileData, mapExecServerParams, mapExecServerResult } from "./hosted-agent-codex-mapping.js";
+import { execServerActions, execServerCommand, mapExecServerFileData, mapExecServerParams, mapExecServerResult, readExecServerShell } from "./hosted-agent-codex-mapping.js";
 import { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 
 const machines = [
@@ -34,6 +34,42 @@ describe("native exec-server effects and Source path mapping", () => {
       argv: [executable, "-e", "console.log('literal script');", paths.join(source.source, "notes for today.txt")], cwd: uri(source.source, source.style)
     });
     expect(input.argv[0]).toBe("/model/project/runtime α space/node.exe");
+  });
+
+  it("restores the shell advertised at initialization before translating its script and reviewing it", () => {
+    const workspace = new ExecutorWorkspace({ workingDir: "/source/project",
+      remote: { pathStyle: "posix", home: "/source/home", temporary: "/source/tmp" },
+      aliases: [{ from: "/model/project", to: "/source/project" }, { from: "/model/project/additional/runtime-1", to: "/usr/bin" },
+        { from: "/model/project/additional/approved", to: "/source/approved notes" }] });
+    workspace.setVirtualRoot("/model/project");
+    const reply = { result: { environmentInfo: { shell: { name: "bash", path: "/usr/bin/bash" } } } };
+    const projected = mapExecServerResult(reply, workspace) as typeof reply;
+    expect(projected.result.environmentInfo.shell.path).toBe("/model/project/additional/runtime-1/bash");
+    const request = { cwd: "file:///model/project", argv: [projected.result.environmentInfo.shell.path,
+      "-c", 'cat "/model/project/additional/approved/day one.txt"'] };
+    const mapped = mapExecServerParams(request, workspace, "process/start", false);
+    const script = 'cat "/source/approved notes/day one.txt"';
+    expect(mapped).toMatchObject({ argv: ["/usr/bin/bash", "-c", script] });
+    expect(execServerActions("process/start", mapped, "/source/project", "posix"))
+      .toEqual([{ kind: "exec", cwd: "/source/project", command: script }]);
+  });
+
+  it("restores literal paths for the Source-advertised PowerShell while preserving other arguments", () => {
+    const workspace = new ExecutorWorkspace({ workingDir: "D:\\source\\project",
+      remote: { pathStyle: "win32", home: "D:\\source", temporary: "D:\\temp" },
+      aliases: [{ from: "/model/project", to: "D:\\source\\project" }, { from: "/model/runtime", to: "D:\\tools" },
+        { from: "/model/approved", to: "D:\\source\\Reader's notes" }] });
+    workspace.setVirtualRoot("/model/project");
+    const shell = readExecServerShell({ result: { environmentInfo: { shell: { name: "powershell", path: "D:\\tools\\pwsh.exe" } } } });
+    const script = 'Get-Content -LiteralPath "/model/approved/day one.txt"; Write-Output "Value $env:LANG"';
+    const request = { cwd: "file:///model/project", argv: ["/model/runtime/pwsh.exe", "-NoProfile", "-Command", script] };
+    const nativeScript = "Get-Content -LiteralPath 'D:\\source\\Reader''s notes\\day one.txt'; Write-Output \"Value $env:LANG\"";
+    expect(mapExecServerParams(request, workspace, "process/start", false, shell)).toMatchObject({
+      argv: ["D:\\tools\\pwsh.exe", "-NoProfile", "-Command", nativeScript]
+    });
+    expect(mapExecServerParams(request, workspace, "process/start", false)).toMatchObject({
+      argv: ["D:\\tools\\pwsh.exe", "-NoProfile", "-Command", script]
+    });
   });
 
   it("rejects incomplete native file and capability requests before policy review", () => {

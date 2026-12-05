@@ -202,12 +202,26 @@ jobs:
       - *regression_linkspan
       - *regression_build
       - *regression_native_prerequisites
+      - name: Prepare the pinned Codex executable on macOS and Windows
+        id: desktop_codex_prerequisites
+        if: ${{ steps.regression_inputs.outcome == 'success' && runner.os != 'Linux' }}
+        timeout-minutes: 12
+        run: node --import tsx scripts/ci/prepare-codex-native.mjs
       - name: Verify native Codex commands with Source and ordinary task policy
-        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
+        id: native_codex_commands
+        if: ${{ !cancelled() && (steps.native_prerequisites.outcome == 'success' || steps.desktop_codex_prerequisites.outcome == 'success') }}
         shell: bash
         run: |
-          test -x "$JOKO_CODEX_HOSTED_TEST_BINARY"
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts
+          test -n "$JOKO_CODEX_HOSTED_TEST_BINARY"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts 2>&1 | tee "$RUNNER_TEMP/native-codex-commands.log"
+      - name: Upload the native Codex command failure log
+        if: ${{ !cancelled() && steps.native_codex_commands.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-codex-commands-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/native-codex-commands.log
+          if-no-files-found: warn
+          retention-days: 3
       - name: Verify supplier compaction thresholds on the three native Backends
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && steps.native_prerequisites.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
