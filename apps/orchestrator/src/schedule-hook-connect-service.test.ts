@@ -123,6 +123,27 @@ describe("Schedule hook management owner", () => {
     f.store.upsertTarget(target.descriptor, { deletedAt: Date.now() });
     await expect(read(f.scope)).rejects.toMatchObject({ code: Code.FailedPrecondition });
   });
+
+  it.each([false, true])("discards only its own unpublished GUI script after revocation (edited=%s)", async edited => {
+    const f = fixture();
+    const install = f.installer.install.bind(f.installer);
+    let filePath = "";
+    vi.spyOn(f.installer, "install").mockImplementationOnce(async input => {
+      const prepared = await install(input);
+      filePath = prepared.filePath;
+      if (edited) writeFileSync(filePath, "independent workspace edit");
+      f.retire();
+      return prepared;
+    });
+    const operationId = "prepare-before-revocation";
+    await expect(f.api.prepareScheduleHook!(create(contract.PrepareScheduleHookRequestSchema, {
+      operationId, context: f.scope, source: { case: "script", value: "process.exit(0)" }
+    }), context())).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect(f.store.getOperation(operationId).status).toBe("failed");
+    expect(filePath).not.toBe("");
+    if (edited) expect(readFileSync(filePath, "utf8")).toBe("independent workspace edit");
+    else expect(existsSync(filePath)).toBe(false);
+  });
 });
 
 function fixture(installer = new ScheduleHookScriptInstaller({ generate: async () => "process.exit(2)" })) {

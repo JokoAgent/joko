@@ -817,35 +817,38 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       scheduleName: schedule?.name ?? optionalText(input["scheduleName"], "scheduleName", 256),
       ...(input["script"] === undefined ? {} : { script: requiredText(input, "script", 262_144) }),
       ...(input["description"] === undefined ? {} : { description: requiredText(input, "description", 16_384) }),
-      ...(extension?.preRunHook?.filePath === undefined ? {} : { currentFilePath: extension.preRunHook.filePath }),
+      ...(extension?.preRunHook?.filePath ? { currentFilePath: extension.preRunHook.filePath } : {}),
       ...(typeof execution["providerId"] !== "string" ? {} : { providerId: execution["providerId"] }),
       ...(typeof execution["modelId"] !== "string" ? {} : { modelId: execution["modelId"] }),
       ...(signal === undefined ? {} : { signal })
     });
-    assertCurrent();
-    let attached = false;
     let attachedSchedule: ScheduleRecord | undefined;
-    if (schedule !== undefined && extension !== undefined) {
-      const nextExtension: ScheduleExtensionSnapshot = {
-        ...extension,
-        preRunHook: {
-          command: installed.command,
-          filePath: installed.filePath,
-          ...(timeoutMs === undefined ? {} : { timeoutMs })
-        }
-      };
-      attachedSchedule = this.#store.upsertSchedule(copyScheduleExecution(
-        schedule,
-        withScheduleExtensionSnapshot(schedule.executionSnapshot, nextExtension),
-        schedule.revision,
-        this.#now()
-      ));
-      attached = true;
+    try {
+      assertCurrent();
+      if (schedule !== undefined && extension !== undefined) {
+        const nextExtension: ScheduleExtensionSnapshot = {
+          ...extension,
+          preRunHook: {
+            command: installed.command,
+            filePath: installed.filePath,
+            ...(timeoutMs === undefined ? {} : { timeoutMs })
+          }
+        };
+        attachedSchedule = this.#store.upsertSchedule(copyScheduleExecution(
+          schedule,
+          withScheduleExtensionSnapshot(schedule.executionSnapshot, nextExtension),
+          schedule.revision,
+          this.#now()
+        ));
+      }
+    } catch (error) {
+      await installed.discardDraft?.();
+      throw error;
     }
     return {
       command: installed.command,
       filePath: installed.filePath,
-      attached,
+      attached: attachedSchedule !== undefined,
       ...(attachedSchedule === undefined ? {} : { schedule: publicSchedule(attachedSchedule) }),
       test: durableSchedulePreRunHookResult(installed.test),
       content: installed.content.length > 4_000

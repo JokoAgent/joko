@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { constants, type BigIntStats } from "node:fs";
 import {
+  copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -64,6 +67,7 @@ export interface ScheduleHookScriptInstallResult {
   readonly content: string;
   readonly modified: boolean;
   readonly test: SchedulePreRunHookResult;
+  readonly discardDraft?: () => Promise<void>;
 }
 
 export interface ScheduleHookScriptInstallerOptions {
@@ -103,34 +107,38 @@ export class ScheduleHookScriptInstaller {
       installDirectory,
       scheduleHookScriptSlug(input.scheduleName, input.description)
     );
+    const command = scheduleHookScriptCommand(filePath);
     await assertInstallDirectoryStable(workspace, installDirectory);
     assertCurrent();
-    await atomicWriteScript(filePath, content);
-    assertCurrent();
-    const command = scheduleHookScriptCommand(filePath);
-    const test = await executeSchedulePreRunHook({
-      command,
-      timeoutMs: SELF_TEST_TIMEOUT_MS,
-      cwd: workspace,
-      signal: input.signal,
-      assertCurrent,
-      stdinPayload: {
-        event: "schedule-pre-run",
-        scheduleId: input.scheduleId ?? "self-test",
-        scheduleName: input.scheduleName?.trim() || "Self test",
-        runId: "self-test",
-        firedAt: Date.now(),
-        workingDir: workspace
-      }
-    });
-    assertCurrent();
-    return {
-      command,
-      filePath,
-      content,
-      modified: currentFilePath !== undefined,
-      test
-    };
+    const replacing = filePath === currentFilePath;
+    const written = await atomicWriteScript(filePath, content, replacing);
+    const discardDraft = replacing ? undefined : () => discardPreparedScript(workspace, filePath, written, content);
+    try {
+      assertCurrent();
+      const test = await executeSchedulePreRunHook({
+        command,
+        timeoutMs: SELF_TEST_TIMEOUT_MS,
+        cwd: workspace,
+        signal: input.signal,
+        assertCurrent,
+        stdinPayload: {
+          event: "schedule-pre-run",
+          scheduleId: input.scheduleId ?? "self-test",
+          scheduleName: input.scheduleName?.trim() || "Self test",
+          runId: "self-test",
+          firedAt: Date.now(),
+          workingDir: workspace
+        }
+      });
+      assertCurrent();
+      return {
+        command, filePath, content, modified: currentFilePath !== undefined, test,
+        ...(input.draft && discardDraft ? { discardDraft } : {})
+      };
+    } catch (error) {
+      await discardDraft?.();
+      throw error;
+    }
   }
 
   async #resolveContent(
@@ -417,7 +425,21 @@ async function boundedReadScript(filePath: string): Promise<string> {
   return readFile(filePath, "utf8");
 }
 
-async function atomicWriteScript(filePath: string, content: string): Promise<void> {
+async function discardPreparedScript(workspace: string, filePath: string, written: BigIntStats, content: string): Promise<void> {
+  if (await safeInstallDirectory(workspace).catch(() => undefined) !== dirname(filePath)) return;
+  try {
+    const current = await lstat(filePath, { bigint: true });
+    if (current.isFile() && current.dev === written.dev && current.ino === written.ino
+      && current.size === written.size && current.mtimeNs === written.mtimeNs
+      && await boundedReadScript(filePath) === content) {
+      await rm(filePath);
+    }
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+}
+
+async function atomicWriteScript(filePath: string, content: string, replacing: boolean): Promise<BigIntStats> {
   const directory = dirname(filePath);
   const temporary = join(directory, `.${basename(filePath)}.${randomUUID()}.tmp`);
   const backup = join(directory, `.${basename(filePath)}.${randomUUID()}.bak`);
@@ -430,6 +452,18 @@ async function atomicWriteScript(filePath: string, content: string): Promise<voi
     await handle.sync();
     await handle.close();
     handle = undefined;
+    const written = await lstat(temporary, { bigint: true });
+    if (!replacing) {
+      try {
+        await link(temporary, filePath);
+        return written;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EPERM") throw error;
+        await copyFile(temporary, filePath, constants.COPYFILE_EXCL);
+        return await lstat(filePath, { bigint: true });
+      }
+    }
     if (process.platform === "win32" && await pathExists(filePath)) {
       const current = await lstat(filePath);
       if (!current.isFile() || current.isSymbolicLink()) throw new Error("Existing pre-run hook target is unsafe.");
@@ -442,6 +476,7 @@ async function atomicWriteScript(filePath: string, content: string): Promise<voi
       await rm(backup, { force: true }).catch(() => undefined);
       backupPresent = false;
     }
+    return written;
   } catch (error) {
     if (backupPresent && !replaced) {
       await rename(backup, filePath).catch(() => undefined);

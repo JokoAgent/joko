@@ -1,14 +1,14 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { OperationalStore, PartnerRoutineStore, SCHEDULE_PLUGIN_EVENT_SCOPE } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { RoutineEngine } from "./partner-routine-engine.js";
-import { scheduleExtensionSnapshot, scheduleWorktreeConfiguration } from "./schedule-extensions.js";
+import { scheduleExtensionSnapshot, scheduleWorktreeConfiguration, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
 import { SchedulePluginEventQueue, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
@@ -748,6 +748,53 @@ describe("SchedulerToolBridgeProvider", () => {
       kind: "manual",
       agentKind: "other"
     }))).toMatchObject({ errorCode: "INVALID_ARGS" });
+  });
+
+  it("replaces a GUI command-only hook and preserves its timeout and skip result", async () => {
+    const { store, provider } = fixture();
+    const { id } = resultData(await call(provider, "schedule_create", baseCron())) as { id: string };
+    const schedule = store.getSchedule(id);
+    store.upsertSchedule({ ...schedule, expectedRevision: schedule.revision,
+      executionSnapshot: withScheduleExtensionSnapshot(schedule.executionSnapshot, {
+        ...scheduleExtensionSnapshot(schedule.executionSnapshot),
+        preRunHook: { command: "node check.mjs", filePath: "", timeoutMs: 8_000 }
+      }) });
+    const installed = resultData(await call(provider, "schedule_set_pre_run_hook", {
+      scheduleId: id, script: "process.exit(2)"
+    })) as { filePath: string; command: string };
+    expect(installed).toMatchObject({ attached: true, test: { status: "skipped", exitCode: 2 } });
+    expect(readFileSync(installed.filePath, "utf8")).toBe("process.exit(2)\n");
+    expect(scheduleExtensionSnapshot(store.getSchedule(id).executionSnapshot).preRunHook)
+      .toEqual({ command: installed.command, filePath: installed.filePath, timeoutMs: 8_000 });
+  });
+
+  it("retains the active hook and removes the unclaimed draft on a Schedule revision or commit failure", async () => {
+    const { store, provider } = fixture();
+    const { id } = resultData(await call(provider, "schedule_create", baseCron())) as { id: string };
+    const installed = resultData(await call(provider, "schedule_set_pre_run_hook", {
+      scheduleId: id, script: "process.exit(0)"
+    })) as { filePath: string };
+    const saved = store.getSchedule(id);
+    const marker = join(store.getTarget("target-a").descriptor.workspaceRoot, "self-test-finished");
+    let edited = false;
+    const stale = await call(provider, "schedule_set_pre_run_hook", {
+      scheduleId: id, script: 'import { writeFileSync } from "node:fs"; writeFileSync("self-test-finished", "done");'
+    }, { ...context("session-a", "target-a"), assertCurrent: () => {
+      if (!edited && existsSync(marker)) {
+        store.upsertSchedule({ ...saved, name: "Edited during self-test", expectedRevision: saved.revision });
+        edited = true;
+      }
+    } });
+    expect(errorData(stale)).toMatchObject({ errorCode: "STALE_SCOPE" });
+    expect(store.getSchedule(id)).toMatchObject({ name: "Edited during self-test", executionSnapshot: saved.executionSnapshot });
+    const directory = dirname(installed.filePath);
+    expect(readdirSync(directory)).toEqual([basename(installed.filePath)]);
+
+    vi.spyOn(store, "upsertSchedule").mockImplementationOnce(() => { throw new Error("Schedule commit failed"); });
+    expect((await call(provider, "schedule_set_pre_run_hook", { scheduleId: id, script: "process.exit(2)" })).isError).toBe(true);
+    expect(store.getSchedule(id).executionSnapshot).toEqual(saved.executionSnapshot);
+    expect(readFileSync(installed.filePath, "utf8")).toBe("process.exit(0)\n");
+    expect(readdirSync(directory)).toEqual([basename(installed.filePath)]);
   });
 });
 
