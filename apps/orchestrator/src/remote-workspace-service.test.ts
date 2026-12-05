@@ -58,10 +58,10 @@ describe("RemoteWorkspaceService", () => {
             })}\n`
           }, true);
         }
-        if (request.executable === "git" && request.args[0] === "ls-files" && largeUntracked) {
+        if (request.executable === "git" && request.args[4] === "ls-files" && largeUntracked) {
           return new CompletedRemoteProcess({ stdout: "large.bin\0special-entry\0" });
         }
-        if (request.executable === "git" && request.args[0] === "hash-object") {
+        if (request.executable === "git" && request.args[4] === "hash-object") {
           return new CompletedRemoteProcess({ stdout: `${untrackedObject}\n` }, true);
         }
         if (request.executable === "git" && request.args.includes("status") && request.args.includes("--porcelain=v1")) {
@@ -70,7 +70,7 @@ describe("RemoteWorkspaceService", () => {
         if (request.executable === "git" && request.args.includes("--show-toplevel")) {
           return new CompletedRemoteProcess({ stdout: "/workspace\n" });
         }
-        if (request.executable === "git" && request.args[0] === "rev-parse") {
+        if (request.executable === "git" && request.args[4] === "rev-parse") {
           return new CompletedRemoteProcess({ stdout: `${"a".repeat(40)}\n` });
         }
         if (request.executable === "sh") return new CompletedRemoteProcess({ exitCode: 1 });
@@ -209,9 +209,12 @@ describe("RemoteWorkspaceService", () => {
       untrackedObject = "c".repeat(40);
       const changed = await workspaces.gitDiff("workspace-a");
       expect(changed.repositoryRevision).not.toBe(first.repositoryRevision);
-      const hashes = processRequests.filter(request => request.args[0] === "hash-object");
+      const hashes = processRequests.filter(request => request.args[4] === "hash-object");
       expect(hashes.length).toBe(4);
-      expect(hashes.every(request => JSON.stringify(request.args) === JSON.stringify(["hash-object", "--no-filters", "--", "large.bin"]))).toBe(true);
+      expect(hashes.map(request => request.args.slice(4))).toEqual(Array.from({ length: 4 }, () => ["hash-object", "--no-filters", "--", "large.bin"]));
+      for (const request of processRequests.filter(candidate => candidate.executable === "git")) {
+        expect(request.args.slice(0, 4)).toEqual(["-c", "core.fsmonitor=false", "-c", "core.useBuiltinFSMonitor=false"]);
+      }
       expect(processRequests.some(request => request.args.includes("--no-index"))).toBe(false);
     } finally { specialStat.mockRestore(); }
 
