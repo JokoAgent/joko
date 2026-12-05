@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, posix, win32 } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
@@ -676,6 +676,7 @@ class RunningPeerAgent {
     };
     const executor = new NodeDevicePeerAgentExecutor({
       recentDirectoriesPath: input.recentPath,
+      runtimeExecutables: { node: { executable: resolve(process.execPath) } },
       terminals: terminalPort(observation.terminal)
     });
     if (input.initialRecentDirectory !== undefined) {
