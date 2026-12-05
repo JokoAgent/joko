@@ -73,6 +73,7 @@ it.each(["sample", "empty", "retired key"])("previews the original GLM voice wit
         peer.send(JSON.stringify({ type: "session.updated", session: { model: GLM_REALTIME_MODEL } }));
       }
       if (event.type === "response.create") {
+        peer.send(JSON.stringify({ type: "response.audio.delta", delta: "" }));
         if (outcome !== "empty") peer.send(JSON.stringify({ type: "response.audio.delta", delta: "AQACAA==" }));
         peer.send(JSON.stringify({ type: "response.done", response: { status: "completed" } })); peer.close(1000);
       }
@@ -123,9 +124,20 @@ it("waits for one completed and unambiguous GLM handoff before sending the untag
     await vi.waitFor(() => expect(creates).toBe(2));
     emit({ type: "response.created", response: { id: "continuation" } });
     emit({ type: "response.done", response: { id: "continuation", status: "completed" } });
+    for (const [index, mixed] of ["audio activity", "multiple output items"].entries()) {
+      const inputId = `input-${index}`;
+      emit({ type: "input_audio_buffer.committed", item_id: inputId });
+      emit({ type: "conversation.item.input_audio_transcription.completed", item_id: inputId, transcript: "Another note." });
+      await vi.waitFor(() => expect(creates).toBe(3 + index));
+      emit({ type: "response.created", response: { id: mixed } });
+      emit({ ...args, response_id: mixed });
+      if (mixed === "audio activity") emit({ type: "response.audio.delta", response_id: mixed, delta: "AQI=" });
+      emit({ type: "response.done", response: { id: mixed, status: "completed", ...(mixed === "multiple output items"
+        ? { output: [{ type: "function_call", status: "completed" }, { type: "message" }] } : {}) } });
+    }
     emit({ type: "input_audio_buffer.committed", item_id: "two" });
     emit({ type: "conversation.item.input_audio_transcription.completed", item_id: "two", transcript: "Another note." });
-    await vi.waitFor(() => expect(creates).toBe(3));
+    await vi.waitFor(() => expect(creates).toBe(5));
     emit({ type: "response.created", response: { id: "ambiguous" } });
     emit({ ...args, response_id: "ambiguous" }); emit({ ...args, response_id: "ambiguous", output_index: 1 });
     emit({ type: "response.done", response: { id: "ambiguous", status: "completed" } });
@@ -171,6 +183,7 @@ it("sends one manual reply after speech stops, streams PCM and retires only an o
     expect([...reply.pcm]).toEqual([1, 2]);
     expect(reply.sampleRate).toBe(24000);
     call.interrupt(reply.realtimePlayback);
+    await expect(call.read(1n)).resolves.toMatchObject({ audioSequence: 1n, audioInterrupted: true, pcm: new Uint8Array() });
     await vi.waitFor(() => expect(received.some(event => event.type === "response.cancel")).toBe(true));
     const cancel = received.find(event => event.type === "response.cancel")!;
     emit({ type: "error", error: { code: "stop_task_error", event_id: cancel.event_id } });

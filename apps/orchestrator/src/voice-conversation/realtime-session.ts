@@ -79,7 +79,7 @@ export class RealtimeVoiceSession {
   #interruptThrough?: number;
   readonly #outputs = new Map<string, OutputItem>();
   readonly #deletedItems = new Set<string>();
-  readonly #cancelEvents = new Map<string, string>();
+  readonly #cancelEvents = new Map<string, { eventId: string; expiresAt: number }>();
   #lastSample?: number;
   readonly #drafts = new Map<RealtimeDraft["role"], RealtimeDraft>();
   #captionInput?: string;
@@ -162,8 +162,8 @@ export class RealtimeVoiceSession {
         };
         socket.addEventListener("open", configure, { once: true });
         socket.addEventListener("close", event => disconnected(![1002, 1003, 1007, 1008, 4001, 4003, 4401, 4403].includes(event.code)), { once: true });
-        // undici follows a socket error with its classified close event.
-        socket.addEventListener("error", () => { if (!this.#ready) disconnected(true); }, { once: true });
+        // The close event classifies failed connections. The handshake deadline also
+        // retires a connection that reports an error without reaching close.
         socket.addEventListener("message", event => {
           try {
             if (signal.aborted) return;
@@ -222,9 +222,9 @@ export class RealtimeVoiceSession {
     this.#discardRequested = this.#continuation = false;
     this.#resamplePosition = 0; this.#lastSample = undefined;
     this.#outputs.clear(); this.#cancelEvents.clear(); this.#deletedItems.clear();
+    this.#interruptThrough = undefined;
     this.#dropAudio(this.#responseGeneration);
-    this.#interrupted = true; this.#interruptThrough = undefined; this.#wake?.();
-    if (this.#outputSequence > 0n) this.#lastRead = { pcm: new Uint8Array(), sampleRate: 24_000, audioSequence: this.#outputSequence, audioInterrupted: true };
+    this.#interrupted = true; this.#wake?.();
     if (this.#canPark()) { this.#standby = true; return; }
     this.#reconnect(false);
   }
@@ -259,21 +259,26 @@ export class RealtimeVoiceSession {
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
     if (!error) return false;
-    for (const [responseId, eventId] of this.#cancelEvents) {
-      if (eventId === error.event_id) {
+    const now = Date.now();
+    for (const [responseId, request] of this.#cancelEvents) {
+      if (request.expiresAt <= now) { this.#cancelEvents.delete(responseId); continue; }
+      if (request.eventId === error.event_id) {
         this.#cancelEvents.delete(responseId);
         return error.code === "response_cancel_not_active" || error.type === "invalid_request_error" ||
           this.binding.protocol === "glm-realtime" && error.code === "stop_task_error";
       }
     }
     // A completed response can race a cancel on the same socket. Some providers omit the event ID.
-    const cancelled = !error.event_id && (error.code === "response_cancel_not_active" || this.#cancelEvents.size > 0
-      && (error.type === "invalid_request_error" && error.param === "response.cancel" ||
-        this.binding.protocol === "glm-realtime" && error.code === "stop_task_error"));
-    if (cancelled && !error.event_id && this.#cancelEvents.size === 1) this.#cancelEvents.clear();
+    const oldest = this.#cancelEvents.keys().next().value;
+    const cancelled = !error.event_id && oldest !== undefined && (error.code === "response_cancel_not_active"
+      || (error.type === "invalid_request_error" && error.param === "response.cancel") ||
+        this.binding.protocol === "glm-realtime" && error.code === "stop_task_error");
+    if (cancelled) this.#cancelEvents.delete(oldest);
     return cancelled;
   }
-  #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number; response?: { id?: string; status?: string }; delta?: string; transcript?: string; text?: string; stash?: string }): void {
+  #event(event: RealtimeHandoffEvent & { type?: string; item_id?: string; content_index?: number;
+    response?: { id?: string; status?: string; output?: unknown }; item?: { type?: string; id?: string };
+    delta?: string; transcript?: string; text?: string; stash?: string }): void {
     const { type, item_id: id, response_id: responseId } = event;
     if (this.#preview) {
       if (this.#previewResponse === undefined || this.#previewDone) return;
@@ -281,10 +286,13 @@ export class RealtimeVoiceSession {
       if (response && this.#previewResponse && this.#previewResponse !== response) throw new Error("realtime_preview_response");
       if (response) this.#previewResponse = response;
       if (type === "response.audio.delta" || type === "response.output_audio.delta") {
+        if (event.delta === "") return;
         if (typeof event.delta !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/u.test(event.delta)) throw new Error("realtime_preview_audio");
         const pcm = Buffer.from(event.delta, "base64");
+        const canonical = pcm.toString("base64");
         this.#previewBytes += pcm.length;
-        if (!pcm.length || pcm.length % 2 || this.#previewBytes > 24_000 * 2 * 60) throw new Error("realtime_preview_audio");
+        if ((event.delta !== canonical && event.delta !== canonical.replace(/=+$/u, ""))
+          || pcm.length % 2 || this.#previewBytes > 24_000 * 2 * 60) throw new Error("realtime_preview_audio");
         const item: OutputItem = { response: this.#previewResponse, generation: 1, itemId: "", contentIndex: 0,
           samples: pcm.length / 2, delivered: 0, done: true, reconciled: true };
         this.#chunks.push({ item, pcm }); this.#bytes += pcm.length; this.#wake?.();
@@ -294,6 +302,8 @@ export class RealtimeVoiceSession {
       }
       return;
     }
+    const outputResponse = responseId ?? this.#wireResponse;
+    if (type && outputResponse) this.#handoffs?.observeOutput(outputResponse, type, event.output_index, event.item);
     if (type === "response.created" && event.response?.id) {
       const response = event.response.id;
       if (typeof response !== "string" || response.length > 256) throw new Error("realtime_unbound_response");
@@ -311,8 +321,8 @@ export class RealtimeVoiceSession {
       this.#handoffs?.begin(response, this.#speaking ? undefined : origin ?? undefined);
       if (this.#discardRequested) { this.#discardRequested = false; this.interrupt(); }
     } else if (type === "response.done" && event.response?.id) {
-      this.#handoffs?.done(event.response.id, event.response.status === "completed");
-      if (event.response.status === "cancelled") this.#cancelEvents.delete(event.response.id);
+      this.#handoffs?.done(event.response.id, event.response.status === "completed", event.response.output);
+      this.#cancelEvents.delete(event.response.id);
       for (const item of this.#outputs.values()) {
         if (item.response !== event.response.id) continue;
         item.done = true;
@@ -462,7 +472,8 @@ export class RealtimeVoiceSession {
     if (this.#response && this.#responseGeneration <= through) {
       const eventId = "cancel_" + randomUUID();
       this.#send({ type: "response.cancel", event_id: eventId });
-      this.#cancelEvents.set(this.#response, eventId);
+      if (this.#cancelEvents.size >= 16) this.#cancelEvents.delete(this.#cancelEvents.keys().next().value!);
+      this.#cancelEvents.set(this.#response, { eventId, expiresAt: Date.now() + 10_000 });
       this.#response = undefined;
     }
     let afterPlaying = false;
@@ -536,7 +547,10 @@ export class RealtimeVoiceSession {
     this.#silencedThrough = Math.max(this.#silencedThrough, through);
     this.#chunks = this.#chunks.filter(chunk => chunk.item.generation > through);
     this.#bytes = this.#chunks.reduce((total, chunk) => total + chunk.pcm.length, 0);
-    if (this.#lastReadGeneration <= through) this.#lastRead = undefined;
+    if (this.#outputSequence > 0n && this.#lastReadGeneration <= through) {
+      this.#lastRead = { pcm: new Uint8Array(), sampleRate: 24_000, audioSequence: this.#outputSequence, audioInterrupted: true,
+        interruptThroughResponse: Math.max(through, this.#interruptThrough ?? 0) };
+    }
   }
   check(): void { this.assertCurrent(); if ((!this.#ready && !this.reconnecting && !this.#standby) || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
   close(): void {
