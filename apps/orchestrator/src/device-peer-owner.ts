@@ -415,9 +415,10 @@ export class DevicePeerOwner {
       try {
         const response = await this.#routes.dispatch(claim, signal);
         if (action !== "stopRemoteDesktop") return;
-        const result = response.value as { readonly case?: unknown; readonly value?: unknown } | undefined;
-        if (response.outcome === "completed" && result?.case === "acknowledgement" && isMessage(result.value, DevicePeerAcknowledgementSchema)) return;
-        if (response.outcome === "failed" && isMessage(response.failure, DevicePeerFailureSchema)) {
+        if (response.outcome === "completed") {
+          const result = response.value as { readonly case?: unknown; readonly value?: unknown } | undefined;
+          if (result?.case === "acknowledgement" && isMessage(result.value, DevicePeerAcknowledgementSchema)) return;
+        } else if (response.outcome === "failed" && isMessage(response.failure, DevicePeerFailureSchema)) {
           const reason = response.failure.remoteDesktop?.reason;
           if (reason === RemoteDesktopFailureReason.STOPPED || reason === RemoteDesktopFailureReason.LEASE_EXPIRED) return;
         }
