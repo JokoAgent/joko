@@ -1,9 +1,9 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import type { DesktopGlobalVoiceShortcut } from "./channels.js";
 import { ShortcutHoldController, type ShortcutHoldPhase } from "./shortcut-hold-controller.js";
+import { resolveHashedNativeHelper } from "./native-helper-module.js";
 
 const FUNCTION_KEY = /^F(?:[1-9]|1\d|2[0-4])$/u;
 const MAC_BARE_MODIFIER_CODES = new Set([
@@ -36,6 +36,9 @@ const MAC_HELPER_KEYS = new Set([
 const START_TIMEOUT_MS = 3_000;
 const RESTART_LIMIT = 3;
 const MAX_PROTOCOL_LINE_BYTES = 64 * 1024;
+const MAC_HELPER = "joko-macos-key-listener";
+const WINDOWS_HELPER = "joko-windows-function-key-listener.exe";
+const MAX_HELPER_BYTES = 8 * 1024 * 1024;
 
 export type NativeVoiceShortcutStartResult =
   | { readonly ok: true }
@@ -57,6 +60,7 @@ export interface NativeVoiceShortcutListenerOptions {
   readonly onMouseUp?: () => void;
   readonly onRestartLimitReached?: () => void;
   readonly spawnProcess?: (binary: string, args: readonly string[]) => ChildProcess;
+  readonly verifyBinary?: (path: string) => boolean;
 }
 
 export interface NativeVoiceShortcutBackend {
@@ -95,6 +99,7 @@ export class NativeVoiceShortcutListener {
   readonly #onMouseUp: (() => void) | undefined;
   readonly #onRestartLimitReached: (() => void) | undefined;
   readonly #spawnProcess: (binary: string, args: readonly string[]) => ChildProcess;
+  readonly #verifyBinary: (path: string) => boolean;
   readonly #phaseController: ShortcutHoldController;
   #child: ChildProcess | undefined;
   #ready = false;
@@ -116,9 +121,17 @@ export class NativeVoiceShortcutListener {
     this.#onCaptureKeys = options.onCaptureKeys;
     this.#onMouseUp = options.onMouseUp;
     this.#onRestartLimitReached = options.onRestartLimitReached;
+    this.#verifyBinary = options.verifyBinary ?? (path => {
+      const helper = this.#platform === "darwin" ? MAC_HELPER : this.#platform === "win32" ? WINDOWS_HELPER : undefined;
+      return helper !== undefined && resolveHashedNativeHelper({
+        directory: dirname(path), platform: this.#platform, architecture: process.arch
+      }, helper, MAX_HELPER_BYTES) === resolve(path);
+    });
     this.#spawnProcess = options.spawnProcess ?? ((binary, args) => spawn(binary, [...args], {
       stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true
+      windowsHide: true,
+      cwd: dirname(binary),
+      env: voiceShortcutEnvironment()
     }));
     this.#phaseController = new ShortcutHoldController({
       ...(options.holdDelayMs === undefined ? {} : { holdDelayMs: options.holdDelayMs }),
@@ -242,12 +255,14 @@ export class NativeVoiceShortcutListener {
   async inputMonitoringStatus(request = false): Promise<NativeVoiceInputMonitoringStatus> {
     if (this.#platform !== "darwin") return "not-required";
     const binary = this.#binaryPath;
-    if (binary === undefined || !existsSync(binary)) return "unknown";
+    if (binary === undefined || !this.#verifyBinary(binary)) return "unknown";
     return new Promise((resolve) => {
       execFile(binary, [request ? "--request-listen-access" : "--preflight-listen-access"], {
         encoding: "utf8",
         timeout: START_TIMEOUT_MS,
-        windowsHide: true
+        windowsHide: true,
+        cwd: dirname(binary),
+        env: voiceShortcutEnvironment()
       }, (error, stdout) => {
         if (error !== null) {
           resolve("unknown");
@@ -279,7 +294,7 @@ export class NativeVoiceShortcutListener {
 
   #startProcess(): Promise<NativeVoiceShortcutStartResult> {
     const binary = this.#binaryPath;
-    if (binary === undefined || !existsSync(binary)) {
+    if (binary === undefined || !this.#verifyBinary(binary)) {
       return Promise.resolve({ ok: false, reason: "unsupported" });
     }
     const target = this.#target;
@@ -702,13 +717,18 @@ export function resolveNativeVoiceShortcutBinaryPath(options: {
   readonly sourceDirectory: string;
 }): string | undefined {
   const executable = options.platform === "darwin"
-    ? "joko-macos-key-listener"
+    ? MAC_HELPER
     : options.platform === "win32"
-      ? "joko-windows-function-key-listener.exe"
+      ? WINDOWS_HELPER
       : undefined;
   if (executable === undefined) return undefined;
   const root = options.packaged ? options.resourcesPath : options.sourceDirectory;
   return join(root, "native-voice-shortcut", executable);
+}
+
+function voiceShortcutEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(["SystemRoot", "WINDIR", "TMP", "TEMP", "TMPDIR", "LANG", "LC_CTYPE"]
+    .map(name => [name, process.env[name]]).filter(([, value]) => value !== undefined));
 }
 
 function hasNoModifiers(shortcut: DesktopGlobalVoiceShortcut): boolean {

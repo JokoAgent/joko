@@ -4,7 +4,7 @@ const { createRequire } = require("node:module");
 const { basename, extname, isAbsolute, join, relative, resolve, sep } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cjs");
-const { sealWindowsNativeHardware, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
+const { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, restoreWindowsNativeRemoteDesktop } = require("./seal-windows-native-hardware.cjs");
 
 const FORBIDDEN_SEGMENTS = new Set([
   "__tests__",
@@ -141,6 +141,7 @@ module.exports = async function auditPackaged(context) {
     encoding: "utf8", mode: 0o644, flag: "wx"
   });
   await auditNativeTaskStatusSounds(resolve(resourcesRoot, "native-task-status-sounds"));
+  await sealWindowsNativeVoiceShortcut(context, targetArch, auditNativeVoiceShortcut);
   const nativeVoiceShortcut = await auditNativeVoiceShortcut(
     nativeVoiceShortcutRoot,
     context.electronPlatformName,
@@ -408,6 +409,7 @@ module.exports.auditNativeHardware = auditNativeHardware;
 module.exports.auditNativeGamepad = auditNativeGamepad;
 module.exports.auditNativeMenuBar = auditNativeMenuBar;
 module.exports.auditNativeTrackpad = auditNativeTrackpad;
+module.exports.auditNativeVoiceShortcut = auditNativeVoiceShortcut;
 module.exports.auditDesktopLinkspanRuntime = auditDesktopLinkspanRuntime;
 module.exports.preparedLinkspanResources = PREPARED_LINKSPAN_RESOURCES;
 module.exports.copyPreparedLinkspanRuntimes = copyPreparedLinkspanRuntimes;
@@ -1226,11 +1228,8 @@ async function auditNativeLinuxCredentials(root, identity) {
 }
 
 async function auditNativeVoiceShortcut(root, platform, targetArch) {
-  const helper = platform === "darwin"
-    ? "joko-macos-key-listener"
-    : platform === "win32"
-      ? "joko-windows-function-key-listener.exe"
-      : null;
+  const artifact = SIMPLE_NATIVE_ARTIFACTS.voiceShortcut;
+  const helper = artifact.helpers[platform] ?? null;
   const expected = (helper === null ? ["manifest.json"] : [helper, "manifest.json"]).sort();
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const names = entries.map((entry) => entry.name).sort();
@@ -1244,18 +1243,22 @@ async function auditNativeVoiceShortcut(root, platform, targetArch) {
     );
   }
   const manifest = await readJsonManifest(resolve(root, "manifest.json"), "native voice-shortcut");
-  if (Object.keys(manifest).sort().join(",") !== "architecture,helper,platform,protocolVersion" ||
+  if (Object.keys(manifest).sort().join(",") !== "architecture,helper,platform,protocolVersion,sha256" ||
       manifest.architecture !== targetArch || manifest.platform !== platform ||
-      manifest.helper !== helper || manifest.protocolVersion !== 1) {
+      manifest.helper !== helper || manifest.protocolVersion !== 1
+      || (helper === null ? manifest.sha256 !== null : !/^[a-f0-9]{64}$/u.test(manifest.sha256))) {
     throw new Error("The packaged native voice-shortcut manifest does not match the artifact target.");
   }
   if (helper === null) return "not-required";
   const helperInfo = await lstat(resolve(root, helper));
-  if (helperInfo.size <= 0 || helperInfo.size > 8 * 1024 * 1024) {
+  if (helperInfo.size <= 0 || helperInfo.size > artifact.maximumBytes) {
     throw new Error("The packaged native voice-shortcut helper exceeds the audited size boundary.");
   }
   if (platform === "darwin" && (helperInfo.mode & 0o111) === 0) {
     throw new Error("The packaged macOS voice-shortcut helper is not executable.");
+  }
+  if (createHash("sha256").update(await readFile(resolve(root, helper))).digest("hex") !== manifest.sha256) {
+    throw new Error("The packaged voice-shortcut helper digest does not match.");
   }
   return helper;
 }

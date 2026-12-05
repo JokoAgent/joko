@@ -96,6 +96,8 @@ internal static class JokoFunctionKeyListener
         {
             if (targetPress == TargetPress.Idle)
             {
+                ModifiersDown.RemoveWhere(key => !IsKeyDown(key));
+                OtherKeysDown.RemoveWhere(key => !IsKeyDown(key));
                 if (ModifiersDown.Count == 0 && OtherKeysDown.Count == 0)
                 {
                     targetPress = TargetPress.Active;

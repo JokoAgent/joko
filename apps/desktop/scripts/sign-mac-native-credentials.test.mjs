@@ -76,7 +76,7 @@ test("an invalid exact helper identity blocks the outer seal", async () => {
 });
 
 test("every signed helper owner is audited before the configured signer may mutate files", async () => {
-  for (const kind of ["gamepad", "menuBar", "frontmost", "trackpad"]) {
+  for (const kind of ["gamepad", "menuBar", "frontmost", "trackpad", "voiceShortcut"]) {
     const fixture = await create();
     try {
       const artifact = fixture.simple.find(item => item.kind === kind);

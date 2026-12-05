@@ -13,6 +13,13 @@ export interface NativeHelperModuleOptions {
 }
 
 export function loadHashedNativeHelper(options: NativeHelperModuleOptions, helper: string, maximumBytes: number): unknown {
+  const helperPath = resolveHashedNativeHelper(options, helper, maximumBytes);
+  if (helperPath === undefined) return undefined;
+  try { return (options.loadNative ?? require)(helperPath); }
+  catch { return undefined; }
+}
+
+export function resolveHashedNativeHelper(options: NativeHelperModuleOptions, helper: string, maximumBytes: number): string | undefined {
   try {
     const directory = resolve(options.directory);
     const root = lstatSync(directory);
@@ -29,7 +36,7 @@ export function loadHashedNativeHelper(options: NativeHelperModuleOptions, helpe
     const helperPath = resolve(directory, helper);
     if (!regularFile(helperPath, maximumBytes)) return undefined;
     if (createHash("sha256").update(readFileSync(helperPath)).digest("hex") !== manifest.sha256) return undefined;
-    return (options.loadNative ?? require)(helperPath);
+    return helperPath;
   } catch {
     return undefined;
   }
