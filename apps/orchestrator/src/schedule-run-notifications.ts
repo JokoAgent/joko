@@ -119,10 +119,10 @@ export class ScheduleRunNotificationController {
     const queue = this.#store.findQueueItemByRunId(input.sessionId, proof.runId);
     const attempt = this.#store.getAttempt(proof.attemptId).descriptor;
     const schedule = this.#findScheduleForRun(proof.runId, input.targetId, session.id);
-    const sending = run?.state === "queued" && run.activeAttemptId === undefined && queue?.state === "dispatching";
+    const sending = run?.state === "queued" && queue?.state === "dispatching";
     if (session.targetId !== input.targetId || session.binding.generation !== input.generation || session.archived || session.deletedAt !== undefined
       || !target.descriptor.trusted || isTargetDeleted(target) || run?.sessionId !== session.id || run.source !== "schedule"
-      || (!sending && (!["running", "waiting", "retrying"].includes(run.state) || run.activeAttemptId !== proof.attemptId))
+      || run.activeAttemptId !== proof.attemptId || (!sending && !["running", "waiting", "retrying"].includes(run.state))
       || queue?.id !== proof.id || queue.attemptId !== proof.attemptId || !["dispatching", "backend_accepted"].includes(queue.state)
       || attempt.runId !== proof.runId || attempt.generation !== input.generation || attempt.endedAt !== undefined
       || attempt.backendInstanceGeneration !== this.#store.getBackend(session.backendId).descriptor.instanceGeneration
