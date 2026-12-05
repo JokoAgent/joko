@@ -92,6 +92,41 @@ function probeFixture() {
   vi.spyOn(pool, "directory").mockImplementation(async id => id === "default" ? undefined : id);
   return { pool, request, store, backendId, close: async () => { await pool.close(); store.close(); } };
 }
+
+it("keeps a shared account probe running when either observer cancels", async () => {
+  const { pool, request, close } = probeFixture();
+  const original = new AbortController(), second = new AbortController(), surviving = new AbortController();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  request.mockImplementation(async (method, _params, signal) => {
+    if (method !== "accountStatus") return quota;
+    await gate;
+    signal.throwIfAborted();
+    return status("Original");
+  });
+  const start = () => expect(request.mock.calls.filter(([method]) => method === "accountStatus")).toHaveLength(1);
+  const one = expect(pool.observe("default", true, undefined, original.signal)).rejects.toMatchObject({ name: "AbortError" });
+  try {
+    await vi.waitFor(start);
+    const two = expect(pool.observe("default", true, undefined, second.signal)).rejects.toMatchObject({ name: "AbortError" });
+    const pending = pool.observe("default", false, undefined, surviving.signal);
+    second.abort(); original.abort();
+    await Promise.all([one, two]);
+    release();
+    await expect(pending).resolves.toMatchObject({ status: { identity: "Original" } });
+    start();
+  } finally { release(); await close(); }
+});
+
+it("refuses a paused pinned account before starting its worker probe", async () => {
+  const { pool, store, backendId, request, close } = probeFixture();
+  try {
+    pool.save([{ id: "default", paused: true }]);
+    store.setSetting("session", "pinned-task", "plugin-acp.account-binding.v1", { backendId, accountId: "default", providerId: backendId });
+    await expect(pool.acquire("pinned-task", "alpha", true, new AbortController().signal)).rejects.toBeInstanceOf(EngineAccountUnavailable);
+    expect(request).not.toHaveBeenCalled();
+  } finally { await close(); }
+});
 const status = (name: string) => ({ state: "signed-in", identity: { name }, fingerprint: name });
 const quota = { updatedAt: 123000, windows: [{ label: "Plan", remainingPercent: 43 }] };
 
