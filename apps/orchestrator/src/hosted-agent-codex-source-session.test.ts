@@ -20,6 +20,7 @@ import { HostedAgentPoller } from "./hosted-agent-poller.js";
 import { createHostedAgentConnectService } from "./hosted-agent-connect-service.js";
 import { createHostedAgentSourceController } from "./hosted-agent-source-controller.js";
 import { createHostedAgentCodexAdapter } from "./hosted-agent-codex-factory.js";
+import * as codexMapping from "./hosted-agent-codex-mapping.js";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { SessionHost } from "./session-host.js";
@@ -122,6 +123,7 @@ describe.skipIf(!binary)("Codex native Source product Session", () => {
           readBlob: async blob => (await sourceArtifacts.readBlob(blob)).data,
           readPolicy: context => ({ revision: "source-policy", permissionMode: "bypassPermissions", planMode: false, approvedRoots: context.extraDirectories ?? [], confirmCredentials: true }) }) }; } });
     const registry = new BackendInstanceRegistry(sourceStore);
+    const mapParameters = vi.spyOn(codexMapping, "mapExecServerParams");
     let host: SessionHost | undefined;
     try {
       await registry.provision([{ instanceId: sourceId, adapterKind: "hosted", displayName: descriptor.displayName, create: () => adapter }]);
@@ -161,7 +163,13 @@ describe.skipIf(!binary)("Codex native Source product Session", () => {
       expect(networkAuthorization).toBe("Bearer model-node-private-key");
       const commandOutput = (requests[1]!["input"] as Record<string, unknown>[]).find(item =>
         item["type"] === "function_call_output" && item["call_id"] === "source-tool-call");
-      expect(commandOutput).toMatchObject({ output: expect.stringContaining("Process exited with code 0") });
+      const nativeStart = mapParameters.mock.calls.findIndex(([, , method]) => method === "process/start");
+      expect(nativeStart).toBeGreaterThanOrEqual(0);
+      const request = mapParameters.mock.calls[nativeStart]![0] as { argv?: string[] };
+      const mapped = mapParameters.mock.results[nativeStart]?.value as { argv?: string[] } | undefined;
+      expect(commandOutput, JSON.stringify({ originalArgv: request.argv, sourceArgv: mapped?.argv })).toMatchObject({
+        output: expect.stringContaining("Process exited with code 0")
+      });
       expect(commandOutput!["output"]).toContain("ORIGINAL CODEX EXTRA DIRECTORY");
       expect(captureNativeAuthentication).not.toHaveBeenCalled();
       await expect(readFile(join(nativeHome, "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -188,6 +196,7 @@ describe.skipIf(!binary)("Codex native Source product Session", () => {
       expect(requests).toHaveLength(withMcpTools ? 3 : 2);
       await host.dispose(); host = undefined; expect(slots.summary().total).toBe(0);
     } finally {
+      mapParameters.mockRestore();
       await host?.dispose(); await adapter.dispose(); await poller.close(); await nativeHost.dispose(); await sourceMcp?.close(); await sourceRouter.dispose(); gate.close(); sourceStore.close(); nativeStore.close();
       model.closeAllConnections(); await new Promise<void>(closed => model.close(() => closed()));
       if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe native Source cleanup.");
