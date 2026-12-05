@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 import type { ProjectSkillCandidate } from "@joko/adapter-pi";
@@ -635,6 +635,8 @@ const MAXIMUM_MARKET_DIFF_TEXT_BYTES = 2 * 1024 * 1024;
 const MAXIMUM_MARKET_UNIFIED_DIFF_BYTES = 2 * 1024 * 1024;
 const RESOURCE_GENERATIONS_DIRECTORY = ".generations";
 const RESOURCE_GENERATION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const RESOURCE_OWNER_PATTERN = /^[A-Za-z0-9._-]{1,96}-[a-f0-9]{12}$/u;
+const MANAGED_RESOURCE_GROUPS = ["extensions", "skills", "prompts", "themes", "packages"] as const;
 const PROJECT_SKILL_TRANSACTION_JOURNALS_DIRECTORY = ".skill-transactions";
 const PROJECT_MARKET_SKILL_TRANSACTION_JOURNALS_DIRECTORY = ".skill-market-transactions";
 const PROJECT_SKILL_TRANSACTION_DIRECTORY = ".joko-skill-transactions";
@@ -728,8 +730,9 @@ export class PiResourceManager {
     if (this.#initialized) return;
     await mkdir(this.#managedRoot, { recursive: true, mode: 0o700 });
     await assertCanonicalDirectory(this.#managedRoot, "Managed resource root");
-    await Promise.all(["extensions", "skills", "prompts", "themes", "packages", ".staging", PROJECT_SKILL_TRANSACTION_JOURNALS_DIRECTORY, PROJECT_MARKET_SKILL_TRANSACTION_JOURNALS_DIRECTORY].map((name) => mkdir(join(this.#managedRoot, name), { recursive: true, mode: 0o700 })));
-    for (const name of ["extensions", "skills", "prompts", "themes", "packages", ".staging", PROJECT_SKILL_TRANSACTION_JOURNALS_DIRECTORY, PROJECT_MARKET_SKILL_TRANSACTION_JOURNALS_DIRECTORY]) {
+    const managedDirectories = [...MANAGED_RESOURCE_GROUPS, ".staging", PROJECT_SKILL_TRANSACTION_JOURNALS_DIRECTORY, PROJECT_MARKET_SKILL_TRANSACTION_JOURNALS_DIRECTORY];
+    await Promise.all(managedDirectories.map((name) => mkdir(join(this.#managedRoot, name), { recursive: true, mode: 0o700 })));
+    for (const name of managedDirectories) {
       await assertContainedRegularDirectory(this.#managedRoot, join(this.#managedRoot, name), `Managed resource ${name} directory`);
     }
     const setting = this.#store.findSetting<StoredResourceCatalog>("service", this.#scopeId, "pi_resource_catalog");
@@ -1190,7 +1193,7 @@ export class PiResourceManager {
         }
       }
       await rm(recoveryDestination, { recursive: true, force: true }).catch(() => undefined);
-      if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true }).catch(() => undefined);
+      await removeEmptyDirectory(transactionRoot).catch(() => undefined);
       throw error;
     }
   }
@@ -1288,12 +1291,8 @@ export class PiResourceManager {
     const source = normalizePiPackageSource(input.source);
     if (source.kind !== "local") throw new Error("Direct resources require a local acquisition source.");
     if (input.importedSkill) validateImportedSkillResource(input);
-    const inspection = await inspectResourceForKind(input.kind, source.path, input.importedSkill ? 524_288 : this.#maximumFiles, this.#maximumBytes);
-    const runtimeVersion = this.#runtimeVersion(input.backendId);
-    const compatibility = await inspectPiResourceCompatibility(input.kind, inspection.canonicalPath, {
-      ...(runtimeVersion === undefined ? {} : { currentRuntimeVersion: runtimeVersion }),
-      contentFingerprint: inspection.revision
-    });
+    const { inspection, compatibility } = await this.#inspectStableLocalResource(input.backendId, input.kind, source.path,
+      input.importedSkill ? 524_288 : this.#maximumFiles);
     let workspaceRoot: string | undefined;
     if (input.scope === "project") {
       if (input.workspaceRoot === undefined) throw new Error("Project resources require a workspace root.");
@@ -1313,6 +1312,20 @@ export class PiResourceManager {
 
   async discover(input: DiscoverPiResourceInput): Promise<PiResourceDescriptor> {
     return this.#completePreparedStandalone(await this.prepareDiscover(input));
+  }
+
+  async #inspectStableLocalResource(backendId: string, kind: PiResourceKind, path: string, maximumFiles: number) {
+    const inspection = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes);
+    const runtimeVersion = this.#runtimeVersion(backendId);
+    const compatibility = await inspectPiResourceCompatibility(kind, inspection.canonicalPath, {
+      ...(runtimeVersion === undefined ? {} : { currentRuntimeVersion: runtimeVersion }),
+      contentFingerprint: inspection.revision
+    });
+    const verified = await inspectResourceForKind(kind, path, maximumFiles, this.#maximumBytes);
+    if (!samePath(inspection.canonicalPath, verified.canonicalPath) || inspection.revision !== verified.revision) {
+      throw new Error("Resource changed during compatibility inspection. Discover its current content again.");
+    }
+    return { inspection, compatibility };
   }
 
   /** Register a typed package intent without touching network or executing package code. */
@@ -2090,7 +2103,7 @@ export class PiResourceManager {
         }
       }
       await rm(stage, { recursive: true, force: true }).catch(() => undefined);
-      if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true }).catch(() => undefined);
+      await removeEmptyDirectory(transactionRoot).catch(() => undefined);
       throw error;
     }
   }
@@ -2119,15 +2132,10 @@ export class PiResourceManager {
 
     // Inspect and classify every candidate before creating the batch. An
     // unsafe or incompatible candidate therefore prevents every catalog write.
-    const runtimeVersion = this.#runtimeVersion(backendId);
     const inspected = await Promise.all(candidates.map(async (candidate) => {
       const owned = [...this.#records.values()].find(record => record.canonicalPath && samePath(record.canonicalPath, candidate.sourcePath));
-      const inspection = await inspectResourceForKind(candidate.kind, candidate.sourcePath, owned ? this.#filesFor(owned) : this.#maximumFiles, this.#maximumBytes);
-      const compatibility = await inspectPiResourceCompatibility(candidate.kind, inspection.canonicalPath, {
-        ...(runtimeVersion === undefined ? {} : { currentRuntimeVersion: runtimeVersion }),
-        contentFingerprint: inspection.revision
-      });
-      return { candidate, inspection, compatibility };
+      return { candidate, ...await this.#inspectStableLocalResource(backendId, candidate.kind, candidate.sourcePath,
+        owned ? this.#filesFor(owned) : this.#maximumFiles) };
     }));
     // Filesystem traversal yields. Revalidate durable ownership, trust and the
     // exact workspace root before deriving a catalog plan from those bytes.
@@ -2315,11 +2323,10 @@ export class PiResourceManager {
       : input.requestedVersion !== undefined
         ? piPackageSourceWithVersion(current.source, input.requestedVersion)
         : pendingUpdate?.source ?? current.source;
-    let inspection: ResourceInspection | undefined;
-    if (requestedSource.kind === "local") {
-      inspection = await inspectResourceForKind(current.kind, requestedSource.path, this.#filesFor(current), this.#maximumBytes);
-      if (current.workspaceRoot !== undefined) assertWithin(current.workspaceRoot, inspection.canonicalPath, "Project resource");
-    }
+    const reviewed = requestedSource.kind === "local"
+      ? await this.#inspectStableLocalResource(current.backendId, current.kind, requestedSource.path, this.#filesFor(current)) : undefined;
+    const inspection = reviewed?.inspection, compatibility = reviewed?.compatibility;
+    if (inspection !== undefined && current.workspaceRoot !== undefined) assertWithin(current.workspaceRoot, inspection.canonicalPath, "Project resource");
     const requestedIdentity = current.kind === "package"
       ? piPackageSourceIdentity(requestedSource)
       : `${current.kind}:${pathIdentity(inspection!.canonicalPath)}`;
@@ -2330,14 +2337,6 @@ export class PiResourceManager {
     if (pendingUpdate !== undefined && requestedRevision !== pendingUpdate.discoveredRevision) {
       throw new Error("Resource changed after update discovery and must be discovered again.");
     }
-    const compatibility = inspection === undefined
-      ? undefined
-      : await inspectPiResourceCompatibility(current.kind, inspection.canonicalPath, {
-          ...(this.#runtimeVersion(current.backendId) === undefined
-            ? {}
-            : { currentRuntimeVersion: this.#runtimeVersion(current.backendId)! }),
-          contentFingerprint: inspection.revision
-        });
     const {
       canonicalPath: _canonicalPath,
       extensionApprovedRevision: _extensionApprovedRevision,
@@ -3039,7 +3038,7 @@ export class PiResourceManager {
         await assertContainedRegularDirectory(journal.workspaceRoot, transactionRoot, "Personal Skill transaction directory");
         await removeOwnedPath(transactionRoot, stage, "Personal Skill creation stage");
       }
-      if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+      await removeEmptyDirectory(transactionRoot);
       await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
       return;
     }
@@ -3071,7 +3070,7 @@ export class PiResourceManager {
     }
     if (receipt ?? committedCurrent) await this.#finalizeProjectSkillTransaction(transactionRoot, journal);
     else await this.#rollbackProjectSkillTransaction(transactionRoot, journal);
-    if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+    await removeEmptyDirectory(transactionRoot);
     await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
   }
 
@@ -3317,7 +3316,7 @@ export class PiResourceManager {
     }
     if (receipt ?? committedCurrent) await this.#finalizeProjectMarketSkillTransaction(transactionRoot, journal);
     else await this.#rollbackProjectMarketSkillTransaction(transactionRoot, journal);
-    if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true });
+    await removeEmptyDirectory(transactionRoot);
     await this.#clearProjectSkillJournal(journalsRoot, journalPath, journal, receipt);
   }
 
@@ -3374,6 +3373,26 @@ export class PiResourceManager {
 
   async #recoverOrphanedFilesystemState(): Promise<boolean> {
     await this.#clearWorkingDirectory(join(this.#managedRoot, ".staging"));
+    const knownOwners = new Set([...this.#records.values()].map(record => pathIdentity(resourceOwnerPath(this.#managedRoot, record))));
+    for (const group of MANAGED_RESOURCE_GROUPS) {
+      const directory = join(this.#managedRoot, group);
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        const owner = join(directory, entry.name);
+        if (!entry.isDirectory() || !RESOURCE_OWNER_PATTERN.test(entry.name) || knownOwners.has(pathIdentity(owner))) continue;
+        await assertContainedRegularDirectory(this.#managedRoot, owner, "Uncommitted resource owner directory");
+        const ownedEntries = await readdir(owner, { withFileTypes: true });
+        if (ownedEntries.some(item => item.name !== RESOURCE_GENERATIONS_DIRECTORY || !item.isDirectory())) continue;
+        if (ownedEntries.length === 1) {
+          const generations = join(owner, RESOURCE_GENERATIONS_DIRECTORY);
+          await assertContainedRegularDirectory(this.#managedRoot, generations, "Uncommitted resource generations directory");
+          const candidates = await readdir(generations, { withFileTypes: true });
+          if (candidates.some(candidate => !candidate.isDirectory() || !RESOURCE_GENERATION_PATTERN.test(candidate.name))) continue;
+          for (const candidate of candidates) await removeOwnedPath(this.#managedRoot, join(generations, candidate.name), "Uncommitted resource generation");
+          await removeEmptyDirectory(generations);
+        }
+        await removeEmptyDirectory(owner);
+      }
+    }
     let changed = false;
     for (const [id, stored] of this.#records) {
       let record = stored;
@@ -3537,12 +3556,8 @@ export class PiResourceManager {
   async #pruneResourceOwner(record: StoredResource): Promise<void> {
     const owner = resourceOwnerPath(this.#managedRoot, record);
     const generations = join(owner, RESOURCE_GENERATIONS_DIRECTORY);
-    if (await directoryIsEmpty(generations)) {
-      await removeOwnedPath(this.#managedRoot, generations, "Empty resource generations directory");
-    }
-    if (await directoryIsEmpty(owner)) {
-      await removeOwnedPath(this.#managedRoot, owner, "Empty resource owner directory");
-    }
+    await removeEmptyDirectory(generations);
+    await removeEmptyDirectory(owner);
   }
 
   async #inspectExtensionSourcePackage(
@@ -4025,7 +4040,7 @@ export class PiResourceManager {
         }
       }
       await rm(stage, { recursive: true, force: true }).catch(() => undefined);
-      if (await directoryIsEmpty(transactionRoot)) await rm(transactionRoot, { recursive: true, force: true }).catch(() => undefined);
+      await removeEmptyDirectory(transactionRoot).catch(() => undefined);
       throw error;
     }
   }
@@ -5984,11 +5999,12 @@ async function removeOwnedPath(root: string, path: string, label: string): Promi
   await rm(path, { recursive: info.isDirectory(), force: true });
 }
 
-async function directoryIsEmpty(path: string): Promise<boolean> {
-  const info = await optionalLstat(path);
-  if (info === undefined) return false;
-  if (!info.isDirectory() || info.isSymbolicLink()) return false;
-  return (await readdir(path)).length === 0;
+async function removeEmptyDirectory(path: string): Promise<void> {
+  try { await rmdir(path); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  }
 }
 
 interface ProjectResourceCandidate {

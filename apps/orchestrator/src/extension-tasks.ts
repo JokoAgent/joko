@@ -9,7 +9,7 @@ import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
-import type { NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest } from "@joko/core";
+import type { NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, TargetDescriptor } from "@joko/core";
 import { classifyToolCall, evaluateOrderedPolicyRules, isInternalContinuation, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 import { policySnapshotFor } from "./policy-settings.js";
@@ -72,6 +72,10 @@ function taskScope(session: StoredSession): string {
   return hash([task.targetId, task.worktree, task.binding, task.backendId, task.providerId, task.modelId, task.effort, task.fastMode, task.permissionMode, task.planMode, task.archived, task.deletedAt]);
 }
 const teamScope = (session: StoredSession): string => hash([session.descriptor.targetId, session.descriptor.worktree?.path]);
+const withinTeamRoot = (root: string, directory: string): boolean => {
+  const child = relative(root, directory);
+  return !isAbsolute(child) && child !== ".." && !child.startsWith(`..${sep}`);
+};
 const directoryPreference = (preferences: ExtensionTaskPreferences | undefined): string => hash(preferences?.targetId ?? null);
 const permissionAllowed = (actual: string, configured: string): boolean => {
   const rank = (mode: string) => mode === "ask" ? 1 : mode === "acceptEdits" ? 2 : mode === "auto" ? 3 : -1;
@@ -551,32 +555,73 @@ export class ExtensionTasks {
           if (prior) { if (prior.fingerprint !== fingerprint) failure("IDEMPOTENCY_CONFLICT", "The registered team plan is immutable."); return { ok: true }; }
           if (this.options.store.listRuns({ sessionId: task.descriptor.id, limit: 1 }).length || goal && teams.getTree(goal.id).workers.length) failure("TASK_BUSY", "Register the team plan before first dispatch or worker creation.");
           const scope = teamScope(task), preferences = this.preferences(owner.extensionId).config, preferenceStamp = directoryPreference(preferences);
+          if (task.descriptor.permissionMode !== "auto" || preferences.permissionMode !== "auto" || task.descriptor.planMode) {
+            failure("PERMISSION_DENIED", "Task teams require explicitly approved Auto permission.");
+          }
+          const taskAuthority = taskScope(task);
           const primary = this.#target(task.descriptor.targetId), approved = preferences.targetId ? this.#target(preferences.targetId) : undefined;
-          const root = await realpath(task.descriptor.worktree?.path ?? primary.descriptor.workspaceRoot);
+          const primaryPath = task.descriptor.worktree?.path ?? primary.descriptor.workspaceRoot;
+          const root = await realpath(primaryPath);
           const extra = approved ? await realpath(approved.descriptor.workspaceRoot) : undefined;
           const directories: DirectoryApproval[] = [{ targetId: primary.descriptor.id, revision: primary.revision.toString(), root },
             ...(approved && extra ? [{ targetId: approved.descriptor.id, revision: approved.revision.toString(), root: extra }] : [])];
-          const current = () => { this.#assert(owner); if (teamScope(this.#own(owner, task.descriptor.id)) !== scope || directoryPreference(this.preferences(owner.extensionId).config) !== preferenceStamp
-            || directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision)) failure("STALE_REVISION", "Task team directory approval changed."); };
-          const items: TeamPlan["items"][number][] = [];
-          for (const raw of value.items as unknown[]) {
+          const current = () => {
+            this.#assert(owner);
+            const latest = this.preferences(owner.extensionId).config;
+            if (taskScope(this.#own(owner, task.descriptor.id)) !== taskAuthority || latest.permissionMode !== "auto"
+              || directoryPreference(latest) !== preferenceStamp || realpathSync(primaryPath) !== root
+              || (approved && realpathSync(approved.descriptor.workspaceRoot) !== extra)
+              || directories.some(directory => this.#target(directory.targetId).revision.toString() !== directory.revision)) {
+              failure("STALE_REVISION", "Task team directory approval changed.");
+            }
+          };
+          const candidates = (value.items as unknown[]).map(raw => {
             const item = record(raw); exact(item, ["label", "workingDir", "route", "task"]);
-            const route = this.#route(item.route), directory = await realpath(text(item.workingDir, 32_768));
-            const child = relative(root, directory);
-            if (directory !== extra && (isAbsolute(child) || child === ".." || child.startsWith(`..${sep}`))) failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
+            const requested = text(item.workingDir, 32_768);
+            if (!isAbsolute(requested) || (!withinTeamRoot(primaryPath, requested) && !withinTeamRoot(root, requested)
+              && !(approved && relative(approved.descriptor.workspaceRoot, requested) === "")
+              && !(extra && relative(extra, requested) === ""))) {
+              failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
+            }
+            return { requested, route: this.#route(item.route), label: text(item.label, 64), task: text(item.task, 8000) };
+          });
+          if (new Set(candidates.map(item => item.label)).size !== candidates.length) failure("INVALID_REQUEST", "Worker labels must be unique.");
+          const staged: Array<{ readonly candidate: typeof candidates[number]; readonly target: TargetDescriptor;
+            readonly generation: number; readonly dev: number; readonly ino: number }> = [];
+          for (const candidate of candidates) {
+            const { requested, route } = candidate;
             current();
+            const directory = await realpath(requested);
+            if (directory !== extra && !withinTeamRoot(root, directory)) failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
+            const identity = await lstat(directory);
+            if (!identity.isDirectory()) failure("PERMISSION_DENIED", "The worker directory was not approved for this plugin task.");
             const targetId = `extension-team-target-${hash([owner.installation, directory, route.backendId])}`;
-            if (!this.options.store.listTargets().some(target => target.descriptor.id === targetId)) await this.options.host.registerTarget({ id: targetId, backendId: route.backendId, workspaceRoot: directory, displayName: task.descriptor.title, managed: false, trusted: true });
-            current(); const target = this.#target(targetId, route.backendId);
-            if (target.descriptor.workspaceRoot !== directory) failure("PERMISSION_DENIED", "The worker target directory changed.");
-            items.push({ label: text(item.label, 64), targetId, targetRevision: target.revision.toString(), route, task: text(item.task, 8000) });
+            const target = { id: targetId, backendId: route.backendId, workspaceRoot: directory, displayName: task.descriptor.title, managed: false, trusted: true };
+            const generation = this.options.store.getBackend(route.backendId).descriptor.instanceGeneration;
+            await this.options.host.validateTarget(target, current);
+            staged.push({ candidate, target, generation, dev: identity.dev, ino: identity.ino });
           }
-          if (new Set(items.map(item => item.label)).size !== items.length) failure("INVALID_REQUEST", "Worker labels must be unique.");
-          current();
-          if (this.options.store.listRuns({ sessionId: task.descriptor.id, limit: 1 }).length || goal && teams.getTree(goal.id).workers.length) failure("TASK_BUSY", "The task started while its team plan was being registered.");
-          const coordinatorRoute = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode });
-          const plan: TeamPlan = { concurrency: Number(value.concurrency), task: text(value.task, 8000), items, scope, preferences: preferenceStamp, directories, coordinatorRoute };
-          this.options.store.setSetting("service", PLANS, task.descriptor.id, { version: 1, fingerprint, plan }); return { ok: true };
+          return this.options.store.transaction(store => {
+            current();
+            const latestGoal = store.findActiveCollaborationGoalByLeadSession(task.descriptor.id);
+            if (store.listRuns({ sessionId: task.descriptor.id, limit: 1 }).length || latestGoal && teams.getTree(latestGoal.id).workers.length) failure("TASK_BUSY", "The task started while its team plan was being registered.");
+            const registered = new Map(store.listTargets().map(target => [target.descriptor.id, target]));
+            const items = staged.map(({ candidate, target, generation, dev, ino }) => {
+              const identity = lstatSync(target.workspaceRoot);
+              if (!identity.isDirectory() || identity.dev !== dev || identity.ino !== ino
+                || realpathSync(candidate.requested) !== target.workspaceRoot || realpathSync(target.workspaceRoot) !== target.workspaceRoot
+                || store.getBackend(target.backendId).descriptor.instanceGeneration !== generation) failure("STALE_REVISION", "The worker target directory changed.");
+              const route = this.#route(candidate.route);
+              const existing = registered.get(target.id);
+              const adopted = existing ? this.#target(target.id, target.backendId) : store.upsertTarget(target);
+              if (adopted.descriptor.workspaceRoot !== target.workspaceRoot) failure("PERMISSION_DENIED", "The worker target directory changed.");
+              registered.set(target.id, adopted);
+              return { label: candidate.label, targetId: target.id, targetRevision: adopted.revision.toString(), route, task: candidate.task };
+            });
+            const coordinatorRoute = this.#route({ backendId: task.descriptor.backendId, providerId: task.descriptor.providerId, modelId: task.descriptor.modelId, effort: task.descriptor.effort, fastMode: task.descriptor.fastMode });
+            const plan: TeamPlan = { concurrency: Number(value.concurrency), task: text(value.task, 8000), items, scope, preferences: preferenceStamp, directories, coordinatorRoute };
+            store.setSetting("service", PLANS, task.descriptor.id, { version: 1, fingerprint, plan }); return { ok: true };
+          });
         }
         if (kind === "getTeam") {
           if (!goal) return { team: null };

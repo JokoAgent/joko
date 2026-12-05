@@ -172,9 +172,14 @@ function sanitizeCss(css: string, opts: CssOpts): string {
   // 正当理由用转义,整段拒绝(与 @import 同款处理)。
   if (out.includes('\\')) return '';
   if (/@import/i.test(out) || /expression\s*\(/i.test(out)) return '';
-  out = out.replace(/url\s*\(\s*(['"]?)([^)'"]*)\1\s*\)/gi, (_m, _q: string, inner: string) =>
-    CSS_URL_ALLOWED_RE.test(inner.trim()) ? `url("${inner.trim()}")` : 'none',
-  );
+  if (/\b(?:image-set|image|src|cross-fade)\s*\(/iu.test(out)) return '';
+  out = out.replace(/\burl\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]*))\s*\)/giu,
+    (_match, doubleQuoted: string | undefined, singleQuoted: string | undefined, unquoted: string | undefined) => {
+      const uri = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').trim();
+      return CSS_URL_ALLOWED_RE.test(uri) ? `url("${uri}")` : 'none';
+    });
+  const outsideMediaUrls = out.replace(/url\("([^"]+)"\)/giu, (match: string, uri: string) => CSS_URL_ALLOWED_RE.test(uri) ? '' : match);
+  if (/\burl\s*\(/iu.test(outsideMediaUrls)) return '';
   if (opts.keepAnimations) {
     // 动画版:插件自绘动画放行,但 keyframes 体内只许 transform/opacity
     // (合成器白名单,违规整卡回退静态版)。本版本只随推送给活卡,不落库。
@@ -196,6 +201,7 @@ function sanitizeCss(css: string, opts: CssOpts): string {
   // 容 -webkit- 等厂商前缀:`-webkit-animation` 是 Blink 认的别名,不带前缀
   // 匹配会整体漏过。
   out = out.replace(/(^|[;{])\s*(?:-[a-z]+-)?animation[a-z-]*\s*:[^;}]*/gi, '$1');
+  if (/@[-a-z]*keyframes|(?:^|[^-\w])(?:-[a-z]+-)?animation[-a-z]*\s*:/iu.test(out)) return '';
   return out;
 }
 

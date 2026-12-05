@@ -25765,9 +25765,10 @@ async function adoptExtensionPackageEffectOperation(
     return presented(execution);
   } finally {
     try {
-      await libraryAuthorityLease?.release();
+      if (prepared !== undefined) await dependencies.piResources!.discardPreparedMutation(prepared);
     } finally {
-      lease?.release();
+      try { await libraryAuthorityLease?.release(); }
+      finally { lease?.release(); }
     }
   }
 }
@@ -25915,13 +25916,16 @@ async function preparedResourceEffectOperation(
     }
     return presented(execution);
   } finally {
-    await libraryAuthorityLease?.release(committed
-      ? {
-          orphaned: options.extensionLibraryAuthorityChange === "orphan"
-            ? libraryAuthorityChanges?.map((change) => ({ extensionId: change.extensionId, name: change.name })) ?? []
-            : []
-        }
-      : undefined);
+    try { if (prepared !== undefined && !committed) await dependencies.piResources!.discardPreparedMutation(prepared); }
+    finally {
+      await libraryAuthorityLease?.release(committed
+        ? {
+            orphaned: options.extensionLibraryAuthorityChange === "orphan"
+              ? libraryAuthorityChanges?.map((change) => ({ extensionId: change.extensionId, name: change.name })) ?? []
+              : []
+          }
+        : undefined);
+    }
   }
 }
 
