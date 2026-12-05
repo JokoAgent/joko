@@ -42,7 +42,7 @@ async function fixture(sideChat = false) {
     setAnswer: (callback: typeof answer) => { answer = callback; }, revoke: () => { current = false; } };
 }
 
-it("searches the original task workspace through Pi's published grep tool", async () => {
+it("keeps Pi grep on the original task workspace", async () => {
   const { task, agent, call } = await fixture();
   await writeFile(join(task, "match.txt"), "a needle in the original workspace\n");
   await writeFile(join(agent, "other.txt"), "a needle in the virtual workspace\n");
@@ -64,6 +64,9 @@ it("authorizes actual protected grep matches before returning them to a shared P
   expect(f.questions.at(-1)).toMatchObject({ title: "Allow credential access" });
   f.setAnswer(async () => ({ kind: "confirmed", confirmed: true }));
   await expect(search()).resolves.toMatchObject({ text: expect.stringContaining(".env:1: needle=fixture") });
+  f.setPolicy({ confirmCredentials: false, planMode: true });
+  await expect(search("*.ts")).resolves.toMatchObject({ text: "example.ts:1: const needle = 1;" });
+  await expect(search()).rejects.toMatchObject({ code: "ACCESS_DENIED" });
 });
 
 it("executes native file operations on the task computer and round-trips projected text without changing binary bytes", async () => {
