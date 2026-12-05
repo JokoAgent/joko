@@ -12,7 +12,7 @@ import { TaskSharingHome, type TaskSharingHomeAuthority } from "./task-sharing-h
 import { createTaskSharingGuestConnectService } from "./task-sharing-connect-service.js";
 import { PartnerIdentityDirectory, type PartnerIdentityProfile } from "./partner-identity-directory.js";
 import { createPartnerIdentityService, createPartnerIdentityGuestService } from "./partner-identity-connect-service.js";
-import type { ConnectionManager } from "./connection-manager.js";
+import { ConnectionManager } from "./connection-manager.js";
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const work of cleanup.splice(0).reverse()) await work(); });
@@ -51,15 +51,30 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
     verify: vi.fn(async (id: string) => { expect(id).toBe("source"); }) };
   const createHome = () => new PartnerIdentityDirectory({ store: homeStore, serverId: "home", origin: "http://127.0.0.1:4328", endpointPublicKey: `ed25519:${"b".repeat(64)}`, vault: homeVault, home,
     partner: () => { throw new Error("No duplicate Partner profile"); }, connect: (_origin, pin) => { expect(pin).toBe(`ed25519:${"a".repeat(64)}`); return remote; } });
-  const links = createHome(); let revoked = false;
-  const connections = { authenticate: vi.fn((header?: string) => { if (revoked || header !== "Bearer local-owner") throw new ConnectError("Owner required", Code.Unauthenticated); return { id: "owner", deviceId: "home-device" }; }),
-    fence: vi.fn(() => { if (revoked) throw new ConnectError("Revoked", Code.PermissionDenied); }), onRevoked: () => () => undefined } as unknown as ConnectionManager;
+  const links = createHome(), connections = new ConnectionManager(homeStore);
+  const challenge = connections.issuePairing("Owner");
+  const paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Owner" });
   const rpc = createClient(contract.PartnerIdentityService, createRouterTransport(router => router.service(contract.PartnerIdentityService, createPartnerIdentityService(links, connections))));
-  const call = { headers: { authorization: "Bearer local-owner" } };
+  const call = { headers: { authorization: `Bearer ${paired.authKey}` } };
   const issue = (operationId = "issue") => directory.issue(create(contract.IssuePartnerIdentityRequestSchema, { operationId, partnerId: profile.id, expectedRevision: profile.revision }));
   return { root, directory, links, createHome, home, homeStore, sourceStore, homeVault, host, remote, guest: remote.client, issue, executed, accept, rpc, call,
-    move: () => { profile = { ...profile, canonicalSessionId: "canonical-two", revision: profile.revision + 1n }; }, offline: () => { available = false; }, revokeOwner: () => { revoked = true; } };
+    move: () => { profile = { ...profile, canonicalSessionId: "canonical-two", revision: profile.revision + 1n }; }, offline: () => { available = false; }, revokeOwner: () => connections.revoke(paired.connection.id) };
 }
+
+it("reports revocation during identity import and keeps the original address book unchanged", async () => {
+  const f = await fixture(), { invitation } = f.issue();
+  let release!: () => void;
+  f.remote.verify.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  const request = f.rpc.importPartnerIdentity({ invitation, alias: "Local name" }, f.call).then(
+    () => undefined, (error: unknown) => error
+  );
+  try {
+    await vi.waitFor(() => expect(release).toBeDefined());
+    f.revokeOwner();
+  } finally { release?.(); }
+  expect(await request).toMatchObject({ code: Code.Unauthenticated });
+  expect(f.links.list().links).toEqual([]);
+});
 
 it("uses the live invitation entrance but keeps imported aliases and sealed task routes on their captured locator", async () => {
   let origin = "http://127.0.0.1:4327";

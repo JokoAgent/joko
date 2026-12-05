@@ -723,6 +723,7 @@ jobs:
           src/model-favorite-settings.test.ts src/credential-manager.test.ts src/pi-provider-auth-supervisor.test.ts src/provider-account-usage.test.ts
           src/mcp-apps/interop.test.ts src/android-automation-settings.test.ts
           src/partner-autonomy.test.ts src/partner-messaging.test.ts src/partner-network-plan-runtime.test.ts src/partner-network-runtime.test.ts src/partner-group-workspaces.test.ts
+          src/partner-identity-directory.test.ts src/extension-form-host.test.ts
           src/partner-manager.test.ts src/partner-group-runtime.test.ts src/partner-home-owner.test.ts src/partner-home-runtime.test.ts
           src/partner-working-status.test.ts src/partner-routine-manager.test.ts src/partner-session-tasks.test.ts
           src/objective-manager.test.ts src/objective-connect-service.test.ts src/personal-development-coordinator.test.ts

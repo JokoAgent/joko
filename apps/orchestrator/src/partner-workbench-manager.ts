@@ -171,6 +171,7 @@ export class PartnerWorkbenchManager {
     readonly sessionTasks?: () => PartnerSessionTaskManager | undefined;
     readonly routines?: () => Pick<PartnerRoutineManager, "list" | "history" | "nextRunAt"> | undefined;
     readonly pullRequestProviders?: (authorization: CodeHostSessionAuthorizationPort) => readonly CodeHostProvider[];
+    readonly pullRequestCredentialRevision?: () => number;
   }) {
     this.#partners = options.partners;
     this.#partnerStore = options.partnerStore;
@@ -179,7 +180,7 @@ export class PartnerWorkbenchManager {
     this.#workspaces = options.workspaces;
     this.#briefs = options.briefs;
     this.#now = options.now ?? Date.now;
-    this.#pullRequests = new PartnerWorkbenchPullRequests(options.pullRequestProviders ?? (() => []), this.#now);
+    this.#pullRequests = new PartnerWorkbenchPullRequests(options.pullRequestProviders ?? (() => []), this.#now, options.pullRequestCredentialRevision);
     this.#sessionTasks = options.sessionTasks ?? (() => undefined);
     this.#routines = options.routines ?? (() => undefined);
     this.#workbenches = options.workbenches;
@@ -201,11 +202,11 @@ export class PartnerWorkbenchManager {
   }
 
   retirePartner(partnerId: string, targetId: string): void {
-    try { this.#pullRequests.retire(this.#partners.getPartner(partnerId).canonicalSessionId ?? ""); } catch { /* The profile may already be deleted. */ }
+    this.#pullRequests.retireTarget(targetId);
     const grant = this.#grants.get(partnerId);
     if (grant) this.#host.extraDirectories.replaceWorkbenchGrant({ targetId, revision: grant.revision,
       directories: [], current: () => false });
-    this.#grants.delete(partnerId); this.#resolvedGrants.delete(partnerId);
+    this.#grants.delete(partnerId); this.#resolvedGrants.delete(partnerId); this.#sources.delete(partnerId);
     for (const [id, reference] of this.#referenceWorkspaces) {
       if (reference.partnerId === partnerId) { this.#workspaces.unregister(id); this.#referenceWorkspaces.delete(id); }
     }
@@ -954,6 +955,7 @@ export class PartnerWorkbenchManager {
       return reference === undefined ? [] : [[reference.key, reference] as const];
     }));
     const observed = new Map(this.#pullRequests.read(owner.sessionId, {
+      targetId: owner.targetId,
       key: JSON.stringify([owner.partnerId, owner.profileVersion, owner.sessionGeneration, owner.targetId, state.revision.toString()]),
       references: itemReferences,
       assertReference: (reference) => {

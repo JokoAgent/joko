@@ -7,6 +7,7 @@ import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@conn
 import * as contract from "@joko/contracts";
 import { redactSecrets, type SessionDescriptor } from "@joko/core";
 import type { OperationalStore, PartnerStore } from "@joko/store";
+import { ConnectionAuthenticationError } from "./connection-manager.js";
 import type { PartnerManager } from "./partner-manager.js";
 import { fromProtoRevision, toProtoRevision } from "./proto-mapper.js";
 import { type PiResourceDescriptor, type PiResourceManager, type PreparedPiResourceMutation } from "./resource-manager.js";
@@ -174,8 +175,8 @@ export class PartnerSkillsManager {
     }
     scope.assertCurrent(); return entries;
   }
-  async read(partnerId: string, id: string, signal?: AbortSignal) {
-    const scope = this.#capture(partnerId, undefined, false, signal), item = this.#item(scope.owner, id);
+  async read(partnerId: string, id: string, signal?: AbortSignal, assertCaller?: () => void) {
+    const scope = this.#capture(partnerId, undefined, false, signal, assertCaller), item = this.#item(scope.owner, id);
     const file = await this.#file(item, signal); scope.assertCurrent();
     return { owner: scope.owner, skill: detail(item, file, scope.owner.readOnly) };
   }
@@ -315,12 +316,12 @@ export class PartnerSkillsManager {
       finally { await rm(draft, { recursive: true, force: true }); mutationLease.release(); }
     }
   }
-  async update(request: contract.UpdatePartnerSkillRequest, signal?: AbortSignal) {
-    const existing = await this.read(request.partnerId, request.skillId, signal);
+  async update(request: contract.UpdatePartnerSkillRequest, signal?: AbortSignal, assertCaller?: () => void) {
+    const existing = await this.read(request.partnerId, request.skillId, signal, assertCaller);
     if (existing.skill.readOnly) return fail("This skill is read-only.");
     return this.#write(request.partnerId, { id: request.skillId, slug: existing.skill.summary!.slug, name: request.name,
       description: request.description, body: request.body, expectedPartnerRevision: fromProtoRevision(request.expectedPartnerRevision, "expected_partner_revision"),
-      expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"), expectedContentRevision: request.expectedContentRevision }, signal);
+      expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"), expectedContentRevision: request.expectedContentRevision }, signal, assertCaller);
   }
   async remove(request: contract.DeletePartnerSkillRequest, signal?: AbortSignal, assertCaller?: () => void,
     record?: (store: OperationalStore) => void) {
@@ -418,20 +419,32 @@ export class PartnerSkillsToolProvider implements BridgeToolProvider {
 }
 type SkillMethods = Pick<ServiceImpl<typeof contract.PartnerService>, "listPartnerSkills" | "readPartnerSkill" | "updatePartnerSkill" | "deletePartnerSkill">;
 export function createPartnerSkillMethods(manager: PartnerSkillsManager | undefined, authenticate: (context: HandlerContext) => unknown): SkillMethods {
-  const run = async <T>(context: HandlerContext, operation: (manager: PartnerSkillsManager) => Promise<T>): Promise<T> => {
-    authenticate(context); context.signal.throwIfAborted(); if (!manager) throw new ConnectError("Partner skills are unavailable.", Code.Unimplemented);
-    try { return await operation(manager); } catch (error) {
+  const run = async <T>(context: HandlerContext, operation: (manager: PartnerSkillsManager, assertCaller: () => void) => Promise<T>): Promise<T> => {
+    const assertCaller = () => {
+      authenticate(context);
+      if (context.signal.aborted) throw new ConnectError("The skill request was cancelled.", Code.Canceled);
+    };
+    assertCaller();
+    if (!manager) throw new ConnectError("Partner skills are unavailable.", Code.Unimplemented);
+    try {
+      const result = await operation(manager, assertCaller);
+      assertCaller();
+      return result;
+    } catch (error) {
       if (error instanceof ConnectError) throw error;
+      if (error instanceof ConnectionAuthenticationError) {
+        throw new ConnectError("The original connection is missing or was revoked.", Code.Unauthenticated);
+      }
       throw new ConnectError("Skill files could not be read or changed. Refresh before retrying.", Code.Unavailable);
     }
   };
   return {
-    listPartnerSkills: (request, context) => run(context, async owner => {
-      const { nativeFiles: _, ...value } = await owner.list(request.partnerId, request.query, request.offset, request.limit || 20, context.signal);
+    listPartnerSkills: (request, context) => run(context, async (owner, assertCaller) => {
+      const { nativeFiles: _, ...value } = await owner.list(request.partnerId, request.query, request.offset, request.limit || 20, context.signal, assertCaller);
       return create(contract.ListPartnerSkillsResponseSchema, value);
     }),
-    readPartnerSkill: (request, context) => run(context, async owner => create(contract.ReadPartnerSkillResponseSchema, await owner.read(request.partnerId, request.skillId, context.signal))),
-    updatePartnerSkill: (request, context) => run(context, async owner => create(contract.UpdatePartnerSkillResponseSchema, await owner.update(request, context.signal))),
-    deletePartnerSkill: (request, context) => run(context, async owner => create(contract.DeletePartnerSkillResponseSchema, await owner.remove(request, context.signal)))
+    readPartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.ReadPartnerSkillResponseSchema, await owner.read(request.partnerId, request.skillId, context.signal, assertCaller))),
+    updatePartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.UpdatePartnerSkillResponseSchema, await owner.update(request, context.signal, assertCaller))),
+    deletePartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.DeletePartnerSkillResponseSchema, await owner.remove(request, context.signal, assertCaller)))
   };
 }
