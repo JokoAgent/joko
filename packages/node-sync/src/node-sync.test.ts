@@ -258,7 +258,9 @@ describe("authenticated node LAN lifetime", () => {
     const first = identity("first");
     const second = identity("second");
     let accept = false;
-    const sender = transport(port, "voice-dictionary", first, second, () => undefined);
+    let beacons = 0;
+    const sender = transport(port, "voice-dictionary", first, second, () => undefined,
+      { onCandidate: candidate => { if (candidate.nodeId === second.nodeId && candidate.publicKey === second.publicKey) beacons++; } });
     const receiver = transport(port, "voice-dictionary", second, first, () => {
       if (!accept) throw new Error("Controlled receiver failure.");
     });
@@ -266,7 +268,9 @@ describe("authenticated node LAN lifetime", () => {
     await waitUntil(() => sender.onlinePeerIds().includes(second.nodeId));
     const oldPort = sender.candidates()[0]!.port;
     expect(await sender.send(second.nodeId, encryptedFrame(first, second, "voice-dictionary"))).toBe(false);
-    await waitUntil(() => sender.candidates().some((candidate) => candidate.port === oldPort));
+    const lastBeacon = beacons;
+    await waitUntil(() => beacons > lastBeacon);
+    expect(sender.candidates().some((candidate) => candidate.port === oldPort)).toBe(false);
     expect(sender.onlinePeerIds()).toEqual([]);
     accept = true;
     expect(await sender.send(second.nodeId, encryptedFrame(first, second, "voice-dictionary"))).toBe(false);

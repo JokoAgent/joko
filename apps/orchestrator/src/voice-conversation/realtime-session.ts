@@ -25,7 +25,13 @@ export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) =
       // Preserve the 2 MiB WebSocket payload limit across ProxyAgent and ComposedDispatcher.
       Object.defineProperty(observed, "webSocketOptions", { value: webSocket, enumerable: true, configurable: true });
       const socket = new WebSocket(binding.url, { headers: { ...binding.headers }, dispatcher: observed });
-      socket.addEventListener("close", () => { void dispatcher.destroy().catch(() => {}); }, { once: true });
+      const release = () => {
+        signal.removeEventListener("abort", release);
+        socket.removeEventListener("close", release);
+        void dispatcher.destroy().catch(() => undefined);
+      };
+      signal.addEventListener("abort", release, { once: true });
+      socket.addEventListener("close", release, { once: true });
       return socket;
     } catch (error) { void dispatcher.destroy().catch(() => {}); throw error; }
   };
@@ -162,8 +168,13 @@ export class RealtimeVoiceSession {
         };
         socket.addEventListener("open", configure, { once: true });
         socket.addEventListener("close", event => disconnected(![1002, 1003, 1007, 1008, 4001, 4003, 4401, 4403].includes(event.code)), { once: true });
-        // The close event classifies failed connections. The handshake deadline also
-        // retires a connection that reports an error without reaching close.
+        socket.addEventListener("error", () => {
+          if (signal.aborted || this.#wire !== wire) return;
+          if (httpStatus === 401 || httpStatus === 403) { disconnected(false); return; }
+          // A protocol close can follow an error. Give it the chance to classify retirement first.
+          const fallback = setTimeout(() => disconnected(true), 125);
+          signal.addEventListener("abort", () => clearTimeout(fallback), { once: true });
+        }, { once: true });
         socket.addEventListener("message", event => {
           try {
             if (signal.aborted) return;
@@ -259,7 +270,7 @@ export class RealtimeVoiceSession {
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
     if (!error) return false;
-    const now = Date.now();
+    const now = performance.now();
     for (const [responseId, request] of this.#cancelEvents) {
       if (request.expiresAt <= now) { this.#cancelEvents.delete(responseId); continue; }
       if (request.eventId === error.event_id) {
@@ -322,7 +333,6 @@ export class RealtimeVoiceSession {
       if (this.#discardRequested) { this.#discardRequested = false; this.interrupt(); }
     } else if (type === "response.done" && event.response?.id) {
       this.#handoffs?.done(event.response.id, event.response.status === "completed", event.response.output);
-      this.#cancelEvents.delete(event.response.id);
       for (const item of this.#outputs.values()) {
         if (item.response !== event.response.id) continue;
         item.done = true;
@@ -473,7 +483,7 @@ export class RealtimeVoiceSession {
       const eventId = "cancel_" + randomUUID();
       this.#send({ type: "response.cancel", event_id: eventId });
       if (this.#cancelEvents.size >= 16) this.#cancelEvents.delete(this.#cancelEvents.keys().next().value!);
-      this.#cancelEvents.set(this.#response, { eventId, expiresAt: Date.now() + 10_000 });
+      this.#cancelEvents.set(this.#response, { eventId, expiresAt: performance.now() + 10_000 });
       this.#response = undefined;
     }
     let afterPlaying = false;
