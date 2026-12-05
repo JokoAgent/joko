@@ -78,16 +78,18 @@ export class AppDefaultModelCoordinator {
       throw new ConnectError("The default-model UI mirror is invalid.", Code.InvalidArgument);
     }
     const before = this.#mirror?.current;
-    this.#mirror = { owner, ...(current === undefined ? {} : { current }), hidden: new Set(hidden), visible: new Set(visible), tuning: new Map(tuning.map(route => [appDefaultModelRouteId(route), route])) };
+    const next: Mirror = { owner, ...(current === undefined ? {} : { current }), hidden: new Set(hidden), visible: new Set(visible),
+      tuning: new Map(tuning.map(route => [appDefaultModelRouteId(route), route])) };
     const pending = this.#pending;
     if (confirmedRequestId) {
       if (!pending || pending.id !== confirmedRequestId || pending.owner !== owner || !pending.claimed || this.now() >= pending.expiresAt
-        || !sameAppDefaultModelRoute(current, pending.requested) || this.#catalogStamp() !== pending.catalog) throw unavailable();
+        || !sameAppDefaultModelRoute(current, pending.requested) || this.#catalogStamp(next) !== pending.catalog) throw unavailable();
       pending.assertCaller();
-      this.#assertAvailable(pending.requested);
-    } else if (pending && (!sameAppDefaultModelRoute(current, pending.expected) || this.#catalogStamp() !== pending.catalog)) {
+      this.#assertAvailable(pending.requested, next);
+    } else if (pending && (!sameAppDefaultModelRoute(current, pending.expected) || this.#catalogStamp(next) !== pending.catalog)) {
       pending.reject(unavailable());
     }
+    this.#mirror = next;
     if (current !== undefined && !sameAppDefaultModelRoute(before, current)) {
       this.#changed = this.#changed.catch(() => undefined).then(() => this.onChanged(current));
       void this.#changed.catch(() => undefined);
@@ -103,20 +105,19 @@ export class AppDefaultModelCoordinator {
   current(): AppDefaultModelRouteValue | undefined {
     try { this.#mirror?.owner.assertCurrent(); return this.#mirror?.current; } catch { return undefined; }
   }
-  #visible(choice: AppDefaultModelChoice): boolean {
-    return !this.#mirror?.hidden.has(choice.id) && (this.#mirror?.visible.has(choice.id) === true || choice.defaultVisible !== false);
+  #visible(choice: AppDefaultModelChoice, mirror: Mirror | undefined): boolean {
+    return !mirror?.hidden.has(choice.id) && (mirror?.visible.has(choice.id) === true || choice.defaultVisible !== false);
   }
-  #choices(): readonly AppDefaultModelChoice[] {
-    const mirror = this.#mirror;
-    return this.catalog().filter(choice => this.#visible(choice)).map(choice => {
+  #choices(mirror = this.#mirror): readonly AppDefaultModelChoice[] {
+    return this.catalog().filter(choice => this.#visible(choice, mirror)).map(choice => {
       const tuning = mirror?.tuning.get(choice.id);
       return { ...choice, effort: tuning !== undefined && (choice.efforts.length === 0 ? tuning.effort === "" : choice.efforts.includes(tuning.effort)) ? tuning.effort : choice.effort,
           fastMode: speedSupported(choice, tuning?.fastMode ?? choice.fastMode) ? tuning?.fastMode ?? choice.fastMode : false };
     });
   }
-  #catalogStamp(): string { return JSON.stringify(this.catalog().filter(choice => this.#visible(choice))); }
-  #assertAvailable(route: AppDefaultModelRouteValue): void {
-    const choice = this.#choices().find(item => item.id === appDefaultModelRouteId(route));
+  #catalogStamp(mirror = this.#mirror): string { return JSON.stringify(this.catalog().filter(choice => this.#visible(choice, mirror))); }
+  #assertAvailable(route: AppDefaultModelRouteValue, mirror = this.#mirror): void {
+    const choice = this.#choices(mirror).find(item => item.id === appDefaultModelRouteId(route));
     if (!choice || (choice.efforts.length === 0 ? route.effort !== "" : !choice.efforts.includes(route.effort)) || !speedSupported(choice, route.fastMode)) {
       throw new ConnectError("The requested application default model or tuning is unavailable. Read the enabled models again.", Code.InvalidArgument);
     }

@@ -14,7 +14,7 @@ export const handoffTaskFunction = {
 };
 
 type Request = { key: string; wireId?: string; arguments: unknown; name: unknown; handled: boolean };
-type Turn = { responseId: string; inputId?: string; ended: boolean; request?: Request };
+type Turn = { responseId: string; inputId?: string; ended: boolean; otherOutput: boolean; outputItemId?: string; request?: Request };
 
 function validArguments(request: Request): boolean {
   if (request.name !== handoffTaskFunction.name || typeof request.arguments !== "string" || request.arguments.length > 50_000) return false;
@@ -39,13 +39,13 @@ export class RealtimeTaskHandoffs {
 
   begin(responseId: string, inputId?: string): void {
     this.clear();
-    this.#turn = { responseId, inputId, ended: false };
+    this.#turn = { responseId, inputId, ended: false, otherOutput: false };
   }
 
   receive(event: RealtimeHandoffEvent): void {
     const turn = this.#turn;
     if (!turn || turn.responseId !== event.response_id || turn.ended) return;
-    if (this.untagged && (!Number.isSafeInteger(event.output_index) || event.output_index! < 0)) throw new Error("realtime_unbound_tool");
+    if (this.untagged && event.output_index !== 0) throw new Error("realtime_unbound_tool");
     const wireId = event.call_id;
     if (wireId !== undefined && (typeof wireId !== "string" || !wireId || wireId.length > 256)) throw new Error("realtime_unbound_tool");
     if (!this.untagged && !wireId) return;
@@ -64,11 +64,35 @@ export class RealtimeTaskHandoffs {
     this.flush();
   }
 
-  done(responseId: string, completed: boolean): void {
-    if (this.#turn?.responseId !== responseId) return;
-    if (!completed) { this.clear(); return; }
-    this.#turn.ended = true;
+  observeOutput(responseId: string, type: string, outputIndex: number | undefined, item: { type?: string; id?: string } | undefined): void {
+    const turn = this.#turn;
+    if (!this.untagged || !turn || turn.responseId !== responseId || turn.ended) return;
+    if (type.startsWith("response.output_item.")) {
+      if (item?.type !== "function_call" || (outputIndex !== undefined && outputIndex !== 0)
+        || (turn.outputItemId && item.id && item.id !== turn.outputItemId)) turn.otherOutput = true;
+      else if (item.id) turn.outputItemId = item.id;
+    } else if (/^response\.(?:content_part|(?:output_)?(?:audio|audio_transcript|text))\./u.test(type)) {
+      turn.otherOutput = true;
+    }
+  }
+
+  done(responseId: string, completed: boolean, output?: unknown): void {
+    const turn = this.#turn;
+    if (turn?.responseId !== responseId) return;
+    if (!completed || (this.untagged && turn.request && (turn.otherOutput || !this.#matchesOutput(turn.request, turn.outputItemId, output)))) {
+      this.clear(); return;
+    }
+    turn.ended = true;
     this.flush();
+  }
+
+  #matchesOutput(request: Request, outputItemId: string | undefined, output: unknown): boolean {
+    if (output === undefined) return true;
+    if (!Array.isArray(output) || output.length !== 1) return false;
+    const item = output[0] as { type?: unknown; status?: unknown; name?: unknown; arguments?: unknown; call_id?: unknown; id?: unknown } | null | undefined;
+    return item?.type === "function_call" && (item.status === undefined || item.status === "completed")
+      && (item.name === undefined || item.name === request.name) && (item.arguments === undefined || item.arguments === request.arguments)
+      && (item.call_id === undefined || item.call_id === request.wireId) && (item.id === undefined || outputItemId === undefined || item.id === outputItemId);
   }
 
   flush(): void {

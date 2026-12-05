@@ -297,6 +297,9 @@ describe("PartnerService", () => {
       });
     }, () => undefined);
     defaults.sync("own-profile-connection", "own-profile-default-picker", { ...profile.capabilities.modelChain[0]!, effort: "medium" }, [], []);
+    const originalDefault = defaults.current();
+    expect(() => defaults.sync("own-profile-connection", "own-profile-default-picker", preferred, [], [], "stale-request")).toThrow();
+    expect(defaults.current()).toEqual(originalDefault);
     expect((await appTools.callTool("set_app_default_model", { id: preferred.id }, undefined, caller)).isError).toBe(false);
     expect(f.partnerStore.getPartner(profile.id)).toEqual(profile);
     expect((await appTools.callTool("get_app_default_model", {}, undefined, { ...caller, generation: caller.generation + 1 })).isError).toBe(true);

@@ -189,24 +189,32 @@ export async function runStandaloneTask(args: string[]): Promise<number> {
     const detail = redact(error instanceof Error ? error.message : String(error));
     throw new Error(stop.signal.aborted ? `The standalone task was interrupted. ${detail}` : detail);
   } finally {
-    try { try { await mcp?.close(); } finally { await application?.close(); } }
-    finally {
-      try { try { await internal?.close(); } finally { await privateBridge?.close(); } }
-      finally {
-        try {
-          await outputDirectory?.close();
-          if (dataDirectory !== undefined && dataIdentity !== undefined) {
-            const current = await lstat(dataDirectory);
-            if (current.isDirectory() && current.dev === dataIdentity.dev && current.ino === dataIdentity.ino) {
-              // Native helpers can finish writing their private cache just after the app-server exits.
-              await rm(dataDirectory, { recursive: true, maxRetries: 8, retryDelay: 100 });
-            }
-          }
-        } finally {
-          process.off("SIGINT", sigint);
-          process.off("SIGTERM", sigterm);
-        }
+    const cleanup = async (label: string, action: () => unknown) => {
+      try { await action(); }
+      catch {
+        try { process.stderr.write(`Standalone task could not clean up ${label}.\n`); } catch { /* The output channel is optional during shutdown. */ }
       }
+    };
+    try {
+      await cleanup("MCP registrations", () => mcp?.close());
+      await cleanup("the task service", () => application?.close());
+      await cleanup("the internal server", () => internal?.close());
+      await cleanup("the loopback bridge", () => privateBridge?.close());
+      await cleanup("the result directory handle", () => outputDirectory?.close());
+      await cleanup("the private runtime directory", async () => {
+        if (dataDirectory === undefined || dataIdentity === undefined) return;
+        const current = await lstat(dataDirectory).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+          throw error;
+        });
+        if (current?.isDirectory() && current.dev === dataIdentity.dev && current.ino === dataIdentity.ino) {
+          // Native helpers can finish writing their private cache just after the app-server exits.
+          await rm(dataDirectory, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+        }
+      });
+    } finally {
+      process.off("SIGINT", sigint);
+      process.off("SIGTERM", sigterm);
     }
   }
 }
