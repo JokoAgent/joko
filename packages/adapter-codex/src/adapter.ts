@@ -6494,22 +6494,24 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     assertForkDispatch();
     let response;
     try {
-      const forkConfiguration = runtime.nativeConfiguration === undefined
-        ? undefined
-        : { ...runtime.nativeConfiguration };
-      if (forkConfiguration !== undefined) {
-        for (const route of runtime.mcp?.routes ?? []) {
-          delete forkConfiguration[`mcp_servers.${route.name}.url`];
-          forkConfiguration[`mcp_servers.${route.name}.enabled`] = false;
-        }
+      const { managedRoute, smartRoute, processProviderId } = runtime;
+      const modelProvider = processProviderId ?? smartRoute?.modelProviderId ?? (managedRoute && nativeManagedProviderId(managedRoute));
+      const forkConfiguration: JsonObject = {
+        ...(modelProvider === undefined ? {} : this.#nativeRouteConfiguration(managedRoute, smartRoute, processProviderId)),
+        ...runtime.nativeConfiguration
+      };
+      for (const route of runtime.mcp?.routes ?? []) {
+        delete forkConfiguration[`mcp_servers.${route.name}.url`];
+        forkConfiguration[`mcp_servers.${route.name}.enabled`] = false;
       }
       response = await runtime.host.request("thread/fork", {
         threadId: runtime.threadId,
+        ...(modelProvider === undefined ? {} : { modelProvider, ...(runtime.modelId === undefined ? {} : { model: runtime.modelId }) }),
         ...(boundary === undefined ? {} : { lastTurnId: boundary.turnId }),
         cwd: derivation.target.workspaceRoot,
         ...this.#executionEnvironments(context),
         excludeTurns: true,
-        ...(forkConfiguration === undefined ? {} : { config: forkConfiguration })
+        ...(Object.keys(forkConfiguration).length === 0 ? {} : { config: forkConfiguration })
       }, { mutation: true, signal: dispatchSignal, beforeDispatch: assertForkDispatch });
     } catch (error) {
       throw this.#requestFailure(error, "dispatch", "CODEX_SESSION_FORK_FAILED",
@@ -6565,7 +6567,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       }
       return { binding };
     } finally {
-      await this.#host.releaseUnboundThread(threadId, response.hostGeneration).catch((error) => {
+      await runtime.host.releaseUnboundThread(threadId, response.hostGeneration).catch((error) => {
         throw this.#requestFailure(error, "shutdown", "CODEX_SESSION_FORK_DETACH_FAILED", true);
       });
       replacement?.assertCurrent();

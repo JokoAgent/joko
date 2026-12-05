@@ -650,7 +650,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/transport.test.ts
-          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'waits for the original hosted execution lease|releases the staged MCP lease when session configuration retires|forks, verifies Side Chat history'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts src/sdk-runtime.process-owner.test.ts src/claude-session-store.test.ts src/portable-transcript.test.ts src/session-catalog.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow|unconfirmed working context Query exit|retires the exact working context replacement|original text inference directory|accounts for explicit compaction|keeps the explicit compact command'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts src/jsonl.test.ts src/interactions.test.ts src/managed-subagent-observer.test.ts src/managed-subagent-source.test.ts src/bridge.test.ts
