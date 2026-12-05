@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -52,9 +52,12 @@ describe("LspToolBridgeProvider", () => {
     expect(() => resolveAuthenticatedLspTarget(store as never, context)).toThrow(/stale/u);
   });
 
-  it("uses the persisted Worker subdirectory within the active checkout", () => {
-    const projectRoot = resolve("project"), checkout = resolve("worker-checkout");
+  it("uses the persisted Worker subdirectory within the active checkout", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "joko-lsp-worker-root-")));
+    const projectRoot = join(root, "project"), checkout = join(root, "worker-checkout");
     const workerRoot = join(checkout, "subproject");
+    await mkdir(projectRoot);
+    await mkdir(workerRoot, { recursive: true });
     const store = {
       findSetting: () => ({ value: { format: 1, targetId: context.targetId, workspaceId: "worker", path: workerRoot,
         projectRoot, targetRoot: projectRoot } }),
@@ -62,7 +65,9 @@ describe("LspToolBridgeProvider", () => {
         binding: { generation: context.generation }, worktree: { state: "active", path: checkout } } }),
       getTarget: () => ({ descriptor: { id: context.targetId, workspaceRoot: projectRoot, trusted: true } })
     };
-    expect(resolveAuthenticatedLspTarget(store as never, context)).toEqual({ workspaceRoot: workerRoot, trusted: true });
+    try {
+      expect(resolveAuthenticatedLspTarget(store as never, context)).toEqual({ workspaceRoot: workerRoot, trusted: true });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("advertises six direct read-only runtime tools without a model-controlled workspace root", () => {

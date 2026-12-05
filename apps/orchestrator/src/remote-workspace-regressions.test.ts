@@ -73,9 +73,16 @@ async function fixture(options: { readonly ssh?: boolean; readonly beforeProcess
   } };
 }
 
+function gitArguments(request: RemoteProcessStartRequest): readonly string[] {
+  if (request.executable !== "git") return [];
+  let command = 0;
+  while (request.args[command] === "-c" && request.args[command + 1]?.startsWith("core.")) command += 2;
+  return request.args.slice(command);
+}
+
 it.skipIf(process.platform === "win32")("rejects every configured SSH push URL before publishing to any destination", { timeout: 30_000 }, async () => {
   const f = await fixture({ ssh: true, beforeProcess: async request => {
-    if (request.args[0] === "push") throw new Error("Unexpected SSH push.");
+    if (gitArguments(request)[0] === "push") throw new Error("Unexpected SSH push.");
   } });
   try {
     await f.git("commit", "--allow-empty", "-m", "base");
@@ -86,15 +93,15 @@ it.skipIf(process.platform === "win32")("rejects every configured SSH push URL b
     await expect(f.workspaces.pushGitReview("workspace", { remote: "origin", remoteRef: "refs/heads/main",
       expectedRepositoryRevision: diff.repositoryRevision, expectedHeadRevision: diff.headRevision! }))
       .rejects.toMatchObject({ kind: "unsupported" });
-    expect(f.requests.some(request => request.args.join(" ") === "remote get-url --push --all origin")).toBe(true);
-    expect(f.requests.some(request => request.args[0] === "push")).toBe(false);
+    expect(f.requests.some(request => gitArguments(request).join(" ") === "remote get-url --push --all origin")).toBe(true);
+    expect(f.requests.some(request => gitArguments(request)[0] === "push")).toBe(false);
   } finally { await f.close(); }
 });
 
 it.skipIf(process.platform === "win32")("pushes the reviewed SSH commit when the branch advances immediately before Git starts", { timeout: 30_000 }, async () => {
   let advance: (() => Promise<void>) | undefined;
   const f = await fixture({ ssh: true, beforeProcess: async request => {
-    if (request.args[0] === "push") await advance?.();
+    if (gitArguments(request)[0] === "push") await advance?.();
   } });
   try {
     await f.git("init", "--bare", "--quiet", f.outside);
@@ -124,7 +131,7 @@ it.skipIf(process.platform === "win32")("rejects a tag on the SSH branch push en
     const input = { remote: "origin", expectedRepositoryRevision: repositoryRevision, expectedHeadRevision: headRevision! };
     await expect(f.workspaces.pushGitReview("workspace", { ...input, remoteRef: "refs/tags/unexpected" }))
       .rejects.toMatchObject({ kind: "invalid" });
-    expect(f.requests.some(request => request.args[0] === "push")).toBe(false);
+    expect(f.requests.some(request => gitArguments(request)[0] === "push")).toBe(false);
     expect(await f.git("--git-dir", f.outside, "tag", "--list")).toBe("");
     await expect(f.workspaces.pushGitReview("workspace", { ...input, remoteRef: "refs/heads/main" }))
       .resolves.toMatchObject({ kind: "pushed", headRevision });
@@ -135,7 +142,7 @@ it.skipIf(process.platform === "win32")("rejects a tag on the SSH branch push en
 it.skipIf(process.platform === "win32")("publishes a first SSH Review upstream and confirms only the observed remote commit after rejection", { timeout: 30_000 }, async () => {
   let advanceBeforePush: (() => Promise<void>) | undefined;
   const f = await fixture({ ssh: true, beforeProcess: async request => {
-    if (request.args[0] === "push") await advanceBeforePush?.();
+    if (gitArguments(request)[0] === "push") await advanceBeforePush?.();
   } });
   const remote = "team/upstream", remoteRef = "refs/heads/review/topic";
   try {
@@ -183,8 +190,8 @@ it.skipIf(process.platform === "win32")("publishes a first SSH Review upstream a
     expect(refreshed).toMatchObject({ kind: "needs_force", remoteOid: newer, ahead: 1, behind: 2 });
     await expect(push(refreshed, newer)).resolves.toMatchObject({ kind: "pushed", headRevision: local });
     expect(await readPublished()).toBe(local);
-    expect(f.requests.filter(request => request.args[0] === "push" && request.args.some(arg => arg.startsWith("--force")))
-      .map(request => request.args.find(arg => arg.startsWith("--force")))).toEqual([
+    expect(f.requests.map(gitArguments).filter(args => args[0] === "push" && args.some(arg => arg.startsWith("--force")))
+      .map(args => args.find(arg => arg.startsWith("--force")))).toEqual([
       `--force-with-lease=${remoteRef}:${upstream}`, `--force-with-lease=${remoteRef}:${newer}`
     ]);
   } finally { await f.close(); }
@@ -208,7 +215,7 @@ it.skipIf(process.platform === "win32")("keeps an independent paused SSH merge f
     }
     expect(await f.git("rev-parse", "HEAD")).toBe(head);
     expect(await f.git("rev-parse", "MERGE_HEAD")).toBe(other);
-    expect(f.requests.some(request => ["add", "commit"].includes(request.args[0] ?? ""))).toBe(false);
+    expect(f.requests.some(request => ["add", "commit"].includes(gitArguments(request)[0] ?? ""))).toBe(false);
 
     await f.git("merge", "--abort");
     await writeFile(join(f.root, "note.txt"), "A new review change");

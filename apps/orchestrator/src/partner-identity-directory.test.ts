@@ -38,7 +38,11 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
   const runtime: TaskSharingRuntimePort = { canShare: id => ["canonical-one", "canonical-two"].includes(id),
     snapshot: async lease => create(contract.SnapshotSchema, { scope: { kind: { case: "session", value: { sessionId: lease.scope.sessionId } } }, sessions: [{ sessionId: lease.scope.sessionId }] }),
     read: async () => new Uint8Array(), projectEvent: () => undefined,
-    prepareOperation: lease => ({ kind: "transactional", commit: () => { executed.push(lease.scope.sessionId); return Uint8Array.of(1); } }) };
+    prepareOperation: (lease, request) => ({ kind: "transactional", commit: () => {
+      executed.push(lease.scope.sessionId);
+      return toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema,
+        { operation: { operationId: request.operationId } }));
+    } }) };
   const host = new TaskSharingHost({ store: sourceStore, serverId: "source", origin, endpointPublicKey: `ed25519:${"a".repeat(64)}`, generation: () => 1n, runtime,
     authorizeShare: (shareId, sessionId) => directory.authorizeScope(shareId, sessionId) }); directory.attachHost(host);
   cleanup.push(() => { host.close(); });

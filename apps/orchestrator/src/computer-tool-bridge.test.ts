@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -255,24 +255,27 @@ describe("ComputerToolBridgeProvider", () => {
   });
 
   it("confines driver file arguments to the persisted Worker workspace", async () => {
-    const workerRoot = resolve(WORKSPACE_ROOT, "worker");
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), "joko-computer-worker-root-")));
+    const workerRoot = join(root, "worker");
+    mkdirSync(workerRoot);
     const provider = new FakeComputerProvider([{ name: "screen_capture", inputSchema: TOOL_SCHEMA }]);
     const bridge = new ComputerToolBridgeProvider({
       provider: provider as unknown as ComputerToolProvider,
-      store: new FakeStore(WORKSPACE_ROOT, workerRoot) as unknown as OperationalStore,
+      store: new FakeStore(root, workerRoot) as unknown as OperationalStore,
       artifacts: { ingestBytes: async () => { throw new Error("Unexpected screenshot."); } },
       enabledForNewSessions: () => true
     });
-    await bridge.prepare();
-    const context = bridgeContext("session-1");
-    await bridge.callTool("call_tool", { name: "screen_capture", args: { output_path: "capture.png" } }, undefined, context);
-    expect(provider.callRequests.at(-1)?.arguments["output_path"]).toBe(resolve(workerRoot, "capture.png"));
-    const count = provider.callRequests.length;
-    expect(textPayload(await bridge.callTool("call_tool", {
-      name: "screen_capture", args: { output_path: resolve(WORKSPACE_ROOT, "capture.png") }
-    }, undefined, context))["errorCode"]).toBe("PATH_NOT_ALLOWED");
-    expect(provider.callRequests).toHaveLength(count);
-    await bridge.close();
+    try {
+      await bridge.prepare();
+      const context = bridgeContext("session-1");
+      await bridge.callTool("call_tool", { name: "screen_capture", args: { output_path: "capture.png" } }, undefined, context);
+      expect(provider.callRequests.at(-1)?.arguments["output_path"]).toBe(join(workerRoot, "capture.png"));
+      const count = provider.callRequests.length;
+      expect(textPayload(await bridge.callTool("call_tool", {
+        name: "screen_capture", args: { output_path: join(root, "capture.png") }
+      }, undefined, context))["errorCode"]).toBe("PATH_NOT_ALLOWED");
+      expect(provider.callRequests).toHaveLength(count);
+    } finally { await bridge.close(); rmSync(root, { recursive: true, force: true }); }
   });
 
   it("rejects an existing workspace symlink that resolves a driver read outside the task root", async () => {
