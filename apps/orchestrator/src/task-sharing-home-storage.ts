@@ -5,11 +5,11 @@ import { DatabaseSync } from "node:sqlite";
 
 const ARCHIVE_NAME = "settled-task-sharing-actions.sqlite";
 
-/** Cold leave receipts retain exact Operation replay without expanding every Home write. */
-export class SettledTaskSharingActions {
+/** Durable receipts and unresolved submissions outside the Home directory snapshot. */
+export class TaskSharingHomeReceipts {
   private constructor(private readonly database: DatabaseSync) {}
 
-  static async open(directory: string, serverId: string, createIfMissing: boolean): Promise<SettledTaskSharingActions | undefined> {
+  static async open(directory: string, serverId: string, createIfMissing: boolean): Promise<TaskSharingHomeReceipts | undefined> {
     const path = join(directory, ARCHIVE_NAME);
     let info = await lstat(path).catch(missing);
     if (!info) {
@@ -22,13 +22,19 @@ export class SettledTaskSharingActions {
       throw new Error("The shared task receipt archive must be a private regular file.");
     }
     const database = new DatabaseSync(path, { allowExtension: false, defensive: true });
-    const archive = new SettledTaskSharingActions(database);
+    const archive = new TaskSharingHomeReceipts(database);
     try {
       database.exec("PRAGMA trusted_schema = OFF");
-      await archive.transaction(() => {
+      archive.transaction(() => {
         database.exec(`
           CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id = 1), server_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS actions (operation_id TEXT PRIMARY KEY, receipt TEXT NOT NULL) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS join_intents (operation_id TEXT NOT NULL UNIQUE, receipt TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS closed_joins (join_id TEXT NOT NULL UNIQUE, membership TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS pending_writes (
+            join_id TEXT NOT NULL, operation_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+            PRIMARY KEY (join_id, operation_id)
+          ) WITHOUT ROWID;
         `);
         database.prepare("INSERT OR IGNORE INTO home (id, server_id) VALUES (1, ?)").run(serverId);
         if (database.prepare("SELECT server_id FROM home WHERE id = 1").get()?.server_id !== serverId) {
@@ -54,12 +60,87 @@ export class SettledTaskSharingActions {
     }
   }
 
-  async transaction<T>(work: () => T | Promise<T>): Promise<T> {
+  findJoinIntent(operationId: string): string | undefined {
+    const row = this.database.prepare("SELECT receipt FROM join_intents WHERE operation_id = ?").get(operationId);
+    return typeof row?.receipt === "string" ? row.receipt : undefined;
+  }
+
+  *joinIntents(): Iterable<string> {
+    for (const row of this.database.prepare("SELECT receipt FROM join_intents ORDER BY rowid").iterate()) {
+      if (typeof row.receipt !== "string") throw new Error("The archived join receipt is invalid.");
+      yield row.receipt;
+    }
+  }
+
+  addJoinIntent(operationId: string, receipt: string): void {
+    const result = this.database.prepare("INSERT OR IGNORE INTO join_intents (operation_id, receipt) VALUES (?, ?)").run(operationId, receipt);
+    if ((result.changes === 0 || result.changes === 0n) && this.findJoinIntent(operationId) !== receipt) {
+      throw new Error("The settled shared task join receipt changed.");
+    }
+  }
+
+  findClosedJoin(joinId: string): string | undefined {
+    const row = this.database.prepare("SELECT membership FROM closed_joins WHERE join_id = ?").get(joinId);
+    return typeof row?.membership === "string" ? row.membership : undefined;
+  }
+
+  *closedJoins(): Iterable<string> {
+    for (const row of this.database.prepare("SELECT membership FROM closed_joins ORDER BY rowid").iterate()) {
+      if (typeof row.membership !== "string") throw new Error("The archived task membership is invalid.");
+      yield row.membership;
+    }
+  }
+
+  saveClosedJoin(joinId: string, membership: string): void {
+    this.database.prepare(`INSERT INTO closed_joins (join_id, membership) VALUES (?, ?)
+      ON CONFLICT (join_id) DO UPDATE SET membership = excluded.membership`).run(joinId, membership);
+  }
+
+  writeDigest(joinId: string, operationId: string): string | undefined {
+    const row = this.database.prepare("SELECT request_digest FROM pending_writes WHERE join_id = ? AND operation_id = ?").get(joinId, operationId);
+    return typeof row?.request_digest === "string" ? row.request_digest : undefined;
+  }
+
+  reserveWrite(joinId: string, operationId: string, requestDigest: string): boolean {
+    const result = this.database.prepare(`
+      INSERT OR IGNORE INTO pending_writes (join_id, operation_id, request_digest) VALUES (?, ?, ?)
+    `).run(joinId, operationId, requestDigest);
+    return result.changes === 1 || result.changes === 1n;
+  }
+
+  restoreWrite(joinId: string, operationId: string, requestDigest: string): void {
+    if (!this.reserveWrite(joinId, operationId, requestDigest) && this.writeDigest(joinId, operationId) !== requestDigest) {
+      throw new Error("The shared task write receipt changed.");
+    }
+  }
+
+  settleWrite(joinId: string, operationId: string, requestDigest: string): void {
+    this.database.prepare("DELETE FROM pending_writes WHERE join_id = ? AND operation_id = ? AND request_digest = ?")
+      .run(joinId, operationId, requestDigest);
+  }
+
+  retireWrites(joinId: string): void {
+    this.database.prepare("DELETE FROM pending_writes WHERE join_id = ?").run(joinId);
+  }
+
+  transaction<T>(work: () => T): T {
     this.database.exec("BEGIN IMMEDIATE");
     try {
-      const result = await work();
+      const result = work();
       this.database.exec("COMMIT");
       return result;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Startup owns the archive exclusively while it reads the legacy file. */
+  async importLegacy(work: () => Promise<void>): Promise<void> {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      await work();
+      this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
       throw error;
@@ -69,12 +150,12 @@ export class SettledTaskSharingActions {
   close(): void { this.database.close(); }
 }
 
-const LEGACY_LISTS = ["intents", "joined", "writes", "actions"] as const;
-type LegacyList = typeof LEGACY_LISTS[number];
+export const HOME_RECORD_FIELDS = ["intents", "joined", "writes", "actions"] as const;
+type LegacyList = typeof HOME_RECORD_FIELDS[number];
 type HomeField = LegacyList | "format" | "serverId";
-type HomeEntry = { readonly field: HomeField; readonly value: unknown; readonly bytes: number };
+type HomeEntry = { readonly field: HomeField; readonly value: unknown };
 type ParseState = "open" | "key" | "colon" | "field" | "first-entry" | "entry" | "item-end" | "field-end" | "done";
-const MAXIMUM_ENTRY_BYTES = 16 * 1024 * 1024;
+export const MAXIMUM_HOME_RECORD_BYTES = 16 * 1024 * 1024;
 const whitespace = (value: string) => value === " " || value === "\n" || value === "\r" || value === "\t";
 
 /** Stream legacy single-line JSON one directory entry at a time. */
@@ -115,7 +196,7 @@ class LegacyHomeParser {
   }
 
   finish(): void {
-    if (this.#state !== "done" || this.#token || this.#seen.size !== LEGACY_LISTS.length + 2) throw invalidLegacyHome();
+    if (this.#state !== "done" || this.#token || this.#seen.size !== HOME_RECORD_FIELDS.length + 2) throw invalidLegacyHome();
   }
 
   #syntax(char: string): boolean {
@@ -180,16 +261,16 @@ class LegacyHomeParser {
   #append(text: string): void {
     const token = this.#token!;
     token.bytes += Buffer.byteLength(text);
-    if (token.bytes > MAXIMUM_ENTRY_BYTES) throw invalidLegacyHome();
+    if (token.bytes > MAXIMUM_HOME_RECORD_BYTES) throw invalidLegacyHome();
     if (text) token.pieces.push(text);
   }
 
   #complete(): HomeEntry | undefined {
-    const { kind, pieces, bytes } = this.#token!;
+    const { kind, pieces } = this.#token!;
     this.#token = undefined;
     const value: unknown = JSON.parse(pieces.join(""));
     if (kind === "key") {
-      if (value !== "format" && value !== "serverId" && !LEGACY_LISTS.includes(value as LegacyList)) throw invalidLegacyHome();
+      if (value !== "format" && value !== "serverId" && !HOME_RECORD_FIELDS.includes(value as LegacyList)) throw invalidLegacyHome();
       const field = value as HomeField;
       if (this.#seen.has(field)) throw invalidLegacyHome();
       this.#seen.add(field);
@@ -198,7 +279,7 @@ class LegacyHomeParser {
       return undefined;
     }
     this.#state = kind === "field" ? "field-end" : "item-end";
-    return { field: this.#field!, value, bytes };
+    return { field: this.#field!, value };
   }
 }
 

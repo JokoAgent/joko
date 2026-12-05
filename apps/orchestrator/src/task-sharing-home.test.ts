@@ -1,4 +1,4 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as contract from "@joko/contracts";
 import { CredentialVault } from "./credential-vault.js";
 import { TaskSharingHome, type TaskSharingHomeAuthority, type TaskSharingHomeRemote } from "./task-sharing-home.js";
+import { TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
 import { mkdtemp } from "./test-paths.js";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -103,6 +104,26 @@ describe("TaskSharingHome", () => {
     await restarted.dispose();
   });
 
+  it("publishes a new Join only after its admission is durable and retries a failed local admission", async () => {
+    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const publishing = pause(), release = pause();
+    vi.mocked(rename).mockImplementationOnce(async () => {
+      publishing.resolve();
+      await release.promise;
+      throw new Error("The new Join could not be published.");
+    });
+    const failed = home.join("retry-local-join", invitation, "Guest", auth).then(() => undefined, (error: unknown) => error);
+    try {
+      await publishing.promise;
+      expect(home.list().intents).toEqual([]);
+      expect(value.accept).not.toHaveBeenCalled();
+      release.resolve();
+      expect(await failed).toMatchObject({ message: "The new Join could not be published." });
+      await expect(home.join("retry-local-join", invitation, "Guest", auth)).resolves.toMatchObject({ status: "joined" });
+      expect(value.accept).toHaveBeenCalledOnce();
+    } finally { release.resolve(); await home.dispose(); }
+  });
+
   it("recovers a Host-accepted Join after the first Home publish fails", async () => {
     const value = fixture(), original = value.accept.getMockImplementation()!;
     value.accept.mockImplementationOnce(async request => {
@@ -129,11 +150,18 @@ describe("TaskSharingHome", () => {
 
   it("settles a previous v1 unknown intent with an exact durable member", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const path = join(directory, "home.json"), accept = value.accept.getMockImplementation()!;
+    let legacy: Record<string, unknown> | undefined;
+    value.accept.mockImplementationOnce(async request => {
+      [legacy] = JSON.parse(await readFile(path, "utf8")).intents;
+      return accept(request);
+    });
     const applied = await home.join("join-old-v1", invitation, "Guest", auth);
     await home.dispose();
-    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
-    disk.intents[0].status = "unknown";
-    disk.intents[0].errorCode = "UNAVAILABLE";
+    const disk = JSON.parse(await readFile(path, "utf8"));
+    const { hostServerId, shareId, hostOrigin, endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    const reference = `task-sharing-intent:home-server:${applied.operationId}:${applied.joined!.joinId}:${hostServerId}:${shareId}:${hostOrigin}:${endpointPublicKey}`;
+    disk.intents = [{ ...legacy, status: "unknown", errorCode: "UNAVAILABLE", sealed: vault.seal("{}", reference) }];
     await writeFile(path, JSON.stringify(disk));
     const restarted = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
     await restarted.initialize();
@@ -149,20 +177,70 @@ describe("TaskSharingHome", () => {
     const leave = await home.leave("legacy-large-leave", joined.joined!.joinId, auth);
     const receipt = await home.lookupAction("legacy-large-leave", auth);
     await home.dispose();
-    const path = join(directory, "home.json"), data = await readFile(path, "utf8");
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const { hostServerId, shareId, hostOrigin, endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    const legacy = { hostServerId, shareId, hostOrigin, endpointPublicKey, shareGeneration: "1", homeDeviceId: auth.deviceId,
+      displayName: "X".repeat(128), requestSha256Hex: "a".repeat(64), credentialSha256Hex: "b".repeat(64),
+      status: "failed", errorCode: "PERMISSION_DENIED", sealed: vault.seal("{}", "legacy-join") };
+    const count = 32_000;
+    const intents = Array.from({ length: count }, (_, index) => ({ ...legacy, operationId: `legacy-refusal-${index}`, joinId: `legacy-member-${index}` }));
+    const data = JSON.stringify({ ...disk, intents });
     const limit = 16 * 1024 * 1024;
-    await writeFile(path, data + " ".repeat(2 * limit));
+    expect(Buffer.byteLength(data)).toBeGreaterThan(limit);
+    await writeFile(path, data);
     const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
     await expect(reopened.initialize()).resolves.toBe(true);
     await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual({ ...joined, joined: leave });
+    await expect(reopened.lookup(`legacy-refusal-${count - 1}`, auth)).resolves.toMatchObject({ status: "failed", errorCode: "PERMISSION_DENIED" });
+    expect(() => reopened.join(`legacy-refusal-${count - 1}`, invitation, "Guest", auth)).toThrow(expect.objectContaining({ code: Code.AlreadyExists }));
     await expect(reopened.lookupAction("legacy-large-leave", auth)).resolves.toEqual(receipt);
     await expect(reopened.leave("legacy-large-leave", leave.joinId, auth)).resolves.toEqual(leave);
     const compacted = await readFile(path, "utf8");
     expect(Buffer.byteLength(compacted)).toBeLessThan(limit);
     expect(JSON.parse(compacted).actions).toEqual([]);
+    expect(JSON.parse(compacted).intents).toEqual([]);
+    expect(JSON.parse(compacted).joined).toEqual([]);
+    expect(reopened.list().joined).toEqual([leave]);
+    await expect(reopened.snapshot(leave.joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
     expect(value.accept).toHaveBeenCalledOnce();
     expect(value.leave).toHaveBeenCalledOnce();
     await reopened.dispose();
+  });
+
+  it("loads an oversized legacy active directory and can leave an existing membership", { timeout: 60_000 }, async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const initial = await home.join("kept-join", invitation, "Guest", auth), joined = initial.joined!;
+    const originalShare = joined.share!;
+    await home.dispose();
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const members = [joined.member!, ...Array.from({ length: 255 }, (_, index) => create(contract.TaskShareMemberSchema,
+      { memberId: `legacy-participant-${index}`, memberGeneration: 1n, status: "active", displayName: "X".repeat(128) }))];
+    const { endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    for (let index = 0; index < 360; index++) {
+      const joinId = `legacy-active-join-${index}`;
+      const share = create(contract.TaskShareSchema, { ...originalShare, shareId: `legacy-share-${index}`, members });
+      const membership = create(contract.JoinedTaskShareSchema, { ...joined, joinId, share });
+      const credentialReference = `task-sharing-guest:home-server:${joinId}:${share.hostServerId}:${share.shareId}:${share.shareGeneration}:${share.sessionId}:${joined.member!.memberId}:${joined.member!.memberGeneration}:${share.hostOrigin}:${endpointPublicKey}`;
+      disk.joined.push({ value: toJsonString(contract.JoinedTaskShareSchema, membership), endpointPublicKey, credentialReference,
+        sealed: vault.seal("A".repeat(43), credentialReference) });
+    }
+    const data = JSON.stringify(disk);
+    expect(Buffer.byteLength(data)).toBeGreaterThan(16 * 1024 * 1024);
+    await writeFile(path, data);
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.join("above-admission-limit", invitation, "Guest", auth)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+      await expect(reopened.leave("retire-kept-join", joined.joinId, auth)).resolves.toMatchObject({ joinId: joined.joinId, status: "left" });
+      expect(value.accept).toHaveBeenCalledOnce();
+      expect(value.leave).toHaveBeenCalledOnce();
+    } finally { await reopened.dispose(); }
+    const restarted = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(restarted.initialize()).resolves.toBe(true);
+      expect(restarted.list().joined).toHaveLength(361);
+      await expect(restarted.lookup(initial.operationId, auth)).resolves.toMatchObject({ joined: { joinId: joined.joinId, status: "left" } });
+    } finally { await restarted.dispose(); }
   });
 
   it("recovers a lost Join response after restart with the sealed original secret and no second Join", async () => {
@@ -191,41 +269,79 @@ describe("TaskSharingHome", () => {
     await expect(home.snapshot(joined.joined!.joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
     expect(openCredential).not.toHaveBeenCalled(); expect(value.snapshot).not.toHaveBeenCalled(); await home.dispose();
   });
-  it("rejects a restored private route whose endpoint key changed while its sealed credential remained", async () => {
+  it("quarantines a private route whose endpoint key changed while its sealed credential remained", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     await home.join("join-operation", invitation, "Guest", auth); await home.dispose();
     const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
     disk.joined[0].endpointPublicKey = `ed25519:${"b".repeat(64)}`;
-    await writeFile(path, JSON.stringify(disk));
+    const invalid = JSON.stringify(disk);
+    await writeFile(path, invalid);
     const connect = vi.fn(() => value.remote), restored = new TaskSharingHome({ directory, vault, serverId: "home-server", connect });
-    await expect(restored.initialize()).rejects.toMatchObject({ code: Code.Unavailable });
-    expect(connect).not.toHaveBeenCalled();
+    try {
+      await expect(restored.initialize()).resolves.toBe(false);
+      expect(() => restored.list()).toThrow(expect.objectContaining({ code: Code.ResourceExhausted }));
+      expect(connect).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe(invalid);
+    } finally { await restored.dispose(); }
   });
   it("queries an unknown mutation's original Operation rather than dispatching it again", async () => {
-    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
     const joined = await home.join("join-operation", invitation, "Guest", auth), joinId = joined.joined!.joinId;
     const bytes = toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId: "input-operation" }));
     await expect(home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, auth)).rejects.toMatchObject({ code: Code.Unavailable });
     const response = await home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, bytes, auth);
     expect(fromBinary(contract.SubmitOperationResponseSchema, response).operation?.operationId).toBe("input-operation");
     expect(value.invoke.mock.calls.map(([request]) => request.method)).toEqual([contract.TaskShareMethod.SUBMIT_OPERATION, contract.TaskShareMethod.GET_OPERATION]);
-    await home.dispose();
+    const receipts = (await TaskSharingHomeReceipts.open(directory, "home-server", false))!;
+    try { expect(receipts.writeDigest(joinId, "input-operation")).toBeUndefined(); }
+    finally { receipts.close(); await home.dispose(); }
   });
   it("keeps local mutation recovery records only while the original Host outcome is unconfirmed", async () => {
     const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
     const { joined } = await home.join("join-operation", invitation, "Guest", auth), joinId = joined!.joinId;
     const submit = (operationId: string) => home.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION,
       toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId })), auth);
-    const storedWrites = async () => JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes;
     value.invoke.mockResolvedValueOnce({ responseBytes: toBinary(contract.SubmitOperationResponseSchema,
       create(contract.SubmitOperationResponseSchema, { operation: { operationId: "confirmed-write" } })) });
     await submit("confirmed-write");
-    expect(await storedWrites()).toEqual([]);
     await expect(submit("unconfirmed-write")).rejects.toMatchObject({ code: Code.Unavailable });
-    expect(await storedWrites()).toMatchObject([{ operationId: "unconfirmed-write", status: "unknown" }]);
-    await home.leave("leave-operation", joinId, auth);
-    expect(await storedWrites()).toEqual([]);
+    const receipts = (await TaskSharingHomeReceipts.open(directory, "home-server", false))!;
+    try {
+      expect(receipts.writeDigest(joinId, "confirmed-write")).toBeUndefined();
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toMatch(/^[a-f0-9]{64}$/u);
+      expect(JSON.parse(await readFile(join(directory, "home.json"), "utf8")).writes).toEqual([]);
+      const readOriginal = () => home.invoke(joinId, contract.TaskShareMethod.GET_OPERATION,
+        toBinary(contract.GetOperationRequestSchema, create(contract.GetOperationRequestSchema, { operationId: "unconfirmed-write" })), auth);
+      value.invoke.mockRejectedValueOnce(new ConnectError("No receipt has arrived.", Code.NotFound));
+      await expect(readOriginal()).rejects.toMatchObject({ code: Code.NotFound });
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toMatch(/^[a-f0-9]{64}$/u);
+      const response = await readOriginal();
+      expect(fromBinary(contract.GetOperationResponseSchema, response).operation?.operationId).toBe("unconfirmed-write");
+      expect(receipts.writeDigest(joinId, "unconfirmed-write")).toBeUndefined();
+      await expect(submit("pending-at-leave")).rejects.toMatchObject({ code: Code.Unavailable });
+      await home.leave("leave-operation", joinId, auth);
+      expect(receipts.writeDigest(joinId, "pending-at-leave")).toBeUndefined();
+    } finally { receipts.close(); }
     await home.dispose();
+  });
+
+  it("migrates a legacy write receipt without dispatching the original mutation again", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = await home.join("legacy-write-join", invitation, "Guest", auth);
+    await home.dispose();
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const operationId = "legacy-write", joinId = joined.joined!.joinId;
+    const request = toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, { operationId }));
+    disk.writes = [{ joinId, operationId, requestSha256Hex: createHash("sha256").update(request).digest("hex"), status: "sent" }];
+    await writeFile(path, JSON.stringify(disk));
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      expect(await reopened.initialize()).toBe(true);
+      const result = await reopened.invoke(joinId, contract.TaskShareMethod.SUBMIT_OPERATION, request, auth);
+      expect(fromBinary(contract.SubmitOperationResponseSchema, result).operation?.operationId).toBe(operationId);
+      expect(value.invoke.mock.calls.map(([call]) => call.method)).toEqual([contract.TaskShareMethod.GET_OPERATION]);
+      expect(JSON.parse(await readFile(path, "utf8")).writes).toEqual([]);
+    } finally { await reopened.dispose(); }
   });
 
   it("keeps a shared Leave alive for its remaining caller and binds it to the original action", async () => {
@@ -288,6 +404,82 @@ describe("TaskSharingHome", () => {
     expect((await home.lookupAction("leave-revoked"))?.status).toBe("applied");
     const disk = JSON.parse(await readFile(join(directory, "home.json"), "utf8"));
     expect(vault.open(disk.joined[0].sealed, disk.joined[0].credentialReference)).toBe("{}"); await home.dispose();
+  });
+  it("keeps archived revocation if the active directory snapshot cannot be replaced", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = await home.join("join-before-revocation", invitation, "Guest", auth), joinId = joined.joined!.joinId;
+    value.snapshot.mockRejectedValueOnce(new ConnectError("Membership removed.", Code.PermissionDenied));
+    value.snapshot.mockImplementationOnce(async () => {
+      vi.mocked(rename).mockRejectedValueOnce(new Error("The original directory snapshot remains on disk."));
+      throw new ConnectError("Membership removed.", Code.PermissionDenied);
+    });
+    await expect(home.snapshot(joinId, auth)).rejects.toThrow("The original directory snapshot remains on disk.");
+    await home.dispose();
+
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      expect(reopened.list().joined[0]).toMatchObject({ joinId, status: "revoked" });
+      await expect(reopened.snapshot(joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(value.snapshot).toHaveBeenCalledTimes(2);
+    } finally { await reopened.dispose(); }
+  });
+  it("keeps the original Leave credential when an older read reports retirement after dispatch", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("join-before-lost-leave", invitation, "Guest", auth), joinId = joined!.joinId;
+    const reading = pause(), release = pause();
+    value.snapshot.mockImplementationOnce(async () => {
+      reading.resolve();
+      await release.promise;
+      throw new ConnectError("The member was retired.", Code.Unauthenticated);
+    });
+    const olderRead = home.snapshot(joinId, auth).then(() => undefined, (error: unknown) => error);
+    const leave = value.leave.getMockImplementation()!;
+    value.leave.mockImplementationOnce(async () => { await leave(); throw new ConnectError("The reply was lost.", Code.Unavailable); });
+    try {
+      await reading.promise;
+      await expect(home.leave("original-leave", joinId, auth)).rejects.toMatchObject({ code: Code.Unavailable });
+    } finally { release.resolve(); }
+    expect(await olderRead).toMatchObject({ code: Code.FailedPrecondition });
+    await home.dispose();
+
+    const recoverLeave = vi.fn(async (request: { operationId: string }, options: { headers: { authorization: string } }) => {
+      expect(request.operationId).toBe("original-leave");
+      const credential = options.headers.authorization.slice("TaskShareGuest ".length);
+      expect(createHash("sha256").update(credential).digest("hex")).toBe(value.accept.mock.calls[0]![0].credentialSha256Hex);
+      return { applied: true };
+    });
+    Object.assign(value.remote.guest, { getSharedTaskLeaveReceipt: recoverLeave });
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.lookupAction("original-leave", auth)).resolves.toMatchObject({ status: "applied", joined: { joinId, status: "left" } });
+      expect(recoverLeave).toHaveBeenCalledOnce();
+      expect(value.leave).toHaveBeenCalledOnce();
+    } finally { await reopened.dispose(); }
+  });
+  it("can locally close a legacy revoked membership whose original Leave is still unknown", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = (await home.join("legacy-revoked-join", invitation, "Guest", auth)).joined!;
+    const { joinId } = joined;
+    value.leave.mockRejectedValueOnce(new ConnectError("The original reply is unknown.", Code.Unavailable));
+    await expect(home.leave("legacy-unknown-leave", joinId, auth)).rejects.toMatchObject({ code: Code.Unavailable });
+    await home.dispose();
+
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const stored = disk.joined[0];
+    stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema, { ...joined, status: "revoked" }));
+    stored.sealed = vault.seal("{}", stored.credentialReference);
+    await writeFile(path, JSON.stringify(disk));
+    const connect = vi.fn(() => value.remote), reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.lookupAction("legacy-unknown-leave", auth)).resolves.toMatchObject({ status: "unknown" });
+      await expect(reopened.leave("local-close-revoked", joinId, auth)).resolves.toMatchObject({ joinId, status: "left" });
+      await expect(reopened.lookupAction("legacy-unknown-leave", auth)).resolves.toMatchObject({ status: "unknown" });
+      expect(value.leave).toHaveBeenCalledOnce();
+      expect(connect).not.toHaveBeenCalled();
+    } finally { await reopened.dispose(); }
   });
   it.each(["response", "home publish"] as const)("recovers an applied Leave after losing the %s", async failure => {
     const value = fixture(), original = value.leave.getMockImplementation()!;
