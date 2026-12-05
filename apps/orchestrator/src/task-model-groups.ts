@@ -152,6 +152,30 @@ export class TaskModelGroups {
     current(); return current;
   }
 
+  captureCardSelection(selection: contract.TaskModelGroupSelection, route: contract.AppDefaultModelRouteValue): () => void {
+    const assertGroup = this.captureSelection(selection.groupId, selection.expectedRevision);
+    const eligibleMember = () => {
+      assertGroup();
+      const { groups } = this.config;
+      const sources = this.options.directory.sources(), routes = this.providerRoutes(sources);
+      const automatic = routes.get(selection.groupId);
+      const original = groups.find(group => group.groupId === selection.groupId) ?? (automatic && routeGroup(automatic));
+      if (!original || route.fastMode !== false) return undefined;
+      const effective = scheduledGroup(original, groups, new Date(this.options.now()).getHours());
+      return candidateMembers(effective, sources, routes).flat().find(({ source, model }) =>
+        source.backendId === route.backendId && source.providerId === route.providerId && model.modelId === route.modelId
+        && source.available && (source.kind === "local" || source.remotelyEnabled) && this.modelEnabled(source, model)
+        && route.effort === (model.thinkingLevels.includes(effective.effortId) ? effective.effortId : ""));
+    };
+    const member = eligibleMember();
+    if (!member) throw new StoreError("The card model is unavailable in the selected model group.");
+    const current = () => {
+      if (eligibleMember()?.source.key !== member.source.key) throw new StoreError("The selected card model group route changed.");
+      member.source.assertCurrent();
+    };
+    current(); return current;
+  }
+
   localFallbacks(groupId: string): SessionRuntimeProfile[] | undefined {
     const { groups } = this.config;
     const sources = this.options.directory.sources(), routes = this.providerRoutes(sources);

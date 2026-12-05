@@ -30,6 +30,9 @@ describe('sanitizeExtensionCardHtml', () => {
     expect([...readExtensionCardModelPickers(ok(html)).values()]).toEqual([expected]);
     const malformed = ok('<button data-joko-action="pick" data-joko-model-select=\'{"credential":"private"}\' data-joko-model-clear-action="any" data-joko-model-clear-label="">Choose</button>');
     expect(malformed).not.toContain('private'); expect([...readExtensionCardModelPickers(malformed).values()]).toEqual([{ actionId: 'pick' }]);
+    const collision = ok('<button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="pick" data-joko-model-clear-label="Clear" data-joko-prompt="Text" data-joko-submit="true">Choose</button>');
+    expect(collision).not.toMatch(/data-joko-(model-clear|prompt|submit)/u);
+    expect([...readExtensionCardModelPickers(collision).values()]).toEqual([{ actionId: 'pick' }]);
   });
   it('permits inert form declarations without enabling native forms, scripts or navigation', () => {
     const fields = [{ name: 'body', label: 'Message', value: '<script>"&', multiline: true }];

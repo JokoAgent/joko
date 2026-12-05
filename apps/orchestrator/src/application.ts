@@ -3068,7 +3068,7 @@ export async function createOrchestratorApplication(
       const backend = store.getBackend(backendId).descriptor, remote = backend.adapterKind === "hosted";
       const source = remote ? hostedAgentSources?.captureCardModelTarget(backendId, providerId, modelId, store.getConnection(connectionId).deviceId) : undefined;
       if (remote && !source) throw new Error("The card model source is unavailable.");
-      const groupCurrent = group && providerGroups?.taskModels.captureSelection(group.groupId, group.expectedRevision);
+      const groupCurrent = group && providerGroups?.taskModels.captureCardSelection(group, route);
       if (group && !groupCurrent) throw new Error("The card model group is unavailable.");
       const sourceCatalog = { store, hostedAgentSources, providerGroups };
       const providerGroupRevision = providerGroups?.store.snapshot({ backendId, providerId }).revision;
@@ -3079,7 +3079,7 @@ export async function createOrchestratorApplication(
         const model = sessionHost.listSelectableTaskModels(backendId, catalog).find(row => row.providerId === providerId && row.modelId === modelId);
         if (!model || now.instanceGeneration !== backend.instanceGeneration || now.capabilities.get("model.switch")?.supported !== true
           || providerGroups?.store.snapshot({ backendId, providerId }).revision !== providerGroupRevision
-          || !group && modelSourceFavoriteUnavailableReason(sourceCatalog, backendId, providerId, modelId)
+          || !groupCurrent && modelSourceFavoriteUnavailableReason(sourceCatalog, backendId, providerId, modelId)
           || effort && (now.capabilities.get("model.effort")?.supported !== true || !model.thinkingLevels.includes(effort))
           || fastMode && (now.capabilities.get("model.fast_mode")?.supported !== true || !supportsModelSpeed(model, fastMode))) throw new Error("The selected card model is no longer available.");
       };

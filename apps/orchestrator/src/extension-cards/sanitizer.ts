@@ -293,18 +293,19 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   const actionValid = EXTENSION_CARD_ACTION_ID_RE.test(action);
   if (actionValid) {
     parts.push(` data-joko-action="${escapeAttr(action)}"`);
-    if (tag === 'button' && 'data-joko-model-select' in attrs) {
+    const modelPicker = tag === 'button' && 'data-joko-model-select' in attrs;
+    if (modelPicker) {
       const current = readExtensionCardModelValue(attrs['data-joko-model-select'] ?? '');
       parts.push(` data-joko-model-select="${current ? escapeAttr(JSON.stringify(current)) : ''}"`);
       const clear = readExtensionCardModelClear(attrs['data-joko-model-clear-action'], attrs['data-joko-model-clear-label']);
-      if (clear) parts.push(` data-joko-model-clear-action="${escapeAttr(clear.id)}" data-joko-model-clear-label="${escapeAttr(clear.label)}"`);
+      if (clear && clear.id !== action) parts.push(` data-joko-model-clear-action="${escapeAttr(clear.id)}" data-joko-model-clear-label="${escapeAttr(clear.label)}"`);
     }
-    if (attrs['data-joko-submit'] === 'true') parts.push(' data-joko-submit="true"');
+    if (!modelPicker && attrs['data-joko-submit'] === 'true') parts.push(' data-joko-submit="true"');
     // data-joko-prompt:该动作需要用户输入文字(宿主点击时弹输入框收集,
     // 文字随 card-action 的 prompt 字段回传)。属性值 = 输入框占位文案
     // (可空;超限整属性丢)。只在动作合法时放行——无动作的输入声明无意义。
     const promptDecl = attrs['data-joko-prompt'];
-    if (typeof promptDecl === 'string' && promptDecl.length <= EXTENSION_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
+    if (!modelPicker && typeof promptDecl === 'string' && promptDecl.length <= EXTENSION_CARD_PROMPT_PLACEHOLDER_MAX_LEN) {
       parts.push(` data-joko-prompt="${escapeAttr(promptDecl)}"`);
     }
   }

@@ -76,16 +76,23 @@ it("fences model selection and reset against the original approval, current butt
   const html = '<button data-joko-action="pick" data-joko-model-select="" data-joko-model-clear-action="inherit" data-joko-model-clear-label="Follow task">Choose</button><button data-joko-action="ordinary">Open</button>';
   await f.publish(id, html);
   const selection = { backendId: "pi", providerId: "work", modelId: "review", effort: "high", fastMode: "ultrafast" } as const;
+  const groupedSelection = { ...selection, fastMode: false } as const;
   const delivered: ExtensionCardAction[] = [];
-  let allowed = true, replace = false, account = "original-owner";
-  const directory = new ProviderGroupDirectory({ sources: () => [], running: () => 0, ownerGeneration: () => account,
+  let allowed = true, replace = false, available = true, account = "original-owner";
+  const source = { sourceKey: "work-pi", backendId: "pi", providerId: "work", modelId: "review" };
+  const directory = new ProviderGroupDirectory({ sources: () => [{ key: source.sourceKey, kind: "local", backendId: "pi", nativeBackendId: "pi",
+    providerId: "work", nodeId: "node", displayName: "Work", providerName: "Work", agentKind: "pi", available, remotelyEnabled: false,
+    models: [{ providerId: "work", modelId: "review", displayName: "Review", api: "openai-responses", contextWindow: 8192,
+      maxOutputTokens: 1024, supportsImages: false, thinkingLevels: ["high"] }], assertCurrent: () => {} }],
+  running: () => 0, ownerGeneration: () => account,
     quotas: new ProviderGroupQuotaReader({ readLocal: async () => undefined, readRemote: async () => undefined }) });
   const taskModels = new TaskModelGroups({ store: f.store, ownerId: "node", directory, now: Date.now, modelEnabled: () => true, ownerGeneration: () => account });
-  const config = taskModels.save(0n, [create(TaskModelGroupSchema, { groupId: "reviews", name: "Reviews", strategy: TaskModelGroupStrategy.ORDERED })]);
+  const config = taskModels.save(0n, [create(TaskModelGroupSchema, { groupId: "reviews", name: "Reviews", strategy: TaskModelGroupStrategy.ORDERED,
+    effortId: "high", candidates: [{ source }] })]);
   const group = create(TaskModelGroupSelectionSchema, { groupId: "reviews", expectedRevision: config.revision });
   const manager = new ExtensionCardsManager({ ...f.options, captureModelSelection: (route: AppDefaultModelRouteValue, owner, requestedGroup) => {
-    expect(owner).toBe("original"); expect(route).toEqual(selection);
-    const currentGroup = requestedGroup && taskModels.captureSelection(requestedGroup.groupId, requestedGroup.expectedRevision);
+    expect(owner).toBe("original");
+    const currentGroup = requestedGroup && taskModels.captureCardSelection(requestedGroup, route);
     return () => { if (!allowed) throw new Error("Model access revoked"); currentGroup?.(); };
   }, dispatch: async (_scope, event, current, _owner, before) => {
     if (replace) expect(await f.publish(id, '<button data-joko-action="pick">Ordinary action now</button>')).toEqual({ accepted: true });
@@ -94,17 +101,23 @@ it("fences model selection and reset against the original approval, current butt
   cleanups.push(() => manager.dispose());
   const input = { sessionId: "task", cardId: id, actionId: "pick", prompt: "", formValues: {}, change: false };
   const submit = (values: Partial<Parameters<typeof manager.dispatch>[0]>) => manager.dispatch({ ...input, ...values }, () => {}, "original");
+  expect(await submit({})).toBe(false);
   expect(await submit({ modelSelection: selection })).toBe(true);
   expect(await submit({ actionId: "inherit" })).toBe(true);
   expect(delivered.map(event => [event.actionId, event.modelSelection])).toEqual([["pick", selection], ["inherit", undefined]]);
-  expect(await submit({ modelSelection: selection, modelGroup: group })).toBe(true);
-  expect(delivered[2]?.modelSelection).toEqual({ ...selection, modelGroup: "reviews" });
+  expect(await submit({ modelSelection: groupedSelection, modelGroup: group })).toBe(true);
+  expect(delivered[2]?.modelSelection).toEqual({ ...groupedSelection, modelGroup: "reviews" });
+  await expect(submit({ modelSelection: { ...groupedSelection, modelId: "different" }, modelGroup: group })).rejects.toThrow("unavailable");
+  await expect(submit({ modelSelection: selection, modelGroup: group })).rejects.toThrow("unavailable");
+  available = false;
+  await expect(submit({ modelSelection: groupedSelection, modelGroup: group })).rejects.toThrow("unavailable");
+  available = true;
   expect(await submit({ actionId: "inherit", modelGroup: group })).toBe(false);
   expect(await submit({ modelSelection: selection, modelGroup: { ...group, hasImages: true } })).toBe(false);
   const captured = taskModels.captureSelection(group.groupId, group.expectedRevision); account = "replacement";
   expect(captured).toThrow("changed");
   taskModels.save(config.revision, []);
-  await expect(submit({ modelSelection: selection, modelGroup: group })).rejects.toThrow("changed");
+  await expect(submit({ modelSelection: groupedSelection, modelGroup: group })).rejects.toThrow("changed");
   for (const actionId of ["ordinary", "inherit", "made-up"]) expect(await submit({ actionId, modelSelection: selection })).toBe(false);
   for (const payload of [{ prompt: "free text" }, { change: true }, { formValues: { name: "extra" } }, { uploadId: "upload" }]) expect(await submit({ ...payload, modelSelection: selection })).toBe(false);
   allowed = false; await expect(submit({ modelSelection: selection })).rejects.toThrow("revoked");
