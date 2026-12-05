@@ -105,8 +105,15 @@ describe("Partner routine authority and independent execution", () => {
     expect(f.routines.engine.nextRunAt(nightly.id)).toBeDefined();
     await f.routines.suspendPartner(partnerId);
     const target = f.store.getTarget(f.partner.homeTargetId);
-    f.store.upsertTarget({ ...target.descriptor, remoteWorkspace: { kind: "device_peer", controllerDeviceId: "controller",
-      targetDeviceId: "remote-device", workspaceRoot: "/remote/home" } }, target.metadata);
+    const source = f.store.getSession(f.partner.canonicalSessionId!).descriptor;
+    f.store.createDevice({ id: "controller", defaultName: "Controller" });
+    f.store.createDevice({ id: "remote-device", defaultName: "Remote device" });
+    const remoteWorkspace = { kind: "device_peer", controllerDeviceId: "controller", targetDeviceId: "remote-device", workspaceRoot: "/remote/home" } as const;
+    const targetId = "remote-partner-target", sessionId = "remote-partner-session";
+    f.store.upsertTarget({ ...target.descriptor, id: targetId, workspaceRoot: remoteWorkspace.workspaceRoot, remoteWorkspace }, target.metadata);
+    f.store.createSession({ ...source, id: sessionId, targetId, remoteWorkspace, binding: { opaqueRef: "remote-native", generation: 1 } });
+    f.profiles.moveHome({ partnerId, expectedRevision: f.partner.revision, sourceSessionId: source.id,
+      targetId, sessionId, capabilities: f.partner.capabilities });
     await f.routines.resumePartner(partnerId);
     expect(f.routines.engine.list(partnerId).find(row => row.id === nightly.id)?.enabled).toBe(false);
     expect(f.routines.engine.nextRunAt(nightly.id)).toBeUndefined();

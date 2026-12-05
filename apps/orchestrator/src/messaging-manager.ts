@@ -4698,17 +4698,17 @@ export class MessagingManager {
       if (!configuration.lifecycleAnnouncements || !connection.ownerProviderUserId) return;
       return this.#store.transaction(store => {
         const address = transport.ownerAddress(), at = this.#now();
-        if (address.channel !== connection.channel || address.connectionId !== connection.id) return;
-        const conversation = store.findMessagingConversationByAddress({ connectionId: connection.id, channelGeneration: connection.generation,
-          providerConversationId: address.providerConversationId, ...(address.providerThreadId === null ? {} : { providerThreadId: address.providerThreadId }) });
-        if (conversation?.status !== "active") return;
+        if (address.channel !== connection.channel || address.connectionId !== connection.id
+          || address.conversationKind !== "direct" || address.providerThreadId !== null) return;
+        const conversation = this.#ensureConversation(connection, address, at);
         const provider = channelDisplayName(connection.channel);
         const text = phase === "credential-cleared" ? `Joko is disconnecting because its ${provider} credential was cleared.`
           : `Joko's ${provider} connection is being disabled.`;
         const payload = { format: 1, address, text };
         const delivery = store.enqueueMessagingDelivery({ connectionId: connection.id, expectedChannelGeneration: connection.generation,
           conversationId: conversation.id, dedupeKey: `lifecycle:${phase}:generation:${connection.generation}`, kind: "notice",
-          partIndex: 0, partCount: 1, payloadHash: operationBodyHash(payload), payload, availableAt: at, createdAt: at });
+          partIndex: 0, partCount: 1, payloadHash: operationBodyHash(payload), payload, availableAt: at, createdAt: at,
+          allowObservedConversation: true });
         return { transport, address, text, deliveryId: delivery.id, claimToken: this.#idFactory() };
       });
     } catch (error) {

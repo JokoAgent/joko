@@ -49,10 +49,11 @@ describe("ObjectiveManager", () => {
 
   it("resumes a later quota wait when the first session cannot be inspected", async () => {
     const { store, host, manager, sessionId } = createFixture();
+    const now = Date.now() + 60_000;
     const original = store.getSession(sessionId).descriptor;
     const second = "second-objective";
     store.createSession({ ...original, id: second, binding: { opaqueRef: "second-native", generation: 1 } });
-    for (const [id, updatedAt] of [[sessionId, 10], [second, 20]] as const) {
+    for (const [id, updatedAt] of [[sessionId, now + 10], [second, now + 20]] as const) {
       const saved = store.putObjective({ sessionId: id, text: "Continue the approved work" });
       store.updateObjective({ sessionId: id, expectedRevision: saved.revision, expectedOwnerGeneration: saved.ownerGeneration,
         status: "usage_limited", lastReason: "usage limit reached", usageResetAt: null, updatedAt });

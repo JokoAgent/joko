@@ -7517,8 +7517,11 @@ export class OperationalStore {
         throw new StoreError("Messaging delivery requires a managed connection credential.");
       }
       const conversation = this.getMessagingConversation(input.conversationId);
+      const observedDisconnect = conversation.conversationKind === "direct" && (connection.channel === "feishu" || connection.channel === "lark" || connection.channel === "slack")
+        && (input.dedupeKey === `lifecycle:disabled:generation:${connection.generation}`
+          || input.dedupeKey === `lifecycle:credential-cleared:generation:${connection.generation}`);
       const observedDelivery = input.allowObservedConversation === true && conversation.status === "observed" && (
-        input.kind === "notice" && (connection.channel === "telegram" || connection.channel === "discord" || connection.channel === "imessage")
+        input.kind === "notice" && (connection.channel === "telegram" || connection.channel === "discord" || connection.channel === "imessage" || observedDisconnect)
         || input.kind === "interaction" && connection.channel === "imessage" && conversation.conversationKind === "direct"
       );
       if (
