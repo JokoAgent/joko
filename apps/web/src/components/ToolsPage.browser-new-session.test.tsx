@@ -10,6 +10,7 @@ import { emptySnapshot, type AppSnapshot, type BrowserActivityView, type Browser
 import { ToolsPage } from "./ToolsPage.js";
 
 const roots: Root[] = [];
+const screenshotLease = () => ({ url: Promise.resolve("data:image/png;base64,iVBORw0KGgo="), release: vi.fn() });
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,8 +48,7 @@ describe("Tools Browser new-task annotations", () => {
         activeProfile: { id: "profile-1", serverId: "server-1" }
       },
       readNewSessionDraft: vi.fn(async () => draft),
-      getArtifactUrl: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
-      releaseArtifactUrl: vi.fn(),
+      acquireArtifactUrl: vi.fn(screenshotLease),
       listBrowserActivity: vi.fn(async () => []),
       listBrowserTransfers: vi.fn(async () => []),
       inspectBrowserCommentTarget: vi.fn(async () => ({})),
@@ -113,8 +113,8 @@ it("keeps the selected Browser page's ledger when a previous page finishes refre
   const downloadArtifact = vi.fn();
   const controller = {
     state: { preferences: DEFAULT_UI_PREFERENCES, activeProfile: { id: "profile-1", serverId: "server-1" } },
-    readNewSessionDraft: vi.fn(async () => undefined), getArtifactUrl: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
-    releaseArtifactUrl: vi.fn(), updateBrowserCommentDesign: vi.fn(async () => []),
+    readNewSessionDraft: vi.fn(async () => undefined), acquireArtifactUrl: vi.fn(screenshotLease),
+    updateBrowserCommentDesign: vi.fn(async () => []),
     listBrowserTransfers, listBrowserActivity, focusBrowserPage, downloadArtifact
   } as unknown as AppController;
   const host = document.body.appendChild(document.createElement("div"));
@@ -156,8 +156,7 @@ it("offers the original completed download after closing its source page and reo
   const controller = {
     state: { preferences: DEFAULT_UI_PREFERENCES, activeProfile: { id: "profile-1", serverId: "server-1" } },
     readNewSessionDraft: vi.fn(async () => undefined),
-    getArtifactUrl: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
-    releaseArtifactUrl: vi.fn(),
+    acquireArtifactUrl: vi.fn(screenshotLease),
     updateBrowserCommentDesign: vi.fn(async () => []),
     listBrowserActivity: vi.fn(async () => []),
     listBrowserTransfers: vi.fn(async (_browserId: string, pageId: string) => pageId === source.id ? [download] : []),
@@ -205,8 +204,7 @@ it("cancels the selected Owner download and refreshes the original row", async (
   const controller = {
     state: { preferences: DEFAULT_UI_PREFERENCES, activeProfile: { id: "profile-1", serverId: "server-1" } },
     readNewSessionDraft: vi.fn(async () => undefined),
-    getArtifactUrl: vi.fn(async () => "data:image/png;base64,iVBORw0KGgo="),
-    releaseArtifactUrl: vi.fn(), updateBrowserCommentDesign: vi.fn(async () => []),
+    acquireArtifactUrl: vi.fn(screenshotLease), updateBrowserCommentDesign: vi.fn(async () => []),
     listBrowserActivity: vi.fn(async () => []), listBrowserTransfers: entries, cancelBrowserDownload
   } as unknown as AppController;
   const host = document.body.appendChild(document.createElement("div"));

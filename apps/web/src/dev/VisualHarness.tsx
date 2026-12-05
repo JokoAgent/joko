@@ -104,6 +104,13 @@ export function VisualHarness(): JSX.Element {
   const files = useMemo(() => new VisualWorkspaceFiles(scenario.artifact), []);
   const artifactActions = useMemo(() => ({
     getArtifactUrl: async (blobId: string): Promise<string> => files.acquireArtifactUrl(blobId),
+    acquireArtifactUrl: (blobId: string): ReturnType<AppController["acquireArtifactUrl"]> => {
+      try {
+        const url = files.acquireArtifactUrl(blobId);
+        let held = true;
+        return { url: Promise.resolve(url), release: () => { if (held) { held = false; files.releaseArtifactUrl(blobId); } } };
+      } catch (error) { return { url: Promise.reject(error), release: () => undefined }; }
+    },
     releaseArtifactUrl: (blobId: string): void => files.releaseArtifactUrl(blobId)
   }), [files]);
   const subagents = useMemo(() => new VisualSubagentFixture(), []);
@@ -2253,6 +2260,7 @@ export function VisualHarness(): JSX.Element {
         };
       },
       getArtifactUrl: artifactActions.getArtifactUrl,
+      acquireArtifactUrl: artifactActions.acquireArtifactUrl,
       releaseArtifactUrl: artifactActions.releaseArtifactUrl,
       listSessionArtifacts: async (sessionId: string, signal?: AbortSignal): Promise<readonly ArtifactView[]> => {
         signal?.throwIfAborted();
