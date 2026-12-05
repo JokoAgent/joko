@@ -5893,9 +5893,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { detachedPath: result.detachedPath };
     },
     repairExtensionLibraryState: async (_request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const manager = requireExtensionLibraryManager(dependencies);
-      const result = await extensionLibraryEffect(() => manager.repairState());
+      const result = await extensionLibraryEffect(() => manager.repairState(() => {
+        context.signal.throwIfAborted();
+        dependencies.connections.fence(connection);
+      }));
       return { recoveredFromPrevious: result.recoveredFromPrevious, bindings: result.bindings, trash: result.trash };
     },
     repairExtensionLibraryMetadata: async (request, context) => {
@@ -5927,12 +5930,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }));
     },
     restoreExtensionLibraryTrash: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const manager = requireExtensionLibraryManager(dependencies);
       const destination = nativeExtensionLibraryDestination(request.destinationKind, request.candidate, true);
       const result = await extensionLibraryEffect(() => manager.restoreTrash({
         trashId: nonBlankRequest(request.trashId, "trash_id"),
         confirmation: request.confirmation,
+        assertCurrent: () => {
+          context.signal.throwIfAborted();
+          dependencies.connections.fence(connection);
+        },
         ...(destination === undefined ? {} : { destination })
       }));
       return { extensionId: result.extensionId, location: mapExtensionLibraryLocation(result.location) };
@@ -5969,9 +5976,12 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { location: mapExtensionLibraryLocation(result.location), graceId: result.graceId };
     },
     purgeExpiredExtensionLibraries: async (_request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const manager = requireExtensionLibraryManager(dependencies);
-      return extensionLibraryEffect(() => manager.purgeExpired());
+      return extensionLibraryEffect(() => manager.purgeExpired(() => {
+        context.signal.throwIfAborted();
+        dependencies.connections.fence(connection);
+      }));
     },
     openExtensionLibrary: async (request, context) => {
       const connection = authenticate(context);

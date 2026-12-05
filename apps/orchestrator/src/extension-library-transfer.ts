@@ -24,8 +24,10 @@ export async function copyExtensionLibrary(input: {
   readonly now?: () => number;
   readonly freeBytes?: (root: string) => Promise<number | undefined>;
   readonly onTargetCreated?: (identity: ExtensionLibraryRootIdentity) => Promise<void>;
+  readonly assertCurrent?: () => void;
 }): Promise<{ readonly vault: ExtensionLibraryVault; readonly identity: ExtensionLibraryRootIdentity; readonly result: ExtensionLibraryTransferResult }> {
   const source = await input.source.snapshot();
+  input.assertCurrent?.();
   await mkdir(input.targetRoot, { recursive: false, mode: 0o700 });
   const identity = await captureExtensionLibraryRootIdentity(input.targetRoot);
   await input.onTargetCreated?.(identity);
@@ -39,12 +41,16 @@ export async function copyExtensionLibrary(input: {
   await targetVault.open();
   const directories = source.entries.filter((entry) => entry.kind === "directory");
   const files = source.entries.filter((entry) => entry.kind === "file");
-  for (const entry of directories) await mkdir(resolveRelative(input.targetRoot, entry.path), { recursive: true, mode: 0o700 });
+  for (const entry of directories) {
+    input.assertCurrent?.();
+    await mkdir(resolveRelative(input.targetRoot, entry.path), { recursive: true, mode: 0o700 });
+  }
   for (const entry of files) {
     const from = resolveRelative(input.source.root, entry.path);
     const to = resolveRelative(input.targetRoot, entry.path);
     await mkdir(dirname(to), { recursive: true, mode: 0o700 });
     const before = await regularFileIdentity(from);
+    input.assertCurrent?.();
     if (entry.path.toLowerCase().endsWith(".sqlite")) {
       const database = new DatabaseSync(from, {
         readOnly: true,
@@ -86,10 +92,14 @@ export async function moveOrCopyExtensionLibrary(input: {
   readonly now?: () => number;
   readonly freeBytes?: (root: string) => Promise<number | undefined>;
   readonly recordCopy?: (identity: ExtensionLibraryRootIdentity, verified: boolean) => Promise<void>;
+  readonly assertCurrent?: () => void;
+  readonly keepSourceOnCopy?: boolean;
 }): Promise<{ readonly copied: boolean; readonly result: ExtensionLibraryTransferResult }> {
   const snapshot = await input.source.snapshot();
   try {
     const renameDirectory = input.rename ?? (await import("node:fs/promises")).rename;
+    await assertExtensionLibraryRootIdentity(input.source.root, input.sourceIdentity);
+    input.assertCurrent?.();
     await renameDirectory(input.source.root, input.targetRoot);
     await assertExtensionLibraryRootIdentity(input.targetRoot, {
       ...input.sourceIdentity,
@@ -106,12 +116,14 @@ export async function moveOrCopyExtensionLibrary(input: {
     extensionId: input.extensionId,
     now: input.now,
     freeBytes: input.freeBytes,
+    assertCurrent: input.assertCurrent,
     ...(recordCopy === undefined ? {} : { onTargetCreated: (identity) => recordCopy(identity, false) })
   });
   await recordCopy?.(copied.identity, true);
   await assertExtensionLibraryRootIdentity(input.targetRoot, copied.identity);
   await assertExtensionLibraryRootIdentity(input.source.root, input.sourceIdentity);
-  await removeExtensionLibraryRoot(input.source.root, input.sourceIdentity);
+  input.assertCurrent?.();
+  if (!input.keepSourceOnCopy) await removeExtensionLibraryRoot(input.source.root, input.sourceIdentity);
   return { copied: true, result: copied.result };
 }
 

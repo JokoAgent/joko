@@ -508,6 +508,23 @@ describe("ExtensionLibraryManager", () => {
     expect(Buffer.from(source.bytes).toString()).toBe("Original note");
   });
 
+  it("keeps the original binding usable after an unbind receipt fails to publish", async () => {
+    const { temporaryPath, manager } = await fixture();
+    const owner = { authority, connectionId: "original-owner", surfaceId: `extension_surface_${"9".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+    const opened = await manager.openSession(owner);
+    await manager.write(opened.sessionId, owner.connectionId, { path: "note.txt", bytes: Buffer.from("Original note") });
+    const control = join(temporaryPath, "owner", "library-state.json");
+    const previousControl = await readFile(control);
+    filesystem.bindingControlTempPrefix = `${control}.`;
+    await expect(manager.unbind(owner)).rejects.toThrow("Injected Library binding control staging error");
+    expect(await readFile(control)).toEqual(previousControl);
+    const reopened = await manager.openSession(owner);
+    expect(reopened.bindingGeneration).toBe(opened.bindingGeneration);
+    await expect(manager.read(reopened.sessionId, owner.connectionId, { path: "note.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("Original note") });
+  });
+
   it.each([false, true])("recovers a rollback interrupted after the active root moved (occupied destination=%s)", async occupied => {
     const { temporaryPath, manager } = await fixture();
     const ownerRoot = join(temporaryPath, "owner");
@@ -795,6 +812,27 @@ describe("ExtensionLibraryManager", () => {
       .rejects.toMatchObject({ code: "UNAVAILABLE" });
   });
 
+  it("returns an uncommitted restore to the original trash entry when its caller disconnects during the move", async () => {
+    const connection = new AbortController();
+    const { manager } = await fixture({ renameDirectory: async (from, to) => {
+      await rename(from, to);
+      if (to.includes(".joko-library-restore-")) connection.abort(new Error("Original caller disconnected"));
+    } });
+    const owner = { authority, connectionId: "original-owner", surfaceId: `extension_surface_${"9".repeat(32)}`,
+      surfaceExpiresAt: 8_640_000_000_000_000, assertAuthorityCurrent: currentAuthority() };
+    const opened = await manager.openSession(owner);
+    await manager.write(opened.sessionId, owner.connectionId, { path: "note.txt", bytes: Buffer.from("Original note") });
+    const trashed = await manager.trashLibrary({ ...owner, confirmation: authority.name });
+    const request = { trashId: trashed.trashId, confirmation: authority.name };
+    await expect(manager.restoreTrash({ ...request, assertCurrent: () => connection.signal.throwIfAborted() }))
+      .rejects.toThrow("Original caller disconnected");
+    expect(manager.listTrash()).toEqual([trashed]);
+    await manager.restoreTrash({ ...request, assertCurrent: () => {} });
+    const restored = await manager.openSession(owner);
+    await expect(manager.read(restored.sessionId, owner.connectionId, { path: "note.txt" }))
+      .resolves.toMatchObject({ bytes: Buffer.from("Original note") });
+  });
+
   it("keeps uninstall separate from 30-day recoverable deletion and verifies cross-volume copies before source removal", async () => {
     let now = 1_800_000_000_000;
     const crossVolumeRename = async () => {
@@ -811,7 +849,7 @@ describe("ExtensionLibraryManager", () => {
     const trashed = await manager.trashLibrary({ authority, confirmation: authority.name, assertAuthorityCurrent: currentAuthority() });
     expect(trashed).toMatchObject({ extensionId: EXTENSION_ID, files: 1, bytes: 10, deletedAt: now });
     expect(manager.listTrash(EXTENSION_ID)).toEqual([trashed]);
-    await manager.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name });
+    await manager.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name, assertCurrent: () => {} });
     const restored = await manager.openSession({ surfaceId: `extension_surface_${"0".repeat(32)}`, surfaceExpiresAt: 8_640_000_000_000_000, authority, connectionId: "web-3", assertAuthorityCurrent: currentAuthority() });
     expect(restored.bindingGeneration).toBe(2n);
     await expect(manager.read(restored.sessionId, "web-3", { path: "work/product.txt" }))
@@ -975,7 +1013,7 @@ describe("ExtensionLibraryManager", () => {
     await recovered.initialize();
     await expect(lstat(stagingRoot)).rejects.toMatchObject({ code: "ENOENT" });
     expect(recovered.listTrash()).toEqual([trashed]);
-    await expect(recovered.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name }))
+    await expect(recovered.restoreTrash({ trashId: trashed.trashId, confirmation: authority.name, assertCurrent: () => {} }))
       .resolves.toMatchObject({ location: { kind: "default", path: targetRoot } });
     const reopened = await recovered.openSession(owner);
     await expect(recovered.read(reopened.sessionId, owner.connectionId, { path: "kept.txt" }))

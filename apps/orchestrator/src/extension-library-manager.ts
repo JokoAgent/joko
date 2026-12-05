@@ -403,11 +403,12 @@ export class ExtensionLibraryManager {
     this.#initialized = true;
   }
 
-  async repairState(): Promise<{ readonly recoveredFromPrevious: boolean; readonly bindings: number; readonly trash: number }> {
+  async repairState(assertCurrent?: () => void): Promise<{ readonly recoveredFromPrevious: boolean; readonly bindings: number; readonly trash: number }> {
     this.#assertInitialized();
     return this.#mutate(async () => {
       if (!this.#stateUnavailable) throw new ExtensionLibraryError("CONFLICT", "Extension Library state is not awaiting repair.");
-      await this.#preserveUnavailableControl();
+      assertCurrent?.();
+      await this.#preserveUnavailableControl(assertCurrent);
       let recoveredFromPrevious = true;
       try {
         this.#state = validateState(JSON.parse((await readManagerRecord(this.#previousControlPath())).toString("utf8")));
@@ -417,6 +418,7 @@ export class ExtensionLibraryManager {
       }
       this.#stateUnavailable = false;
       try {
+        assertCurrent?.();
         this.#assertStateTopology();
         await this.#recoverTrashManifests();
         await this.#recoverMigrations();
@@ -902,12 +904,12 @@ export class ExtensionLibraryManager {
         const graceId = `library_grace_${randomUUID().replaceAll("-", "")}`;
         const stagingRoot = join(dirname(targetRoot), `.joko-library-migrate-${source.extensionId}-${migrationId.slice(-32)}`);
         if (await exists(stagingRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library migration staging target already exists.");
-        let migration: StoredMigration = {
+        const migration: StoredMigration = {
           migrationId,
           graceId,
           extensionId: source.extensionId,
           name: boundedName(input.authority.name),
-          phase: "precheck",
+          phase: "copying",
           source,
           targetKind,
           targetRoot,
@@ -917,9 +919,7 @@ export class ExtensionLibraryManager {
           files: snapshot.files,
           bytes: snapshot.bytes
         };
-        this.#state = reviseState(this.#state, { migrations: [...this.#state.migrations, migration] });
-        await this.#persistState();
-        migration = await this.#advanceMigration(migration, "copying");
+        await this.#publishState({ migrations: [...this.#state.migrations, migration] });
         return { kind: "prepared" as const, migration, sourceVault, snapshot, validation };
       } catch (error) {
         this.#setExtensionSessionsReadonly(source.extensionId, false);
@@ -966,10 +966,9 @@ export class ExtensionLibraryManager {
         await this.#revokeSessionsInternal(migration.extensionId);
         const stableSourceSnapshot = await prepared.sourceVault.snapshot();
         migration = { ...migration, files: stableSourceSnapshot.files, bytes: stableSourceSnapshot.bytes };
-        this.#state = reviseState(this.#state, {
+        await this.#publishState({
           migrations: this.#state.migrations.map((entry) => entry.migrationId === migration.migrationId ? migration : entry)
         });
-        await this.#persistState();
         const targetIdentity = await this.#placeMigrationTarget(migration);
         const targetVault = this.#createVault(migration.targetRoot, migration.extensionId);
         const targetStatus = await targetVault.open({ create: false });
@@ -1000,13 +999,12 @@ export class ExtensionLibraryManager {
           files: stableSourceSnapshot.files,
           bytes: stableSourceSnapshot.bytes
         };
-        this.#state = reviseState(this.#state, {
+        await this.#publishState({
           generations: replaceGeneration(this.#state.generations, nextBinding.extensionId, nextBinding.generation),
           bindings: replaceBinding(this.#state.bindings, nextBinding),
           grace: [...this.#state.grace, grace],
           migrations: this.#state.migrations.filter((entry) => entry.migrationId !== migration.migrationId)
         });
-        await this.#persistState();
         return {
           changed: true,
           migrationId: migration.migrationId,
@@ -1035,14 +1033,11 @@ export class ExtensionLibraryManager {
         await this.#mutate(async () => {
           const current = this.#state.migrations.find((entry) => entry.migrationId === recoverable.migrationId);
           if (current !== undefined && current.phase !== "switching") {
-            const previousState = this.#state;
-            this.#state = reviseState(this.#state, {
-              migrations: this.#state.migrations.filter((entry) => entry.migrationId !== recoverable.migrationId)
-            });
             try {
-              await this.#persistState();
+              await this.#publishState({
+                migrations: this.#state.migrations.filter((entry) => entry.migrationId !== recoverable.migrationId)
+              });
             } catch (persistError) {
-              this.#state = previousState;
               this.#stateUnavailable = true;
               throw persistError;
             }
@@ -1112,12 +1107,12 @@ export class ExtensionLibraryManager {
       const previous = this.#binding(input.authority.extensionId);
       if (previous === undefined) throw new ExtensionLibraryError("CONFLICT", "Extension Library does not have an active binding.");
       await this.#revokeSessionsInternal(input.authority.extensionId);
+      await input.assertAuthorityCurrent();
       const generation = this.#nextGeneration(input.authority.extensionId);
-      this.#state = reviseState(this.#state, {
+      await this.#publishState({
         generations: replaceGeneration(this.#state.generations, input.authority.extensionId, generation),
         bindings: this.#state.bindings.filter((binding) => binding.extensionId !== input.authority.extensionId)
       });
-      await this.#persistState();
       return { detachedPath: previous.root };
     });
   }
@@ -1205,11 +1200,10 @@ export class ExtensionLibraryManager {
           bytes: snapshot.bytes
         };
         await atomicJson(join(container, TRASH_MANIFEST_FILE), { format: 1, phase: "ready", record } satisfies ReadyTrashManifest);
-        this.#state = reviseState(this.#state, {
+        await this.#publishState({
           bindings: this.#state.bindings.filter((binding) => binding.extensionId !== source.extensionId),
           trash: [...this.#state.trash, record]
         });
-        await this.#persistState();
         return publicTrash(record);
       } catch (error) {
         if (await exists(source.root)) await this.#removeTrashContainer(container).catch(() => undefined);
@@ -1232,9 +1226,11 @@ export class ExtensionLibraryManager {
     readonly trashId: string;
     readonly confirmation: string;
     readonly destination?: { readonly kind: "default" } | { readonly kind: "custom"; readonly candidate: string };
+    readonly assertCurrent: () => void;
   }): Promise<{ readonly extensionId: string; readonly location: { readonly kind: ExtensionLibraryLocationKind; readonly path: string; readonly generation: bigint } }> {
     this.#assertReady();
     return this.#mutate(async () => {
+      input.assertCurrent();
       this.#assertStateAvailable();
       const record = this.#trash(input.trashId);
       if (input.confirmation !== record.name) throw new ExtensionLibraryError("CONFLICT", "Extension Library restore confirmation did not match.");
@@ -1249,6 +1245,7 @@ export class ExtensionLibraryManager {
         ? await this.#validateCandidate(this.#dataDirectory, record.extensionId, true)
         : await this.#validateCandidate(destination.candidate, record.extensionId, false);
       if (await exists(validation.libraryRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore destination already exists.");
+      input.assertCurrent();
       await this.#createDestinationParent(validation.libraryRoot);
       const stagingRoot = restoreStagingRoot(validation.libraryRoot, record.trashId);
       if (await exists(stagingRoot)) throw new ExtensionLibraryError("ALREADY_EXISTS", "Extension Library restore staging destination already exists.");
@@ -1266,8 +1263,7 @@ export class ExtensionLibraryManager {
         updatedAt: this.#now()
       };
       const manifestPath = join(this.#trashContainer(record.trashId), TRASH_MANIFEST_FILE);
-      await atomicJson(manifestPath, manifest);
-      let transferError: unknown;
+      await atomicJson(manifestPath, manifest, input.assertCurrent);
       try {
         await moveOrCopyExtensionLibrary({
           source: vault,
@@ -1277,21 +1273,26 @@ export class ExtensionLibraryManager {
           rename: this.#renameDirectory,
           now: this.#now,
           freeBytes: this.#freeBytes,
+          assertCurrent: input.assertCurrent,
+          keepSourceOnCopy: true,
           recordCopy: async (identity, verified) => {
             const updated = { ...manifest, copy: { identity, verified } };
             await atomicJson(manifestPath, updated);
             manifest = updated;
           }
         });
+        const binding = await this.#finishTrashRestore(manifest, input.assertCurrent);
+        if (binding === undefined) throw new ExtensionLibraryError("INTERNAL", "Extension Library restore did not complete.");
+        return {
+          extensionId: record.extensionId,
+          location: { kind: binding.kind, path: binding.root, generation: BigInt(binding.generation) }
+        };
       } catch (error) {
-        transferError = error;
+        if (this.#binding(record.extensionId) === undefined) {
+          await this.#cancelTrashRestore(manifest);
+        }
+        throw error;
       }
-      const binding = await this.#finishTrashRestore(manifest);
-      if (binding === undefined) throw transferError ?? new ExtensionLibraryError("INTERNAL", "Extension Library restore did not complete.");
-      return {
-        extensionId: record.extensionId,
-        location: { kind: binding.kind, path: binding.root, generation: BigInt(binding.generation) }
-      };
     });
   }
 
@@ -1307,22 +1308,23 @@ export class ExtensionLibraryManager {
     });
   }
 
-  async purgeExpired(): Promise<{ readonly trash: number; readonly grace: number }> {
+  async purgeExpired(assertCurrent?: () => void): Promise<{ readonly trash: number; readonly grace: number }> {
     this.#assertReady();
     return this.#mutate(async () => {
+      assertCurrent?.();
       this.#assertStateAvailable();
       const now = this.#now();
       let trash = 0;
       let grace = 0;
       for (const record of [...this.#state.trash]) {
         if (record.expiresAt > now) continue;
-        await this.#purgeTrashRecord(record);
+        await this.#purgeTrashRecord(record, assertCurrent);
         trash += 1;
       }
       for (const record of [...this.#state.grace]) {
         if (record.expiresAt > now) continue;
         if (this.#binding(record.extensionId)?.root === record.root) continue;
-        await this.#purgeGraceRecord(record);
+        await this.#purgeGraceRecord(record, assertCurrent);
         grace += 1;
       }
       return { trash, grace };
@@ -1571,11 +1573,10 @@ export class ExtensionLibraryManager {
       identity: await captureExtensionLibraryRootIdentity(root),
       updatedAt: this.#now()
     };
-    this.#state = reviseState(this.#state, {
+    await this.#publishState({
       generations: replaceGeneration(this.#state.generations, binding.extensionId, binding.generation),
       bindings: [...this.#state.bindings, binding]
     });
-    await this.#persistState();
     return binding;
   }
 
@@ -1645,10 +1646,9 @@ export class ExtensionLibraryManager {
 
   async #advanceMigration(migration: StoredMigration, phase: StoredMigration["phase"]): Promise<StoredMigration> {
     const updated = { ...migration, phase };
-    this.#state = reviseState(this.#state, {
+    await this.#publishState({
       migrations: this.#state.migrations.map((entry) => entry.migrationId === migration.migrationId ? updated : entry)
     });
-    await this.#persistState();
     return updated;
   }
 
@@ -1836,7 +1836,12 @@ export class ExtensionLibraryManager {
     return data.length === 0 && trash.length === 0;
   }
 
-  async #persistState(state = this.#state, onPublished?: () => void): Promise<void> {
+  async #publishState(changes: Partial<Omit<StoredManagerState, "format" | "revision">>, assertCurrent?: () => void): Promise<void> {
+    const next = reviseState(this.#state, changes);
+    await this.#persistState(next, () => { this.#state = next; }, assertCurrent);
+  }
+
+  async #persistState(state = this.#state, onPublished?: () => void, beforePublish?: () => void): Promise<void> {
     const control = this.#controlPath();
     const previous = this.#previousControlPath();
     try {
@@ -1846,10 +1851,10 @@ export class ExtensionLibraryManager {
     } catch (error) {
       if (!missing(error) && !(error instanceof ExtensionLibraryError) && !(error instanceof SyntaxError)) throw error;
     }
-    await atomicJson(control, state, undefined, onPublished);
+    await atomicJson(control, state, beforePublish, onPublished);
   }
 
-  async #preserveUnavailableControl(): Promise<void> {
+  async #preserveUnavailableControl(assertCurrent?: () => void): Promise<void> {
     const control = this.#controlPath();
     let before: BigIntStats;
     try {
@@ -1859,6 +1864,7 @@ export class ExtensionLibraryManager {
       throw error;
     }
     const preserved = join(this.#rootDirectory, `library-state.corrupt.${this.#now()}.${randomUUID()}`);
+    assertCurrent?.();
     await rename(control, preserved);
     const after = await lstat(preserved, { bigint: true });
     if (!sameManagerObject(before, after)) {
@@ -1955,16 +1961,32 @@ export class ExtensionLibraryManager {
     if (changed) await this.#persistState();
   }
 
-  async #finishTrashRestore(manifest: RestoringTrashManifest): Promise<StoredBinding | undefined> {
+  async #cancelTrashRestore(manifest: RestoringTrashManifest): Promise<void> {
+    await this.#assertRestoreManifestTopology(manifest);
+    if (!(await exists(manifest.record.root)) && !manifest.copy) {
+      const stagingExists = await exists(manifest.stagingRoot);
+      const targetExists = await exists(manifest.targetRoot);
+      if (stagingExists === targetExists) throw new ExtensionLibraryError("CORRUPT", "Extension Library restore source could not be recovered.");
+      const moved = stagingExists ? manifest.stagingRoot : manifest.targetRoot;
+      await assertExtensionLibraryRootIdentity(moved, identityAt(manifest.record.identity, moved));
+      await rename(moved, manifest.record.root);
+    }
+    if (!(await exists(manifest.record.root))) throw new ExtensionLibraryError("CORRUPT", "Extension Library trash copy is missing.");
+    await this.#finishTrashRestore(manifest);
+  }
+
+  async #finishTrashRestore(manifest: RestoringTrashManifest, assertCurrent?: () => void): Promise<StoredBinding | undefined> {
     await this.#assertRestoreManifestTopology(manifest);
     const sourceExists = await exists(manifest.record.root);
     const stagingExists = await exists(manifest.stagingRoot);
     const targetExists = await exists(manifest.targetRoot);
-    if (sourceExists) {
-      await assertExtensionLibraryRootIdentity(manifest.record.root, manifest.record.identity);
-      if (targetExists) {
+    const existing = this.#binding(manifest.record.extensionId);
+    if (sourceExists) await assertExtensionLibraryRootIdentity(manifest.record.root, manifest.record.identity);
+    if (sourceExists && (manifest.copy?.verified !== true || (assertCurrent === undefined && existing === undefined))) {
+      if (targetExists && (!manifest.copy?.verified || stagingExists)) {
         throw new ExtensionLibraryError("CORRUPT", "Extension Library restore retained both its trash copy and final destination.");
       }
+      if (targetExists) await removeExtensionLibraryRoot(manifest.targetRoot, identityAt(manifest.copy!.identity, manifest.targetRoot));
       if (stagingExists) {
         if (manifest.copy === undefined) {
           await this.#removeEmptyDefaultStage(manifest.stagingRoot);
@@ -1976,10 +1998,9 @@ export class ExtensionLibraryManager {
           }
         }
       }
-      const active = this.#binding(manifest.record.extensionId);
-      if (active !== undefined) throw new ExtensionLibraryError("CORRUPT", "Extension Library restore conflicts with an active binding.");
+      if (existing !== undefined) throw new ExtensionLibraryError("CORRUPT", "Extension Library restore conflicts with an active binding.");
       if (!this.#state.trash.some((entry) => entry.trashId === manifest.record.trashId)) {
-        this.#state = reviseState(this.#state, {
+        await this.#publishState({
           generations: replaceGeneration(
             this.#state.generations,
             manifest.record.extensionId,
@@ -1987,7 +2008,6 @@ export class ExtensionLibraryManager {
           ),
           trash: [...this.#state.trash, manifest.record]
         });
-        await this.#persistState();
       }
       await atomicJson(
         join(this.#trashContainer(manifest.record.trashId), TRASH_MANIFEST_FILE),
@@ -1998,7 +2018,6 @@ export class ExtensionLibraryManager {
     if (stagingExists && targetExists) {
       throw new ExtensionLibraryError("CORRUPT", "Extension Library restore has both staging and final destinations.");
     }
-    const existing = this.#binding(manifest.record.extensionId);
     if (existing !== undefined && (existing.root !== manifest.targetRoot || existing.kind !== manifest.destinationKind
       || existing.generation !== manifest.bindingGeneration || !targetExists)) {
       throw new ExtensionLibraryError("CORRUPT", "Recovered Extension Library restore conflicts with its active binding.");
@@ -2010,6 +2029,7 @@ export class ExtensionLibraryManager {
     if (!targetExists) {
       if (!stagingExists) throw new ExtensionLibraryError("CORRUPT", "Extension Library restore lost every recoverable copy.");
       await assertExtensionLibraryRootIdentity(manifest.stagingRoot, { ...expected, canonicalPath: manifest.stagingRoot });
+      assertCurrent?.();
       await rename(manifest.stagingRoot, manifest.targetRoot);
     }
     const targetIdentity = await assertExtensionLibraryRootIdentity(manifest.targetRoot, { ...expected, canonicalPath: manifest.targetRoot });
@@ -2022,12 +2042,12 @@ export class ExtensionLibraryManager {
     }
     if (existing !== undefined) {
       if (this.#state.trash.some((entry) => entry.trashId === manifest.record.trashId)) {
-        this.#state = reviseState(this.#state, {
+        await this.#publishState({
           generations: replaceGeneration(this.#state.generations, existing.extensionId, existing.generation),
           trash: this.#state.trash.filter((entry) => entry.trashId !== manifest.record.trashId)
         });
-        await this.#persistState();
       }
+      if (sourceExists) await removeExtensionLibraryRoot(manifest.record.root, manifest.record.identity);
       await this.#removeTrashContainer(this.#trashContainer(manifest.record.trashId));
       return existing;
     }
@@ -2040,12 +2060,12 @@ export class ExtensionLibraryManager {
       identity: targetIdentity,
       updatedAt: manifest.updatedAt
     };
-    this.#state = reviseState(this.#state, {
+    await this.#publishState({
       generations: replaceGeneration(this.#state.generations, binding.extensionId, binding.generation),
       bindings: [...this.#state.bindings, binding],
       trash: this.#state.trash.filter((entry) => entry.trashId !== manifest.record.trashId)
-    });
-    await this.#persistState();
+    }, assertCurrent);
+    if (sourceExists) await removeExtensionLibraryRoot(manifest.record.root, manifest.record.identity);
     await this.#removeTrashContainer(this.#trashContainer(manifest.record.trashId));
     return binding;
   }
@@ -2063,10 +2083,9 @@ export class ExtensionLibraryManager {
     );
     if (await exists(record.root)) await removeExtensionLibraryRoot(record.root, record.identity);
     if (this.#state.trash.some((entry) => entry.trashId === record.trashId)) {
-      this.#state = reviseState(this.#state, {
+      await this.#publishState({
         trash: this.#state.trash.filter((entry) => entry.trashId !== record.trashId)
       });
-      await this.#persistState();
     }
     await this.#removeTrashContainer(container);
   }
@@ -2174,24 +2193,22 @@ export class ExtensionLibraryManager {
     }
   }
 
-  async #purgeGraceRecord(record: StoredGrace): Promise<void> {
+  async #purgeGraceRecord(record: StoredGrace, assertCurrent?: () => void): Promise<void> {
     if (this.#binding(record.extensionId)?.root === record.root) {
       throw new ExtensionLibraryError("CORRUPT", "Extension Library grace purge conflicts with its active binding.");
     }
     if (record.phase !== "purging") {
       const purging = { ...record, phase: "purging" as const };
-      this.#state = reviseState(this.#state, {
+      await this.#publishState({
         grace: this.#state.grace.map((entry) => entry.graceId === record.graceId ? purging : entry)
-      });
-      await this.#persistState();
+      }, assertCurrent);
       record = purging;
     }
     if (await exists(record.root)) await removeExtensionLibraryRoot(record.root, record.identity);
     if (this.#state.grace.some((entry) => entry.graceId === record.graceId)) {
-      this.#state = reviseState(this.#state, {
+      await this.#publishState({
         grace: this.#state.grace.filter((entry) => entry.graceId !== record.graceId)
       });
-      await this.#persistState();
     }
   }
 
@@ -2404,19 +2421,12 @@ export class ExtensionLibraryManager {
       files: rollback.files,
       bytes: rollback.bytes
     };
-    const previousState = this.#state;
-    this.#state = reviseState(this.#state, {
+    await this.#publishState({
       generations: replaceGeneration(this.#state.generations, binding.extensionId, binding.generation),
       bindings: replaceBinding(this.#state.bindings, binding),
       grace: [...this.#state.grace.filter((entry) => entry.graceId !== rollback.selectedGrace.graceId), nextGrace],
       rollbacks: this.#state.rollbacks.filter((entry) => entry.rollbackId !== rollback.rollbackId)
     });
-    try {
-      await this.#persistState();
-    } catch (error) {
-      this.#state = previousState;
-      throw error;
-    }
     return { binding, grace: nextGrace };
   }
 
