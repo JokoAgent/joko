@@ -1,4 +1,4 @@
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
@@ -185,6 +185,41 @@ describe("TaskSharingHome", () => {
     expect(value.accept).toHaveBeenCalledOnce();
     expect(value.leave).toHaveBeenCalledOnce();
     await reopened.dispose();
+  });
+
+  it("loads an oversized legacy active directory and can leave an existing membership", { timeout: 60_000 }, async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const initial = await home.join("kept-join", invitation, "Guest", auth), joined = initial.joined!;
+    await home.dispose();
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const members = [joined.member!, ...Array.from({ length: 255 }, (_, index) => create(contract.TaskShareMemberSchema,
+      { memberId: `legacy-participant-${index}`, memberGeneration: 1n, status: "active", displayName: "X".repeat(128) }))];
+    const { endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    for (let index = 0; index < 360; index++) {
+      const joinId = `legacy-active-join-${index}`;
+      const share = create(contract.TaskShareSchema, { ...joined.share, shareId: `legacy-share-${index}`, members });
+      const membership = create(contract.JoinedTaskShareSchema, { ...joined, joinId, share });
+      const credentialReference = `task-sharing-guest:home-server:${joinId}:${share.hostServerId}:${share.shareId}:${share.shareGeneration}:${share.sessionId}:${joined.member!.memberId}:${joined.member!.memberGeneration}:${share.hostOrigin}:${endpointPublicKey}`;
+      disk.joined.push({ value: toJsonString(contract.JoinedTaskShareSchema, membership), endpointPublicKey, credentialReference,
+        sealed: vault.seal("A".repeat(43), credentialReference) });
+    }
+    const data = JSON.stringify(disk);
+    expect(Buffer.byteLength(data)).toBeGreaterThan(16 * 1024 * 1024);
+    await writeFile(path, data);
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.join("above-admission-limit", invitation, "Guest", auth)).rejects.toMatchObject({ code: Code.ResourceExhausted });
+      await expect(reopened.leave("retire-kept-join", joined.joinId, auth)).resolves.toMatchObject({ joinId: joined.joinId, status: "left" });
+      expect(value.accept).toHaveBeenCalledOnce();
+      expect(value.leave).toHaveBeenCalledOnce();
+    } finally { await reopened.dispose(); }
+    const restarted = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(restarted.initialize()).resolves.toBe(true);
+      expect(restarted.list().joined).toHaveLength(361);
+      await expect(restarted.lookup(initial.operationId, auth)).resolves.toMatchObject({ joined: { joinId: joined.joinId, status: "left" } });
+    } finally { await restarted.dispose(); }
   });
 
   it("recovers a lost Join response after restart with the sealed original secret and no second Join", async () => {

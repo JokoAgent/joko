@@ -7,7 +7,7 @@ import { Code, ConnectError, createClient, type Client } from "@connectrpc/conne
 import { createConnectTransport } from "@joko/connection-transport/node";
 import * as contract from "@joko/contracts";
 import type { CredentialVault, EncryptedCredential } from "./credential-vault.js";
-import { readLegacyHomeEntries, TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
+import { HOME_RECORD_FIELDS, MAXIMUM_HOME_RECORD_BYTES, readLegacyHomeEntries, TaskSharingHomeReceipts } from "./task-sharing-home-storage.js";
 
 export interface TaskSharingHomeAuthority {
   readonly deviceId: string;
@@ -60,6 +60,7 @@ interface SettledLeave {
   readonly joined?: StoredJoin;
   readonly assertCurrent: () => void;
 }
+type HomeTransition = SettledJoin | SettledLeave | { readonly kind: "admit-join"; readonly assertCurrent: () => void };
 interface StoredWrite {
   readonly joinId: string;
   readonly operationId: string;
@@ -122,12 +123,12 @@ export class TaskSharingHome {
   async #migrateLegacyHome(file: string): Promise<boolean> {
     try {
       const archive = await this.#openActionArchive();
+      let compacted = false;
       await archive.importLegacy(async () => {
         let format: unknown;
         let serverId: unknown;
         const intents: StoredIntent[] = [], joined: StoredJoin[] = [], actions: string[] = [];
         const intentIds = new Set<string>(), joinIds = new Set<string>();
-        let retainedBytes = 0;
         for await (const entry of readLegacyHomeEntries(file)) {
           if (entry.field === "format") { format = entry.value; continue; }
           if (entry.field === "serverId") { serverId = entry.value; continue; }
@@ -136,6 +137,7 @@ export class TaskSharingHome {
             const receipt = readActionReceipt(entry.value);
             if (isSettledLeaveReceipt(receipt)) {
               archive.add(receipt.operationId, toJsonString(contract.TaskSharingActionReceiptSchema, receipt));
+              compacted = true;
               continue;
             }
             actions.push(entry.value);
@@ -144,6 +146,7 @@ export class TaskSharingHome {
             if (write.status !== "complete" && !archive.findClosedJoin(write.joinId)) {
               archive.restoreWrite(write.joinId, write.operationId, write.requestSha256Hex);
             }
+            compacted = true;
             continue;
           } else if (entry.field === "joined") {
             const stored = entry.value as StoredJoin, membership = this.#readJoined(stored);
@@ -151,6 +154,7 @@ export class TaskSharingHome {
             joinIds.add(membership.joinId);
             if (isClosedJoin(membership)) {
               this.#archiveClosedJoin(archive, membership.joinId, this.#clearJoinedCredential(stored));
+              compacted = true;
               continue;
             }
             joined.push(stored);
@@ -160,17 +164,16 @@ export class TaskSharingHome {
             intentIds.add(intent.operationId);
             if (isSettledIntent(intent)) {
               archive.addJoinIntent(intent.operationId, JSON.stringify(intent));
+              compacted = true;
               continue;
             }
             intents.push(intent);
           }
-          retainedBytes += entry.bytes;
-          if (retainedBytes > MAXIMUM_HOME_BYTES) throw unavailable();
         }
         if (format !== 1 || serverId !== this.options.serverId) throw unavailable();
-        this.#restore({ format, serverId: this.options.serverId, intents, joined, writes: [], actions });
+        compacted = this.#restore({ format, serverId: this.options.serverId, intents, joined, writes: [], actions }) || compacted;
       });
-      await this.#save();
+      if (compacted) await this.#save();
       return true;
     } catch {
       this.#storageUnavailable = true;
@@ -266,7 +269,8 @@ export class TaskSharingHome {
         sealed: this.options.vault.seal(JSON.stringify({ secret }), this.#intentReference(operationId, joinId, parsed.hostServerId, parsed.shareId, parsed.hostOrigin, parsed.endpointPublicKey)),
         status: "prepared", errorCode: "" };
       this.#intents.set(operationId, intent);
-      try { await this.#save(); } catch (error) { this.#intents.delete(operationId); throw error; }
+      try { await this.#save({ kind: "admit-join", assertCurrent: () => shared.assertCurrent() }); }
+      catch (error) { this.#intents.delete(operationId); throw error; }
       shared.assertCurrent();
       intent.status = "sent"; await this.#save(); shared.assertCurrent();
       let rejected = false;
@@ -732,7 +736,7 @@ export class TaskSharingHome {
   #assertStorage(): void {
     if (this.#storageUnavailable) throw new ConnectError("The shared task directory requires storage recovery.", Code.ResourceExhausted);
   }
-  #save(transition?: SettledJoin | SettledLeave): Promise<void> {
+  #save(transition?: HomeTransition): Promise<void> {
     const adoption = transition?.kind === "join" ? transition : undefined;
     const departure = transition?.kind === "leave" ? transition : undefined;
     const assertCurrent = () => {
@@ -767,15 +771,17 @@ export class TaskSharingHome {
       if (departure && departure.original === undefined) actions.push(departure.receipt);
       const snapshot: HomeDisk = { format: 1, serverId: this.options.serverId,
         intents: [...this.#intents.values()].filter(value => !isSettledIntent(value))
-          .map(value => adoption && value === adoption.original ? adoption.intent : value), joined,
+          .map(value => adoption && value === adoption.original ? adoption.intent : { ...value }),
+        joined: joined.map(value => ({ ...value })),
         writes: [],
         actions: actions.map(value => toJsonString(contract.TaskSharingActionReceiptSchema, value)) };
-      const data = JSON.stringify(snapshot);
-      if (Buffer.byteLength(data) > MAXIMUM_HOME_BYTES) throw new ConnectError("The shared task directory has reached its storage limit.", Code.ResourceExhausted);
       const temporary = join(this.options.directory, `.home-${randomUUID()}.tmp`), destination = join(this.options.directory, "home.json");
       try {
         const file = await open(temporary, "wx", 0o600);
-        try { await file.writeFile(data); await file.sync(); } finally { await file.close(); }
+        try {
+          await file.writeFile(homeSnapshotChunks(snapshot, transition?.kind === "admit-join" ? MAXIMUM_HOME_BYTES : Infinity));
+          await file.sync();
+        } finally { await file.close(); }
         assertCurrent();
         await rename(temporary, destination);
         this.#legacyWrites.length = 0;
@@ -813,6 +819,36 @@ export class TaskSharingHome {
     });
     this.#saveFlight = save.catch(() => undefined); return save;
   }
+}
+/** Old Homes above the admission limit can still publish changes to existing memberships. */
+function* homeSnapshotChunks(snapshot: HomeDisk, maximumBytes: number): Iterable<string> {
+  const header = `{"format":1,"serverId":${JSON.stringify(snapshot.serverId)}`;
+  const parts = [header];
+  let bytes = Buffer.byteLength(header), buffered = bytes;
+  for (const field of HOME_RECORD_FIELDS) {
+    const prefix = `,"${field}":[`;
+    const prefixBytes = Buffer.byteLength(prefix);
+    parts.push(prefix);
+    bytes += prefixBytes;
+    buffered += prefixBytes;
+    let separator = "";
+    for (const entry of snapshot[field]) {
+      const record = JSON.stringify(entry), size = Buffer.byteLength(record);
+      if (size > MAXIMUM_HOME_RECORD_BYTES) throw new ConnectError("A shared task directory record exceeds its storage limit.", Code.ResourceExhausted);
+      const length = separator.length + size;
+      parts.push(separator, record);
+      bytes += length;
+      buffered += length;
+      if (bytes > maximumBytes) throw new ConnectError("The shared task directory has reached its storage limit.", Code.ResourceExhausted);
+      if (buffered >= 64 * 1024) { yield parts.join(""); parts.length = 0; buffered = 0; }
+      separator = ",";
+    }
+    parts.push("]");
+    bytes++;
+    buffered++;
+  }
+  if (bytes + 1 > maximumBytes) throw new ConnectError("The shared task directory has reached its storage limit.", Code.ResourceExhausted);
+  yield parts.join("") + "}";
 }
 /** Node HTTP transport does not follow redirects; identity is read without auth. */
 export function createTaskSharingHomeRemote(origin: string, endpointPublicKey: string): TaskSharingHomeRemote {

@@ -150,12 +150,12 @@ export class TaskSharingHomeReceipts {
   close(): void { this.database.close(); }
 }
 
-const LEGACY_LISTS = ["intents", "joined", "writes", "actions"] as const;
-type LegacyList = typeof LEGACY_LISTS[number];
+export const HOME_RECORD_FIELDS = ["intents", "joined", "writes", "actions"] as const;
+type LegacyList = typeof HOME_RECORD_FIELDS[number];
 type HomeField = LegacyList | "format" | "serverId";
-type HomeEntry = { readonly field: HomeField; readonly value: unknown; readonly bytes: number };
+type HomeEntry = { readonly field: HomeField; readonly value: unknown };
 type ParseState = "open" | "key" | "colon" | "field" | "first-entry" | "entry" | "item-end" | "field-end" | "done";
-const MAXIMUM_ENTRY_BYTES = 16 * 1024 * 1024;
+export const MAXIMUM_HOME_RECORD_BYTES = 16 * 1024 * 1024;
 const whitespace = (value: string) => value === " " || value === "\n" || value === "\r" || value === "\t";
 
 /** Stream legacy single-line JSON one directory entry at a time. */
@@ -196,7 +196,7 @@ class LegacyHomeParser {
   }
 
   finish(): void {
-    if (this.#state !== "done" || this.#token || this.#seen.size !== LEGACY_LISTS.length + 2) throw invalidLegacyHome();
+    if (this.#state !== "done" || this.#token || this.#seen.size !== HOME_RECORD_FIELDS.length + 2) throw invalidLegacyHome();
   }
 
   #syntax(char: string): boolean {
@@ -261,16 +261,16 @@ class LegacyHomeParser {
   #append(text: string): void {
     const token = this.#token!;
     token.bytes += Buffer.byteLength(text);
-    if (token.bytes > MAXIMUM_ENTRY_BYTES) throw invalidLegacyHome();
+    if (token.bytes > MAXIMUM_HOME_RECORD_BYTES) throw invalidLegacyHome();
     if (text) token.pieces.push(text);
   }
 
   #complete(): HomeEntry | undefined {
-    const { kind, pieces, bytes } = this.#token!;
+    const { kind, pieces } = this.#token!;
     this.#token = undefined;
     const value: unknown = JSON.parse(pieces.join(""));
     if (kind === "key") {
-      if (value !== "format" && value !== "serverId" && !LEGACY_LISTS.includes(value as LegacyList)) throw invalidLegacyHome();
+      if (value !== "format" && value !== "serverId" && !HOME_RECORD_FIELDS.includes(value as LegacyList)) throw invalidLegacyHome();
       const field = value as HomeField;
       if (this.#seen.has(field)) throw invalidLegacyHome();
       this.#seen.add(field);
@@ -279,7 +279,7 @@ class LegacyHomeParser {
       return undefined;
     }
     this.#state = kind === "field" ? "field-end" : "item-end";
-    return { field: this.#field!, value, bytes };
+    return { field: this.#field!, value };
   }
 }
 
