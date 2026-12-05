@@ -3100,18 +3100,17 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     this.#assertStandardRuntime(runtime, "change permission mode");
     assertYieldContinuationIdle(runtime);
     const hostGeneration = runtime.hostGeneration;
-    const response = await runtime.host.request("thread/resume", {
-      threadId: runtime.threadId,
-      cwd: runtime.targetWorkspaceRoot,
-      ...this.#executionEnvironments(context),
-      excludeTurns: true,
-      config: { ...runtime.nativeConfiguration, ...this.#taskShellConfiguration(context) },
-      ...permissionParams(mode)
-    }, {
-      mutation: true,
-      signal: context.signal,
-      beforeDispatch: () => this.#assertRuntimeDispatchFence(runtime, context, hostGeneration)
-    }).catch((error) => { throw this.#requestFailure(error, "dispatch", "CODEX_PERMISSION_MODE_FAILED", false); });
+    const scope = this.#scopeForRuntime(runtime);
+    const response = await this.#resumeNativeThread({ ...scope, assertCurrent: () => {
+      scope.assertCurrent();
+      this.#assertRuntimeDispatchFence(runtime, context, hostGeneration);
+    } }, runtime.threadId, runtime.targetWorkspaceRoot, hostGeneration,
+      runtime.providerId && runtime.modelId ? { providerId: runtime.providerId, modelId: runtime.modelId } : undefined,
+      runtime.managedRoute, { ...runtime.nativeConfiguration, ...this.#taskShellConfiguration(context),
+        ...(runtime.nativeWebMode === undefined ? {} : { web_search: runtime.nativeWebMode }) },
+      runtime.smartRoute, context.appendSystemPrompt ?? runtime.context.appendSystemPrompt, runtime.nativeAuthenticationAdmission,
+      mode, this.#executionEnvironments(context), undefined, context.signal
+    ).catch((error) => { throw this.#requestFailure(error, "dispatch", "CODEX_PERMISSION_MODE_FAILED", false); });
     this.#assertRuntimeFence(runtime, context, response.hostGeneration);
     runtime.permissionMode = mode;
   }
@@ -3871,7 +3870,8 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     nativeAuthenticationAdmission?: number,
     permissionMode?: PermissionMode,
     executionEnvironments?: JsonObject,
-    readOnlyProfile?: JsonObject
+    readOnlyProfile?: JsonObject,
+    loadedThreadMutationSignal?: AbortSignal
   ) {
     const assertCurrent = () => {
       scope.assertCurrent();
@@ -3901,6 +3901,9 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
       ...(readOnlyProfile ?? {}),
       config: { ...configuration, ...(isJsonObject(readOnlyProfile?.["config"]) ? readOnlyProfile["config"] : {}) }
     };
+    if (loadedThreadMutationSignal !== undefined) {
+      return scope.host.request("thread/resume", params, { mutation: true, signal: loadedThreadMutationSignal, beforeDispatch: assertCurrent });
+    }
     const resume = () => scope.host.request("thread/resume", params, { mutation: false, beforeDispatch: assertCurrent });
     const response = await resume().catch(async (error: unknown) => {
       if (!(error instanceof RpcRemoteFault) || error.archivedResumeThreadId !== threadId) throw error;
