@@ -570,9 +570,17 @@ final class JokoConnectionUITests: XCTestCase {
             wordCenter.tap()
             copy = visibleTextMenuAction("Copy")
         }
-        let copyAction = try XCTUnwrap(copy, "The system text menu must offer Copy.")
-        screenshot("12-native-pdf-selection")
-        tap(copyAction, atCenter: true)
+        _ = try XCTUnwrap(copy, "The system text menu must offer Copy.")
+        screenshot("12-native-pdf-selection", reportProgress: false)
+        // The native editing menu is transient. Resolve it again after capturing it and
+        // tap it before the progress request or the WebView's scrolling helper can dismiss it.
+        copy = visibleTextMenuAction("Copy", timeout: 2)
+        if copy == nil {
+            wordCenter.tap()
+            copy = visibleTextMenuAction("Copy")
+        }
+        try XCTUnwrap(copy, "The system Copy action must be visible when tapped.").tap()
+        reportCheckpoint("12-native-pdf-selection")
         reportCheckpoint("12-native-pdf-copy-tapped")
 
         tap(backToFiles, atCenter: true)
@@ -585,7 +593,7 @@ final class JokoConnectionUITests: XCTestCase {
         tap(composer, atCenter: true)
         composer.press(forDuration: 0.8)
         let paste = try XCTUnwrap(visibleTextMenuAction("Paste"), "The system text menu must offer Paste.")
-        tap(paste, atCenter: true)
+        paste.tap()
         let allowPaste = app.alerts.buttons["Allow Paste"].firstMatch
         if allowPaste.waitForExistence(timeout: 2) { allowPaste.tap() }
         wait(composer, "value == 'Quartz'")
