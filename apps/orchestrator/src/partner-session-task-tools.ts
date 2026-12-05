@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { BridgeToolCallContext, BridgeToolProvider, McpToolDescriptor } from "./mcp-router.js";
 import { PartnerSessionTaskError, type PartnerSessionTaskManager, type StartPartnerSessionTask, type TaskModelSelection } from "./partner-session-tasks.js";
 import type { InteractionDecisionSubmission } from "./session-host.js";
-import { redactSecrets } from "@joko/core";
+import { redactSecrets, type SessionDescriptor, type TargetDescriptor } from "@joko/core";
 
 const providerId = "joko_partner_session_tasks";
 const id = { type: "string", minLength: 1, maxLength: 256 };
@@ -40,7 +40,10 @@ export class PartnerSessionTaskTools implements BridgeToolProvider {
     try {
       const topic = this.manager.partners.independentTaskTopic(sessionId, true);
       if (topic !== undefined) return topic.profile.homeTargetId === targetId;
-      this.manager.caller(sessionId).assertCurrent(); return this.manager.store.getSession(sessionId).descriptor.targetId === targetId;
+      const caller = this.manager.caller(sessionId);
+      const session = this.manager.store.getSession(sessionId).descriptor;
+      return session.targetId === targetId && (caller.group !== undefined
+        || this.#ownsWorkspace(session, this.manager.store.getTarget(targetId).descriptor));
     }
     catch { return false; }
   }
@@ -48,14 +51,23 @@ export class PartnerSessionTaskTools implements BridgeToolProvider {
     return this.manager.partners.independentTaskTopic(sessionId, true) === undefined ? this.tools
       : this.tools.map(tool => ({ ...tool, requiresNativeRoot: true }));
   }
+  #ownsWorkspace(session: SessionDescriptor, target: TargetDescriptor): boolean {
+    const binding = session.remoteWorkspace, current = target.remoteWorkspace;
+    if (binding === undefined) return current === undefined;
+    return binding.kind === "device_peer" && current?.kind === "device_peer"
+      && binding.controllerDeviceId === current.controllerDeviceId && binding.targetDeviceId === current.targetDeviceId
+      && binding.workspaceRoot === current.workspaceRoot && this.manager.remoteProjects?.remote(target) === true;
+  }
   #caller(context: BridgeToolCallContext, signal: AbortSignal | undefined) {
     const caller = this.manager.caller(context.sessionId), { profile } = caller, store = this.manager.store;
     const backendId = store.getSession(context.sessionId).descriptor.backendId, backendGeneration = store.getBackend(backendId).descriptor.instanceGeneration;
     const assertCurrent = () => {
-      signal?.throwIfAborted(); caller.assertCurrent(); const session = store.getSession(context.sessionId).descriptor, current = this.manager.caller(context.sessionId).profile;
+      signal?.throwIfAborted(); context.assertCurrent?.(); caller.assertCurrent();
+      const session = store.getSession(context.sessionId).descriptor, current = this.manager.caller(context.sessionId).profile;
+      const target = store.getTarget(session.targetId).descriptor;
       if (context.targetId !== session.targetId || !caller.group && context.targetId !== current.homeTargetId || context.generation !== session.binding.generation
-        || profile.revision !== current.revision || profile.profileVersion !== current.profileVersion || !caller.group && session.remoteWorkspace !== undefined
-        || !store.getTarget(session.targetId).descriptor.trusted || context.providerGeneration !== undefined && context.providerGeneration !== this.generation
+        || profile.revision !== current.revision || profile.profileVersion !== current.profileVersion || !caller.group && !this.#ownsWorkspace(session, target)
+        || !target.trusted || context.providerGeneration !== undefined && context.providerGeneration !== this.generation
         || backendId !== session.backendId || backendGeneration !== store.getBackend(backendId).descriptor.instanceGeneration) throw new PartnerSessionTaskError("TASK_CALLER_CHANGED", "The independent task caller changed.");
       if (caller.topic) this.#assertTopicOwnerTurn(context, backendGeneration);
     }; assertCurrent(); return assertCurrent;
