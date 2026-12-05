@@ -48,6 +48,7 @@ function listenerHarness(
   const listener = new NativeVoiceShortcutListener({
     platform,
     binaryPath: process.execPath,
+    verifyBinary: () => true,
     holdDelayMs,
     onPhase: (phase) => phases.push(phase),
     onCaptureKeys: (keys) => captures.push(keys),

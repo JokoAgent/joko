@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -45,7 +46,8 @@ writeFileSync(join(outputRoot, "manifest.json"), `${JSON.stringify({
   architecture: process.arch,
   helper,
   platform: process.platform,
-  protocolVersion: 1
+  protocolVersion: 1,
+  sha256: helper === null ? null : createHash("sha256").update(readFileSync(join(outputRoot, helper))).digest("hex")
 }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 
 function resolveWindowsCompiler() {

@@ -3,11 +3,12 @@ const { readFileSync, writeFileSync } = require("node:fs");
 const { lstat, readFile } = require("node:fs/promises");
 const { createRequire } = require("node:module");
 const { join, resolve } = require("node:path");
-const { auditNativeRemoteDesktop, auditNativeGamepad, auditNativeMenuBar, auditNativeSystemFrontmostInput, auditNativeTrackpad } = require("./audit-packaged.cjs");
+const { auditNativeRemoteDesktop, auditNativeGamepad, auditNativeMenuBar, auditNativeSystemFrontmostInput, auditNativeTrackpad,
+  auditNativeVoiceShortcut } = require("./audit-packaged.cjs");
 const { SIMPLE_NATIVE_ARTIFACTS, REMOTE_NATIVE_DIGEST_ARTIFACTS, boundedRegularFile, boundedRegularFileSync,
   refreshSimpleNativeManifestSync } = require("./native-helper-artifacts.cjs");
 const simpleAudits = { gamepad: auditNativeGamepad, menuBar: auditNativeMenuBar,
-  frontmost: auditNativeSystemFrontmostInput, trackpad: auditNativeTrackpad };
+  frontmost: auditNativeSystemFrontmostInput, trackpad: auditNativeTrackpad, voiceShortcut: auditNativeVoiceShortcut };
 
 // The pinned signer signs inner Mach-O files before asking for the outer App's
 // options. Refresh those final digests here, before the outer resource seal.

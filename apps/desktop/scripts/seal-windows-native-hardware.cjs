@@ -5,21 +5,28 @@ const { REMOTE_NATIVE_DIGEST_ARTIFACTS } = require("./native-helper-artifacts.cj
 
 // electron-builder may sign extraResources before afterPack. Re-establish the
 // audited build bytes, then invoke that same configured signer before sealing.
-async function sealWindowsNativeHardware(context, architecture, audit, sourceRoot = resolve(__dirname, "..", "dist", "native-hardware")) {
+function sealWindowsNativeHardware(context, architecture, audit, sourceRoot) {
+  return sealWindowsNativeArtifact(context, architecture, audit, SIMPLE_NATIVE_ARTIFACTS.hardware, sourceRoot);
+}
+
+function sealWindowsNativeVoiceShortcut(context, architecture, audit, sourceRoot) {
+  return sealWindowsNativeArtifact(context, architecture, audit, SIMPLE_NATIVE_ARTIFACTS.voiceShortcut, sourceRoot);
+}
+
+async function sealWindowsNativeArtifact(context, architecture, audit, artifact, sourceRoot = resolve(__dirname, "..", "dist", artifact.directory)) {
   if (context.electronPlatformName !== "win32") return;
   if (!["x64", "arm64"].includes(architecture) || typeof context.packager?.signIf !== "function") {
-    throw new Error("The Windows native USB seal requires its exact package owner.");
+    throw new Error("The Windows native helper seal requires its exact package owner.");
   }
-  const artifact = SIMPLE_NATIVE_ARTIFACTS.hardware;
   const root = resolve(context.appOutDir, "resources", artifact.directory);
   await audit(sourceRoot, "win32", architecture);
   const manifest = await readSimpleNativeManifest(sourceRoot, artifact, "win32", architecture);
   const packaged = await readSimpleNativeManifest(root, artifact, "win32", architecture);
-  if (packaged.sha256 !== manifest.sha256) throw new Error("The packaged native USB source identity changed before signing.");
+  if (packaged.sha256 !== manifest.sha256) throw new Error("The packaged native helper source identity changed before signing.");
   const path = join(root, manifest.helper);
   await boundedRegularFile(root, path, artifact.maximumBytes);
   const bytes = await readFile(join(sourceRoot, manifest.helper));
-  if (digest(bytes) !== manifest.sha256) throw new Error("The native USB build bytes changed before signing.");
+  if (digest(bytes) !== manifest.sha256) throw new Error("The native helper build bytes changed before signing.");
   await writeFile(path, bytes);
   await context.packager.signIf(path);
   await refreshSimpleNativeManifest(root, artifact, "win32", architecture, audit);
@@ -49,4 +56,4 @@ async function restoreWindowsNativeRemoteDesktop(context, audit, sourceRoot = re
   await audit(root, "win32", manifest.architecture);
 }
 
-module.exports = { sealWindowsNativeHardware, restoreWindowsNativeRemoteDesktop };
+module.exports = { sealWindowsNativeHardware, sealWindowsNativeVoiceShortcut, restoreWindowsNativeRemoteDesktop };
