@@ -11,6 +11,7 @@ import { afterEach, expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+import { testTimeoutMs } from "./test-deadlines.js";
 
 type Payload = NonNullable<MessageInitShape<typeof OperationMutationSchema>["payload"]>;
 const fixtures: (RealPiSystemFixture | OrchestratorE2eFixture)[] = [];
@@ -29,16 +30,42 @@ const catalogFile = (node: RealPiSystemFixture) => join(node.application.config.
 const publicNames = { "openai/gpt-6.2-sol": { name: "Study Sol", description: "Selected for evaluations." },
   "qwen/qwen3.5-4b": { name: "Study four" } };
 let browser: Browser | undefined;
-afterEach(async () => {
+afterEach(async ({ task }) => {
   const activeBrowser = browser;
   browser = undefined;
-  const results = await Promise.allSettled([
-    activeBrowser?.close(),
-    ...fixtures.splice(0).map(fixture => fixture.close({ removeRoot: true }))
-  ]);
-  const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
-  if (failures.length) throw new AggregateError(failures, "Unable to close the settings migration fixtures.");
-});
+  const pending = new Map<string, string>();
+  const closeBrowser = async () => {
+    if (!activeBrowser) return;
+    pending.set("Chromium", "browser contexts");
+    try {
+      const contexts = await Promise.allSettled(activeBrowser.contexts().map(async context => {
+        try { await context.unrouteAll({ behavior: "ignoreErrors" }); }
+        finally { await context.close({ reason: "Settings migration test finished" }); }
+      }));
+      const failures = contexts.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      pending.set("Chromium", "browser process");
+      try { await activeBrowser.close(); } catch (error) { failures.push(error); }
+      if (failures.length) throw new AggregateError(failures, "Unable to close the settings browser.");
+    } finally { pending.delete("Chromium"); }
+  };
+  const notice = setTimeout(() => console.warn("Settings migration cleanup is still draining", task.name, [...pending]), 20_000);
+  try {
+    const results = await Promise.allSettled([
+      closeBrowser(),
+      ...fixtures.splice(0).map(async (fixture, index) => {
+        const label = `fixture ${index + 1} ${fixture.baseUrl}`;
+        pending.set(label, "closing");
+        try {
+          if (fixture instanceof RealPiSystemFixture) {
+            await fixture.close({ removeRoot: true, onPhase: phase => { pending.set(label, phase); } });
+          } else await fixture.close({ removeRoot: true });
+        } finally { pending.delete(label); }
+      })
+    ]);
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "Unable to close the settings migration fixtures.");
+  } finally { clearTimeout(notice); }
+}, Math.max(testTimeoutMs, 45_000));
 const change = (actor: PairedClient, payload: Payload, id = randomUUID()) =>
   submit(actor.clients.operation, actor.connectionId, create(OperationMutationSchema, { payload }), id);
 
