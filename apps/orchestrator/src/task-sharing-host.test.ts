@@ -35,9 +35,9 @@ async function fixture(origin: string | (() => string) = "http://127.0.0.1:4327"
     projectEvent: () => undefined };
   const host = new TaskSharingHost({ store, artifacts, serverId: "host", origin, endpointPublicKey: `ed25519:${"a".repeat(64)}`, generation: () => 3n, runtime });
   const share = host.create({ operationId: "create", sessionId: "session" }), invitation = host.invite({ operationId: "invite", shareId: share.shareId }).invitation;
-  const member = (suffix: string) => {
+  const member = (suffix: string, guestInvitation = invitation) => {
     const secret = suffix.repeat(43), digest = createHash("sha256").update(secret).digest("hex");
-    const joined = host.acceptJoin({ intentId: `join-${suffix}`, invitation, credentialSha256Hex: digest, displayName: `Member ${suffix}`, homeServerId: "home", homeDeviceId: `device-${suffix}` });
+    const joined = host.acceptJoin({ intentId: `join-${suffix}`, invitation: guestInvitation, credentialSha256Hex: digest, displayName: `Member ${suffix}`, homeServerId: "home", homeDeviceId: `device-${suffix}` });
     return { ...joined, secret, lease: host.authenticate(`TaskShareGuest ${secret}`) };
   };
   cleanups.push(() => { host.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -460,6 +460,42 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   await expect(f.host.transfer(member.lease, create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: foreign.id, maximumBytes: 5 } } }), signal())).rejects.toThrow(/does not belong/);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
   await expect(f.host.transfer(member.lease, read, signal())).rejects.toThrow();
+});
+it("preserves each share's attachment grant for identical files and replays the original chunk boundaries", async () => {
+  const f = await fixture(), first = f.member("a");
+  const otherShare = f.host.create({ operationId: "create-other-share", sessionId: "other-session" });
+  const second = f.member("b", f.host.invite({ operationId: "invite-other", shareId: otherShare.shareId }).invitation);
+  const bytes = Buffer.from("one file"), sha256Hex = createHash("sha256").update(bytes).digest("hex");
+  const upload = async (guest: typeof first) => {
+    const transfer = (action: contract.TaskShareAttachmentTransfer["action"]) => f.host.transfer(guest.lease,
+      create(contract.TaskShareAttachmentTransferSchema, { action }), signal());
+    const begin = await transfer({ case: "begin", value: create(contract.TaskShareAttachmentBeginSchema, {
+      operationId: `file-${guest.member.memberId}`, mediaType: "text/plain", sizeBytes: BigInt(bytes.length), name: "same.txt", sha256Hex
+    }) });
+    const chunk = (offset: number, data: Buffer, finish: boolean) => transfer({ case: "write", value: create(contract.TaskShareAttachmentWriteSchema, {
+      ticketId: begin.ticketId, offset: BigInt(offset), data, finish
+    }) });
+    await chunk(0, bytes.subarray(0, 3), false);
+    const uploaded = await chunk(3, bytes.subarray(3), true);
+    expect((await chunk(0, bytes.subarray(0, 3), false)).blob).toEqual(uploaded.blob);
+    expect((await chunk(3, bytes.subarray(3), true)).blob).toEqual(uploaded.blob);
+    await expect(chunk(0, bytes.subarray(0, 2), false)).rejects.toMatchObject({ code: Code.Aborted });
+    return uploaded.blob!;
+  };
+  const left = await upload(first), right = await upload(second);
+  expect(left.sha256Hex).toBe(right.sha256Hex);
+  expect(left.blobId).not.toBe(right.blobId);
+  const send = (guest: typeof first, blob: contract.BlobRef) => f.host.invoke(guest.lease, contract.TaskShareMethod.SUBMIT_OPERATION,
+    toBinary(contract.SubmitOperationRequestSchema, create(contract.SubmitOperationRequestSchema, {
+      operationId: `send-${guest.member.memberId}-${blob.blobId}`, mutation: { payload: { case: "sendInput", value: {
+        sessionId: guest.lease.scope.sessionId, input: { parts: [{ content: { case: "file", value: blob } }] }
+      } } }
+    })), signal());
+  await send(first, left);
+  await send(second, right);
+  await expect(send(first, right)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  await expect(send(second, left)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  expect(f.prepare).toHaveBeenCalledTimes(2);
 });
 it("reclaims partial and staged attachments when the shared task loses upload authority", async () => {
   const f = await fixture(), guest = f.member("a"), bytes = Buffer.from("ok");
