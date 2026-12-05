@@ -29,6 +29,8 @@ interface DurableRunStatus {
   readonly runnerScript: string;
   readonly runnerScriptSha256: string;
   readonly heartbeatAt?: number;
+  readonly nativeSessionPath?: string;
+  readonly error?: string;
 }
 
 interface ValidatedDurableRun {
@@ -662,7 +664,8 @@ async function reconcileDeadRunOwners(
   runs: readonly ValidatedDurableRun[]
 ): Promise<readonly ValidatedDurableRun[]> {
   return Promise.all(runs.map(async (entry) => {
-    if (TERMINAL_STATES.has(entry.status.state)) {
+    const observedDeadRunner = entry.status.state === "failed" && entry.status.error === "durable runner process is gone; no disk PID was signalled";
+    if (TERMINAL_STATES.has(entry.status.state) && !observedDeadRunner) {
       if (entry.hasRunnerClaim) return entry;
       return await claimAbandonedLaunch(entry)
         ? { ...entry, claimPid: 0, hasRunnerClaim: true }
@@ -677,10 +680,12 @@ async function reconcileDeadRunOwners(
       claimedEntry = { ...entry, claimPid: 0, hasRunnerClaim: true };
     }
     await removeDeadRunNativeSessions(claimedEntry);
+    const { nativeSessionPath: _retiredPath, ...current } = claimedEntry.status;
     const failed: DurableRunStatus = {
-      ...claimedEntry.status,
+      ...current,
       state: "failed",
-      heartbeatAt: Date.now()
+      heartbeatAt: Date.now(),
+      error: "The durable runner exited before publishing a terminal result."
     };
     await atomicWriteJson(join(claimedEntry.directory, "status.json"), failed, MAX_STATUS_BYTES);
     return { ...claimedEntry, status: failed };

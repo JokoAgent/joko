@@ -128,7 +128,7 @@ describe("managed detached subagent runner", () => {
     const claimedConfigText = await readFile(fixture.configPath, "utf8");
     const claimedConfig = JSON.parse(claimedConfigText) as Record<string, unknown>;
     expect(claimedConfig).not.toHaveProperty("initialMessage");
-    expect(claimedConfig).not.toHaveProperty("profile");
+    expect(claimedConfig.profile).toEqual({ name: "review-fixture", toolClass: "read", tools: "read", prompt: "Keep the original read role.", rolePrompt: "Check the receipt." });
     expect(claimedConfig).not.toHaveProperty("child");
     const transcript = await readFile(join(fixture.runDirectory, "transcript.jsonl"), "utf8");
     const persisted = [
@@ -275,6 +275,8 @@ describe("managed detached subagent runner", () => {
       const status = await waitForTerminalStatus(fixture.statusPath, 10_000);
       expect(status).toMatchObject({ state: "completed" });
       expect(actions).toEqual(["acquire", "release"]);
+      const observedChildCommands = (await readFile(fixture.childTracePath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+      expect(observedChildCommands).toContainEqual({ type: "command", command: "get_state", inheritedBridgeAuthority: false });
       expect(releasedCredential).toEqual({
         ...credential,
         access: `refreshed-${credential.access}`,
@@ -774,7 +776,7 @@ describe("managed detached subagent runner", () => {
     await expect(readFile(fixture.statusPath, "utf8")).resolves.toContain('"state":"queued"');
   });
 
-  it("removes a dead runner native Session before synthesizing its terminal status", async () => {
+  it.each(["running", "failed"] as const)("removes a dead runner native Session before settling its previous %s status", async (previousState) => {
     const fixture = await createRunnerFixture({ settleDelayMs: 10_000, providerId: "managed-secret" });
     const deadPid = await stoppedProcessId();
     await writeRunningRunnerOwnership(fixture, deadPid, Date.now() - 60_000);
@@ -786,6 +788,8 @@ describe("managed detached subagent runner", () => {
     });
     const status = JSON.parse(await readFile(fixture.statusPath, "utf8")) as Record<string, unknown>;
     status["nativeSessionPath"] = nativeSessionPath;
+    status["state"] = previousState;
+    if (previousState === "failed") status["error"] = "durable runner process is gone; no disk PID was signalled";
     await writeFile(fixture.statusPath, `${JSON.stringify(status)}\n`, { encoding: "utf8", mode: 0o600 });
     await writeFile(join(fixture.childHome, "auth.json"), `${JSON.stringify({ token: nativeSecret })}\n`, {
       encoding: "utf8",
@@ -794,7 +798,9 @@ describe("managed detached subagent runner", () => {
 
     await stopManagedSubagentRunsByProvider(fixture.root, "managed-secret", 2_000);
 
-    await expect(readFile(fixture.statusPath, "utf8")).resolves.toContain('"state":"failed"');
+    const reconciled = JSON.parse(await readFile(fixture.statusPath, "utf8"));
+    expect(reconciled).toMatchObject({ state: "failed", error: "The durable runner exited before publishing a terminal result." });
+    expect(reconciled).not.toHaveProperty("nativeSessionPath");
     await expect(readFile(nativeSessionPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await expect(readFile(join(fixture.childHome, "auth.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -1110,6 +1116,7 @@ async function createRunnerFixture(options: {
     agentName: "scout",
     title: "Fixture scout",
     task: "Inspect the fixture",
+    profile: { name: "review-fixture", toolClass: "read", tools: "read", prompt: "Keep the original read role.", rolePrompt: "Check the receipt." },
     model: "fixture/model",
     effort: "off",
     toolClass: "read",
@@ -1387,7 +1394,8 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(newline + 1);
     if (!line) continue;
     const command = JSON.parse(line);
-    trace({ type: "command", command: command.type });
+    trace({ type: "command", command: command.type,
+      ...(command.type === "get_state" ? { inheritedBridgeAuthority: Object.hasOwn(process.env, "JOKO_PI_MCP_TOKEN") } : {}) });
     if (command.type === "get_state") send({ type: "response", id: command.id, command: command.type, success: true, data: { sessionId, sessionFile, isStreaming: false, pendingMessageCount: 0, messageCount: assistant ? 2 : 0 } });
     else if (command.type === "get_messages") send({ type: "response", id: command.id, command: command.type, success: true, data: { messages: assistant ? [assistant] : [] } });
     else if (command.type === "get_session_stats") send({ type: "response", id: command.id, command: command.type, success: true, data: { sessionId, tokens: { input: 4, output: 5, total: 9 }, cost: 0.01, toolCalls: 2 } });
