@@ -113,6 +113,8 @@ describe("resident Extension event authority", () => {
       const routine = await engine.createOnce("partner-one", definition, "publisher-routine-creation");
       expect(engine.publisherSubscriptions(`extension:${id}`)).toEqual([{ events: ["changed"] }]);
       await vi.waitFor(() => expect(launch).toHaveBeenCalled());
+      expect(launch).toHaveBeenLastCalledWith(expect.objectContaining({ chromiumSandbox: true,
+        args: expect.arrayContaining(["--site-per-process", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]) }));
       if (scenario === "unavailable") {
         expect(await startupFailed).toEqual({ extensionId: id, stage: "browser", retrying: false, message: "Fixture DevTools pipe closed." });
         await vi.waitFor(() => expect(engine.listSources()[0]?.status).toBe("error"));

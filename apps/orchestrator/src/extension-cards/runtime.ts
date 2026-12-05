@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { ExtensionUsageSubject, OperationalStore, PersistedEvent } from "@joko/store";
 import type { ExtensionCatalogManager } from "../extension-catalog.js";
 import { parseExtensionRoutingData } from "../extension-settings.js";
@@ -20,6 +20,7 @@ import type { ExtensionOAuthAccounts } from "./oauth-accounts.js";
 import { createExtensionMailReader, type ExtensionMailPreview, type ExtensionMailPreviewRequest } from "./mail-reader.js";
 import type { ExtensionCardMedia } from "./media.js";
 import { EXTENSION_CARD_RUNTIME_BOOTSTRAP_SOURCE } from "./runtime-bootstrap.js";
+import { launchExtensionBrowser } from "../extension-browser.js";
 import type { WorkspaceService } from "../workspace-service.js";
 import { captureExtensionFileWorkspace, ExtensionFileDeposits, extensionFileToolSchema } from "./files.js";
 import type { RemoteExecutionRouter } from "../remote-execution-router.js";
@@ -307,8 +308,7 @@ export class ExtensionCardRuntime {
   async #getBrowser(): Promise<Browser> {
     if (this.#browser?.isConnected()) return this.#browser;
     if (!this.#browserOpening) this.#browserOpening = (this.options.launch ? this.options.launch() : this.options.executablePath
-      ? chromium.launch({ executablePath: this.options.executablePath, headless: true, chromiumSandbox: true,
-        args: ["--site-per-process"], ignoreDefaultArgs: ["--disable-site-isolation-trials"], timeout: 15_000 })
+      ? launchExtensionBrowser(this.options.executablePath)
       : Promise.reject(new Error("Extension runtime browser unavailable."))).then(browser => {
       if (this.#stopped) { void browser.close(); throw new Error("Extension runtime stopped."); }
       this.#browser = browser;
@@ -336,6 +336,7 @@ export class ExtensionCardRuntime {
     instance.surface = surface; this.#assert(instance);
     const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false, permissions: [] });
     instance.context = context;
+    await context.routeWebSocket("**/*", socket => socket.close());
     const page = await context.newPage(); instance.page = page;
     page.on("close", () => { if (instance.current) this.#retire(instance); });
     page.on("crash", () => this.#retire(instance));
