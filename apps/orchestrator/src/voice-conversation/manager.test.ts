@@ -432,6 +432,9 @@ it.each(['openai-realtime', 'qwen-audio-realtime'])('streams PCM on an owned %s 
     expect(replay.realtimePlayback).toEqual(reply.realtimePlayback);
     const interrupted = await f.control(A.INTERRUPT, { callId, realtimePlayback: { ...reply.realtimePlayback!, sampleOffset: 6000 } });
     expect(interrupted.call?.turns[0]).toMatchObject({ role: 'user', text: 'Hello companion' });
+    expect(await f.control(A.REALTIME_READ, { callId, audioSequence: 1n })).toMatchObject({
+      audioSequence: 1n, audioInterrupted: true, pcm: new Uint8Array()
+    });
     await vi.waitFor(() => expect(cancelEventId).toMatch(/^cancel_/));
     if (protocol === 'qwen-audio-realtime') expect(edits).toEqual([]);
     emit({ type: 'response.done', response: { id: 'reply', status: 'completed' } });

@@ -80,6 +80,8 @@ export class ExtensionEngineAccountPool {
   private readonly lifetime = new AbortController();
   private readonly observations = new Map<string, Observation>();
   private readonly reads = new Map<string, { readonly result: Promise<Observation>; readonly controller: AbortController;
+    readonly login: EngineLoginFlight | undefined; readonly refresh: boolean; replace(result: Promise<Observation>): void }>();
+  private readonly quotaReads = new Map<string, { readonly result: Promise<QuotaRead>; readonly controller: AbortController;
     readonly login: EngineLoginFlight | undefined }>();
   private readonly active = new Map<string, Set<symbol>>();
   private readonly routing = new EngineAccountRouting();
@@ -221,6 +223,9 @@ export class ExtensionEngineAccountPool {
     const active = this.reads.get(id);
     this.reads.delete(id);
     active?.controller.abort();
+    const quota = this.quotaReads.get(id);
+    this.quotaReads.delete(id);
+    quota?.controller.abort();
     this.changed();
   }
 
@@ -233,21 +238,32 @@ export class ExtensionEngineAccountPool {
     if (login && caller !== login.controller.signal) return known ?? { expires: 0 };
     if (!refresh && known && known.expires > Date.now()) return known;
     const active = this.reads.get(id);
-    if (active && active.login === login) return waitForObservation(active.result, caller);
-    active?.controller.abort();
+    if (active && active.login === login && (!refresh || active.refresh)) return waitForObservation(active.result, caller);
     const controller = new AbortController();
-    const signal = AbortSignal.any([this.lifetime.signal, controller.signal, ...(login ? [login.controller.signal] : [])]);
+    const lifetime = login ? AbortSignal.any([this.lifetime.signal, login.controller.signal]) : this.lifetime.signal;
+    const signal = AbortSignal.any([lifetime, controller.signal]);
     const guard = () => { this.assertCurrent(); signal.throwIfAborted(); };
-    const read: Promise<Observation> = Promise.resolve().then(async (): Promise<Observation> => {
+    const superseded = Promise.withResolvers<{ readonly replacement: Promise<Observation> }>();
+    const work: Promise<Observation> = Promise.resolve().then(async (): Promise<Observation> => {
       const directory = await this.directory(id);
+      guard();
       const params = { harnessId: this.options.harnessId, ...(directory ? { accountDir: directory } : {}) };
       const redact = (value: string) => secret && value.includes(secret) ? "[REDACTED]" : this.options.credentials.redactText(value);
       const readStatus = () => this.options.declaration.methods && this.options.worker.request("accountStatus", params, signal, guard)
         .then(value => readEngineStatus(value, redact)).catch(() => undefined);
       const readQuota = (): Promise<QuotaRead> => {
         if (!this.options.declaration.reportsUsage) return Promise.resolve({});
-        return this.options.worker.request("usage", params, signal, guard).then(value => ({ quota: readEngineQuota(value, redact) }))
-          .catch(() => ({ failed: true as const }));
+        const previous = this.quotaReads.get(id);
+        if (previous !== undefined && previous.login === login) return previous.result;
+        previous?.controller.abort();
+        const controller = new AbortController();
+        const quotaSignal = AbortSignal.any([lifetime, controller.signal]);
+        const assertQuota = () => { this.assertCurrent(); quotaSignal.throwIfAborted(); };
+        const result = this.options.worker.request("usage", params, quotaSignal, assertQuota)
+          .then(value => ({ quota: readEngineQuota(value, redact) })).catch(() => ({ failed: true as const }))
+          .finally(() => { if (this.quotaReads.get(id)?.result === result) this.quotaReads.delete(id); });
+        this.quotaReads.set(id, { result, controller, login });
+        return result;
       };
       let [status, usage] = await Promise.all([readStatus(), readQuota()]);
       guard();
@@ -271,8 +287,13 @@ export class ExtensionEngineAccountPool {
       }
       if (!isDeepStrictEqual(known?.status, status) || !isDeepStrictEqual(known?.quota, quota)) this.changed();
       return observation;
-    }).finally(() => { if (this.reads.get(id)?.result === read) this.reads.delete(id); });
-    this.reads.set(id, { result: read, controller, login });
+    });
+    const read: Promise<Observation> = Promise.race([work.then(observation => ({ observation })), superseded.promise])
+      .then(result => "replacement" in result ? result.replacement : result.observation)
+      .finally(() => { if (this.reads.get(id)?.result === read) this.reads.delete(id); });
+    this.reads.set(id, { result: read, controller, login, refresh, replace: replacement => superseded.resolve({ replacement }) });
+    if (active !== undefined && active.login === login) active.replace(read);
+    active?.controller.abort();
     return waitForObservation(read, caller);
   }
 
