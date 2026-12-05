@@ -955,9 +955,14 @@ function createLeasedAuthHome(sessionDirectory, runId) {
   }
   if (!isContained(authRoot, childHome)) throw new Error("managed native auth runtime path escaped its root");
   mkdirSync(childHome, { recursive: false, mode: 0o700 });
-  chmodSync(childHome, 0o700);
-  if (!samePath(realpathSync(childHome), childHome)) throw new Error("managed native auth runtime path alias denied");
-  return childHome;
+  try {
+    chmodSync(childHome, 0o700);
+    if (!samePath(realpathSync(childHome), childHome)) throw new Error("managed native auth runtime path alias denied");
+    return childHome;
+  } catch (error) {
+    cleanupHome(childHome);
+    throw error;
+  }
 }
 
 function validatedNodeExecutable() {
@@ -1299,19 +1304,20 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
   const runnerInstanceId = randomUUID();
   const launchToken = randomUUID();
   const runDirectory = join(sessionDirectory, runId);
+  let childHome;
   mkdirSync(runDirectory, { recursive: false, mode: 0o700 });
-  chmodSync(runDirectory, 0o700);
-  if (!samePath(realpathSync(runDirectory), runDirectory)) throw new Error("managed durable run path alias denied");
-  const runtimeDirectory = join(runDirectory, "runtime");
-  const temporaryPath = join(runDirectory, "temporary");
-  const childHome = createLeasedAuthHome(sessionDirectory, runId);
-  const childSessionDirectory = join(runDirectory, "sessions");
-  const slotRoot = join(sessionDirectory, "slots");
-  for (const directory of [runtimeDirectory, childHome, childSessionDirectory, temporaryPath, slotRoot]) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    chmodSync(directory, 0o700);
-  }
   try {
+    chmodSync(runDirectory, 0o700);
+    if (!samePath(realpathSync(runDirectory), runDirectory)) throw new Error("managed durable run path alias denied");
+    const runtimeDirectory = join(runDirectory, "runtime");
+    const temporaryPath = join(runDirectory, "temporary");
+    childHome = createLeasedAuthHome(sessionDirectory, runId);
+    const childSessionDirectory = join(runDirectory, "sessions");
+    const slotRoot = join(sessionDirectory, "slots");
+    for (const directory of [runtimeDirectory, childSessionDirectory, temporaryPath, slotRoot]) {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      chmodSync(directory, 0o700);
+    }
     copyPrivateSnapshot(join(parentHome, "models.json"), join(childHome, "models.json"), 16 * 1024 * 1024, true);
     copyPrivateSnapshot(join(parentHome, "settings.json"), join(childHome, "settings.json"), 4 * 1024 * 1024, true);
     copyPrivateSnapshot(join(parentHome, "request-option-compatibility.json"), join(childHome, "request-option-compatibility.json"), 256 * 1024, false);
@@ -1548,6 +1554,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
         heartbeatAt: Date.now()
       }));
     } else {
+      cleanupHome(childHome);
       rmSync(runDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
     }
     throw error;

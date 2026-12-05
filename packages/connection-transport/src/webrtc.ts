@@ -75,15 +75,18 @@ async function readAnswer(response: Response, signal: AbortSignal): Promise<{ ty
 export async function connectWebRtcEndpoint(input: OperationOptions & { readonly origin: string; readonly expectedPublicKey: string }): Promise<ByteChannel> {
   const origin = endpointOrigin(input.origin), expectedPublicKey = normalizeEndpointPublicKey(input.expectedPublicKey);
   if (new URL(origin).protocol !== 'https:' && !isLoopbackEndpoint(origin)) throw new LinkspanError('invalid_argument', 'WebRTC signaling requires HTTPS or the local loopback endpoint.');
-  const scope = createOperationScope({ signal: input.signal, deadline: Math.min(input.deadline ?? Infinity, Date.now() + 15_000) });
+  const deadline = Math.min(input.deadline ?? Infinity, Date.now() + 15_000);
+  const scope = createOperationScope({ signal: input.signal, deadline });
   let peer: RTCPeerConnection | undefined;
+  let channel: ByteChannel | undefined;
+  let failure: { error: unknown } | undefined;
   try {
     scope.check();
     const selected = await scope.wait(createWebRtcPeer({ iceServers: isLoopbackEndpoint(origin) ? [] : [{ urls: 'stun:stun.cloudflare.com:3478' }, { urls: 'stun:stun.l.google.com:19302' }] }).then(value => {
-      if (scope.signal.aborted) value.close();
+      peer = value;
+      if (failure !== undefined || scope.signal.aborted) value.close();
       return value;
     }));
-    peer = selected;
     const dataChannel = selected.createDataChannel(WEBRTC_DATA_LABEL, { ordered: true });
     await scope.wait(selected.setLocalDescription(await scope.wait(selected.createOffer())));
     await gather(selected, scope.signal); scope.check();
@@ -102,11 +105,19 @@ export async function connectWebRtcEndpoint(input: OperationOptions & { readonly
       headers: { 'content-type': 'application/json' }, redirect: 'error', cache: 'no-store', signal: scope.signal })), scope.signal);
     const expectedFingerprint = webRtcFingerprint(answer.sdp);
     await scope.wait(selected.setRemoteDescription(answer)); scope.check();
-    const channel = await scope.wait(openWebRtcChannel({ peerConnection: selected, dataChannel, expectedFingerprint,
-      ownsPeerConnection: true, signal: input.signal, deadline: Date.now() + 10_000 }));
+    const accepted = await scope.wait(openWebRtcChannel({ peerConnection: selected, dataChannel, expectedFingerprint,
+      ownsPeerConnection: true, signal: scope.signal, deadline: Math.min(deadline, Date.now() + 10_000) }).then(value => {
+      channel = value;
+      if (failure !== undefined || scope.signal.aborted) value.abort(failure?.error ?? scope.signal.reason);
+      return value;
+    }));
     scope.check();
-    return boundWebRtcRecordWrites(channel);
-  } catch (error) { peer?.close(); throw asLinkspanError(error); }
+    return boundWebRtcRecordWrites(accepted);
+  } catch (error) {
+    failure = { error };
+    if (channel !== undefined) channel.abort(error); else peer?.close();
+    throw asLinkspanError(error);
+  }
   finally { scope.dispose(); }
 }
 

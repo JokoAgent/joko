@@ -12,7 +12,7 @@ interface Scope {
 /** Read-only item observations share the existing provider/cache behavior.
  * The durable workbench grant and judgment remain the only authority. */
 export class PartnerWorkbenchPullRequests {
-  readonly #scopes = new Map<string, Scope & { readonly credentialRevision: number }>();
+  readonly #scopes = new Map<string, Scope & { readonly credentialRevision: number; readonly assertCurrent: () => void }>();
   readonly #cache = new Map<string, CodeHostSessionProjection>();
   readonly #coordinator: CodeHostProjectionCoordinator;
   #credentialRevision: number;
@@ -61,19 +61,20 @@ export class PartnerWorkbenchPullRequests {
       for (const id of this.#scopes.keys()) this.#retire(id);
       this.#credentialRevision = credentialRevision;
     }
-    if (this.#scopes.get(sessionId)?.key !== scope.key) this.#retire(sessionId);
-    this.#scopes.set(sessionId, { ...scope, credentialRevision });
+    const previous = this.#scopes.get(sessionId);
+    if (previous?.key !== scope.key) this.#retire(sessionId);
+    const assertCurrent = (previous?.key === scope.key ? previous.assertCurrent : undefined) ?? (() => {
+      if (this.#scopes.get(sessionId)?.key !== scope.key || this.credentialRevision() !== credentialRevision) {
+        throw new Error("The workbench reference owner changed.");
+      }
+    });
+    this.#scopes.set(sessionId, { ...scope, credentialRevision, assertCurrent });
     const cached = new Map(this.#cache.get(sessionId)?.references.map((item) => [item.reference.key, item]));
     const visible = [...scope.references.values()].map((reference) => {
       scope.assertReference(reference);
       return cached.get(reference.key) ?? { reference };
     });
     if (visible.length > 0) {
-      const assertCurrent = (): void => {
-        if (this.#scopes.get(sessionId)?.key !== scope.key || this.credentialRevision() !== credentialRevision) {
-          throw new Error("The workbench reference owner changed.");
-        }
-      };
       void this.#coordinator.refreshSession(sessionId, [...scope.references.values()], assertCurrent).then((result) => {
         assertCurrent();
         for (const reference of scope.references.values()) scope.assertReference(reference);

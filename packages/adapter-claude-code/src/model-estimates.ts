@@ -43,5 +43,6 @@ const MODEL_ESTIMATES: Readonly<Record<string, ClaudeModelEstimate>> = Object.fr
 });
 
 export function claudeModelEstimate(modelId: string): ClaudeModelEstimate | undefined {
-  return MODEL_ESTIMATES[modelId.trim().toLocaleLowerCase()];
+  const key = modelId.trim().toLowerCase();
+  return Object.hasOwn(MODEL_ESTIMATES, key) ? MODEL_ESTIMATES[key] : undefined;
 }

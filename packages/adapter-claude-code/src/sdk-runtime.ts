@@ -1248,20 +1248,25 @@ async function* accountUsageSdkInput(signal: AbortSignal): AsyncGenerator<Native
 }
 
 async function readAccountUsageVersion(child: NativeSpawnedProcess): Promise<string> {
-  return new Promise<string>((resolvePromise, reject) => {
+  const exited = new Promise<void>((resolvePromise, reject) => {
+    child.once("error", () => reject(new Error("The native account usage CLI version could not be read.")));
+    child.once("exit", (code: number | null) => code === 0
+      ? resolvePromise()
+      : reject(new Error("The native account usage CLI version could not be read.")));
+  });
+  const output = async () => {
     let text = "";
-    child.stdout.on("data", (chunk: Buffer | string) => {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer | string>) {
       text += typeof chunk === "string" ? chunk : chunk.toString("utf8");
       if (Buffer.byteLength(text, "utf8") > 1_024) {
         child.kill("SIGTERM");
-        reject(new Error("The native account usage CLI version is invalid."));
+        throw new Error("The native account usage CLI version is invalid.");
       }
-    });
-    child.once("error", () => reject(new Error("The native account usage CLI version could not be read.")));
-    child.once("exit", (code: number | null) => code === 0
-      ? resolvePromise(text.trim().split(/\s+/u)[0] ?? "")
-      : reject(new Error("The native account usage CLI version could not be read.")));
-  });
+    }
+    return text;
+  };
+  const [, text] = await Promise.all([exited, output()]);
+  return text.trim().split(/\s+/u)[0] ?? "";
 }
 
 async function observeStartupInitialization(

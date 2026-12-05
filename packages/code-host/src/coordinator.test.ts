@@ -85,6 +85,31 @@ describe("code-host Provider conformance and cache", () => {
     expect(provider.getPullRequest).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes the original Session's new references after the previous observation settles", async () => {
+    const newReference = { ...reference, number: 43, key: "code.example/acme/widgets#43", webUrl: "https://code.example/acme/widgets/pull/43" };
+    const firstObserved = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const provider = fakeProvider(async item => {
+      if (item.key === reference.key) { firstObserved.resolve(); await releaseFirst.promise; }
+      return providerResult;
+    });
+    const repository = new MemoryRepository();
+    const coordinator = new CodeHostProjectionCoordinator({ repository, providers: [provider] });
+    let firstCurrent = true;
+    const first = coordinator.refreshSession("session-a", [reference], () => {
+      if (!firstCurrent) throw new Error("First observation retired.");
+    });
+    const retired = expect(first).rejects.toThrow("First observation retired.");
+    await firstObserved.promise;
+    firstCurrent = false;
+    const updated = coordinator.refreshSession("session-a", [newReference]);
+    releaseFirst.resolve();
+    await retired;
+    const result = await updated;
+    expect(result.projection.references.map(entry => entry.reference.key)).toEqual([newReference.key]);
+    expect(result.projection.references[0]?.projection?.title).toBe(providerResult.title);
+  });
+
   it("negative-caches not-found responses while preserving the last successful projection", async () => {
     const repository = new MemoryRepository();
     repository.write({

@@ -50,13 +50,13 @@ describe("OpenAiTranscriptionProvider", () => {
     expect(JSON.stringify(events)).not.toContain("private-key");
   });
 
-  it("maps upstream failures without exposing response or credential text", async () => {
+  it.each([JSON.stringify({ error: { message: "sensitive upstream detail" } }), new Uint8Array([0xff])])("maps the upstream status without decoding or exposing an error body", async body => {
     const provider = new OpenAiTranscriptionProvider({
       endpoint: "https://speech.example/v1/audio/transcriptions",
       model: "whisper-1",
       apiKey: "never-expose-this",
       mimeType: "audio/ogg",
-      fetch: async () => new Response(JSON.stringify({ error: { message: "sensitive upstream detail" } }), { status: 401 })
+      fetch: async () => new Response(body, { status: 401 })
     });
     const events: AsrEvent[] = [];
     provider.onEvent((event) => events.push(event));

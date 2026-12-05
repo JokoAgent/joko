@@ -44,6 +44,16 @@ interface ProviderFallback {
   readonly preferred: readonly CodeHostProvider[];
 }
 
+type AssertReferenceCurrent = (reference?: CodeHostPullRequestReference) => void;
+
+interface SessionRefresh {
+  readonly lifetime: { retired: boolean };
+  readonly references: readonly CodeHostPullRequestReference[];
+  readonly assertCurrent?: AssertReferenceCurrent;
+  readonly recheck?: CodeHostNegativeObservation;
+  readonly request: Promise<CodeHostProjectionRefreshResult>;
+}
+
 export class CodeHostProjectionCoordinator {
   private readonly repository: CodeHostProjectionRepository;
   private readonly providers: readonly CodeHostProvider[];
@@ -54,7 +64,7 @@ export class CodeHostProjectionCoordinator {
   private readonly failureTimeToLiveMs: number;
   private readonly requestTimeoutMs: number;
   private readonly fallbacks?: WeakMap<CodeHostSessionReferenceProjection, ProviderFallback>;
-  private readonly sessionInflight = new Map<string, Promise<CodeHostProjectionRefreshResult>>();
+  private readonly sessionInflight = new Map<string, SessionRefresh>();
 
   constructor(options: CodeHostProjectionCoordinatorOptions) {
     this.repository = options.repository;
@@ -79,19 +89,32 @@ export class CodeHostProjectionCoordinator {
   refreshSession(
     sessionOwnerId: string,
     references: readonly CodeHostPullRequestReference[],
-    assertCurrent?: (reference?: CodeHostPullRequestReference) => void,
+    assertCurrent?: AssertReferenceCurrent,
     recheckAfterSignIn?: CodeHostNegativeObservation
   ): Promise<CodeHostProjectionRefreshResult> {
     const pending = this.sessionInflight.get(sessionOwnerId);
-    if (pending !== undefined) return pending;
-    const request = this.refreshSessionUnshared(sessionOwnerId, references, assertCurrent, recheckAfterSignIn).finally(() => {
-      if (this.sessionInflight.get(sessionOwnerId) === request) this.sessionInflight.delete(sessionOwnerId);
+    if (pending !== undefined && pending.assertCurrent === assertCurrent
+      && pending.recheck?.referenceKey === recheckAfterSignIn?.referenceKey && pending.recheck?.notFoundUntil === recheckAfterSignIn?.notFoundUntil
+      && pending.references.length === references.length && pending.references.every((reference, position) => {
+        const next = references[position];
+        return next !== undefined && reference.key === next.key && reference.webUrl === next.webUrl;
+      })) return pending.request;
+    const lifetime = pending?.lifetime ?? { retired: false };
+    const selected = [...references];
+    const start = () => this.refreshSessionUnshared(sessionOwnerId, selected, (reference) => {
+      if (lifetime.retired) throw new Error("The code-host Session owner retired.");
+      assertCurrent?.(reference);
+    }, recheckAfterSignIn);
+    const request = (pending === undefined ? start() : pending.request.then(start, start)).finally(() => {
+      if (this.sessionInflight.get(sessionOwnerId)?.request === request) this.sessionInflight.delete(sessionOwnerId);
     });
-    this.sessionInflight.set(sessionOwnerId, request);
+    this.sessionInflight.set(sessionOwnerId, { lifetime, references: selected, assertCurrent, recheck: recheckAfterSignIn, request });
     return request;
   }
 
   retireSession(sessionOwnerId: string): void {
+    const pending = this.sessionInflight.get(sessionOwnerId);
+    if (pending !== undefined) pending.lifetime.retired = true;
     this.sessionInflight.delete(sessionOwnerId);
   }
 
