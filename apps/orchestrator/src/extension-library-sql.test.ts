@@ -57,6 +57,31 @@ async function fixture(
 }
 
 describe("ExtensionLibrarySqlService", () => {
+  it("releases a migration handle when the protected restore cannot reopen the database", async () => {
+    const { vault } = await fixture();
+    const core = new ExtensionLibrarySqlCore(vault);
+    cleanups.push(() => core.closeAll());
+    const opened = await core.open("state.sqlite", { create: true });
+    let restoring = false;
+    const path = vault.resolveDatabasePath.bind(vault);
+    const resolve = vi.spyOn(vault, "resolveDatabasePath").mockImplementation(async (...args) => {
+      if (restoring) throw new Error("Protect the original database during restore");
+      return path(...args);
+    });
+    const authority = vi.spyOn(vault, "assertMutationAuthority").mockImplementationOnce(async () => {
+      restoring = true;
+      throw new Error("Migration authorization retired");
+    });
+    try {
+      await expect(core.migrate(opened.handleId, [{ version: 1, statements: ["CREATE TABLE values_table(value TEXT)"] }]))
+        .rejects.toMatchObject({ code: "INTERNAL" });
+      expect(core.hasHandle(opened.handleId)).toBe(false);
+    } finally { resolve.mockRestore(); authority.mockRestore(); }
+    const reopened = await core.open("state.sqlite", {});
+    expect(await core.userVersion(reopened.handleId)).toBe(0);
+    await expect(core.migrate(reopened.handleId, [{ version: 1, statements: ["CREATE TABLE values_table(value TEXT)"] }])).resolves.toBe(1);
+  });
+
   it("executes the bounded SQLite subset while rejecting additional statements and dangerous authority", async () => {
     const { service } = await fixture();
     const opened = await service.open({ path: "projects/state.sqlite", create: true });

@@ -9,6 +9,7 @@ import { EXTENSION_FILE_MAXIMUM, EXTENSION_DIRECTORY_FILE_MAXIMUM, EXTENSION_DIR
 const STRIPPED = new Set(["host", "connection", "content-length", "transfer-encoding", "upgrade", "cookie", "set-cookie", "origin", "referer", "authorization"]);
 const RESPONSE_HEADERS = ["content-type", "content-length", "cache-control", "etag", "last-modified", "retry-after", "mcp-session-id"];
 const MAX_RESPONSE = 50 * 1024 * 1024;
+const MAX_EXCHANGE_CACHE = 256;
 export interface ExtensionNetworkScope {
   readonly extensionId: string; readonly authorityKey: string; readonly declaration: ExtensionNetworkDeclaration;
   readonly signal: AbortSignal; readonly readOnly: boolean; readonly assertCurrent: () => void;
@@ -26,18 +27,25 @@ interface Options {
     token(extensionId: string, declaration: NonNullable<ExtensionNetworkDeclaration["connections"]>[number], hostname: string): string | undefined;
   };
 }
-interface Exchange { readonly source: string; readonly value: string; readonly expiresAt: number }
+interface Exchange { readonly key: string; readonly source: string; readonly value: string; readonly expiresAt: number }
+interface ExchangeFlight {
+  readonly source: string;
+  readonly controller: AbortController;
+  readonly waiters: Set<() => void>;
+  readonly result: Promise<Exchange>;
+}
 
 /** HTTP runs in the host. The author page receives bounded, redacted text and
  * never receives credentials, cookies or an unrestricted transport. */
 export class ExtensionNetwork {
   readonly #inflight = new Map<string, number>();
   readonly #exchanged = new Map<string, Exchange>();
-  readonly #exchanging = new Map<string, Promise<string>>();
+  readonly #exchanging = new Map<string, ExchangeFlight>();
   #largeResponse = false;
   constructor(private readonly options: Options) {}
   retire(authorityKey: string): void {
     for (const key of this.#exchanged.keys()) if (key.startsWith(authorityKey + "\0")) this.#exchanged.delete(key);
+    for (const [key, flight] of this.#exchanging) if (key.startsWith(authorityKey + "\0")) this.#retireExchange(key, flight);
   }
   async request(scope: ExtensionNetworkScope, payload: Readonly<Record<string, unknown>>): Promise<unknown> {
     let admitted = false, holdingLarge = false;
@@ -157,7 +165,7 @@ export class ExtensionNetwork {
           const raw = this.options.resolveCredential(extensionNetworkCredentialReference(scope.extensionId, scope.declaration, secret));
           if (!raw || /[\r\n]/u.test(raw)) throw new Error();
           secrets.add(raw);
-          await this.#exchange(scope, secret, raw, signal, secrets);
+          secrets.add((await this.#exchange(scope, secret, raw, signal)).value);
         }
         current(); const transfer = this.options.files!.take(scope.task!, uploadDir.token);
         if (!transfer || uploadDir.field !== undefined && transfer.files.length !== 1) return unavailable;
@@ -178,12 +186,15 @@ export class ExtensionNetwork {
       }
       let retryUrl = url, retryMethod = method;
       for (let attempt = 0; attempt < 2; attempt++) {
-        let currentMethod = retryMethod, body = retryMethod === method ? preparedBody : undefined, usedExchange = false;
+        let currentMethod = retryMethod, body = retryMethod === method ? preparedBody : undefined;
+        const usedExchanges: Exchange[] = [];
         const usedOAuth = new Map<string, string>();
         url = retryUrl;
         let response: Response | undefined;
         for (let hop = 0; hop <= 3; hop++) {
           current();
+          usedExchanges.length = 0;
+          usedOAuth.clear();
           url = extensionNetworkUrl(url.href, destinations());
           const headers = new Headers(authorHeaders);
           if (body === undefined && currentMethod === "GET" && currentMethod !== method) { headers.delete("content-type"); headers.delete("content-encoding"); }
@@ -198,8 +209,10 @@ export class ExtensionNetwork {
             } else raw = this.options.resolveCredential(extensionNetworkCredentialReference(scope.extensionId, scope.declaration, secret));
             if (!raw || /[\r\n]/u.test(raw)) throw new Error();
             secrets.add(raw);
-            const value = secret.exchange ? await this.#exchange(scope, secret, raw, signal, secrets) : raw;
-            current(); secrets.add(value); usedExchange ||= secret.exchange !== undefined;
+            const exchanged = secret.exchange ? await this.#exchange(scope, secret, raw, signal) : undefined;
+            if (exchanged !== undefined) usedExchanges.push(exchanged);
+            const value = exchanged?.value ?? raw;
+            current(); secrets.add(value);
             headers.set(secret.inject.header, secret.inject.format.replace("{value}", () => value));
           }
           // Declaration order selects one exact host owner. Each redirect reads
@@ -211,6 +224,7 @@ export class ExtensionNetwork {
             secrets.add(value); headers.set(connection.inject.header, connection.inject.format.replace("{value}", () => value)); break;
           }
           current();
+          if (usedExchanges.some(exchange => this.#exchanged.get(exchange.key) !== exchange)) throw new Error();
           response = await this.options.fetch(url, { method: currentMethod, headers, ...(body === undefined ? {} : { body }), redirect: "manual", signal });
           lastResponse = response;
           current();
@@ -223,9 +237,9 @@ export class ExtensionNetwork {
           url = next;
         }
         if (!response) throw new Error();
-        if (response.status === 401 && (usedExchange || usedOAuth.size > 0) && attempt === 0) {
+        if (response.status === 401 && (usedExchanges.length > 0 || usedOAuth.size > 0) && attempt === 0) {
           for (const [key, id] of usedOAuth) this.options.oauth?.invalidate(scope.extensionId, key, id);
-          this.retire(scope.authorityKey);
+          for (const exchange of usedExchanges) if (this.#exchanged.get(exchange.key) === exchange) this.#exchanged.delete(exchange.key);
           if (currentMethod === "GET" || currentMethod === "HEAD") {
             // A receipt read can follow a committed write. Refresh only the
             // exact read hop so the original upload is never sent twice.
@@ -300,33 +314,79 @@ export class ExtensionNetwork {
       }
     }
   }
-  async #exchange(scope: ExtensionNetworkScope, secret: ExtensionNetworkSecret, raw: string, signal: AbortSignal, secrets: Set<string>): Promise<string> {
-    const key = `${scope.authorityKey}\0${secret.key}`, cached = this.#exchanged.get(key);
-    if (cached?.source === raw && cached.expiresAt > Date.now()) return cached.value;
-    let pending = this.#exchanging.get(key);
-    if (!pending) {
-      pending = this.#performExchange(scope, secret, raw, secrets).finally(() => this.#exchanging.delete(key));
-      this.#exchanging.set(key, pending);
+  async #exchange(scope: ExtensionNetworkScope, secret: ExtensionNetworkSecret, raw: string, signal: AbortSignal): Promise<Exchange> {
+    const reference = extensionNetworkCredentialReference(scope.extensionId, scope.declaration, secret);
+    const key = `${scope.authorityKey}\0${reference}`;
+    const assertCaller = () => {
+      signal.throwIfAborted();
+      scope.assertCurrent();
+      if (this.options.resolveCredential(reference) !== raw) throw new Error("The original exchange credential changed.");
+    };
+    assertCaller();
+    const cached = this.#exchanged.get(key);
+    if (cached?.source === raw && cached.expiresAt > Date.now()) return cached;
+    this.#exchanged.delete(key);
+    let flight = this.#exchanging.get(key);
+    if (flight !== undefined && flight.source !== raw) {
+      this.#retireExchange(key, flight);
+      flight = undefined;
     }
-    return await abortable(pending, signal);
+    if (flight === undefined) {
+      const controller = new AbortController(), waiters = new Set<() => void>();
+      const exchangeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+      const assertCurrent = () => {
+        exchangeSignal.throwIfAborted();
+        if (this.#exchanging.get(key) !== original) throw new Error("The original exchange retired.");
+        for (const waiter of waiters) {
+          try { waiter(); return; } catch { /* Another authorized caller may still be waiting. */ }
+        }
+        throw new Error("The original exchange callers retired.");
+      };
+      const result = Promise.resolve().then(async () => {
+        const value = await this.#performExchange(scope, secret, raw, exchangeSignal, assertCurrent);
+        assertCurrent();
+        const receipt = { key, source: raw, value, expiresAt: Date.now() + (secret.exchange?.ttlSeconds ?? 3600) * 1000 };
+        this.#exchanged.set(key, receipt);
+        if (this.#exchanged.size > MAX_EXCHANGE_CACHE) {
+          const oldest = this.#exchanged.keys().next().value;
+          if (oldest !== undefined) this.#exchanged.delete(oldest);
+        }
+        return receipt;
+      }).finally(() => { if (this.#exchanging.get(key) === original) this.#exchanging.delete(key); });
+      const original: ExchangeFlight = { source: raw, controller, waiters, result };
+      this.#exchanging.set(key, original);
+      flight = original;
+    }
+    flight.waiters.add(assertCaller);
+    try {
+      const receipt = await abortable(flight.result, signal);
+      assertCaller();
+      return receipt;
+    } finally {
+      flight.waiters.delete(assertCaller);
+      if (flight.waiters.size === 0) this.#retireExchange(key, flight);
+    }
   }
-  async #performExchange(scope: ExtensionNetworkScope, secret: ExtensionNetworkSecret, raw: string, secrets: Set<string>): Promise<string> {
+  #retireExchange(key: string, flight: ExchangeFlight): void {
+    if (this.#exchanging.get(key) !== flight) return;
+    this.#exchanging.delete(key);
+    flight.controller.abort();
+  }
+  async #performExchange(scope: ExtensionNetworkScope, secret: ExtensionNetworkSecret, raw: string, signal: AbortSignal, assertCurrent: () => void): Promise<string> {
     const exchange = secret.exchange!;
-    const signal = AbortSignal.any([scope.signal, AbortSignal.timeout(15_000)]);
     const contentType = exchange.contentType ?? "application/json";
     const escaped = contentType === "application/json" ? JSON.stringify(raw).slice(1, -1) : encodeURIComponent(raw);
-    scope.assertCurrent(); signal.throwIfAborted();
+    assertCurrent();
     const response = await this.options.fetch(extensionNetworkUrl(exchange.url, scope.declaration.hosts), {
       method: "POST", headers: { "content-type": contentType }, body: exchange.bodyFormat.replace("{value}", () => escaped), redirect: "manual", signal
     });
     if (response.status < 200 || response.status >= 300) { await response.body?.cancel(); throw new Error(); }
-    const read = await readCapped(response, 256 * 1024, () => {}, () => { signal.throwIfAborted(); scope.assertCurrent(); });
+    const read = await readCapped(response, 256 * 1024, () => {}, assertCurrent);
     if (read.truncated) throw new Error();
     let value: unknown = JSON.parse(new TextDecoder().decode(read.bytes));
     for (const part of exchange.tokenPath.split(".")) value = value && typeof value === "object" && Object.hasOwn(value, part) ? (value as Record<string, unknown>)[part] : undefined;
     if (typeof value !== "string" || !value || value.length > 16_384 || /[\r\n]/u.test(value)) throw new Error();
-    secrets.add(value); signal.throwIfAborted(); scope.assertCurrent();
-    this.#exchanged.set(`${scope.authorityKey}\0${secret.key}`, { source: raw, value, expiresAt: Date.now() + (exchange.ttlSeconds ?? 3600) * 1000 });
+    assertCurrent();
     return value;
   }
 }

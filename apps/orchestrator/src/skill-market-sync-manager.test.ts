@@ -182,9 +182,11 @@ describe("SkillMarketSyncManager", () => {
     await waitForJobState(fixture.sync, cancelled.id, "running");
     const cancelling = await fixture.sync.cancel(cancelled.id, fixture.sync.getJob(cancelled.id).revision);
     expect(cancelling.state).toBe("cancelling");
+    const cancellingShutdown = fixture.sync.close();
     pauseRunning = false;
     runningGate.resolve();
-    await expect(fixture.sync.wait(cancelled.id)).resolves.toMatchObject({ state: "cancelled", outcome: "CANCELLED" });
+    await cancellingShutdown;
+    expect(fixture.sync.getJob(cancelled.id)).toMatchObject({ state: "cancelled", outcome: "CANCELLED" });
     expect(fixture.resources.get(installed.id)).toMatchObject({ version: "1.0.0" });
 
     const restartGate = deferred<void>();

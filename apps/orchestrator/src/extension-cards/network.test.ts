@@ -87,6 +87,44 @@ it("keeps exchanged credentials inside the host, escapes templates and exchanges
   network.retire("first-installation"); await network.request(scope({ declaration: exchanged }), { url: "https://api.example.test/data" }); expect(exchanges).toBe(2);
 });
 
+it.each(["abort", "rotate", "retire"] as const)("keeps credential exchange ownership when the original caller or credential can %s", async action => {
+  const exchanged = parseExtensionNetwork({ hosts: ["api.example.test"], secrets: [{ key: "key", label: "Key",
+    inject: { header: "Authorization", format: "Bearer {value}" },
+    exchange: { url: "https://api.example.test/token", bodyFormat: '{"key":"{value}"}', tokenPath: "token" }
+  }] });
+  const oldCaller = new AbortController();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let credential = "original-credential", exchanges = 0;
+  const presented: (string | null)[] = [];
+  const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+    if (new URL(String(input)).pathname !== "/token") {
+      presented.push(new Headers(init?.headers).get("authorization"));
+      return text("done");
+    }
+    const index = ++exchanges;
+    if (index === 1) await gate;
+    return text(JSON.stringify({ token: `receipt-${index}` }));
+  });
+  const network = new ExtensionNetwork({ fetch: fetchMock, resolveCredential: () => credential, redact: value => value });
+  const request = (signal?: AbortSignal) => network.request(scope({ declaration: exchanged, ...(signal ? { signal } : {}) }), { url: "https://api.example.test/data" });
+  const original = request(oldCaller.signal);
+  try {
+    await vi.waitFor(() => expect(exchanges).toBe(1));
+    if (action === "rotate") credential = "replacement-credential";
+    if (action === "retire") network.retire("first-installation");
+    const successor = request();
+    if (action === "abort") oldCaller.abort();
+    release();
+    expect(await original).toMatchObject({ ok: false });
+    expect(await successor).toMatchObject({ ok: true, body: "done" });
+    const expected = action === "abort" ? 1 : 2;
+    expect(presented).toEqual([`Bearer receipt-${expected}`]);
+    expect(await request()).toMatchObject({ ok: true });
+    expect(exchanges).toBe(expected);
+  } finally { release(); }
+});
+
 it.each(["GET", "POST"] as const)("limits automatic credential refresh after a %s rejection to safe reads", async method => {
   const exchanged = parseExtensionNetwork({ hosts: ["api.example.test"], secrets: [{ key: "key", label: "Key",
     inject: { header: "Authorization", format: "Bearer {value}" },
