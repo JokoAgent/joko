@@ -10,7 +10,7 @@ import type {
   WorkspaceGitFileStatusProjection,
   WorkspaceGitProjection
 } from "@joko/core";
-import type { OperationalStore } from "@joko/store";
+import { readWorkerWorkspaceBinding, type OperationalStore } from "@joko/store";
 import type { GitSafetyCoordinator, GitSafetyTurnBoundaryInput, ProjectGitBootstrap } from "@joko/git-safety";
 
 import type { WorkspaceRunCapture } from "./session-host.js";
@@ -399,6 +399,8 @@ function stableChangeSetId(runId: string): string {
 }
 
 export function workspaceIdFor(store: OperationalStore, target: TargetDescriptor, sessionId: string): string {
+  const worker = readWorkerWorkspaceBinding(store, sessionId);
+  if (worker !== undefined) return worker.workspaceId;
   const isolated = store.getSession(sessionId).descriptor.worktree;
   if (isolated !== undefined) return isolated.workspaceId;
   const metadata = store.getTarget(target.id).metadata;

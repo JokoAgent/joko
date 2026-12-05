@@ -41,7 +41,7 @@ describe("ReviewCoordinator", () => {
       onActivityTransition
     );
     const result = await startReview(coordinator, fixture.connection);
-    expect(result.run).toMatchObject({ state: "completed", reviewerSessionId: "reviewer-session" });
+    expect(result.run).toMatchObject({ state: "running", reviewerSessionId: "reviewer-session" });
     await coordinator.waitForFinalizations();
     expect(fixture.store.getReviewRun(result.reviewRunId)).toMatchObject({ state: "completed", result: "P1: defect" });
     expect(fixture.store.getReviewRunBundle(result.reviewRunId).sourceLease.state).toBe("released");
@@ -77,6 +77,23 @@ describe("ReviewCoordinator", () => {
     expect(runtime.order).toEqual([]);
     expect(fixture.store.getReviewRunBundle(result.id).sourceLease.state).toBe("released");
     expect(fixture.store.getOperation("start-review-op").status).toBe("failed");
+  });
+
+  it("releases review ownership if the original connection is revoked during reviewer creation", async () => {
+    const fixture = setup();
+    const runtime = new FakeRuntime(fixture.store, { state: "completed", visibleResult: "unused" });
+    const create = runtime.createFreshReviewer.bind(runtime);
+    vi.spyOn(runtime, "createFreshReviewer").mockImplementation(async input => {
+      const created = await create(input);
+      fixture.store.revokeConnection(fixture.connection.id);
+      return created;
+    });
+    await expect(startReview(coordinatorFor(fixture.store, runtime, [evidence(), evidence()]), fixture.connection))
+      .rejects.toMatchObject({ name: "AuthorizationError" });
+    const run = fixture.store.listReviewRuns()[0]!;
+    expect(run).toMatchObject({ state: "failed", failureCode: "interrupted" });
+    expect(fixture.store.getReviewRunBundle(run.id).sourceLease.state).toBe("released");
+    expect(runtime.order).toEqual(["create:durable-running", "close"]);
   });
 
   it("keeps StartReview failed when Backend acceptance rejects, while retaining the failed durable card", async () => {
@@ -331,7 +348,7 @@ describe("ReviewCoordinator", () => {
       : [evidence(), evidence(), evidence()];
     const coordinator = coordinatorFor(fixture.store, runtime, captures);
     const result = await startReview(coordinator, fixture.connection);
-    expect(result.run.state).toBe("failed");
+    expect(result.run.state).toBe("running");
     expect(fixture.store.getOperation("start-review-op").status).toBe("completed");
     await coordinator.waitForFinalizations();
     expect(fixture.store.getReviewRun(result.reviewRunId)).toMatchObject({ state: "failed", failureCode });

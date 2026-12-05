@@ -12,7 +12,7 @@ import { EngineAccountUnavailable } from "./extension-engine-accounts.js";
 import { readEngineAccountHandoff, stageEngineAccountHandoff, type EngineAccountHandoff } from "./extension-engine-account-handoff.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, workerPathWithin, workerWorkspaceTarget, WORKER_WORKSPACE_BINDING_KEY, createSideChatWorkspaceReference,
-  type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
+  type WorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
 import { copyableWorkerStatus, publishTaskCopyGoal, type CopiedWorker, type TaskCopyImportRole } from "./task-copy-group.js";
 import type { McpAppMessageGuard } from "./mcp-apps/message.js";
 import type { McpAppModelContext } from "./mcp-apps/host.js";
@@ -179,7 +179,7 @@ import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
 import { clearProviderRateLimit, recordProviderRateLimit } from "./provider-rate-limit.js";
-import type { CreateFreshReviewerInput, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
+import type { CreateFreshReviewerInput, ReviewAuthority, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
@@ -430,6 +430,7 @@ interface NativeDispatchHistoryOwnership {
 type NativeDispatchRecoveryCompletion = NativeDispatchHistoryOwnership & { readonly outcome: Exclude<AcceptedNativeTurnOutcome, "in_progress"> };
 
 interface ReviewRuntimeFlight {
+  readonly authority?: ReviewAuthority;
   readonly accepted: Promise<void>;
   readonly accept: () => void;
   readonly rejectAcceptance: (error: Error) => void;
@@ -3641,6 +3642,7 @@ export class SessionHost {
   /** Dedicated Reviewer creation. It cannot attach/fork and does not project native history. */
   async createFreshReviewer(input: CreateFreshReviewerInput): Promise<{ readonly reviewerSessionId: string }> {
     this.#assertOpen();
+    input.authority?.assertCurrent();
     const review = this.#store.getReviewRunBundle(input.reviewRunId);
     if (review.run.state !== "running"
       || review.run.sourceSessionId !== input.sourceSessionId
@@ -3661,15 +3663,17 @@ export class SessionHost {
     }
     const target = this.#store.getTarget(input.targetId);
     const worktree = source.descriptor.worktree;
+    const worker = readWorkerWorkspaceBinding(this.#store, source.descriptor.id);
     const requestedWorktree = input.sourceWorktree;
     if ((worktree === undefined) !== (requestedWorktree === undefined)
       || worktree !== undefined && requestedWorktree !== undefined
         && (!sameSessionWorktreeBinding(worktree, requestedWorktree.checkout) || !sameNativeBinding(source.descriptor.binding, requestedWorktree.binding))) {
       throw new StoreError("The Review source worktree changed after evidence capture.");
     }
-    const worktreeReference: ReviewWorktreeReference | undefined = worktree === undefined ? undefined : {
-      reviewRunId: input.reviewRunId, sourceSessionId: input.sourceSessionId, path: worktree.path,
-      authority: reviewWorktreeAuthority(source.descriptor, target.revision)
+    const localWorkspace = worker ?? worktree;
+    const worktreeReference: ReviewWorktreeReference | undefined = localWorkspace === undefined ? undefined : {
+      reviewRunId: input.reviewRunId, sourceSessionId: input.sourceSessionId, path: localWorkspace.path,
+      authority: reviewWorktreeAuthority(source.descriptor, target.revision, worker)
     };
     if (worktreeReference !== undefined) this.assertReviewWorktreeCurrent(worktreeReference);
     const effectiveTarget = worktreeReference === undefined ? target.descriptor : { ...target.descriptor, workspaceRoot: worktreeReference.path };
@@ -3702,6 +3706,8 @@ export class SessionHost {
     );
     let binding: NativeSessionBinding | undefined;
     try {
+      input.authority?.assertCurrent();
+      const creationContext = input.authority ? { ...context, signal: AbortSignal.any([context.signal, input.authority.signal]) } : context;
       binding = await adapter.createSession({
         target: effectiveTarget,
         ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
@@ -3711,7 +3717,8 @@ export class SessionHost {
         permissionMode: "ask",
         nativeStart: { kind: "new" },
         runtimePolicy: "review_read_only"
-      }, context);
+      }, creationContext);
+      input.authority?.assertCurrent();
       const descriptor: SessionDescriptor = {
         id: reviewerSessionId,
         backendId: target.descriptor.backendId,
@@ -3732,13 +3739,13 @@ export class SessionHost {
         createdAt: now,
         updatedAt: now
       };
-      if (worktreeReference !== undefined && requestedWorktree !== undefined) {
+      if (worktreeReference !== undefined) {
         this.assertCurrentAdapterGeneration(target.descriptor.backendId, adapter, backendInstanceGeneration);
         this.#store.transaction(store => {
           this.assertReviewWorktreeCurrent(worktreeReference);
           store.createSession(descriptor);
           store.setSetting("service", reviewerSessionId, REVIEW_WORKTREE_REFERENCE, worktreeReference);
-          store.attachReviewSession({ reviewRunId: input.reviewRunId, reviewerSessionId,
+          if (requestedWorktree) store.attachReviewSession({ reviewRunId: input.reviewRunId, reviewerSessionId,
             sourceLeaseFencingToken: input.sourceLeaseFencingToken, expectedRunRevision: review.run.revision,
             operationId: requestedWorktree.operationId, traceId: `review:${input.reviewRunId}:attached` });
         });
@@ -3764,14 +3771,21 @@ export class SessionHost {
     const source = this.#store.getSession(reference.sourceSessionId).descriptor;
     const target = this.#store.getTarget(source.targetId);
     const worktree = source.worktree;
+    const worker = readWorkerWorkspaceBinding(this.#store, source.id);
+    const localWorkspace = worker ?? worktree;
     if (review.run.state !== "running" || review.run.sourceSessionId !== source.id || review.sourceLease.state !== "active"
       || source.archived || source.deletedAt !== undefined || source.remoteWorkspace !== undefined
       || this.#store.findPendingSessionLifecycleCleanup(source.id) !== undefined
       || !target.descriptor.trusted || target.descriptor.remoteWorkspace !== undefined || target.descriptor.backendId !== source.backendId
-      || worktree === undefined || worktree.state !== "active" || worktree.remote !== undefined
-      || worktree.path !== reference.path || reviewWorktreeAuthority(source, target.revision) !== reference.authority
-      || this.#worktrees?.activeWorkspacePath(source.id, worktree) !== worktree.path) {
-      throw new StoreError("The Reviewer lost its exact local source worktree.");
+      || localWorkspace?.path !== reference.path || reviewWorktreeAuthority(source, target.revision, worker) !== reference.authority
+      || worktree && (worktree.state !== "active" || worktree.remote !== undefined || this.#worktrees?.activeWorkspacePath(source.id, worktree) !== worktree.path)) {
+      throw new StoreError("The Reviewer lost its exact local source workspace.");
+    }
+    if (worker) {
+      workerWorkspaceTarget(this.#store, source, target.descriptor);
+      if (worker.inheritedSessionId && this.#store.findPendingSessionLifecycleCleanup(worker.inheritedSessionId) !== undefined) {
+        throw new StoreError("The Reviewer lost its inherited source workspace.");
+      }
     }
   }
 
@@ -3785,8 +3799,10 @@ export class SessionHost {
     readonly reviewRunId: string;
     readonly reviewerSessionId: string;
     readonly prompt: PromptInput;
+    readonly authority?: ReviewAuthority;
   }): Promise<ReviewRuntimeDispatch> {
     this.#assertOpen();
+    input.authority?.assertCurrent();
     const acceptedPrompt = this.canonicalQueuedPrompt(input.reviewerSessionId, input.prompt);
     assertPromptInlineTextRanges(acceptedPrompt);
     this.assertInputCapabilities(input.reviewerSessionId, acceptedPrompt);
@@ -3805,6 +3821,7 @@ export class SessionHost {
     let acceptFlight!: () => void;
     let rejectAcceptance!: (error: Error) => void;
     const flight: ReviewRuntimeFlight = {
+      ...(input.authority ? { authority: input.authority } : {}),
       accepted: new Promise<void>((resolve, reject) => {
         acceptFlight = resolve;
         rejectAcceptance = reject;
@@ -17302,13 +17319,15 @@ export class SessionHost {
           await appContext?.assertCurrent();
           await this.#assertApplicationQueueCurrent(item);
           this.assertDispatchAdmissionOwner(item, attemptId, active, stored.descriptor.binding.generation, partnerPolicy);
+          const reviewAuthority = reviewReadOnly ? this.#reviewRuntimeFlights.get(sessionId)?.authority : undefined;
           if (reviewReadOnly) {
+            reviewAuthority?.assertCurrent();
             const reference = this.reviewWorktreeReference(sessionId);
             if (reference !== undefined) this.assertReviewWorktreeCurrent(reference);
           }
           if (protectedInput && !this.#forgetProtectedMessagingPrompt(item.id)) throw protectedMessagingInputExpired();
           const sending = active;
-          let sendContext = context;
+          let sendContext = reviewAuthority ? { ...context, signal: AbortSignal.any([context.signal, reviewAuthority.signal]) } : context;
           if (!protectedInput && !reviewReadOnly && this.#prepareTelegramHistory !== undefined
             && messagingRequest?.runId === item.runId && this.#store.findMessagingConnection(messagingRequest.connectionId)?.channel === "telegram") {
             const assertCurrent = () => {
@@ -17367,6 +17386,7 @@ export class SessionHost {
           const scheduleAccountKey = scheduleAdmission?.kind === "schedule_dispatch" && isRecord(scheduleAdmission.body)
             ? scheduleNativeSubscriptionKey(scheduleAdmission.body["executionSnapshot"]) : undefined;
           const send = () => {
+            reviewAuthority?.assertCurrent();
             telegramHistory?.assertCurrent();
             if (nativeSteer !== undefined && !this.isOriginalSteerCurrent(sessionId, nativeSteer)) throw inactiveSteerTarget(nativeSteer);
             if (run.descriptor.source === "schedule" && !this.isQueuedProjectScheduleTrusted(item)) {
@@ -21930,9 +21950,9 @@ function sameSessionWorktreeBinding(left: SessionWorktreeBinding, right: Session
     && left.updatedAt === right.updatedAt;
 }
 
-function reviewWorktreeAuthority(source: SessionDescriptor, targetRevision: bigint): string {
+function reviewWorktreeAuthority(source: SessionDescriptor, targetRevision: bigint, worker?: WorkerWorkspaceBinding): string {
   return operationBodyHash({ sessionId: source.id, targetId: source.targetId, backendId: source.backendId,
-    targetRevision, binding: source.binding, worktree: source.worktree });
+    targetRevision, binding: source.binding, worktree: source.worktree, ...(worker === undefined ? {} : { worker }) });
 }
 
 function sameEventIds(left: readonly string[], right: readonly string[]): boolean {

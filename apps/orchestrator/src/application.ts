@@ -3008,6 +3008,7 @@ export async function createOrchestratorApplication(
     store,
     runtime: sessionHost,
     evidence: new DurableReviewEvidenceProvider({ store, workspaces, workspaceChanges, artifacts }),
+    onRevoked: (connectionId, listener) => connections.onRevoked(connectionId, listener),
     locale: () => persistedLocale(store),
     onActivityTransition: runtimeActivity.markBlockingActivity
   });
