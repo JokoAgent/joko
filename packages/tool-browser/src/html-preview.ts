@@ -1,5 +1,6 @@
 import type { Page, Request, WebSocketRoute } from "playwright-core";
 import WebSocket, { type RawData } from "ws";
+import { isPublicBrowserHostname, requestPublicBrowserResource, resolveBrowserPublicAddress } from "./public-network.js";
 import { MAXIMUM_TAKEOVER_NAVIGATION_URL_LENGTH } from "./takeovers.js";
 
 export const HTML_PREVIEW_MAXIMUM_BYTES = 2 * 1024 * 1024;
@@ -69,7 +70,7 @@ export function validateHtmlSnapshot(url: string, snapshot?: BrowserHtmlSnapshot
 }
 
 /** This page alone owns the virtual workspace origin, bytes and read authority. */
-export async function installHtmlSnapshot(page: Page, url: string, snapshot: BrowserHtmlSnapshot): Promise<void> {
+export async function installHtmlSnapshot(page: Page, url: string, snapshot: BrowserHtmlSnapshot, allowPublicNetwork = true): Promise<void> {
   validateHtmlSnapshot(url, snapshot);
   const sourceUrl = new URL(url);
   const sourcePath = decodeURIComponent(sourceUrl.pathname.slice(1));
@@ -97,6 +98,7 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
   });
   const resources = new Map<string, Promise<BrowserHtmlResource>>();
   const networkSockets = new Set<WebSocket>();
+  let openingSockets = 0;
   page.once("close", () => {
     generation.abort(); current = undefined; resources.clear();
     for (const socket of networkSockets) closeNetworkSocket(socket);
@@ -105,18 +107,22 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
   await page.routeWebSocket("**/*", async (socket) => {
     try {
       current?.assertCurrent();
-      if (current === undefined || page.isClosed() || !htmlNetworkSocketAllowed(new URL(socket.url()))) {
+      if (!allowPublicNetwork || current === undefined || page.isClosed() || !htmlNetworkSocketAllowed(new URL(socket.url()))
+        || networkSockets.size + openingSockets >= HTML_PREVIEW_MAXIMUM_RESOURCES) {
         throw new Error("Unsupported HTML WebSocket.");
       }
       const owner = current;
       const socketSignal = generation.signal;
-      const upstream = await openHtmlNetworkSocket(socket, socketSignal, () => {
-        socketSignal.throwIfAborted();
-        owner.assertCurrent();
-        if (current === undefined || page.isClosed()) throw new Error("Closed HTML preview.");
-      });
-      networkSockets.add(upstream);
-      upstream.addEventListener("close", () => networkSockets.delete(upstream), { once: true });
+      openingSockets += 1;
+      try {
+        const upstream = await openHtmlNetworkSocket(socket, socketSignal, () => {
+          socketSignal.throwIfAborted();
+          owner.assertCurrent();
+          if (current !== owner || page.isClosed()) throw new Error("Closed HTML preview.");
+        });
+        networkSockets.add(upstream);
+        upstream.addEventListener("close", () => networkSockets.delete(upstream), { once: true });
+      } finally { openingSockets -= 1; }
     } catch { await socket.close({ code: 1008, reason: "Blocked by HTML preview policy" }).catch(() => undefined); }
   });
   await page.route("**/*", async (route) => {
@@ -131,12 +137,31 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
           await route.fulfill({ status: 204, headers: { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } });
           return;
         }
-        if (!htmlNetworkRequestAllowed(request, target)) throw new Error("Unsupported HTML network request.");
-        current.assertCurrent();
-        const response = await route.fetch({ maxRedirects: 0 });
-        signal.throwIfAborted();
-        current.assertCurrent();
-        await route.fulfill({ response });
+        if (!allowPublicNetwork || !htmlNetworkRequestAllowed(request, target)) throw new Error("Unsupported HTML network request.");
+        if (++count > HTML_PREVIEW_MAXIMUM_RESOURCES || bytes >= HTML_PREVIEW_TOTAL_BYTES) throw new Error("HTML resource budget exhausted.");
+        const owner = current;
+        const lifetime = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+        const assertCurrent = () => {
+          lifetime.throwIfAborted();
+          owner.assertCurrent();
+          if (current !== owner || page.isClosed()) throw new Error("Closed HTML preview.");
+        };
+        const response = await readBounded(() => requestPublicBrowserResource(target, {
+          signal: lifetime, assertCurrent, maximumBytes: HTML_PREVIEW_MAXIMUM_BYTES,
+          method: request.method() === "HEAD" ? "HEAD" : "GET", origin: "null"
+        }), lifetime);
+        assertCurrent();
+        if (response.status < 200 || response.status >= 300 || bytes + response.body.byteLength > HTML_PREVIEW_TOTAL_BYTES) {
+          throw new Error("HTML network resource is unavailable.");
+        }
+        bytes += response.body.byteLength;
+        const allowOrigin = response.headers["access-control-allow-origin"];
+        const mediaType = response.headers["content-type"];
+        await route.fulfill({ status: response.status, body: response.body, headers: {
+          "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+          ...(typeof mediaType === "string" ? { "Content-Type": mediaType } : {}),
+          ...(allowOrigin === "*" || allowOrigin === "null" ? { "Access-Control-Allow-Origin": allowOrigin } : {})
+        } });
         return;
       }
       if (!isWorkspaceHtmlPreviewUrl(request.url()) || request.method() !== "GET") {
@@ -206,23 +231,33 @@ export async function installHtmlSnapshot(page: Page, url: string, snapshot: Bro
 function htmlNetworkRequestAllowed(request: Request, target: URL): boolean {
   return (target.protocol === "http:" || target.protocol === "https:")
     && target.username === "" && target.password === ""
-    && !target.hostname.endsWith(".preview.joko.localhost")
+    && isPublicBrowserHostname(target.hostname)
+    && (request.method() === "GET" || request.method() === "HEAD")
     && !request.isNavigationRequest() && RESOURCE_MEDIA_TYPES.has(request.resourceType());
 }
 
 function htmlNetworkSocketAllowed(target: URL): boolean {
   return (target.protocol === "ws:" || target.protocol === "wss:")
     && target.username === "" && target.password === ""
-    && !target.hostname.endsWith(".preview.joko.localhost");
+    && isPublicBrowserHostname(target.hostname);
 }
 
 async function openHtmlNetworkSocket(route: WebSocketRoute, signal: AbortSignal, assertCurrent: () => void): Promise<WebSocket> {
+  const opening = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  const pinned = await resolveBrowserPublicAddress(new URL(route.url()), opening);
+  assertCurrent();
   const upstream = new WebSocket(route.url(), route.protocols(), {
     followRedirects: false,
-    origin: "null"
+    origin: "null",
+    maxPayload: HTML_PREVIEW_MAXIMUM_BYTES,
+    lookup: (_host, options, done) => {
+      if (options.all) done(null, [pinned]);
+      else done(null, pinned.address, pinned.family);
+    }
   });
   upstream.binaryType = "arraybuffer";
   const pendingPageMessages: (string | Buffer)[] = [];
+  let pendingBytes = 0;
   let opened = false;
   const retire = (): void => {
     closeNetworkSocket(upstream);
@@ -233,7 +268,13 @@ async function openHtmlNetworkSocket(route: WebSocketRoute, signal: AbortSignal,
     try {
       assertCurrent();
       if (opened) upstream.send(message);
-      else pendingPageMessages.push(message);
+      else {
+        pendingBytes += Buffer.byteLength(message);
+        if (pendingBytes > HTML_PREVIEW_MAXIMUM_BYTES || pendingPageMessages.length >= HTML_PREVIEW_MAXIMUM_RESOURCES) {
+          throw new Error("HTML WebSocket input exceeds its safe limit.");
+        }
+        pendingPageMessages.push(message);
+      }
     } catch { retire(); }
   });
   route.onClose((code, reason) => {

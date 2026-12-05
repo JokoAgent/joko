@@ -8,6 +8,7 @@ import { chromium } from "playwright-core";
 import { WebSocketServer } from "ws";
 import { BrowserProvider } from "./provider.js";
 import { HTML_PREVIEW_CSP, installHtmlSnapshot, isWorkspaceHtmlPreviewUrl, validateHtmlSnapshot, workspaceHtmlPreviewUrl } from "./html-preview.js";
+import * as publicNetwork from "./public-network.js";
 
 describe("isolated HTML snapshots", () => {
   it("rejects missing, oversized and misaddressed snapshots before page creation", () => {
@@ -241,9 +242,23 @@ describe("isolated HTML snapshots", () => {
     phase = "server-listen";
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const port = (server.address() as AddressInfo).port;
-    const origin = `http://127.0.0.1:${port}`;
+    const resourceHost = "preview-assets.localhost";
+    const origin = `http://${resourceHost}:${port}`;
     phase = "browser-launch";
     const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const isPublicHostname = publicNetwork.isPublicBrowserHostname;
+    const hostname = vi.spyOn(publicNetwork, "isPublicBrowserHostname").mockImplementation(value =>
+      value === resourceHost || isPublicHostname(value));
+    const request = vi.spyOn(publicNetwork, "requestPublicBrowserResource").mockImplementation(async (target, options) => {
+      expect(target.hostname).toBe(resourceHost);
+      options.assertCurrent();
+      const response = await fetch(`http://127.0.0.1:${port}${target.pathname}`, { signal: options.signal });
+      return { status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) };
+    });
+    const resolveAddress = vi.spyOn(publicNetwork, "resolveBrowserPublicAddress").mockImplementation(async target => {
+      expect(target.hostname).toBe(resourceHost);
+      return { address: "127.0.0.1", family: 4 };
+    });
     try {
       phase = "page-create";
       const page = await browser.newPage({ serviceWorkers: "block", acceptDownloads: false });
@@ -262,7 +277,7 @@ describe("isolated HTML snapshots", () => {
               document.getElementById("network-result").textContent = String(data.answer);
               document.body.dataset.networkWebSocket = await new Promise((resolve) => {
                 const timeout = setTimeout(() => resolve("timeout"), 3000);
-                const socket = new WebSocket("ws://127.0.0.1:${port}/socket");
+                const socket = new WebSocket("ws://${resourceHost}:${port}/socket");
                 socket.onopen = () => socket.send("client");
                 socket.onmessage = (event) => { clearTimeout(timeout); document.body.dataset.networkWebSocketMessage = event.data; resolve("open"); };
                 socket.onerror = () => { clearTimeout(timeout); resolve("error"); };
@@ -311,6 +326,9 @@ describe("isolated HTML snapshots", () => {
       failurePhase = phase;
       throw error;
     } finally {
+      hostname.mockRestore();
+      request.mockRestore();
+      resolveAddress.mockRestore();
       phase = "browser-close";
       await browser.close();
       phase = "fixture-socket-destroy";
