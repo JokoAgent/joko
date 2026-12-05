@@ -83,8 +83,6 @@ export const mobilePushDeviceStore = new MobilePushDeviceStore(mobilePlainStorag
 export const mobileStorage = createMobileStorage(
   mobilePlainStorage,
   mobileSecureStorage,
-  async profileId => {
-    await Promise.all([mobileComposerDrafts.clearProfile(profileId), mobileInteractionDrafts.clearProfile(profileId)]);
-  },
+  { composer: mobileComposerDrafts, interactions: mobileInteractionDrafts, attachments: mobileAttachmentFiles, newTask: mobileNewTaskDrafts },
   new MobileTaskOutboxStore(mobilePlainStorage)
 );

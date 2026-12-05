@@ -8,7 +8,7 @@ import { COLLABORATION_WORKER_HARD_LIMIT_CODE, CollaborationGoalTreeSchema, Coll
 import { SuggestSessionTitleResponseSchema, SessionTitleSuggestionStatus } from "@joko/contracts";
 import type { MobileCollaborationRpc } from "./mobile-collaboration";
 import { mobileExecutionTargets, mobilePairedOperation, pairedOwnerDigest } from "./mobile-paired-workers";
-import { mobileWorkerFormIdentity } from "./mobile-worker-storage";
+import { MobileWorkerStorage, mobileWorkerFormIdentity } from "./mobile-worker-storage";
 import { DevicePeerRouteIdentitySchema, GetPairedWorkerOperationResponseSchema, ListCollaborationExecutionTargetsResponseSchema, PairedWorkerOperationState } from "@joko/contracts";
 import { BackgroundTaskSchema, SubagentRunSchema, SubagentRunDetailSchema, SubagentTranscriptEntrySchema } from "@joko/contracts";
 import { createPartnerMemoryApi, ListPartnerMemoriesResponseSchema, PartnerMemoryKind, ReadPartnerMemoryResponseSchema, UpdatePartnerMemoryResponseSchema, DeletePartnerMemoryResponseSchema,
@@ -2401,12 +2401,17 @@ describe("shared task source on the native task client", () => {
     const plain = memoryPlainStorage(), secure = memoryPlainStorage();
     const driver = { ...plain.driver, getAllKeys: async () => [...plain.values.keys()] };
     const composer = new MobileComposerDraftStore(driver), interactions = new MobileInteractionDraftStore(driver);
-    const outbox = new MobileTaskOutboxStore(driver);
-    const storage = createMobileStorage(driver, { ...secure.driver, isAvailable: async () => true }, async scope => {
-      await Promise.all([composer.clearProfile(scope), interactions.clearProfile(scope)]);
-    }, outbox);
+    const outbox = new MobileTaskOutboxStore(driver), newTask = new MobileNewTaskDraftStore(driver);
+    const attachments = attachmentFileFixture(), directoryBytes = new Map<string, Uint8Array>();
+    vi.mocked(attachments.driver.clearProfile).mockImplementation(async scope => { directoryBytes.delete(scope); });
+    const storage = createMobileStorage(driver, { ...secure.driver, isAvailable: async () => true },
+      { composer, interactions, attachments: attachments.files, newTask }, outbox);
+    const workers = new MobileWorkerStorage(driver);
+    const previousWorker = (owner: PairedCredential) => mobileWorkerFormIdentity({ ...owner, origin: "http://192.168.1.30:4318" }, "previous-session", "1");
     for (const owner of [credential, otherCredential]) {
       await storage.saveConnection(owner);
+      newTask.save({ profileId: owner.profileId }, { name: owner.displayName, targetId: "target", input: plainTextMobileComposerDraft("New task") });
+      await workers.save(previousWorker(owner), { role: "reviewer", initialTask: owner.profileId, targetId: "target", permissionMode: PermissionMode.ASK });
       await outbox.add({ id: owner.profileId, operationId: owner.connectionId, owner: profileFromCredential(owner),
         sessionId: "session", backendId: "backend", targetId: "target", runtimeGeneration: "1", createdAt: 1_000,
         deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: PermissionMode.ASK, planMode: false,
@@ -2417,7 +2422,7 @@ describe("shared task source on the native task client", () => {
     await storage.saveSelection(credential.profileId, "session");
     const network = fakeNetwork(), value = sharedFixture();
     const instance = client(network, storage, undefined, undefined, ids(), undefined,
-      { composer, newTask: new MobileNewTaskDraftStore(driver), values: plain.values });
+      { composer, newTask, values: plain.values }, attachments.files);
     await instance.start();
     vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);
     await instance.openJoinedTask(value.joined);
@@ -2429,11 +2434,12 @@ describe("shared task source on the native task client", () => {
     const question = (profileId: string) => ({ ...identity(profileId), kind: "plan" as const, interactionId: "plan", generation: 1n, revision: 1n });
     for (const scope of scopes) {
       const draft = plainTextMobileComposerDraft(textFor(scope));
+      directoryBytes.set(scope, new TextEncoder().encode(textFor(scope)));
       composer.save(identity(scope), draft);
       interactions.save(question(scope), { kind: "plan", feedback: textFor(scope), editedPlan: textFor(scope) });
       await composer.retainOperationInput(identity(scope), "rewind", draft);
     }
-    await Promise.all([composer.flush(), interactions.flush()]);
+    await Promise.all([composer.flush(), interactions.flush(), newTask.flush()]);
     const ownerKeys = (owner: PairedCredential) => [
       `joko.mobile.objective-form.v1.${owner.profileId}.session`, `joko.mobile.worker-form.v1.${owner.profileId}.session`,
       `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.session.1`,
@@ -2464,6 +2470,12 @@ describe("shared task source on the native task client", () => {
     }
     expect(ownerKeys(credential).filter(key => plain.values.has(key))).toEqual([]);
     expect(ownerKeys(otherCredential).every(key => plain.values.has(key))).toBe(true);
+    expect([...directoryBytes.keys()].sort()).toEqual([otherCredential.profileId, otherShared].sort());
+    const coldNewTask = new MobileNewTaskDraftStore(driver);
+    expect(await coldNewTask.read({ profileId: credential.profileId })).toBeNull();
+    expect(await coldNewTask.read({ profileId: otherCredential.profileId })).toMatchObject({ name: otherCredential.displayName });
+    expect(await workers.read(previousWorker(credential))).toBeUndefined();
+    expect(await workers.read(previousWorker(otherCredential))).toMatchObject({ initialTask: otherCredential.profileId });
     expect(instance.state.taskOutbox?.map(item => item.owner.profileId)).toEqual([otherCredential.profileId]);
     const coldOutbox = new MobileTaskOutboxStore(driver);
     await coldOutbox.load();

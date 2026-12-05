@@ -5996,14 +5996,6 @@ export class MobileClient {
     catch (error) { cleanupFailures.push(`operation receipts: ${message(error)}`); }
     const offlineCacheFailure = await this.#clearOfflineCache(profileId);
     if (offlineCacheFailure) cleanupFailures.push(`offline content: ${offlineCacheFailure}`);
-    if (this.newTaskDrafts) {
-      try { await this.newTaskDrafts.clear({ profileId }); }
-      catch (error) { cleanupFailures.push(`new-task draft: ${message(error)}`); }
-    }
-    if (this.attachmentFiles) {
-      try { await this.attachmentFiles.clearProfile(profileId); }
-      catch (error) { cleanupFailures.push(`staged attachment bytes: ${message(error)}`); }
-    }
     const cleanupError = cleanupFailures.length === 0
       ? undefined
       : `The connection was forgotten, but Joko could not clear ${cleanupFailures.join("; ")}.`;
@@ -6031,11 +6023,14 @@ export class MobileClient {
   }
 
   async #clearConnectionDrafts(profileId: string): Promise<string[]> {
-    const cleanup: [string, () => Promise<unknown> | undefined][] = [
-      ["task outbox", () => this.storage.taskOutbox ? undefined : this.#taskOutbox?.clearProfile(profileId)],
+    const cleanup: [string, () => Promise<unknown> | undefined][] = [];
+    if (!this.storage.taskOutbox) cleanup.push(["task outbox", () => this.#taskOutbox?.clearProfile(profileId)]);
+    if (!this.storage.profileDrafts) cleanup.push(
       ["task drafts", () => this.composerDrafts?.clearProfile(profileId)],
-      ["interaction drafts", () => this.clearInteractionDraftsForProfile?.(profileId)]
-    ];
+      ["interaction drafts", () => this.clearInteractionDraftsForProfile?.(profileId)],
+      ["new-task draft", () => this.newTaskDrafts?.clear({ profileId })],
+      ["staged attachment bytes", () => this.attachmentFiles?.clearProfile(profileId)]
+    );
     const failures: string[] = [];
     for (const [label, remove] of cleanup) {
       try { await remove(); } catch (error) { failures.push(`${label}: ${message(error)}`); }
@@ -18659,11 +18654,9 @@ export class MobileClient {
         await this.storage.deleteConnection(profile.profileId);
         if (wasAutomatic) this.#automaticProfileId = undefined;
         await this.storage.saveSelection(profile.profileId).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
-        await this.newTaskDrafts?.clear({ profileId: profile.profileId }).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
         try { await this.#offlineInboxFor(profile)?.journal.forget(); }
         catch (error) { localCleanupFailures.push(`${profile.displayName}: ${message(error)}`); }
         for (const failure of await this.#clearConnectionDrafts(profile.profileId)) localCleanupFailures.push(`${profile.displayName}: ${failure}`);
-        await this.attachmentFiles?.clearProfile(profile.profileId).catch(error => localCleanupFailures.push(`${profile.displayName}: ${message(error)}`));
         const offlineCacheFailure = await this.#clearOfflineCache(profile.profileId);
         if (offlineCacheFailure) localCleanupFailures.push(`${profile.displayName}: ${offlineCacheFailure}`);
         removed.add(profile.profileId);

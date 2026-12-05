@@ -1,7 +1,18 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connection-storage";
-import { pairedOwnerDigest } from "./mobile-paired-workers";
+import type { MobileComposerDraftStore } from "./composer-draft-store";
+import type { MobileInteractionDraftStore } from "./interaction-draft-store";
+import type { MobileAttachmentFiles } from "./mobile-attachment-files";
+import type { MobileNewTaskDraftStore } from "./new-task-draft-store";
+import { MobileWorkerStorage } from "./mobile-worker-storage";
+
+export interface MobileProfileDraftStores {
+  readonly composer: MobileComposerDraftStore;
+  readonly interactions: MobileInteractionDraftStore;
+  readonly attachments: MobileAttachmentFiles;
+  readonly newTask: MobileNewTaskDraftStore;
+}
 
 const joinedProfile = /^shared-[a-f0-9]{64}$/u;
 const indexPrefix = "joko.mobile.shared-draft-profiles.v1.";
@@ -50,7 +61,7 @@ function receiptProfile(key: string): string | undefined {
 
 export async function clearMobileProfileDrafts(driver: MobilePlainStorageDriver, owner: MobileConnectionProfile,
   savedProfiles: readonly MobileConnectionProfile[], knownJoinIds: readonly string[],
-  retireLiveDrafts?: (profileId: string) => Promise<void>): Promise<void> {
+  live?: MobileProfileDraftStores): Promise<void> {
   const { profileId } = owner;
   const scopes = await readJoinedProfiles(driver, profileId);
   const indexed = scopes.size > 0;
@@ -66,13 +77,17 @@ export async function clearMobileProfileDrafts(driver: MobilePlainStorageDriver,
   }
   for (const other of otherProfiles) scopes.delete(other.profileId);
   scopes.add(profileId);
-  for (const scope of scopes) await retireLiveDrafts?.(scope);
-  const prefixes = [`joko.mobile.objective-form.v1.${profileId}.`, `joko.mobile.worker-form.v1.${profileId}.`,
-    `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.`];
+  if (live) {
+    await live.newTask.clear({ profileId });
+    for (const scope of scopes) {
+      await Promise.all([live.composer.clearProfile(scope), live.interactions.clearProfile(scope), live.attachments.clearProfile(scope)]);
+    }
+  }
+  await new MobileWorkerStorage(driver).clearProfile(owner);
   for (const key of keys) {
     const scope = draftProfile(key);
-    if ((scope !== undefined && scopes.has(scope)) || prefixes.some(prefix => key.startsWith(prefix))
-      || key === `joko.mobile.worker-preferences.v1.${profileId}` || receiptProfile(key) === profileId) {
+    if ((scope !== undefined && scopes.has(scope)) || key.startsWith(`joko.mobile.objective-form.v1.${profileId}.`)
+      || receiptProfile(key) === profileId) {
       await driver.removeItem(key);
     }
   }

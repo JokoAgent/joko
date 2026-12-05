@@ -1,5 +1,5 @@
 import type { PairedCredential } from "./network";
-import { clearMobileProfileDrafts, rememberMobileJoinedDrafts } from "./mobile-profile-drafts";
+import { clearMobileProfileDrafts, rememberMobileJoinedDrafts, type MobileProfileDraftStores } from "./mobile-profile-drafts";
 import type { MobileTaskOutboxStore } from "./mobile-task-outbox";
 import { validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
@@ -72,6 +72,7 @@ export interface PendingOperation {
 }
 
 export interface MobileStorage {
+  readonly profileDrafts?: MobileProfileDraftStores;
   /** Shared with the credential deletion journal so a restart finishes outbox cleanup. */
   readonly taskOutbox?: MobileTaskOutboxStore;
   rememberJoinedDrafts?(owner: PairedCredential, joinIds: readonly string[], assertCurrent: () => void): Promise<void>;
@@ -134,7 +135,7 @@ type ConnectionMutationIntent =
 export function createMobileStorage(
   plain: MobilePlainStorageDriver,
   secure: MobileSecureStorageDriver,
-  retireLiveDrafts?: (profileId: string) => Promise<void>,
+  profileDrafts?: MobileProfileDraftStores,
   taskOutbox?: MobileTaskOutboxStore
 ): MobileStorage {
   let mutationTail = Promise.resolve();
@@ -264,7 +265,7 @@ export function createMobileStorage(
           const joined = (await readPending(true)).flatMap(operation =>
             operation.connectionId === owner.connectionId && operation.taskJoinId ? [operation.taskJoinId] : []);
           await taskOutbox?.clearProfile(owner.profileId);
-          await clearMobileProfileDrafts(plain, owner, profiles, joined, retireLiveDrafts);
+          await clearMobileProfileDrafts(plain, owner, profiles, joined, profileDrafts);
         }
         if (intent.kind === "delete-connection") {
           await writeProfiles(profiles.filter((profile) => profile.profileId !== intent.profileId));
@@ -299,6 +300,7 @@ export function createMobileStorage(
   };
 
   return {
+    ...(profileDrafts ? { profileDrafts } : {}),
     ...(taskOutbox ? { taskOutbox } : {}),
     rememberJoinedDrafts: (owner, joinIds, assertCurrent) => serialized(async () => {
       assertCurrent();
