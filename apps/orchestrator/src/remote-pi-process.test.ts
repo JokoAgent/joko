@@ -39,7 +39,7 @@ import { ArtifactStore } from "./artifact-store.js";
 import type { RemoteHostRegistry } from "./remote-host-registry.js";
 import { REMOTE_PI_BROKER_SOURCE_SHA256 } from "./remote-pi-broker-source.js";
 import type { RemoteWorkspaceAuthority } from "./remote-execution-router.js";
-import { RemotePiProcessFactory } from "./remote-pi-process.js";
+import { RemotePiProcessFactory, syncRemotePiMirror } from "./remote-pi-process.js";
 import { SessionHost } from "./session-host.js";
 
 const temporaryDirectories: string[] = [];
@@ -56,6 +56,40 @@ afterEach(async () => {
 });
 
 describe("RemotePiProcessFactory", () => {
+  it.each(["files", "bytes"] as const)("shares the existing Pi mirror %s limit across nested sessions and artifacts", async limit => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-remote-pi-mirror-limit-"));
+    temporaryDirectories.push(directory);
+    const files = new PiMemoryRemoteFiles();
+    await files.write({ path: "/sessions/nested/native.jsonl", content: Buffer.from("one"), createParents: true });
+    await files.write({ path: "/artifacts/notes.txt", content: Buffer.from("two"), createParents: true });
+    const read = vi.spyOn(files, "read");
+    const budget = { files: limit === "files" ? 19_999 : 0, bytes: limit === "bytes" ? 128 * 1024 * 1024 - 4 : 0, directories: 0 };
+    const sessions = join(directory, "sessions"), artifacts = join(directory, "artifacts");
+    await syncRemotePiMirror(files, "/sessions", sessions, "sessions", budget);
+    expect(await readFile(join(sessions, "nested", "native.jsonl"), "utf8")).toBe("one");
+    await expect(syncRemotePiMirror(files, "/artifacts", artifacts, "artifacts", budget)).rejects.toThrow();
+    if (limit === "files") expect(read).toHaveBeenCalledTimes(1);
+    else expect(read).toHaveBeenLastCalledWith({ path: "/artifacts/notes.txt", maximumBytes: 1 });
+    expect(await readdir(artifacts)).toEqual([]);
+  });
+
+  it.each(["sessions", "artifacts"] as const)("removes just its private temporary file when Pi %s mirror publication fails", async kind => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-remote-pi-mirror-retry-"));
+    temporaryDirectories.push(directory);
+    const name = kind === "sessions" ? "native.jsonl" : "notes.txt";
+    const files = new PiMemoryRemoteFiles();
+    await files.write({ path: `/remote/${name}`, content: Buffer.from("original"), createParents: true });
+    const destination = join(directory, name);
+    await mkdir(destination);
+    await writeFile(join(destination, "existing.txt"), "keep");
+    await expect(syncRemotePiMirror(files, "/remote", directory, kind)).rejects.toThrow();
+    expect(await readdir(directory)).toEqual([name]);
+    expect(await readFile(join(destination, "existing.txt"), "utf8")).toBe("keep");
+    await rename(destination, join(directory, "retained"));
+    await syncRemotePiMirror(files, "/remote", directory, kind);
+    expect(await readFile(destination, "utf8")).toBe("original");
+  });
+
   it.each([1, 2])("leaves SSH runtime files untouched when the original Owner is revoked during workspace preflight %s", async (preflight) => {
     const directory = await mkdtemp(join(tmpdir(), "joko-remote-pi-create-authority-"));
     temporaryDirectories.push(directory);

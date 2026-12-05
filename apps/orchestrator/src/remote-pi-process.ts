@@ -2425,12 +2425,13 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     const remoteToLocal = invertedPathMap(options.pathMap);
     this.#stdoutRewrite = new LineRewriteTransform(async (line) => {
       const files = this.#attachment?.files ?? this.#lastFiles;
+      const budget = { files: 0, bytes: 0, directories: 0 };
       if (line.includes(options.remoteSessionRoot)) {
-        await syncRemoteSessions(files, options.remoteSessionRoot, options.localSessionRoot);
+        await syncRemotePiMirror(files, options.remoteSessionRoot, options.localSessionRoot, "sessions", budget);
       }
       const remoteArtifacts = remotePathsFor(options.remoteRuntime).join(options.remoteRuntime, "artifacts");
       if (line.includes(remoteArtifacts)) {
-        await syncRemoteArtifacts(files, remoteArtifacts, resolve(options.localRuntime, "artifacts"));
+        await syncRemotePiMirror(files, remoteArtifacts, resolve(options.localRuntime, "artifacts"), "artifacts", budget);
       }
       return rewriteProtocolLine(line, remoteToLocal);
     });
@@ -2751,10 +2752,11 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     if (this.#settled) return;
     this.#settled = true;
     if (this.#killDeadline) clearTimeout(this.#killDeadline);
-    await syncRemoteSessions(
+    await syncRemotePiMirror(
       files,
       this.#options.remoteSessionRoot,
-      this.#options.localSessionRoot
+      this.#options.localSessionRoot,
+      "sessions"
     ).catch(() => undefined);
     await endTransform(this.#stdoutRewrite).catch(() => undefined);
     this.exitCode = code;
@@ -3278,56 +3280,69 @@ async function runtimeControlContent(local: string, childRuntimeGeneration?: num
   return content;
 }
 
-async function syncRemoteSessions(
+export async function syncRemotePiMirror(
   files: RemoteFileTransportPort,
   remoteRoot: string,
-  localRoot: string
+  localRoot: string,
+  kind: "sessions" | "artifacts",
+  budget = { files: 0, bytes: 0, directories: 0 }
 ): Promise<void> {
   await mkdir(localRoot, { recursive: true });
+  const root = await realpath(localRoot);
+  const paths = remotePathsFor(remoteRoot);
   const visit = async (remoteDirectory: string, localDirectory: string, depth: number): Promise<void> => {
     if (depth > 32) throw new Error("Remote session tree is too deep.");
-    const entries = await files.list(remoteDirectory);
+    const listing = files.list(remoteDirectory);
+    const entries = kind === "artifacts" ? await listing.catch(() => []) : await listing;
     for (const entry of entries) {
-      if (!canMirrorRemoteEntry(entry.name)) throw new Error("Remote session entry name is invalid.");
-      const remote = remotePathsFor(remoteDirectory).join(remoteDirectory, entry.name);
+      if (kind === "artifacts" && entry.kind !== "file") continue;
+      if (!canMirrorRemoteEntry(entry.name)) {
+        if (kind === "artifacts") continue;
+        throw new Error("Remote session entry name is invalid.");
+      }
+      const remote = paths.join(remoteDirectory, entry.name);
       const local = resolve(localDirectory, entry.name);
+      if (dirname(local) !== localDirectory) throw new Error("Remote Pi synchronization left its local mirror directory.");
       if (entry.kind === "directory") {
+        if (++budget.directories > MAXIMUM_SYNC_FILES) throw new Error("Remote Pi synchronization exceeded its directory limit.");
+        await assertMirrorDirectory(localDirectory);
         await mkdir(local, { recursive: true });
+        await assertMirrorDirectory(local);
         await visit(remote, local, depth + 1);
-      } else if (entry.kind === "file" && entry.name.endsWith(".jsonl")) {
-        const content = await files.read({ path: remote, maximumBytes: MAXIMUM_SYNC_FILE_BYTES });
-        const temporary = `${local}.${randomUUID()}.tmp`;
-        await writeFile(temporary, content, { mode: 0o600 });
-        await rename(temporary, local);
-        await chmod(local, 0o600);
+      } else if (entry.kind === "file" && (kind === "artifacts" || entry.name.endsWith(".jsonl"))) {
+        if (++budget.files > MAXIMUM_SYNC_FILES) throw new Error("Remote Pi synchronization exceeded its file limit.");
+        const remaining = Math.min(MAXIMUM_SYNC_FILE_BYTES, MAXIMUM_SYNC_BYTES - budget.bytes);
+        // The transport uses positive read limits. An empty file still fits an exhausted byte budget.
+        const content = await files.read({ path: remote, maximumBytes: Math.max(1, remaining) });
+        if (content.byteLength > remaining) throw new Error("Remote Pi synchronization exceeded its byte limit.");
+        budget.bytes += content.byteLength;
+        await publishMirroredFile(local, content);
       }
     }
   };
-  await visit(remoteRoot, localRoot, 0);
+  await visit(remoteRoot, root, 0);
 }
 
-async function syncRemoteArtifacts(
-  files: RemoteFileTransportPort,
-  remoteRoot: string,
-  localRoot: string
-): Promise<void> {
-  await mkdir(localRoot, { recursive: true });
-  let entries: Awaited<ReturnType<RemoteFileTransportPort["list"]>>;
+async function publishMirroredFile(local: string, content: Uint8Array): Promise<void> {
+  const directory = dirname(local);
+  await assertMirrorDirectory(directory);
+  const temporary = `${local}.${randomUUID()}.tmp`;
+  const handle = await open(temporary, "wx", 0o600);
   try {
-    entries = await files.list(remoteRoot);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (entry.kind !== "file" || !canMirrorRemoteEntry(entry.name)) continue;
-    const remote = remotePathsFor(remoteRoot).join(remoteRoot, entry.name);
-    const local = resolve(localRoot, entry.name);
-    const content = await files.read({ path: remote, maximumBytes: MAXIMUM_SYNC_FILE_BYTES });
-    const temporary = `${local}.${randomUUID()}.tmp`;
-    await writeFile(temporary, content, { mode: 0o600 });
+    try {
+      await handle.writeFile(content);
+      await handle.chmod(0o600);
+    } finally { await handle.close(); }
+    await assertMirrorDirectory(directory);
     await rename(temporary, local);
-    await chmod(local, 0o600);
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
   }
+}
+
+async function assertMirrorDirectory(directory: string): Promise<void> {
+  if (relative(directory, await realpath(directory)) !== "") throw new Error("Remote Pi mirror directory changed.");
 }
 
 function canMirrorRemoteEntry(name: string): boolean {

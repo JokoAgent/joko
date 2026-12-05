@@ -591,6 +591,7 @@ jobs:
         run: |
           pnpm --filter @joko/remote-ssh exec vitest run src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
       - name: Check the published Pi launcher, paired Skills, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
