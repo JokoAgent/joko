@@ -465,4 +465,6 @@ it("lets only the original retired member verify its exact Leave receipt without
   expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, scope: create(contract.TaskShareScopeSchema, {
     ...input.scope, memberGeneration: input.scope.memberGeneration + 1n }) })).toThrow(/another participant/);
   expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/No task leave was admitted/);
+  f.host.end({ shareId: f.share.shareId, operationId: "end-after-leave" });
+  expect(f.host.lookupLeave(`TaskShareGuest ${member.secret}`, input)).toBe(true);
 });

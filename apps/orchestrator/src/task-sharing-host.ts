@@ -245,11 +245,11 @@ export class TaskSharingHost {
     return this.options.store.transaction(() => {
       const scope = input.scope;
       let share: TaskShareRecord;
-      try { share = this.shares.get(scope.shareId); } catch { throw denied("The original task leave cannot be verified."); }
+      try { share = this.shares.get(scope.shareId); } catch { throw denied("The original task leave belongs to another participant."); }
       const member = share.members.find(row => row.memberId === scope.memberId);
       if (scope.hostServerId !== this.options.serverId || scope.sessionId !== share.sessionId
-        || scope.shareGeneration < 1n || scope.shareGeneration > BigInt(share.shareGeneration)
-        || !member || scope.memberGeneration < 1n || scope.memberGeneration > BigInt(member.memberGeneration)
+        || scope.shareGeneration !== BigInt(share.shareGeneration - (share.status === "ended" ? 1 : 0))
+        || !member || scope.memberGeneration !== BigInt(member.memberGeneration - (member.status === "active" ? 0 : 1))
         || member.credentialSha256Hex !== hash(secret)) throw denied("The original task leave belongs to another participant.");
       const operation = this.options.store.findOperation(input.operationId);
       if (operation?.kind !== "task_share_leave" || operation.bodyHash !== operationBodyHash(scope))
