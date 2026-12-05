@@ -5,8 +5,8 @@ const path = require('node:path');
 const { patchAppDelegate, sceneManifest } = require('../plugins/with-carplay.cjs');
 
 test('the installed Expo template starts exactly one shared React factory for either scene', () => {
-  const template = path.join(path.dirname(require.resolve('expo/package.json')), 'template.tgz');
-  const original = execFileSync('tar', ['-xOzf', template, 'package/ios/HelloWorld/AppDelegate.swift'], { encoding: 'utf8' });
+  const expoDirectory = path.dirname(require.resolve('expo/package.json'));
+  const original = execFileSync('tar', ['-xOzf', 'template.tgz', 'package/ios/HelloWorld/AppDelegate.swift'], { cwd: expoDirectory, encoding: 'utf8' });
   const generated = patchAppDelegate(original);
   assert.equal(patchAppDelegate(generated), generated);
   assert.equal(generated.match(/factory\.startReactNative\(/g)?.length, 1);
