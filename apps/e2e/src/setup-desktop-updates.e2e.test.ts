@@ -11,6 +11,7 @@ import type { PairedClient } from "./connect-clients.js";
 import { pairMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
 import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { appearanceRow, mountAppearanceRenderer, type AppearancePort } from "./setup-appearance-renderer.js";
+import { testTimeoutMs } from "./test-deadlines.js";
 
 type Payload = NonNullable<MessageInitShape<typeof contract.OperationMutationSchema>["payload"]>;
 type Choice = { isCustomized: boolean; enableBeta?: boolean; autoRelaunchOnIdle?: boolean };
@@ -452,10 +453,12 @@ it("copies only an approved sealed HTTPS MCP header and restores the original re
 });
 
 async function pairBrowserWithDesktop(page: Page, node: RealPiSystemFixture, owner: PairedClient, name: string) {
-  const completed = page.waitForResponse(response => response.url() === node.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
-    && response.request().method() === "POST");
-  await pairMountedNode(page, node, name);
-  const result = fromBinary(contract.CompletePairingResponseSchema, await (await completed).body()).result!;
+  const [completed] = await Promise.all([
+    page.waitForResponse(response => response.url() === node.baseUrl + "/joko.v1.ConnectionService/CompletePairing"
+      && response.request().method() === "POST", { timeout: Math.max(45_000, testTimeoutMs) }),
+    pairMountedNode(page, node, name)
+  ]);
+  const result = fromBinary(contract.CompletePairingResponseSchema, await completed.body()).result!;
   const viewer = { deviceId: result.device!.deviceId, connectionId: result.connection!.connectionId, authKey: result.authKey,
     clients: node.clients(result.authKey) };
   await submit(owner, { case: "setDeviceRemoteControlEnabled", value: { enabled: true } });
@@ -1125,7 +1128,8 @@ mounted("copies approved appearance fields between real renderer databases and r
 
     await routeFixtureDiscovery(controlling, destination.baseUrl);
     const page = await controlling.newPage();
-    await page.goto(destination.baseUrl + "/#/tasks");
+    const document = await page.goto(destination.baseUrl + "/#/tasks");
+    expect(document?.ok(), `The controlling browser received HTTP ${document?.status() ?? "no response"}`).toBe(true);
     await pairBrowserWithDesktop(page, source, from.owner, "Source appearance");
     await page.getByRole("button", { name: "Disconnect", exact: true }).click();
     const reviewer = await pairBrowserWithDesktop(page, destination, to.owner, "Target appearance");
