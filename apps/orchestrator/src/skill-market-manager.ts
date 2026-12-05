@@ -454,6 +454,7 @@ const GIT_REVISION = /^[a-f0-9]{7,64}$/iu;
 const GIT_REF = /^(?!-)[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const GITHUB_SHORTHAND = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/u;
 const SAFE_GIT_URL = /^(?:https:\/\/|ssh:\/\/|git@)[^\s]+$/iu;
+const SCP_GIT_URL = /^git@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?:([A-Za-z0-9._~+%-]+(?:\/[A-Za-z0-9._~+%-]+)*)$/u;
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 // eslint-disable-next-line no-control-regex
 const FORBIDDEN_TEXT = /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
@@ -503,6 +504,7 @@ export function normalizeSkillMarketSourceInput(
   if (gitUrlContainsCredential(repositoryUrl)) {
     throw marketError("SOURCE_CREDENTIALS_FORBIDDEN", "Git Skill market source URLs cannot contain credentials, query parameters, or fragments.");
   }
+  if (!isRemoteGitRepositoryUrl(repositoryUrl)) throw marketError("SOURCE_INVALID", "Git Skill market source URL is invalid.");
   const ref = input.ref?.trim();
   if (ref !== undefined && !isValidGitRef(ref)) throw marketError("SOURCE_INVALID", "Git Skill market source ref is invalid.");
   if (!Array.isArray(input.sparsePaths) || input.sparsePaths.length > 64) {
@@ -3216,12 +3218,12 @@ async function cloneGitSource(
   try {
     signal?.throwIfAborted();
     if (source.sparsePaths.length === 0) {
-      await git(["clone", source.repositoryUrl, destination], { timeoutMs: GIT_OPERATION_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
+      await git(["clone", "--", source.repositoryUrl, destination], { timeoutMs: GIT_OPERATION_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
       if (source.ref !== undefined) {
         await git(["checkout", "--detach", source.ref], { cwd: destination, timeoutMs: GIT_OPERATION_TIMEOUT_MS, ...(signal === undefined ? {} : { signal }) });
       }
     } else {
-      await git(["clone", "--filter=blob:none", "--no-checkout", source.repositoryUrl, destination], {
+      await git(["clone", "--filter=blob:none", "--no-checkout", "--", source.repositoryUrl, destination], {
         timeoutMs: GIT_OPERATION_TIMEOUT_MS,
         ...(signal === undefined ? {} : { signal })
       });
@@ -3299,7 +3301,7 @@ function isValidGitRef(value: string): boolean {
 }
 
 function gitUrlContainsCredential(value: string): boolean {
-  if (/^git@/iu.test(value)) return value.includes("?") || value.includes("#");
+  if (/^git@/iu.test(value)) return /[@?#]/u.test(value.slice(4));
   try {
     const url = new URL(value);
     if (url.search !== "" || url.hash !== "" || url.password !== "") return true;
@@ -3307,6 +3309,16 @@ function gitUrlContainsCredential(value: string): boolean {
   } catch {
     return true;
   }
+}
+
+function isRemoteGitRepositoryUrl(value: string): boolean {
+  if (/^git@/iu.test(value)) {
+    const repository = SCP_GIT_URL.exec(value)?.[1];
+    return repository !== undefined && repository.split("/").every(segment => segment !== "." && segment !== "..");
+  }
+  if (!/^(?:https|ssh):\/\/[^/?#]+\//iu.test(value)) return false;
+  const parsed = new URL(value);
+  return parsed.hostname !== "" && parsed.pathname.length > 1;
 }
 
 function sourceDisplay(source: SkillMarketSourceInput): string {

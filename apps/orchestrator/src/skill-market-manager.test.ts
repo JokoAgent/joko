@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SkillMarketError,
   SkillMarketManager,
+  normalizeSkillMarketSourceInput,
   type SkillMarketEntryIdentity,
   type SkillMarketGitExecutor,
   type SkillMarketPublicationIntent
@@ -19,6 +20,15 @@ import { CollaborationManager, type SkillAccessPolicy } from "./collaboration-ma
 
 const roots: string[] = [];
 const stores: OperationalStore[] = [];
+
+it("requires a repository path for each approved remote Git syntax", () => {
+  for (const repositoryUrl of ["git@example.test:org/skills.git", "ssh://git@example.test/org/skills.git", "https://example.test/org/skills.git"]) {
+    expect(normalizeSkillMarketSourceInput({ kind: "git", repositoryUrl, sparsePaths: [] })).toMatchObject({ kind: "git", repositoryUrl });
+  }
+  for (const repositoryUrl of ["git@example.test", "ssh://git@example.test", "https://example.test/"]) {
+    expect(() => normalizeSkillMarketSourceInput({ kind: "git", repositoryUrl, sparsePaths: [] })).toThrow(/source URL is invalid/u);
+  }
+});
 
 function personalAccess(): SkillAccessPolicy {
   return {

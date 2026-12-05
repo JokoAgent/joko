@@ -16,7 +16,6 @@ import type {
 import { isSensitiveSkillPath } from "./skill-content-policy.js";
 import {
   SkillMutationCoordinator,
-  skillResourceMutationKey,
   type SkillMutationLease
 } from "./skill-mutation-coordinator.js";
 
@@ -481,6 +480,7 @@ export class SkillManager {
       if (this.#drafts.size >= this.#maximumDrafts) throw new Error("Too many Skill drafts are open.");
       const name = portableSkillName(input.name);
       if (name === session.lease.resource.name && name === session.metadata.name) throw new Error("Skill already has that name.");
+      this.#resources.assertSkillRenameAvailable(session.resourceId, name);
       const draft = await this.#createDraft(session, "rename", name);
       try {
         const manifest = await readVisibleTextFile(draft.root, "SKILL.md", MAXIMUM_FRONTMATTER_BYTES, MAXIMUM_FRONTMATTER_BYTES);
@@ -509,7 +509,8 @@ export class SkillManager {
         throw new Error("Skill draft authority no longer matches its detail session.");
       }
       await session.lease.assertCurrent();
-      const mutationLease = this.#mutations.acquire([skillResourceMutationKey(draft.resourceId)]);
+      const mutationLease = this.#mutations.acquire(this.#resources.skillContentMutationKeys(draft.resourceId,
+        draft.kind === "rename" ? draft.name : session.lease.resource.name));
       if (mutationLease === undefined) throw new Error("This Skill is being changed by another operation.");
       draft.preparing = true;
       try {
@@ -553,7 +554,7 @@ export class SkillManager {
       const session = await this.#requireSession(input.connectionId, input.sessionId);
       await session.lease.assertCurrent();
       if (input.confirmation !== session.lease.resource.name) throw new Error("Skill deletion confirmation does not match its exact name.");
-      const mutationLease = this.#mutations.acquire([skillResourceMutationKey(session.resourceId)]);
+      const mutationLease = this.#mutations.acquire(this.#resources.skillContentMutationKeys(session.resourceId));
       if (mutationLease === undefined) throw new Error("This Skill is being changed by another operation.");
       let removalParticipant: PreparedSkillRemovalParticipant | undefined;
       const id = `skill_recovery_${randomUUID().replaceAll("-", "")}`;
