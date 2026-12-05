@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { readlink } from 'node:fs/promises';
+import { readFile, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { TerminalProgram } from '../terminalPrompt.js';
@@ -24,6 +24,7 @@ export interface ProcessFacts {
   /** Effective uid. */
   uid: number;
   args: string;
+  argv?: readonly string[];
 }
 
 export interface ProcessProbe {
@@ -64,8 +65,8 @@ function isSystemPath(file: string): boolean {
   return normal === file && SYSTEM_ROOTS.some((root) => root.test(normal));
 }
 
-function argv0Name(args: string): string {
-  return path.posix.basename(args.trim().split(/\s+/)[0] ?? '');
+function argv0Name(process: ProcessFacts): string {
+  return path.posix.basename(process.argv?.[0] ?? process.args.trim().split(/\s+/)[0] ?? '');
 }
 
 function shorten(command: string): string {
@@ -102,8 +103,8 @@ function tokenizeSimpleArgs(args: string): string[] | null {
   return tokens;
 }
 
-function isSafeAskpassCurlArgs(args: string, expectSocket: string): boolean {
-  const tokens = tokenizeSimpleArgs(args.trim());
+function isSafeAskpassCurlArgs(process: ProcessFacts, expectSocket: string): boolean {
+  const tokens = process.argv ?? tokenizeSimpleArgs(process.args.trim());
   if (!tokens || tokens.length < 3) return false;
   if (path.posix.basename(tokens[0] ?? '') !== 'curl') return false;
   let sawSocket = false;
@@ -152,7 +153,7 @@ export async function verifyAskpassChain(
   userUid: number,
 ): Promise<ChainVerdict> {
   const helper = await probe.facts(helperPid);
-  if (!helper || helper.uid !== userUid || !isSafeAskpassCurlArgs(helper.args, expectHelperArg))
+  if (!helper || helper.uid !== userUid || !isSafeAskpassCurlArgs(helper, expectHelperArg))
     return { ok: false, reason: 'helper' };
   const helperExe = await probe.executable(helperPid);
   if (!helperExe || !isSystemPath(helperExe) || path.posix.basename(helperExe) !== 'curl')
@@ -160,7 +161,7 @@ export async function verifyAskpassChain(
 
   const parent = await probe.facts(helper.ppid);
   if (!parent) return { ok: false, reason: 'parent' };
-  const name = argv0Name(parent.args);
+  const name = argv0Name(parent);
 
   // sudo is setuid root: an imitation cannot run with an effective uid of 0.
   if (name === 'sudo') {
@@ -191,7 +192,7 @@ async function gitCommand(probe: ProcessProbe, transport: ProcessFacts): Promise
   let ppid = transport.ppid;
   for (let depth = 0; depth < 3; depth++) {
     const up = await probe.facts(ppid);
-    if (!up || argv0Name(up.args) !== 'git') break;
+    if (!up || argv0Name(up) !== 'git') break;
     command = up.args;
     if (!/^\S+\s+remote-https?\b/.test(up.args)) break;
     ppid = up.ppid;
@@ -211,7 +212,12 @@ export function createSystemProcessProbe(platform: NodeJS.Platform = process.pla
         });
         const match = stdout.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/s);
         if (!match || Number(match[1]) !== pid) return null;
-        return { pid, ppid: Number(match[2]), uid: Number(match[3]), args: match[4]! };
+        const facts = { pid, ppid: Number(match[2]), uid: Number(match[3]), args: match[4]! };
+        if (platform !== 'linux') return facts;
+        const cmdline = await readFile(`/proc/${pid}/cmdline`);
+        if (cmdline.length < 2 || cmdline.length > 256 * 1024 || cmdline.at(-1) !== 0) return null;
+        const argv = new TextDecoder('utf-8', { fatal: true }).decode(cmdline.subarray(0, -1)).split('\0');
+        return { ...facts, argv };
       } catch {
         return null;
       }

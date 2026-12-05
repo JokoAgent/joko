@@ -144,14 +144,18 @@ export class AskpassHost {
       const alive = await stat(this.socketPath!).then((s) => s.isSocket(), () => false)
         && await stat(this.helperPath!).then((s) => s.isFile(), () => false);
       if (alive) return;
-      await this.close();
+      const previous = this.server, directory = this.dir;
+      this.server = null;
+      this.dir = null;
+      await new Promise<void>(resolve => { previous.close(() => resolve()); previous.closeAllConnections(); });
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     }
     const dir = await mkdtemp(path.join(askpassTemporaryRoot(this.deps.tmpRoot ?? os.tmpdir()), 'joko-ih-'));
     try {
       await chmod(dir, 0o700);
       const socket = path.join(dir, 's');
       await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
-      const server = http.createServer((req, res) => void this.handle(req, res));
+      const server = http.createServer((req, res) => void this.handle(req, res, socket));
       // Owners may take minutes to answer; the helper bounds its own wait.
       server.requestTimeout = 0;
       server.headersTimeout = 10_000;
@@ -172,7 +176,7 @@ export class AskpassHost {
     }
   }
 
-  private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  private async handle(req: http.IncomingMessage, res: http.ServerResponse, socket: string): Promise<void> {
     const refuse = (reason: string) => {
       if (reason) this.deps.logger?.warn('input handoff askpass refused', { reason });
       if (!res.headersSent) res.writeHead(403, { 'content-type': 'text/plain' });
@@ -188,7 +192,7 @@ export class AskpassHost {
     this.activePids.add(pid);
     const releasePid = () => { this.activePids.delete(pid); };
     try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
-    const verdict = await verifyAskpassChain(this.probe, pid, this.socketPath ?? '\u0000', this.uid);
+    const verdict = await verifyAskpassChain(this.probe, pid, socket, this.uid);
     if (!verdict.ok) { releasePid(); return refuse(verdict.reason); }
     if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) { releasePid(); return refuse('disabled'); }
     try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
