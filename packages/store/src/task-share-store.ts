@@ -37,6 +37,7 @@ export interface TaskShareActionReceipt {
 /** Current-v1 sharing authority. Every mutation composes with the owning
  * OperationalStore transaction; no second database or credential registry. */
 export class TaskShareStore {
+  static readonly hostScope = SCOPE;
   constructor(readonly store: OperationalStore, readonly now: () => number = Date.now) {}
   list(): readonly TaskShareRecord[] {
     return this.store.listSettingsByKeyPrefix("service", SCOPE, "share:").map(row => parseShare(row.value));

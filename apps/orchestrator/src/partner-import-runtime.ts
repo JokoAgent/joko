@@ -28,6 +28,7 @@ const text = { type: "string" };
 /** Private originals stay in the vault; each operation resolves the current authenticated task. */
 export class PartnerImportRuntime implements BridgeToolProvider, PartnerImportedRoutineRuntime {
   readonly id = PROVIDER_ID; readonly generation = 1; readonly available = true;
+  readonly ownerOnlyInSharedTask = true;
   readonly tools = [
     tool("list_tools", "List the complete imported MCP catalog with safe schemas, in pages of 20.", { offset: { type: "integer", minimum: 0 } }, [], false),
     tool("call_tool", "Call one imported MCP tool by the opaque connection and tool name returned by list_tools.", { connection: text, tool: text, arguments: { type: "object" } }, ["connection", "tool", "arguments"], true),
@@ -83,11 +84,12 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     const session = this.options.store.getSession(context.sessionId).descriptor;
     const backendGeneration = this.options.store.getBackend(session.backendId).descriptor.instanceGeneration;
     const assertOwner = () => {
-      this.options.assertServiceOwner(); signal?.throwIfAborted();
+      this.options.assertServiceOwner(); signal?.throwIfAborted(); context.assertCurrent?.();
       const current = profile && this.options.partners.getPartner(profile.id);
       const task = this.options.store.getSession(context.sessionId).descriptor;
       const link = current && this.#link(current.id, task.id, groupHome !== undefined);
-      if (!current || current.lifecycle !== "active" || current.initializationState !== "ready" || current.revision !== profile?.revision
+      if (this.options.store.hasAdmittedTaskGuestInput(task.id)
+        || !current || current.lifecycle !== "active" || current.initializationState !== "ready" || current.revision !== profile?.revision
         || task.targetId !== context.targetId || task.archived || task.deletedAt !== undefined || task.binding.generation !== context.generation || task.remoteWorkspace !== undefined
         || context.providerGeneration !== undefined && context.providerGeneration !== this.generation
         || !this.#localTarget(context.targetId) || !this.#localTarget(homeTargetId)
