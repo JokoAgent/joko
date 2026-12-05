@@ -34,12 +34,15 @@ type WorkspaceCopyBudget = WorkspaceFence & { readonly maximumBytes: number };
 export async function captureTaskCopyWorkspace(input: WorkspaceCopyBudget & {
   readonly root: string;
   readonly stage: string;
-  readonly excludedRoots: readonly string[];
+  readonly expectedRoot?: string;
+  readonly excludedRoots: readonly string[] | (() => readonly string[]);
 }): Promise<{ readonly archive: string; readonly uncompressedBytes: number }> {
-  const root = await realpath(input.root), stage = await realpath(input.stage);
+  const root = await canonicalTaskCopyRoot(input.root), stage = await realpath(input.stage);
+  if (input.expectedRoot !== undefined && root !== input.expectedRoot) throw changed();
   if (relative(root, stage) === "" || contained(root, stage)) throw new Error("Choose a workspace outside the node’s private copy storage.");
   const policy = workspacePolicy(input);
-  const excluded = new Set(input.excludedRoots.filter(path => contained(root, path)).map(path => relative(root, path).split(/[\\/]/u).join("/")));
+  const excludedRoots = () => typeof input.excludedRoots === "function" ? input.excludedRoots() : input.excludedRoots;
+  const excluded = await taskCopyExcludedPaths(root, excludedRoots(), policy.check);
   const repository = await captureTaskCopyRepository(root, join(stage, "repository-objects"), join(stage, repositoryName), input);
   const source = await inventory(root, excluded, policy.check);
   if (repository) policy.count(Number((await lstat(join(stage, repositoryName), { bigint: true })).size));
@@ -68,13 +71,44 @@ export async function captureTaskCopyWorkspace(input: WorkspaceCopyBudget & {
   await createTar({ cwd: stage, file: archive, gzip: true, portable: true, noMtime: true, strict: true }, names);
   if ((await lstat(archive)).size > input.maximumBytes) throw new Error("The compressed workspace exceeds the copy limit.");
   await repository?.verifySource();
-  const current = await inventory(root, excluded, policy.check);
+  const currentExcluded = await taskCopyExcludedPaths(root, excludedRoots(), policy.check);
+  if (root !== await canonicalTaskCopyRoot(input.root) || excluded.size !== currentExcluded.size
+    || [...excluded].some(path => !currentExcluded.has(path))) throw changed();
+  const current = await inventory(root, currentExcluded, policy.check);
   if (!sameIdentity(source.identity, current.identity) || source.entries.length !== current.entries.length
     || source.entries.some((entry, index) => { const value = current.entries[index];
       return !value || entry.path !== value.path || entry.link !== value.link || !sameIdentity(entry.identity, value.identity);
     })) throw changed();
   policy.check();
   return { archive, uncompressedBytes: policy.bytes };
+}
+
+export async function canonicalTaskCopyRoot(path: string): Promise<string> {
+  const before = await lstat(path, { bigint: true });
+  if (!before.isDirectory() || before.isSymbolicLink()) throw changed();
+  const canonical = await realpath(path);
+  if (!sameIdentity(before, await lstat(canonical, { bigint: true }))) throw changed();
+  return canonical;
+}
+
+export function taskCopyPathKey(path: string): string {
+  return workspaceDirectoryArchiveNameKey(path.replaceAll("\\", "/")).replace(/\/+$/u, "");
+}
+
+async function taskCopyExcludedPaths(root: string, paths: readonly string[], check: () => void): Promise<Set<string>> {
+  const prefix = `${taskCopyPathKey(root)}/`, excluded = new Set<string>();
+  for (const path of paths) {
+    check();
+    let canonical: string;
+    try { canonical = await realpath(path); }
+    catch (error) {
+      if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+      throw error;
+    }
+    const key = taskCopyPathKey(canonical);
+    if (key.startsWith(prefix) && key.length > prefix.length) excluded.add(key.slice(prefix.length));
+  }
+  return excluded;
 }
 
 /** Restore a digest-checked artifact into the copying operation’s empty, private target directory. */
@@ -155,10 +189,10 @@ async function inventory(root: string, excluded: ReadonlySet<string>, check: () 
     for (const name of (await readdir(directory)).sort()) {
       check();
       const path = relativeDir ? `${relativeDir}/${name}` : name;
-      if (name.toLowerCase() === ".git" || excluded.has(path)) continue;
+      const key = workspaceDirectoryArchiveNameKey(path);
+      if (name.toLowerCase() === ".git" || excluded.has(key)) continue;
       if (++visited > WORKSPACE_DIRECTORY_ARCHIVE_MAXIMUM_ENTRIES) throw new Error("The workspace contains too many entries to copy.");
       if (!validPath(path)) { skip(path, "nonportable"); continue; }
-      const key = workspaceDirectoryArchiveNameKey(path);
       if (folded.has(key)) { skip(path, "collision"); continue; }
       const absolute = pathWithin(root, path), identity = await lstat(absolute, { bigint: true });
       if (identity.isDirectory()) {

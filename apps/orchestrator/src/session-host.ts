@@ -180,6 +180,7 @@ import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
 import { clearProviderRateLimit, recordProviderRateLimit } from "./provider-rate-limit.js";
 import type { CreateFreshReviewerInput, ReviewAuthority, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
+import { canonicalTaskCopyRoot, taskCopyPathKey } from "./task-copy-workspace.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
@@ -10244,30 +10245,39 @@ export class SessionHost {
     for (const worker of sourceWorkers) addWorker(worker.id);
     const groupIds = new Set([lead.sessionId, ...workers.map(worker => worker.source.sessionId)]);
     const roots = [lead.root, ...workers.map(worker => worker.source.root)];
-    const otherWorktrees = this.#store.listSessions({ includeArchived: true }).flatMap(({ descriptor: other }) => {
+    const otherWorktrees = () => this.#store.listSessions({ includeArchived: true }).flatMap(({ descriptor: other }) => {
       if (groupIds.has(other.id) || !other.worktree || other.worktree.remote !== undefined) return [];
       const current = this.#worktrees?.activeWorkspacePath(other.id, other.worktree);
       return current ? [current] : [];
     });
-    const excludedRoots = (root: string) => [...otherWorktrees, ...roots].filter(path => path !== root && workerPathWithin(root, path));
+    const excludedRoots = () => [...otherWorktrees(), ...roots];
     const assertCurrent = () => {
       lead.assertCurrent();
       const current = this.#store.findActiveCollaborationGoalByLeadSession(sessionId);
       if (current?.id !== goal?.id || current?.revision !== goal?.revision) throw new TaskCopySourceUnavailableError("The original collaboration Goal changed.");
       for (const worker of workers) worker.verify();
     };
-    const assertWorkspaceIdle = () => {
+    const assertWorkspaceIdle = async () => {
       assertCurrent();
+      const copying = await Promise.all(roots.map(async root => taskCopyPathKey(await canonicalTaskCopyRoot(root))));
+      const excluding = await Promise.all(excludedRoots().map(async root => {
+        try { return taskCopyPathKey(await realpath(root)); }
+        catch (error) {
+          if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+          throw error;
+        }
+      }));
+      const contains = (parent: string, child: string) => parent === child || child.startsWith(parent + "/");
       for (const other of this.#store.listSessions()) {
         if (groupIds.has(other.descriptor.id) || other.descriptor.remoteWorkspace !== undefined || !busy(other.descriptor.id)) continue;
-        const root = this.targetForSession(other).workspaceRoot;
-        if (roots.some(candidate => (workerPathWithin(candidate, root) || workerPathWithin(root, candidate))
-          && !excludedRoots(candidate).some(excluded => workerPathWithin(excluded, root)))) {
+        const root = taskCopyPathKey(await realpath(this.targetForSession(other).workspaceRoot));
+        if (copying.some(candidate => (contains(candidate, root) || contains(root, candidate))
+          && !excluding.some(excluded => excluded !== undefined && excluded !== candidate && contains(candidate, excluded) && contains(excluded, root)))) {
           throw new TaskCopySourceUnavailableError("Another task is using the source workspace.");
         }
       }
+      assertCurrent();
     };
-    assertWorkspaceIdle();
     return { lead, goal: goal === undefined ? undefined : { title: goal.title, objective: goal.objective, maximumWorkers: goal.maximumWorkers },
       workers, excludedRoots, assertCurrent, assertWorkspaceIdle };
   }
