@@ -341,7 +341,8 @@ describe("Built-in conversation authority and execution", () => {
       lease: control.lease, interactionId: pending.interactionId, generation: pending.generation, operationId: "approval-once",
       resolution: { decision: { case: "permission", value: { decision: contract.PermissionDecisionKind.ALLOW_ONCE } } } });
     if (stale) {
-      const current = vi.spyOn(f.sessions, "backendInstanceGenerationOwnsContext").mockReturnValueOnce(false);
+      const backendOwner = f.sessions as unknown as { backendInstanceGenerationOwnsContext(): boolean };
+      const current = vi.spyOn(backendOwner, "backendInstanceGenerationOwnsContext").mockReturnValueOnce(false);
       await expect(respond()).rejects.toThrow();
       current.mockRestore();
       expect(f.store.getInteraction(pending.interactionId)).toMatchObject({ status: "dismissed",

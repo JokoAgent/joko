@@ -144,6 +144,7 @@ describe("CollaborationToolBridgeProvider", () => {
       return store.listQueueItems({ sessionId }).find(item => item.body.text === message)!;
     };
     const consuming = await send("c", "Current dispatch");
+    const first = await send("d", "First waiting"), second = await send("e", "Second waiting");
     store.transaction(tx => {
       tx.setQueuePaused({ sessionId, paused: false, traceId: "admit-current" });
       const generation = tx.getBackend(PI_LIKE_PROFILE.id).descriptor.instanceGeneration;
@@ -153,7 +154,6 @@ describe("CollaborationToolBridgeProvider", () => {
     });
     const original = store.getQueueItem(consuming.id);
     expect(original.position).toBeGreaterThan(0);
-    const first = await send("d", "First waiting"), second = await send("e", "Second waiting");
     const move = (position: number, seed: string) => rawNestedCall(provider, lead(seed), "move_queued_message",
       { ...scope, queued_message_id: second.id, position });
     const lock = { queueItemId: first.id, connectionId: connection.id, lockToken: "waiting-edit-lock" };
