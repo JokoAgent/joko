@@ -297,7 +297,7 @@ describe("ExtensionLibrarySqlService", () => {
     await expect(readFile(join(originalRoot, "marker.txt"), "utf8")).resolves.toBe("original");
   });
 
-  it("keeps the host event loop responsive and retires a connection owner when its worker exceeds the deadline", async () => {
+  it("keeps the host event loop responsive and retires a connection owner when its worker exceeds the deadline", { timeout: 20_000 }, async () => {
     // The same fixture budget also covers the cold fork and the open RPC on a shared runner.
     const { service } = await fixture(undefined, 5_000);
     const opened = await service.open({ path: "bounded-worker.sqlite", create: true });
@@ -309,8 +309,9 @@ describe("ExtensionLibrarySqlService", () => {
       ) SELECT count(*) AS total FROM counter
     `);
 
+    const first = Promise.race([heartbeat, runaway.then(() => false, () => false)]);
     await Promise.all([
-      expect(heartbeat).resolves.toBe(true),
+      expect(first).resolves.toBe(true),
       expect(runaway).rejects.toMatchObject({ code: "UNAVAILABLE" })
     ]);
     await expect(service.execute(opened.handleId, "SELECT 1 AS value"))

@@ -273,7 +273,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Orchestrator reproduced regressions
     runs-on: ${{ inputs.platform == 'windows' && 'windows-latest' || inputs.platform == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.platform == 'windows' && 65 || 45 }}
     steps:
       - *regression_checkout
       - *regression_pnpm
