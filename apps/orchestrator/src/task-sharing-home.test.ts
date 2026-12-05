@@ -104,6 +104,26 @@ describe("TaskSharingHome", () => {
     await restarted.dispose();
   });
 
+  it("publishes a new Join only after its admission is durable and retries a failed local admission", async () => {
+    const value = fixture(), { home } = await owner(value.remote), auth = authority();
+    const publishing = pause(), release = pause();
+    vi.mocked(rename).mockImplementationOnce(async () => {
+      publishing.resolve();
+      await release.promise;
+      throw new Error("The new Join could not be published.");
+    });
+    const failed = home.join("retry-local-join", invitation, "Guest", auth).then(() => undefined, (error: unknown) => error);
+    try {
+      await publishing.promise;
+      expect(home.list().intents).toEqual([]);
+      expect(value.accept).not.toHaveBeenCalled();
+      release.resolve();
+      expect(await failed).toMatchObject({ message: "The new Join could not be published." });
+      await expect(home.join("retry-local-join", invitation, "Guest", auth)).resolves.toMatchObject({ status: "joined" });
+      expect(value.accept).toHaveBeenCalledOnce();
+    } finally { release.resolve(); await home.dispose(); }
+  });
+
   it("recovers a Host-accepted Join after the first Home publish fails", async () => {
     const value = fixture(), original = value.accept.getMockImplementation()!;
     value.accept.mockImplementationOnce(async request => {
@@ -172,7 +192,7 @@ describe("TaskSharingHome", () => {
     await expect(reopened.initialize()).resolves.toBe(true);
     await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual({ ...joined, joined: leave });
     await expect(reopened.lookup(`legacy-refusal-${count - 1}`, auth)).resolves.toMatchObject({ status: "failed", errorCode: "PERMISSION_DENIED" });
-    await expect(reopened.join(`legacy-refusal-${count - 1}`, invitation, "Guest", auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
+    expect(() => reopened.join(`legacy-refusal-${count - 1}`, invitation, "Guest", auth)).toThrow(expect.objectContaining({ code: Code.AlreadyExists }));
     await expect(reopened.lookupAction("legacy-large-leave", auth)).resolves.toEqual(receipt);
     await expect(reopened.leave("legacy-large-leave", leave.joinId, auth)).resolves.toEqual(leave);
     const compacted = await readFile(path, "utf8");
@@ -248,15 +268,20 @@ describe("TaskSharingHome", () => {
     await expect(home.snapshot(joined.joined!.joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
     expect(openCredential).not.toHaveBeenCalled(); expect(value.snapshot).not.toHaveBeenCalled(); await home.dispose();
   });
-  it("rejects a restored private route whose endpoint key changed while its sealed credential remained", async () => {
+  it("quarantines a private route whose endpoint key changed while its sealed credential remained", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
     await home.join("join-operation", invitation, "Guest", auth); await home.dispose();
     const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
     disk.joined[0].endpointPublicKey = `ed25519:${"b".repeat(64)}`;
-    await writeFile(path, JSON.stringify(disk));
+    const invalid = JSON.stringify(disk);
+    await writeFile(path, invalid);
     const connect = vi.fn(() => value.remote), restored = new TaskSharingHome({ directory, vault, serverId: "home-server", connect });
-    await expect(restored.initialize()).rejects.toMatchObject({ code: Code.Unavailable });
-    expect(connect).not.toHaveBeenCalled();
+    try {
+      await expect(restored.initialize()).resolves.toBe(false);
+      expect(() => restored.list()).toThrow(expect.objectContaining({ code: Code.ResourceExhausted }));
+      expect(connect).not.toHaveBeenCalled();
+      expect(await readFile(path, "utf8")).toBe(invalid);
+    } finally { await restored.dispose(); }
   });
   it("queries an unknown mutation's original Operation rather than dispatching it again", async () => {
     const value = fixture(), { home, directory } = await owner(value.remote), auth = authority();
@@ -430,6 +455,28 @@ describe("TaskSharingHome", () => {
       await expect(reopened.lookupAction("original-leave", auth)).resolves.toMatchObject({ status: "applied", joined: { joinId, status: "left" } });
       expect(recoverLeave).toHaveBeenCalledOnce();
       expect(value.leave).toHaveBeenCalledOnce();
+    } finally { await reopened.dispose(); }
+  });
+  it("can locally close a legacy revoked membership whose original Leave is still unknown", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const { joined } = await home.join("legacy-revoked-join", invitation, "Guest", auth), joinId = joined!.joinId;
+    value.leave.mockRejectedValueOnce(new ConnectError("The original reply is unknown.", Code.Unavailable));
+    await expect(home.leave("legacy-unknown-leave", joinId, auth)).rejects.toMatchObject({ code: Code.Unavailable });
+    await home.dispose();
+
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const stored = disk.joined[0];
+    stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema, { ...joined, status: "revoked" }));
+    stored.sealed = vault.seal("{}", stored.credentialReference);
+    await writeFile(path, JSON.stringify(disk));
+    const connect = vi.fn(() => value.remote), reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      await expect(reopened.lookupAction("legacy-unknown-leave", auth)).resolves.toMatchObject({ status: "unknown" });
+      await expect(reopened.leave("local-close-revoked", joinId, auth)).resolves.toMatchObject({ joinId, status: "left" });
+      await expect(reopened.lookupAction("legacy-unknown-leave", auth)).resolves.toMatchObject({ status: "unknown" });
+      expect(value.leave).toHaveBeenCalledOnce();
+      expect(connect).not.toHaveBeenCalled();
     } finally { await reopened.dispose(); }
   });
   it.each(["response", "home publish"] as const)("recovers an applied Leave after losing the %s", async failure => {

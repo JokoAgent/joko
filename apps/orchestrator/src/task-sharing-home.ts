@@ -60,7 +60,11 @@ interface SettledLeave {
   readonly joined?: StoredJoin;
   readonly assertCurrent: () => void;
 }
-type HomeTransition = SettledJoin | SettledLeave | { readonly kind: "admit-join"; readonly assertCurrent: () => void };
+type HomeTransition = SettledJoin | SettledLeave | {
+  readonly kind: "admit-join";
+  readonly intent: PendingJoinIntent;
+  readonly assertCurrent: () => void;
+};
 interface StoredWrite {
   readonly joinId: string;
   readonly operationId: string;
@@ -100,86 +104,77 @@ export class TaskSharingHome {
     readonly connect?: (origin: string, endpointPublicKey: string) => TaskSharingHomeRemote; readonly now?: () => number }) {}
 
   async initialize(): Promise<boolean> {
-    await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
-    try { this.#actionArchive = await TaskSharingHomeReceipts.open(this.options.directory, this.options.serverId, false); }
-    catch { this.#storageUnavailable = true; return false; }
-    const file = join(this.options.directory, "home.json");
-    let bytes: number;
     try {
-      bytes = (await stat(file)).size;
-    } catch (error) { if (isMissing(error)) return true; throw error; }
-    if (bytes > MAXIMUM_HOME_BYTES) return this.#migrateLegacyHome(file);
-    const text = await readFile(file, "utf8");
-    if (Buffer.byteLength(text) > MAXIMUM_HOME_BYTES) return this.#migrateLegacyHome(file);
-    if (!this.#restore(JSON.parse(text) as HomeDisk)) return true;
-    try { await this.#save(); }
-    catch (error) {
-      if (!(error instanceof ConnectError) || error.code !== Code.ResourceExhausted) throw error;
-      this.#storageUnavailable = true;
-      return false;
-    }
-    return true;
-  }
-  async #migrateLegacyHome(file: string): Promise<boolean> {
-    try {
-      const archive = await this.#openActionArchive();
-      let compacted = false;
-      await archive.importLegacy(async () => {
-        let format: unknown;
-        let serverId: unknown;
-        const intents: StoredIntent[] = [], joined: StoredJoin[] = [], actions: string[] = [];
-        const intentIds = new Set<string>(), joinIds = new Set<string>();
-        for await (const entry of readLegacyHomeEntries(file)) {
-          if (entry.field === "format") { format = entry.value; continue; }
-          if (entry.field === "serverId") { serverId = entry.value; continue; }
-          if (entry.field === "actions") {
-            if (typeof entry.value !== "string") throw unavailable();
-            const receipt = readActionReceipt(entry.value);
-            if (isSettledLeaveReceipt(receipt)) {
-              archive.add(receipt.operationId, toJsonString(contract.TaskSharingActionReceiptSchema, receipt));
-              compacted = true;
-              continue;
-            }
-            actions.push(entry.value);
-          } else if (entry.field === "writes") {
-            const write = validateWriteReceipt(entry.value);
-            if (write.status !== "complete" && !archive.findClosedJoin(write.joinId)) {
-              archive.restoreWrite(write.joinId, write.operationId, write.requestSha256Hex);
-            }
-            compacted = true;
-            continue;
-          } else if (entry.field === "joined") {
-            const stored = entry.value as StoredJoin, membership = this.#readJoined(stored);
-            if (joinIds.has(membership.joinId)) throw unavailable();
-            joinIds.add(membership.joinId);
-            if (isClosedJoin(membership)) {
-              this.#archiveClosedJoin(archive, membership.joinId, this.#clearJoinedCredential(stored));
-              compacted = true;
-              continue;
-            }
-            joined.push(stored);
-          } else {
-            const intent = readStoredIntent(entry.value);
-            if (intentIds.has(intent.operationId)) throw unavailable();
-            intentIds.add(intent.operationId);
-            if (isSettledIntent(intent)) {
-              archive.addJoinIntent(intent.operationId, JSON.stringify(intent));
-              compacted = true;
-              continue;
-            }
-            intents.push(intent);
-          }
-        }
-        if (format !== 1 || serverId !== this.options.serverId) throw unavailable();
-        compacted = this.#restore({ format, serverId: this.options.serverId, intents, joined, writes: [], actions }) || compacted;
-      });
-      if (compacted) await this.#save();
+      await mkdir(this.options.directory, { recursive: true, mode: 0o700 });
+      this.#actionArchive = await TaskSharingHomeReceipts.open(this.options.directory, this.options.serverId, false);
+      const file = join(this.options.directory, "home.json");
+      const info = await stat(file).catch(error => { if (!isMissing(error)) throw error; });
+      if (!info) return true;
+      if (info.size > MAXIMUM_HOME_BYTES) await this.#migrateLegacyHome(file);
+      else {
+        const text = await readFile(file, "utf8");
+        if (Buffer.byteLength(text) > MAXIMUM_HOME_BYTES) await this.#migrateLegacyHome(file);
+        else if (this.#restore(JSON.parse(text) as HomeDisk)) await this.#save();
+      }
       return true;
     } catch {
       this.#storageUnavailable = true;
       this.#intents.clear(); this.#joined.clear(); this.#legacyWrites.length = 0; this.#actions.clear(); this.#lifetimes.clear();
       return false;
     }
+  }
+  async #migrateLegacyHome(file: string): Promise<void> {
+    const archive = await this.#openActionArchive();
+    let compacted = false;
+    await archive.importLegacy(async () => {
+      let format: unknown;
+      let serverId: unknown;
+      const intents: StoredIntent[] = [], joined: StoredJoin[] = [], actions: string[] = [];
+      const intentIds = new Set<string>(), joinIds = new Set<string>();
+      for await (const entry of readLegacyHomeEntries(file)) {
+        if (entry.field === "format") { format = entry.value; continue; }
+        if (entry.field === "serverId") { serverId = entry.value; continue; }
+        if (entry.field === "actions") {
+          if (typeof entry.value !== "string") throw unavailable();
+          const receipt = readActionReceipt(entry.value);
+          if (isSettledLeaveReceipt(receipt)) {
+            archive.add(receipt.operationId, toJsonString(contract.TaskSharingActionReceiptSchema, receipt));
+            compacted = true;
+            continue;
+          }
+          actions.push(entry.value);
+        } else if (entry.field === "writes") {
+          const write = validateWriteReceipt(entry.value);
+          if (write.status !== "complete" && !archive.findClosedJoin(write.joinId)) {
+            archive.restoreWrite(write.joinId, write.operationId, write.requestSha256Hex);
+          }
+          compacted = true;
+        } else if (entry.field === "joined") {
+          const stored = entry.value as StoredJoin, membership = this.#readJoined(stored);
+          if (joinIds.has(membership.joinId)) throw unavailable();
+          joinIds.add(membership.joinId);
+          if (isClosedJoin(membership)) {
+            this.#archiveClosedJoin(archive, membership.joinId, this.#clearJoinedCredential(stored));
+            compacted = true;
+            continue;
+          }
+          joined.push(stored);
+        } else {
+          const intent = readStoredIntent(entry.value);
+          if (intentIds.has(intent.operationId)) throw unavailable();
+          intentIds.add(intent.operationId);
+          if (isSettledIntent(intent)) {
+            archive.addJoinIntent(intent.operationId, JSON.stringify(intent));
+            compacted = true;
+            continue;
+          }
+          intents.push(intent);
+        }
+      }
+      if (format !== 1 || serverId !== this.options.serverId) throw unavailable();
+      compacted = this.#restore({ format, serverId: this.options.serverId, intents, joined, writes: [], actions }) || compacted;
+    });
+    if (compacted) await this.#save();
   }
   #restore(value: HomeDisk): boolean {
     if (value.format !== 1 || value.serverId !== this.options.serverId || !Array.isArray(value.intents)
@@ -268,9 +263,7 @@ export class TaskSharingHome {
         homeDeviceId: auth.deviceId, credentialSha256Hex: digest(secret),
         sealed: this.options.vault.seal(JSON.stringify({ secret }), this.#intentReference(operationId, joinId, parsed.hostServerId, parsed.shareId, parsed.hostOrigin, parsed.endpointPublicKey)),
         status: "prepared", errorCode: "" };
-      this.#intents.set(operationId, intent);
-      try { await this.#save({ kind: "admit-join", assertCurrent: () => shared.assertCurrent() }); }
-      catch (error) { this.#intents.delete(operationId); throw error; }
+      await this.#save({ kind: "admit-join", intent, assertCurrent: () => shared.assertCurrent() });
       shared.assertCurrent();
       intent.status = "sent"; await this.#save(); shared.assertCurrent();
       let rejected = false;
@@ -323,19 +316,19 @@ export class TaskSharingHome {
           if (leave) {
             try { await this.lookupAction(leave.operationId, bounded); }
             catch { shared.assertCurrent(); }
-            if (this.#pendingLeave(joinId)) continue;
           }
+          if (this.#leaveInProgress(joinId)) continue;
           const stored = this.#joined.get(joinId); if (!stored) continue;
           const before = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
           if (!["active", "disconnected"].includes(before.status)) continue;
           try {
             const state = await this.snapshot(joinId, bounded); shared.assertCurrent();
-            if (this.#joined.get(joinId) !== stored) continue;
+            if (this.#joined.get(joinId) !== stored || this.#leaveInProgress(joinId)) continue;
             stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema,
               { ...before, share: state.share, member: state.member, status: "active", errorCode: "" }));
           } catch {
             shared.assertCurrent();
-            if (this.#joined.get(joinId) !== stored) continue;
+            if (this.#joined.get(joinId) !== stored || this.#leaveInProgress(joinId)) continue;
             stored.value = toJsonString(contract.JoinedTaskShareSchema, create(contract.JoinedTaskShareSchema,
               { ...before, status: "disconnected", errorCode: "UNAVAILABLE" }));
           }
@@ -425,18 +418,14 @@ export class TaskSharingHome {
         if (oldReceipt.status === "failed" && oldReceipt.errorCode === "NOT_FOUND") throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
         throw new ConnectError("Check the original leave receipt before taking another action.", Code.FailedPrecondition);
       }
-      if (this.#pendingLeave(joinId)) throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
       const stored = this.#storedJoined(joinId); if (!stored) throw unavailable();
       const before = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
       if (isClosedJoin(before)) {
         return this.#adoptLeave(operationId, undefined, stored, before, shared);
       }
+      if (this.#pendingLeave(joinId)) throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
       const sent = create(contract.TaskSharingActionReceiptSchema, { operationId, kind: "task_share_leave", status: "sent", joined: before });
-      this.#actions.set(operationId, sent);
-      try { await this.#save(); } catch (error) {
-        if (this.#actions.get(operationId) === sent) this.#actions.delete(operationId);
-        throw error;
-      }
+      await this.#save({ kind: "leave", original: undefined, receipt: sent, joinId, stored, assertCurrent: () => shared.assertCurrent() });
       shared.assertCurrent(); this.#lifetimes.get(joinId)?.abort();
       try {
         await this.#withRemote(joinId, shared, async (remote, scope, options) => {
@@ -474,6 +463,7 @@ export class TaskSharingHome {
     if (!stored) return create(contract.TaskSharingActionReceiptSchema, value);
     const joined = fromJsonString(contract.JoinedTaskShareSchema, stored.value);
     auth.assertCurrent();
+    if (isClosedJoin(joined)) return create(contract.TaskSharingActionReceiptSchema, value);
     const remote = this.#remote(joined.share!.hostOrigin, stored.endpointPublicKey);
     await remote.verify(joined.share!.hostServerId, auth.signal); auth.assertCurrent();
     const secret = this.options.vault.open(stored.sealed, stored.credentialReference);
@@ -534,7 +524,7 @@ export class TaskSharingHome {
     const current = () => {
       auth.assertCurrent();
       if (this.#closed || this.#joined.get(joinId) !== stored) throw unavailable();
-      if (!leaving && this.#pendingLeave(joinId)) {
+      if (!leaving && this.#leaveInProgress(joinId)) {
         throw new ConnectError("The leave result is unknown. Check its original receipt.", Code.FailedPrecondition);
       }
       signal.throwIfAborted();
@@ -576,6 +566,9 @@ export class TaskSharingHome {
   #pendingLeave(joinId: string): contract.TaskSharingActionReceipt | undefined {
     return [...this.#actions.values()].find(action => action.kind === "task_share_leave"
       && action.joined?.joinId === joinId && ["sent", "unknown"].includes(action.status));
+  }
+  #leaveInProgress(joinId: string): boolean {
+    return this.#flights.has(`leave:${joinId}`) || this.#pendingLeave(joinId) !== undefined;
   }
   #actionReceipt(operationId: string): contract.TaskSharingActionReceipt | undefined {
     const current = this.#actions.get(operationId);
@@ -758,10 +751,12 @@ export class TaskSharingHome {
     if (this.#storageUnavailable) throw new ConnectError("The shared task directory requires storage recovery.", Code.ResourceExhausted);
   }
   #save(transition?: HomeTransition): Promise<void> {
+    const admission = transition?.kind === "admit-join" ? transition : undefined;
     const adoption = transition?.kind === "join" ? transition : undefined;
     const departure = transition?.kind === "leave" ? transition : undefined;
     const assertCurrent = () => {
       transition?.assertCurrent();
+      if (admission && this.#findIntent(admission.intent.operationId)) throw unavailable();
       if (adoption && this.#intents.get(adoption.intent.operationId) !== adoption.original) throw unavailable();
       if (departure && (this.#actions.get(departure.receipt.operationId) !== departure.original
         || departure.original === undefined && this.#actionArchive?.find(departure.receipt.operationId) !== undefined
@@ -790,9 +785,10 @@ export class TaskSharingHome {
       const actions = [...this.#actions.values()].filter(value => !isSettledLeaveReceipt(value))
         .map(value => departure && value === departure.original ? departure.receipt : value);
       if (departure && departure.original === undefined) actions.push(departure.receipt);
-      const snapshot: HomeDisk = { format: 1, serverId: this.options.serverId,
-        intents: [...this.#intents.values()].filter(value => !isSettledIntent(value))
-          .map(value => adoption && value === adoption.original ? adoption.intent : { ...value }),
+      const intents = [...this.#intents.values()].filter(value => !isSettledIntent(value))
+        .map(value => adoption && value === adoption.original ? adoption.intent : { ...value });
+      if (admission) intents.push(admission.intent);
+      const snapshot: HomeDisk = { format: 1, serverId: this.options.serverId, intents,
         joined: joined.map(value => ({ ...value })),
         writes: [],
         actions: actions.map(value => toJsonString(contract.TaskSharingActionReceiptSchema, value)) };
@@ -800,7 +796,7 @@ export class TaskSharingHome {
       try {
         const file = await open(temporary, "wx", 0o600);
         try {
-          const maximumBytes = transition?.kind === "admit-join" ? MAXIMUM_HOME_BYTES : Infinity;
+          const maximumBytes = admission ? MAXIMUM_HOME_BYTES : Infinity;
           for (const chunk of homeSnapshotChunks(snapshot, maximumBytes)) await file.writeFile(chunk);
           await file.sync();
         } finally { await file.close(); }
@@ -816,6 +812,7 @@ export class TaskSharingHome {
         for (const [joinId, stored] of closedJoins) {
           if (this.#joined.get(joinId) === stored) { this.#joined.delete(joinId); this.#lifetimes.delete(joinId); }
         }
+        if (admission) this.#intents.set(admission.intent.operationId, admission.intent);
         if (adoption) {
           this.#intents.set(adoption.intent.operationId, adoption.intent);
           if (adoption.joined) {
@@ -831,7 +828,7 @@ export class TaskSharingHome {
             this.#joined.set(departure.joinId, departure.joined);
             this.#forgetWrites(departure.joinId);
             this.#lifetimes.get(departure.joinId)?.abort();
-          } else if (!this.#closed && this.#joined.get(departure.joinId) === departure.stored &&
+          } else if (departure.receipt.status === "failed" && !this.#closed && this.#joined.get(departure.joinId) === departure.stored &&
             ["active", "disconnected"].includes(departure.receipt.joined?.status ?? "")) {
             this.#lifetimes.get(departure.joinId)?.abort();
             this.#lifetimes.set(departure.joinId, new AbortController());
