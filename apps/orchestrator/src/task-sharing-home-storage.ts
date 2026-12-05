@@ -29,6 +29,8 @@ export class TaskSharingHomeReceipts {
         database.exec(`
           CREATE TABLE IF NOT EXISTS home (id INTEGER PRIMARY KEY CHECK (id = 1), server_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS actions (operation_id TEXT PRIMARY KEY, receipt TEXT NOT NULL) WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS join_intents (operation_id TEXT NOT NULL UNIQUE, receipt TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS closed_joins (join_id TEXT NOT NULL UNIQUE, membership TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS pending_writes (
             join_id TEXT NOT NULL, operation_id TEXT NOT NULL, request_digest TEXT NOT NULL,
             PRIMARY KEY (join_id, operation_id)
@@ -56,6 +58,42 @@ export class TaskSharingHomeReceipts {
     if ((result.changes === 0 || result.changes === 0n) && this.find(operationId) !== receipt) {
       throw new Error("The settled shared task receipt changed.");
     }
+  }
+
+  findJoinIntent(operationId: string): string | undefined {
+    const row = this.database.prepare("SELECT receipt FROM join_intents WHERE operation_id = ?").get(operationId);
+    return typeof row?.receipt === "string" ? row.receipt : undefined;
+  }
+
+  *joinIntents(): Iterable<string> {
+    for (const row of this.database.prepare("SELECT receipt FROM join_intents ORDER BY rowid").iterate()) {
+      if (typeof row.receipt !== "string") throw new Error("The archived join receipt is invalid.");
+      yield row.receipt;
+    }
+  }
+
+  addJoinIntent(operationId: string, receipt: string): void {
+    const result = this.database.prepare("INSERT OR IGNORE INTO join_intents (operation_id, receipt) VALUES (?, ?)").run(operationId, receipt);
+    if ((result.changes === 0 || result.changes === 0n) && this.findJoinIntent(operationId) !== receipt) {
+      throw new Error("The settled shared task join receipt changed.");
+    }
+  }
+
+  findClosedJoin(joinId: string): string | undefined {
+    const row = this.database.prepare("SELECT membership FROM closed_joins WHERE join_id = ?").get(joinId);
+    return typeof row?.membership === "string" ? row.membership : undefined;
+  }
+
+  *closedJoins(): Iterable<string> {
+    for (const row of this.database.prepare("SELECT membership FROM closed_joins ORDER BY rowid").iterate()) {
+      if (typeof row.membership !== "string") throw new Error("The archived task membership is invalid.");
+      yield row.membership;
+    }
+  }
+
+  saveClosedJoin(joinId: string, membership: string): void {
+    this.database.prepare(`INSERT INTO closed_joins (join_id, membership) VALUES (?, ?)
+      ON CONFLICT (join_id) DO UPDATE SET membership = excluded.membership`).run(joinId, membership);
   }
 
   writeDigest(joinId: string, operationId: string): string | undefined {

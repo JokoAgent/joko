@@ -130,11 +130,18 @@ describe("TaskSharingHome", () => {
 
   it("settles a previous v1 unknown intent with an exact durable member", async () => {
     const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const path = join(directory, "home.json"), accept = value.accept.getMockImplementation()!;
+    let legacy: Record<string, unknown> | undefined;
+    value.accept.mockImplementationOnce(async request => {
+      [legacy] = JSON.parse(await readFile(path, "utf8")).intents;
+      return accept(request);
+    });
     const applied = await home.join("join-old-v1", invitation, "Guest", auth);
     await home.dispose();
-    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
-    disk.intents[0].status = "unknown";
-    disk.intents[0].errorCode = "UNAVAILABLE";
+    const disk = JSON.parse(await readFile(path, "utf8"));
+    const { hostServerId, shareId, hostOrigin, endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    const reference = `task-sharing-intent:home-server:${applied.operationId}:${applied.joined!.joinId}:${hostServerId}:${shareId}:${hostOrigin}:${endpointPublicKey}`;
+    disk.intents = [{ ...legacy, status: "unknown", errorCode: "UNAVAILABLE", sealed: vault.seal("{}", reference) }];
     await writeFile(path, JSON.stringify(disk));
     const restarted = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
     await restarted.initialize();
@@ -150,17 +157,31 @@ describe("TaskSharingHome", () => {
     const leave = await home.leave("legacy-large-leave", joined.joined!.joinId, auth);
     const receipt = await home.lookupAction("legacy-large-leave", auth);
     await home.dispose();
-    const path = join(directory, "home.json"), data = await readFile(path, "utf8");
+    const path = join(directory, "home.json"), disk = JSON.parse(await readFile(path, "utf8"));
+    const { hostServerId, shareId, hostOrigin, endpointPublicKey } = contract.parseTaskShareInvitation(invitation);
+    const legacy = { hostServerId, shareId, hostOrigin, endpointPublicKey, shareGeneration: "1", homeDeviceId: auth.deviceId,
+      displayName: "X".repeat(128), requestSha256Hex: "a".repeat(64), credentialSha256Hex: "b".repeat(64),
+      status: "failed", errorCode: "PERMISSION_DENIED", sealed: vault.seal("{}", "legacy-join") };
+    const count = 32_000;
+    const intents = Array.from({ length: count }, (_, index) => ({ ...legacy, operationId: `legacy-refusal-${index}`, joinId: `legacy-member-${index}` }));
+    const data = JSON.stringify({ ...disk, intents });
     const limit = 16 * 1024 * 1024;
-    await writeFile(path, data + " ".repeat(2 * limit));
+    expect(Buffer.byteLength(data)).toBeGreaterThan(limit);
+    await writeFile(path, data);
     const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
     await expect(reopened.initialize()).resolves.toBe(true);
     await expect(reopened.lookup(joined.operationId, auth)).resolves.toEqual({ ...joined, joined: leave });
+    await expect(reopened.lookup(`legacy-refusal-${count - 1}`, auth)).resolves.toMatchObject({ status: "failed", errorCode: "PERMISSION_DENIED" });
+    await expect(reopened.join(`legacy-refusal-${count - 1}`, invitation, "Guest", auth)).rejects.toMatchObject({ code: Code.AlreadyExists });
     await expect(reopened.lookupAction("legacy-large-leave", auth)).resolves.toEqual(receipt);
     await expect(reopened.leave("legacy-large-leave", leave.joinId, auth)).resolves.toEqual(leave);
     const compacted = await readFile(path, "utf8");
     expect(Buffer.byteLength(compacted)).toBeLessThan(limit);
     expect(JSON.parse(compacted).actions).toEqual([]);
+    expect(JSON.parse(compacted).intents).toEqual([]);
+    expect(JSON.parse(compacted).joined).toEqual([]);
+    expect(reopened.list().joined).toEqual([leave]);
+    await expect(reopened.snapshot(leave.joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
     expect(value.accept).toHaveBeenCalledOnce();
     expect(value.leave).toHaveBeenCalledOnce();
     await reopened.dispose();
@@ -311,6 +332,25 @@ describe("TaskSharingHome", () => {
     expect((await home.lookupAction("leave-revoked"))?.status).toBe("applied");
     const disk = JSON.parse(await readFile(join(directory, "home.json"), "utf8"));
     expect(vault.open(disk.joined[0].sealed, disk.joined[0].credentialReference)).toBe("{}"); await home.dispose();
+  });
+  it("keeps archived revocation if the active directory snapshot cannot be replaced", async () => {
+    const value = fixture(), { home, vault, directory } = await owner(value.remote), auth = authority();
+    const joined = await home.join("join-before-revocation", invitation, "Guest", auth), joinId = joined.joined!.joinId;
+    value.snapshot.mockRejectedValueOnce(new ConnectError("Membership removed.", Code.PermissionDenied));
+    value.snapshot.mockImplementationOnce(async () => {
+      vi.mocked(rename).mockRejectedValueOnce(new Error("The original directory snapshot remains on disk."));
+      throw new ConnectError("Membership removed.", Code.PermissionDenied);
+    });
+    await expect(home.snapshot(joinId, auth)).rejects.toThrow("The original directory snapshot remains on disk.");
+    await home.dispose();
+
+    const reopened = new TaskSharingHome({ directory, vault, serverId: "home-server", connect: () => value.remote });
+    try {
+      await expect(reopened.initialize()).resolves.toBe(true);
+      expect(reopened.list().joined[0]).toMatchObject({ joinId, status: "revoked" });
+      await expect(reopened.snapshot(joinId, auth)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      expect(value.snapshot).toHaveBeenCalledTimes(2);
+    } finally { await reopened.dispose(); }
   });
   it.each(["response", "home publish"] as const)("recovers an applied Leave after losing the %s", async failure => {
     const value = fixture(), original = value.leave.getMockImplementation()!;
