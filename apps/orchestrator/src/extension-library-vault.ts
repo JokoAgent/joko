@@ -341,8 +341,19 @@ export class ExtensionLibraryVault {
     if (this.#state !== "unavailable" || this.#reason !== "metadata_corrupt") {
       throw new ExtensionLibraryError("CONFLICT", "Extension Library metadata is not awaiting repair.");
     }
-    const previousPath = join(this.#hostRoot(), METADATA_PREVIOUS_FILE);
-    const metadataPath = join(this.#hostRoot(), METADATA_FILE);
+    const hostRoot = this.#hostRoot();
+    const previousPath = join(hostRoot, METADATA_PREVIOUS_FILE);
+    const metadataPath = join(hostRoot, METADATA_FILE);
+    await mkdir(hostRoot, { recursive: true });
+    const host = await lstat(hostRoot, { bigint: true });
+    const assertMetadataDirectory = async () => {
+      await this.#assertRootIdentity();
+      const current = await lstat(hostRoot, { bigint: true });
+      if (!current.isDirectory() || !sameFilesystemObject(host, current) || resolve(await realpath(hostRoot)) !== hostRoot) {
+        throw new ExtensionLibraryError("CONFLICT", "The Library metadata directory changed during repair.");
+      }
+    };
+    await assertMetadataDirectory();
     let metadata: StoredLibraryMetadata;
     try {
       metadata = validateMetadata(JSON.parse((await readBoundedRegularFile(previousPath)).toString("utf8")), this.#extensionId);
@@ -355,21 +366,22 @@ export class ExtensionLibraryVault {
         revision: "1"
       };
     }
-    await mkdir(this.#hostRoot(), { recursive: true });
-    const damagedKind = await pathKind(metadataPath);
-    if (damagedKind === "file") {
-      const damaged = await readBoundedRegularFile(metadataPath);
-      await atomicBytes(join(this.#hostRoot(), `metadata.corrupt.${this.#now()}.${randomUUID()}.json`), damaged);
-    } else if (damagedKind !== "missing") {
-      const damaged = await lstat(metadataPath, { bigint: true });
-      const preserved = join(this.#hostRoot(), `metadata.corrupt.${this.#now()}.${randomUUID()}`);
+    const damaged = await lstat(metadataPath, { bigint: true }).catch(error => {
+      if (isMissing(error)) return undefined;
+      throw error;
+    });
+    if (damaged) {
+      const suffix = damaged.isFile() ? ".json" : "";
+      const preserved = join(hostRoot, `metadata.corrupt.${this.#now()}.${randomUUID()}${suffix}`);
+      await assertMetadataDirectory();
       await rename(metadataPath, preserved);
       const after = await lstat(preserved, { bigint: true });
       if (!sameFilesystemObject(damaged, after)) {
         throw new ExtensionLibraryError("CONFLICT", "Damaged Library metadata changed while it was preserved.");
       }
-      await syncDirectory(this.#hostRoot());
+      await syncDirectory(hostRoot);
     }
+    await assertMetadataDirectory();
     await atomicJson(metadataPath, metadata);
     this.#metadata = metadata;
     this.#opened = false;

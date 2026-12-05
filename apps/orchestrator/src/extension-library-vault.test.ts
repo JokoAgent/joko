@@ -133,15 +133,16 @@ describe("ExtensionLibraryVault", () => {
     await expect(vault.status()).resolves.toMatchObject({ usage: { files: 1, bytes: changed.byteLength } });
   });
 
-  it("opens an empty strict-v1 root and rebuilds a damaged usage ledger without treating metadata damage as empty", async () => {
+  it.each([{ bytes: 6 }, { bytes: 1024 * 1024 + 1 }])("repairs $bytes damaged metadata bytes without discarding them", async ({ bytes }) => {
     const { root, vault } = await fixture();
+    const damaged = "x".repeat(bytes);
     await expect(vault.open()).resolves.toMatchObject({ state: "ready", usage: { files: 0, bytes: 0 } });
     await vault.write({ path: "projects/alpha.txt", bytes: Buffer.from("alpha") });
     await writeFile(join(root, ".joko-library", "usage.json"), "broken");
 
     const reopened = new ExtensionLibraryVault({ root, extensionId: EXTENSION_ID });
     await expect(reopened.open()).resolves.toMatchObject({ state: "ready", usage: { files: 1, bytes: 5 } });
-    await writeFile(join(root, ".joko-library", "metadata.json"), "broken");
+    await writeFile(join(root, ".joko-library", "metadata.json"), damaged);
     const corrupt = new ExtensionLibraryVault({ root, extensionId: EXTENSION_ID });
     await expect(corrupt.open()).resolves.toMatchObject({ state: "unavailable", reason: "metadata_corrupt" });
     await expect(corrupt.read({ path: "projects/alpha.txt" })).rejects.toMatchObject({ code: "CORRUPT" });
@@ -149,7 +150,8 @@ describe("ExtensionLibraryVault", () => {
     const preserved = (await readdir(join(root, ".joko-library")))
       .find((name) => name.startsWith("metadata.corrupt."));
     expect(preserved).toEqual(expect.any(String));
-    await expect(readFile(join(root, ".joko-library", preserved!), "utf8")).resolves.toBe("broken");
+    const preservedBytes = await readFile(join(root, ".joko-library", preserved!), "utf8");
+    expect(createHash("sha256").update(preservedBytes).digest("hex")).toBe(createHash("sha256").update(damaged).digest("hex"));
   });
 
   it("reconciles a valid but stale usage ledger at startup and never creates a missing bound root", async () => {

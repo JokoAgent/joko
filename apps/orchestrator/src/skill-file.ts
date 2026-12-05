@@ -17,8 +17,10 @@ export function readSkillFile(source: string, fallbackSlug: string): SkillFileMe
   if (match) {
     const document = parseDocument(match[1]!, { schema: "core", prettyErrors: false });
     if (!document.errors.length) {
-      const value: unknown = document.toJS({ maxAliasCount: 0 });
-      if (value && typeof value === "object" && !Array.isArray(value)) fields = value as Record<string, unknown>;
+      try {
+        const value: unknown = document.toJS({ maxAliasCount: 0 });
+        if (value && typeof value === "object" && !Array.isArray(value)) fields = value as Record<string, unknown>;
+      } catch { /* Treat unsupported frontmatter like invalid YAML and retain the Skill body. */ }
     }
   }
   const metadata = fields["metadata"];

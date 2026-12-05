@@ -78,9 +78,13 @@ export class ExtensionRoutineRuntime {
     return { key: JSON.stringify({ ...surface, backendRevision: surface.backendRevision.toString(), resourceRevision: surface.resourceRevision.toString(), extensionRevision: extension.revision.toString() }), name: extension.name, surface, events };
   }
   availableSources(): RoutineSource[] {
-    const installed = new Set(this.options.catalog.snapshot().entries.filter(entry => entry.installed && entry.enabled && entry.routineEvents)
-      .map(entry => `extension:${entry.id}`));
-    return this.options.engine.listSources().filter(source => installed.has(source.id));
+    const current = new Set<string>();
+    for (const [id, declaration] of this.#declared) {
+      try {
+        if (this.#capture(id).key === declaration.key) current.add(`extension:${id}`);
+      } catch { /* The original installation no longer owns this source. */ }
+    }
+    return this.options.engine.listSources().filter(source => current.has(source.id));
   }
   #current(publisher: Publisher): boolean {
     if (this.#stopped || !publisher.current || this.#publishers.get(publisher.authority.surface.extensionId) !== publisher) return false;
@@ -113,15 +117,19 @@ export class ExtensionRoutineRuntime {
       }
       for (const [id, authority] of desired) {
         const sourceId = `extension:${id}`;
-        if (!this.#declared.has(id)) {
+        if (this.#stopped || this.#declared.has(id) || (this.#retryAt.get(id) ?? 0) > this.#now()) continue;
+        try {
           this.#source(authority, "disconnected");
           const unsubscribe = this.options.engine.observePublisherSubscriptions(sourceId, rows => {
             if (rows.length && !this.#stopped && !this.#publishers.has(id)) void this.#reconcile();
           });
           this.#declared.set(id, { key: authority.key, unsubscribe });
-        }
-        if (this.#stopped || this.#publishers.has(id) || (this.#retryAt.get(id) ?? 0) > this.#now()
-          || !this.options.engine.publisherSubscriptions(sourceId).length) continue;
+        } catch { this.#retryAt.set(id, this.#now() + 60000); }
+      }
+      for (const [id, authority] of desired) {
+        const sourceId = `extension:${id}`;
+        if (this.#stopped || this.#declared.get(id)?.key !== authority.key || this.#publishers.has(id)
+          || (this.#retryAt.get(id) ?? 0) > this.#now() || !this.options.engine.publisherSubscriptions(sourceId).length) continue;
         const publisher: Publisher = { authority, connectionId: `routine_publisher_${randomUUID().replaceAll("-", "")}`, current: true, stage: "capacity" };
         this.#publishers.set(id, publisher);
         try {

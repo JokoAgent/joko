@@ -10,6 +10,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { createConnectServices } from "./connect-services.js";
 import { PiResourceManager } from "./resource-manager.js";
 import { SessionHost } from "./session-host.js";
+import { readSkillFile } from "./skill-file.js";
 import { SkillManager } from "./skill-manager.js";
 import { mkdtemp } from "./test-paths.js";
 
@@ -20,6 +21,13 @@ afterEach(async () => {
 });
 
 describe("Connect Skill boundary", () => {
+  it("keeps Skill instructions when YAML metadata uses an unsupported alias", () => {
+    const source = "---\nname: &label My Skill\ndescription: *label\n---\n\nOriginal instructions.\n";
+    expect(readSkillFile(source, "my-skill")).toMatchObject({
+      slug: "my-skill", name: "my-skill", description: "", body: "Original instructions."
+    });
+  });
+
   it("maps path-free detail/edit/diff operations and durable physical deletion", async () => {
     const fixture = await createFixture();
     const source = join(fixture.root, "source");
