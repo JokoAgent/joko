@@ -25,6 +25,11 @@ function fixture() {
   };
   return { get store() { return store; }, shares, joinMember, reopen: () => { store.close(); store = new OperationalStore(path); } };
 }
+it("keeps ordinary operation identities readable without a sharing author", () => {
+  const f = fixture();
+  expect(f.shares().getAuthorForOperation("user input 1")).toBeUndefined();
+});
+
 it("retains exact membership across restart and fences revoked members before receipt replay", () => {
   const f = fixture(), proof = f.joinMember("b");
   f.store.transaction(() => { f.shares().admit(proof, "request", { value: 1 }); f.shares().settle(proof, "request", { value: 1 }, { status: "completed", responseHex: "01" }); });
