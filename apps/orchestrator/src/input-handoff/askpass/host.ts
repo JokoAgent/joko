@@ -1,10 +1,11 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { chmod, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { TerminalPromptRequest } from '../service.js';
-import { createSystemProcessProbe, verifyAskpassChain, type ProcessProbe } from './processChain.js';
+import { ASKPASS_CURL_OPTIONS, ASKPASS_ROUTE_HEADER, ASKPASS_URL, createSystemProcessProbe, verifyAskpassChain, type ProcessProbe } from './processChain.js';
+import { readAskpassSocketPeer } from './nativeProbe.js';
 
 /**
  * Terminal password prompts for 代输入. Each local task's shell gets
@@ -17,8 +18,6 @@ import { createSystemProcessProbe, verifyAskpassChain, type ProcessProbe } from 
  */
 
 export const INPUT_HANDOFF_ROUTE_ENV = 'JOKO_INPUT_HANDOFF_ROUTE';
-const ROUTE_HEADER = 'x-joko-route';
-const PID_HEADER = 'x-joko-pid';
 const PROMPT_MAX_BYTES = 4096;
 
 /** Leave room for mkdtemp's six bytes and the socket name in Darwin's 104-byte sun_path. */
@@ -51,17 +50,24 @@ export function askpassHelperScript(socketPath: string): string {
     'curl=/usr/bin/curl',
     '[ -x "$curl" ] || exit 1',
     // exec keeps this pid, so Joko can check that the asker is this process's parent.
-    `exec "$curl" -sS -f --no-buffer --max-time 3700 --unix-socket "$sock" \\`,
-    `  -H "${ROUTE_HEADER}: $route" -H "${PID_HEADER}: $$" \\`,
-    '  --data-urlencode "prompt=$1" http://joko/askpass',
+    `exec "$curl" ${ASKPASS_CURL_OPTIONS.join(' ')} --unix-socket "$sock" \\`,
+    `  -H "${ASKPASS_ROUTE_HEADER}: $route" \\`,
+    `  --data-urlencode "prompt=$1" ${ASKPASS_URL}`,
     '',
   ].join('\n');
 }
 
+interface AskpassDirectory {
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+
 export class AskpassHost {
-  private dir: string | null = null;
+  private directory: AskpassDirectory | null = null;
   private server: http.Server | null = null;
   private preparing: Promise<void> | null = null;
+  private closed = false;
   private readonly key = randomBytes(32);
   private readonly routes = new Map<string, { sessionId: string; assertCurrent?: () => void }>();
   private readonly activePids = new Set<number>();
@@ -76,15 +82,15 @@ export class AskpassHost {
   }
 
   get supported(): boolean {
-    return (this.platform === 'darwin' || this.platform === 'linux') && this.uid >= 0;
+    return !this.closed && (this.platform === 'darwin' || this.platform === 'linux') && this.uid >= 0;
   }
 
   get socketPath(): string | null {
-    return this.dir ? path.join(this.dir, 's') : null;
+    return this.directory ? path.join(this.directory.path, 's') : null;
   }
 
   get helperPath(): string | null {
-    return this.dir ? path.join(this.dir, 'askpass') : null;
+    return this.directory ? path.join(this.directory.path, 'askpass') : null;
   }
 
   /** Creates the private directory, helper and socket once; recreates them if the OS cleaned tmp. */
@@ -101,11 +107,13 @@ export class AskpassHost {
   envFor(sessionId: string, routeIdentity = sessionId, assertCurrent?: () => void): Record<string, string> {
     const helper = this.helperPath;
     if (!this.supported || !helper || !sessionId) return {};
-    void this.prepare();
+    void this.prepare().catch(() => this.deps.logger?.warn('input handoff askpass could not reopen'));
     // Native agents can be created before their Session row. The exact task
     // binding is checked when a real askpass process arrives, then again at delivery.
     const route = createHmac('sha256', this.key).update(routeIdentity).digest('base64url').slice(0, 32);
-    this.routes.set(route, { sessionId, assertCurrent });
+    const binding = this.routes.get(route);
+    if (binding?.sessionId === sessionId) binding.assertCurrent = assertCurrent;
+    else this.routes.set(route, { sessionId, assertCurrent });
     const base = this.deps.baseEnv ?? process.env;
     const wanted: Record<string, string> = {
       [INPUT_HANDOFF_ROUTE_ENV]: route,
@@ -130,48 +138,71 @@ export class AskpassHost {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
+    await this.preparing?.catch(() => undefined);
     const server = this.server;
+    const directory = this.directory;
     this.server = null;
+    this.directory = null;
     this.routes.clear();
     this.activePids.clear();
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);
-    this.dir = null;
+    if (server) await closeListener(server);
+    if (directory && await ownsDirectory(directory)) await rm(directory.path, { recursive: true, force: true }).catch(() => undefined);
   }
 
   private async doPrepare(): Promise<void> {
-    if (this.dir && this.server?.listening) {
-      const alive = await stat(this.socketPath!).then((s) => s.isSocket(), () => false)
-        && await stat(this.helperPath!).then((s) => s.isFile(), () => false);
-      if (alive) return;
-      const previous = this.server, directory = this.dir;
+    const previousDirectory = this.directory;
+    if (previousDirectory && this.server?.listening && await ownsDirectory(previousDirectory)
+      && await lstat(this.socketPath!).then(s => s.isSocket() && (s.mode & 0o777) === 0o600, () => false)
+      && await lstat(this.helperPath!).then(s => s.isFile() && (s.mode & 0o777) === 0o700, () => false)) return;
+    if (this.server) {
+      const previous = this.server;
       this.server = null;
-      this.dir = null;
-      await new Promise<void>(resolve => { previous.close(() => resolve()); previous.closeAllConnections(); });
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+      await closeListener(previous);
     }
-    const dir = await mkdtemp(path.join(askpassTemporaryRoot(this.deps.tmpRoot ?? os.tmpdir()), 'joko-ih-'));
+    if (this.closed) return;
+
+    let dir = previousDirectory?.path;
+    if (previousDirectory && await ownsDirectory(previousDirectory)) {
+      await rm(path.join(previousDirectory.path, 's'), { force: true });
+      await rm(path.join(previousDirectory.path, 'askpass'), { force: true });
+    } else if (dir) {
+      // Shells already have the helper name. Re-create it after a temporary-directory sweep.
+      const previousPath = dir;
+      dir = await mkdir(previousPath, { mode: 0o700 }).then(() => previousPath, error => {
+        if (error?.code === 'EEXIST') return undefined;
+        throw error;
+      });
+    }
+    dir ??= await mkdtemp(path.join(askpassTemporaryRoot(this.deps.tmpRoot ?? os.tmpdir()), 'joko-ih-'));
+    const info = await lstat(dir);
+    const directory = { path: dir, dev: info.dev, ino: info.ino };
+    if (!(await ownsDirectory(directory))) throw new Error('The Askpass directory is unavailable.');
+    this.directory = directory;
+    let server: http.Server | undefined;
     try {
-      await chmod(dir, 0o700);
       const socket = path.join(dir, 's');
-      await writeFile(path.join(dir, 'askpass'), askpassHelperScript(socket), { mode: 0o700 });
-      const server = http.createServer((req, res) => void this.handle(req, res, socket));
+      const helper = path.join(dir, 'askpass');
+      await writeFile(helper, askpassHelperScript(socket), { flag: 'wx', mode: 0o700 });
+      await chmod(helper, 0o700);
+      const listener = http.createServer((req, res) => void this.handle(req, res, socket));
+      server = listener;
       // Owners may take minutes to answer; the helper bounds its own wait.
-      server.requestTimeout = 0;
-      server.headersTimeout = 10_000;
-      server.timeout = 0;
+      listener.requestTimeout = 0;
+      listener.headersTimeout = 10_000;
+      listener.timeout = 0;
       await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(socket, () => {
-          server.off('error', reject);
+        listener.once('error', reject);
+        listener.listen(socket, () => {
+          listener.off('error', reject);
           resolve();
         });
       });
-      await chmod(socket, 0o600).catch(() => undefined);
-      this.dir = dir;
-      this.server = server;
+      await chmod(socket, 0o600);
+      this.server = listener;
     } catch (error) {
-      await rm(dir, { recursive: true, force: true });
+      if (server?.listening) await closeListener(server);
+      if (await ownsDirectory(directory)) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -179,25 +210,39 @@ export class AskpassHost {
   private async handle(req: http.IncomingMessage, res: http.ServerResponse, socket: string): Promise<void> {
     const refuse = (reason: string) => {
       if (reason) this.deps.logger?.warn('input handoff askpass refused', { reason });
-      if (!res.headersSent) res.writeHead(403, { 'content-type': 'text/plain' });
+      if (res.destroyed) return;
+      if (!res.headersSent) res.writeHead(403, { 'content-type': 'text/plain', connection: 'close' });
       res.end();
     };
     if (req.method !== 'POST' || req.url !== '/askpass') return refuse('request');
-    const binding = this.routes.get(String(req.headers[ROUTE_HEADER] ?? ''));
-    const sessionId = binding?.sessionId;
-    const pid = Number(req.headers[PID_HEADER]);
+    const route = req.headers[ASKPASS_ROUTE_HEADER];
+    const binding = typeof route === 'string' ? this.routes.get(route) : undefined;
+    if (!binding || typeof route !== 'string') return refuse('request');
+    const { sessionId } = binding;
     const prompt = await readPrompt(req).catch(() => null);
-    if (!sessionId || !Number.isSafeInteger(pid) || pid <= 0 || prompt === null) return refuse('request');
+    if (prompt === null) return refuse('request');
+    const peer = await readAskpassSocketPeer(req.socket);
+    if (!peer || peer.uid !== this.uid) return refuse('peer');
+    const { pid } = peer;
     if (this.activePids.has(pid)) return refuse('duplicate');
     this.activePids.add(pid);
-    const releasePid = () => { this.activePids.delete(pid); };
-    try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
-    const verdict = await verifyAskpassChain(this.probe, pid, socket, this.uid);
+    let released = false;
+    const releasePid = () => {
+      if (released) return;
+      released = true;
+      this.activePids.delete(pid);
+    };
+    const assertCurrent = () => {
+      if (this.closed || this.routes.get(route) !== binding || req.socket.destroyed) throw new Error('The Askpass request has ended.');
+      binding.assertCurrent?.();
+    };
+    const request = { socketPath: socket, route, prompt };
+    const verify = () => verifyAskpassChain(this.probe, pid, request, this.uid).catch(() => ({ ok: false, reason: 'process' }) as const);
+    try { assertCurrent(); } catch { releasePid(); return refuse('retired'); }
+    const verdict = await verify();
     if (!verdict.ok) { releasePid(); return refuse(verdict.reason); }
     if (await this.deps.isDisabledForSession(sessionId).catch(() => true)) { releasePid(); return refuse('disabled'); }
-    try { binding?.assertCurrent?.(); } catch { releasePid(); return refuse('retired'); }
-    // The body is consumed, so only the connection tells whether the asker is still waiting.
-    if (req.socket.destroyed) { releasePid(); return; }
+    try { assertCurrent(); } catch { releasePid(); return refuse('retired'); }
 
     let settled = false;
     const started = this.deps.startTerminalPrompt({
@@ -208,12 +253,15 @@ export class AskpassHost {
       answer: (value) => {
         if (settled) return;
         settled = true;
-        releasePid();
-        if (value === null || res.destroyed) return refuse('');
-        try { binding?.assertCurrent?.(); } catch { return refuse(''); }
-        const body = Buffer.from(`${value}\n`, 'utf8');
-        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': body.length });
-        res.end(body, () => body.fill(0));
+        if (value === null || res.destroyed) { releasePid(); return refuse(''); }
+        void verify().then(async current => {
+          if (!current.ok || current.asker.program !== verdict.asker.program || current.asker.command !== verdict.asker.command
+            || await this.deps.isDisabledForSession(sessionId).catch(() => true)) return refuse('');
+          assertCurrent();
+          const body = Buffer.from(`${value}\n`, 'utf8');
+          res.writeHead(200, { 'content-type': 'text/plain', 'content-length': body.length, connection: 'close' });
+          res.end(body, () => body.fill(0));
+        }).catch(() => refuse('')).finally(releasePid);
       },
     });
     if (!started.ok) {
@@ -229,6 +277,19 @@ export class AskpassHost {
       }
     });
   }
+}
+
+async function ownsDirectory(directory: AskpassDirectory): Promise<boolean> {
+  const info = await lstat(directory.path).catch(() => null);
+  return !!info?.isDirectory() && info.dev === directory.dev && info.ino === directory.ino
+    && info.uid === process.getuid?.() && (info.mode & 0o777) === 0o700;
+}
+
+function closeListener(server: http.Server): Promise<void> {
+  return new Promise(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
 }
 
 async function readPrompt(req: http.IncomingMessage): Promise<string> {

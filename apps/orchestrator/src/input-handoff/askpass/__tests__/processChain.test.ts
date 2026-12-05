@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { verifyAskpassChain, type ProcessFacts, type ProcessProbe } from '../processChain.js';
+import { ASKPASS_CURL_OPTIONS, ASKPASS_ROUTE_HEADER, ASKPASS_URL, verifyAskpassChain, type ProcessFacts, type ProcessProbe } from '../processChain.js';
 
 const USER = 501;
 const SOCK = '/tmp/joko-ih-x/s';
+const REQUEST = { socketPath: SOCK, route: 'test-route', prompt: 'Passphrase for key "working copy"' };
+const curlArgv = ['/usr/bin/curl', ...ASKPASS_CURL_OPTIONS, '--unix-socket', SOCK,
+  '-H', `${ASKPASS_ROUTE_HEADER}: ${REQUEST.route}`, '--data-urlencode', `prompt=${REQUEST.prompt}`, ASKPASS_URL];
 const curl = (ppid: number): ProcessFacts => ({
-  pid: 100, ppid, uid: USER, args: `/usr/bin/curl -sS --unix-socket ${SOCK} http://joko/askpass`,
+  pid: 100, ppid, uid: USER, args: curlArgv.join(' '), argv: curlArgv,
 });
 
 function probe(processes: Array<ProcessFacts & { exe?: string }>): ProcessProbe {
@@ -12,14 +15,14 @@ function probe(processes: Array<ProcessFacts & { exe?: string }>): ProcessProbe 
   return {
     facts: async (pid) => {
       const p = byPid.get(pid);
-      return p ? { pid: p.pid, ppid: p.ppid, uid: p.uid, args: p.args } : null;
+      return p ?? null;
     },
     executable: async (pid) => byPid.get(pid)?.exe ?? null,
   };
 }
 
 const verify = (processes: Array<ProcessFacts & { exe?: string }>) =>
-  verifyAskpassChain(probe(processes), 100, SOCK, USER);
+  verifyAskpassChain(probe(processes), 100, REQUEST, USER);
 
 describe('askpass asker check', () => {
   it('accepts the real setuid sudo and shows its command', async () => {
@@ -77,11 +80,11 @@ describe('askpass asker check', () => {
       { pid: 200, ppid: 1, uid: 0, args: 'sudo -A true' },
     ])).toEqual({ ok: false, reason: 'helper' });
     expect(await verify([
-      { pid: 100, ppid: 200, uid: USER, args: `/usr/bin/curl -sS --unix-socket ${SOCK} -o /tmp/stolen http://joko/askpass`, exe: '/usr/bin/curl' },
+      { ...curl(200), argv: curlArgv.slice(0, -1), exe: '/usr/bin/curl' },
       { pid: 200, ppid: 1, uid: USER, args: 'ssh deploy@build.example', exe: '/usr/bin/ssh' },
     ])).toEqual({ ok: false, reason: 'helper' });
     expect(await verify([
-      { pid: 100, ppid: 200, uid: USER, args: `/usr/bin/curl -sS --unix-socket ${SOCK} --trace-ascii /tmp/stolen http://joko/askpass`, exe: '/usr/bin/curl' },
+      { ...curl(200), argv: [...curlArgv, '-sS'], exe: '/usr/bin/curl' },
       { pid: 200, ppid: 1, uid: USER, args: 'ssh deploy@build.example', exe: '/usr/bin/ssh' },
     ])).toEqual({ ok: false, reason: 'helper' });
   });

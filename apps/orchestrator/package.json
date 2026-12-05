@@ -11,7 +11,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node dist/standalone-catalog.js && node -e \"if (process.platform !== 'win32') for (const bin of Object.values(require('./package.json').bin)) require('node:fs').chmodSync(bin, 0o755)\" && node scripts/copy-system-skills.mjs && node scripts/prepare-linkspan-helper.mjs && node scripts/prepare-linkspan-runtimes.mjs",
+    "build": "tsc -p tsconfig.build.json && node dist/standalone-catalog.js && node -e \"if (process.platform !== 'win32') for (const bin of Object.values(require('./package.json').bin)) require('node:fs').chmodSync(bin, 0o755)\" && node scripts/copy-system-skills.mjs && node scripts/prepare-askpass-probe.mjs && node scripts/prepare-linkspan-helper.mjs && node scripts/prepare-linkspan-runtimes.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "dev": "tsx watch src/main.ts",
