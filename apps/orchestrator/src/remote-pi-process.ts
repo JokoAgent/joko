@@ -17,6 +17,7 @@ import {
 import { basename, dirname, isAbsolute, join, posix as remotePath, relative, resolve, sep, win32, type PlatformPath } from "node:path";
 import { PassThrough, Transform, type Readable, type TransformCallback, type Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   MANAGED_SUBAGENT_NODE_ENV,
@@ -123,6 +124,7 @@ const MAXIMUM_BROKER_BOOTSTRAP_BYTES = 1024 * 1024;
 const MAXIMUM_AUTHORITY_BYTES = 64 * 1024;
 const AUTHORITY_CONTROL_TIMEOUT_MS = 10_000;
 const BROKER_KILL_TIMEOUT_MS = 10_000;
+const BROKER_RECONNECT_TIMEOUT_MS = 30_000;
 const DELETION_TOMBSTONE_RETENTION_MS = 24 * 60 * 60 * 1_000;
 const MAXIMUM_RELIABLE_INPUT_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_REMOTE_FRAME_BYTES = 64 * 1024 * 1024;
@@ -773,12 +775,13 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     const openAttachment = async (
       selectedAuthority: RemoteWorkspaceAuthority,
       assertBeforeStartup?: () => void,
-      reconnectAttestation?: string
+      reconnectAttestation?: string,
+      signal?: AbortSignal
     ): Promise<RemoteBridgeAttachment> => {
-      const effectAuthority = fencePiStartup(selectedAuthority, assertBeforeStartup);
+      const effectAuthority = fencePiStartup(selectedAuthority, assertBeforeStartup, signal);
       effectAuthority.assertCurrent();
       if (selectedAuthority.pathStyle !== initialAuthority.pathStyle) {
-        throw new Error("Remote Pi target path style changed during execution.");
+        throw new RemotePiReattachmentDenied("Remote Pi target path style changed during execution.");
       }
       const previous = await this.#authorityStore.read(identity, authorityScope);
       if (
@@ -786,7 +789,7 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
           previous === undefined || previous.authority.attestation !== reconnectAttestation || previous.deletion !== undefined
         )
       ) {
-        throw new Error("The original Remote Pi authority is no longer available for reattachment.");
+        throw new RemotePiReattachmentDenied("The original Remote Pi authority is no longer available for reattachment.");
       }
       const selectedFiles = effectAuthority.files;
       await provisionRemoteBroker(selectedFiles, managedRoot, selectedAuthority.pathStyle);
@@ -829,6 +832,7 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
         localEnvironment: spec.env,
         pathMap,
         authorityStore: this.#authorityStore,
+        ...(signal === undefined ? {} : { signal }),
         ...(assertBeforeStartup === undefined ? {} : { assertBeforeStartup: effectAuthority.assertCurrent }),
         ...(currentNativeAuthReservationToken === undefined ? {} : { currentNativeAuthReservationToken }),
         ...(previous === undefined ? {} : { previousAuthority: previous })
@@ -867,12 +871,22 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
     stagingPlans.length = 0;
     return new MappedRemotePiProcess({
       initialAttachment,
-      reattach: async () => {
-        const next = await this.#remoteExecution.workspace(binding);
+      reattach: async signal => {
+        const assertTargetCurrent = () => {
+          signal.throwIfAborted();
+          try {
+            this.#assertNavigationTarget(targetId, binding);
+            if (!this.#store.getTarget(targetId).descriptor.managed) throw new Error("The Target lost its managed runtime.");
+          }
+          catch { throw new RemotePiReattachmentDenied("The original Remote Pi Target is unavailable."); }
+        };
+        assertTargetCurrent();
+        const next = await this.#remoteExecution.workspace(binding, signal);
         try {
-          return { attachment: await openAttachment(next, undefined, initialAttachment.authority.attestation) };
+          return { attachment: await openAttachment(next, assertTargetCurrent, initialAttachment.authority.attestation, signal) };
         } catch (error) {
           if (error instanceof RemoteAuthorityRejectedError && error.authorityVerified && error.reason === "child_absent") {
+            assertTargetCurrent(); next.assertCurrent();
             return { childAbsentFiles: next.files };
           }
           throw error;
@@ -887,7 +901,7 @@ export class RemotePiProcessFactory implements PiManagedDurableStoreRegistry {
   }
 }
 
-function fencePiStartup(authority: RemoteWorkspaceAuthority, assertStartupCurrent?: () => void): RemoteWorkspaceAuthority {
+function fencePiStartup(authority: RemoteWorkspaceAuthority, assertStartupCurrent?: () => void, signal?: AbortSignal): RemoteWorkspaceAuthority {
   if (assertStartupCurrent === undefined) return authority;
   const files = authority.files;
   const assertCurrent = (): void => { assertStartupCurrent(); authority.assertCurrent(); };
@@ -895,13 +909,16 @@ function fencePiStartup(authority: RemoteWorkspaceAuthority, assertStartupCurren
     ...authority,
     assertCurrent,
     files: {
-      realpath: files.realpath.bind(files), stat: files.stat.bind(files), list: files.list.bind(files), read: files.read.bind(files),
-      async write(request) { assertCurrent(); await files.write(request); },
-      async mkdir(path, options) { assertCurrent(); await files.mkdir(path, options); },
-      async rename(source, destination, signal) { assertCurrent(); await files.rename(source, destination, signal); },
-      async remove(path, options) { assertCurrent(); await files.remove(path, options); }
+      realpath: (path, operation) => files.realpath(path, operation ?? signal),
+      stat: (path, operation) => files.stat(path, operation ?? signal),
+      list: (path, operation) => files.list(path, operation ?? signal),
+      read: request => files.read(request.signal || !signal ? request : { ...request, signal }),
+      async write(request) { assertCurrent(); await files.write(request.signal || !signal ? request : { ...request, signal }); },
+      async mkdir(path, options) { assertCurrent(); await files.mkdir(path, options?.signal || !signal ? options : { ...options, signal }); },
+      async rename(source, destination, operation) { assertCurrent(); await files.rename(source, destination, operation ?? signal); },
+      async remove(path, options) { assertCurrent(); await files.remove(path, options?.signal || !signal ? options : { ...options, signal }); }
     },
-    processes: { async open(request) { assertCurrent(); return authority.processes.open(request); } }
+    processes: { async open(request) { assertCurrent(); return authority.processes.open(request.signal || !signal ? request : { ...request, signal }); } }
   };
 }
 
@@ -1352,6 +1369,7 @@ interface OpenRemoteBrokerBridgeOptions {
   readonly currentNativeAuthReservationToken?: string;
   readonly previousAuthority?: RemoteAuthorityRecord;
   readonly assertBeforeStartup?: () => void;
+  readonly signal?: AbortSignal;
 }
 
 async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): Promise<RemoteBridgeAttachment> {
@@ -1373,7 +1391,8 @@ async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): P
       options.assertBeforeStartup?.();
       reverseForward = await options.forwarding.listen({
         localDestinationHost: normalizeLoopback(endpoint.hostname),
-        localDestinationPort: localPort
+        localDestinationPort: localPort,
+        ...(options.signal === undefined ? {} : { signal: options.signal })
       });
       endpoint.hostname = reverseForward.remoteHost === "::1" ? "[::1]" : reverseForward.remoteHost;
       endpoint.port = String(reverseForward.remotePort);
@@ -1412,8 +1431,12 @@ async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): P
         terminalFence
       ],
       cwd: options.controlCwd,
-      env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 }
+      env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 },
+      ...(options.signal === undefined ? {} : { signal: options.signal })
     });
+    const bridgeFailure = new AbortController();
+    watchRemoteProcessErrors(remoteProcess, () => bridgeFailure.abort(new Error("Remote Pi authority handshake transport failed.")));
+    const handshake = options.signal ? AbortSignal.any([bridgeFailure.signal, options.signal]) : bridgeFailure.signal;
     const bootstrap: RemoteBrokerBootstrap = {
       action: "ensure",
       version: REMOTE_PI_BROKER_PROTOCOL_VERSION,
@@ -1451,7 +1474,7 @@ async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): P
     }
     options.assertBeforeStartup?.();
     remoteProcess.stdin.write(bootstrapLine);
-    const control = await readRemoteAuthorityControl(remoteProcess.stdout);
+    const control = await readRemoteAuthorityControl(remoteProcess.stdout, handshake);
     if (!control.ok) {
       throw new RemoteAuthorityRejectedError(control.authorityVerified, control.reason);
     }
@@ -1462,12 +1485,14 @@ async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): P
     if (state.authorityDigest !== authorityDigest) {
       throw new Error("Remote Pi authority control did not bind its returned envelope.");
     }
+    options.assertBeforeStartup?.();
     await options.authorityStore.write(options.identity, {
       format: 1,
       authority,
       outputCursor: state.outputAcknowledged,
       updatedAt: Date.now()
     });
+    handshake.throwIfAborted();
     if (state.authorityCommitRequired) {
       const commit = Buffer.from(JSON.stringify({
         format: 1,
@@ -1481,13 +1506,14 @@ async function openRemoteBrokerBridge(options: OpenRemoteBrokerBridgeOptions): P
         encodeRemoteControlFrame(REMOTE_FRAME_AUTHORITY_COMMIT, commit)
       );
       const acknowledgement = parseRemoteAuthorityCommitAcknowledgement(
-        await readRemoteControlFrame(remoteProcess.stdout, REMOTE_FRAME_AUTHORITY_COMMIT_ACK)
+        await readRemoteControlFrame(remoteProcess.stdout, REMOTE_FRAME_AUTHORITY_COMMIT_ACK, handshake)
       );
       if (
         acknowledgement.epoch !== authority.epoch ||
         acknowledgement.authorityDigest !== authorityDigest
       ) throw new Error("Remote Pi authority commit acknowledgement crossed its envelope fence.");
     }
+    options.assertBeforeStartup?.();
     return {
       process: remoteProcess,
       processes,
@@ -1535,12 +1561,14 @@ class RemoteAuthorityRejectedError extends Error {
 }
 
 class RemoteOutputAcknowledgementLost extends Error {}
+class RemotePiReattachmentDenied extends Error {}
 
-async function readRemoteAuthorityControl(stream: Readable): Promise<RemoteAuthorityControl> {
-  return parseRemoteAuthorityControl(await readRemoteControlFrame(stream, REMOTE_FRAME_AUTHORITY));
+async function readRemoteAuthorityControl(stream: Readable, signal: AbortSignal): Promise<RemoteAuthorityControl> {
+  return parseRemoteAuthorityControl(await readRemoteControlFrame(stream, REMOTE_FRAME_AUTHORITY, signal));
 }
 
-async function readRemoteControlFrame(stream: Readable, expectedType: number): Promise<Buffer> {
+async function readRemoteControlFrame(stream: Readable, expectedType: number, signal: AbortSignal): Promise<Buffer> {
+  signal.throwIfAborted();
   return new Promise<Buffer>((resolveControl, rejectControl) => {
     let pending = Buffer.alloc(0);
     let settled = false;
@@ -1551,6 +1579,7 @@ async function readRemoteControlFrame(stream: Readable, expectedType: number): P
       stream.off("data", onData);
       stream.off("end", onEnd);
       stream.off("error", onError);
+      signal.removeEventListener("abort", onAbort);
     };
     const finish = (error?: Error, value?: Buffer): void => {
       if (settled) return;
@@ -1561,6 +1590,7 @@ async function readRemoteControlFrame(stream: Readable, expectedType: number): P
     };
     const onEnd = (): void => finish(new Error("Remote Pi authority handshake ended before its control frame."));
     const onError = (): void => finish(new Error("Remote Pi authority handshake stream failed."));
+    const onAbort = (): void => finish(new Error("Remote Pi authority handshake was interrupted.", { cause: signal.reason }));
     const onData = (chunk: Buffer | string): void => {
       pending = Buffer.concat([pending, typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk]);
       if (pending.byteLength > MAXIMUM_AUTHORITY_BYTES + MAXIMUM_REMOTE_FRAME_BYTES + 10) {
@@ -1585,6 +1615,8 @@ async function readRemoteControlFrame(stream: Readable, expectedType: number): P
     stream.on("data", onData);
     stream.once("end", onEnd);
     stream.once("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) { onAbort(); return; }
     stream.resume();
   });
 }
@@ -1789,7 +1821,6 @@ async function waitForRemoteProcessExit(
   processHandle: RemoteProcessHandle,
   timeoutMs: number
 ): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> {
-  if (processHandle.exitCode !== null || processHandle.signalCode !== null) return { code: processHandle.exitCode, signal: processHandle.signalCode };
   return new Promise((resolveExit, rejectExit) => {
     const timer = setTimeout(() => {
       cleanup();
@@ -1808,9 +1839,15 @@ async function waitForRemoteProcessExit(
       cleanup();
       rejectExit(new Error("Remote Pi broker control request failed."));
     };
-    processHandle.once("exit", onExit);
-    processHandle.once("error", onError);
+    watchRemoteProcessErrors(processHandle, onError);
+    if (processHandle.exitCode !== null || processHandle.signalCode !== null) onExit(processHandle.exitCode, processHandle.signalCode);
+    else processHandle.once("exit", onExit);
   });
+}
+
+function watchRemoteProcessErrors(processHandle: RemoteProcessHandle, onError: (error: Error) => void): void {
+  processHandle.on("error", onError);
+  for (const stream of [processHandle.stdin, processHandle.stdout, processHandle.stderr]) stream.on("error", onError);
 }
 
 async function resolveRemotePathPi(authority: RemoteWorkspaceAuthority, cwd: string): Promise<string> {
@@ -2333,7 +2370,7 @@ function assertStableLocalFile(left: Stats, right: Stats): void {
 
 interface MappedRemotePiProcessOptions {
   readonly initialAttachment: RemoteBridgeAttachment;
-  readonly reattach: () => Promise<
+  readonly reattach: (signal: AbortSignal) => Promise<
     { readonly attachment: RemoteBridgeAttachment } | { readonly childAbsentFiles: RemoteFileTransportPort }
   >;
   readonly localSessionRoot: string;
@@ -2358,6 +2395,8 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
   #lastFiles: RemoteFileTransportPort;
   #attachmentGeneration = 0;
   #reconnecting = false;
+  readonly #reconnectCancellation = new AbortController();
+  #killDeadline: NodeJS.Timeout | undefined;
   #inputSequence = 0;
   #inputAcknowledged = 0;
   #inputBytes = 0;
@@ -2396,6 +2435,10 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
       return rewriteProtocolLine(line, remoteToLocal);
     });
     this.#stdoutRewrite.pipe(this.stdout, { end: false });
+    // The corresponding write/close promise carries each rewrite failure to its frame owner.
+    this.#stdoutRewrite.on("error", () => undefined);
+    this.stdin.on("error", () => { this.kill("SIGKILL"); });
+    this.on("error", () => undefined);
     this.stdin.on("data", (chunk: Buffer | string) => this.#enqueueInput(Buffer.from(chunk)));
     this.#bind(options.initialAttachment);
   }
@@ -2406,7 +2449,10 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     const acceptedSignal = signal === "SIGKILL" ? "SIGKILL" : "SIGTERM";
     this.#killSignal = acceptedSignal;
     const attachment = this.#attachment;
-    if (attachment === undefined) return true;
+    if (attachment === undefined) {
+      this.#killDeadline ??= setTimeout(() => this.#reconnectCancellation.abort(), BROKER_KILL_TIMEOUT_MS).unref();
+      return true;
+    }
     void this.#requestBrokerKill(attachment, acceptedSignal);
     try {
       attachment.process.kill(acceptedSignal);
@@ -2508,7 +2554,8 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
     attachment.process.stderr.pipe(this.stderr, { end: false });
     this.#inputSendTail = Promise.resolve();
     this.#flushInput(attachment);
-    attachment.process.once("error", () => {
+    watchRemoteProcessErrors(attachment.process, () => {
+      if (detaching || errorTimer) return;
       errorTimer = setTimeout(() => {
         void detach();
       }, 100);
@@ -2554,6 +2601,7 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
       if (this.#settled || this.#attachment !== attachment) return;
       await writeStreamChunk(attachment.process.stdin, frame);
     });
+    void this.#inputSendTail.catch(() => undefined);
   }
 
   #acknowledgeInput(sequence: number): void {
@@ -2642,13 +2690,18 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
   #startReconnect(): void {
     if (this.#settled || this.#reconnecting) return;
     this.#reconnecting = true;
+    const signal = AbortSignal.any([AbortSignal.timeout(BROKER_RECONNECT_TIMEOUT_MS), this.#reconnectCancellation.signal]);
+    const expire = () => { if (!this.#attachment) this.#settleUnconfirmed(); };
+    signal.addEventListener("abort", expire, { once: true });
+    if (signal.aborted) expire();
     void (async () => {
       let attempt = 0;
       while (!this.#settled && this.#attachment === undefined) {
-        if (attempt > 0) await reconnectDelay(Math.min(2_000, 100 * (2 ** Math.min(attempt - 1, 5))));
-        if (this.#settled || this.#attachment !== undefined) break;
         try {
-          const reattachment = await this.#options.reattach();
+          if (attempt > 0) await delay(Math.min(2_000, 100 * (2 ** Math.min(attempt - 1, 5))), undefined, { ref: false, signal });
+          if (this.#settled || this.#attachment !== undefined) break;
+          signal.throwIfAborted();
+          const reattachment = await this.#options.reattach(signal);
           if ("childAbsentFiles" in reattachment) {
             await this.#finish(null, null, reattachment.childAbsentFiles);
             break;
@@ -2662,14 +2715,32 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
           }
           this.#bind(attachment);
           break;
-        } catch {
+        } catch (error) {
+          if (signal.aborted || error instanceof RemotePiReattachmentDenied || error instanceof RemoteAuthorityRejectedError) {
+            this.#settleUnconfirmed();
+            break;
+          }
           attempt += 1;
         }
       }
     })().finally(() => {
+      signal.removeEventListener("abort", expire);
       this.#reconnecting = false;
       if (!this.#settled && this.#attachment === undefined) this.#startReconnect();
     });
+  }
+
+  #settleUnconfirmed(): void {
+    if (this.#settled) return;
+    this.#settled = true;
+    if (this.#killDeadline) clearTimeout(this.#killDeadline);
+    this.#inputFrames.clear();
+    this.stdin.destroy();
+    this.#stdoutRewrite.destroy();
+    this.stdout.end();
+    this.stderr.end();
+    this.emit("error", new Error("The original Remote Pi process could not be contacted to confirm its state."));
+    this.emit("exit", null, null);
   }
 
   async #finish(
@@ -2679,6 +2750,7 @@ class MappedRemotePiProcess extends EventEmitter implements PiProcessHandle {
   ): Promise<void> {
     if (this.#settled) return;
     this.#settled = true;
+    if (this.#killDeadline) clearTimeout(this.#killDeadline);
     await syncRemoteSessions(
       files,
       this.#options.remoteSessionRoot,
@@ -2803,13 +2875,6 @@ function endTransform(stream: Transform): Promise<void> {
   }));
 }
 
-function reconnectDelay(delayMs: number): Promise<void> {
-  return new Promise((resolveDelay) => {
-    const timer = setTimeout(resolveDelay, delayMs);
-    timer.unref?.();
-  });
-}
-
 async function provisionRemoteBroker(
   files: RemoteFileTransportPort,
   managedRoot: string,
@@ -2899,7 +2964,7 @@ class LineRewriteTransform extends Transform {
       callback();
       return;
     }
-    void Promise.resolve(this.#rewrite(pending)).then((value) => {
+    void Promise.resolve().then(() => this.#rewrite(pending)).then((value) => {
       this.push(value);
       callback();
     }, callback);
@@ -2908,11 +2973,13 @@ class LineRewriteTransform extends Transform {
   async #drainLines(): Promise<void> {
     let newline = this.#pending.indexOf("\n");
     while (newline >= 0) {
+      if (newline > MAXIMUM_REMOTE_FRAME_BYTES) throw new Error("Remote Pi protocol line exceeded its safety limit.");
       const line = this.#pending.slice(0, newline + 1);
       this.#pending = this.#pending.slice(newline + 1);
       this.push(await this.#rewrite(line));
       newline = this.#pending.indexOf("\n");
     }
+    if (this.#pending.length > MAXIMUM_REMOTE_FRAME_BYTES) throw new Error("Remote Pi protocol line exceeded its safety limit.");
   }
 }
 

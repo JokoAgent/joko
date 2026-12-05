@@ -912,7 +912,7 @@ describe("RemotePiProcessFactory", () => {
     await terminal;
   }, 15_000);
 
-  it.each(["bridge exit", "lost output acknowledgement", "verified child absence"] as const)("resolves %s against the original remote child", async (loss) => {
+  it.each(["bridge exit", "lost output acknowledgement", "verified child absence", "retired Target"] as const)("resolves %s against the original remote child", async (loss) => {
     const fixture = await mkdtemp(join(tmpdir(), "joko-remote-pi-reconnect-"));
     temporaryDirectories.push(fixture);
     const runtime = join(fixture, "runtime");
@@ -967,7 +967,8 @@ describe("RemotePiProcessFactory", () => {
         return { host: {}, lease: leaseFor(bridges[index]!) };
       }
     } as unknown as RemoteHostRegistry;
-    const factory = remoteFactory(registry, join(fixture, "authority"));
+    const authority = { targetTrusted: true, executionCurrent: true };
+    const factory = remoteFactory(registry, join(fixture, "authority"), authority);
     const mapped = await factory.create({
       command: process.execPath,
       args: [cli, "--mode", "rpc"],
@@ -993,6 +994,17 @@ describe("RemotePiProcessFactory", () => {
         resolveExit([code, signal]);
       });
     });
+    if (loss === "retired Target") {
+      const observedError = vi.fn();
+      mapped.on("error", observedError);
+      authority.targetTrusted = false;
+      bridges[0]!.complete(75);
+      expect(await terminal).toEqual([null, null]);
+      expect(transportCall).toBe(1);
+      expect(observedError).toHaveBeenCalledOnce();
+      expect(bridges[1]!.input).toHaveLength(0);
+      return;
+    }
     mapped.stdout.on("data", (chunk: Buffer | string) => output.push(String(chunk)));
     bridges[0]!.stdout.write(testFrame(2, 1, Buffer.from('{"phase":"before"}\n')));
     const splitLine = Buffer.from(`${JSON.stringify({ phase: MULTILINGUAL_FIXTURES.splitPhase })}\n`, "utf8");
@@ -2080,6 +2092,7 @@ function remoteFactory(registry: Pick<RemoteHostRegistry, "transports">, authori
       descriptor: {
         id: targetId,
         trusted: authority.targetTrusted,
+        managed: true,
         remoteWorkspace: TEST_REMOTE_WORKSPACE
       }
     })
