@@ -21,8 +21,8 @@ async function fixture() {
   const manager = join(root, "pnpm.mjs");
   await writeFile(join(scripts, 'prepare-linkspan-runtimes.mjs'), `import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path'; writeFileSync(resolve('linkspan-runtime-call.json'), JSON.stringify(process.argv.slice(2)));`);
-  await writeFile(join(scripts, 'prepare-linkspan-native.mjs'), `import { writeFileSync } from 'node:fs';
-import { resolve } from 'node:path'; export async function prepareMobileLinkspanNative({platform}) { writeFileSync(resolve('linkspan-native-call.json'), JSON.stringify({platform})); return {enabled:false,targets:[]}; }`);
+  await writeFile(join(scripts, 'prepare-linkspan-native.mjs'), `import { appendFileSync } from 'node:fs';
+import { resolve } from 'node:path'; export async function prepareMobileLinkspanNative({platform}) { appendFileSync(resolve('linkspan-native-calls.txt'), platform + '\\n'); return {enabled:false,targets:[]}; }`);
   await writeFile(manager, `
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -83,8 +83,21 @@ it.each([
     expect(build).toContain("@joko/remote-desktop-sync");
     expect(build.some(value => /orchestrator|cloudflare|helper|mobile\.\.\./u.test(value))).toBe(false);
     expect(existsSync(join(f.root, 'linkspan-runtime-call.json'))).toBe(true);
-    if (args[0] === 'run:android' || args[0] === 'run:ios') expect(JSON.parse(await readFile(join(f.root, 'linkspan-native-call.json'), 'utf8')).platform).toBe(args[0] === 'run:android' ? 'android' : 'ios');
-    else expect(existsSync(join(f.root, 'linkspan-native-call.json'))).toBe(false);
+    if (args[0] === 'run:android' || args[0] === 'run:ios') expect((await readFile(join(f.root, 'linkspan-native-calls.txt'), 'utf8')).trim()).toBe(args[0] === 'run:android' ? 'android' : 'ios');
+    else expect(existsSync(join(f.root, 'linkspan-native-calls.txt'))).toBe(false);
+  } finally { await f.close(); }
+});
+
+it.each([
+  { flags: ["-p", "android"], expected: ["android"] },
+  { flags: ["--platform=ios"], expected: ["ios"] },
+  { flags: ["--platform", "all"], expected: process.platform === "win32" ? ["android"] : ["android", "ios"] },
+  { flags: [], expected: process.platform === "win32" ? ["android"] : ["android", "ios"] }
+])("prepares the platforms selected by Expo prebuild $flags", async ({ flags, expected }) => {
+  const f = await fixture();
+  try {
+    await f.run("run-expo.mjs", ["prebuild", ...flags]);
+    expect((await readFile(join(f.root, 'linkspan-native-calls.txt'), 'utf8')).trim().split("\n")).toEqual(expected);
   } finally { await f.close(); }
 });
 
@@ -93,7 +106,7 @@ it("does not launch Expo after workspace preparation failed", async () => {
   try {
     await expect(f.run("run-expo.mjs", ["export", "--platform", "android"], true)).rejects.toThrow(/preparation failed/u);
     expect(existsSync(join(f.root, "expo-call.json"))).toBe(false);
-    expect(existsSync(join(f.root, 'linkspan-native-call.json'))).toBe(false);
+    expect(existsSync(join(f.root, 'linkspan-native-calls.txt'))).toBe(false);
   } finally { await f.close(); }
 });
 

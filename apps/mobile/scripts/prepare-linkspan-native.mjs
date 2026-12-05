@@ -21,9 +21,14 @@ export async function prepareMobileLinkspanNative({platform,environment=process.
   if(targets.length===0||new Set(targets).size!==targets.length||targets.some(value=>!allowed.includes(value)))throw new Error('The selected native iroh target list is invalid.');
   const marker=require.resolve('@jokoagent/linkspan-iroh/native-sources');
   const sources=dirname(marker),configuration=JSON.parse(await readFile(marker,'utf8'));
+  const declaredSources=configuration[platform].sources;
+  const androidModule='android/LinkspanIrohModule.kt';
+  if(platform==='android'&&!declaredSources.includes(androidModule))throw new Error('The published Android Iroh module layout is unsupported.');
+  const sourceInputs=declaredSources.map(name=>({name,source:platform==='android'&&name===androidModule
+    ?join(moduleDirectory,'android/bridge/JokoLinkspanIrohModule.kt'):join(sources,name)}));
   const builder=require.resolve('@jokoagent/linkspan-iroh-node/prepare-mobile');
   const builderRoot=resolve(dirname(builder),'..');
-  const inputFiles=[builder,join(dirname(builder),'mobile-files.mjs'),join(builderRoot,'mobile-inputs.json'),marker,...configuration[platform].sources.map(value=>join(sources,value))];
+  const inputFiles=[builder,join(dirname(builder),'mobile-files.mjs'),join(builderRoot,'mobile-inputs.json'),marker,...sourceInputs.map(input=>input.source)];
   const fingerprint=createHash('sha256');for(const input of inputFiles)fingerprint.update(await readFile(input));fingerprint.update(JSON.stringify(targets));
   const key=fingerprint.digest('hex').slice(0,24),generated=join(moduleDirectory,...(platform==='ios'?['ios','generated']:['generated'])),base=join(generated,platform,key);
   const runtime=join(base,'runtime'),nativeSources=join(base,'sources'),notices=join(base,'notices');
@@ -32,7 +37,7 @@ export async function prepareMobileLinkspanNative({platform,environment=process.
   const prepared=await prepareIrohMobileRuntime({directory:runtime,platform,targets,
     ...(environment.LINKSPAN_CARGO_EXECUTABLE?{cargoExecutable:environment.LINKSPAN_CARGO_EXECUTABLE}:{}),
     ...(environment.LINKSPAN_MOBILE_CACHE_DIR?{cacheDirectory:environment.LINKSPAN_MOBILE_CACHE_DIR}:{})});
-  for(const name of configuration[platform].sources){const target=join(nativeSources,name.split('/').at(-1));await copyFile(join(sources,name),target);}
+  for(const {name,source} of sourceInputs){const target=join(nativeSources,name.split('/').at(-1));await copyFile(source,target);}
   for(const name of ['THIRD_PARTY_NOTICES.txt','rust-dependencies.json','native-runtime.json'])await copyFile(join(runtime,name),join(notices,name));
   const local=path=>{const value=relative(generated,path);if(value.startsWith('..')||value.startsWith(sep))throw new Error('The native Mobile output escaped its build-owned directory.');return value.split(sep).join('/');};
   const selection={platform,targets,runtimeDirectory:local(runtime),sourceDirectory:local(nativeSources),noticeDirectory:local(notices),receiptSha256:createHash('sha256').update(await readFile(join(runtime,'native-runtime.json'))).digest('hex')};

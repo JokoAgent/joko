@@ -45,21 +45,23 @@ private final class JokoHomeSurfaces {
   func apply(bridge: UInt64, sequence: Int, owner: String?, usage: String?, task: String?, mayStart: Bool) async throws {
     guard accept(bridge: bridge, sequence: sequence) else { return }
     let owner = owner.flatMap { JokoHomeSurfaceProjection.validOwner($0) ? $0 : nil }
+    if owner == nil { JokoHomeWidgetRefresh.shared.cancelPending() }
     let widget = Result { try synchronizeWidget(owner: owner, usage: usage) }
     await synchronizeActivity(bridge: bridge, sequence: sequence, owner: owner, task: task, mayStart: mayStart)
-    try widget.get()
+    _ = try widget.get()
   }
 
   func completeRefresh(id: String, bridge: UInt64, sequence: Int, owner: String?, usage: String?) throws {
     let refresh = JokoHomeWidgetRefresh.shared
-    guard refresh.pendingId == id, accept(bridge: bridge, sequence: sequence) else { return }
-    guard let owner, let usage, JokoHomeSurfaceProjection.validOwner(owner) else {
+    guard refresh.pendingId == id else { return }
+    guard accept(bridge: bridge, sequence: sequence), UIApplication.shared.applicationState != .active,
+          let owner, let usage, JokoHomeSurfaceProjection.validOwner(owner) else {
       refresh.finish(id: id, success: false)
       return
     }
     do {
-      try synchronizeWidget(owner: owner, usage: usage)
-      refresh.finish(id: id, success: true)
+      let valid = try synchronizeWidget(owner: owner, usage: usage)
+      refresh.finish(id: id, success: valid)
     } catch {
       refresh.finish(id: id, success: false)
       throw error
@@ -73,25 +75,30 @@ private final class JokoHomeSurfaces {
     return true
   }
 
-  private func synchronizeWidget(owner: String?, usage: String?) throws {
-    guard let file = JokoHomeSurfaceProjection.file else { return }
+  private func synchronizeWidget(owner: String?, usage: String?) throws -> Bool {
+    guard let file = JokoHomeSurfaceProjection.file else { return false }
     let current = JokoHomeSurfaceProjection.read()
     let sameOwner = owner != nil && current?.owner == owner
     var changed = false
+    var valid = false
     if !sameOwner || usage == "", FileManager.default.fileExists(atPath: file.path) {
       try FileManager.default.removeItem(at: file)
       changed = true
     }
     if let owner, let usage, let bytes = usage.data(using: .utf8),
        let next = JokoHomeSurfaceProjection.decode(bytes), next.owner == owner,
-       next.expiration > Date(), next.expiration.timeIntervalSinceNow <= 20 * 60, next != current {
-      try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      changed = true
+       next.expiration > Date(), next.expiration.timeIntervalSinceNow <= 20 * 60 {
+      if next != current {
+        try bytes.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        changed = true
+      }
+      valid = true
     }
     if changed {
       WidgetCenter.shared.reloadTimelines(ofKind: JokoHomeSurfaceProjection.quotaKind)
       WidgetCenter.shared.reloadTimelines(ofKind: JokoHomeSurfaceProjection.usageKind)
     }
+    return valid
   }
 
   private func synchronizeActivity(bridge: UInt64, sequence: Int, owner: String?, task: String?, mayStart: Bool) async {

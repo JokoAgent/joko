@@ -10,13 +10,17 @@ const cli = resolve(mobile, "node_modules/expo/bin/cli");
 async function main() {
   prepareMobileWorkspaceInputs();
   const arguments_ = process.argv.slice(2), environment = { ...process.env };
-  const platformFlag = arguments_.findIndex(argument => argument === "--platform" || argument.startsWith("--platform="));
-  const platform = platformFlag < 0 ? undefined : arguments_[platformFlag] === "--platform"
-    ? arguments_[platformFlag + 1] : arguments_[platformFlag].slice("--platform=".length);
-  const selectedPlatform = arguments_[0] === "run:android" ? "android" : arguments_[0] === "run:ios" ? "ios" : arguments_[0] === "prebuild" ? platform : undefined;
-  if (selectedPlatform === "android" || selectedPlatform === "ios") {
-    const native = await prepareMobileLinkspanNative({ platform: selectedPlatform, environment });
-    if (native.enabled && selectedPlatform === "android") environment.ORG_GRADLE_PROJECT_reactNativeArchitectures = native.targets.join(",");
+  const command = arguments_[0];
+  const flagIndex = arguments_.findIndex(argument => argument === "--platform" || argument === "-p" || argument.startsWith("--platform="));
+  const flag = arguments_[flagIndex];
+  const platform = flag === undefined ? "all" : flag.startsWith("--platform=")
+    ? flag.slice("--platform=".length) : arguments_[flagIndex + 1];
+  const prebuildPlatforms = platform === "all" ? (process.platform === "win32" ? ["android"] : ["android", "ios"])
+    : platform === "android" || platform === "ios" ? [platform] : [];
+  const platforms = command === "run:android" ? ["android"] : command === "run:ios" ? ["ios"] : command === "prebuild" ? prebuildPlatforms : [];
+  for (const target of platforms) {
+    const native = await prepareMobileLinkspanNative({ platform: target, environment });
+    if (native.enabled && target === "android") environment.ORG_GRADLE_PROJECT_reactNativeArchitectures = native.targets.join(",");
   }
   const child = spawn(process.execPath, [cli, ...arguments_], { cwd: mobile, env: environment, stdio: "inherit", windowsHide: true });
   const interrupt = () => child.kill("SIGINT"), terminate = () => child.kill("SIGTERM");

@@ -164,7 +164,7 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
   }, [native, owner, source?.key, foreground, language]);
 
   useEffect(() => {
-    if (Platform.OS !== "ios" || !native?.pendingWidgetRefresh || !native.completeWidgetRefresh || !native.addListener || !owner || foreground) return;
+    if (Platform.OS !== "ios" || !hydrated || !native?.pendingWidgetRefresh || !native.completeWidgetRefresh || !native.addListener) return;
     const complete = native.completeWidgetRefresh.bind(native);
     let listening = true;
     let receivedEvent = false;
@@ -173,6 +173,10 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
       if (!listening || requestedRefresh.current === id) return;
       active?.abort();
       requestedRefresh.current = id;
+      if (!owner || foreground) {
+        await complete(id, ++nextSequence, null, null).catch(() => undefined);
+        return;
+      }
       active = new AbortController();
       const signal = AbortSignal.any([active.signal, AbortSignal.timeout(20_000)]);
       let data: string | null = null;
@@ -199,7 +203,7 @@ export function useMobileHomeSurfaces(client: MobileClient, state: MobileState, 
     });
     void native.pendingWidgetRefresh().then(id => { if (id && !receivedEvent) void refresh(id); }).catch(() => undefined);
     return () => { listening = false; active?.abort(); subscription.remove(); };
-  }, [native, client, owner, foreground, language]);
+  }, [native, client, hydrated, owner, foreground, language]);
 }
 
 function presentationText(value: string, length: number): string {

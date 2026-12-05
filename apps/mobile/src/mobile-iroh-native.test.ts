@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const state = vi.hoisted(() => ({ platform: { OS: 'ios', Version: '16.4' as string | number }, module: undefined as undefined | { isAvailable: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> } }));
+const state = vi.hoisted(() => ({ platform: { OS: 'ios', Version: '16.4' as string | number }, module: undefined as undefined | { isAvailable: ReturnType<typeof vi.fn>; request: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; requestScoped?: ReturnType<typeof vi.fn>; suspendGeneration?: ReturnType<typeof vi.fn> } }));
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => state.module }));
 vi.mock('react-native', () => ({ Platform: state.platform }));
 vi.mock('./linkspan-runtime-assets', () => ({ linkspanNativeIrohSelected: true, linkspanRuntimeAssets: {} }));
@@ -48,5 +48,26 @@ it('rejects a retired native reply after background and foreground replace the e
   suspendMobileIrohNative(); resumeMobileIrohNative();
   await expect(mobileIrohNativeBridge.request(message)).resolves.toEqual({ publicKey: 'a'.repeat(64) });
   finish(JSON.stringify({ success: true, value: { publicKey: 'b'.repeat(64) } }));
+  await retired;
+});
+
+it('passes the same foreground occurrence into the Android request and retirement boundary', async () => {
+  state.platform.OS = 'android';
+  state.platform.Version = 24;
+  const module = state.module!;
+  const pending = Promise.withResolvers<string>();
+  const reply = JSON.stringify({ success: true, value: 'current' });
+  module.requestScoped = vi.fn(async () => reply).mockReturnValueOnce(pending.promise);
+  module.suspendGeneration = vi.fn();
+  const retired = expect(mobileIrohNativeBridge.request(message)).rejects.toMatchObject({ code: 'closed' });
+  await vi.waitFor(() => expect(module.requestScoped).toHaveBeenCalledOnce());
+  const prior = module.requestScoped.mock.calls[0]![0] as number;
+  suspendMobileIrohNative();
+  expect(module.suspendGeneration).toHaveBeenCalledWith(prior + 1);
+  resumeMobileIrohNative();
+  await expect(mobileIrohNativeBridge.request(message)).resolves.toBe('current');
+  expect(module.requestScoped).toHaveBeenNthCalledWith(2, prior + 1, JSON.stringify(message));
+  expect(module.request).not.toHaveBeenCalled();
+  pending.resolve(reply);
   await retired;
 });
