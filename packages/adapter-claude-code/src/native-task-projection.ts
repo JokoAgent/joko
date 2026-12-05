@@ -88,6 +88,7 @@ interface NativeTaskRecord {
   isSubagent: boolean;
   excludedFromSubagents: boolean;
   skipTranscript: boolean;
+  terminalUpdatePending: boolean;
   terminalNotificationObserved: boolean;
   continuationNotificationPublished: boolean;
   startedAt: number;
@@ -196,7 +197,7 @@ export class ClaudeNativeTaskProjection {
 
   activeWakeTaskIds(): readonly string[] {
     return [...this.#tasks.values()]
-      .filter((task) => task.wake && activeState(task.state))
+      .filter((task) => task.wake && (activeState(task.state) || (task.terminalUpdatePending && task.state !== "stopped")))
       .map((task) => task.rawId);
   }
 
@@ -280,6 +281,7 @@ export class ClaudeNativeTaskProjection {
     const emissions: NativeTaskEmission[] = [];
     const occurredAt = this.#now();
     for (const task of this.#tasks.values()) {
+      task.terminalUpdatePending = false;
       if (!activeState(task.state)) continue;
       task.state = state;
       task.backgroundState = state === "failed" ? "failed" : "aborted";
@@ -345,14 +347,16 @@ export class ClaudeNativeTaskProjection {
     task: NativeTaskRecord,
     envelope: Readonly<Record<string, unknown>>
   ): readonly NativeTaskEmission[] {
-    if (!activeState(task.state)) return [];
+    if (!activeState(task.state) && !task.terminalUpdatePending) return [];
     this.#mergeIdentity(task, envelope);
     const status = stringValue(envelope["status"]);
     if (status !== "completed" && status !== "failed" && status !== "stopped") return [];
+    const emissions = [...this.#drainPendingChildren(task)];
+    task.terminalUpdatePending = false;
     task.state = status === "failed" ? "failed" : status === "stopped" ? "stopped" : "completed";
     task.backgroundState = task.state === "failed" ? "failed" : task.state === "stopped" ? "aborted" : "completed";
     task.updatedAt = this.#now();
-    task.endedAt = task.updatedAt;
+    task.endedAt ??= task.updatedAt;
     task.usage = taskUsage(envelope["usage"]) ?? task.usage;
     task.summary = optionalProjected(this.#projection, envelope["summary"], 64 * 1024) ?? task.summary;
     if (task.returnedResult === undefined && task.summary !== undefined) task.returnedResult = task.summary;
@@ -372,8 +376,7 @@ export class ClaudeNativeTaskProjection {
           systemEvent: { kind: `task_${task.state}` },
           isError: task.state === "failed"
         })];
-    const emissions = [...this.#snapshot(task, transcript)];
-    emissions.push(...this.#drainPendingChildren(task));
+    emissions.push(...this.#snapshot(task, transcript));
     return emissions;
   }
 
@@ -387,6 +390,7 @@ export class ClaudeNativeTaskProjection {
     const rawStatus = stringValue(patch["status"]);
     const next = updatedState(rawStatus, stringValue(patch["error"]));
     task.title = optionalProjected(this.#projection, patch["description"], 512) ?? task.title;
+    const emissions = [...this.#drainPendingChildren(task)];
     task.updatedAt = this.#now();
     if (next !== undefined) {
       task.state = next.state;
@@ -403,10 +407,14 @@ export class ClaudeNativeTaskProjection {
     } else if (task.state !== "failed") {
       task.error = undefined;
     }
-    if (!activeState(task.state)) this.#markTerminatedTool(task);
+    if (!activeState(task.state)) {
+      task.terminalUpdatePending = true;
+      this.#markTerminatedTool(task);
+    }
     const kind = task.state === "queued" || task.state === "running" ? "progress" : task.state;
     this.#activity(task, kind, task.state, task.summary, task.updatedAt, task.lastToolName);
-    return this.#snapshot(task, this.#assignmentEntries(task));
+    emissions.push(...this.#snapshot(task, this.#assignmentEntries(task)));
+    return emissions;
   }
 
   #observeBackgroundSet(
@@ -448,7 +456,7 @@ export class ClaudeNativeTaskProjection {
   }
 
   #projectChild(task: NativeTaskRecord, frame: PendingChildFrame): readonly NativeTaskEmission[] {
-    if (!activeState(task.state)) return [];
+    if (!activeState(task.state) && !task.terminalUpdatePending) return [];
     if (task.skipTranscript || task.excludedFromSubagents) return [];
     task.isSubagent = true;
     if (this.#duplicateTaskFrame(task, frame.envelope)) return [];
@@ -595,6 +603,7 @@ export class ClaudeNativeTaskProjection {
       isSubagent: false,
       excludedFromSubagents: false,
       skipTranscript: false,
+      terminalUpdatePending: false,
       terminalNotificationObserved: false,
       continuationNotificationPublished: false,
       startedAt: occurredAt,
@@ -847,7 +856,9 @@ export class ClaudeNativeTaskProjection {
     if (frames === undefined) return [];
     this.#pendingChildren.delete(toolUseId);
     this.#pendingChildFrameCount -= frames.length;
-    return frames.flatMap((frame) => this.#projectChild(task, frame));
+    const assignment = this.#assignmentEntries(task);
+    return [...(assignment.length === 0 ? [] : this.#snapshot(task, assignment)),
+      ...frames.flatMap((frame) => this.#projectChild(task, frame))];
   }
 }
 
