@@ -190,6 +190,10 @@ export class DedicatedHardwareActionRouter<TWindow> {
     return this.cancelHeld("window-retired", window);
   }
 
+  retireSystemVoice(): void {
+    if (this.#voiceOwner?.target.kind === "system-frontmost") this.#voiceOwner = undefined;
+  }
+
   heldGestures(): Readonly<{ voice: boolean; scroll: boolean }> {
     return Object.freeze({
       voice: this.#voiceOwner !== undefined,

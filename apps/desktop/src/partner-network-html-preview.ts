@@ -64,4 +64,8 @@ export class PartnerNetworkHtmlWindows {
   retire(scopeId: string): void {
     for (const [id, view] of this.#open) if (view.scope.id === scopeId) this.close(id, view.scope);
   }
+
+  closeAll(): void {
+    for (const [id, view] of this.#open) this.close(id, view.scope);
+  }
 }

@@ -66,6 +66,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const nextWindow = { documentId: randomUUID() };
       const nextWatch = api.watchDesktopExtensionForms(nextWindow, { headers, signal: stopNext.signal })[Symbol.asyncIterator]();
       expect((await nextWatch.next()).value?.requestId).toBe("");
+      expect(await ask()).toEqual({ ok: false, errorCode: "BUSY" });
       await expect(manager.clients.extension.answerDesktopExtensionForm(reply)).rejects.toMatchObject({ code: Code.Unauthenticated });
       expect((await api.answerDesktopExtensionForm({ ...reply, ...nextWindow }, { headers })).resolved).toBe(false);
       expect((await api.answerDesktopExtensionForm(reply, { headers })).resolved).toBe(true);
@@ -75,8 +76,6 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(dismissal?.spec).toBeUndefined();
       stop.abort();
       expect((await api.answerDesktopExtensionForm(reply, { headers })).resolved).toBe(false);
-      expect(await ask()).toEqual({ ok: false, errorCode: "RATE_LIMITED" });
-      await new Promise(resolve => setTimeout(resolve, 1100));
       const abandoned = ask(); expect((await nextWatch.next()).value?.spec?.title).toBe("Review settings");
       stopNext.abort(); expect(await abandoned).toEqual({ ok: true, outcome: "cancel" });
     } finally { stop.abort(); stopNext.abort(); }

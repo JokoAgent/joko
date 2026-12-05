@@ -65,8 +65,7 @@ interface PendingCaptureRequest {
   readonly id: string;
   readonly op: "offer" | "ice" | "nativeSource" | "frame";
   readonly resolve: (value: DesktopRemoteDesktopCaptureReply) => void;
-  readonly reject: (error: Error) => void;
-  readonly timer: ReturnType<typeof setTimeout>;
+  readonly reject: (error: unknown) => void;
 }
 
 interface PortalCaptureOwner {
@@ -557,11 +556,7 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     this.#attempt = undefined;
     this.#presentationLease = undefined;
     const pending = this.#pending;
-    this.#pending = undefined;
-    if (pending !== undefined) {
-      clearTimeout(pending.timer);
-      pending.reject(new Error("REMOTE_DESKTOP_VIDEO_STOPPED"));
-    }
+    pending?.reject(new Error("REMOTE_DESKTOP_VIDEO_STOPPED"));
     return previous;
   }
 
@@ -857,8 +852,6 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     } catch {
       reply = { kind: "error", code: "unavailable" };
     }
-    this.#pending = undefined;
-    clearTimeout(pending.timer);
     pending.resolve(reply);
   }
 
@@ -970,24 +963,22 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
       return Promise.reject(new Error("REMOTE_DESKTOP_VIDEO_UNAVAILABLE"));
     }
     if (this.#pending !== undefined) return Promise.reject(new Error("REMOTE_DESKTOP_VIDEO_BUSY"));
-    return Promise.race([
-      new Promise<DesktopRemoteDesktopCaptureReply>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          if (this.#pending?.id !== command.id) return;
-          this.#pending = undefined;
-          reject(new Error("REMOTE_DESKTOP_VIDEO_TIMEOUT"));
-        }, timeoutMs);
-        this.#pending = { id: command.id, op: command.op, resolve, reject, timer };
-        try {
-          owner.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, command);
-        } catch {
-          this.#pending = undefined;
-          clearTimeout(timer);
-          reject(new Error("REMOTE_DESKTOP_VIDEO_UNAVAILABLE"));
-        }
-      }),
-      abortPromise(signal)
-    ]).then((reply) => {
+    return new Promise<DesktopRemoteDesktopCaptureReply>((resolve, reject) => {
+      const cleanup = () => {
+        if (this.#pending === pending) this.#pending = undefined;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", aborted);
+      };
+      const pending: PendingCaptureRequest = { id: command.id, op: command.op,
+        resolve: reply => { cleanup(); resolve(reply); }, reject: error => { cleanup(); reject(error); } };
+      const aborted = () => pending.reject(signal.reason);
+      const timer = setTimeout(() => pending.reject(new Error("REMOTE_DESKTOP_VIDEO_TIMEOUT")), timeoutMs);
+      this.#pending = pending;
+      signal.addEventListener("abort", aborted, { once: true });
+      if (signal.aborted) { aborted(); return; }
+      try { owner.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, command); }
+      catch { pending.reject(new Error("REMOTE_DESKTOP_VIDEO_UNAVAILABLE")); }
+    }).then((reply) => {
       if (reply.kind === "error") {
         throw new Error(
           reply.code === "audio-unavailable"

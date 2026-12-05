@@ -47,10 +47,9 @@ export interface ExternalTextInsertionResult {
  */
 export class ExternalTextInsertionCoordinator {
   #active: Promise<void> | undefined;
-  #failure: Error | undefined;
 
   busy(): boolean {
-    return this.#active !== undefined || this.#failure !== undefined;
+    return this.#active !== undefined;
   }
 
   insertCaptured(
@@ -71,7 +70,6 @@ export class ExternalTextInsertionCoordinator {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
       throw new TypeError("External text insertion timeout is invalid.");
     }
-    if (this.#failure !== undefined) throw this.#failure;
     const deadline = Date.now() + timeoutMs;
     while (this.#active !== undefined) {
       const active = this.#active;
@@ -80,7 +78,7 @@ export class ExternalTextInsertionCoordinator {
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          active,
+          active.catch(() => undefined),
           new Promise<never>((_resolve, reject) => {
             timeout = setTimeout(() => reject(new Error("External text insertion did not settle.")), remaining);
             (timeout as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
@@ -89,16 +87,12 @@ export class ExternalTextInsertionCoordinator {
       } finally {
         if (timeout !== undefined) clearTimeout(timeout);
       }
-      if (this.#failure !== undefined) throw this.#failure;
     }
   }
 
   async #run(
     operation: () => Promise<ExternalTextInsertionResult>
   ): Promise<ExternalTextInsertionResult> {
-    if (this.#failure !== undefined) {
-      return { inserted: false, restored: handledRejection(this.#failure) };
-    }
     const existing = this.#active;
     if (existing !== undefined) {
       return { inserted: false, restored: existing };
@@ -123,7 +117,7 @@ export class ExternalTextInsertionCoordinator {
         },
         (error: unknown) => {
           const failure = externalClipboardRestoreFailure(error);
-          this.#failure = failure;
+          if (this.#active === ownership) this.#active = undefined;
           fail(failure);
           throw failure;
         }
@@ -132,7 +126,7 @@ export class ExternalTextInsertionCoordinator {
       return { inserted: result.inserted, restored };
     } catch (error) {
       const failure = externalClipboardRestoreFailure(error);
-      this.#failure = failure;
+      if (this.#active === ownership) this.#active = undefined;
       fail(failure);
       return { inserted: false, restored: handledRejection(failure) };
     }
@@ -296,9 +290,8 @@ function restoreClipboardIfOwned(
   snapshot: ClipboardSnapshot
 ): boolean {
   if (!clipboardOwnershipMatches(value, ownership)) return false;
-  value.clear();
   if (shouldPreferRawClipboardRestore(snapshot)) {
-    if (!restoreRawClipboardFormats(value, snapshot.buffers)) restoreCommonClipboardFormats(value, snapshot);
+    if (!restoreRawClipboardFormats(value, snapshot.buffers) && !restoreCommonClipboardFormats(value, snapshot)) value.clear();
     return true;
   }
   // Every Electron writeBuffer call replaces the entire clipboard. Preserve

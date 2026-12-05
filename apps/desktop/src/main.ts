@@ -1085,6 +1085,7 @@ const MAXIMUM_NATIVE_FILE_BYTES = 256 * 1024 * 1024;
 let nativeFileClipboard: NativeFileClipboard | undefined;
 let nativeFileOpener: NativeFileOpener | undefined;
 const roomHtmlWindows = new PartnerNetworkHtmlWindows();
+app.once("quit", () => roomHtmlWindows.closeAll());
 let nativeArtifactSourceRevealer: NativeArtifactSourceRevealer | undefined;
 let nativeWorkspaceFileSource: NativeWorkspaceFileSource | undefined;
 let nativeWorkspaceDirectoryDownload: NativeWorkspaceDirectoryDownload | undefined;
@@ -5520,7 +5521,7 @@ function failGlobalVoiceGeneration(
   globalVoiceRetry = { source: recording.source, failedGeneration: generation };
   if (globalVoiceShortcutPressLease?.recordingGeneration === generation) globalVoiceShortcutPressLease = undefined;
   if (globalVoiceHardwarePressLease?.recordingGeneration === generation) globalVoiceHardwarePressLease = undefined;
-  if (recording.source === "hardware") dedicatedHardwareSystemVoiceController?.retire();
+  if (recording.source === "hardware") retireDedicatedHardwareSystemVoice();
   setGlobalVoiceStatus({ state: "error", generation: generationValue, errorKind });
   acknowledgeGlobalVoiceInputStopped(generation);
   return true;
@@ -5536,7 +5537,7 @@ function markGlobalVoiceStopUncertain(generation: number): boolean {
   if (globalVoiceCommitFence?.generation === generation) globalVoiceCommitFence.state = "consumed";
   if (globalVoiceShortcutPressLease?.recordingGeneration === generation) globalVoiceShortcutPressLease = undefined;
   if (globalVoiceHardwarePressLease?.recordingGeneration === generation) globalVoiceHardwarePressLease = undefined;
-  if (recording.source === "hardware") dedicatedHardwareSystemVoiceController?.retire();
+  if (recording.source === "hardware") retireDedicatedHardwareSystemVoice();
   setGlobalVoiceStatus({
     state: "error",
     generation: globalVoiceGenerationValue(generation),
@@ -5561,7 +5562,7 @@ function resetGlobalVoicePresentation(expectedGeneration?: number): boolean {
     globalVoiceStartModes.clear();
     globalVoiceShortcutPressLease = undefined;
     globalVoiceHardwarePressLease = undefined;
-    dedicatedHardwareSystemVoiceController?.retire();
+    retireDedicatedHardwareSystemVoice();
     setGlobalVoiceStatus({ state: "idle", generation: "0" });
   } else {
     macShortcutVoicePasteTarget.retire(generation);
@@ -5573,7 +5574,7 @@ function resetGlobalVoicePresentation(expectedGeneration?: number): boolean {
     globalVoiceStartModes.delete(generation);
     if (globalVoiceShortcutPressLease?.recordingGeneration === generation) globalVoiceShortcutPressLease = undefined;
     if (globalVoiceHardwarePressLease?.recordingGeneration === generation) globalVoiceHardwarePressLease = undefined;
-    dedicatedHardwareSystemVoiceController?.retire();
+    retireDedicatedHardwareSystemVoice();
     acknowledgeGlobalVoiceInputStopped(generation);
     setGlobalVoiceStatus({ state: "idle", generation: generationValue });
   }
@@ -8426,14 +8427,14 @@ function initializeDesktopDevicePeerAgentLifecycle(): void {
         platform: process.platform,
         arch: process.arch,
         environment: process.env
-      });
+      }).catch(error => { terminalPort = undefined; throw error; });
       runtimeExecutables ??= createAuditedDesktopDevicePeerRuntimeExecutables({
         runtimeRoot,
         electronExecutable: process.execPath,
         platform: process.platform,
         arch: process.arch,
         environment: process.env
-      });
+      }).catch(error => { runtimeExecutables = undefined; throw error; });
       const [terminals, locatedExecutables] = await Promise.all([terminalPort, runtimeExecutables]);
       await settleCompleteExitOperations([...capturedDesktopRemoteDesktopHosts].map((host) => () => host.retire()));
       const settings = requireDesktopRemoteDesktopSettings();
@@ -11421,6 +11422,11 @@ function suspendDedicatedHardwareInput(): void {
   dedicatedHardwareActions?.cancelAll("suspended");
 }
 
+function retireDedicatedHardwareSystemVoice(): void {
+  dedicatedHardwareSystemVoiceController?.retire();
+  dedicatedHardwareActions?.retireSystemVoice();
+}
+
 function retireDedicatedHardwareCatalogOwner(contents: WebContents, documentOccurrence: string): void {
   const owner = dedicatedHardwareCatalogOwner;
   if (owner === undefined || owner.contents !== contents || owner.documentOccurrence !== documentOccurrence) return;
@@ -11869,11 +11875,14 @@ function createWindowsOpenWithApps(): WindowsOpenWithApps {
   const registryExecutable = systemExecutable("reg.exe");
   const readConsoleCodepage = (): Promise<number | undefined> => {
     if (chcpExecutable === undefined) return Promise.resolve(undefined);
-    consoleCodepage ??= new Promise((resolveCodepage) => {
+    consoleCodepage ??= new Promise<number | undefined>((resolveCodepage) => {
       execFile(chcpExecutable, [], { windowsHide: true, timeout: 3_000, encoding: "utf8" }, (error, stdout) => {
         resolveCodepage(error === null ? parseWindowsConsoleCodepage(String(stdout ?? "")) : undefined);
       });
-    });
+    }).then(codepage => {
+      if (codepage === undefined) consoleCodepage = undefined;
+      return codepage;
+    }, () => { consoleCodepage = undefined; return undefined; });
     return consoleCodepage;
   };
   return new WindowsOpenWithApps({
@@ -12034,7 +12043,8 @@ function nativeFileActionScope(event: IpcMainInvokeEvent): NativeFileActionScope
   let active = true;
   const scope: NativeFileActionScope = {
     id: randomUUID(),
-    isCurrent: () => active && !quitting && !contents.isDestroyed() && contents.mainFrame === frame && trustedApplicationWindowForContents(contents) !== undefined
+    isCurrent: () => active && !quitting && !contents.isDestroyed() && !contents.isCrashed()
+      && contents.mainFrame === frame && trustedApplicationWindowForContents(contents) !== undefined
   };
   const retire = (): void => {
     if (!active) return;
@@ -12049,15 +12059,18 @@ function nativeFileActionScope(event: IpcMainInvokeEvent): NativeFileActionScope
     if (nativeFileActionScopes.get(contents) === scope) nativeFileActionScopes.delete(contents);
     contents.removeListener("did-start-navigation", navigate);
     contents.removeListener("destroyed", retire);
+    contents.removeListener("render-process-gone", retire);
   };
   const navigate = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => { if (isMainFrame && !isInPlace) retire(); };
   contents.on("did-start-navigation", navigate);
   contents.once("destroyed", retire);
+  contents.once("render-process-gone", retire);
   nativeFileActionScopes.set(contents, scope);
   return scope;
 }
 
 function trackExtensionLibraryGestureScope(contents: WebContents): void {
+  if (contents.isDestroyed() || contents.isCrashed()) throw new Error("Extension Library document is unavailable.");
   if (extensionLibraryGestureScopes.has(contents)) return;
   extensionLibraryGestureScopes.add(contents);
   const retire = (): void => {
@@ -12065,12 +12078,14 @@ function trackExtensionLibraryGestureScope(contents: WebContents): void {
     extensionLibraryGestureScopes.delete(contents);
     contents.removeListener("did-start-navigation", navigate);
     contents.removeListener("destroyed", retire);
+    contents.removeListener("render-process-gone", retire);
   };
   const navigate = (_event: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean): void => {
     if (isMainFrame && !isInPlace) retire();
   };
   contents.on("did-start-navigation", navigate);
   contents.once("destroyed", retire);
+  contents.once("render-process-gone", retire);
 }
 
 function ownedSessionWindowForContents(contents: WebContents): BrowserWindow | undefined {
