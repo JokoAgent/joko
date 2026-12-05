@@ -156,7 +156,7 @@ mountedIt.each(["keyboard", "touch"] as const)("opens a completed tool payload w
       await page.keyboard.press("Enter");
     }
     const dialog = page.getByRole("dialog", { name: "bash", exact: true });
-    expect(await dialog.getByRole("textbox").inputValue()).toBe(touch ? `${excerpt}\n${unselectedOutput}` : privateInput);
+    expect(await dialog.getByRole("textbox").inputValue()).toBe(touch ? `${excerpt}\n${unselectedOutput}` : `$: ${privateInput}`);
     if (touch) await dialog.getByRole("button", { name: "Close", exact: true }).tap();
     else await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
