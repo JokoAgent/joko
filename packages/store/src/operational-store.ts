@@ -15531,7 +15531,7 @@ export class OperationalStore {
     const pendingEffects = this.database.prepare(`
       SELECT operation.id FROM operations AS operation
       WHERE operation.status = 'started' AND operation.completion_mode = 'external_effect'
-        AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset')
+        AND operation.kind NOT IN ('consumeProviderAccountReset', 'automaticProviderAccountReset', 'stop_collaboration_worker')
         AND NOT (operation.kind = 'applySetupSettingsGroup' AND
           COALESCE(json_extract(operation.body_json, '$.payload.value.group.case'), '') IN ('autoUpdate', 'updateChannel', 'menubar', 'windowBehavior', 'appearance', 'rendererPreferences', 'keepAwake'))
         AND NOT EXISTS (

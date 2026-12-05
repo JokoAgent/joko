@@ -1281,7 +1281,7 @@ describe("CollaborationGoalManager", () => {
       ? { status: "dispatch_unknown", runtimeReleased: false, lastError: { code: "COLLABORATION_WORKER_STOP_UNKNOWN", retryable: true } }
       : { status: "stopped", runtimeReleased: true });
     expect(fixture.store.getOperation("stop-worker-recovery").status).toBe(nativeWorkRemains ? "started" : "completed");
-    if (nativeWorkRemains) expect(fixture.store.getRun("run-stop-recovery").descriptor.state).toBe("running");
+    if (nativeWorkRemains) expect(fixture.store.getRun("run-stop-recovery").descriptor.state).toBe("dispatch_unknown");
   });
 
   it("keeps a dispatched run and its assignment intact if native stop is unconfirmed", async () => {

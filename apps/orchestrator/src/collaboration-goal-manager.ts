@@ -1042,10 +1042,10 @@ export class CollaborationGoalManager {
         return queueItem.sessionId === worker.sessionId ? [{ dispatch, queueItem }] : [];
       });
       const pending = assigned.filter(({ queueItem }) => queueItem.state === "accepted");
-      const active = assigned.flatMap(({ queueItem }) => {
-        if (!["dispatching", "backend_accepted"].includes(queueItem.state) || !queueItem.attemptId) return [];
+      const active = assigned.filter(({ queueItem }) => {
+        if (!["dispatching", "backend_accepted"].includes(queueItem.state) || !queueItem.attemptId) return false;
         const run = this.#store.getRun(queueItem.runId).descriptor;
-        return run.source === "system" && run.activeAttemptId === queueItem.attemptId && !run.parentRunId ? [queueItem] : [];
+        return run.source === "system" && run.activeAttemptId === queueItem.attemptId && !run.parentRunId;
       });
       const admittedWorker = worker;
       const execution = this.#sessionHost.enqueueServiceInput({
@@ -1104,7 +1104,7 @@ export class CollaborationGoalManager {
         );
       }
       let stopOutcome: CollaborationInterruptStopOutcome = active.length === 0 ? "not_running" : "stopped";
-      for (const target of active) {
+      for (const { dispatch: originalDispatch, queueItem: target } of active) {
         try {
           const assertAttempt = () => {
             assertCaller?.();
@@ -1115,6 +1115,7 @@ export class CollaborationGoalManager {
             const queue = this.#store.getQueueItem(target.id), run = this.#store.getRun(target.runId).descriptor;
             if (currentGoal.status !== "active" || currentGoal.leadSessionId !== lead.id || currentGoal.sessionGeneration !== lead.binding.generation
               || currentWorker.sessionId !== worker.sessionId || currentWorker.sessionGeneration !== input.expectedSessionGeneration
+              || this.#store.findCollaborationDispatchByQueueItem(target.id)?.id !== originalDispatch.id
               || queue.attemptId !== target.attemptId || run.activeAttemptId !== target.attemptId
               || !["dispatching", "backend_accepted"].includes(queue.state)) throw new StoreError("The original collaboration Attempt changed.");
             this.#sessionHost.assertGroupWorkerCurrent?.(queue.sessionId);
