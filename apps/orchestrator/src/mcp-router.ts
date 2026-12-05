@@ -11,7 +11,7 @@ import { CallToolResultSchema, CreateTaskResultSchema, ListToolsResultSchema, ty
 import type { Transport, FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { PiMcpBridgeOptions, PiMcpToolDescriptor, PiNativeRootQueueInput } from "@joko/adapter-pi";
 import { validateMcpEndpoint } from "@joko/adapter-pi";
-import { NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, redactSecrets, type BlobRef, type PolicySubjectKind, type PartnerLearningReceipt, type PartnerLearningTurnSource, type PartnerLearningToolAuthority, type SessionDescriptor } from "@joko/core";
+import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect, NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD, redactSecrets, type BlobRef, type PolicySubjectKind, type PartnerLearningReceipt, type PartnerLearningTurnSource, type PartnerLearningToolAuthority, type SessionDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
@@ -1368,6 +1368,8 @@ export class McpRouter {
     input.assertCallerCurrent?.();
     const bridgeProvider = this.#bridgeToolProviders.get(input.serverId);
     const ownerOnly = bridgeProvider?.canonicalPartnerOnly === true || bridgeProvider?.ownerOnlyInSharedTask === true;
+    if (input.serverId === CONTACT_TOOL_PROVIDER_ID && contactsToolEffect(input.toolName, input.arguments) !== "read"
+      && this.#nativeToolAdmission === undefined) throw new Error("The Contacts approval owner is unavailable.");
     const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal, ownerOnly);
     const assertDelegated = () => { input.assertCallerCurrent?.(); admission?.assertCurrent(); };
     assertDelegated?.();
