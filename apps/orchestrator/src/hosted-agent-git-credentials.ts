@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import type { GitRead } from './hosted-agent-credential-command.js';
 
+import { gitLongOptionMatches } from './hosted-agent-credential-command.js';
 import { isShareCredentialPath, textSpellsOutSecret } from './hosted-agent-credentials.js';
 import { resolveExecutorShell } from './hosted-agent-shell.js';
 
@@ -233,11 +234,7 @@ function compilePathspec(spec: string): PathspecToken[] {
     const char = spec.charAt(index);
     if (char === '*') tokens.push({ kind: 'star' });
     else if (char === '?') tokens.push({ kind: 'any' });
-    else if (char === '[') {
-      tokens.push({ kind: 'any' });
-      const close = spec.indexOf(']', index + 2);
-      if (close > 0) index = close;
-    } else tokens.push({ kind: 'literal', value: char });
+    else tokens.push({ kind: 'literal', value: char });
   }
   return tokens;
 }
@@ -273,10 +270,10 @@ function globMatches(tokens: readonly PathspecToken[], value: string): boolean {
 
 /**
  * git 路径限定是否可能选中 file(都已转小写，相对仓库根)：不含通配符时是这个路径本身或它下面的文件；
- * 含通配符时 `*` 可跨目录，方括号放宽为任意一个字符，上层目录被选中也算(只会多判、不会漏判)。
+ * 含通配符时 `*` 可跨目录，上层目录被选中也算。方括号交给 Git 自身列文件核实。
  */
 function pathspecCouldSelect(spec: string): (file: string) => boolean {
-  if (!/[*?[]/.test(spec)) return (file) => spec === '' || file === spec || file.startsWith(`${spec}/`);
+  if (!/[*?]/.test(spec)) return (file) => spec === '' || file === spec || file.startsWith(`${spec}/`);
   if (pathspecIsTooComplex(spec)) return () => true;
   const tokens = compilePathspec(spec);
   return (file) => {
@@ -293,12 +290,12 @@ function pathspecsAvoid(read: GitRead, cwd: string, top: string, credentials: Re
   const separator = read.args.indexOf('--');
   if (separator < 0 || separator === read.args.length - 1) return false;
   if (pathspecIsTooComplexForRead(read)) return false;
-  if (read.args.slice(0, separator).some((arg) => arg === '--full-diff' || arg.startsWith('--full-diff='))) return false;
+  if (read.args.slice(0, separator).some(arg => gitLongOptionMatches(arg, '--full-diff'))) return false;
   // `--` 前带 `:` 的是 <提交>:<路径> 这类直接指定的对象，不受后面的路径限定。
   if (read.args.slice(0, separator).some((arg) => !arg.startsWith('-') && arg.includes(':'))) return false;
   const files = [...credentials].map((file) => file.toLowerCase());
   return read.args.slice(separator + 1).every((spec) => {
-    if (!spec || spec.startsWith(':') || spec.includes('\\')) return false;
+    if (!spec || spec.startsWith(':') || /[\[\\]/u.test(spec)) return false;
     const target = path.resolve(cwd, spec);
     if (isOutside(top, target)) return false;
     const selects = pathspecCouldSelect(path.relative(top, target).split(path.sep).join('/').toLowerCase());
@@ -674,6 +671,9 @@ export class GitCredentialHistory {
   private async readProvesSafe(read: GitRead, deadline: number, signal?: AbortSignal): Promise<boolean> {
     if (!read.cwd || (!CONTENT_SUBCOMMANDS.has(read.sub) && !read.metadataOnly)) return false;
     if (read.args.some((arg) => /[$`]/.test(arg) || UNCOVERED_OPTION.test(arg) || PSEUDO_REF.test(arg))) return false;
+    const separator = read.args.indexOf('--'), options = read.args.slice(0, separator === -1 ? undefined : separator);
+    if (!read.metadataOnly && options.some(arg => gitLongOptionMatches(arg, '--follow')
+      || arg !== '--check' && gitLongOptionMatches(arg, '--check'))) return false;
     const cwd = await fsp.realpath(read.cwd);
     if (pathspecIsTooComplexForRead(read)) return false;
     const rootTimeout = deadline - Date.now();

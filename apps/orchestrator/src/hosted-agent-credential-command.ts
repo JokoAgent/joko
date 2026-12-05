@@ -3144,9 +3144,20 @@ const GIT_METADATA_ONLY_FLAGS = [
 ] as const;
 
 
+const GIT_PATCH_OPTIONS = ['--patch', '--unified', '--cc', '--function-context', '--word-diff', '--word-diff-regex',
+  '--color-words', '--patch-with-stat', '--patch-with-raw', '--binary', '--inter-hunk-context'];
+
+export function gitLongOptionMatches(arg: string, option: string): boolean {
+  const name = arg.split('=', 1)[0]!;
+  return /^--[^-]/.test(name) && option.startsWith(name);
+}
+
 function gitPatchRequested(args: readonly string[]): boolean {
-  return args.some((arg) =>
-    /^(?:-p|--patch|-u|-U\d*|--unified(?:=.*)?|-W|-c|--cc|--function-context|--word-diff(?:=.*)?|--word-diff-regex(?:=.*)?|--color-words(?:=.*)?|--patch-with-stat|--patch-with-raw|--binary|--inter-hunk-context(?:=.*)?)$/.test(arg));
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (/^(?:-p|-u|-U\d*|-W|-c)$/.test(arg) || GIT_PATCH_OPTIONS.some(option => gitLongOptionMatches(arg, option))) return true;
+  }
+  return false;
 }
 
 
@@ -3593,7 +3604,8 @@ function shellCommandReadsDotenv(
       // including when --check is combined with a metadata output flag.
       const probesWhitespaceContent = sharesGitCredentialChecks
         && /^(?:diff|log|show|whatchanged)$/.test(invocation.sub)
-        && invocation.args.includes('--check');
+        && invocation.args.slice(0, invocation.args.indexOf('--') < 0 ? undefined : invocation.args.indexOf('--'))
+          .some(arg => gitLongOptionMatches(arg, '--check'));
       const readsContent = gitContentReadWithoutPath(invocation.sub, invocation.args)
         || probesShowObject || probesMergePatch || probesWhitespaceContent;
       const probesRuntime = opts.gitContentRead !== undefined
