@@ -1,6 +1,7 @@
 import { create, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import { JokoError } from "@joko/core";
 import { TaskShareStore, type OperationalStore } from "@joko/store";
 import { fromProtoInputContent } from "./proto-mapper.js";
 import { coreTurnOverrides, interactionDecisionSubmission, outcomeFromRecord, toProtoOperation,
@@ -62,12 +63,26 @@ export function createTaskSharingRuntime(
         const claim = store.claimDeferredEffectOperation<Outcome>({ id: request.operationId, kind: mutation.payload.case!, body: mutation }, assertCurrent);
         if (!claim.claimed) throw denied();
         return { kind: "effect", execute: async (_author, signal) => {
-          signal.throwIfAborted(); lease.assertCurrent();
-          return execute(signal, () => {
-            lease.assertCurrent(); signal.throwIfAborted();
-            store.completeDeferredEffectOperation(request.operationId, claim.operation.bodyHash, () => outcome);
-            return response();
-          });
+          let admitted = false;
+          try {
+            signal.throwIfAborted(); lease.assertCurrent();
+            admitted = true;
+            return await execute(signal, () => {
+              lease.assertCurrent(); signal.throwIfAborted();
+              store.completeDeferredEffectOperation(request.operationId, claim.operation.bodyHash, () => outcome);
+              return response();
+            });
+          } catch (error) {
+            if (store.findOperation(request.operationId)?.status === "started") {
+              store.failEffectOperation(request.operationId, claim.operation.bodyHash, new JokoError({
+                code: admitted ? "DISPATCH_UNKNOWN" : "ABORTED",
+                message: admitted ? "The effect of the shared task operation could not be confirmed." : "The shared task operation ended before dispatch.",
+                phase: "dispatch", retryable: false, stateMayHaveChanged: admitted,
+                recovery: "Inspect the original task and operation before taking another action."
+              }));
+            }
+            throw error;
+          }
         } };
       };
       const payload = mutation.payload;

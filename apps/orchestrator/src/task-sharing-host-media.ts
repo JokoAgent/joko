@@ -122,7 +122,7 @@ export class TaskSharingHostMedia {
       && grant.author.memberGeneration === lease.proof.memberGeneration) return artifact;
     for (let offset = 0;; offset += 500) {
       const queue = this.store.listQueueItems({ sessionId: lease.scope.sessionId, limit: 500, offset });
-      if (queue.some(item => isSharedQueueItemVisible(this.store, item) &&
+      if (queue.some(item => item.state !== "cancelled" && isSharedQueueItemVisible(this.store, item) &&
         (item.body.images.some(image => image.blob.id === blobId) || item.body.files.some(file => file.blob.id === blobId)))) return artifact;
       if (queue.length < 500) break;
     }
