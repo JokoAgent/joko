@@ -101,6 +101,21 @@ describe("extension UI durable state", () => {
     expect(readExtensionStatuses(statuses)[0]?.text).toBe(statusText);
   });
 
+  it("bounds reconnect state and retains the most recent widget and status keys", () => {
+    const values = Array.from({ length: 270 }, (_, index) => ({ key: `key-${index}`, lines: ["Line"], text: "Status", updatedAt: index }));
+    const latest = { key: "latest", lines: Array(97).fill("a".repeat(4_097)), text: "a".repeat(4_097), updatedAt: 300 };
+    const widgets = readExtensionWidgets([...values, latest]);
+    const statuses = readExtensionStatuses([...values, latest]);
+    expect(widgets).toHaveLength(192);
+    expect(statuses).toHaveLength(256);
+    expect(widgets.some(entry => entry.key === "key-0")).toBe(false);
+    expect(statuses.some(entry => entry.key === "key-0")).toBe(false);
+    expect(widgets.find(entry => entry.key === latest.key)?.lines).toHaveLength(96);
+    expect(widgets.find(entry => entry.key === latest.key)?.lines[0]).toHaveLength(4_096);
+    expect(statuses.find(entry => entry.key === latest.key)?.text).toHaveLength(4_096);
+    expect(updateExtensionStatuses(statuses, { type: "extension_status", key: "x".repeat(257), text: "ignored" }, 310)).toEqual(statuses);
+  });
+
   it("distinguishes an empty status value from the undefined clear operation", () => {
     const active = updateExtensionStatuses([], {
       type: "extension_status",

@@ -3132,7 +3132,7 @@ export async function createOrchestratorApplication(
     adapters: () => backendInstances.snapshots().flatMap(instance => { const adapter = backendInstances.adapter(instance.instanceId); return adapter === undefined ? [] : [adapter]; }) });
   const helpAssistant = new HelpAssistant({ store, auxiliary: auxiliaryText,
     adapters: () => backendInstances.snapshots().flatMap(instance => { const adapter = backendInstances.adapter(instance.instanceId); return adapter === undefined ? [] : [adapter]; }) });
-  const helpFeedback = new HelpFeedbackStore(join(config.dataDirectory, "help-feedback"));
+  const helpFeedback = new HelpFeedbackStore(join(config.dataDirectory, "help-feedback"), value => credentials.redactText(value));
   const agentImportSources = dependencies.agentImportSources ?? { home: userInfo().homedir, environment: { ...process.env } };
   partnerImports = new PartnerImportManager({ storage: partnerImportStorage, ...agentImportSources,
     getPartner: partnerId => partners.getPartner(partnerId),

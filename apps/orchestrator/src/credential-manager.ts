@@ -575,6 +575,12 @@ export class CredentialManager {
     }
   }
 
+  retireManagedUpload(input: { readonly credentialUploadTicketId: string; readonly credentialReferenceId: string; readonly connectionId: string }): boolean {
+    const ticket = this.#tickets.get(input.credentialUploadTicketId);
+    if (!ticket || ticket.credentialReferenceId !== input.credentialReferenceId || ticket.connectionId !== input.connectionId) return false;
+    return this.#tickets.delete(ticket.id);
+  }
+
   /** Atomic adapter-owned rotation that never exposes plaintext outside Orchestrator memory. */
   async compareAndSetManagedSecret(input: {
     readonly credentialReferenceId: string;

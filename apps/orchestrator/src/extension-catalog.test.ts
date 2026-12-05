@@ -140,6 +140,25 @@ it("keeps the previous credential when setup is cancelled during the credential 
   } finally { store.close(); }
 });
 
+it("reclaims the bounded upload capacity when the original setup attempt is cancelled", async () => {
+  const { store, credentials, catalog } = await fixture();
+  try {
+    const network = { hosts: ["api.example.test"], secrets: [{ key: "token", label: "Token", inject: { header: "X-Token", format: "{value}" } }] };
+    const runtime = parseExtensionRuntime({ html: "ui/runtime/index.html",
+      tools: [{ name: "read", description: "Read", inputSchema: { type: "object" }, readOnly: true }], network });
+    const entry = catalog.reconcile([resource({ kind: "package", resourceDetails: [{ ...resource().resourceDetails[0]!, entryPath: "extension.ts", runtime }] })], []).entries[0]!;
+    const setup = catalog.beginSetup(entry.id, entry.revision);
+    const args = { extensionId: entry.id, attemptId: setup.setup.attemptId!, fieldId: "network-secret:token",
+      connectionId: "setup-connection", kind: "header_secret" as const };
+    const ids = Array.from({ length: 128 }, () => catalog.beginSetupCredentialUpload(args).credentialUploadTicketId);
+    expect(() => catalog.beginSetupCredentialUpload(args)).toThrow("Too many pending");
+    const cancelled = catalog.cancelSetup(entry.id, args.attemptId, setup.revision);
+    expect(() => credentials.upload(ids[0]!, "retired test input", args.connectionId)).toThrow("invalid, expired, or already consumed");
+    const next = catalog.beginSetup(entry.id, cancelled.revision);
+    expect(catalog.beginSetupCredentialUpload({ ...args, attemptId: next.setup.attemptId! }).credentialUploadTicketId).toBeTruthy();
+  } finally { store.close(); }
+});
+
 it("requires a separate current grant for a packaged worker even when HTTPS is already approved", async () => {
   const { catalog, store } = await fixture();
   try {

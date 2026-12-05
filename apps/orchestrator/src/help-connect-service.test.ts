@@ -8,7 +8,7 @@ import * as contract from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionManager } from "./connection-manager.js";
 import type { HelpAssistant } from "./help-assistant.js";
-import { HelpFeedbackStore } from "./help-feedback-store.js";
+import { HelpFeedbackCapacityError, HelpFeedbackStore } from "./help-feedback-store.js";
 import { createHelpConnectService } from "./help-connect-service.js";
 
 const paths: string[] = [];
@@ -65,5 +65,24 @@ describe("HelpService", () => {
     const replay = await service.createHelpFeedbackDraft(input, context());
     expect(replay.draftId).toBe(first.draftId);
     expect(JSON.parse(await readFile(join(directory, `${input.requestId}.json`), "utf8")).ownerId).toBe("stable-device");
+  });
+
+  it("redacts every feedback field and retains existing receipts when the local limit is reached", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "joko-help-feedback-limit-")); paths.push(directory);
+    const value = "original private fixture credential";
+    const feedback = new HelpFeedbackStore(directory, text => text.replaceAll(value, "[REDACTED]"));
+    const input = {
+      requestId: randomUUID(), question: `Question about ${value}`, answer: `Answer about ${value}`,
+      title: `Title about ${value}`, body: `Body about ${value}`, locale: "en"
+    };
+    const first = await feedback.create("owner", input, () => {});
+    const persisted = await readFile(join(directory, `${input.requestId}.json`), "utf8");
+    expect(persisted).not.toContain(value);
+    expect(persisted.match(/\[REDACTED\]/gu)).toHaveLength(4);
+    for (let offset = 0; offset < 511; offset += 32) {
+      await Promise.all(Array.from({ length: Math.min(32, 511 - offset) }, () => writeFile(join(directory, `${randomUUID()}.json`), "{}")));
+    }
+    await expect(feedback.create("owner", { ...input, requestId: randomUUID() }, () => {})).rejects.toBeInstanceOf(HelpFeedbackCapacityError);
+    await expect(feedback.create("owner", input, () => {})).resolves.toBe(first);
   });
 });
