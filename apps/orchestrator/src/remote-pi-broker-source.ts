@@ -4146,38 +4146,39 @@ async function runSessionOwner(root, request, ownerIdentity) {
                 nextNativeAuthReservationToken
               );
             } else {
-            session.rotating = true;
-            session.attached?.destroy();
-            session.attached = undefined;
-            for (const connection of relayConnections) connection.destroy();
-            await session.inputTail;
-            recoveryOutputHighWater = session.outputSequence;
-            session.discardStdoutUntilLf = !session.stdoutAtLineBoundary;
-            const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
-            const issuedAt = Date.now();
-            const values = {
-              targetId: nextAuthority.targetId,
-              routeIdentity: nextAuthority.routeIdentity,
-              recoveryIdentity: nextAuthority.recoveryIdentity,
-              spawnIdentity: nextAuthority.spawnIdentity,
-              runtimeGeneration: nextAuthority.runtimeGeneration,
-              compatibilityHash: nextAuthority.compatibilityHash,
-              epoch: session.authorityEpoch + 1,
-              issuedAt
-            };
-            const nextEnvelope = currentAuthority(session, values);
-            const nextCommittedAuthority = verification.source === "provisional"
-              ? currentAuthority(session)
-              : session.committedAuthority;
-            await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));
-            session.currentBearer = nextBearer;
-            session.currentNativeAuthReservationToken = nextNativeAuthReservationToken;
-            session.relayTarget = relayTarget;
-            session.authority = { ...nextAuthority, recovery: undefined };
-            session.authorityEpoch = values.epoch;
-            session.authorityIssuedAt = values.issuedAt;
-            session.committedAuthority = nextCommittedAuthority;
-            session.rotating = false;
+              session.rotating = true;
+              try {
+                session.attached?.destroy();
+                session.attached = undefined;
+                for (const connection of relayConnections) connection.destroy();
+                await session.inputTail;
+                const outputHighWater = session.outputSequence;
+                const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
+                const values = {
+                  targetId: nextAuthority.targetId,
+                  routeIdentity: nextAuthority.routeIdentity,
+                  recoveryIdentity: nextAuthority.recoveryIdentity,
+                  spawnIdentity: nextAuthority.spawnIdentity,
+                  runtimeGeneration: nextAuthority.runtimeGeneration,
+                  compatibilityHash: nextAuthority.compatibilityHash,
+                  epoch: session.authorityEpoch + 1,
+                  issuedAt: Date.now()
+                };
+                const nextEnvelope = currentAuthority(session, values);
+                const nextCommittedAuthority = verification.source === "provisional" ? currentAuthority(session) : session.committedAuthority;
+                await atomicJson(paths.metadataPath, ownerMetadata(session, nextEnvelope, nextCommittedAuthority));
+                recoveryOutputHighWater = outputHighWater;
+                session.discardStdoutUntilLf = !session.stdoutAtLineBoundary;
+                session.currentBearer = nextBearer;
+                session.currentNativeAuthReservationToken = nextNativeAuthReservationToken;
+                session.relayTarget = relayTarget;
+                session.authority = { ...nextAuthority, recovery: undefined };
+                session.authorityEpoch = values.epoch;
+                session.authorityIssuedAt = values.issuedAt;
+                session.committedAuthority = nextCommittedAuthority;
+              } finally {
+                session.rotating = false;
+              }
             }
           } else {
             const relayTarget = await prepareRelay(session, normalizeRelay(value.relay, session.runtimeRoot));
