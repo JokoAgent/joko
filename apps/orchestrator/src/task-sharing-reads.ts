@@ -34,8 +34,8 @@ export class TaskSharingReads {
         resumeCursor: toProtoEventCursor(base.globalCursor, this.generation(), Date.now()),
         sessions: [this.session(lease)], runs: base.runs.filter(row => isSharedRunVisible(store, sessionId, row.descriptor.id)).map(row => mapRun(store, row)),
         queueItems: base.queueItems.filter(row => isSharedQueueItemVisible(store, row)).map((row, index) => sharedTaskQueueItem(mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares))),
-        queueControls: [sharedTaskQueueControl(mapQueueControl(store, sessionId))],
-        interactions: base.interactions.filter(row => isSharedInteractionVisible(store, sessionId, row)).map(row => mapInteraction(store, row)),
+        queueControls: [sharedTaskQueueControl(mapQueueControl(store, sessionId, true))],
+        interactions: base.interactions.filter(row => isSharedInteractionVisible(store, lease.author, row)).map(row => mapInteraction(store, row)),
         artifacts: base.artifacts.filter(row => isSharedRunVisible(store, sessionId, row.runId)).map(toProtoArtifact),
         timeline: events.flatMap(event => { const projected = this.projectEvent(lease, event); return projected ? [projected] : []; }),
         backends: [{ ...toProtoBackend(backend), error: undefined }],
@@ -57,7 +57,7 @@ export class TaskSharingReads {
       : payload.type === "interaction_resolved" || payload.type === "interaction_dismissed" ? payload.interactionId : undefined;
     if (interactionId !== undefined) {
       const interaction = store.findInteraction(interactionId);
-      if (!interaction || !isSharedInteractionVisible(store, event.sessionId, interaction)) return undefined;
+      if (!interaction || !isSharedInteractionVisible(store, lease.author, interaction)) return undefined;
     }
     const projected = eventWithServiceCursor(event, this.dependencies, this.generation());
     projected.pi = undefined;
@@ -127,17 +127,19 @@ export class TaskSharingReads {
         exactSession(); const rows = store.getSessionSnapshot(sessionId).queueItems.filter(row => isSharedQueueItemVisible(store, row));
         output = paged(rows.map((row, index) => sharedTaskQueueItem(mapQueueItem(store, row, BigInt(index), this.dependencies.taskShares))).filter(row => request["state"] === undefined || row.state === request["state"]), page, "queueItems"); break;
       }
-      case contract.TaskShareMethod.GET_QUEUE_CONTROL: exactSession(); output = { queueControl: sharedTaskQueueControl(mapQueueControl(store, sessionId)) }; break;
+      case contract.TaskShareMethod.GET_QUEUE_CONTROL: exactSession(); output = { queueControl: sharedTaskQueueControl(mapQueueControl(store, sessionId, true)) }; break;
       case contract.TaskShareMethod.LIST_INTERACTIONS: {
-        exactSession(); const rows = store.getSessionSnapshot(sessionId).interactions.filter(row => isSharedInteractionVisible(store, sessionId, row));
+        exactSession(); const rows = store.getSessionSnapshot(sessionId).interactions.filter(row => isSharedInteractionVisible(store, lease.author, row));
         output = paged(rows.map(row => mapInteraction(store, row)), page, "interactions"); break;
       }
       case contract.TaskShareMethod.GET_INTERACTION: {
-        const item = store.findInteraction(String(request["interactionId"])); if (!item || !isSharedInteractionVisible(store, sessionId, item)) throw denied();
+        const item = store.findInteraction(String(request["interactionId"])); if (!item || !isSharedInteractionVisible(store, lease.author, item)) throw denied();
         output = { interaction: mapInteraction(store, item) }; break;
       }
       case contract.TaskShareMethod.GET_SESSION_STATISTICS:
-        exactSession(); output = { statistics: await sessionStatistics(this.dependencies, sessionId) }; break;
+        exactSession(); output = { statistics: await sessionStatistics(this.dependencies, sessionId, event =>
+          isSharedRunVisible(store, sessionId, event.runId) && (event.payload.type !== "message_complete"
+            || event.payload.partnerPrivateOrigin === undefined && !isInternalContinuation(event.payload))) }; break;
       case contract.TaskShareMethod.LIST_BACKGROUND_TASKS: {
         exactSession(); const rows = projectBackgroundTaskHistory(store.listSessionBackgroundTaskEvents(sessionId)
           .filter(event => isSharedRunVisible(store, sessionId, event.runId)));
@@ -189,10 +191,12 @@ export class TaskSharingReads {
       case contract.TaskShareMethod.GET_BACKGROUND_TASK_OUTPUT: {
         exactSession();
         const id = String(request["backgroundTaskId"] ?? "");
-        if (store.listSessionBackgroundTaskEvents(sessionId).some(event => event.payload.type === "background_task"
-          && event.payload.taskId === id && !isSharedRunVisible(store, sessionId, event.runId))) throw denied();
+        const visible = () => {
+          const observed = store.findSessionBackgroundTaskEvent(sessionId, id);
+          return observed !== undefined && isSharedRunVisible(store, sessionId, observed.runId);
+        };
         output = { output: await readTaskBackgroundOutput(this.dependencies.sessionHost, sessionId,
-          id, Number(request["maximumBytes"] || 16_384), () => lease.assertCurrent(), signal) };
+          id, Number(request["maximumBytes"] || 16_384), () => lease.assertCurrent(), signal, visible) };
         break;
       }
       case contract.TaskShareMethod.GET_OPERATION: {
@@ -204,10 +208,11 @@ export class TaskSharingReads {
         if (!operation) throw new ConnectError("The original shared-task admission is still awaiting confirmation.", Code.FailedPrecondition);
         const receipt = authors.receiptForMember(lease.proof, operationId);
         if (receipt?.status === "completed" && receipt.responseHex !== undefined) {
-          output = { operation: sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), operationId, lease).operation };
+          output = { operation: sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), operationId, lease, receipt.scopedQueueCount).operation };
           break;
         }
-        output = { operation: minimizeSharedTaskOperation(toProtoOperation(this.dependencies, operation, mutationFromRecord(store, operation), outcomeFromRecord(operation), Date.now()), lease) }; break;
+        output = { operation: minimizeSharedTaskOperation(toProtoOperation(this.dependencies, operation, mutationFromRecord(store, operation), outcomeFromRecord(operation), Date.now()), lease,
+          () => BigInt(store.countQueueItems({ sessionId, states: ["accepted"], publicTaskOnly: true }))) }; break;
       }
       case contract.TaskShareMethod.LIST_ARTIFACTS: {
         exactSession(); if (request["referenceTargetSessionId"] || request["referenceTargetGeneration"] !== undefined) throw denied();

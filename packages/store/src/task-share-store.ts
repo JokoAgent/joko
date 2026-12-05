@@ -30,6 +30,7 @@ export interface SharedTaskAuthor {
 export interface TaskShareActionReceipt {
   readonly format: 1; readonly operationId: string; readonly author: SharedTaskAuthor;
   readonly requestHash: string; readonly status: "admitted" | "completed" | "failed" | "unknown";
+  readonly scopedQueueCount?: true;
   readonly responseHex?: string; readonly errorCode?: string;
 }
 
@@ -174,7 +175,7 @@ export class TaskShareStore {
     return receipt;
   }
   settle(proof: TaskShareGuestProof, operationId: string, request: unknown, outcome: {
-    readonly status: "completed" | "failed" | "unknown"; readonly responseHex?: string; readonly errorCode?: string;
+    readonly status: "completed" | "failed" | "unknown"; readonly responseHex?: string; readonly errorCode?: string; readonly scopedQueueCount?: true;
   }): TaskShareActionReceipt {
     const receipt = this.receipt(proof, operationId, request);
     if (!receipt) throw new StoreError("The shared operation was not admitted.");

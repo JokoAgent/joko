@@ -49,7 +49,8 @@ export function createTaskSharingRuntime(
       assertCurrent();
       const response = () => toBinary(contract.SubmitOperationResponseSchema, create(contract.SubmitOperationResponseSchema, {
         operation: minimizeSharedTaskOperation(toProtoOperation(dependencies, store.getOperation(request.operationId), mutation,
-          outcomeFromRecord(store.getOperation(request.operationId)), Date.now()), lease)
+          outcomeFromRecord(store.getOperation(request.operationId)), Date.now()), lease,
+          () => BigInt(store.countQueueItems({ sessionId, states: ["accepted"], publicTaskOnly: true })))
       }));
       const transactional = (commit: (transaction: OperationalStore) => Outcome,
         afterCommit?: () => void): PreparedTaskShareOperation => ({ kind: "transactional",
@@ -158,15 +159,12 @@ export function createTaskSharingRuntime(
           if (!payload.value.resolution) throw denied();
           const decision = interactionDecisionSubmission(payload.value.resolution);
           const current = store.getInteraction(payload.value.interactionId);
-          if (!isSharedInteractionVisible(store, sessionId, current) || decision.kind !== "decision"
+          if (decision.kind !== "decision"
             || !(current.kind === "permission" && decision.value.kind === "permission"
               || current.kind === "question" && decision.value.kind === "question"
               || current.kind === "plan_review" && decision.value.kind === "plan_review")) throw denied();
           return transactional(() => {
-            const queue = current.runId === undefined ? undefined : store.findQueueItemByRunId(sessionId, current.runId, { includeCleared: true });
-            const original = queue && new TaskShareStore(store).getAuthorForOperation(queue.operationId);
-            if (original?.shareId !== lease.author.shareId || original.shareGeneration !== lease.author.shareGeneration
-              || original.memberId !== lease.author.memberId || original.memberGeneration !== lease.author.memberGeneration) throw denied();
+            if (!isSharedInteractionVisible(store, lease.author, current)) throw denied();
             host.resolveInteraction(current.id, Number(payload.value.interactionGeneration), decision.value,
               `operation:${request.operationId}`, request.operationId);
             return { accepted: true, resultCase: "interaction", entityId: current.id };

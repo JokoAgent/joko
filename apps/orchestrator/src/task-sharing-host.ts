@@ -200,7 +200,7 @@ export class TaskSharingHost {
       if (operation.kind === "transactional") {
         const response = operation.commit(this.options.store, lease.author);
         lease.assertCurrent();
-        this.shares.settle(lease.proof, request.operationId, requestBytes, { status: "completed", responseHex: Buffer.from(response).toString("hex") });
+        this.shares.settle(lease.proof, request.operationId, requestBytes, { status: "completed", responseHex: Buffer.from(response).toString("hex"), scopedQueueCount: true });
         return { response, afterCommit: operation.afterCommit };
       }
       return { effect: operation.execute };
@@ -212,7 +212,7 @@ export class TaskSharingHost {
       response = await prepared.effect!(lease.author, AbortSignal.any([signal, lease.signal]));
       this.options.store.transaction(() => {
         lease.assertCurrent(); this.shares.settle(lease.proof, request.operationId, requestBytes,
-          { status: "completed", responseHex: Buffer.from(response).toString("hex") });
+          { status: "completed", responseHex: Buffer.from(response).toString("hex"), scopedQueueCount: true });
       });
     } catch (error) {
       // An admitted native effect is never automatically replayed, including
@@ -248,8 +248,8 @@ export class TaskSharingHost {
         || !member || scope.memberGeneration < 1n || scope.memberGeneration > BigInt(member.memberGeneration)
         || member.credentialSha256Hex !== hash(secret)) throw denied("The original task leave belongs to another participant.");
       const operation = this.options.store.findOperation(input.operationId);
-      if (!operation) throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
-      if (operation.kind !== "task_share_leave" || operation.bodyHash !== operationBodyHash(scope)) throw denied("The original task leave belongs to another participant.");
+      if (operation?.kind !== "task_share_leave" || operation.bodyHash !== operationBodyHash(scope))
+        throw new ConnectError("No task leave was admitted with this identity.", Code.NotFound);
       if (operation.status !== "completed") throw new ConnectError("The original task leave is awaiting confirmation.", Code.FailedPrecondition);
       return true;
     });
@@ -307,7 +307,7 @@ export class TaskSharingHost {
             break;
           case contract.EntityKind.INTERACTION: {
             const item = this.options.store.findInteraction(entity.id);
-            permitted = item !== undefined && isSharedInteractionVisible(this.options.store, lease.scope.sessionId, item); break;
+            permitted = item !== undefined && isSharedInteractionVisible(this.options.store, lease.author, item); break;
           }
           case contract.EntityKind.BACKEND: permitted = this.options.store.getSession(lease.scope.sessionId).descriptor.backendId === entity.id; break;
         }
@@ -349,7 +349,7 @@ export class TaskSharingHost {
     }
     if (payload.case === "resolveInteraction") {
       const interaction = this.options.store.findInteraction(payload.value.interactionId);
-      if (!interaction || interaction.status !== "open" || !isSharedInteractionVisible(this.options.store, lease.scope.sessionId, interaction)) throw denied("This confirmation requires the task owner.");
+      if (!interaction || interaction.status !== "open" || !isSharedInteractionVisible(this.options.store, lease.author, interaction)) throw denied("This confirmation requires the task owner.");
     }
   }
 }
@@ -364,5 +364,5 @@ function safeGeneration(value: bigint): number {
 function denied(message: string): ConnectError { return new ConnectError(message, Code.PermissionDenied); }
 function replay(receipt: TaskShareActionReceipt, lease: TaskShareLease): Uint8Array {
   if (receipt.status !== "completed" || receipt.responseHex === undefined) throw new ConnectError("The original shared-task operation is awaiting confirmation; it will not be replayed.", Code.FailedPrecondition);
-  return toBinary(contract.SubmitOperationResponseSchema, sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), receipt.operationId, lease));
+  return toBinary(contract.SubmitOperationResponseSchema, sharedTaskOperationReceipt(Buffer.from(receipt.responseHex, "hex"), receipt.operationId, lease, receipt.scopedQueueCount));
 }

@@ -9014,10 +9014,10 @@ export function mapQueueItem(store: OperationalStore, item: QueueItemRecord, ord
   }, ordinal);
 }
 
-export function mapQueueControl(store: OperationalStore, sessionId: string): contract.QueueControl {
+export function mapQueueControl(store: OperationalStore, sessionId: string, publicTaskOnly = false): contract.QueueControl {
   const control = store.getQueueControl(sessionId);
   const session = store.getSession(sessionId);
-  const queued = store.countQueueItems({ sessionId, states: ["accepted"] });
+  const queued = store.countQueueItems({ sessionId, states: ["accepted"], publicTaskOnly });
   return toProtoQueueControl(control, session, queued);
 }
 
@@ -9067,8 +9067,15 @@ function visitSessionEvents(
   }
 }
 
-export async function sessionStatistics(dependencies: ConnectServiceDependencies, sessionId: string): Promise<contract.SessionStatistics> {
+export async function sessionStatistics(dependencies: ConnectServiceDependencies, sessionId: string,
+  visibleEvent?: (event: PersistedEvent) => boolean): Promise<contract.SessionStatistics> {
   dependencies.store.getSession(sessionId);
+  let branchCount = 0;
+  try {
+    branchCount = countTreeNodes((await dependencies.sessionHost.getTree(sessionId)).roots);
+  } catch {
+    branchCount = 0;
+  }
   const runtimeState = materializedSessionRuntimeState(dependencies.store.findSetting(
     "session",
     sessionId,
@@ -9077,28 +9084,23 @@ export async function sessionStatistics(dependencies: ConnectServiceDependencies
   let messageCount = 0n;
   let turnCount = 0n;
   let compactionCount = 0n;
+  let privateHistory = false;
   visitSessionEvents(dependencies.store, sessionId, (event) => {
+    if (visibleEvent && !visibleEvent(event)) { privateHistory = true; return; }
     if (event.payload.type === "message_complete" && !isInternalContinuation(event.payload)) {
       messageCount += 1n;
     }
     if (event.payload.type === "done") turnCount += 1n;
     if (event.payload.type === "compaction" && event.payload.state === "completed") compactionCount += 1n;
   });
-  let branchCount = 0;
-  try {
-    const tree = await dependencies.sessionHost.getTree(sessionId);
-    branchCount = countTreeNodes(tree.roots);
-  } catch {
-    branchCount = 0;
-  }
-  const activeDuration = dependencies.store.sumRunActiveDuration({ sessionId });
+  const activeDuration = dependencies.store.sumRunActiveDuration({ sessionId, publicTaskOnly: visibleEvent !== undefined });
   return create(contract.SessionStatisticsSchema, {
     sessionId,
     messageCount,
     turnCount,
-    branchCount: BigInt(branchCount),
+    branchCount: privateHistory ? 0n : BigInt(branchCount),
     compactionCount,
-    ...(runtimeState?.usage === undefined ? {} : {
+    ...(privateHistory || runtimeState?.usage === undefined ? {} : {
       usage: toProtoUsage(runtimeState.usage),
       context: toProtoContextUsage(runtimeState.usage, runtimeState.updatedAt)
     }),

@@ -1,5 +1,5 @@
 import { isInternalContinuation, type PromptInput } from "@joko/core";
-import type { InteractionRecord, OperationalStore, QueueItemRecord } from "@joko/store";
+import { TaskShareStore, type InteractionRecord, type OperationalStore, type QueueItemRecord, type SharedTaskAuthor } from "@joko/store";
 
 export function isSharedTaskInputAllowed(input: PromptInput): boolean {
   return input.mentions.length === 0 && !input.messageReferences?.length && input.replyQuote === undefined
@@ -19,7 +19,12 @@ export function isSharedRunVisible(store: OperationalStore, sessionId: string, r
   return item === undefined || isSharedQueueItemVisible(store, item);
 }
 
-export function isSharedInteractionVisible(store: OperationalStore, sessionId: string, interaction: InteractionRecord): boolean {
-  return interaction.sessionId === sessionId && isSharedRunVisible(store, sessionId, interaction.runId)
-    && (interaction.kind === "permission" || interaction.kind === "question" || interaction.kind === "plan_review");
+export function isSharedInteractionVisible(store: OperationalStore, member: SharedTaskAuthor, interaction: InteractionRecord): boolean {
+  if (interaction.sessionId !== member.sessionId || interaction.runId === undefined
+    || !["permission", "question", "plan_review"].includes(interaction.kind)) return false;
+  const queue = store.findQueueItemByRunId(member.sessionId, interaction.runId, { includeCleared: true });
+  if (!queue || !isSharedQueueItemVisible(store, queue)) return false;
+  const author = new TaskShareStore(store).getAuthorForOperation(queue.operationId);
+  return author?.sessionId === member.sessionId && author.shareId === member.shareId && author.shareGeneration === member.shareGeneration
+    && author.memberId === member.memberId && author.memberGeneration === member.memberGeneration;
 }

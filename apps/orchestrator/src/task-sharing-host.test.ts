@@ -60,15 +60,24 @@ it("invalidates an existing invitation and guest lease when its task is no longe
 
 it("omits private Partner messages from both guest events and the shared search index", async () => {
   const f = await fixture(), { lease } = f.member("a");
-  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const nativeOutput = vi.fn();
+  const reads = new TaskSharingReads({ store: f.store, sessionHost: { getTree: async () => ({ roots: [] }),
+    getBackgroundTaskOutput: nativeOutput } } as unknown as ConnectServiceDependencies, () => 3n);
   const partnerPrivateOrigin = { messageId: "private-message", threadId: "private-thread", senderPartnerId: "sender",
     recipientPartnerId: "recipient", senderDisplayName: "Sender" };
-  const append = (id: string, role: "user" | "assistant", text: string, privateMessage: boolean) => f.store.appendEvent({
-    id, sessionId: "session", targetId: "target", backendId: "backend", generation: 1, traceId: "message",
+  const append = (id: string, role: "user" | "assistant", text: string, privateMessage: boolean, runId?: string) => f.store.appendEvent({
+    id, sessionId: "session", targetId: "target", backendId: "backend", generation: 1, traceId: "message", runId,
     payload: { type: "message_complete", role, blocks: [{ kind: "text", text }], ...(privateMessage ? { partnerPrivateOrigin } : {}) }
   });
   expect(reads.projectEvent(lease, append("private-user", "user", "fixturetoken private input", true))).toBeUndefined();
   expect(reads.projectEvent(lease, append("private-assistant", "assistant", "fixturetoken private reply", true))).toBeUndefined();
+  f.store.runOperation({ id: "partner-input", kind: "service_send_input", body: { partnerPrivateOrigin } }, () => {
+    f.store.createRun({ id: "partner-turn", sessionId: "session", source: "user", state: "queued", createdAt: 1 });
+    f.store.createAttempt({ id: "partner-attempt", runId: "partner-turn", ordinal: 1, generation: 1, startedAt: 1 });
+    f.store.enqueueQueueItem({ id: "partner-queue", sessionId: "session", runId: "partner-turn", attemptId: "partner-attempt",
+      operationId: "partner-input", disposition: "prompt", body: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+  });
+  expect(reads.projectEvent(lease, append("untagged-reply", "assistant", "fixturetoken result", false, "partner-turn"))).toBeUndefined();
   const visible = append("public-assistant", "assistant", "fixturetoken public reply", false);
   expect(reads.projectEvent(lease, visible)).toBeDefined();
   const query = create(contract.SearchSessionMessagesRequestSchema, { scope: { case: "sessionId", value: "session" }, query: "fixturetoken" });
@@ -77,6 +86,21 @@ it("omits private Partner messages from both guest events and the shared search 
   const response = fromBinary(contract.SearchSessionMessagesResponseSchema, raw);
   expect(response.page?.totalSize).toBe(1n);
   expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
+  const stats = await reads.read(lease, contract.TaskShareMethod.GET_SESSION_STATISTICS, toBinary(contract.GetSessionStatisticsRequestSchema,
+    create(contract.GetSessionStatisticsRequestSchema, { sessionId: "session" })), signal());
+  expect(fromBinary(contract.GetSessionStatisticsResponseSchema, stats).statistics?.messageCount).toBe(1n);
+  expect(f.store.countQueueItems({ sessionId: "session", states: ["accepted"] })).toBe(1);
+  const queue = await reads.read(lease, contract.TaskShareMethod.GET_QUEUE_CONTROL, toBinary(contract.GetQueueControlRequestSchema,
+    create(contract.GetQueueControlRequestSchema, { sessionId: "session" })), signal());
+  expect(fromBinary(contract.GetQueueControlResponseSchema, queue).queueControl?.queuedItemCount).toBe(0n);
+  f.store.appendEvent({ id: "partner-background", sessionId: "session", targetId: "target", backendId: "backend", generation: 1,
+    runId: "partner-turn", traceId: "background", payload: { type: "background_task", taskId: "known", title: "Work", state: "running" } });
+  for (const id of ["known", "absent"]) {
+    const raw = await reads.read(lease, contract.TaskShareMethod.GET_BACKGROUND_TASK_OUTPUT, toBinary(contract.GetBackgroundTaskOutputRequestSchema,
+      create(contract.GetBackgroundTaskOutputRequestSchema, { sessionId: "session", backgroundTaskId: id })), signal());
+    expect(fromBinary(contract.GetBackgroundTaskOutputResponseSchema, raw).output?.state).toBe(contract.BackgroundTaskOutputState.UNAVAILABLE);
+  }
+  expect(nativeOutput).not.toHaveBeenCalled();
 });
 it("uses the current entrance for new invitations and preserves the exact original private operation reply", async () => {
   let origin = "http://127.0.0.1:4327";
@@ -250,10 +274,23 @@ it("projects historical v1 Session receipts on lookup and exact replay", async (
 });
 it("replays an answered question only for its original member, request and operation", async () => {
   const f = await fixture(), member = f.member("a"), other = f.member("b");
-  const question = f.store.openInteraction({ sessionId: "session", generation: 1, traceId: "ask", payload: {
+  f.store.runOperation({ id: "original-input", kind: "sendInput", body: {} }, () => {
+    f.store.createRun({ id: "turn", sessionId: "session", source: "user", state: "queued", createdAt: 1 });
+    f.store.createAttempt({ id: "attempt", runId: "turn", ordinal: 1, generation: 1, startedAt: 1 });
+    f.store.enqueueQueueItem({ id: "queued", sessionId: "session", runId: "turn", attemptId: "attempt", operationId: "original-input",
+      disposition: "prompt", body: { text: "Hello", images: [], files: [], mentions: [], disposition: "prompt" } });
+    f.host.shares.recordAuthor("original-input", member.lease.author);
+  });
+  const question = f.store.openInteraction({ sessionId: "session", runId: "turn", generation: 1, traceId: "ask", payload: {
     id: "question", kind: "question", title: "Confirmation", prompt: "Continue?",
     fields: [{ id: "answer", kind: "boolean", label: "Continue", required: true, defaultValue: false }]
   } });
+  const reads = new TaskSharingReads({ store: f.store } as ConnectServiceDependencies, () => 3n);
+  const lookup = (lease: typeof member.lease, interactionId: string) => reads.read(lease, contract.TaskShareMethod.GET_INTERACTION,
+    toBinary(contract.GetInteractionRequestSchema, create(contract.GetInteractionRequestSchema, { interactionId })), signal());
+  expect(fromBinary(contract.GetInteractionResponseSchema, await lookup(member.lease, question.id)).interaction?.interactionId).toBe(question.id);
+  await expect(lookup(other.lease, question.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+  await expect(lookup(other.lease, "absent")).rejects.toMatchObject({ code: Code.PermissionDenied });
   const answer = (operationId: string, value: boolean) => toBinary(contract.SubmitOperationRequestSchema,
     create(contract.SubmitOperationRequestSchema, { operationId, mutation: { payload: { case: "resolveInteraction", value: {
       interactionId: question.id, interactionGeneration: 1n, resolution: { decision: { case: "question", value: {
@@ -411,5 +448,5 @@ it("lets only the original retired member verify its exact Leave receipt without
   expect(() => f.host.lookupLeave(`TaskShareGuest ${other.secret}`, input)).toThrow(/another participant/);
   expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, scope: create(contract.TaskShareScopeSchema, {
     ...input.scope, memberGeneration: input.scope.memberGeneration + 1n }) })).toThrow(/another participant/);
-  expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/another participant/);
+  expect(() => f.host.lookupLeave(`TaskShareGuest ${member.secret}`, { ...input, operationId: "create" })).toThrow(/No task leave was admitted/);
 });

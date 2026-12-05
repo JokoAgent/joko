@@ -2594,6 +2594,13 @@ describe("SessionHost", () => {
     const sessionId = (await f.host.createSession({ operationId: "shared-model-scope", connection: f.connection,
       targetId: "target-one", title: "Shared", providerId: allowed.providerId, modelId: allowed.modelId, effort: "medium",
       fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
+    expect(f.host.canShareSession(sessionId)).toBe(true);
+    const backend = f.store.getBackend(adapter.id).descriptor;
+    f.store.upsertBackend({ ...backend, adapterKind: "plugin-acp" });
+    expect(f.host.canShareSession(sessionId)).toBe(false);
+    f.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
+    expect(f.host.canShareSession(sessionId)).toBe(false);
+    f.store.upsertBackend(backend);
     expect(f.host.sharedTaskModelOptions(f.store.getSession(sessionId)).map(model => model.providerId)).toEqual(["provider-a"]);
     const commit = vi.fn(), select = (providerId: string) => f.host.applyAuthorizedSessionModel({ sessionId, providerId,
       modelId: allowed.modelId, fastMode: false, assertCurrent: () => undefined, commit });

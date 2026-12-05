@@ -30,23 +30,29 @@ export function sharedTaskQueueControl(control: contract.QueueControl): contract
   return create(contract.QueueControlSchema, { ...control, pausedBy: undefined });
 }
 
-export function minimizeSharedTaskOperation(operation: contract.Operation, lease: TaskShareLease): contract.Operation {
+export function minimizeSharedTaskOperation(operation: contract.Operation, lease: TaskShareLease,
+  publicQueueCount?: (control: contract.QueueControl) => bigint): contract.Operation {
   const payload = operation.result?.payload;
   if (!payload?.case) return operation;
   if ("sessionId" in payload.value && payload.value.sessionId !== lease.scope.sessionId) throw outsideTask();
   switch (payload.case) {
     case "session": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: minimizeSharedTaskSession(payload.value, lease) } }) };
-    case "queueControl": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: sharedTaskQueueControl(payload.value) } }) };
+    case "queueControl": {
+      const control = sharedTaskQueueControl(payload.value);
+      control.queuedItemCount = publicQueueCount?.(control) ?? 0n;
+      return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: control } }) };
+    }
     case "queueItem": return { ...operation, result: create(contract.OperationResultSchema, { payload: { case: payload.case, value: sharedTaskQueueItem(payload.value) } }) };
     case "acknowledgement": case "run": case "interaction": return operation;
     default: throw outsideTask();
   }
 }
 
-export function sharedTaskOperationReceipt(bytes: Uint8Array, operationId: string, lease: TaskShareLease): contract.SubmitOperationResponse {
+export function sharedTaskOperationReceipt(bytes: Uint8Array, operationId: string, lease: TaskShareLease, scopedQueueCount?: true): contract.SubmitOperationResponse {
   const { operation } = fromBinary(contract.SubmitOperationResponseSchema, bytes);
   if (!operation || operation.operationId !== operationId) throw new ConnectError("The shared task receipt is invalid.", Code.DataLoss);
-  return create(contract.SubmitOperationResponseSchema, { operation: minimizeSharedTaskOperation(operation, lease) });
+  return create(contract.SubmitOperationResponseSchema, { operation: minimizeSharedTaskOperation(operation, lease,
+    scopedQueueCount ? control => control.queuedItemCount : undefined) });
 }
 
 function outsideTask(): ConnectError { return new ConnectError("The requested data is outside this shared task.", Code.PermissionDenied); }
