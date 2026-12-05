@@ -180,7 +180,6 @@ export function homeSuggestionPromptKey(
 }
 
 export function isHomeSuggestionsHidden(): boolean {
-  if (typeof localStorage === "undefined") return false;
   try {
     return localStorage.getItem(HOME_SUGGESTIONS_HIDDEN_KEY) === "1";
   } catch {
@@ -189,7 +188,6 @@ export function isHomeSuggestionsHidden(): boolean {
 }
 
 export function setHomeSuggestionsHidden(hidden: boolean): void {
-  if (typeof localStorage === "undefined") return;
   try {
     if (hidden) localStorage.setItem(HOME_SUGGESTIONS_HIDDEN_KEY, "1");
     else localStorage.removeItem(HOME_SUGGESTIONS_HIDDEN_KEY);

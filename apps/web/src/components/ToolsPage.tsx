@@ -183,20 +183,8 @@ function TabButton({ id, current, onClick, children }: { readonly id: ToolsTab; 
 function BrowserTools({ controller, browsers, browserSettings, sessions, commentTargets, locale, t, runAction }: { readonly controller: AppController; readonly browsers: readonly BrowserView[]; readonly browserSettings: readonly BrowserSettingsView[]; readonly sessions: readonly SessionView[]; readonly commentTargets: readonly BrowserCommentDraftTarget[]; readonly locale: string; readonly t: Translator; readonly runAction: RunAction }): JSX.Element {
   const [selected, setSelected] = useState<BrowserPageSelection>();
   const [captured, setCaptured] = useState<Readonly<Record<string, string>>>({});
-  const capturedRef = useRef(captured);
-  const controllerRef = useRef(controller);
-  capturedRef.current = captured;
-  controllerRef.current = controller;
-  useEffect(() => () => {
-    for (const blobId of Object.values(capturedRef.current)) controllerRef.current.releaseArtifactUrl(blobId);
-  }, []);
   const storeCapture = (browserId: string, pageId: string, blobId: string): void => {
-    setCaptured((current) => {
-      const key = browserPageKey(browserId, pageId);
-      const previous = current[key];
-      if (previous !== undefined && previous !== blobId) controller.releaseArtifactUrl(previous);
-      return { ...current, [key]: blobId };
-    });
+    setCaptured(current => ({ ...current, [browserPageKey(browserId, pageId)]: blobId }));
   };
   const capture = (browserId: string, pageId: string): void => {
     runAction(`browser-capture:${browserPageKey(browserId, pageId)}`, async () => {
@@ -443,15 +431,13 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     if (commentEpochRef.current !== expectedEpoch) return "aborted";
     const freshBlobId = await controller.captureBrowserScreenshot(browser.id, page.id, false);
     let screenshot: File;
-    let retainedCapture = false;
+    const lease = await controller.acquireArtifactUrl(freshBlobId);
     try {
-      screenshot = await annotateBrowserScreenshotUrl(await controller.getArtifactUrl(freshBlobId), placements);
+      if (commentEpochRef.current !== expectedEpoch) return "aborted";
+      screenshot = await annotateBrowserScreenshotUrl(lease.url, placements);
       if (commentEpochRef.current !== expectedEpoch) return "aborted";
       onStoreCapture(browser.id, page.id, freshBlobId);
-      retainedCapture = true;
-    } finally {
-      if (!retainedCapture) controller.releaseArtifactUrl(freshBlobId);
-    }
+    } finally { lease.release(); }
     if (commentEpochRef.current !== expectedEpoch) return "aborted";
     const item: BrowserCommentDraftItem = {
       id: randomUuid(),
@@ -665,7 +651,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
     onCancel={abandonPreparedBrowserComment}
     onPreview={previewBrowserCommentDesign}
     onReset={() => undefined}
-  />} getUrl={controller.getArtifactUrl} t={t} runAction={runAction} onCommentTarget={prepareBrowserComment} onCommentExit={exitBrowserCommentMode} onAction={async (action) => {
+  />} getUrl={controller.acquireArtifactUrl} t={t} runAction={runAction} onCommentTarget={prepareBrowserComment} onCommentExit={exitBrowserCommentMode} onAction={async (action) => {
     await onAction(browser.id, page.id, action);
     if (!commentMode || action.kind !== "scroll") return;
     const placements = await controller.updateBrowserCommentDesign(browser.id, page.id, {
@@ -710,7 +696,7 @@ export function BrowserCanvas({ browser, page, allowUploads, screenshotBlobId, t
   </div></div>;
 }
 
-function RemoteBrowserCanvas({ browserId, blobId, page, enabled, commentMode, commentTarget, commentMarker, commentPlacements, overlay, getUrl, t, runAction, onCommentTarget, onCommentExit, onAction }: { readonly browserId: string; readonly blobId: string; readonly page: BrowserPageView; readonly enabled: boolean; readonly commentMode: boolean; readonly commentTarget?: BrowserCommentTargetView; readonly commentMarker?: number; readonly commentPlacements: readonly BrowserCommentPlacementView[]; readonly overlay?: ReactNode; readonly getUrl: (blobId: string) => Promise<string>; readonly t: Translator; readonly runAction: RunAction; readonly onCommentTarget: (target: BrowserCommentTargetView, immediate: boolean) => void; readonly onCommentExit: () => void; readonly onAction: (action: BrowserTakeoverActionView) => Promise<void> }): JSX.Element {
+function RemoteBrowserCanvas({ browserId, blobId, page, enabled, commentMode, commentTarget, commentMarker, commentPlacements, overlay, getUrl, t, runAction, onCommentTarget, onCommentExit, onAction }: { readonly browserId: string; readonly blobId: string; readonly page: BrowserPageView; readonly enabled: boolean; readonly commentMode: boolean; readonly commentTarget?: BrowserCommentTargetView; readonly commentMarker?: number; readonly commentPlacements: readonly BrowserCommentPlacementView[]; readonly overlay?: ReactNode; readonly getUrl: AppController["acquireArtifactUrl"]; readonly t: Translator; readonly runAction: RunAction; readonly onCommentTarget: (target: BrowserCommentTargetView, immediate: boolean) => void; readonly onCommentExit: () => void; readonly onAction: (action: BrowserTakeoverActionView) => Promise<void> }): JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pointerStartRef = useRef<{ readonly pointerId: number; readonly x: number; readonly y: number; readonly button: "primary" | "middle" | "secondary"; readonly clickCount: 1 | 2 } | undefined>(undefined);
   const commentStartRef = useRef<{ readonly pointerId: number; readonly x: number; readonly y: number; readonly region: boolean; readonly immediate: boolean } | undefined>(undefined);
@@ -727,10 +713,15 @@ function RemoteBrowserCanvas({ browserId, blobId, page, enabled, commentMode, co
   }, []);
   useEffect(() => {
     let current = true;
+    let release: (() => void) | undefined;
     setSource(undefined);
     setFailed(false);
-    void getUrl(blobId).then((url) => { if (current) setSource(url); }).catch(() => { if (current) setFailed(true); });
-    return () => { current = false; };
+    void getUrl(blobId).then(lease => {
+      if (!current) { lease.release(); return; }
+      release = () => lease.release();
+      setSource(lease.url);
+    }).catch(() => { if (current) setFailed(true); });
+    return () => { current = false; release?.(); };
   }, [blobId, getUrl]);
   useEffect(() => {
     if (source === undefined) return;

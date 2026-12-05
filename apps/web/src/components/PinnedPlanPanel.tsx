@@ -84,7 +84,13 @@ function PinnedPlanCard({ projection, animated, t, onDismiss }: {
   const position = pinnedPlanStepPosition(projection.steps);
 
   useEffect(() => {
-    if (revealed) setRenderFlyout(true);
+    if (revealed) { setRenderFlyout(true); return; }
+    const motion = rootRef.current?.ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)");
+    if (!motion) return;
+    const finish = () => { if (motion.matches) setRenderFlyout(false); };
+    finish();
+    motion.addEventListener?.("change", finish);
+    return () => motion.removeEventListener?.("change", finish);
   }, [revealed]);
 
   useEffect(() => {

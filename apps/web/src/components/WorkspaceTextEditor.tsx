@@ -582,7 +582,15 @@ const workspaceEditorBaseTheme = {
   },
   "&.cm-focused": { outline: "1px solid var(--accent-edge)", outlineOffset: "-1px" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
+  ".cm-selectionLayer .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--accent) 18%, transparent)" },
   "&.cm-focused .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)" },
+  ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)" },
+  ".cm-dropCursor": { borderLeftColor: "var(--accent)" },
+  ".cm-panels, .cm-panel": { backgroundColor: "var(--surface-raised)", color: "var(--text)", borderColor: "var(--line)" },
+  ".cm-panel .cm-textfield, .cm-panel .cm-button": {
+    color: "var(--text)", background: "var(--surface)", borderColor: "var(--line)"
+  },
+  ".cm-panel .cm-textfield:focus-visible, .cm-panel .cm-button:focus-visible": { outlineColor: "var(--accent-edge)" },
   ".cm-foldPlaceholder": {
     color: "var(--text-soft)",
     backgroundColor: "var(--surface-hover)",

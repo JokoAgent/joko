@@ -2153,6 +2153,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
     const restoreRejectedDraft = async (): Promise<void> => {
       const ownsLiveComposer = operationGuardRef.current === sourceGuard && sourceGuard.ownsActivation(clearedOwner) && sourceEpoch !== undefined && sendEpochRef.current === sourceEpoch;
+      if (!ownsLiveComposer) {
+        revokeAttachments(sourceAttachments);
+        revokeBrowserCommentPreviews(sourceBrowserComments);
+      }
       const current: ComposerDraft = ownsLiveComposer
         ? {
             text: textRef.current,

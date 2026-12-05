@@ -152,6 +152,7 @@ export function ModelPicker({
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
   const feedbackTimerRef = useRef<number | undefined>(undefined);
+  const pendingFocusRef = useRef<(() => void) | undefined>(undefined);
   const listboxId = useId();
   const layout = useModelPickerLayout();
   const preferences = useModelPickerOwnerPreferences(ownerId);
@@ -202,10 +203,10 @@ export function ModelPicker({
   );
 
   useEffect(() => {
-    if (seedDefault === undefined || favoritesSeeded || favoriteBusy) return;
+    if (seedDefault === undefined || favoritesSeeded || favoriteBusy || favoriteError) return;
     const model = modelsByKey.get(modelKey(seedDefault));
     if (model === undefined || !model.available) return;
-    const item = favoriteItem(model, seedDefault.effort, resolveModelSpeed(model, seedDefault.fastMode, fastEnabled));
+    const item = favoriteItem(model, effortEnabled ? seedDefault.effort : undefined, resolveModelSpeed(model, seedDefault.fastMode, fastEnabled));
     if (remoteFavorites) {
       const attempt = JSON.stringify([
         ownerId ?? "",
@@ -228,7 +229,7 @@ export function ModelPicker({
       ...(!effortEnabled || seedDefault.effort === undefined ? {} : { effort: seedDefault.effort }),
       ...(item.fast ? { fast: item.fast } : {})
     });
-  }, [favoriteBusy, favoritesSeeded, modelsByKey, ownerId, remoteFavorites, seedDefault]);
+  }, [effortEnabled, fastEnabled, favoriteBusy, favoriteError, favoritesSeeded, favoriteSettings?.revision, modelsByKey, ownerId, remoteFavorites, seedDefault]);
 
   const favoriteRows = useMemo(() => favorites.flatMap((favorite): PickerRow[] => {
     const model = modelsByKey.get(modelKey(favorite));
@@ -247,7 +248,7 @@ export function ModelPicker({
       ...(effort === undefined ? {} : { effort }),
       fastMode: resolveModelSpeed(model, favorite.fast, fastEnabled)
     }];
-  }), [favorites, modelsByKey, preferences]);
+  }), [effortEnabled, fastEnabled, favorites, modelsByKey, preferences]);
 
   const regularRows = useMemo(() => orderedVisibleModels.map((model): PickerRow => {
     const key = `model:${modelKey(model)}`;
@@ -330,13 +331,31 @@ export function ModelPicker({
       : { ...morphStyle, top: rect.bottom + 8 });
   }, [layout]);
 
+  const cancelFocus = useCallback(() => {
+    pendingFocusRef.current?.();
+    pendingFocusRef.current = undefined;
+  }, []);
+  const queueFocus = useCallback((focus: () => void, frame = false) => {
+    cancelFocus();
+    const owner = triggerRef.current?.ownerDocument.defaultView;
+    if (!owner) return;
+    const apply = () => { pendingFocusRef.current = undefined; focus(); };
+    if (frame) {
+      const id = owner.requestAnimationFrame(apply);
+      pendingFocusRef.current = () => owner.cancelAnimationFrame(id);
+    } else {
+      const id = owner.setTimeout(apply, 0);
+      pendingFocusRef.current = () => owner.clearTimeout(id);
+    }
+  }, [cancelFocus]);
   const close = useCallback((restoreFocus = true): void => {
+    cancelFocus();
     setOpen(false);
     setQuery("");
     setConfigRowKey(undefined);
     setActiveRowKey(undefined);
-    if (restoreFocus && !useMorphPopover) window.setTimeout(() => triggerRef.current?.focus(), 0);
-  }, [useMorphPopover]);
+    if (restoreFocus && !useMorphPopover) queueFocus(() => { if (triggerRef.current?.isConnected) triggerRef.current.focus(); });
+  }, [cancelFocus, queueFocus, useMorphPopover]);
 
   const closeAfterSelection = (): void => {
     if (onSelectionFocus === undefined) {
@@ -353,9 +372,9 @@ export function ModelPicker({
     };
     const restoreFocus = canRestoreFocus();
     close(false);
-    if (restoreFocus) trigger?.ownerDocument.defaultView?.requestAnimationFrame(() => {
+    if (restoreFocus) queueFocus(() => {
       if (canRestoreFocus()) onSelectionFocus(canRestoreFocus);
-    });
+    }, true);
   };
 
   useLayoutEffect(() => {
@@ -375,7 +394,7 @@ export function ModelPicker({
     const first = filteredRows.find((row) => isSelectedRow(row, value)) ?? filteredRows[0];
     setActiveRowKey(first?.key);
     if (useMorphPopover) return;
-    window.setTimeout(() => searchRef.current?.focus(), 0);
+    queueFocus(() => { if (searchRef.current?.isConnected) searchRef.current.focus(); });
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (!(target instanceof Node) || triggerRef.current?.contains(target) || panelRef.current?.contains(target) || configFlyoutRef.current?.contains(target)) return;
@@ -383,11 +402,12 @@ export function ModelPicker({
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open, useMorphPopover]);
+  }, [close, open, queueFocus, useMorphPopover]);
 
   useEffect(() => () => {
     if (feedbackTimerRef.current !== undefined) window.clearTimeout(feedbackTimerRef.current);
-  }, []);
+    cancelFocus();
+  }, [cancelFocus]);
 
   useEffect(() => {
     favoriteFlightRef.current += 1;
@@ -441,7 +461,8 @@ export function ModelPicker({
       if (remoteFavorites) {
         void mutateRemoteFavorite({
           kind: "replace",
-          item: favoriteItem(row.model, effort, fastMode, row.favorite.uid)
+          item: favoriteItem(row.model, effortEnabled ? effort : row.favorite.effort,
+            fastEnabled ? fastMode : row.favorite.fast ?? false, row.favorite.uid)
         });
       } else {
         updateModelFavorite(ownerId, row.favorite.uid, {
@@ -515,7 +536,10 @@ export function ModelPicker({
     try {
       await onMutateFavorite(change, favoriteSettings.revision);
     } catch {
-      if (favoriteFlightRef.current === token && favoriteOwnerRef.current === owner) setFavoriteError(true);
+      if (favoriteFlightRef.current === token && favoriteOwnerRef.current === owner) {
+        if (change.kind === "seed") favoriteSeedAttemptRef.current = undefined;
+        setFavoriteError(true);
+      }
     } finally {
       if (favoriteFlightRef.current === token && favoriteOwnerRef.current === owner) setFavoriteBusy(false);
     }
@@ -532,11 +556,11 @@ export function ModelPicker({
     if (event.key === "ArrowLeft" && activeRowKey !== undefined) {
       event.preventDefault();
       const row = rowsByKey.get(activeRowKey);
-      if (row !== undefined && (effortEnabled && row.model.efforts.length > 0 || fastEnabled && row.model.supportsFast)) {
+      if (row !== undefined && (effortEnabled && row.model.efforts.length > 0 || fastEnabled && (row.model.supportsFast || row.model.supportsUltrafast))) {
         setConfigRowKey(activeRowKey);
-        window.requestAnimationFrame(() => configFlyoutRef.current
+        queueFocus(() => configFlyoutRef.current
           ?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)")
-          ?.focus());
+          ?.focus(), true);
       }
       return;
     }
@@ -691,8 +715,11 @@ export function ModelPicker({
       disabled={disabled}
       onMouseDown={useMorphPopover && onSelectionFocus !== undefined ? (event) => event.preventDefault() : undefined}
       onClick={() => {
-        if (!open) void onOpen?.();
-        setOpen((current) => !current);
+        if (open) { close(false); return; }
+        cancelFocus();
+        if (!favoritesSeeded && favoriteError) setFavoriteError(false);
+        void onOpen?.();
+        setOpen(true);
       }}
     >
       <span className="model-picker-trigger__mark">{providerMark(selectedModel?.providerName ?? "", selectedModel?.providerId ?? value?.providerId ?? "")}</span>
@@ -831,7 +858,7 @@ function ModelRows({
           disabledReason={!row.model.available ? t("common.unavailable") : favoriteActionsDisabled ? t("common.working") : undefined}
           onClick={(event) => onToggleFavorite(event, row)}
         ><Star aria-hidden="true" fill={row.favorite !== undefined || justFavoritedKey === row.key ? "currentColor" : "none"} /></IconButton>
-        {(effortEnabled && row.model.efforts.length > 0 || fastEnabled && row.model.supportsFast) && <IconButton
+        {(effortEnabled && row.model.efforts.length > 0 || fastEnabled && (row.model.supportsFast || row.model.supportsUltrafast)) && <IconButton
           className="model-picker__configure"
           disabled={!row.model.available}
           label={t("modelPicker.configure")}

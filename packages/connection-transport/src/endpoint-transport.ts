@@ -216,6 +216,23 @@ export function selectEndpointTransport(origin: string, publicKey: string, kind:
   selected.set(owner, kind);
 }
 
+export function retireEndpointTransport(origin: string, publicKey: string): void {
+  const owner = ownerKey(origin, publicKey);
+  const currentIroh = transports.get(`${owner}:iroh`);
+  const generated = generatedIrohClients.get(owner);
+  const clientIds = new Set([currentIroh?.kind === "iroh" ? currentIroh.clientEndpointId : undefined, generated?.publicKey]);
+  for (const key of transports.keys()) if (key.startsWith(`${owner}:`)) transports.delete(key);
+  selected.delete(owner);
+  generatedIrohClients.delete(owner);
+  generatedTailcatClients.delete(owner);
+  for (const id of clientIds) {
+    if (!id) continue;
+    const shared = [...transports.entries()].some(([key, transport]) => key.endsWith(`,${JSON.stringify(normalizeEndpointPublicKey(publicKey))}]:iroh`)
+      && transport.kind === "iroh" && transport.clientEndpointId === id);
+    if (!shared) irohClientKeys.delete(irohClientKey(publicKey, id));
+  }
+}
+
 export function trustedEndpointTransportKind(origin: string, publicKey: string): EndpointTransportKind {
   return selected.get(ownerKey(origin, publicKey)) ?? 'https';
 }

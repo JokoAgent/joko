@@ -257,6 +257,10 @@ export function MessagingSettings({ controller, snapshot, t }: {
         if (candidate.generation !== connection.generation) throw new Error(t("messaging.connectionChanged"));
         if (candidate.ownerProviderUserId === ownerAddress
           && JSON.stringify(candidate.imessageConfiguration) === JSON.stringify(configuration)) return candidate;
+        if (candidate.ownerProviderUserId !== connection.ownerProviderUserId
+          || JSON.stringify(candidate.imessageConfiguration) !== JSON.stringify(connection.imessageConfiguration)) {
+          throw new Error(t("messaging.connectionChanged"));
+        }
         return updateIMessage(candidate.id, candidate.revision, candidate.generation, ownerAddress, configuration);
       };
       try {
@@ -833,7 +837,7 @@ export function MessagingSettings({ controller, snapshot, t }: {
     {dialog?.kind === "configuration" && connectionForDialog?.imessageConfiguration !== undefined && updateIMessage !== undefined
       && <IMessageConfigurationDialog connection={connectionForDialog} busy={busy === `configuration:${connectionForDialog.id}`}
         t={t} onClose={() => setDialog(undefined)}
-        onSubmit={(ownerAddress, configuration) => { void saveIMessageConfiguration(ownerAddress, configuration, connectionForDialog); }}
+        onSubmit={(ownerAddress, configuration) => { void saveIMessageConfiguration(ownerAddress, configuration, dialog.baseline); }}
       />}
     {connectionForDialog !== undefined && connectionForDialog.channel === "wechat" && dialog?.kind === "wechatAuthorization" && dialog.ownerKey === weChatOwner && <WeChatAuthorizationDialog
       key={JSON.stringify([weChatOwner, connectionForDialog.id])}
@@ -1645,7 +1649,8 @@ function MessagingRouteDialog({ open, connectionId, existing, fallback, snapshot
     readonly planMode: boolean;
   }) => void;
 }): JSX.Element {
-  const basis = existing ?? fallback;
+  const [basis] = useState(() => existing ?? fallback);
+  const [baselineRevision] = useState(() => existing?.revision);
   const availableTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
   const initialTarget = basis?.targetId ?? availableTargets[0]?.id ?? "";
   const [targetId, setTargetId] = useState(initialTarget);
@@ -1654,16 +1659,6 @@ function MessagingRouteDialog({ open, connectionId, existing, fallback, snapshot
   const [fastMode, setFastMode] = useState(basis?.fastMode ?? false);
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(basis?.permissionMode ?? "ask");
   const [planMode, setPlanMode] = useState(basis?.planMode ?? false);
-  useEffect(() => {
-    if (!open) return;
-    const next = existing ?? fallback;
-    setTargetId(next?.targetId ?? availableTargets[0]?.id ?? "");
-    setModelKey(modelSelectionKey(next?.providerId, next?.modelId));
-    setEffort(next?.effort ?? "");
-    setFastMode(next?.fastMode ?? false);
-    setPermissionMode(next?.permissionMode ?? "ask");
-    setPlanMode(next?.planMode ?? false);
-  }, [availableTargets, existing, fallback, open]);
   const target = availableTargets.find((value) => value.id === targetId);
   const models = snapshot.models.filter((model) => model.backendId === target?.backendId && model.available && model.routingEnabled !== false);
   const model = models.find((value) => modelSelectionKey(value.providerId, value.modelId) === modelKey);
@@ -1672,7 +1667,7 @@ function MessagingRouteDialog({ open, connectionId, existing, fallback, snapshot
     if (target === undefined) return;
     onSubmit({
       ...(connectionId === undefined ? {} : { connectionId }),
-      ...(existing === undefined ? {} : { expectedRevision: existing.revision }),
+      expectedRevision: baselineRevision ?? 0n,
       targetId: target.id,
       ...(model === undefined ? {} : { providerId: model.providerId, modelId: model.modelId }),
       ...(model === undefined || effort === "" ? {} : { effort }),

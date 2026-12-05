@@ -561,7 +561,8 @@ function notify(): void {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("storage", (event) => {
-    if (event.storageArea !== null && event.storageArea !== window.localStorage) return;
+    try { if (event.storageArea !== null && event.storageArea !== window.localStorage) return; }
+    catch { return; }
     if (event.key === LAYOUT_STORAGE_KEY) {
       layoutMemory = event.newValue === "classic" || event.newValue === "badge" ? event.newValue : "original";
       notify();

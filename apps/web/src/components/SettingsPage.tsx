@@ -2020,10 +2020,17 @@ function AboutSettings({ controller, snapshot, t }: { readonly controller?: AppC
   </>;
 }
 
-export function TaskHistoryMaintenanceCard({ controller, t }: {
+type TaskHistoryMaintenanceCardProps = {
   readonly controller: AppController;
   readonly t: Translator;
-}): JSX.Element {
+};
+
+export function TaskHistoryMaintenanceCard(props: TaskHistoryMaintenanceCardProps): JSX.Element {
+  const { activeProfile, connectionGeneration } = props.controller.state;
+  return <TaskHistoryMaintenanceForConnection key={JSON.stringify([activeProfile?.id, connectionGeneration])} {...props} />;
+}
+
+function TaskHistoryMaintenanceForConnection({ controller, t }: TaskHistoryMaintenanceCardProps): JSX.Element {
   const [support, setSupport] = useState<TaskHistoryMaintenanceSupportView>();
   const [retention, setRetention] = useState<TaskHistoryRetentionView>("7-days");
   const [includeActiveTasks, setIncludeActiveTasks] = useState(false);
@@ -2050,7 +2057,7 @@ export function TaskHistoryMaintenanceCard({ controller, t }: {
     return () => { mounted = false; };
   }, [t]);
 
-  useEffect(() => () => { progressGenerationRef.current += 1; }, []);
+  useLayoutEffect(() => () => { progressGenerationRef.current += 1; }, []);
 
   useEffect(() => {
     if (scan === undefined || phase !== "report") return;
@@ -2078,10 +2085,13 @@ export function TaskHistoryMaintenanceCard({ controller, t }: {
     setProgress(undefined);
     setScan(undefined);
     setPhase("scanning");
+    const generation = ++progressGenerationRef.current;
     void controllerRef.current.scanTaskHistory(retention, includeActiveTasks).then((next) => {
+      if (generation !== progressGenerationRef.current) return;
       setScan(next);
       setPhase("report");
     }).catch(() => {
+      if (generation !== progressGenerationRef.current) return;
       setPhase("idle");
       setError(t("settings.taskHistoryScanFailed"));
     });
@@ -2131,13 +2141,15 @@ export function TaskHistoryMaintenanceCard({ controller, t }: {
 
   const cancelCleanup = (): void => {
     if (progress?.status !== "running" || !progress.cancellable) return;
+    const generation = progressGenerationRef.current;
     void controllerRef.current.cancelTaskHistoryCleanup(progress.maintenanceId).then((next) => {
+      if (generation !== progressGenerationRef.current) return;
       setProgress(next);
       if (next.status !== "running") {
         progressGenerationRef.current += 1;
         finishCleanupProgress(next);
       }
-    }).catch(() => setError(t("settings.taskHistoryCancelFailed")));
+    }).catch(() => { if (generation === progressGenerationRef.current) setError(t("settings.taskHistoryCancelFailed")); });
   };
 
   const supported = support?.supported === true;
@@ -3396,6 +3408,9 @@ function ThemeButton({ value, current, label, icon, disabled, onChange, onKeyDow
 
 function ConnectionSettings({ controller, snapshot, locale, t, runAction, showHeading = true }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly locale: string; readonly t: Translator; readonly runAction: RunAction; readonly showHeading?: boolean }): JSX.Element {
   const activeProfile = controller.state.activeProfile;
+  const owner = authenticatedConnectionKey(controller.state);
+  const [removal, setRemoval] = useState<{ kind: "forget" | "revoke"; id: string; name: string; owner: string | undefined }>();
+  const confirmedTarget = removal?.owner === owner ? removal : undefined;
   const activeConnections = activeRemoteConnections(snapshot.remoteConnections);
   const remoteConnections = logoutEligibleRemoteConnections(activeConnections, activeProfile?.id);
   const automaticTarget = controller.state.preferences.automaticConnectionTarget;
@@ -3432,16 +3447,26 @@ function ConnectionSettings({ controller, snapshot, locale, t, runAction, showHe
     <DesktopLocalAgentSettings t={t} />
     <ProviderGroupOwnerSettings controller={controller} t={t} />
     <h3 className="settings-subheading">{t("settings.savedClient")}</h3>
-    <section className="settings-card settings-list">{controller.state.profiles.map((profile) => <article key={profile.id}><div><StatusDot state={activeProfile?.id === profile.id ? controller.state.connectionState : "muted"} label={activeProfile?.id === profile.id ? controller.state.connectionState : t("settings.saved")} /><span><strong>{profile.name}</strong><small>{profile.origin}{profile.lastConnectedAt === undefined ? "" : ` · ${formatRelativeTime(profile.lastConnectedAt, locale)}`}</small></span></div><div>{activeProfile?.id === profile.id && <Pill tone="success">{t("common.current")}</Pill>}{profile.managedLocal !== true && <IconButton label={`${t("common.remove")} ${profile.name}`} onClick={() => void controller.forgetProfile(profile.id)}><Trash2 aria-hidden="true" /></IconButton>}</div></article>)}{controller.state.profiles.length === 0 && <p className="muted">{t("settings.noProfiles")}</p>}</section>
+    <section className="settings-card settings-list">{controller.state.profiles.map((profile) => <article key={profile.id}><div><StatusDot state={activeProfile?.id === profile.id ? controller.state.connectionState : "muted"} label={activeProfile?.id === profile.id ? controller.state.connectionState : t("settings.saved")} /><span><strong>{profile.name}</strong><small>{profile.origin}{profile.lastConnectedAt === undefined ? "" : ` · ${formatRelativeTime(profile.lastConnectedAt, locale)}`}</small></span></div><div>{activeProfile?.id === profile.id && <Pill tone="success">{t("common.current")}</Pill>}{profile.managedLocal !== true && <IconButton label={`${t("common.remove")} ${profile.name}`} onClick={() => setRemoval({ kind: "forget", id: profile.id, name: profile.name, owner })}><Trash2 aria-hidden="true" /></IconButton>}</div></article>)}{controller.state.profiles.length === 0 && <p className="muted">{t("settings.noProfiles")}</p>}</section>
     <h3 className="settings-subheading">{t("settings.orchestratorDevices")}</h3>
     <section className="settings-card settings-list">{snapshot.devices.map((device) => {
     const connections = activeConnections.filter((connection) => connection.deviceId === device.id);
     const current = activeProfile?.deviceId === device.id;
-    return <article key={device.id}><div><StatusDot state={device.revoked ? "revoked" : connections.some((connection) => connection.state === "connected") ? "connected" : "disconnected"} label={device.revoked ? "revoked" : "paired"} /><span><strong>{device.name}</strong><small>{device.kind} · {device.platform} · {device.appVersion}{device.lastSeenAt === undefined ? "" : ` · ${formatRelativeTime(device.lastSeenAt, locale)}`}</small></span></div><div>{current && <Pill tone="success">{t("common.current")}</Pill>}{!device.revoked && !current && <Button tone="ghost" className="danger-text" onClick={() => runAction(`revoke-device:${device.id}`, () => controller.revokeDevice(device.id))}>{t("connection.revoke")}</Button>}</div></article>;
+    return <article key={device.id}><div><StatusDot state={device.revoked ? "revoked" : connections.some((connection) => connection.state === "connected") ? "connected" : "disconnected"} label={device.revoked ? "revoked" : "paired"} /><span><strong>{device.name}</strong><small>{device.kind} · {device.platform} · {device.appVersion}{device.lastSeenAt === undefined ? "" : ` · ${formatRelativeTime(device.lastSeenAt, locale)}`}</small></span></div><div>{current && <Pill tone="success">{t("common.current")}</Pill>}{!device.revoked && !current && <Button tone="ghost" className="danger-text" onClick={() => setRemoval({ kind: "revoke", id: device.id, name: device.name, owner })}>{t("connection.revoke")}</Button>}</div></article>;
   })}{snapshot.devices.length === 0 && <p className="muted">{t("settings.noDevices")}</p>}</section>
     <h3 className="settings-subheading">{t("settings.activeConnections")}</h3>
     <section className="settings-card settings-list">{remoteConnections.map((connection) => <article key={connection.id}><div><StatusDot state={connection.state} label={connection.state} /><span><strong>{connection.name}</strong><small>{connection.state}{connection.lastSeenAt === undefined ? "" : ` · ${formatRelativeTime(connection.lastSeenAt, locale)}`}</small></span></div><Button tone="ghost" onClick={() => runAction(`logout-connection:${connection.id}`, () => controller.logoutConnection(connection.id))}>{t("connection.logout")}</Button></article>)}{remoteConnections.length === 0 && <p className="muted">{t("settings.noActiveConnections")}</p>}</section>
     {activeProfile !== undefined && <div className="settings-danger-zone"><div><strong>{t("connection.logout")}</strong><p>{t("settings.localLogoutHelp")}</p></div><Button tone="danger" onClick={() => runAction(`logout-current:${activeProfile.id}`, () => logoutCurrentClient(controller, activeProfile.id))}>{t("connection.logout")}</Button></div>}
+    {confirmedTarget && <Modal danger open size="small"
+      title={t(confirmedTarget.kind === "forget" ? "settings.forgetProfileTitle" : "settings.revokeDeviceTitle", { name: confirmedTarget.name })}
+      closeLabel={t("common.close")} onClose={() => setRemoval(undefined)}>
+      <div className="modal__actions"><Button onClick={() => setRemoval(undefined)}>{t("common.cancel")}</Button>
+        <Button tone="danger" onClick={() => {
+          setRemoval(undefined);
+          if (confirmedTarget.kind === "forget") runAction(`forget-profile:${confirmedTarget.id}`, () => controller.forgetProfile(confirmedTarget.id));
+          else runAction(`revoke-device:${confirmedTarget.id}`, () => controller.revokeDevice(confirmedTarget.id));
+        }}>{t(confirmedTarget.kind === "forget" ? "common.remove" : "connection.revoke")}</Button></div>
+    </Modal>}
   </>;
 }
 
@@ -3539,7 +3564,15 @@ function permissionModeLabel(mode: PermissionMode, t: Translator): string {
   return t("permission.full");
 }
 
-export function ProviderSettings({ controller, snapshot, runAction, onSuccess, initialView, t }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction; readonly onSuccess?: (text: string) => void; readonly initialView?: "credentials" | "usage"; readonly t: Translator }): JSX.Element {
+type ProviderSettingsProps = { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction;
+  readonly onSuccess?: (text: string) => void; readonly initialView?: "credentials" | "usage"; readonly t: Translator };
+
+export function ProviderSettings(props: ProviderSettingsProps): JSX.Element {
+  const { activeProfile, connectionGeneration } = props.controller.state;
+  return <ProviderSettingsForConnection key={JSON.stringify([activeProfile?.id, connectionGeneration])} {...props} />;
+}
+
+function ProviderSettingsForConnection({ controller, snapshot, runAction, onSuccess, initialView, t }: ProviderSettingsProps): JSX.Element {
   const [editor, setEditor] = useState<ProviderConfigurationView | { readonly definition: ProviderPreset; readonly name: string } | "new">();
   const presetEditor = typeof editor === "object" && "definition" in editor ? editor : undefined;
   const configurationEditor = typeof editor === "object" && "runtimes" in editor ? editor : undefined;
@@ -4825,6 +4858,9 @@ function PolicyCard({ title, body, count, tone, t }: { readonly title: string; r
 
 export function McpSettings({ controller, snapshot, runAction, showHeading = true, t }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction; readonly showHeading?: boolean; readonly t: Translator }): JSX.Element {
   const [editor, setEditor] = useState<{ readonly id: number; readonly save: AppController["saveMcpServer"]; readonly returnFocus: HTMLElement; readonly server?: McpServerView } | null>(null);
+  const [removal, setRemoval] = useState<{ server: McpServerView; owner: string | undefined }>();
+  const owner = authenticatedConnectionKey(controller.state);
+  const selectedRemoval = removal?.owner === owner ? removal?.server : undefined;
   const editorSequence = useRef(0);
   const currentSave = useRef(controller.saveMcpServer);
   currentSave.current = controller.saveMcpServer;
@@ -4834,7 +4870,7 @@ export function McpSettings({ controller, snapshot, runAction, showHeading = tru
     <section className="settings-card settings-list">
       {snapshot.settings.mcpServers.map((server) => <article key={server.id}>
         <div><StatusDot state={server.state} label={server.state} /><span><strong>{server.name}</strong><small>{server.transport} · {server.endpoint || server.command || t("settings.managedLoopback")} · {t("settings.toolsGeneration", { tools: server.toolCount, generation: server.generation.toString() })}</small></span></div>
-        <div><Pill tone={server.state === "connected" ? "success" : server.state === "error" ? "danger" : "warning"}>{server.state}</Pill><Button disabled={!server.enabled} onClick={() => runAction(`restart-mcp:${server.id}`, () => controller.restartMcpServer(server.id))}>{t("common.restart")}</Button>{server.transport !== "loopback" && <><IconButton label={t("settings.editMcp", { name: server.name })} onClick={(event) => openEditor(event.currentTarget, server)}><Pencil aria-hidden="true" /></IconButton><IconButton label={`${t("common.delete")} ${server.name}`} onClick={() => runAction(`delete-mcp:${server.id}`, () => controller.deleteMcpServer(server.id))}><Trash2 aria-hidden="true" /></IconButton></>}</div>
+        <div><Pill tone={server.state === "connected" ? "success" : server.state === "error" ? "danger" : "warning"}>{server.state}</Pill><Button disabled={!server.enabled} onClick={() => runAction(`restart-mcp:${server.id}`, () => controller.restartMcpServer(server.id))}>{t("common.restart")}</Button>{server.transport !== "loopback" && <><IconButton label={t("settings.editMcp", { name: server.name })} onClick={(event) => openEditor(event.currentTarget, server)}><Pencil aria-hidden="true" /></IconButton><IconButton label={`${t("common.delete")} ${server.name}`} onClick={() => setRemoval({ server, owner })}><Trash2 aria-hidden="true" /></IconButton></>}</div>
       </article>)}
       {snapshot.settings.mcpServers.length === 0 && <p className="muted">{t("settings.noMcp")}</p>}
     </section>
@@ -4852,6 +4888,14 @@ export function McpSettings({ controller, snapshot, runAction, showHeading = tru
       onSave={editor.save}
       onSaved={() => setEditor((current) => current === editor ? null : current)}
     />}
+    {selectedRemoval && <Modal danger open size="small" title={t("settings.deleteMcpTitle", { name: selectedRemoval.name })}
+      closeLabel={t("common.close")} onClose={() => setRemoval(undefined)}>
+      <div className="modal__actions"><Button onClick={() => setRemoval(undefined)}>{t("common.cancel")}</Button>
+        <Button tone="danger" onClick={() => {
+          setRemoval(undefined);
+          runAction(`delete-mcp:${selectedRemoval.id}`, () => controller.deleteMcpServer(selectedRemoval.id));
+        }}>{t("common.delete")}</Button></div>
+    </Modal>}
   </>;
 }
 

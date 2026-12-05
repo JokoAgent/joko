@@ -155,7 +155,7 @@ export class DesktopRealtimeAudio {
   }
   interrupt(): PlaybackPosition | undefined {
     const now = this.#context?.currentTime ?? 0;
-    let played = this.#lastPlayed;
+    let played: PlaybackPosition | undefined;
     this.#playbackEpoch++; this.#playAt = 0;
     for (const [source, chunk] of this.#sources) {
       if (chunk.position && (now >= chunk.start || !played)) {
@@ -164,6 +164,7 @@ export class DesktopRealtimeAudio {
       }
       source.onended = null; source.stop(); source.disconnect();
     }
+    played ??= this.#lastPlayed;
     this.#sources.clear(); this.#lastPlayed = undefined;
     return played;
   }

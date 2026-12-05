@@ -25,6 +25,7 @@ let pendingPaint = 0;
 let activeRecording;
 let recordedBlob;
 let playbackUrl;
+let pageHidden = false;
 let canRecord = false;
 
 const chinese = {
@@ -92,7 +93,7 @@ function paint() {
 }
 
 function paintOnFrame() {
-  if (pendingPaint) return;
+  if (pageHidden || pendingPaint) return;
   pendingPaint = requestAnimationFrame(() => {
     pendingPaint = 0;
     paint();
@@ -305,9 +306,10 @@ for (const marker of annotationTools) {
 }
 element("undo").addEventListener("click", () => moveMark(marks, redoMarks));
 element("redo").addEventListener("click", () => moveMark(redoMarks, marks));
-new ResizeObserver(() => view.style.setProperty("--editor-toolbar-height", `${controls.offsetHeight}px`)).observe(controls);
+const toolbarObserver = new ResizeObserver(() => view.style.setProperty("--editor-toolbar-height", `${controls.offsetHeight}px`));
+toolbarObserver.observe(controls);
 element("cancel").addEventListener("click", () => { void bridge.cancel().catch(() => undefined); });
-window.addEventListener("keydown", (event) => {
+const handleEditorKey = (event) => {
   if (event.key === "Escape") { event.preventDefault(); void bridge.cancel().catch(() => undefined); }
   if (mode !== "edit" || !(event.metaKey || event.ctrlKey) || event.altKey || event.target?.matches?.("input, textarea, select")) return;
   const key = event.key.toLowerCase();
@@ -316,7 +318,8 @@ window.addEventListener("keydown", (event) => {
     if (key === "y" || event.shiftKey) moveMark(redoMarks, marks);
     else moveMark(marks, redoMarks);
   }
-});
+};
+window.addEventListener("keydown", handleEditorKey);
 
 for (const action of ["copy", "save", "pin", "attach", "translate", "explain", "extract"]) {
   element(action).addEventListener("click", async () => {
@@ -368,7 +371,7 @@ async function startRecording(format) {
 
 async function finishRecording() {
   const recording = activeRecording;
-  if (!recording || recording.finishing) return;
+  if (pageHidden || !recording || recording.finishing) return;
   if (recording.runtime === undefined) {
     recording.abort.abort();
     await bridge.endLive(false).catch(() => undefined);
@@ -378,20 +381,24 @@ async function finishRecording() {
   busy = true;
   try {
     const result = await recording.runtime.finish();
+    if (pageHidden) return;
     if (recording.format === "scroll") {
       const png = new Uint8Array(await result.arrayBuffer());
+      if (pageHidden) return;
       const head = new DataView(png.buffer);
       marks.length = 0;
       redoMarks.length = 0;
       updateAnnotationActions();
       await showImage({ png, width: head.getUint32(16), height: head.getUint32(20) });
       await bridge.endLive(true);
+      if (pageHidden) return;
       canRecord = false;
       changeMode("edit");
       element("copy").focus();
     } else {
-      recordedBlob = result;
       await bridge.endLive(true);
+      if (pageHidden) return;
+      recordedBlob = result;
       if (playbackUrl) URL.revokeObjectURL(playbackUrl);
       playbackUrl = URL.createObjectURL(result);
       const target = element(recording.format === "gif" ? "animation" : "playback");
@@ -401,6 +408,7 @@ async function finishRecording() {
       element("save-recording").focus();
     }
   } catch {
+    if (pageHidden) return;
     await bridge.endLive(false).catch(() => undefined);
     changeMode("edit");
     notice(copy.recordingFailed);
@@ -431,14 +439,18 @@ for (const action of ["copy", "save"]) {
     finally { busy = false; }
   });
 }
-if (bridge) {
-  const clearShortcut = bridge.onShortcutStop(() => { void finishRecording(); });
-  window.addEventListener("pagehide", () => {
-    clearShortcut();
-    activeRecording?.abort.abort();
-    if (playbackUrl) URL.revokeObjectURL(playbackUrl);
-  }, { once: true });
-}
+const clearShortcut = bridge?.onShortcutStop(() => { void finishRecording(); });
+window.addEventListener("pagehide", () => {
+  pageHidden = true;
+  clearShortcut?.();
+  toolbarObserver.disconnect();
+  window.removeEventListener("keydown", handleEditorKey);
+  if (pendingPaint) cancelAnimationFrame(pendingPaint);
+  pendingPaint = 0;
+  activeRecording?.abort.abort();
+  if (playbackUrl) URL.revokeObjectURL(playbackUrl);
+  playbackUrl = recordedBlob = undefined;
+}, { once: true });
 
 try {
   const initial = await bridge.read();
