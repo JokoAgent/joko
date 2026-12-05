@@ -111,9 +111,10 @@ export class ExtensionAcpEngines {
     for (const slot of this.slots.values()) {
       if (slot.approval === undefined || (!this.closed && current(slot.approval))) continue;
       slot.approval = undefined;
-      slot.unregisterHosted?.();
-      delete slot.unregisterHosted;
       slot.mustStop = true;
+      const unregister = slot.unregisterHosted;
+      delete slot.unregisterHosted;
+      try { unregister?.(); } catch { this.reportUnavailable(); }
     }
   }
 
@@ -310,7 +311,7 @@ export class ExtensionAcpEngines {
       reservation?.assertCurrent();
       const owner = await this.openProcess(slot, generation, context.signal, context.sessionId, context, reservation?.directory);
       return { transport: owner.transport, account: reservation, assertCurrent: () => { owner.assertCurrent(); reservation?.assertCurrent(); },
-        release: async () => { await owner.release(); reservation?.release(); } };
+        release: async () => { try { await owner.release(); } finally { reservation?.release(); } } };
     } catch (error) {
       reservation?.release();
       throw error;
@@ -345,9 +346,16 @@ export class ExtensionAcpEngines {
     let directory: string | undefined;
     let lease: Awaited<ReturnType<PiResourceManager["acquireInstalledPackage"]>> | undefined;
     const release = async () => {
-      if (directory !== undefined) await rm(directory, { recursive: true, force: true });
-      await lease?.release();
-      releaseLimit();
+      try {
+        await lease?.release();
+        lease = undefined;
+      } finally {
+        releaseLimit();
+        if (directory !== undefined) {
+          await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+          directory = undefined;
+        }
+      }
     };
     try {
       const resource = this.options.resources.get(resourceId);

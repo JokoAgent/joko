@@ -35,6 +35,9 @@ export class ExtensionNodeWorkers {
   private readonly cleanup = new Set<() => Promise<void>>();
   private readonly busy = new Map<string, number>();
   private prepared: Promise<string> | undefined;
+  private cleanupFlight: Promise<void> | undefined;
+  private cleanupTimer: NodeJS.Timeout | undefined;
+  private draining = false;
 
   constructor(private readonly options: Options) {
     this.downloads = new VerifiedExtensionDownloads(join(options.rootDirectory, "downloads"), options.openDownload);
@@ -43,6 +46,7 @@ export class ExtensionNodeWorkers {
   }
 
   async download(owner: ExtensionNodeOwner, input: Record<string, unknown>): Promise<unknown> {
+    if (this.draining) throw new Error("Extension workers have stopped.");
     await this.prepare();
     if (owner.downloadHosts.length === 0) throw new Error("Verified downloads require an approved HTTPS host.");
     return { ok: true, ...(await this.downloads.start(owner, owner.downloadHosts, input)) };
@@ -54,6 +58,10 @@ export class ExtensionNodeWorkers {
 
   async request(owner: ExtensionNodeOwner, input: Record<string, unknown>): Promise<{ readonly ok: true; readonly result: JsonValue }> {
     const invocation = parseInvocation(owner.worker, input);
+    if (!this.draining && this.active.size + this.cleanup.size >= 8 && this.cleanup.size > 0) {
+      await this.retryCleanup().catch(() => undefined);
+    }
+    if (this.draining) throw new Error("Extension workers have stopped.");
     owner.signal.throwIfAborted();
     owner.assertCurrent();
     const scope = owner.installation.extensionId;
@@ -73,10 +81,34 @@ export class ExtensionNodeWorkers {
   retire(authorityKey: string): void { this.downloads.retire(authorityKey); }
 
   async drain(): Promise<void> {
+    this.draining = true;
+    clearTimeout(this.cleanupTimer);
+    this.cleanupTimer = undefined;
     await Promise.allSettled(this.active);
-    const pending = [...this.cleanup];
-    try { await Promise.all(pending.map(async cleanup => { await cleanup(); this.cleanup.delete(cleanup); })); }
+    await this.cleanupFlight?.catch(() => undefined);
+    try { await this.retryCleanup(); }
     finally { await this.downloads.drain(); }
+  }
+
+  private retryCleanup(): Promise<void> {
+    if (this.cleanupFlight !== undefined) return this.cleanupFlight;
+    const jobs = [...this.cleanup];
+    const flight = Promise.allSettled(jobs.map(async cleanup => {
+      await cleanup();
+      this.cleanup.delete(cleanup);
+    })).then(results => {
+      if (results.some(result => result.status === "rejected")) throw new Error("Some extension workers still need cleanup.");
+    }).finally(() => { if (this.cleanupFlight === flight) this.cleanupFlight = undefined; });
+    return this.cleanupFlight = flight;
+  }
+
+  private scheduleCleanup(): void {
+    if (this.draining || this.cleanupTimer !== undefined || this.cleanup.size === 0) return;
+    this.cleanupTimer = setTimeout(() => {
+      this.cleanupTimer = undefined;
+      void this.retryCleanup().catch(() => undefined).finally(() => this.scheduleCleanup());
+    }, 2_000);
+    this.cleanupTimer.unref();
   }
 
   private prepare(): Promise<string> {
@@ -111,9 +143,16 @@ export class ExtensionNodeWorkers {
     let installed: Awaited<ReturnType<PiResourceManager["acquireInstalledPackage"]>> | undefined;
     const finish = async () => {
       await transport?.forceClose();
-      for (const file of files.values()) file.release();
-      if (directory !== undefined) await rm(directory, { recursive: true, force: true });
-      await installed?.release();
+      transport = undefined;
+      const released = await Promise.allSettled([
+        ...[...files].map(async ([name, file]) => { file.release(); files.delete(name); }),
+        (async () => { await installed?.release(); installed = undefined; })(),
+        (async () => {
+          if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+          directory = undefined;
+        })()
+      ]);
+      if (released.some(result => result.status === "rejected")) throw new Error("Extension worker resources still need cleanup.");
     };
     try {
       const workers = await this.prepare();
@@ -162,7 +201,7 @@ export class ExtensionNodeWorkers {
       return JSON.parse(this.options.redact(redacted)) as JsonValue;
     } finally {
       try { await finish(); }
-      catch (error) { this.cleanup.add(finish); throw error; }
+      catch (error) { this.cleanup.add(finish); this.scheduleCleanup(); throw error; }
     }
   }
 }
