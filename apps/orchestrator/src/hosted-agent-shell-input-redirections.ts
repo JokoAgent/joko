@@ -103,6 +103,17 @@ export function parseShellInputRedirections(
       index = newline + 1;
       continue;
     }
+    if (char === '>' && stripReadWriteTargets && command[index + 1] !== '(') {
+      let cursor = index + 1;
+      if (/[>&|]/.test(command[cursor] ?? '')) cursor += 1;
+      while (/\s/.test(command[cursor] ?? '')) cursor += 1;
+      const output = readShellRedirectionTarget(command, cursor);
+      if (!output.target || output.unresolved || output.mayExpand) hasUnresolvedTarget = true;
+      if (command[index - 1] === '&' && command[index - 2] !== '&') stripped = stripped.slice(0, -1);
+      stripped = stripped.replace(/(^|[\s;&|(){}])\d+$/, '$1') + ' ';
+      index = output.end;
+      continue;
+    }
     if (char !== '<') {
       stripped += char;
       index += 1;
@@ -117,13 +128,13 @@ export function parseShellInputRedirections(
       index = end;
       continue;
     }
-    if (next === '>') {
+    if (next === '>' || next === '&' && stripReadWriteTargets) {
       let cursor = index + 2;
       while (/\s/.test(command[cursor]! ?? '')) cursor += 1;
       const parsedTarget = readShellRedirectionTarget(command, cursor);
-      if (!parsedTarget.target || parsedTarget.unresolved) {
+      if (!parsedTarget.target || parsedTarget.unresolved || next === '&' && !/^(?:\d+|-)$/.test(parsedTarget.target)) {
         hasUnresolvedTarget = true;
-      } else {
+      } else if (next === '>') {
         targets.push(parsedTarget.target);
         targetPrefixes.push(stripped);
         targetMayExpand.push(parsedTarget.mayExpand);
@@ -152,7 +163,7 @@ export function parseShellInputRedirections(
       targets.push(parsedTarget.target);
       targetPrefixes.push(stripped);
       targetMayExpand.push(parsedTarget.mayExpand);
-      stripped += ' ';
+      stripped = stripped.replace(/(^|[\s;&|(){}])\d+$/, '$1') + ' ';
     }
     index = parsedTarget.end;
   }

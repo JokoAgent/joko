@@ -205,6 +205,22 @@ const POWERSHELL_SWITCH_PARAMS: readonly string[] = [
  */
 const RG_EXECUTABLE_OPTIONS = /(?:^|\s)--(?:pre|pager|hostname-bin)$/;
 
+function replaceShellDataLiteral(command: string, pattern: RegExp,
+  replacement: (match: string, ...captures: string[]) => string): string {
+  const quoted = new Map<number, number>();
+  let quote: string | undefined, opening = 0;
+  for (let index = 0; index < command.length; index++) {
+    const character = command[index]!;
+    if (character === '\\' && quote !== "'") { index++; continue; }
+    if (character === quote) { quoted.set(opening, index + 1); quote = undefined; }
+    else if (quote === undefined && (character === '"' || character === "'")) { quote = character; opening = index; }
+  }
+  return command.replace(pattern, (match: string, ...args: (string | number)[]) => {
+    const offset = args.at(-2) as number, literal = args.at(-3) as string;
+    const end = offset + match.length;
+    return quoted.get(end - literal.length) === end ? replacement(match, ...args.slice(0, -2) as string[]) : match;
+  });
+}
 
 function stripDataLiterals(command: string): string {
   const QUOTED = String.raw`(?:"[^"]*"|'[^']*')`;
@@ -228,9 +244,8 @@ function stripDataLiterals(command: string): string {
       ? `${prefix}${literal}`
       : `${prefix}DATA`
   );
-  return command
+  const withoutAssignments = replaceShellDataLiteral(command,
     // 1) NAME='…' / NAME="…" —— 赋值的右值是数据(除非它是凭证路径)。
-    .replace(
       new RegExp(String.raw`(^|[\s;&|(])([A-Za-z_]\w*)=(${QUOTED})`, 'g'),
       (_m, sep: string, name: string, literal: string) => {
         // 同一条命令里若之后又把这个变量**展开**出来(`CMD="sudo"; $CMD cat /etc/shadow`),
@@ -243,13 +258,13 @@ function stripDataLiterals(command: string): string {
         if (ENV_EXECUTION_NAME.test(name)) return `${sep}${name}=${literal}`;
         return maskUnlessCredential(`${sep}${name}=`, literal);
       },
-    )
+  );
     // 2) 消息**正文**类 flag 的值。只收「值就是正文」的 flag:`-F`/`--body-file`/
     //    `--message-file` 的值是**路径**,不在此列(见上方护栏二)。
-    .replace(
+  const withoutMessages = replaceShellDataLiteral(withoutAssignments,
       new RegExp(String.raw`(\s(?:-m|--message|--body|--title)(?:=|\s+))(${QUOTED})`, 'g'),
       (_m, prefix: string, literal: string) => maskUnlessCredential(prefix, literal),
-    )
+  );
     // 3) grep 家族的搜索模式:要找的正则,不是要读的文件。要读的文件是后面的操作数,
     //    不参与替换,所以这里不需要凭证护栏(加了反而会让「扫描凭证特征」的命令重新误报)。
     //
@@ -257,7 +272,7 @@ function stripDataLiterals(command: string): string {
     //    `grep -f "~/.ssh/id_rsa" package.json` 抹掉之后凭证路径消失,而 grep 又在只读
     //    白名单里 → 整条变成 auto-approve;同一路径不加引号却仍必问(review 三轮 P1)。
     //    紧贴的短选项簇(`-nf`)同样以 `f` 结尾吃下一个参数,一并识别。
-    .replace(
+  return replaceShellDataLiteral(withoutMessages,
       new RegExp(String.raw`(\b(?:grep|egrep|fgrep|rg|ag)\b(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+)(${QUOTED})`, 'g'),
       (_m, prefix: string, literal: string) => (
         // `-f`/`--file` 位置的值是模式**文件路径**;含 `$`/命令替换的模式是**动态值**——
@@ -1009,7 +1024,7 @@ function splitExecutableSegments(
       separatorLength = command[i + 1]! === '|' || command[i + 1]! === '&' ? 2 : 1;
       nextFromPipe = command[i + 1]! !== '|';
       separatorAfter = nextFromPipe ? 'pipe' : 'or';
-    } else if (char === '&' && command[i - 1]! !== '>' && command[i + 1]! !== '>') {
+    } else if (char === '&' && command[i - 1]! !== '>' && command[i - 1]! !== '<' && command[i + 1]! !== '>') {
       separatorLength = command[i + 1]! === '&' ? 2 : 1;
       separatorAfter = command[i + 1]! === '&' ? 'and' : 'background';
     } else if (char === ';' || char === '\n') {
@@ -2774,7 +2789,7 @@ const AG_SCOPE_LONG_OPTIONS: ReadonlyArray<{ name: string; kind: AgScopeOptionKi
 const AG_VALUE_SHORT_OPTIONS: ReadonlySet<string> = new Set(['A', 'B', 'C', 'G', 'm', 'p', 'W']);
 
 
-function agSearchesPotentialCredential(args: readonly string[]): boolean {
+function agSearchesPotentialCredential(args: readonly string[], includeVisible: boolean): boolean {
   let hidden = false;
   let recursive = true;
   let filenameOnly = false;
@@ -2815,7 +2830,7 @@ function agSearchesPotentialCredential(args: readonly string[]): boolean {
 
   // Explicit ignore patterns only subtract candidates and cannot prove that the
   // complete credential language is excluded. Unrestricted mode ignores them.
-  return hidden && recursive && !filenameOnly;
+  return (includeVisible || hidden) && recursive && !filenameOnly;
 }
 
 
@@ -2845,6 +2860,7 @@ function ripgrepMayRunPreprocessor(args: readonly string[]): boolean {
 function rgSearchesPotentialDotenv(
   args: readonly string[],
   selectorCouldMatch: (value: string) => boolean = selectorCouldMatchCredential,
+  includeVisible = false,
 ): boolean {
   let hidden = false;
   let unrestricted = 0;
@@ -2892,6 +2908,7 @@ function rgSearchesPotentialDotenv(
     if (token === '--') break;
     if (token === '--hidden') { hidden = true; continue; }
     if (token === '--no-hidden') { hidden = false; continue; }
+    if (token === '--unrestricted') { unrestricted += 1; if (unrestricted >= 2) hidden = true; continue; }
     if (token.startsWith('--')) {
       const equalsIndex = token.indexOf('=');
       const name = equalsIndex >= 0 ? token.slice(0, equalsIndex) : token;
@@ -2929,7 +2946,7 @@ function rgSearchesPotentialDotenv(
   const positive = globs.filter((glob) => !glob.startsWith('!'));
   const positiveCouldMatchCredential = positive.some(selectorCouldMatch);
   const positiveIsSafe = positive.length > 0 && !positiveCouldMatchCredential;
-  return hidden && !positiveIsSafe;
+  return (includeVisible || hidden) && !positiveIsSafe;
 }
 
 
@@ -3467,12 +3484,9 @@ function shellCommandReadsDotenv(
       previousMayMutate ||= previous.mayMutate;
       previousMayMutateFiles ||= previous.mayMutateFiles;
     }
-    const inputRedirections = parseShellInputRedirections(segment);
+    const inputRedirections = parseShellInputRedirections(segment, true);
     if (inputRedirections.hasUnresolvedTarget) return true;
-    const inspectionCommand = inputRedirections.targets.length > 0
-      ? parseShellInputRedirections(segment, true).command
-      : inputRedirections.command;
-    const rawTokens = tokenize(inspectionCommand);
+    const rawTokens = tokenize(inputRedirections.command);
     const unwrapped = unwrapCommand(
       stripShellControlTokens(rawTokens),
       opts.cwd ?? workspaceRoots[0]!,
@@ -3627,6 +3641,10 @@ function shellCommandReadsDotenv(
 
     if (!DOTENV_FILE_READER_BINS.has(bin)) {
       if (fileReadRequiresConsent && credentialText(segment) !== segment) return true;
+      if (opts.sourceFileSelectors && !['echo', 'printf', 'write-output'].includes(bin) && tokens.slice(1).some(token => {
+        const operand = token.replace(/^(?:[\w-]+)=/u, '');
+        return isSensitiveCredentialPath(credentialText(operand));
+      })) return true;
       continue;
     }
     if (readsCredentialInput) return true;
@@ -3639,8 +3657,8 @@ function shellCommandReadsDotenv(
     const readerArgs = opts.sourceFileSelectors && bin === 'rg' && args[0]! === '--no-config'
       ? args.slice(1) : args;
     if (grepRecursesIntoPotentialDotenv(bin, args, selectorCouldMatch)) return true;
-    if (bin === 'ag' && agSearchesPotentialCredential(args)) return true;
-    if (bin === 'rg' && rgSearchesPotentialDotenv(args, selectorCouldMatch)) return true;
+    if (bin === 'ag' && agSearchesPotentialCredential(args, opts.sourceFileSelectors === true)) return true;
+    if (bin === 'rg' && rgSearchesPotentialDotenv(args, selectorCouldMatch, opts.sourceFileSelectors)) return true;
     if (readerArgumentsReadDotenv(
       bin, readerArgs, isDotenvCredentialPath, opts.platform ?? process.platform,
       selectorCouldMatch, fileReadRequiresConsent)) return true;
