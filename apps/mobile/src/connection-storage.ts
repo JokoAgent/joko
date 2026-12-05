@@ -1,4 +1,5 @@
 import type { PairedCredential } from "./network";
+import { clearMobileProfileDrafts, rememberMobileJoinedDrafts } from "./mobile-profile-drafts";
 import { validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
 import { parseDeviceAuthorizationDraft, parseDeviceTransportRequestDraft, type DeviceTransportRequestDraft, type DeviceAuthorizationDraft } from '@joko/connection-transport/device-authorization';
@@ -70,6 +71,7 @@ export interface PendingOperation {
 }
 
 export interface MobileStorage {
+  rememberJoinedDrafts?(owner: PairedCredential, joinIds: readonly string[], assertCurrent: () => void): Promise<void>;
   readConnectionEntries?(profile: MobileConnectionProfile): Promise<SavedConnectionEntries | undefined>;
   writeConnectionEntries?(profile: MobileConnectionProfile, entries: SavedConnectionEntries): Promise<void>;
   readDeviceAuthorization?(): Promise<DeviceAuthorizationDraft | undefined>;
@@ -128,7 +130,8 @@ type ConnectionMutationIntent =
 
 export function createMobileStorage(
   plain: MobilePlainStorageDriver,
-  secure: MobileSecureStorageDriver
+  secure: MobileSecureStorageDriver,
+  retireLiveDrafts?: (profileId: string) => Promise<void>
 ): MobileStorage {
   let mutationTail = Promise.resolve();
   const serialized = <T>(action: () => Promise<T>): Promise<T> => {
@@ -211,6 +214,16 @@ export function createMobileStorage(
     }
   };
 
+  const readPending = async (allowDamaged = false): Promise<PendingOperation[]> => {
+    const raw = await plain.getItem(pendingKey);
+    if (raw === null) return [];
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { /* handled below */ }
+    if (Array.isArray(value)) return value.filter(isPending);
+    if (allowDamaged) return [];
+    throw new Error("The local operation receipt index is invalid.");
+  };
+
   const recoverConnectionMutation = async (): Promise<void> => {
     const raw = await plain.getItem(connectionMutationIntentKey);
     if (raw === null) return;
@@ -241,8 +254,14 @@ export function createMobileStorage(
         }
         try { await secure.removeItem(`${transportPrefix}${intent.profileId}`); await secure.removeItem(`joko.mobile.entries.v1.${intent.profileId}`); }
         catch { throw new MobileCredentialStorageError('unavailable', 'The private transport locator could not be removed from protected storage.'); }
+        const profiles = await readProfiles();
+        const owner = profiles.find(profile => profile.profileId === intent.profileId);
+        if (owner) {
+          const joined = (await readPending(true)).flatMap(operation =>
+            operation.connectionId === owner.connectionId && operation.taskJoinId ? [operation.taskJoinId] : []);
+          await clearMobileProfileDrafts(plain, owner, profiles, joined, retireLiveDrafts);
+        }
         if (intent.kind === "delete-connection") {
-          const profiles = await readProfiles();
           await writeProfiles(profiles.filter((profile) => profile.profileId !== intent.profileId));
         }
         const automatic = await plain.getItem(automaticTargetKey);
@@ -275,6 +294,16 @@ export function createMobileStorage(
   };
 
   return {
+    rememberJoinedDrafts: (owner, joinIds, assertCurrent) => serialized(async () => {
+      assertCurrent();
+      const credential = await readCredential(owner.profileId);
+      if (!credential || credential.authKey !== owner.authKey || credential.serverId !== owner.serverId
+        || credential.connectionId !== owner.connectionId || credential.deviceId !== owner.deviceId
+        || credential.endpointPublicKey !== owner.endpointPublicKey) {
+        throw new Error("The Home connection for these shared task drafts changed.");
+      }
+      await rememberMobileJoinedDrafts(plain, owner, joinIds, assertCurrent);
+    }),
     readConnectionEntries: profile => serialized(async () => {
       const owner = entryOwner(profile);
       const raw = await readProtectedConnection(`joko.mobile.entries.v1.${profile.profileId}`);
@@ -391,15 +420,7 @@ export function createMobileStorage(
       await plain.setItem(automaticTargetKey, profileId);
     }),
 
-    async loadPending() {
-      const raw = await plain.getItem(pendingKey);
-      if (raw === null) return [];
-      let value: unknown;
-      try { value = JSON.parse(raw); }
-      catch { throw new Error("The local operation receipt index is invalid."); }
-      if (!Array.isArray(value)) throw new Error("The local operation receipt index is invalid.");
-      return value.filter(isPending);
-    },
+    loadPending: () => readPending(),
 
     savePending: (items) => serialized(async () => {
       await plain.setItem(pendingKey, JSON.stringify(items));

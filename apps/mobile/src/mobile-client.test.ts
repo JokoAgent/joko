@@ -82,7 +82,8 @@ import {
 } from "./network";
 import type { Event, Operation, OperationMutation, Schedule, ScheduleInput, SessionMessageSearchMatch, Snapshot, WorkspaceEntry, WorkspaceFileChange } from "@joko/contracts";
 import { mobileDeviceNameSource, type MobileDeviceNameSourceProvider } from "./mobile-device-name";
-import type { MobileInteractionDraftIdentity } from "./interaction-draft-store";
+import { MobileInteractionDraftStore, type MobileInteractionDraftIdentity } from "./interaction-draft-store";
+import { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import { MobileComposerDraftStore } from "./composer-draft-store";
 import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { EMPTY_MOBILE_VOICE_DICTIONARY } from "./mobile-voice-dictionary";
@@ -2394,6 +2395,66 @@ describe("shared task source on the native task client", () => {
     expect(instance.state.taskSource?.kind).toBe("own");
     expect(instance.state.detail?.server?.serverId).toBe(credential.serverId);
     expect(instance.taskDraftProfileId()).toBe(credential.profileId);
+  });
+  it.each(["forget", "logout", "revoked"])("retires only the original Home drafts after %s, including cold shared task inputs", async retirement => {
+    const plain = memoryPlainStorage(), secure = memoryPlainStorage();
+    const driver = { ...plain.driver, getAllKeys: async () => [...plain.values.keys()] };
+    const composer = new MobileComposerDraftStore(driver), interactions = new MobileInteractionDraftStore(driver);
+    const storage = createMobileStorage(driver, { ...secure.driver, isAvailable: async () => true }, async scope => {
+      await Promise.all([composer.clearProfile(scope), interactions.clearProfile(scope)]);
+    });
+    for (const owner of [credential, otherCredential]) await storage.saveConnection(owner);
+    await storage.saveAutomaticProfile(credential.profileId);
+    await storage.saveSelection(credential.profileId, "session");
+    const network = fakeNetwork(), value = sharedFixture();
+    const instance = client(network, storage, undefined, undefined, ids(), undefined,
+      { composer, newTask: new MobileNewTaskDraftStore(driver), values: plain.values });
+    await instance.start();
+    vi.spyOn(instance, "taskSharingApi").mockReturnValue(value.api);
+    await instance.openJoinedTask(value.joined);
+    const shared = instance.taskDraftProfileId()!;
+    const otherShared = mobileSharedTaskDraftProfileId(otherCredential.profileId, otherCredential.serverId, otherCredential.origin, value.joined.joinId);
+    const scopes = [credential.profileId, shared, otherCredential.profileId, otherShared];
+    const textFor = (scope: string) => `Private draft ${scopes.indexOf(scope) + 1}`;
+    const identity = (profileId: string) => ({ profileId, sessionId: "session" });
+    const question = (profileId: string) => ({ ...identity(profileId), kind: "plan" as const, interactionId: "plan", generation: 1n, revision: 1n });
+    for (const scope of scopes) {
+      const draft = plainTextMobileComposerDraft(textFor(scope));
+      composer.save(identity(scope), draft);
+      interactions.save(question(scope), { kind: "plan", feedback: textFor(scope), editedPlan: textFor(scope) });
+      await composer.retainOperationInput(identity(scope), "rewind", draft);
+    }
+    await Promise.all([composer.flush(), interactions.flush()]);
+    const ownerKeys = (owner: PairedCredential) => [
+      `joko.mobile.objective-form.v1.${owner.profileId}.session`, `joko.mobile.worker-form.v1.${owner.profileId}.session`,
+      `joko.mobile.worker-form.v2.${encodeURIComponent(pairedOwnerDigest(owner))}.session.1`,
+      `joko.mobile.partner-creation.v1:${encodeURIComponent(JSON.stringify([owner.serverId, owner.profileId, owner.deviceId, new URL(owner.origin).href]))}`,
+      `joko.mobile.shared-task.actions.v1:${JSON.stringify([owner.profileId, owner.serverId, owner.origin, owner.connectionId, owner.deviceId])}`
+    ];
+    for (const owner of [credential, otherCredential]) for (const key of ownerKeys(owner)) await driver.setItem(key, "retained");
+    await instance.select("session");
+    if (retirement === "forget") await instance.forgetConnection(credential.profileId);
+    else if (retirement === "logout") expect(await instance.logoutConnection(credential.connectionId)).toBe(true);
+    else {
+      vi.mocked(network.readOwner).mockRejectedValueOnce(new ConnectError("Revoked", Code.Unauthenticated));
+      await instance.refresh();
+      expect(instance.state.status).toBe("revoked");
+    }
+    const coldComposer = new MobileComposerDraftStore(driver), coldInteractions = new MobileInteractionDraftStore(driver);
+    for (const scope of [credential.profileId, shared]) {
+      expect(composer.readSync(identity(scope))).toBeNull();
+      expect(interactions.readSync(question(scope))).toBeNull();
+      expect(await coldComposer.read(identity(scope))).toBeNull();
+      expect(await coldComposer.readOperationInput(identity(scope), "rewind")).toBeNull();
+      expect(await coldInteractions.read(question(scope))).toBeNull();
+    }
+    for (const scope of [otherCredential.profileId, otherShared]) {
+      expect((await coldComposer.read(identity(scope)))?.text).toBe(textFor(scope));
+      expect((await coldComposer.readOperationInput(identity(scope), "rewind"))?.text).toBe(textFor(scope));
+      expect(await coldInteractions.read(question(scope))).toMatchObject({ feedback: textFor(scope) });
+    }
+    expect(ownerKeys(credential).filter(key => plain.values.has(key))).toEqual([]);
+    expect(ownerKeys(otherCredential).every(key => plain.values.has(key))).toBe(true);
   });
   it("resumes only the displayed shared Queue revision and keeps an unknown receipt on the same joined task", async () => {
     const value = sharedFixture(), network = fakeNetwork(), instance = client(network, memoryStorage(credential).storage);
