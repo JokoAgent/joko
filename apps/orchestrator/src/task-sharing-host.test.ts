@@ -444,6 +444,12 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   ingest.mockRestore();
   expect(completed.complete).toBe(true); expect(completed.blob?.sha256Hex).toBe(createHash("sha256").update(bytes).digest("hex"));
   expect((await f.host.transfer(member.lease, write, signal())).blob).toEqual(completed.blob);
+  expect(f.store.getArtifact(completed.blob!.blobId).metadata).not.toHaveProperty("expiresAt");
+  expect(await f.artifacts.garbageCollect()).toBe(0);
+  const changed = create(contract.TaskShareAttachmentTransferSchema, { action: { case: "write", value: {
+    ticketId: ticket.ticketId, offset: 0n, data: Buffer.alloc(bytes.length), finish: true
+  } } });
+  await expect(f.host.transfer(member.lease, changed, signal())).rejects.toMatchObject({ code: Code.Aborted });
   const read = create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: completed.blob!.blobId, offset: 0n, maximumBytes: 5 } } });
   expect(Buffer.from((await f.host.transfer(member.lease, read, signal())).data).toString()).toBe("share");
   await expect(f.host.transfer(other.lease, read, signal())).rejects.toThrow(/does not belong/);
@@ -454,6 +460,41 @@ it("streams finite attachment chunks with exact bytes and rejects other members,
   await expect(f.host.transfer(member.lease, create(contract.TaskShareAttachmentTransferSchema, { action: { case: "read", value: { blobId: foreign.id, maximumBytes: 5 } } }), signal())).rejects.toThrow(/does not belong/);
   f.host.remove({ operationId: "remove", shareId: f.share.shareId, memberId: member.member.memberId, memberGeneration: member.member.memberGeneration });
   await expect(f.host.transfer(member.lease, read, signal())).rejects.toThrow();
+});
+it("reclaims partial and staged attachments when the shared task loses upload authority", async () => {
+  const f = await fixture(), guest = f.member("a"), bytes = Buffer.from("ok");
+  const begin = (operationId: string, mediaType = "text/plain", size = bytes.length) => create(contract.TaskShareAttachmentTransferSchema, {
+    action: { case: "begin", value: { operationId, mediaType, sizeBytes: BigInt(size), name: "note.txt", sha256Hex: createHash("sha256").update(bytes).digest("hex") } }
+  });
+  const write = (ticketId: string, offset: number, data: Buffer, finish: boolean) => create(contract.TaskShareAttachmentTransferSchema, {
+    action: { case: "write", value: { ticketId, offset: BigInt(offset), data, finish } }
+  });
+  vi.spyOn(f.artifacts, "maximumBlobBytes", "get").mockReturnValue(bytes.length);
+  for (const invalid of [begin("too-large", "text/plain", 3), begin("control", "text/plain\n")]) {
+    await expect(f.host.transfer(guest.lease, invalid, signal())).rejects.toMatchObject({ code: Code.InvalidArgument });
+  }
+  const partial = await f.host.transfer(guest.lease, begin("partial"), signal());
+  await expect(f.host.transfer(guest.lease, write(partial.ticketId, 0, Buffer.alloc(0), false), signal())).rejects.toMatchObject({ code: Code.InvalidArgument });
+  await f.host.transfer(guest.lease, write(partial.ticketId, 0, bytes.subarray(0, 1), false), signal());
+  const staged = await f.host.transfer(guest.lease, begin("staged"), signal());
+  const ingest = f.artifacts.ingestBytes.bind(f.artifacts);
+  let stagedId = "";
+  vi.spyOn(f.artifacts, "ingestBytes").mockImplementationOnce(async (...args) => {
+    const artifact = await ingest(...args);
+    stagedId = artifact.id;
+    expect(artifact.expiresAt).toBeGreaterThan(Date.now());
+    f.canShare.mockReturnValue(false);
+    f.host.reconcile();
+    return artifact;
+  });
+  await expect(f.host.transfer(guest.lease, write(staged.ticketId, 0, bytes, true), signal())).rejects.toThrow();
+  expect(f.store.findSetting("service", "task-sharing.uploads.v1", stagedId)).toBeUndefined();
+  expect(f.store.getArtifact(stagedId).metadata).toMatchObject({ expiresAt: 0 });
+  expect(await f.artifacts.garbageCollect()).toBe(1);
+  expect(f.store.findArtifact(stagedId)).toBeUndefined();
+  f.canShare.mockReturnValue(true);
+  const renewed = f.host.authenticate(`TaskShareGuest ${guest.secret}`);
+  await expect(f.host.transfer(renewed, write(partial.ticketId, 1, bytes.subarray(1), true), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
 });
 it("lets only the original retired member verify its exact Leave receipt without regaining task access", async () => {
   const f = await fixture(), member = f.member("a"), other = f.member("b"), input = { scope: member.lease.scope, operationId: "leave-original" };

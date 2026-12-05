@@ -186,15 +186,20 @@ export class ArtifactStore {
 
   /** Materialize service-produced bytes without routing them through a public upload ticket. */
   async ingestBytes(
-    bytes: Uint8Array,
+    bytes: Uint8Array | readonly Uint8Array[],
     options?: { fileName?: string; mimeType?: string; expiresAt?: number; distinctRecord?: boolean; assertCurrent?: () => void }
   ): Promise<ArtifactRecord> {
     options?.assertCurrent?.();
-    if (bytes.byteLength > this.#maximumBlobBytes) throw new Error("Artifact exceeds the configured size limit.");
+    const chunks = "byteLength" in bytes ? [bytes] : bytes;
+    const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    if (size > this.#maximumBlobBytes) throw new Error("Artifact exceeds the configured size limit.");
     const temporaryPath = join(this.#options.rootDirectory, "incoming", randomUUID());
     const handle = await open(temporaryPath, "wx", 0o600);
     try {
-      await handle.writeFile(bytes);
+      for (const chunk of chunks) {
+        options?.assertCurrent?.();
+        await handle.writeFile(chunk);
+      }
     } catch (error) {
       await handle.close().catch(() => undefined);
       await rm(temporaryPath, { force: true }).catch(() => undefined);
@@ -203,7 +208,7 @@ export class ArtifactStore {
     await handle.close();
     try {
       return await this.finalizeIncoming(temporaryPath, {
-        expectedSize: bytes.byteLength,
+        expectedSize: size,
         ...(options?.fileName === undefined ? {} : { fileName: options.fileName }),
         ...(options?.mimeType === undefined ? {} : { mimeType: options.mimeType }),
         ...(options?.expiresAt === undefined ? {} : { expiresAt: options.expiresAt }),
@@ -549,19 +554,6 @@ export class ArtifactStore {
     const mimeType = input.mimeType ?? inferMediaType(fileName ?? "");
     const publish = async (): Promise<ArtifactRecord> => {
       await input.beforeFinalize?.({ sha256, byteLength });
-      await this.publishIncoming(temporaryPath, { storagePath, sha256, byteLength }, input.assertCurrent);
-      input.assertCurrent?.();
-      if (input.expiresAt === undefined && !input.distinctRecord) {
-        const existing = await this.#options.repository.findPermanentArtifact({
-          storagePath,
-          mimeType,
-          ...(fileName === undefined ? {} : { fileName })
-        });
-        if (existing !== undefined) {
-          input.assertCurrent?.();
-          return existing;
-        }
-      }
       const record: ArtifactRecord = {
         id: randomUUID(),
         sha256,
@@ -573,6 +565,18 @@ export class ArtifactStore {
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt })
       };
       input.assertCurrent?.();
+      // Register temporary storage with GC before its canonical file can outlive the publisher.
+      if (record.expiresAt !== undefined) await this.#options.repository.putArtifact(record);
+      await this.publishIncoming(temporaryPath, { storagePath, sha256, byteLength }, input.assertCurrent);
+      input.assertCurrent?.();
+      if (record.expiresAt !== undefined) return record;
+      if (!input.distinctRecord) {
+        const existing = await this.#options.repository.findPermanentArtifact({
+          storagePath, mimeType, ...(fileName === undefined ? {} : { fileName })
+        });
+        input.assertCurrent?.();
+        if (existing !== undefined) return existing;
+      }
       await this.#options.repository.putArtifact(record);
       return record;
     };

@@ -19390,6 +19390,19 @@ export class OperationalStore {
     return row === undefined ? undefined : artifactFromRow(row);
   }
 
+  /** Retain the staged Blob in the same transaction that grants its original uploader access. */
+  retainSharedUpload(id: string): void {
+    const revision = this.requireActiveRevision();
+    const saved = this.database.prepare(`
+      UPDATE artifacts SET metadata_json = json_remove(metadata_json, '$.expiresAt'), revision = ?
+      WHERE id = ? AND session_id IS NULL AND run_id IS NULL AND deleted_at IS NULL
+        AND json_type(metadata_json, '$.expiresAt') = 'integer'
+        AND json_extract(metadata_json, '$.expiresAt') > ?
+        AND json_type(metadata_json, '$.collaborationInitialWorkerId') IS NULL
+    `).run(asSqlInteger(revision), id, this.now());
+    if (saved.changes !== 1) throw new StoreError("The shared upload is no longer staged.");
+  }
+
   /** Adopt a freshly materialized, expiring Blob into one durable Session. */
   adoptSessionArtifact(input: {
     readonly blob: BlobRef;

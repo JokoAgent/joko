@@ -16,6 +16,8 @@ const UPLOAD_SCOPE = "task-sharing.uploads.v1";
 interface Upload {
   readonly id: string; readonly proof: TaskShareGuestProof; readonly size: number; readonly sha256: string;
   readonly name: string; readonly mediaType: string; readonly expiresAt: number;
+  readonly assertMembershipCurrent: () => void;
+  completedChunkStarts?: Uint32Array;
   readonly chunks: Buffer[]; readonly writes: Map<number, string>; offset: number; busy: boolean; blob?: contract.BlobRef;
 }
 /** Finite, member-bound chunks; ordinary Blob tickets never reach guests. */
@@ -32,9 +34,11 @@ export class TaskSharingHostMedia {
     if (action.case === "read") return this.read(lease, action.value, signal);
     if (action.case === "begin") {
       const input = action.value, size = Number(input.sizeBytes);
-      if (!Number.isSafeInteger(size) || size < 0 || size > BUFFER_BYTES || !/^[0-9a-f]{64}$/u.test(input.sha256Hex)
+      if (!Number.isSafeInteger(size) || size < 0 || size > Math.min(BUFFER_BYTES, this.artifacts.maximumBlobBytes) || !/^[0-9a-f]{64}$/u.test(input.sha256Hex)
         || !input.name || input.name.length > 512 || /[\u0000-\u001f\u007f/\\]/u.test(input.name)
-        || !input.mediaType || input.mediaType.length > 256) throw new ConnectError("The attachment declaration is invalid.", Code.InvalidArgument);
+        || !input.mediaType.trim() || input.mediaType.length > 256 || /[\u0000-\u001f\u007f]/u.test(input.mediaType)) {
+        throw new ConnectError("The attachment declaration is invalid.", Code.InvalidArgument);
+      }
       const admission = this.store.transaction(() => {
         lease.assertCurrent();
         const previous = this.shares.receipt(lease.proof, input.operationId, input);
@@ -45,7 +49,7 @@ export class TaskSharingHostMedia {
         const id = `upload-${randomUUID()}`;
         this.shares.admit(lease.proof, input.operationId, input);
         this.shares.settle(lease.proof, input.operationId, input, { status: "completed", responseHex: Buffer.from(id).toString("hex") });
-        const upload: Upload = { id, proof: lease.proof, size, sha256: input.sha256Hex, name: input.name,
+        const upload: Upload = { id, proof: lease.proof, assertMembershipCurrent: lease.assertMembershipCurrent, size, sha256: input.sha256Hex, name: input.name,
           mediaType: input.mediaType, expiresAt: Date.now() + 15 * 60_000, chunks: [], writes: new Map(), offset: 0, busy: false };
         return { receipt: this.shares.receipt(lease.proof, input.operationId, input)!, upload };
       });
@@ -61,14 +65,30 @@ export class TaskSharingHostMedia {
     if (upload.busy) throw new ConnectError("The previous upload chunk is still settling.", Code.Aborted);
     const offset = Number(input.offset);
     if (!Number.isSafeInteger(offset) || offset < 0 || input.data.byteLength > CHUNK_BYTES || offset > upload.offset
-      || offset + input.data.byteLength > upload.size) throw new ConnectError("The attachment chunk is invalid.", Code.InvalidArgument);
+      || input.data.byteLength === 0 && !input.finish || offset + input.data.byteLength > upload.size) {
+      throw new ConnectError("The attachment chunk is invalid.", Code.InvalidArgument);
+    }
     const end = offset + input.data.byteLength, repeated = offset < upload.offset;
+    const assertCurrent = () => {
+      lease.assertCurrent(); signal.throwIfAborted();
+      if (this.#uploads.get(upload.id) !== upload || upload.expiresAt <= Date.now()) throw new ConnectError("The upload authority expired.", Code.PermissionDenied);
+    };
+    if (upload.blob) {
+      if (repeated) {
+        const starts = upload.completedChunkStarts!;
+        const index = starts.indexOf(offset);
+        if (index < 0 || end !== (starts[index + 1] ?? upload.size)) throw differentChunk();
+        const original = await this.read(lease, create(contract.TaskShareAttachmentReadSchema, {
+          blobId: upload.blob.blobId, offset: input.offset, maximumBytes: input.data.byteLength
+        }), signal);
+        assertCurrent();
+        if (!Buffer.from(original.data).equals(input.data)) throw differentChunk();
+      }
+      return create(contract.TaskShareAttachmentResultSchema, { ticketId: upload.id, offset: BigInt(upload.offset), complete: true, blob: upload.blob });
+    }
     const chunkHash = input.data.byteLength === 0 ? undefined : createHash("sha256").update(input.data).digest("hex");
     if (repeated && (end > upload.offset || chunkHash === undefined || upload.writes.get(offset) !== chunkHash)) {
-      throw new ConnectError("The repeated attachment chunk differs from its original bytes.", Code.Aborted);
-    }
-    if (upload.blob || repeated && !input.finish) {
-      return create(contract.TaskShareAttachmentResultSchema, { ticketId: upload.id, offset: BigInt(upload.offset), complete: upload.blob !== undefined, blob: upload.blob });
+      throw differentChunk();
     }
     if (input.finish && end !== upload.size) throw new ConnectError("The attachment is incomplete.", Code.FailedPrecondition);
     if (!repeated && chunkHash !== undefined) {
@@ -83,29 +103,34 @@ export class TaskSharingHostMedia {
     }
     if (input.finish) {
       upload.busy = true;
-      const bytes = Buffer.concat(upload.chunks);
       try {
-        if (createHash("sha256").update(bytes).digest("hex") !== upload.sha256) {
+        const hash = createHash("sha256");
+        for (const chunk of upload.chunks) hash.update(chunk);
+        if (hash.digest("hex") !== upload.sha256) {
           this.#removeUpload(upload);
           throw new ConnectError("The attachment checksum does not match.", Code.InvalidArgument);
         }
-        const assertCurrent = () => {
-          lease.assertCurrent(); signal.throwIfAborted();
-          if (this.#uploads.get(upload.id) !== upload) throw new ConnectError("The upload authority expired.", Code.PermissionDenied);
-        };
         assertCurrent();
-        const artifact = await this.artifacts.ingestBytes(bytes, { fileName: upload.name, mimeType: upload.mediaType, distinctRecord: true, assertCurrent });
-        assertCurrent();
-        const blob = create(contract.BlobRefSchema, { blobId: artifact.id, fileName: artifact.fileName ?? "", mediaType: artifact.mimeType,
-          byteSize: BigInt(artifact.byteLength), sha256Hex: artifact.sha256, disposition: contract.BlobDisposition.ATTACHMENT });
-        this.store.transaction(() => {
-          lease.assertCurrent();
-          this.store.setSetting("service", UPLOAD_SCOPE, artifact.id, { format: 1, author: lease.author });
+        const artifact = await this.artifacts.ingestBytes(upload.chunks, {
+          fileName: upload.name, mimeType: upload.mediaType, expiresAt: upload.expiresAt, assertCurrent
         });
-        upload.blob = blob;
+        try {
+          this.store.transaction(() => {
+            assertCurrent();
+            this.store.retainSharedUpload(artifact.id);
+            this.store.setSetting("service", UPLOAD_SCOPE, artifact.id, { format: 1, author: lease.author });
+          });
+        } catch (error) {
+          this.store.releaseArtifactStaging([artifact.id]);
+          throw error;
+        }
+        upload.blob = create(contract.BlobRefSchema, { blobId: artifact.id, fileName: artifact.fileName ?? "", mediaType: artifact.mimeType,
+          byteSize: BigInt(artifact.byteLength), sha256Hex: artifact.sha256, disposition: contract.BlobDisposition.ATTACHMENT });
+        upload.completedChunkStarts = Uint32Array.from(upload.writes.keys());
+        upload.writes.clear();
         for (const chunk of upload.chunks) chunk.fill(0);
         upload.chunks.length = 0;
-      } finally { bytes.fill(0); upload.busy = false; }
+      } finally { upload.busy = false; }
     }
     lease.assertCurrent(); signal.throwIfAborted();
     return create(contract.TaskShareAttachmentResultSchema, { ticketId: upload.id, offset: BigInt(upload.offset), complete: upload.blob !== undefined, blob: upload.blob });
@@ -132,7 +157,7 @@ export class TaskSharingHostMedia {
   reconcile(): void {
     for (const upload of this.#uploads.values()) {
       let available = upload.expiresAt > Date.now();
-      try { this.shares.authorize(upload.proof); } catch { available = false; }
+      try { upload.assertMembershipCurrent(); } catch { available = false; }
       if (!available) this.#removeUpload(upload);
     }
   }
@@ -169,6 +194,9 @@ export class TaskSharingHostMedia {
           fileName: artifact.fileName ?? "", mediaType: artifact.mimeType, byteSize: BigInt(artifact.byteLength), sha256Hex: artifact.sha256 }) });
     } finally { combined.removeEventListener("abort", cancel); stream.destroy(); }
   }
+}
+function differentChunk(): ConnectError {
+  return new ConnectError("The repeated attachment chunk differs from its original bytes.", Code.Aborted);
 }
 function sameMember(left: TaskShareGuestProof, right: TaskShareGuestProof): boolean {
   return left.shareId === right.shareId && left.shareGeneration === right.shareGeneration && left.memberId === right.memberId
