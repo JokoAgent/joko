@@ -175,7 +175,7 @@ describe("managed GGUF owner", () => {
   it("retains shared llama.cpp startup when one caller cancels during the readiness probe", async () => {
     const entered = deferred<void>(), ready = deferred<void>();
     let probeSignal: AbortSignal | undefined;
-    const value = await fixture({ healthFetch: async (_input, init) => {
+    const value = await fixture({ environment: { Path: "tools", SystemRoot: "os", llama_cache: "ignored", ExampleApiKey: "fixture" }, healthFetch: async (_input, init) => {
       probeSignal = init?.signal ?? undefined;
       entered.resolve();
       await ready.promise;
@@ -192,7 +192,9 @@ describe("managed GGUF owner", () => {
       expect(probeSignal?.aborted).toBe(false);
       ready.resolve();
       await expect(retained).resolves.toBeUndefined();
-      expect(value.spawnProcess).toHaveBeenCalledOnce();
+      expect(value.spawnProcess).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
+        env: { PATH: "tools", SYSTEMROOT: "os", LLAMA_CACHE: join(value.root, "llamacpp-runtime", "cache") }
+      }));
     } finally { ready.resolve(); await value.manager.dispose(owner); }
   });
 

@@ -9,6 +9,22 @@ const MODEL_NAME_RE = new RegExp(
   "u"
 );
 const DIGEST_RE = /^sha256:[a-f0-9]{64}$/iu;
+const RUNTIME_ENVIRONMENT = new Set([
+  "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "TEMP", "TMP", "TMPDIR", "LANG", "LANGUAGE", "TZ",
+  "SSL_CERT_FILE", "SSL_CERT_DIR", "CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
+  "HSA_OVERRIDE_GFX_VERSION", "GGML_VK_VISIBLE_DEVICES"
+]);
+
+export function localRuntimeEnvironment(source: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(source)) {
+    const key = platform === "win32" ? name.toUpperCase() : name;
+    if (value !== undefined && (RUNTIME_ENVIRONMENT.has(key) || /^LC_[A-Z_]+$/u.test(key))
+      && (environment[key] === undefined || name === key)) environment[key] = value;
+  }
+  return environment;
+}
 
 export function assertActiveOwner(
   expected: RuntimeOwnerGeneration,

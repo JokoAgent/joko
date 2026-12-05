@@ -7,7 +7,7 @@ import { LocalRuntimeError } from "./errors.js";
 import { managedRuntimeBinary, runtimeRoot, supportsManagedRuntimeInstall } from "./installer.js";
 import { OllamaLoopbackClient } from "./ollama-client.js";
 import { runtimeAbortReason, waitForRuntimeOperation } from "./runtime-wait.js";
-import { assertActiveOwner, assertPathWithin } from "./security.js";
+import { assertActiveOwner, assertPathWithin, localRuntimeEnvironment } from "./security.js";
 import type { LocalRuntimeCapabilities, LocalRuntimeStatus, RuntimeOwnerGeneration } from "./types.js";
 
 const MAC_APPLICATION = "/Applications/Ollama.app";
@@ -54,15 +54,15 @@ function fixedCliCandidates(platform: NodeJS.Platform, environment: NodeJS.Proce
   if (platform === "win32") {
     return [
       ...(environment["LOCALAPPDATA"] === undefined ? [] : [join(environment["LOCALAPPDATA"], "Programs", "Ollama", "ollama.exe")]),
-      ...(environment["ProgramFiles"] === undefined ? [] : [join(environment["ProgramFiles"], "Ollama", "ollama.exe")])
+      ...(environment["PROGRAMFILES"] === undefined ? [] : [join(environment["PROGRAMFILES"], "Ollama", "ollama.exe")])
     ];
   }
   return ["/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/usr/bin/ollama"];
 }
 
-function openMacApplication(): Promise<void> {
+function openMacApplication(env: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolvePromise, reject) => {
-    execFile(MAC_OPEN, ["-g", "-j", MAC_APPLICATION, "--args", "hidden"], { timeout: 5_000 }, (error) => {
+    execFile(MAC_OPEN, ["-g", "-j", MAC_APPLICATION, "--args", "hidden"], { timeout: 5_000, env }, (error) => {
       if (error === null) resolvePromise();
       else reject(new LocalRuntimeError("START_FAILED", "The local runtime application could not be opened."));
     });
@@ -84,7 +84,7 @@ export class OllamaRuntimeLauncher {
   constructor(private readonly options: RuntimeLauncherOptions) {
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
-    this.environment = options.environment ?? process.env;
+    this.environment = localRuntimeEnvironment(options.environment ?? process.env, this.platform);
     this.exists = options.exists ?? existsSync;
     this.spawnProcess = options.spawnProcess ?? spawn;
     this.now = options.now ?? Date.now;
@@ -157,7 +157,8 @@ export class OllamaRuntimeLauncher {
     const timeout = AbortSignal.timeout(START_TIMEOUT_MS);
     try {
       if (target.source === "application") {
-        await waitForRuntimeOperation((this.options.openApplication ?? openMacApplication)(), input.signal);
+        const opening = this.options.openApplication?.() ?? openMacApplication(this.environment);
+        await waitForRuntimeOperation(opening, input.signal);
       } else {
         const binary = target.binary;
         if (binary === undefined) throw new LocalRuntimeError("START_FAILED", "The runtime executable is missing.");
