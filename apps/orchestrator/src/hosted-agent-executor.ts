@@ -5,7 +5,7 @@ import { access, mkdir, open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
-import { createGrepTool, createLocalBashOperations, truncateHead, truncateLine, type GrepToolInput } from "@earendil-works/pi-coding-agent";
+import { createLocalBashOperations, truncateHead, truncateLine } from "@earendil-works/pi-coding-agent";
 import { classifyToolCall, decideToolCall, evaluateOrderedPolicyRules, policyObservationForToolCall, redactSecrets, type AdapterContext, type ApprovedDirectory,
   type PermissionMode, type PolicySnapshot, type ToolCall, type NativeToolAuthorizationDecision } from "@joko/core";
 import type { CommandConcurrencyGate } from "@joko/runtime-governance";
@@ -315,18 +315,7 @@ export class HostedAgentExecutor {
           for (const key of ["context", "limit"]) if (params[key] !== undefined && (!Number.isSafeInteger(params[key]) || Number(params[key]) < 0 || Number(params[key]) > 100_000)) throw new HostedAgentExecutorError("INVALID_REQUEST");
           const call = { name: "grep", args: { ...params, path } };
           const assert = await this.#authorize(request, call, activeSignal);
-          if (this.#options.readPolicy().confirmCredentials && !this.#options.credentialConsent?.hasForSession()) {
-            return await this.#grepWithCredentialFence(request, call, path, activeSignal, assert);
-          }
-          if (this.#options.remote) { const args = ["--line-number", "--hidden", "--glob", "!.git", ...(params.ignoreCase ? ["-i"] : []), ...(params.literal ? ["-F"] : []),
-            ...(typeof params.glob === "string" ? ["--glob", params.glob] : []), ...(typeof params.context === "number" ? ["-C", String(params.context)] : []), "--", String(params.pattern), path];
-            const result = await this.#options.remote.process("rg", args, this.#options.context.target.workspaceRoot, activeSignal, 30); assert();
-            if (result.exitCode !== 0 && result.exitCode !== 1) throw new HostedAgentExecutorError("EXECUTOR_FAILED");
-            const lines = result.output.toString("utf8").split(/\r?\n/u).filter(Boolean).slice(0, Number(params.limit ?? 100));
-            return { text: this.#workspace.mapTextForAgent(lines.join("\n")), details: {} }; }
-          const result = await createGrepTool(this.#options.context.target.workspaceRoot).execute(request.callId,
-            { ...params, path } as GrepToolInput, activeSignal);
-          assert(); return { text: this.#workspace.mapTextForAgent(result.content.filter(part => part.type === "text").map(part => part.text).join("\n")), details: result.details };
+          return await this.#grepWithCredentialFence(request, call, path, activeSignal, assert);
         }
         case "exec.run": {
           keys(payload, ["command", "cwd", "timeout"]);
@@ -392,16 +381,18 @@ export class HostedAgentExecutor {
   #canonical(path: string, signal: AbortSignal): Promise<string> { return this.#options.remote ? this.#options.remote.canonical(path, signal) : Promise.resolve(realPathOrAncestor(path)); }
   async #grepWithCredentialFence(request: ExecutorRequest, call: ToolCall, path: string, signal: AbortSignal, assert: () => void): Promise<Record<string, unknown>> {
     const remote = this.#options.remote, paths = remote?.paths ?? { resolve, relative, dirname };
+    const gitInternal = /(?:^|[\\/])\.git(?:[\\/]|$)/iu;
+    if (gitInternal.test(path)) throw new HostedAgentExecutorError("ACCESS_DENIED");
     const directory = remote ? (await remote.info(path, signal)).kind === "directory" : (await stat(path)).isDirectory();
     const cwd = directory ? path : paths.dirname(path);
     const params = call.args;
     const limit = Math.max(1, Number(params.limit ?? 100));
     const context = Number(params.context ?? 0);
     const args = ["--no-config", "--json", "--hidden", "--max-count", String(limit + 1)];
-    if (remote) args.push("--glob", "!.git");
     if (params.ignoreCase) args.push("--ignore-case");
     if (params.literal) args.push("--fixed-strings");
     if (typeof params.glob === "string" && params.glob) args.push("--glob", params.glob.replace(/^(!?)(?:\.\/)+/u, "$1"));
+    args.push("--iglob", "!**/.git", "--iglob", "!**/.git/**");
     if (context > 0) args.push("--context", String(context));
     args.push("--", String(params.pattern), directory ? "." : path);
     assert();
@@ -416,14 +407,19 @@ export class HostedAgentExecutor {
       catch (error) { if ((error as { code?: unknown }).code === 1) stdout = ""; else throw error; }
     }
     assert();
-    const matches: string[] = [], checked = new Set<string>();
-    let count = 0, lastPath: string | undefined, lastLine = 0, limited = false, linesTruncated = false, credential = false;
+    const matches: string[] = [], resolved = new Map<string, string>(), protectedFiles = new Map<string, string>();
+    let count = 0, lastPath: string | undefined, lastLine = 0, limited = false, linesTruncated = false;
     for (const row of stdout.split("\n")) {
       if (!row.trim()) continue;
       const event = record(JSON.parse(row)), matched = event.type === "match";
       if (!matched && event.type !== "context") continue;
       const data = record(event.data), file = grepWireText(data.path), line = data.line_number;
       if (!file || typeof line !== "number" || !Number.isSafeInteger(line) || line < 1) throw new HostedAgentExecutorError("EXECUTOR_FAILED");
+      const absolute = paths.resolve(cwd, file);
+      if (gitInternal.test(absolute)) continue;
+      const canonical = resolved.get(absolute) ?? await this.#canonical(absolute, signal);
+      assert(); resolved.set(absolute, canonical);
+      if (gitInternal.test(canonical)) continue;
       if (count >= limit) {
         limited ||= matched;
         if (file !== lastPath || line > lastLine + context) {
@@ -435,21 +431,15 @@ export class HostedAgentExecutor {
         lastPath = file;
         lastLine = line;
       }
-      const absolute = paths.resolve(cwd, file);
-      if (!checked.has(absolute)) {
-        checked.add(absolute);
-        const canonical = await this.#canonical(absolute, signal);
-        assert();
-        credential ||= isShareCredentialPath(absolute) || isShareCredentialPath(canonical);
-      }
+      if (isShareCredentialPath(absolute) || isShareCredentialPath(canonical)) protectedFiles.set(absolute, canonical);
       const label = paths.relative(cwd, absolute).replaceAll("\\", "/");
       const { text: content, wasTruncated } = truncateLine(grepWireText(data.lines).replace(/\r?\n?$/u, ""));
       linesTruncated ||= wasTruncated;
       const separator = matched && !limited ? ":" : "-";
       matches.push(`${label}${separator}${line}${separator} ${content}`);
     }
-    if (credential) {
-      const approve = await this.#authorize({ ...request, operation: "tool.begin" }, call, signal, undefined, true);
+    for (const [absolute, canonical] of protectedFiles) {
+      const approve = await this.#authorize({ ...request, operation: "tool.begin" }, { ...call, args: { ...params, path: canonical } }, signal, absolute, true);
       approve();
     }
     assert();
@@ -478,12 +468,12 @@ export class HostedAgentExecutor {
       ...(this.#options.remote ? { pathStyle: this.#options.remote.authority.pathStyle } : {}),
       readOnly: this.#options.context.runtimePolicy === "review_read_only", extraReadOnlyRoots: policy.approvedRoots.map(root => root.path),
       explicitDenyTools: new Set<string>(), explicitAllowTools: new Set<string>(), policySnapshot: policy.snapshot };
-    const risk = classifyToolCall(call, context);
+    const risk = protectedMatch ? "dangerous" : classifyToolCall(call, context);
     const nativePolicy = policy.snapshot === undefined ? undefined : reviewNativeToolPolicy(policy.snapshot,
       { toolName: call.name, input: call.args, signal }, { remote: this.#options.remote !== undefined,
         ...(this.#options.remote ? { pathStyle: this.#options.remote.authority.pathStyle } : {}), extraReadOnlyRoots: context.extraReadOnlyRoots });
     if (nativePolicy?.verdict === "block" || nativePolicy?.unavailable) throw new HostedAgentExecutorError("ACCESS_DENIED");
-    if (policy.planMode && !["safe_read", "safe_command"].includes(risk)) throw new HostedAgentExecutorError("ACCESS_DENIED");
+    if (context.readOnly && protectedMatch || policy.planMode && !["safe_read", "safe_command"].includes(risk)) throw new HostedAgentExecutorError("ACCESS_DENIED");
     const local = decideToolCall(call, context);
     const requested = requestedPath && call.name !== "bash" ? decideToolCall({ ...call, args: { ...call.args, path: requestedPath } }, context) : local;
     if (local.action === "deny" || requested.action === "deny") throw new HostedAgentExecutorError("ACCESS_DENIED");
