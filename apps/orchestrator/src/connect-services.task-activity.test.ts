@@ -120,6 +120,7 @@ describe("authenticated task-page activity", () => {
       cleanup.push(release, registry.subscribe(observe));
       return observe;
     }));
+    for (const listener of listeners) listener.mockClear();
     const findSession = vi.spyOn(f.store, "findSession");
     current.mockClear();
     f.store.updateSession("task-b", { title: "A different task" });

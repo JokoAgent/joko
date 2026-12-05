@@ -139,6 +139,7 @@ describe("SlackTransport direct Socket Mode", () => {
       const closed = once(sockets[0]!, "close");
       sockets[0]!.send(JSON.stringify({ type: "disconnect", reason: "refresh_requested" }));
       await closed;
+      await expect(transport.poll({ cursor: null, timeoutSeconds: 0 })).rejects.toMatchObject({ code: "network", options: { retryable: true } });
       expect((await transport.poll({ cursor: null, timeoutSeconds: 0 })).envelopeId).toBeNull();
       expect(sockets).toHaveLength(2);
       sockets[1]!.send(JSON.stringify({ type: "disconnect", reason: "link_disabled" }));
