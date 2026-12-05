@@ -2587,6 +2587,18 @@ describe("SessionHost", () => {
     });
   });
 
+  it.each(["ACP", "remote execution"] as const)("excludes %s Backends from task sharing on a local target", async (kind) => {
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const descriptor = await adapter.describe();
+    vi.spyOn(adapter, "describe").mockResolvedValue(kind === "ACP"
+      ? { ...descriptor, adapterKind: "plugin-acp" }
+      : { ...descriptor, capabilities: new Map(descriptor.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
+    const f = await createFixture(adapter);
+    const session = await f.host.createSession({ operationId: "local-target-sharing", connection: f.connection,
+      targetId: "target-one", title: "Local task", fastMode: false, permissionMode: "ask", planMode: false });
+    expect(f.host.canShareSession(session.value.sessionId)).toBe(false);
+  });
+
   it("limits guest model changes to the Partner's current routes and protects an active turn", async () => {
     const adapter = new RuntimeRecoveryFakeAdapter();
     const allowed = { backendId: adapter.id, providerId: "provider-a", modelId: "reasoner" };
@@ -2595,12 +2607,6 @@ describe("SessionHost", () => {
       targetId: "target-one", title: "Shared", providerId: allowed.providerId, modelId: allowed.modelId, effort: "medium",
       fastMode: false, permissionMode: "ask", planMode: false })).value.sessionId;
     expect(f.host.canShareSession(sessionId)).toBe(true);
-    const backend = f.store.getBackend(adapter.id).descriptor;
-    f.store.upsertBackend({ ...backend, adapterKind: "plugin-acp" });
-    expect(f.host.canShareSession(sessionId)).toBe(false);
-    f.store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("model.remote_execution", { key: "model.remote_execution", supported: true }) });
-    expect(f.host.canShareSession(sessionId)).toBe(false);
-    f.store.upsertBackend(backend);
     expect(f.host.sharedTaskModelOptions(f.store.getSession(sessionId)).map(model => model.providerId)).toEqual(["provider-a"]);
     const commit = vi.fn(), select = (providerId: string) => f.host.applyAuthorizedSessionModel({ sessionId, providerId,
       modelId: allowed.modelId, fastMode: false, assertCurrent: () => undefined, commit });
