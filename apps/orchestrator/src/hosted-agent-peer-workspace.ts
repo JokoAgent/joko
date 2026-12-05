@@ -13,7 +13,7 @@ import { HostedAgentExecutorError } from "./hosted-agent-executor.js";
 
 const limit = 32 * 1024 * 1024, outputLimit = 8 * 1024 * 1024;
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-interface Mount { readonly virtual: string; readonly local: string; readonly assertCurrent: () => void; }
+interface Mount { readonly virtual: string; readonly local: string; readonly guards: Set<() => void>; readonly assertCurrent: () => void; }
 /** File/process authority of the task Device, independently of the Model Host.
  * Private uploaded/approved resource mounts are explicit read-only namespaces. */
 export class HostedAgentPeerWorkspace {
@@ -60,7 +60,13 @@ export class HostedAgentPeerWorkspace {
   #mount(path: string): Mount | undefined { return [...this.#mounts.values()].filter(mount => this.inside(mount.virtual, path)).sort((a, b) => b.virtual.length - a.virtual.length)[0]; }
   mountPath(local: string, assertCurrent: () => void): string {
     const virtual = this.paths.join(this.#resourceRoot(), hash(local));
-    this.#mounts.set(virtual, { virtual, local, assertCurrent }); return virtual;
+    const mounted = this.#mounts.get(virtual);
+    if (mounted) mounted.guards.add(assertCurrent);
+    else {
+      const guards = new Set([assertCurrent]);
+      this.#mounts.set(virtual, { virtual, local, guards, assertCurrent: () => { for (const guard of guards) guard(); } });
+    }
+    return virtual;
   }
   #resourceRoot(): string { return this.paths.join(this.temporary, `joko-source-${this.#owner}`); }
   async synchronize(signal: AbortSignal): Promise<void> {

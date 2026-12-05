@@ -608,7 +608,13 @@ export class ExecutorWorkspace {
   localPathFromAgent(input: string): string | null {
     for (const alias of this.aliases) {
       const rest = stripAliasPrefix(input, alias.from);
-      if (rest !== null && (alias.kind !== 'file' || !rest)) return rest ? this.paths.join(alias.to, ...rest.split('/')) : alias.to;
+      if (rest === null || alias.kind === 'file' && rest) continue;
+      const local = this.paths.join(alias.to, ...rest.split('/'));
+      const relative = this.paths.relative(alias.to, local);
+      if (relative === '..' || relative.startsWith(`..${this.paths.sep}`) || this.paths.isAbsolute(relative)) {
+        throw new ExecutorPathError('path is outside the mounted directory');
+      }
+      return local;
     }
     return null;
   }
