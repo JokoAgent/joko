@@ -1719,7 +1719,7 @@ function fetchHostIpv4Prefix(host: string): { a: number; b: number; unprovable?:
  * 违反 Auto-review「尽量不打扰」的第一承诺;localhost/私网仍走灰区交模型裁决。
  * 复用 isInternalFetchTarget 的百分号解码外壳,编码形态同样命中。
  */
-function isCloudMetadataFetchTarget(t: string): boolean {
+export function isCloudMetadataFetchTarget(t: string): boolean {
   const forms: string[] = [t];
   let cur = t;
   for (let round = 0; round < 3 && /%[0-9a-fA-F]{2}/.test(cur); round++) {
@@ -1736,6 +1736,17 @@ function isCloudMetadataFetchTarget(t: string): boolean {
   return forms.some((form) => {
     const host = fetchHostOf(form);
     if (host === 'metadata.google.internal' || host.endsWith('.internal')) return true;
+    if (host === '100.100.100.200') return true;
+    if (host.startsWith('[')) {
+      try {
+        const address = new URL(`http://${host}`).hostname.slice(1, -1);
+        if (address === 'fd00:ec2::254' || /^fe[89ab][0-9a-f]:/u.test(address)) return true;
+        if (address.startsWith('::ffff:')) {
+          const [high, low] = address.slice(7).split(':').map(part => Number.parseInt(part, 16));
+          return high === 0xa9fe || high === 0x6464 && low === 0x64c8;
+        }
+      } catch { return false; }
+    }
     const ip = fetchHostIpv4Prefix(host);
     return ip !== null && ip.a === 169 && ip.b === 254; // 链路本地:含 169.254.169.254
   });

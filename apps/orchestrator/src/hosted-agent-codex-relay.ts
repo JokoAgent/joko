@@ -11,6 +11,7 @@ export type { HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
 const MAXIMUM_LINE_BYTES = 48 * 1024 * 1024;
 const MAXIMUM_PENDING_BYTES = 64 * 1024 * 1024;
 const MAXIMUM_CONNECTIONS = 16;
+const HTTP_STREAM_IDLE_MS = 60_000;
 const sourceExecutionEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|SHELL|HOME|USERPROFILE|APPDATA|XDG_(?:CONFIG|DATA)_HOME|BASH_ENV|ENV|ZDOTDIR|NODE_OPTIONS|NODE_PATH|PYTHON(?:HOME|PATH)|RUBYOPT|PERL5OPT|PERL5LIB|GIT_.+|LD_.+|DYLD_.+|BASH_FUNC_.+)$/iu;
 export interface HostedAgentCodexAuthorization {
   readonly assertCurrent: () => void;
@@ -42,12 +43,14 @@ interface Connection {
   readonly processOwners: Map<string, () => void>;
   readonly files: Map<string, { readonly path: string; readonly assertCurrent: () => void }>;
   readonly openingFiles: Map<string, string>;
-  readonly networkOwners: Map<string, () => void>;
+  readonly networkOwners: Map<string, { readonly assertCurrent: () => void; readonly responseKey: string; expiresAt: number }>;
+  readonly networkResponses: Map<string, string>;
   readonly serverRequests: Map<string, { readonly assertCurrent: () => void; readonly action: HostedAgentCodexAction }>;
   readonly exited: Promise<void>;
   buffer: string;
   bytes: number;
   closed: boolean;
+  retired: boolean;
   polling: boolean;
   wake?: () => void;
   tail: Promise<void>;
@@ -57,6 +60,7 @@ interface Connection {
 export class HostedAgentCodexExecServerRelay {
   readonly #options: HostedAgentCodexRelayOptions;
   readonly #connections = new Map<string, Connection>();
+  readonly #retiredConnections = new Set<string>();
   readonly #opening = new Set<string>();
   readonly #openFlights = new Set<Promise<void>>();
   readonly #seen = new Set<string>();
@@ -80,18 +84,25 @@ export class HostedAgentCodexExecServerRelay {
     const connection = this.#connections.get(connectionId);
     if (!connection) {
       if (kind === "close") return {};
+      if (kind === "poll" && this.#retiredConnections.has(connectionId)) return { messages: [], closed: true };
       throw new HostedAgentExecutorError("NOT_FOUND");
     }
-    if (kind === "close") { await this.#drop(connection); this.#connections.delete(connectionId); return {}; }
-    if (kind === "poll") return this.#poll(connection, signal, authorization);
+    if (kind === "close") { await this.#drop(connection); this.#forgetRetiredConnection(connectionId, connection); return {}; }
+    if (kind === "poll") {
+      const result = await this.#poll(connection, signal, authorization);
+      if (connection.retired && !connection.messages.length) this.#forgetRetiredConnection(connectionId, connection);
+      return result;
+    }
     if (connection.closed) throw new HostedAgentExecutorError("STALE_AUTHORITY");
     const data = request.payload.data!;
     const delivery = connection.tail.then(() => this.#deliver(connection, data, signal, authorization));
     connection.tail = delivery.catch(() => undefined); await delivery; return {};
   }
   async #open(id: string, signal: AbortSignal, authorization: HostedAgentCodexAuthorization): Promise<void> {
-    if (this.#connections.has(id) || this.#opening.has(id)) throw new HostedAgentExecutorError("REQUEST_REPLAYED");
-    if (this.#connections.size + this.#opening.size >= MAXIMUM_CONNECTIONS) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
+    if (this.#connections.has(id) || this.#opening.has(id) || this.#retiredConnections.has(id)) throw new HostedAgentExecutorError("REQUEST_REPLAYED");
+    const retired = [...this.#connections].filter(([, connection]) => connection.retired);
+    if (this.#connections.size - retired.length + this.#opening.size >= MAXIMUM_CONNECTIONS) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
+    if (retired.length >= MAXIMUM_CONNECTIONS) this.#forgetRetiredConnection(...retired[0]!);
     this.#opening.add(id);
     try { await this.#start(id, signal, authorization); } finally { this.#opening.delete(id); }
   }
@@ -103,10 +114,14 @@ export class HostedAgentCodexExecServerRelay {
     let resolveExit!: () => void;
     const exited = new Promise<void>(resolve => { resolveExit = resolve; });
     const connection: Connection = { child, lifetime: new AbortController(), decoder: new StringDecoder("utf8"), messages: [],
-      observed: new Set(), commands: new Map(), starts: new Map(), responses: new Map(), processOwners: new Map(), files: new Map(), openingFiles: new Map(), networkOwners: new Map(), serverRequests: new Map(),
-      exited, buffer: "", bytes: 0, closed: false, polling: false, tail: Promise.resolve() };
+      observed: new Set(), commands: new Map(), starts: new Map(), responses: new Map(), processOwners: new Map(), files: new Map(), openingFiles: new Map(), networkOwners: new Map(), networkResponses: new Map(), serverRequests: new Map(),
+      exited, buffer: "", bytes: 0, closed: false, retired: false, polling: false, tail: Promise.resolve() };
     this.#connections.set(id, connection);
-    const finish = () => { connection.closed = true; connection.lifetime.abort(); this.#releaseCommands(connection); connection.wake?.(); resolveExit(); };
+    const finish = () => {
+      connection.closed = true; connection.retired = true;
+      connection.lifetime.abort(); this.#releaseCommands(connection); connection.wake?.(); resolveExit();
+      if (!connection.messages.length) this.#forgetRetiredConnection(id, connection);
+    };
     child.once("exit", finish);
     child.once("error", () => {
       // Remote process ports need not expose a PID. Their channel errors are
@@ -230,7 +245,7 @@ export class HostedAgentCodexExecServerRelay {
     if (!this.#options.identityPaths) message.params = mapExecServerFileData(message.params, this.#options.workspace, method);
     const line = Buffer.from(JSON.stringify(message) + "\n");
     if (line.byteLength > MAXIMUM_LINE_BYTES) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
-    let commandId: string | undefined, processId: string | undefined;
+    let commandId: string | undefined, processId: string | undefined, networkId: string | undefined;
     if (method === "process/start") {
       const params = message.params as Record<string, unknown> | undefined;
       if (!params || typeof params.processId !== "string" || !params.processId || params.processId.length > 512
@@ -251,8 +266,14 @@ export class HostedAgentCodexExecServerRelay {
       }
       if (method === "fs/close") connection.files.delete(handleId!);
       if (method === "http/request" && typeof params.requestId === "string" && params.streamResponse === true) {
+        if (message.id === undefined) throw new HostedAgentExecutorError("INVALID_REQUEST");
+        for (const [id, stream] of connection.networkOwners) if (stream.expiresAt <= Date.now()) this.#forgetNetworkStream(connection, id);
         if (connection.networkOwners.has(params.requestId) || connection.networkOwners.size >= 1024) throw new HostedAgentExecutorError("RESOURCE_EXHAUSTED");
-        connection.networkOwners.set(params.requestId, () => { assert(); this.#assert(authorization); });
+        networkId = params.requestId;
+        const responseKey = typeof message.id + ":" + String(message.id);
+        connection.networkOwners.set(networkId, { responseKey, expiresAt: Date.now() + HTTP_STREAM_IDLE_MS,
+          assertCurrent: () => { assert(); this.#assert(authorization); } });
+        connection.networkResponses.set(responseKey, networkId);
       }
       if (processId && commandId) {
         connection.commands.set(processId, commandId);
@@ -262,6 +283,7 @@ export class HostedAgentCodexExecServerRelay {
       if (message.id !== undefined) connection.responses.set(typeof message.id + ":" + String(message.id), () => { assert(); this.#assert(authorization); });
       await new Promise<void>((resolve, reject) => connection.child.stdin.write(line, error => error ? reject(error) : resolve()));
     } catch (error) {
+      if (networkId !== undefined) this.#forgetNetworkStream(connection, networkId);
       if (commandId && processId && !connection.commands.has(processId)) this.#options.commandConcurrencyGate?.release(commandId, "native_not_dispatched");
       else if (commandId) await this.#drop(connection);
       throw error;
@@ -291,13 +313,15 @@ export class HostedAgentCodexExecServerRelay {
     let assert = request.assertCurrent;
     const decision = message.result && typeof message.result === "object" && !Array.isArray(message.result)
       ? (message.result as Record<string, unknown>).decision : undefined;
-    if (decision && typeof decision === "object" && !Array.isArray(decision) && (decision as Record<string, unknown>).type === "allow") {
+    const type = decision && typeof decision === "object" && !Array.isArray(decision) ? (decision as Record<string, unknown>).type : undefined;
+    const denied = { id: message.id, result: { decision: { type: "deny", reason: "Not allowed in this workspace." } } };
+    if (type === "allow") {
       try { assert = await authorization.authorize([request.action], signal); }
       catch {
         request.assertCurrent(); this.#assert(authorization); signal.throwIfAborted();
-        message = { id: message.id, result: { decision: { type: "deny", reason: "Not allowed in this workspace." } } };
+        message = denied;
       }
-    }
+    } else if (type !== "deny" && message.error === undefined) message = denied;
     assert(); request.assertCurrent(); this.#assert(authorization); signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => connection.child.stdin.write(JSON.stringify(message) + "\n", error => error ? reject(error) : resolve()));
   }
@@ -322,6 +346,8 @@ export class HostedAgentCodexExecServerRelay {
       if (processId) { connection.starts.delete(key); if (message.error !== undefined) this.#releaseCommand(connection, processId); }
       const handleId = connection.openingFiles.get(key);
       if (handleId) { connection.openingFiles.delete(key); if (message.error !== undefined) connection.files.delete(handleId); }
+      const networkId = connection.networkResponses.get(key);
+      if (networkId !== undefined && message.error !== undefined) this.#forgetNetworkStream(connection, networkId);
     }
     if (message.method === "process/closed" && message.params && typeof message.params === "object" && !Array.isArray(message.params)) {
       const processId = (message.params as Record<string, unknown>).processId;
@@ -353,9 +379,13 @@ export class HostedAgentCodexExecServerRelay {
     if (params && typeof params === "object" && !Array.isArray(params)) {
       const requestId = (params as Record<string, unknown>).requestId;
       if (message.method === "http/request/bodyDelta" && typeof requestId === "string") {
-        const assert = connection.networkOwners.get(requestId);
-        if ((params as Record<string, unknown>).done === true) connection.networkOwners.delete(requestId);
-        if (assert) return assert;
+        const stream = connection.networkOwners.get(requestId);
+        if (stream && stream.expiresAt > Date.now()) {
+          if ((params as Record<string, unknown>).done === true) this.#forgetNetworkStream(connection, requestId);
+          else stream.expiresAt = Date.now() + HTTP_STREAM_IDLE_MS;
+          return stream.assertCurrent;
+        }
+        this.#forgetNetworkStream(connection, requestId);
         throw new HostedAgentExecutorError("INVALID_REQUEST");
       }
       const processId = (params as Record<string, unknown>).processId;
@@ -369,7 +399,18 @@ export class HostedAgentCodexExecServerRelay {
   }
   #releaseCommands(connection: Connection): void {
     for (const processId of connection.commands.keys()) this.#releaseCommand(connection, processId);
-    connection.starts.clear(); connection.responses.clear(); connection.processOwners.clear(); connection.files.clear(); connection.openingFiles.clear(); connection.networkOwners.clear(); connection.serverRequests.clear();
+    connection.starts.clear(); connection.responses.clear(); connection.processOwners.clear(); connection.files.clear(); connection.openingFiles.clear(); connection.networkOwners.clear(); connection.networkResponses.clear(); connection.serverRequests.clear();
+  }
+  #forgetNetworkStream(connection: Connection, id: string): void {
+    const stream = connection.networkOwners.get(id);
+    if (!stream) return;
+    connection.networkOwners.delete(id);
+    connection.networkResponses.delete(stream.responseKey);
+  }
+  #forgetRetiredConnection(id: string, connection: Connection): void {
+    if (this.#connections.get(id) !== connection) return;
+    this.#connections.delete(id);
+    this.#retiredConnections.add(id);
   }
   close(): Promise<void> {
     if (this.#close) return this.#close;

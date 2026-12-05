@@ -15,6 +15,7 @@ import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitRead
 import { GitCredentialHistory } from "./hosted-agent-git-credentials.js";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { executeCodexReadOnlyWorkspaceTool } from "@joko/adapter-codex";
+import { isCloudMetadataFetchTarget } from "./hosted-agent-credential-command.js";
 import { tightenNativeCodexFileSystemPolicy } from "./native-codex-filesystem-policy.js";
 import { hostedDirectoryId, hostedDirectoryPath } from "./hosted-agent-directories.js";
 import type { SourceInputMount } from "./hosted-agent-source-attachments.js";
@@ -142,7 +143,9 @@ export class HostedAgentExecutor {
     for (const action of actions) {
       const callId = randomUUID(), request: ExecutorRequest = { format: 1, callId, requestId: randomUUID(), operation: "tool.begin", payload: {} };
       if (action.kind === "network") {
-        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: text(action.url, 16_384), method: text(action.method, 32) } }, active));
+        const url = new URL(text(action.url, 16_384));
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new HostedAgentExecutorError("ACCESS_DENIED");
+        fences.push(await this.#authorize(request, { name: "WebFetch", args: { url: url.href, method: text(action.method, 32) } }, active, undefined, isCloudMetadataFetchTarget(url.href)));
       } else if (action.kind === "exec") {
         const cwd = await this.#canonical(this.#workspace.resolve(text(action.cwd, 16_384)), active);
         const command = this.#workspace.mapCommand(text(action.command, 1024 * 1024));
