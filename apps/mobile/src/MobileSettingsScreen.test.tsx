@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -47,6 +47,7 @@ const native = vi.hoisted(() => ({
 }));
 
 vi.mock('expo-camera', () => ({ CameraView: () => null, useCameraPermissions: () => [undefined, vi.fn()] }));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children) }));
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: native.pickWallpaper }));
 vi.mock("./mobile-handheld", () => ({ mobileHandheld: () => null }));
 vi.mock("./speaker-filter/native", () => ({ isSpeakerOnnxAvailable: () => false }));
