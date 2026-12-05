@@ -28,7 +28,7 @@ vi.mock("../../orchestrator/src/source-git-executor.js", async original => {
     if (!url) return module.executeSourceGit(args, options);
     await beforeClone.get(url)?.();
     options.signal?.throwIfAborted();
-    return git("git", args.map(arg => arg === url ? repositories.get(url)! : arg), {
+    return git("git", ["-c", "core.longpaths=true", ...args.map(arg => arg === url ? repositories.get(url)! : arg)], {
       cwd: options.cwd, signal: options.signal, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024
     });
   };

@@ -22,6 +22,12 @@ import type { RunAction, Translator } from "./types.js";
 const POLL_MS = 1_500;
 const roots = new Set<Root>();
 
+vi.mock("../web-crypto.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../web-crypto.js")>();
+  const { createHash: hash } = await import("node:crypto");
+  return { ...original, sha256Hex: async (bytes: ArrayBuffer) => hash("sha256").update(new Uint8Array(bytes)).digest("hex") };
+});
+
 beforeAll(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 });

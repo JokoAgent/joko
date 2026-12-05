@@ -143,8 +143,8 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/components/SchedulesPage.worktree.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/components/SchedulesPage.worktree.test.tsx src/components/SchedulesPage.run-now.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
@@ -501,6 +501,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/server-security.test.ts src/service-lifecycle.test.ts src/session-silent-stop.test.ts src/linkspan-media-udp.test.ts src/linkspan-webrtc-server.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/listener-shutdown.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts src/connect-services.audit.test.ts -t 'keeps the accepted run and its host resources|pages durable Pi history|extends the accepted watchdog on stream deltas|retains closed native usage through placeholder readings' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/session-lifecycle.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'binds Contacts approval to the active|keeps an uncertain joined dispatch|dispatches bound scripts only' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/input-authority.log"
       - name: Check Provider reservations, reports and bound merge request schedules
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

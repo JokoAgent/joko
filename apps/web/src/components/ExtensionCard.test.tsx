@@ -85,7 +85,8 @@ it("uses the current card's declared picker and clears without sending a route o
   const f = mount(), api = apiFixture(), owner = controller(api), snapshot = emptySnapshot();
   const capabilities = new Map([["input.text", { supported: true }], ["model.switch", { supported: true }]]);
   const saved = { backendId: "pi", providerId: "work", modelId: "review", effort: "", fastMode: false };
-  const preview = vi.fn(async () => ({ selected: { available: true, source: saved }, effortId: "" }));
+  const groupPreview = { selected: { available: true, source: saved }, effortId: "" };
+  const preview = vi.fn(async () => groupPreview);
   Object.assign(owner, { providerGroups: { taskModels: { list: async () => ({ config: { revision: 7n, groups: [{ groupId: "reviews", name: "Reviews" }] } }), preview } } });
   Object.assign(owner.state, { snapshot: { ...snapshot, settings: { ...snapshot.settings, taskModelGroupsAvailable: true }, backends: [{ id: "pi", name: "Pi", health: "healthy", capabilities }],
     providers: [{ backendId: "pi", id: "work", authenticationState: "authenticated" }],
@@ -120,13 +121,15 @@ it("uses the current card's declared picker and clears without sending a route o
   expect(preview).toHaveBeenCalledOnce();
   expect(preview.mock.calls[0]).toEqual([{ groupId: "reviews", expectedRevision: 7n, hasImages: false }, expect.any(AbortSignal)]);
   expect(api.dispatch.mock.calls[2]![0]).toMatchObject({ actionId: "pr:pick", modelSelection: saved, modelGroup: { groupId: "reviews", expectedRevision: 7n } });
-  await open(); await selectGroup(document.querySelector<HTMLSelectElement>("label.field select")!);
-  expect(preview).toHaveBeenCalledOnce();
-  expect(api.dispatch.mock.calls[3]![0]).toEqual(api.dispatch.mock.calls[2]![0]);
-  await open();
+  let releasePreview!: (result: typeof groupPreview) => void;
+  preview.mockImplementationOnce(() => new Promise<typeof groupPreview>(resolve => { releasePreview = resolve; }));
+  await open(); await act(async () => document.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  await selectGroup(document.querySelector<HTMLSelectElement>(".model-picker__task-groups")!);
+  expect(preview).toHaveBeenCalledTimes(2);
   await render("replacement");
+  await act(async () => releasePreview(groupPreview));
   expect(document.querySelector(".model-picker-trigger")).toBeNull();
-  expect(api.dispatch).toHaveBeenCalledTimes(4);
+  expect(api.dispatch).toHaveBeenCalledTimes(3);
 });
 it("keeps host account authorization in Desktop controls and exposes an explicit cancel while authorizing", async () => {
   const f = mount(), api = apiFixture(), hostCard = create(ExtensionCardSchema, { cardId: "host-authorization", sessionId: "task", extensionName: "Mail", html: '<p>Connect account</p><button data-joko-action="host:connect-account">Connect account</button>' });
