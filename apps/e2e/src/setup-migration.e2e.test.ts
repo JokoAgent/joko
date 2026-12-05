@@ -8,7 +8,7 @@ import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@jok
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
-import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -705,11 +705,7 @@ mounted("imports a reviewed custom Provider through normal creation, preserving 
   await destination.close({ removeRoot: false });
   destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
   await page.goto(destination.baseUrl + "/#/settings/general");
-  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-  }
+  await reconnectSavedMountedNode(page, destination.baseUrl);
   await page.evaluate(() => { location.hash = "#/settings/general"; });
   await providers.getByRole("button", { name: "Check original receipt" }).click();
   await providers.getByText(original.displayName + " · Provider added", { exact: true }).waitFor();
@@ -810,11 +806,7 @@ mounted("reviews remote MCP entries on two paired nodes, keeps local configurati
   await destination.close({ removeRoot: false });
   destination = await RealPiSystemFixture.start({ rootDirectory, port, webDirectory }); fixtures.push(destination);
   await page.goto(destination.baseUrl + "/#/settings/general");
-  const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-  const connect = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
-  if (await Promise.race([connect.waitFor().then(() => true), connected.waitFor().then(() => false)])) {
-    await connect.click(); await page.locator(".connection-card").waitFor({ state: "hidden" });
-  }
+  await reconnectSavedMountedNode(page, destination.baseUrl);
   await page.evaluate(() => { location.hash = "#/settings/general"; });
   await servers.getByRole("button", { name: "Check original receipt" }).click();
   await servers.getByText("Remote events updated · MCP server added", { exact: true }).waitFor();
@@ -1256,6 +1248,4 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await section.getByText("Model catalog corrections · 1 copied · 0 kept locally during apply", { exact: true }).waitFor();
   expect(JSON.parse(await readFile(catalogFile(destination), "utf8"))).toEqual({ version: 1, localModels: packageCatalog, baseModels: publicNames });
   expect(sourceReads).toBe(26);
-  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
-  await page.locator(".connection-card").waitFor();
 });

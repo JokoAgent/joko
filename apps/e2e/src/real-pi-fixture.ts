@@ -314,6 +314,11 @@ export class RealPiSystemFixture {
       application.connections.openPairingWindow();
       publicServer = await createPublicServer(application);
       publicServer.log.level = "silent";
+      if (options.webDirectory !== undefined) {
+        // The mounted browser can keep transport connections alive after its page detaches.
+        const browserTransport = publicServer.server;
+        publicServer.addHook("preClose", async () => { browserTransport.closeAllConnections(); });
+      }
       if (reservedPublic !== undefined) await closeHttpServer(reservedPublic.server);
       reservedPublic = undefined;
       await publicServer.listen({ host: "127.0.0.1", port: publicPort });

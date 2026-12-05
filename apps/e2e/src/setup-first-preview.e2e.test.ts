@@ -10,8 +10,9 @@ import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 const nodes: RealPiSystemFixture[] = [];
 let browser: Browser | undefined;
 afterEach(async () => {
-  await browser?.close();
-  await Promise.all(nodes.splice(0).map(node => node.close({ removeRoot: true })));
+  const activeBrowser = browser;
+  browser = undefined;
+  await Promise.all([activeBrowser?.close(), ...nodes.splice(0).map(node => node.close({ removeRoot: true }))]);
 });
 
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR)(

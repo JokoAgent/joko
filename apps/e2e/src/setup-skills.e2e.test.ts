@@ -6,7 +6,7 @@ import { CompletePairingResponseSchema, OperationMutationSchema, OperationState,
 import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
-import { pairMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
+import { pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
 import { submit } from "./operations.js";
 import { RealPiSystemFixture } from "./real-pi-fixture.js";
 import { MARKET_SLUG, writeSkillMarketSource } from "./skill-market-system-fixture.js";
@@ -182,9 +182,6 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     expect(disabled.enabled).toBe(false); expect(await manifest(to, disabled)).toContain("Keep this receiving directory");
     await setEnabled(to, disabled, true);
     await page.unroute(submitEndpoint); await page.unroute(readEndpoint);
-    const connected = page.getByRole("button", { name: "Disconnect", exact: true });
-    await connected.click();
-    await page.locator(".connection-card").waitFor();
     await page.goto("about:blank");
     const rootDirectory = destination.rootDirectory, port = Number(new URL(destination.baseUrl).port);
     await destination.close({ removeRoot: false });
@@ -193,13 +190,7 @@ mounted("reviews global Skills on two paired services, installs the receiving ca
     expect(restored.result?.payload).toMatchObject({ case: "skill", value: { skill: { skillId: disabled.skillId, enabled: false,
       entityVersion: { revision: disabled.entityVersion!.revision } } } });
     await page.goto(destination.baseUrl + "/#/settings/general");
-    const savedNodes = page.getByRole("button", { name: "Saved nodes", exact: true });
-    await savedNodes.or(connected).first().waitFor();
-    if (await savedNodes.isVisible()) {
-      await savedNodes.click();
-      await page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true }).click();
-      await waitForMountedConnection(page);
-    }
+    await reconnectSavedMountedNode(page, destination.baseUrl);
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await expect.poll(() => settings.innerText(), { timeout: 15_000 }).toContain("Check original receipt");
     await skills.getByRole("button", { name: "Check original receipt" }).click();

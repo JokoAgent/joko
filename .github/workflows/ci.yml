@@ -151,10 +151,19 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify settings and configuration receipts on two paired nodes
+        id: paired_settings
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: *mounted_env
         shell: bash
-        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-migration.e2e.test.ts src/setup-first-preview.e2e.test.ts src/setup-media-model-display.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/paired-settings.log"
+      - name: Upload the paired settings failure log
+        if: ${{ !cancelled() && steps.paired_settings.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-paired-settings-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/paired-settings.log
+          if-no-files-found: error
+          retention-days: 3
       - name: Verify original Desktop settings through their native owner
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: *mounted_env
@@ -165,10 +174,19 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/ssh-keys.e2e.test.ts
       - name: Verify reviewed skills and plugin installation receipts
+        id: installation_receipts
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: *mounted_env
         shell: bash
-        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts src/setup-extensions.e2e.test.ts
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/setup-skills.e2e.test.ts src/setup-extensions.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/installation-receipts.log"
+      - name: Upload the installation receipts failure log
+        if: ${{ !cancelled() && steps.installation_receipts.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-installation-receipts-${{ runner.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/installation-receipts.log
+          if-no-files-found: error
+          retention-days: 3
   portable-collaboration:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
     name: Native workspaces, task inputs and collaboration
