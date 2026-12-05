@@ -1606,6 +1606,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     now
   });
   const sessionCodeHostLogin = new SessionCodeHostLogin(dependencies.store, sessionCodeHostContext, application.codeHostCredentials);
+  if (dependencies.scheduleCoordinator) {
+    dependencies.scheduleCoordinator.retryPendingScheduleDeletion = operationId => schedulePendingScheduleDeletionRetry(dependencies, operationId);
+  }
   if (typeof (application.store as Partial<OperationalStore>).listTargets === "function") {
     void Promise.all([
       recoverPendingSessionLifecycleCleanups(dependencies),
@@ -7419,17 +7422,11 @@ async function recoverPendingSessionLifecycleCleanups(
 async function resumePendingScheduleDeletionCleanup(
   dependencies: ConnectServiceDependencies,
   operationId: string,
-  fenceAlreadyInstalled = false
+  fencedRunIds?: readonly string[]
 ): Promise<ScheduleDeletionCleanupRecord | undefined> {
   let manifest = dependencies.store.findScheduleDeletionCleanup(operationId);
   if (manifest?.state !== "pending") return manifest;
-  let occurrenceRunIds: readonly string[] = [];
-  if (!fenceAlreadyInstalled) {
-    occurrenceRunIds = await dependencies.scheduleCoordinator.beginScheduleDeletion(
-      manifest.scheduleId,
-      manifest.operationId
-    );
-  }
+  const occurrenceRunIds = fencedRunIds ?? await fencePendingScheduleDeletion(dependencies, manifest);
   manifest = dependencies.store.findScheduleDeletionCleanup(operationId);
   if (manifest?.state !== "pending") return manifest;
   manifest = dependencies.store.refreshScheduleDeletionCleanup({
@@ -7468,6 +7465,15 @@ async function resumePendingScheduleDeletionCleanup(
   return result;
 }
 
+function fencePendingScheduleDeletion(dependencies: ConnectServiceDependencies, manifest: ScheduleDeletionCleanupRecord): Promise<readonly string[]> {
+  const operation = dependencies.store.findOperation(manifest.operationId);
+  const body = operation?.kind === "schedulerToolDelete" ? asRecord(operation.body) : undefined;
+  const invokingRunId = typeof body?.["invokingRunId"] === "string" ? body["invokingRunId"] : undefined;
+  return invokingRunId === undefined
+    ? dependencies.scheduleCoordinator.beginScheduleDeletion(manifest.scheduleId, manifest.operationId)
+    : dependencies.scheduleCoordinator.beginScheduleDeletion(manifest.scheduleId, manifest.operationId, undefined, invokingRunId);
+}
+
 async function recoverPendingScheduleDeletionCleanups(
   dependencies: ConnectServiceDependencies
 ): Promise<void> {
@@ -7476,16 +7482,17 @@ async function recoverPendingScheduleDeletionCleanups(
   // slow first recovery must not leave later pending Schedules dispatchable.
   const fenced = manifests.map((manifest) => ({
     manifest,
-    ready: dependencies.scheduleCoordinator.beginScheduleDeletion(manifest.scheduleId, manifest.operationId)
+    ready: fencePendingScheduleDeletion(dependencies, manifest)
   }));
   const readiness = await Promise.allSettled(fenced.map((entry) => entry.ready));
   for (const [index, { manifest }] of fenced.entries()) {
-    if (readiness[index]?.status === "rejected") {
+    const ready = readiness[index];
+    if (ready?.status !== "fulfilled") {
       schedulePendingScheduleDeletionRetry(dependencies, manifest.operationId);
       continue;
     }
     try {
-      const result = await resumePendingScheduleDeletionCleanup(dependencies, manifest.operationId, true);
+      const result = await resumePendingScheduleDeletionCleanup(dependencies, manifest.operationId, ready.value);
       if (result?.state === "pending") {
         schedulePendingScheduleDeletionRetry(
           dependencies,

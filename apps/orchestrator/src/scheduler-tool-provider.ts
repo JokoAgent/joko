@@ -64,6 +64,7 @@ export const SCHEDULER_TOOL_NAMES = [
 ] as const;
 
 export interface SchedulerToolCoordinator {
+  readonly retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly pluginEvents?: Pick<SchedulePluginEventQueue, "listSources" | "validateSources">;
   runNowWithResult(
     scheduleId: string,
@@ -312,6 +313,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   readonly #coordinator: () => SchedulerToolCoordinator | undefined;
   readonly #hookScripts: ScheduleHookScriptInstaller;
   readonly #runNotifications: ScheduleRunNotificationController;
+  readonly #deleting = new Set<string>();
   readonly #captureScheduleSubscription: SchedulerToolProviderOptions["captureScheduleSubscription"];
   readonly #dedicatedSessions: SchedulerToolProviderOptions["dedicatedSessions"];
   readonly #now: () => number;
@@ -475,28 +477,43 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
   async #delete(schedule: ScheduleRecord, expectedRevision: bigint, invokingRunId?: string): Promise<void> {
     const store = this.#store, coordinator = this.#coordinator();
     if (schedule.revision !== expectedRevision) throw new RevisionConflictError("Schedule", schedule.id, expectedRevision, schedule.revision);
+    if (scheduleProjectAutomationOrigin(schedule.executionSnapshot)) {
+      throw new SchedulerToolError("INVALID_PARAMS", "Remove this Schedule in the project automation configuration.");
+    }
+    if (this.#deleting.has(schedule.id)) throw new SchedulerToolError("STALE_SCOPE", "This Schedule deletion is already in progress.");
     const pending = store.findPendingScheduleDeletionCleanupForSchedule(schedule.id);
     const operationId = pending?.operationId ?? `scheduler-tool-delete:${randomUUID()}`;
     const existing = pending && store.findOperation(operationId);
     if (pending && (existing?.kind !== "schedulerToolDelete" || existing.connectionId !== undefined)) {
       throw new SchedulerToolError("STALE_SCOPE", "Another Schedule deletion is already in progress.");
     }
-    if (!pending) {
-      store.claimDeferredEffectOperation({ id: operationId, kind: "schedulerToolDelete",
-        body: { scheduleId: schedule.id, expectedRevision }, createdAt: this.#now() });
-      const input = { operationId, scheduleId: schedule.id, disposition: "keep" as const, at: this.#now() };
-      if (coordinator?.prepareScheduleDeletion) coordinator.prepareScheduleDeletion(input);
-      else store.prepareScheduleDeletionCleanup(input);
+    this.#deleting.add(schedule.id);
+    try {
+      if (!pending) store.transaction(() => {
+        store.claimDeferredEffectOperation({ id: operationId, kind: "schedulerToolDelete",
+          body: { scheduleId: schedule.id, expectedRevision, ...(invokingRunId === undefined ? {} : { invokingRunId }) }, createdAt: this.#now() });
+        const input = { operationId, scheduleId: schedule.id, disposition: "keep" as const, at: this.#now() };
+        if (coordinator?.prepareScheduleDeletion) coordinator.prepareScheduleDeletion(input);
+        else store.prepareScheduleDeletionCleanup(input);
+      });
+      const linkedOccurrences = listAllScheduleRuns(store, schedule.id);
+      const originalRun = isRecord(existing?.body) ? optionalRecordText(existing.body, "invokingRunId") : invokingRunId;
+      let occurrenceRunIds: readonly string[] | undefined;
+      if (coordinator?.beginScheduleDeletion) {
+        occurrenceRunIds = await coordinator.beginScheduleDeletion(schedule.id, operationId, linkedOccurrences, originalRun);
+      } else await coordinator?.abortSchedule?.(schedule.id, linkedOccurrences, originalRun);
+      if (store.findScheduleDeletionCleanup(operationId)?.state === "completed") return;
+      store.refreshScheduleDeletionCleanup({ operationId, ...(occurrenceRunIds ? { occurrenceRunIds } : {}), at: this.#now() });
+      store.finalizeScheduleDeletionCleanup({ operationId, completedSessionIds: [], failures: [],
+        recoveredOperationResponse: { id: schedule.id, deleted: true }, at: this.#now() });
+      coordinator?.releaseScheduleDeletion?.(schedule.id, operationId);
+    } catch (error) {
+      if (store.findScheduleDeletionCleanup(operationId)?.state === "pending") coordinator?.retryPendingScheduleDeletion?.(operationId);
+      else coordinator?.releaseScheduleDeletion?.(schedule.id, operationId);
+      throw error;
+    } finally {
+      this.#deleting.delete(schedule.id);
     }
-    const linkedOccurrences = listAllScheduleRuns(store, schedule.id);
-    let occurrenceRunIds: readonly string[] | undefined;
-    if (coordinator?.beginScheduleDeletion) {
-      occurrenceRunIds = await coordinator.beginScheduleDeletion(schedule.id, operationId, linkedOccurrences, invokingRunId);
-    } else await coordinator?.abortSchedule?.(schedule.id, linkedOccurrences, invokingRunId);
-    store.refreshScheduleDeletionCleanup({ operationId, ...(occurrenceRunIds ? { occurrenceRunIds } : {}), at: this.#now() });
-    store.finalizeScheduleDeletionCleanup({ operationId, completedSessionIds: [], failures: [],
-      recoveredOperationResponse: { id: schedule.id, deleted: true }, at: this.#now() });
-    coordinator?.releaseScheduleDeletion?.(schedule.id, operationId);
   }
 
   #invokingScheduleRun(scheduleId: string, caller: SessionDescriptor, input: BridgeToolCallContext["inputQueueItem"]): string | undefined {
