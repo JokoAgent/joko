@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileImageGalleryPageSession } from "./mobile-image-gallery";
 import { mobileMessage } from "./mobile-messages";
 
-const native = vi.hoisted(() => ({ state: "active", listeners: new Set<(state: string) => void>(),
+const native = vi.hoisted(() => ({ state: "active", reducedMotion: false, listeners: new Set<(state: string) => void>(),
   images: new Map<string, ImageProps>(), layout: undefined as ((event: unknown) => void) | undefined,
   gestures: undefined as PanResponderCallbacks | undefined, offset: 0, spring: vi.fn(), burn: vi.fn(), raster: vi.fn(), valueIndex: 0, pageOffset: 0,
   autoAnimate: true, timing: vi.fn(), finishAnimation: undefined as ((result: { finished: boolean }) => void) | undefined }));
@@ -30,6 +30,7 @@ vi.mock("react-native", () => {
   }, Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
     Modal: ({ children, visible }: { children?: ReactNode; visible: boolean }) => visible ? createElement("div", { role: "dialog" }, children) : null,
     ActivityIndicator: box, StatusBar: box, Platform: { OS: "android" },
+    AccessibilityInfo: { isReduceMotionEnabled: async () => native.reducedMotion, addEventListener: () => ({ remove() {} }) },
     Pressable: ({ children, onPress, accessibilityLabel, disabled }: { children?: ReactNode; onPress?: () => void; accessibilityLabel?: string; disabled?: boolean }) =>
       createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, disabled }, children),
     PanResponder: { create: (gestures: PanResponderCallbacks) => { native.gestures = gestures; return { panHandlers: {} }; } },
@@ -70,6 +71,7 @@ beforeEach(() => {
   decoded.mockReset(); output.mockReset(); save.mockReset(); nativeActivity.mockReset();
   nativeFailed.mockReset(); retry.mockReset(); previewFailed.mockReset();
   native.gestures = undefined; native.offset = 0; native.spring.mockReset();
+  native.reducedMotion = false;
   native.valueIndex = 0; native.pageOffset = 0; native.autoAnimate = true; native.timing.mockReset(); native.finishAnimation = undefined;
   host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
 });
@@ -122,6 +124,14 @@ async function drag(dx: number, dy: number, vy = 0) {
 }
 
 describe("lightbox dismissal and gesture ownership", () => {
+  it("resets a short drag immediately when system motion is reduced", async () => {
+    native.reducedMotion = true;
+    await render(session("image/png", false));
+    await drag(0, 100);
+    expect(close).not.toHaveBeenCalled();
+    expect(native.offset).toBe(0);
+    expect(native.spring).not.toHaveBeenCalled();
+  });
   it("keeps the path action available when the selected original could not load", async () => {
     const page = { ...session("image/png", false), sourceKind: "workspace" as const };
     const gallery = { ...controls(page), error: "The image could not be loaded." };

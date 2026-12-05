@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import {
   ActivityIndicator,
   Alert,
@@ -383,6 +385,8 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   readonly locale: MobileSupportedLocale;
   readonly onClose: () => void;
 }) {
+  const keyboard = useMobileKeyboardState();
+  const { bottom } = useSafeAreaInsets();
   const [draft, setDraft] = useState(initialDraft);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -577,7 +581,8 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
   const recurrenceLabel = draft.recurrence === "once" ? mobileMessage(locale, "automation.recurrence.field.once")
     : draft.recurrence === "interval" ? mobileMessage(locale, "automation.recurrence.field.interval")
       : mobileMessage(locale, "automation.recurrence.field.cron");
-  return <ScrollView contentContainerStyle={styles.editor}>
+  return <MobileKeyboardAvoidingView style={styles.root} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
+  <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.editor}>
     <View style={styles.headerRow}>
       <Button label={mobileMessage(locale, "automation.editor.close")} colors={colors} disabled={saving} onPress={close} />
       <View style={styles.headerText}>
@@ -747,7 +752,7 @@ function AutomationEditor({ colors, state, client, schedule, initialDraft, local
     <Button label={saving ? mobileMessage(locale, "common.saving") : schedule ? mobileMessage(locale, "automation.editor.save")
       : mobileMessage(locale, "automation.create")} colors={colors}
       disabled={!editable} onPress={() => void save()} />
-  </ScrollView>;
+  </ScrollView></MobileKeyboardAvoidingView>;
 }
 
 function AutomationDeletePanel({ colors, state, client, schedule, locale, onClose }: {

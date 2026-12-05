@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
@@ -39,6 +39,12 @@ import {
 } from "./MobileAutomationsScreen";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("./MobileKeyboardAvoidingView", () => ({
+  useMobileKeyboardState: () => ({ visible: false, height: 0 }),
+  MobileKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children)
+}));
 
 const native = vi.hoisted(() => ({ width: 390, alert: vi.fn() }));
 

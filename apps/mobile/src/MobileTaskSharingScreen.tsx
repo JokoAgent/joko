@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Clipboard from "expo-clipboard";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { parseTaskShareInvitation, type JoinedTaskShare, type ListTaskSharesResponse, type TaskShare, type TaskSharingApi } from "@joko/contracts";
@@ -7,6 +8,7 @@ import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSettingsColors } from "./MobileSettingsScreen";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
+import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { mobileRadius } from "./mobile-surface-style";
 
 export function mobileTaskSharingCopy(locale: MobileSupportedLocale) {
@@ -65,6 +67,8 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
   readonly onOpenTask: () => void; readonly initialSessionId?: string;
   readonly leaveJoinId?: string; readonly onLeavePromptConsumed?: () => void;
 }) {
+  const keyboard = useMobileKeyboardState();
+  const { bottom } = useSafeAreaInsets();
   const t = mobileTaskSharingCopy(locale), api = client.taskSharingApi();
   const notAdmitted = locale.startsWith("zh") ? "节点未接纳此操作，可以重新操作。" : "The node did not accept this action. You can try again.";
   const ownerKey = client.taskSharingOwnerKey();
@@ -177,7 +181,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
     }));
   }, [leaveJoinId, actionsLoaded, actions.length, catalog, ownerKey]);
   const button = (label: string, action: () => void, disabled = busy) => <Pressable accessibilityRole="button" accessibilityState={{ disabled }}
-    disabled={disabled} onPress={action} style={{ paddingVertical: 12, paddingHorizontal: 8, opacity: disabled ? 0.5 : 1 }}>
+    disabled={disabled} onPress={action} style={{ minHeight: 44, justifyContent: "center", paddingVertical: 12, paddingHorizontal: 8, opacity: disabled ? 0.5 : 1 }}>
     <Text style={{ color: colors.accent }}>{label}</Text></Pressable>;
   const lookup = async (action: Action) => {
     if (!api || currentOwner.current !== ownerKey || !controller.current || busy) return;
@@ -271,10 +275,11 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
     });
   };
   const inputStyle = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 };
-  return <ScrollView contentContainerStyle={{ padding: 16, gap: 12, backgroundColor: colors.background }} keyboardShouldPersistTaps="handled">
+  return <MobileKeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.background }} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
+  <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
     {button(t.back, onBack, false)}<Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 24 }}>{t.title}</Text>
     {!api ? <Text style={{ color: colors.muted }}>{t.connect}</Text> : <>
-      <View style={{ flexDirection: "row" }}>{button(`${tab === "owned" ? "✓ " : ""}${t.owned}`, () => setTab("owned"), false)}
+      <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{button(`${tab === "owned" ? "✓ " : ""}${t.owned}`, () => setTab("owned"), false)}
         {button(`${tab === "joined" ? "✓ " : ""}${t.joined}`, () => setTab("joined"), false)}{button(t.retry, () => void refresh.current())}</View>
       {tab === "owned" ? <>
         <Text style={{ color: colors.muted }}>{t.choose}</Text>
@@ -325,7 +330,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
       <TextInput accessibilityLabel={t.invitation} value={invitation.value} onChangeText={replaceInvitation}
         maxLength={8192} autoCapitalize="none" autoCorrect={false} style={inputStyle} editable={!busy} />
       {button(t.paste, pasteInvitation)}
-      <TextInput accessibilityLabel={t.name} placeholder={t.name} value={displayName} onChangeText={setDisplayName} maxLength={120} style={inputStyle} editable={!busy} />
+      <TextInput accessibilityLabel={t.name} placeholder={t.name} placeholderTextColor={colors.muted} value={displayName} onChangeText={setDisplayName} maxLength={120} style={inputStyle} editable={!busy} />
       {button(t.preview, readInvitationPreview, busy || !invitation.value)}
       {confirmedPreview && <><Text style={{ color: colors.ink }}>{confirmedPreview.share.title || confirmedPreview.share.sessionId} · {confirmedPreview.share.hostOrigin}</Text>
         <Text style={{ color: colors.muted }}>{t.warning}</Text>
@@ -336,7 +341,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
     {busy && <Text style={{ color: colors.muted }}>{t.creating}</Text>}
     {!!notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{notice}</Text>}
     {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
-  </ScrollView>;
+  </ScrollView></MobileKeyboardAvoidingView>;
 }
 
 export function MobileSharedTaskEntries({ client, colors, locale, foreground, onOpen }: {
@@ -364,7 +369,7 @@ export function MobileSharedTaskEntries({ client, colors, locale, foreground, on
     {joined.map(item => <Pressable key={item.joinId} accessibilityRole="button" onPress={() => {
       if (currentOwner.current !== owner) return;
       void client.openJoinedTask(item).then(onOpen).catch(failure => setError(errorText(failure)));
-    }} style={{ paddingVertical: 10 }}><Text style={{ color: colors.accent }}>{item.share?.title || item.share?.sessionId}</Text></Pressable>)}
+    }} style={{ minHeight: 44, justifyContent: "center", paddingVertical: 10 }}><Text style={{ color: colors.accent }}>{item.share?.title || item.share?.sessionId}</Text></Pressable>)}
     {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
   </View>;
 }

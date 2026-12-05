@@ -10,7 +10,12 @@ const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined) 
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
 vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text }: { text: string }) => createElement("p", {}, text) }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children) }));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
+  useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("./MobileKeyboardAvoidingView", () => ({
+  useMobileKeyboardState: () => ({ visible: false, height: 0 }),
+  MobileKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children)
+}));
 vi.mock("react-native", async () => {
   const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),

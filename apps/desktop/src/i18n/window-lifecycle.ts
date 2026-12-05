@@ -33,6 +33,16 @@ export function desktopWindowLoadFailureLabels(
   };
 }
 
+export function desktopCloseToTrayFailureLabels(locale: string): { title: string; message: string; detail: string; buttons: string[] } {
+  return locale.toLowerCase().startsWith("zh") ? {
+    title: "Joko 无法收起到托盘", message: "系统托盘图标不可用。",
+    detail: "窗口将保持打开，你可以继续访问 Joko 和本地服务。", buttons: ["确定"]
+  } : {
+    title: "Joko could not close to the tray", message: "The system tray icon is unavailable.",
+    detail: "The window was kept open so Joko and the local Joko service remain reachable.", buttons: ["OK"]
+  };
+}
+
 export function desktopRuntimeResourceWindowTitle(locale: string): string {
   return locale.toLowerCase().startsWith("zh")
     ? "Joko · 运行时资源用量"

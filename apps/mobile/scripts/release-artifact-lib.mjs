@@ -538,10 +538,10 @@ function buildSettingValue(block, key) {
 function setPbxBuildSetting(block, key, value) {
   const quoted = `"${String(value).replace(/\\/gu, "\\\\").replace(/"/gu, "\\\"")}"`;
   const pattern = new RegExp(`^(\\s*)${key}\\s*=.*;$`, "mu");
-  if (pattern.test(block)) return block.replace(pattern, `$1${key} = ${quoted};`);
+  if (pattern.test(block)) return block.replace(pattern, (_match, indent) => `${indent}${key} = ${quoted};`);
   const anchor = /(^\s*buildSettings\s*=\s*\{\s*$)/mu;
   if (!anchor.test(block)) throw new Error(`Xcode build configuration has no buildSettings block for ${key}.`);
-  return block.replace(anchor, `$1\n\t\t\t\t${key} = ${quoted};`);
+  return block.replace(anchor, (line) => `${line}\n\t\t\t\t${key} = ${quoted};`);
 }
 
 function xml(value) {

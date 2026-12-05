@@ -484,10 +484,12 @@ import { runDesktopUpdateStartupCheck } from "./update-startup.js";
 import { createWindowsTrayQuitAction, popUpDesktopTrayMenu, usesJavaScriptTrayMenuPopup } from "./tray-menu.js";
 import {
   resolveDesktopRemoteDesktopTrayLabels,
+  resolveDesktopRemoteDesktopTrayFailureLabels,
   resolveDesktopTrayMenuLabels,
   resolveDesktopTrayQuitLabels
 } from "./i18n/tray-menu.js";
 import {
+  desktopCloseToTrayFailureLabels,
   desktopMainWindowCloseLabels,
   desktopRuntimeResourceWindowTitle,
   desktopWindowLoadFailureLabels
@@ -558,7 +560,7 @@ const desktopEndpointRuntimeOptions = { packaged: app.isPackaged, resourcesPath:
 const desktopEndpointBackends = readDesktopEndpointBackends(desktopEndpointRuntimeOptions);
 const prepareDesktopEndpointRuntime = createDesktopEndpointRuntimePreparation(desktopEndpointRuntimeOptions, desktopEndpointBackends);
 installDesktopEndpointRuntimes(desktopEndpointRuntimeOptions, prepareDesktopEndpointRuntime);
-const developmentUrl = process.env["JOKO_WEB_DEV_URL"];
+const developmentUrl = app.isPackaged ? undefined : process.env["JOKO_WEB_DEV_URL"];
 const packagedSmokeRequested = process.env["JOKO_DESKTOP_PACKAGED_SMOKE"] === "1";
 const packagedSmokeScope = process.env["JOKO_DESKTOP_SMOKE_SCOPE"] ?? "full";
 const externalPackagedE2e = packagedSmokeRequested && packagedSmokeScope === "external";
@@ -7190,9 +7192,7 @@ async function closeWindowToTray(window: BrowserWindow, isCurrent: () => boolean
       window.focus();
       void dialog.showMessageBox(window, {
         type: "error",
-        title: "Joko could not close to the tray",
-        message: "The system tray icon is unavailable.",
-        detail: "The window was kept open so Joko and the local Joko service remain reachable."
+        ...desktopCloseToTrayFailureLabels(applicationMenuLocale)
       });
     }
   }
@@ -7272,9 +7272,7 @@ function buildTrayContextMenu(): Menu {
         void setDesktopRemoteDesktopEnabled(item.checked).catch(() => {
           void dialog.showMessageBox({
             type: "error",
-            title: "Remote Desktop",
-            message: "Joko could not update the Remote Desktop setting.",
-            buttons: ["OK"],
+            ...resolveDesktopRemoteDesktopTrayFailureLabels(applicationMenuLocale),
             noLink: true
           });
         });

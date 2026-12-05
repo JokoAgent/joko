@@ -298,10 +298,10 @@ describe("mobile release artifact configuration", () => {
     const identity = loadMobileReleaseIdentity(mobileDirectory);
     const signing = resolveIosSigningConfiguration({
       JOKO_IOS_TEAM_ID: "ABCDE12345",
-      JOKO_IOS_APP_PROFILE: "Joko App Store",
+      JOKO_IOS_APP_PROFILE: "Joko $1 App Store",
       JOKO_IOS_SHARE_PROFILE: "Joko Share App Store",
       JOKO_IOS_WIDGET_PROFILE: "Joko Widgets App Store",
-      JOKO_IOS_SIGNING_IDENTITY: "Apple Distribution: Joko LLC (ABCDE12345)",
+      JOKO_IOS_SIGNING_IDENTITY: "Apple Distribution: Joko $& LLC (ABCDE12345)",
       JOKO_IOS_SIGNING_CERT_SHA256: "cd".repeat(32),
       JOKO_IOS_EXPORT_METHOD: "app-store-connect"
     });
@@ -310,6 +310,7 @@ describe("mobile release artifact configuration", () => {
 \t\t\tisa = XCBuildConfiguration;
 \t\t\tbuildSettings = {
 \t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tCODE_SIGN_IDENTITY = "Apple Development";
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = app.joko.mobile;
 \t\t\t};
 \t\t\tname = Release;
@@ -333,7 +334,8 @@ describe("mobile release artifact configuration", () => {
 /* End XCBuildConfiguration section */`;
     const patched = patchIosManualSigning(project, identity, signing);
     expect(patched.match(/CODE_SIGN_STYLE = "Manual";/gu)).toHaveLength(3);
-    expect(patched).toContain('PROVISIONING_PROFILE_SPECIFIER = "Joko App Store";');
+    expect(patched).toContain('PROVISIONING_PROFILE_SPECIFIER = "Joko $1 App Store";');
+    expect(patched.split('CODE_SIGN_IDENTITY = "Apple Distribution: Joko $& LLC (ABCDE12345)";')).toHaveLength(4);
     expect(patched).toContain('PROVISIONING_PROFILE_SPECIFIER = "Joko Share App Store";');
     expect(patched).toContain('PROVISIONING_PROFILE_SPECIFIER = "Joko Widgets App Store";');
     const plist = buildIosExportOptionsPlist(identity, signing);

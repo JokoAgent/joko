@@ -38,6 +38,17 @@ export interface DesktopRemoteDesktopTrayLabels {
   readonly disconnect: string;
 }
 
+export function resolveDesktopRemoteDesktopTrayFailureLabels(locale: string): { title: string; message: string; buttons: string[] } {
+  const normalized = locale.trim().toLowerCase();
+  if (normalized === "zh" || normalized.startsWith("zh-cn") || normalized.startsWith("zh-hans")) {
+    return { title: "远程桌面", message: "Joko 无法更新远程桌面设置。", buttons: ["确定"] };
+  }
+  const labels = { title: "Remote Desktop", message: "Joko could not update the Remote Desktop setting.", buttons: ["OK"] };
+  return normalized === "en-xa" ? {
+    title: pseudoLocalizeTrayLabel(labels.title), message: pseudoLocalizeTrayLabel(labels.message), buttons: labels.buttons.map(pseudoLocalizeTrayLabel)
+  } : labels;
+}
+
 export function resolveDesktopRemoteDesktopTrayLabels(
   locale: string
 ): DesktopRemoteDesktopTrayLabels {
