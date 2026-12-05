@@ -27,6 +27,8 @@ export interface HostedAgentProviderGrant {
   readonly purgeRequested?: () => boolean;
   /** Captured at a trusted member relay; a member must execute directly. */
   readonly groupMember?: true;
+  /** Approved onward sharing of this Provider through its original share. */
+  readonly reshare?: true;
   readonly recipient?: { readonly shareId: string; readonly memberId: string; readonly generation: number; readonly name: string; readonly avatarUrl: string | null };
   readonly assertCurrent: () => void;
 }

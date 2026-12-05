@@ -392,7 +392,7 @@ export class HostedAgentRuntime {
     if (principal.localApplication) return this.#authorizeLocalApplication(principal, input);
     const assertComputer = this.settings.captureComputer(), factory = this.#factories.get(input.backendId);
     if (!factory) throw new HostedAgentHostError("UNAVAILABLE");
-    if (factory.ordinaryTasksOnly && (input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember ||
+    if (factory.ordinaryTasksOnly && (input.groupMember || input.groupSwitch || principal.providerGrant?.groupMember || principal.providerGrant?.reshare ||
       principal.trust === "guest" && (!principal.providerGrant?.recipient || factory.isolatedGuests?.() !== true))) throw new HostedAgentHostError("ACCESS_DENIED");
     this.assertGuestSelection(principal, input);
     // An owner may change among its explicitly remote-enabled Providers. A
