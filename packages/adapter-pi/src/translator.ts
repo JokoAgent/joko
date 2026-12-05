@@ -20,6 +20,7 @@ import { isPiCompactionNoopEvent } from "./compaction.js";
 import type { PiNativeHistoryEntry } from "./native-history.js";
 import { isRecord, type PiRpcEvent } from "./protocol.js";
 import { projectMessageGenerationTiming, projectMessageUsage } from "./message-usage.js";
+import { isPrivateMemoryToolName, privatePiToolInput, PRIVATE_MEMORY_RESULT } from "./private-tool-content.js";
 import { projectPiSubagentActivity, type ProjectedPiSubagentActivity } from "./subagent-progress.js";
 
 const INLINE_OUTPUT_LIMIT = 256 * 1024;
@@ -297,13 +298,7 @@ export class PiEventTranslator {
             type: "tool_start",
             callId: stringValue(record.toolCallId, "unknown-tool-call"),
             name: toolName,
-            input: isPrivateMemoryToolName(toolName)
-              ? "[private memory payload withheld]"
-              : isPrivateRemoteExecutionToolName(toolName)
-                ? "[remote execution command and input withheld]"
-              : isPrivateVisionToolName(toolName)
-                ? "[vision image path and focus withheld]"
-              : safeStringify(record.args)
+            input: privatePiToolInput(toolName) ?? safeStringify(record.args)
           },
           metadata
         );
@@ -668,18 +663,11 @@ export class PiEventTranslator {
           ...(source?.emitted ? { streamBlockId: `${this.#activeMessageBlockPrefix}-${contentIndex}` } : {}) });
       } else if (value.type === "toolCall") {
         const toolName = stringValue(value.name, "unknown");
-        const privateMemory = isPrivateMemoryToolName(toolName);
         blocks.push({
           kind: "tool_call",
           callId: stringValue(value.id, randomUUID()),
           name: toolName,
-          input: privateMemory
-            ? "[private memory payload withheld]"
-            : isPrivateRemoteExecutionToolName(toolName)
-              ? "[remote execution command and input withheld]"
-            : isPrivateVisionToolName(toolName)
-              ? "[vision image path and focus withheld]"
-              : safeStringify(value.arguments)
+          input: privatePiToolInput(toolName) ?? safeStringify(value.arguments)
         });
       } else if (value.type === "image" && typeof value.data === "string") {
         const image = await this.#materializeImageBlock(value);
@@ -700,8 +688,8 @@ export class PiEventTranslator {
     if (this.#privateMemoryToolCalls.has(callId) || isPrivateMemoryToolName(stringValue(record.toolName, ""))) {
       await this.#emit(
         field === "partialResult"
-          ? { type: "tool_update", callId, name, output: "[private memory result withheld]", parts: [] }
-          : { type: "tool_result", callId, name, output: "[private memory result withheld]", parts: [], isError },
+          ? { type: "tool_update", callId, name, output: PRIVATE_MEMORY_RESULT, parts: [] }
+          : { type: "tool_result", callId, name, output: PRIVATE_MEMORY_RESULT, parts: [], isError },
         metadata
       );
       return;
@@ -1525,21 +1513,6 @@ function builtInToolKindMetadata(toolName: string): "unknown" | "read" | "write"
   if (normalized === "read" || normalized === "write" || normalized === "edit" || normalized === "bash") return normalized;
   if (normalized.includes("mcp")) return "mcp_bridge";
   return normalized === "unknown" || normalized === "" ? "unknown" : "custom";
-}
-
-function isPrivateMemoryToolName(toolName: string): boolean {
-  return toolName.startsWith("mcp__joko_memory__memory_");
-}
-
-function isPrivateRemoteExecutionToolName(toolName: string): boolean {
-  return toolName === "remote_host_execute" ||
-    toolName === "mcp__joko-remote-host-tools__remote_host_execute";
-}
-
-function isPrivateVisionToolName(toolName: string): boolean {
-  return toolName === "vision" || toolName === "vision-locate" ||
-    toolName === "mcp__joko-vision-bridge__vision" ||
-    toolName === "mcp__joko-vision-bridge__vision-locate";
 }
 
 const PI_RPC_COMMANDS = new Set([

@@ -447,6 +447,18 @@ function sanitizeNativeSession(file, allowedRoot, resumeFile, redact) {
   atomicWriteText(resolved, output.join("\n") + (output.length ? "\n" : ""));
 }
 
+function unobservedNativeSessions(config) {
+  const directory = config.childSessionDir;
+  const info = fs.lstatSync(directory);
+  if (!info.isDirectory() || info.isSymbolicLink() || !samePath(fs.realpathSync(directory), directory)) {
+    throw new Error("native child session directory changed before credential scrubbing");
+  }
+  const fileName = config.nativeSessionId + ".jsonl";
+  return fs.readdirSync(directory).filter(function (name) {
+    return name === fileName || name.endsWith("_" + fileName);
+  }).map(function (name) { return path.join(directory, name); });
+}
+
 function terminateOwnedTree(child, force) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const signal = force ? "SIGKILL" : "SIGTERM";
@@ -703,6 +715,7 @@ async function main() {
     title: config.title,
     task: config.task,
     route: config.route,
+    profile: config.profile,
     model: config.model,
     effort: config.effort,
     toolClass: config.toolClass,
@@ -744,7 +757,9 @@ async function main() {
   const secretNames = readNameList(SECRET_NAMES_ENV);
   const childEnv = {};
   for (const name of SAFE_ENV_NAMES) if (typeof process.env[name] === "string") childEnv[name] = process.env[name];
-  for (const name of credentialNames) if (typeof process.env[name] === "string") childEnv[name] = process.env[name];
+  for (const name of credentialNames) {
+    if (name.toUpperCase() !== MCP_TOKEN_ENV && typeof process.env[name] === "string") childEnv[name] = process.env[name];
+  }
   childEnv[SECRET_NAMES_ENV] = JSON.stringify(secretNames);
   childEnv["PI_CODING_AGENT_DIR"] = config.childHome;
   childEnv["PI_CODING_AGENT_SESSION_DIR"] = config.childSessionDir;
@@ -1415,16 +1430,27 @@ async function main() {
         }
       }
     }
-    if (childSessionPath) {
-      try {
-        sanitizeNativeSession(childSessionPath, config.childSessionDir, config.resumeSessionPath, redact);
-      } catch (failure) {
-        try { fs.rmSync(childSessionPath, { force: true }); } catch (_) {}
-        childSessionPath = undefined;
-        state = "failed";
-        summary = "native child session credential scrubbing failed; the unsafe session was removed";
-        error = summary + ": " + truncateUtf8(redact(failure && failure.message ? failure.message : failure), 1000);
+    try {
+      const sessionFiles = childSessionPath ? [childSessionPath] : child ? unobservedNativeSessions(config) : [];
+      let scrubFailure;
+      for (const file of sessionFiles) {
+        try { sanitizeNativeSession(file, config.childSessionDir, config.resumeSessionPath, redact); }
+        catch (failure) {
+          scrubFailure = failure;
+          if (file === childSessionPath) childSessionPath = undefined;
+          try {
+            const parent = path.dirname(file);
+            if (!samePath(fs.realpathSync(parent), parent)) throw new Error("native child session parent changed before cleanup");
+            fs.rmSync(file, { force: true });
+          } catch (removeFailure) { scrubFailure = removeFailure; }
+        }
       }
+      if (scrubFailure) throw scrubFailure;
+    } catch (failure) {
+      childSessionPath = undefined;
+      state = "failed";
+      summary = "native child session credential scrubbing failed";
+      error = summary + ": " + truncateUtf8(redact(failure && failure.message ? failure.message : failure), 1000);
     }
     releaseChildSlot(childSlot, config, runnerInstanceId);
     endedAt = Date.now();

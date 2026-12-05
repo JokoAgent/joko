@@ -1026,7 +1026,7 @@ function processIsAlive(pid) {
   catch (error) { return !!error && error.code === "EPERM"; }
 }
 
-function reconcileDurableStatus(runDirectory, snapshot) {
+function reconcileDurableStatus(snapshot) {
   const status = snapshot.status;
   if (["completed", "failed", "aborted"].includes(status.state)) return { snapshot: snapshot, waiting: false };
   const heartbeat = Number.isSafeInteger(status.heartbeatAt) ? status.heartbeatAt : 0;
@@ -1036,10 +1036,11 @@ function reconcileDurableStatus(runDirectory, snapshot) {
     state: "failed",
     summary: "durable runner exited before publishing a terminal state",
     error: "durable runner process is gone; no disk PID was signalled",
+    nativeSessionPath: undefined,
     endedAt: Date.now(),
     heartbeatAt: Date.now()
   });
-  atomicWritePrivateJson(join(runDirectory, "status.json"), failed);
+  // The host retires the exact native files before writing a durable failure.
   return { snapshot: Object.assign({}, snapshot, { status: failed }), waiting: false };
 }
 
@@ -1114,7 +1115,7 @@ function startDurableObserver(pi, job, onUpdate) {
   const refresh = function () {
     if (!job.durable) return;
     try {
-      const reconciled = reconcileDurableStatus(job.durable.runDirectory, durableStatusOf(job.durable.runDirectory));
+      const reconciled = reconcileDurableStatus(durableStatusOf(job.durable.runDirectory));
       applyDurableSnapshot(job, job.durable.runDirectory, reconciled, pi, true, onUpdate);
       if (["completed", "failed", "aborted"].includes(reconciled.snapshot.status.state)) stopDurableObserver(job);
     } catch (error) {
@@ -1129,10 +1130,20 @@ function startDurableObserver(pi, job, onUpdate) {
   if (job.durable.observer && typeof job.durable.observer.unref === "function") job.durable.observer.unref();
 }
 
+function durableProfile(config) {
+  const profile = config.profile === undefined && Object.prototype.hasOwnProperty.call(PROFILES, config.agentName)
+    ? PROFILES[config.agentName] : config.profile;
+  if (!profile || typeof profile !== "object" || Array.isArray(profile) || profile.toolClass !== config.toolClass
+    || (profile.readOnly !== false) !== config.readOnly || typeof profile.tools !== "string" || typeof profile.prompt !== "string") {
+    return undefined;
+  }
+  return profile;
+}
+
 function durableJobFromSnapshot(runDirectory, snapshot) {
   const status = snapshot.status;
   const config = snapshot.config;
-  const profile = config.profile && typeof config.profile === "object" ? config.profile : PROFILES.scout;
+  const profile = durableProfile(config) || { toolClass: config.toolClass, readOnly: config.readOnly };
   const route = config.route && typeof config.route === "object" ? config.route : { provider: "", model: "", effort: "off" };
   const job = {
     id: status.taskId,
@@ -1188,7 +1199,7 @@ function discoverDurableJobs(pi, taskId) {
     if (current) stopDurableObserver(current);
     const job = durableJobFromSnapshot(runDirectory, snapshot);
     jobs.set(job.id, job);
-    applyDurableSnapshot(job, runDirectory, reconcileDurableStatus(runDirectory, snapshot), pi, false, undefined);
+    applyDurableSnapshot(job, runDirectory, reconcileDurableStatus(snapshot), pi, false, undefined);
     publishActivity(pi, job, job.status, job.summary);
     if (!["completed", "failed", "aborted"].includes(job.status)) startDurableObserver(pi, job, undefined);
   }
@@ -1201,7 +1212,7 @@ function durableActiveRunCount() {
   for (const entry of readdirSync(sessionDirectory, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || !/^[0-9a-f-]{36}$/i.test(entry.name)) continue;
     try {
-      const status = reconcileDurableStatus(join(sessionDirectory, entry.name), durableStatusOf(join(sessionDirectory, entry.name))).snapshot.status;
+      const status = reconcileDurableStatus(durableStatusOf(join(sessionDirectory, entry.name))).snapshot.status;
       if (!["completed", "failed", "aborted"].includes(status.state)) count += 1;
     } catch {
       count += 1;
@@ -1589,7 +1600,7 @@ async function queueDurableControl(job, action, message) {
   atomicWritePrivateJson(join(runDirectory, "control.json"), control);
   const deadline = Date.now() + DURABLE_CONTROL_TIMEOUT_MS;
   for (;;) {
-    const refreshed = reconcileDurableStatus(runDirectory, durableStatusOf(runDirectory));
+    const refreshed = reconcileDurableStatus(durableStatusOf(runDirectory));
     applyDurableSnapshot(job, runDirectory, refreshed, undefined, false, undefined);
     const receipt = refreshed.snapshot.status.lastControl;
     if (receipt && receipt.requestId === requestId) {
@@ -2730,13 +2741,16 @@ async function resumeJob(pi, job, message) {
     job.controlBusy = true;
     let claim;
     try {
-      const reconciled = reconcileDurableStatus(job.durable.runDirectory, durableStatusOf(job.durable.runDirectory));
+      const reconciled = reconcileDurableStatus(durableStatusOf(job.durable.runDirectory));
       const snapshot = reconciled.snapshot;
       applyDurableSnapshot(job, job.durable.runDirectory, reconciled, pi, false, undefined);
       if (snapshot.status.state !== "completed" && snapshot.status.state !== "aborted") {
         throw new Error("durable resume source is not terminal");
       }
+      const profile = durableProfile(snapshot.config);
+      if (!profile) throw new Error("the original managed child role could not be recovered; start a new child with that role");
       claim = validateResumeSession(job.durable.runDirectory, snapshot);
+      job.profile = profile;
       job.background = true;
       await launchDurableJob(pi, job, message, claim.sessionPath);
       return activityOf(job, "running", "resumed in the same durable child session");
