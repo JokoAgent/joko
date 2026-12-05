@@ -205,28 +205,62 @@ describe("ArtifactStore publication", () => {
     }
   });
 
-  it("rejects a directory at the Blob identity without registering an unreadable Artifact or removing its contents", async () => {
+  it.each([false, true])("rejects a directory at the Blob identity without registering an unreadable Artifact or removing its contents, expiring=%s", async expiring => {
     const f = await publicationFixture();
     await mkdir(f.storagePath);
     const occupant = join(f.storagePath, "owner.txt");
     await writeFile(occupant, "Retain this directory.");
-    await expect(f.artifacts.ingestBytes(f.data)).rejects.toThrow("private regular file");
+    await expect(f.artifacts.ingestBytes(f.data, expiring ? { expiresAt: Date.now() + 60_000 } : {})).rejects.toThrow("private regular file");
     expect(f.store.listArtifacts({ limit: 100 })).toEqual([]);
     expect((await lstat(f.storagePath)).isDirectory()).toBe(true);
     expect(await readFile(occupant, "utf8")).toBe("Retain this directory.");
     expect(await readdir(join(f.directory, "artifacts", "incoming"))).toEqual([]);
   });
 
-  it("rejects same-size corrupt content when the correct staged file cannot replace it", async () => {
+  it.each([false, true])("rejects same-size corrupt content when the correct staged file cannot replace it, expiring=%s", async expiring => {
     const f = await publicationFixture();
     const corrupt = Buffer.alloc(f.data.byteLength, 0x78);
     await writeFile(f.storagePath, corrupt);
     publicationFaults.rename = (_source, destination) => destination === f.storagePath
       ? Object.assign(new Error("Publication rename is blocked."), { code: "EACCES" }) : undefined;
-    await expect(f.artifacts.ingestBytes(f.data)).rejects.toThrow("Publication rename is blocked.");
+    await expect(f.artifacts.ingestBytes(f.data, expiring ? { expiresAt: 0 } : {})).rejects.toThrow("Publication rename is blocked.");
     expect(f.store.listArtifacts({ limit: 100 })).toEqual([]);
+    expect(await f.artifacts.garbageCollect()).toBe(0);
     expect(await readFile(f.storagePath)).toEqual(corrupt);
     expect(await readdir(join(f.directory, "artifacts", "incoming"))).toEqual([]);
+  });
+
+  it.each(["original", "retained", "replaced"])("recovers an interrupted expiring publication after reopening, with the Blob %s", async state => {
+    let now = 1_000;
+    const f = await publicationFixture(() => now);
+    const owner = new AbortController();
+    publicationFaults.opened = async path => {
+      if (path === f.storagePath) {
+        expect(f.store.listArtifacts()).toEqual([]);
+        owner.abort(new Error("Publication authority ended."));
+      }
+    };
+    await expect(f.artifacts.ingestBytes(f.data, { expiresAt: now + 100, assertCurrent: () => owner.signal.throwIfAborted() }))
+      .rejects.toThrow("Publication authority ended.");
+    publicationFaults.opened = undefined;
+    expect(f.store.listArtifacts()).toEqual([]);
+    const store = new OperationalStore(join(f.directory, "orchestrator.db"));
+    publicationStores.push(store);
+    const repository = new OperationalArtifactRepository(store);
+    const reopened = new ArtifactStore({ rootDirectory: join(f.directory, "artifacts"), repository, ingestRoots: [], now: () => now });
+    expect(await reopened.garbageCollect()).toBe(0);
+    expect(await readFile(f.storagePath)).toEqual(f.data);
+    if (state === "retained") await reopened.ingestBytes(f.data);
+    if (state === "replaced") {
+      await rename(f.storagePath, f.storagePath + ".original");
+      await writeFile(f.storagePath, f.data);
+    }
+    now += 100;
+    expect(await repository.listExpiredPublications(now)).toHaveLength(1);
+    expect(await reopened.garbageCollect()).toBe(state === "original" ? 1 : 0);
+    if (state === "original") await expect(readFile(f.storagePath)).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(f.storagePath)).toEqual(f.data);
+    expect(await repository.listExpiredPublications(now)).toEqual([]);
   });
 
   it.each([false, true])("rechecks a replacement encountered during publication, with identical bytes=%s", async identical => {

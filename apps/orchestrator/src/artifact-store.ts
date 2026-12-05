@@ -15,6 +15,11 @@ export interface ArtifactRecord extends BlobRef {
   readonly expiresAt?: number;
 }
 
+export interface PendingArtifactPublication extends Pick<ArtifactRecord, "id" | "storagePath" | "sha256"> {
+  readonly expiresAt: number;
+  readonly fileIdentity: string;
+}
+
 export interface TransferTicket {
   readonly id: string;
   readonly secretDigest: string;
@@ -31,6 +36,9 @@ export interface TransferTicket {
 }
 
 export interface ArtifactRepository {
+  stagePublication(publication: PendingArtifactPublication): Promise<void>;
+  listExpiredPublications(now: number): Promise<readonly PendingArtifactPublication[]>;
+  clearPublication(id: string): Promise<void>;
   putArtifact(record: ArtifactRecord): Promise<void>;
   getArtifact(id: string): Promise<ArtifactRecord | undefined>;
   recordStorageAccess?(id: string, at: number): void;
@@ -488,7 +496,8 @@ export class ArtifactStore {
   }
 
   async garbageCollect(): Promise<number> {
-    const records = await this.#options.repository.deleteExpiredArtifacts(this.#now());
+    const now = this.#now();
+    const records = await this.#options.repository.deleteExpiredArtifacts(now);
     const failures: unknown[] = [];
     let collected = 0;
     for (const record of records) {
@@ -503,6 +512,23 @@ export class ArtifactStore {
           return verified !== undefined && await unlink(verified.canonical).then(() => true, ignoreMissingArtifactFile);
         });
         if (removed) collected += 1;
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    for (const pending of await this.#options.repository.listExpiredPublications(now)) {
+      try {
+        await this.withBlobStorage(pending.storagePath, async () => {
+          if (!await this.#options.repository.hasLiveStorageReference(pending.storagePath)
+            && await publicationFileIdentity(pending.storagePath).catch(ignoreMissingArtifactFile) === pending.fileIdentity) {
+            const verified = await this.verifyStoragePath(pending);
+            if (await publicationFileIdentity(verified.canonical) === pending.fileIdentity) {
+              await unlink(verified.canonical);
+              collected += 1;
+            }
+          }
+          await this.#options.repository.clearPublication(pending.id);
+        });
       } catch (error) {
         failures.push(error);
       }
@@ -565,12 +591,15 @@ export class ArtifactStore {
         ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt })
       };
       input.assertCurrent?.();
-      // Register temporary storage with GC before its canonical file can outlive the publisher.
-      if (record.expiresAt !== undefined) await this.#options.repository.putArtifact(record);
-      await this.publishIncoming(temporaryPath, { storagePath, sha256, byteLength }, input.assertCurrent);
+      const { expiresAt } = record;
+      await this.publishIncoming(temporaryPath, record, input.assertCurrent, expiresAt === undefined ? undefined : async () => {
+        // A restart between rename and registration must leave GC proof, without exposing an unreadable Artifact.
+        const fileIdentity = await publicationFileIdentity(temporaryPath);
+        if (fileIdentity === undefined) throw new Error("Staged Artifact is not a private regular file.");
+        await this.#options.repository.stagePublication({ id: record.id, storagePath, sha256, expiresAt, fileIdentity });
+      });
       input.assertCurrent?.();
-      if (record.expiresAt !== undefined) return record;
-      if (!input.distinctRecord) {
+      if (expiresAt === undefined && !input.distinctRecord) {
         const existing = await this.#options.repository.findPermanentArtifact({
           storagePath, mimeType, ...(fileName === undefined ? {} : { fileName })
         });
@@ -596,7 +625,7 @@ export class ArtifactStore {
   }
 
   private async publishIncoming(temporaryPath: string, published: Pick<ArtifactRecord, "storagePath" | "sha256" | "byteLength">,
-    assertCurrent?: () => void): Promise<void> {
+    assertCurrent?: () => void, beforeRename?: () => Promise<void>): Promise<void> {
     const { storagePath } = published;
     await mkdir(dirname(storagePath), { recursive: true });
     const existing = await lstat(storagePath).catch(ignoreMissingArtifactFile);
@@ -610,6 +639,10 @@ export class ArtifactStore {
         await rm(temporaryPath, { force: true });
         return;
       }
+    }
+    if (beforeRename) {
+      assertCurrent?.();
+      await beforeRename();
     }
     assertCurrent?.();
     try {
@@ -708,6 +741,13 @@ const artifactInputFileSuffixes = Object.values(nativeInputSuffixes);
 export function originalArtifactStoragePath(path: string): string {
   const suffix = artifactInputFileSuffixes.find(value => path.endsWith(value));
   return suffix === undefined ? path : path.slice(0, -suffix.length);
+}
+
+async function publicationFileIdentity(path: string): Promise<string | undefined> {
+  const info = await lstat(path, { bigint: true });
+  if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1n) return undefined;
+  // Renaming the staged file changes ctime while retaining these fields.
+  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
 }
 
 function ignoreMissingArtifactFile(error: unknown): undefined {

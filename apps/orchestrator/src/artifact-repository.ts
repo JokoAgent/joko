@@ -1,6 +1,8 @@
 import type { OperationalStore } from "@joko/store";
 import type { ArtifactRecord as StoredArtifactRecord } from "@joko/store";
-import type { ArtifactRecord, ArtifactRepository, TransferTicket } from "./artifact-store.js";
+import type { ArtifactRecord, ArtifactRepository, PendingArtifactPublication, TransferTicket } from "./artifact-store.js";
+
+const publicationScope = "artifact.pending-publications.v1";
 
 export class OperationalArtifactRepository implements ArtifactRepository {
   readonly #store: OperationalStore;
@@ -10,18 +12,35 @@ export class OperationalArtifactRepository implements ArtifactRepository {
     this.#store = store;
   }
 
+  async stagePublication(publication: PendingArtifactPublication): Promise<void> {
+    this.#store.setSetting("service", publicationScope, publication.id, publication);
+  }
+
+  async listExpiredPublications(now: number): Promise<readonly PendingArtifactPublication[]> {
+    return this.#store.listSettings("service", publicationScope)
+      .map(setting => setting.value as PendingArtifactPublication)
+      .filter(publication => publication.expiresAt <= now);
+  }
+
+  async clearPublication(id: string): Promise<void> {
+    this.#store.deleteSetting("service", publicationScope, id);
+  }
+
   async putArtifact(record: ArtifactRecord): Promise<void> {
-    this.#store.putArtifact({
-      id: record.id,
-      sha256: record.sha256,
-      byteLength: record.byteLength,
-      mimeType: record.mimeType,
-      ...(record.fileName === undefined ? {} : { fileName: record.fileName }),
-      storageKey: record.storagePath,
-      metadata: {
-        ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt })
-      },
-      createdAt: record.createdAt
+    this.#store.transaction(store => {
+      store.putArtifact({
+        id: record.id,
+        sha256: record.sha256,
+        byteLength: record.byteLength,
+        mimeType: record.mimeType,
+        ...(record.fileName === undefined ? {} : { fileName: record.fileName }),
+        storageKey: record.storagePath,
+        metadata: {
+          ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt })
+        },
+        createdAt: record.createdAt
+      });
+      if (record.expiresAt !== undefined) store.deleteSetting("service", publicationScope, record.id);
     });
   }
 
