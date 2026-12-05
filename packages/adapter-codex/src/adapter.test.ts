@@ -110,6 +110,9 @@ describe("CodexBackendAdapter", () => {
     expect(setup.fake.transport!.requests.findLast(request => request.method === "thread/resume")!.params).toMatchObject({ config: { web_search: "disabled" } });
     const next = thread.turns.at(-1)!; next["status"] = "completed"; thread.status = { type: "idle" };
     await setup.fake.transport!.emitNotification("turn/completed", { threadId: thread.id, turn: next });
+    await setup.adapter.setPermissionMode("auto", { ...first, operationId: "permission-with-web-denied" });
+    expect(setup.fake.transport!.requests.findLast(request => request.method === "thread/resume")!.params)
+      .toMatchObject({ config: { web_search: "disabled", "features.goals": false } });
     await setup.adapter.send(prompt("Owner policy now allows searching"), { ...first, operationId: "web-policy-allowed", policySnapshot: policy("allow", "2") });
     expect(permission).toHaveBeenCalledOnce();
     expect(setup.fake.transport!.requests.findLast(request => request.method === "thread/resume")!.params).toMatchObject({ config: { web_search: "cached" } });
@@ -1020,6 +1023,12 @@ describe("CodexBackendAdapter", () => {
     }, "shell_environment_policy.exclude": ["JOKO_PROVIDER_PROXY_TOKEN"] } });
     expect(JSON.stringify(nativeStart)).not.toContain("private-fixture-token");
     const operationContext = (id: string) => context(setup.target, [], { binding, backendInstanceGeneration: 7, operationId: id });
+    await setup.adapter.setPermissionMode("auto", operationContext("managed-permission"));
+    expect(setup.fake.transport!.requests.findLast(request => request.method === "thread/resume")?.params).toMatchObject({
+      modelProvider: nativeProviderId, model: model.modelId,
+      config: { "features.goals": false, "shell_environment_policy.exclude": ["JOKO_PROVIDER_PROXY_TOKEN"],
+        model_providers: { [nativeProviderId]: { env_key: "JOKO_PROVIDER_PROXY_TOKEN" } } }
+    });
     await setup.adapter.send(prompt("first"), operationContext("one"));
     expect(operations).toHaveLength(1);
     revision = "2";
