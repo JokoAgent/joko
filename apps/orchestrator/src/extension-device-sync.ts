@@ -89,8 +89,11 @@ export class ExtensionDeviceSync {
     if (!local) return [];
     const result: Peer[] = [];
     const capabilities = ["extension_sync"] as const;
+    const authorizedTargets = new Set(this.options.store.listDeviceControlRelations(local.connection.deviceId)
+      .filter(relation => relation.controllerDeviceId === local.connection.deviceId && relation.outboundEnabled && relation.inboundAllowed)
+      .map(relation => relation.targetDeviceId));
     for (const peer of this.options.peers.listForCapabilities(local.connection, capabilities, { kind: "desktop" })) {
-      if (this.options.peers.isLocalDesktopRoute(peer)) continue;
+      if (!authorizedTargets.has(peer.targetDeviceId) || this.options.peers.isLocalDesktopRoute(peer)) continue;
       try {
         const authority = this.options.peers.capture(local.connection, peer, capabilities);
         const current = () => { local.assertCurrent(); authority.assertCurrent(capabilities); };
