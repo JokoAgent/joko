@@ -411,6 +411,23 @@ it("creates real hidden team workers only in the approved immutable plan and rev
   expect(f.store.listSessions({ excludeHidden: true })).toHaveLength(2);
   expect(() => f.tasks.assertTeamWorkerCurrent(task.taskId)).toThrow();
 });
+
+it("creates no targets for an unauthorized or rejected team plan", async () => {
+  const f = await fixture();
+  const worker = { label: "Reviewer", workingDir: f.root, route: f.route, task: "Review the project." };
+  const plan = { concurrency: 1, task: "Review the approved project", items: [worker, worker] };
+  const ask = await f.request({ kind: "create", requestKey: "ask-team-plan", title: "Ask team" }) as { taskId: string };
+  const initial = f.store.listTargets().length;
+  await expect(f.request({ kind: "setTeamPlan", taskId: ask.taskId, plan })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  expect(f.store.listTargets()).toHaveLength(initial);
+  f.tasks.updatePreferences(f.extensionId, f.tasks.preferences(f.extensionId).revision,
+    { model: f.route, targetId: "workspace", permissionMode: "auto" }, () => {});
+  const auto = await f.request({ kind: "create", requestKey: "auto-team-plan", title: "Auto team" }) as { taskId: string };
+  await expect(f.request({ kind: "setTeamPlan", taskId: auto.taskId, plan })).rejects.toMatchObject({ code: "INVALID_REQUEST" });
+  expect(f.store.listTargets()).toHaveLength(initial);
+  await expect(f.request({ kind: "setTeamPlan", taskId: auto.taskId, plan: { ...plan, items: [worker] } })).resolves.toMatchObject({ ok: true });
+  expect(f.store.listTargets()).toHaveLength(initial + 1);
+});
 it("returns the completed Worker Run timestamp so a plugin can release its plan slot", async () => {
   const f = await fixture();
   f.tasks.updatePreferences(f.extensionId, 0n, { model: f.route, targetId: "workspace", permissionMode: "auto" }, () => undefined);

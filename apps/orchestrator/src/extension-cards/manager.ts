@@ -206,16 +206,25 @@ export class ExtensionCardsManager {
     this.#actions.add(actionKey);
     try {
       const currentModel = modelSelection ? this.options.captureModelSelection!(modelSelection, connectionId, input.modelGroup) : undefined;
+      const originalSession = this.options.store.getSession(scope.sessionId).descriptor;
       const assertCurrent = () => {
         assertCaller(); this.assertAuthority(scope);
+        const session = this.options.store.getSession(scope.sessionId).descriptor;
+        if (session.backendId !== originalSession.backendId || session.binding.generation !== originalSession.binding.generation
+          || this.#read(scope.sessionId, scope.callId).anchorEventId !== saved.anchorEventId) throw new Error("Extension card task changed.");
         currentModel?.();
         if (this.options.store.findSessionRuntimePolicy(scope.sessionId)?.policy === "review_read_only") throw new Error("Review cards are read-only.");
       };
-      const beforeDelivery = modelSelection || clear ? () => {
+      const beforeDelivery = () => {
         assertCurrent();
-        const latest = readExtensionCardModelPickers(this.#read(input.sessionId, input.cardId).row.html);
-        if (modelSelection ? !latest.has(input.actionId) : latest.get(clear!.actionId)?.clearAction?.id !== input.actionId) throw new Error("Extension card model action changed.");
-      } : undefined;
+        const latest = this.#read(input.sessionId, input.cardId).row;
+        if (modelSelection || clear) {
+          const currentPickers = readExtensionCardModelPickers(latest.html);
+          if (modelSelection ? !currentPickers.has(input.actionId) : currentPickers.get(clear!.actionId)?.clearAction?.id !== input.actionId) {
+            throw new Error("Extension card model action changed.");
+          }
+        } else if (latest.html !== scope.html) throw new Error("Extension card action changed before delivery.");
+      };
       assertCurrent();
       let mailAttachment: ExtensionMailAttachment | undefined;
       if (attachment) {
@@ -237,7 +246,7 @@ export class ExtensionCardsManager {
       if (!this.cards.reopenForAction(scope.callId, scope)) return false;
       const spawnCallId = input.change || readMailCard(scope.html) ? scope.callId : `${extensionCardRootCallId(scope.callId)}::sp${randomUUID().slice(0, 8)}`;
       if (spawnCallId !== scope.callId && !this.cards.reopenForAction(spawnCallId, { ...scope, toolUseId: null })) return false;
-      beforeDelivery?.();
+      beforeDelivery();
       await this.options.dispatch(scope, { type: "event", name: "card-action", callId: scope.callId, actionId: input.actionId,
         spawnCallId,
         ...(input.prompt.trim() ? { prompt: input.prompt.trim() } : {}),
