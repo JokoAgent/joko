@@ -38,6 +38,23 @@ describe("SchedulerToolBridgeProvider", () => {
     })).toThrow("Stored Schedule isolated workspace configuration is invalid.");
   });
 
+  it("captures the original account for a bound one-shot and preserves it on a timing edit", async () => {
+    const { store, coordinator, runNotifications } = fixture();
+    const account = { accountKey: "a".repeat(64), assertCurrent: vi.fn() };
+    const captureScheduleSubscription = vi.fn(async () => account);
+    const provider = new SchedulerToolBridgeProvider({ store, coordinator: () => coordinator, runNotifications, now: () => NOW,
+      hookScripts: new ScheduleHookScriptInstaller(), captureScheduleSubscription });
+    const created = resultData(await call(provider, "schedule_create", {
+      name: "One-time review", prompt: "Review the update", bindToCurrentSession: true, runAt: NOW + 5_000
+    })) as { id: string };
+    expect(store.getSchedule(created.id).executionSnapshot).toMatchObject({ nativeSubscriptionAccountKey: account.accountKey });
+    expect(captureScheduleSubscription).toHaveBeenCalledOnce();
+    expect(account.assertCurrent).toHaveBeenCalledOnce();
+    expect((await call(provider, "schedule_update", { id: created.id, runAt: NOW + 10_000 })).isError).toBe(false);
+    expect(store.getSchedule(created.id).executionSnapshot).toMatchObject({ nativeSubscriptionAccountKey: account.accountKey });
+    expect(captureScheduleSubscription).toHaveBeenCalledOnce();
+  });
+
   it("advertises all twelve direct tools with read and mutation permissions separated", () => {
     const { provider } = fixture();
     expect(provider.tools.map((tool) => tool.name)).toEqual(SCHEDULER_TOOL_NAMES);

@@ -89,31 +89,31 @@ export class ScheduleHookScriptInstaller {
   }
 
   async #install(input: ScheduleHookScriptInstallInput): Promise<ScheduleHookScriptInstallResult> {
-    input.signal?.throwIfAborted();
-    input.assertCurrent?.();
+    const assertCurrent = () => { input.signal?.throwIfAborted(); input.assertCurrent?.(); };
+    assertCurrent();
     const workspace = await canonicalDirectory(input.workspaceRoot, "Schedule workspace");
-    input.assertCurrent?.();
-    const installDirectory = await safeInstallDirectory(workspace);
+    assertCurrent();
+    const installDirectory = await safeInstallDirectory(workspace, assertCurrent);
     const currentFilePath = input.currentFilePath === undefined
       ? undefined
       : await reusableScriptPath(input.currentFilePath, installDirectory);
     const content = await this.#resolveContent(input, workspace, currentFilePath);
-    input.signal?.throwIfAborted();
-    input.assertCurrent?.();
+    assertCurrent();
     const filePath = (input.draft ? undefined : currentFilePath) ?? await availableScriptPath(
       installDirectory,
       scheduleHookScriptSlug(input.scheduleName, input.description)
     );
     await assertInstallDirectoryStable(workspace, installDirectory);
-    input.assertCurrent?.();
+    assertCurrent();
     await atomicWriteScript(filePath, content);
-    input.assertCurrent?.();
+    assertCurrent();
     const command = scheduleHookScriptCommand(filePath);
     const test = await executeSchedulePreRunHook({
       command,
       timeoutMs: SELF_TEST_TIMEOUT_MS,
       cwd: workspace,
       signal: input.signal,
+      assertCurrent,
       stdinPayload: {
         event: "schedule-pre-run",
         scheduleId: input.scheduleId ?? "self-test",
@@ -123,6 +123,7 @@ export class ScheduleHookScriptInstaller {
         workingDir: workspace
       }
     });
+    assertCurrent();
     return {
       command,
       filePath,
@@ -358,21 +359,28 @@ async function canonicalDirectory(value: string, label: string): Promise<string>
   return canonical;
 }
 
-async function safeInstallDirectory(workspace: string): Promise<string> {
-  const candidate = join(workspace, "scripts", "schedule-checks");
-  await mkdir(candidate, { recursive: true });
-  const canonical = await realpath(candidate);
-  const info = await lstat(canonical);
-  if (!info.isDirectory() || info.isSymbolicLink() || !isWithin(workspace, canonical)) {
-    throw new Error("Pre-run hook install directory escaped the schedule workspace.");
+async function safeInstallDirectory(workspace: string, beforeCreate?: () => void): Promise<string> {
+  let directory = workspace;
+  for (const component of ["scripts", "schedule-checks"]) {
+    const candidate = join(directory, component);
+    if (beforeCreate && !await pathExists(candidate)) {
+      beforeCreate();
+      await mkdir(candidate).catch((error: unknown) => {
+        if (!(error instanceof Error) || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      });
+    }
+    const info = await lstat(candidate);
+    const canonical = await realpath(candidate);
+    if (!info.isDirectory() || info.isSymbolicLink() || relative(candidate, canonical) !== "") {
+      throw new Error("Pre-run hook install directory escaped the schedule workspace.");
+    }
+    directory = canonical;
   }
-  return canonical;
+  return directory;
 }
 
 async function assertInstallDirectoryStable(workspace: string, installDirectory: string): Promise<void> {
-  const canonical = await realpath(installDirectory);
-  const info = await lstat(installDirectory);
-  if (canonical !== installDirectory || !info.isDirectory() || info.isSymbolicLink() || !isWithin(workspace, canonical)) {
+  if (await safeInstallDirectory(workspace) !== installDirectory) {
     throw new Error("Pre-run hook install directory changed during installation.");
   }
 }

@@ -111,6 +111,9 @@ describe("scheduled isolated workspaces", () => {
     expect((await call(fields, "1")).structuredContent).toEqual(first.structuredContent);
     expect((await call({ ...fields, name: "Changed body" }, "1")).isError).toBe(true);
     expect(f.adapter.creationRoots).toHaveLength(before + 1);
+    const gate = await bridge.callTool("schedule_set_pre_run_hook", { scheduleId: data.id, script: "process.exit(0);" }, undefined,
+      { sessionId: caller.id, generation: caller.binding.generation, targetId: caller.targetId });
+    expect(gate.isError, JSON.stringify(gate.structuredContent)).toBe(false);
     expect((await scheduler.runNowWithResult(data.id, "first-dedicated-tick")).sessionId).toBe(target.id);
     expect(f.adapter.creationRoots).toHaveLength(before + 1);
     await eventually(() => f.store.listRuns({ sessionId: target.id })[0]?.descriptor.state === "completed");
