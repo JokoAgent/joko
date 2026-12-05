@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { NativeSessionBinding, PromptInput, SessionWorktreeBinding } from "@joko/core";
-import { InvalidStateTransitionError, RevisionConflictError } from "@joko/store";
+import { AuthorizationError, InvalidStateTransitionError, RevisionConflictError } from "@joko/store";
 import type {
   OperationalStore,
   ConnectionRecord,
@@ -38,7 +38,10 @@ export interface CreateFreshReviewerInput {
   readonly planMode: false;
   readonly fastMode: false;
   readonly title?: string;
+  readonly authority?: ReviewAuthority;
 }
+
+export interface ReviewAuthority { readonly signal: AbortSignal; assertCurrent(): void }
 
 export type ReviewRuntimeOutcome =
   | { readonly state: "completed"; readonly visibleResult: string }
@@ -71,6 +74,7 @@ export interface ReviewRuntimeController {
     readonly reviewRunId: string;
     readonly reviewerSessionId: string;
     readonly prompt: PromptInput;
+    readonly authority?: ReviewAuthority;
   }): Promise<ReviewRuntimeDispatch>;
   closeReviewer(reviewerSessionId: string): Promise<void>;
   cleanupRecoveredReviewer?(reviewerSessionId: string): Promise<void>;
@@ -85,6 +89,17 @@ export interface ReviewCoordinatorOptions {
   readonly now?: () => number;
   /** Content-free transition hook for destructive-action quiet-period fencing. */
   readonly onActivityTransition?: () => void;
+  readonly onRevoked?: (connectionId: string, listener: () => void) => () => void;
+}
+
+interface AcceptedReview {
+  readonly request: StartReviewRequest;
+  readonly reviewRunId: string;
+  readonly reviewerSessionId: string;
+  readonly fencingToken: bigint;
+  readonly originalFreshness: ReviewFreshnessSeal;
+  readonly outcome: Promise<ReviewRuntimeOutcome>;
+  readonly operationId: string;
 }
 
 export interface ReviewExecutionResult {
@@ -122,6 +137,7 @@ export class ReviewCoordinator {
   readonly #locale: () => string;
   readonly #now: () => number;
   readonly #onActivityTransition: () => void;
+  readonly #onRevoked: ReviewCoordinatorOptions["onRevoked"];
   readonly #finalizations = new Set<Promise<void>>();
 
   constructor(options: ReviewCoordinatorOptions) {
@@ -132,6 +148,7 @@ export class ReviewCoordinator {
     this.#locale = options.locale ?? (() => "en");
     this.#now = options.now ?? Date.now;
     this.#onActivityTransition = options.onActivityTransition ?? (() => undefined);
+    this.#onRevoked = options.onRevoked;
   }
 
   /**
@@ -179,7 +196,15 @@ export class ReviewCoordinator {
     this.#notifyActivityTransition();
     const request = readStartReviewRequest(input.request);
     const reviewRunId = reviewRunIdForOperation(input.operationId);
+    const revoked = new AbortController();
+    const stopRevocation = this.#onRevoked?.(input.connection.id, () => revoked.abort(new AuthorizationError()));
+    const authority: ReviewAuthority = { signal: revoked.signal, assertCurrent: () => {
+      revoked.signal.throwIfAborted();
+      this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
+    } };
     let execution: OperationExecution<{ readonly reviewRunId: string }>;
+    const effect: { accepted?: AcceptedReview } = {};
+    let finalizing = false;
     try {
       execution = await this.#runtime.mutate({
         operationId: input.operationId,
@@ -191,17 +216,33 @@ export class ReviewCoordinator {
           store.getSession(request.sourceSessionId);
         },
         effect: async () => {
-          await this.#startAccepted(request, reviewRunId, input.operationId);
+          effect.accepted = await this.#startAccepted(request, reviewRunId, input.operationId, authority);
         },
         commit: (store) => {
           const run = store.getReviewRun(reviewRunId);
           return { reviewRunId: run.id };
         }
       });
+      if (effect.accepted) {
+        const finalization = this.#finalize(effect.accepted, authority);
+        finalizing = true;
+        this.#finalizations.add(finalization);
+        void finalization.finally(() => {
+          this.#finalizations.delete(finalization);
+          stopRevocation?.();
+          this.#notifyActivityTransition();
+        }).catch(() => undefined);
+      }
     } catch (error) {
+      if (effect.accepted) {
+        try { this.#fail(this.#store.getReviewRun(reviewRunId), effect.accepted.fencingToken, "interrupted", input.operationId); }
+        finally { await this.#runtime.closeReviewer(effect.accepted.reviewerSessionId).catch(() => undefined); }
+      }
       if (error instanceof ReviewStartError) throw error;
       if (error instanceof ReviewEvidenceCaptureError) throw startErrorForEvidence(error);
       throw error;
+    } finally {
+      if (!finalizing) stopRevocation?.();
     }
     const run = this.#store.getReviewRun(execution.value.reviewRunId);
     return {
@@ -299,9 +340,11 @@ export class ReviewCoordinator {
     return { reviewRunId: run.id, run };
   }
 
-  async #startAccepted(request: StartReviewRequest, reviewRunId: string, operationId: string): Promise<ReviewExecutionResult> {
+  async #startAccepted(request: StartReviewRequest, reviewRunId: string, operationId: string, authority: ReviewAuthority): Promise<AcceptedReview> {
+    authority.assertCurrent();
     const source = this.#store.getSession(request.sourceSessionId);
-    const initialEvidence = await this.#evidence.capture(request);
+    const initialEvidence = await waitForReviewAuthority(this.#evidence.capture(request), authority.signal);
+    authority.assertCurrent();
     const firstCapture = buildReviewEvidence(initialEvidence);
     const builtPrompt = buildReviewPrompt(firstCapture.promptInput);
     const created = this.#store.transaction(store => {
@@ -329,7 +372,8 @@ export class ReviewCoordinator {
     const fencingToken = created.sourceLease.fencingToken;
     let reviewerSessionId: string | undefined;
     try {
-      const beforeEffect = buildReviewEvidence(await this.#evidence.capture(request));
+      const beforeEffect = buildReviewEvidence(await waitForReviewAuthority(this.#evidence.capture(request), authority.signal));
+      authority.assertCurrent();
       const preflightFailure = compareReviewFreshness(firstCapture.freshness, beforeEffect.freshness);
       if (preflightFailure !== undefined) {
         this.#fail(created.run, fencingToken, preflightFailure, operationId);
@@ -352,9 +396,11 @@ export class ReviewCoordinator {
         permissionMode: "ask",
         planMode: false,
         fastMode: false,
+        authority,
         title: reviewTitle(source.descriptor.title, this.#locale())
       });
       reviewerSessionId = reviewer.reviewerSessionId;
+      authority.assertCurrent();
       this.#store.attachReviewSession({
         reviewRunId,
         reviewerSessionId,
@@ -371,7 +417,8 @@ export class ReviewCoordinator {
       // Recheck the visible source and activity fence immediately before the
       // durable reviewer queue/dispatch boundary. Reviewer/session lifecycle
       // cards are excluded by the provider, so this cannot self-invalidate.
-      const beforeEnqueue = buildReviewEvidence(await this.#evidence.capture(request));
+      const beforeEnqueue = buildReviewEvidence(await waitForReviewAuthority(this.#evidence.capture(request), authority.signal));
+      authority.assertCurrent();
       const enqueueFailure = compareReviewFreshness(firstCapture.freshness, beforeEnqueue.freshness);
       if (enqueueFailure !== undefined) {
         this.#fail(this.#store.getReviewRun(reviewRunId), fencingToken, enqueueFailure, operationId);
@@ -382,6 +429,7 @@ export class ReviewCoordinator {
         operationId: `review-initial:${reviewRunId}`,
         reviewRunId,
         reviewerSessionId,
+        authority,
         prompt: {
           text: builtPrompt.prompt,
           images: initialEvidence.artifacts
@@ -395,13 +443,16 @@ export class ReviewCoordinator {
           disposition: "prompt"
         }
       });
+      void dispatch.outcome.catch(() => undefined);
       try {
-        await dispatch.accepted;
-      } catch {
+        await waitForReviewAuthority(dispatch.accepted, authority.signal);
+      } catch (error) {
+        if (error instanceof AuthorizationError) throw error;
         this.#fail(this.#store.getReviewRun(reviewRunId), fencingToken, "cancelled-before-start", operationId);
         throw new ReviewStartError("REVIEW_NOT_ACCEPTED", "The isolated reviewer Backend did not accept the review request.");
       }
-      const finalization = this.#finalize({
+      authority.assertCurrent();
+      return {
         request,
         reviewRunId,
         reviewerSessionId,
@@ -409,16 +460,10 @@ export class ReviewCoordinator {
         originalFreshness: firstCapture.freshness,
         outcome: dispatch.outcome,
         operationId
-      });
-      this.#finalizations.add(finalization);
-      void finalization.finally(() => {
-        this.#finalizations.delete(finalization);
-        this.#notifyActivityTransition();
-      });
-      return { reviewRunId, reviewerSessionId, run: this.#store.getReviewRun(reviewRunId) };
+      };
     } catch (error) {
       const current = this.#store.getReviewRun(reviewRunId);
-      const failureCode = error instanceof ReviewEvidenceCaptureError ? failureCodeForEvidence(error) : "provider-failed";
+      const failureCode = error instanceof AuthorizationError ? "interrupted" : error instanceof ReviewEvidenceCaptureError ? failureCodeForEvidence(error) : "provider-failed";
       const terminal = current.state === "running" ? this.#fail(
         current,
         fencingToken,
@@ -427,6 +472,7 @@ export class ReviewCoordinator {
         error instanceof ReviewEvidenceCaptureError ? freshnessForEvidenceFailure(error) : undefined
       ) : current;
       if (reviewerSessionId !== undefined) await this.#runtime.closeReviewer(reviewerSessionId).catch(() => undefined);
+      if (error instanceof AuthorizationError) throw error;
       if (error instanceof ReviewStartError) throw error;
       if (error instanceof ReviewEvidenceCaptureError) throw startErrorForEvidence(error);
       throw new ReviewStartError(
@@ -453,17 +499,10 @@ export class ReviewCoordinator {
     }
   }
 
-  async #finalize(input: {
-    readonly request: StartReviewRequest;
-    readonly reviewRunId: string;
-    readonly reviewerSessionId: string;
-    readonly fencingToken: bigint;
-    readonly originalFreshness: ReviewFreshnessSeal;
-    readonly outcome: Promise<ReviewRuntimeOutcome>;
-    readonly operationId: string;
-  }): Promise<void> {
+  async #finalize(input: AcceptedReview, authority: ReviewAuthority): Promise<void> {
     try {
-      const outcome = await input.outcome.catch(() => ({ state: "failed" as const }));
+      const outcome = await waitForReviewAuthority(input.outcome.catch(() => ({ state: "failed" as const })), authority.signal);
+      authority.assertCurrent();
       const current = this.#store.getReviewRun(input.reviewRunId);
       if (current.state !== "running") return;
       if (outcome.state !== "completed") {
@@ -477,17 +516,19 @@ export class ReviewCoordinator {
       }
       let freshness: "current" | "stale" | "unavailable" = "current";
       try {
-        const finalCapture = buildReviewEvidence(await this.#evidence.capture(input.request));
+        const finalCapture = buildReviewEvidence(await waitForReviewAuthority(this.#evidence.capture(input.request), authority.signal));
         if (compareReviewFreshness(input.originalFreshness, finalCapture.freshness) !== undefined) {
           freshness = "stale";
         }
       } catch (error) {
+        if (error instanceof AuthorizationError) throw error;
         // A completed reviewer conclusion remains durable even when the final
         // evidence can no longer be captured. Freshness fails closed instead.
         freshness = error instanceof ReviewEvidenceCaptureError
           ? freshnessForEvidenceFailure(error)
           : "unavailable";
       }
+      authority.assertCurrent();
       const refreshed = this.#store.getReviewRun(input.reviewRunId);
       if (refreshed.state !== "running") return;
       this.#store.finishReviewRun({
@@ -506,7 +547,7 @@ export class ReviewCoordinator {
         this.#fail(
           current,
           input.fencingToken,
-          error instanceof ReviewEvidenceCaptureError ? failureCodeForEvidence(error) : "provider-failed",
+          error instanceof AuthorizationError ? "interrupted" : error instanceof ReviewEvidenceCaptureError ? failureCodeForEvidence(error) : "provider-failed",
           input.operationId
         );
       }
@@ -542,6 +583,16 @@ export class ReviewCoordinator {
       traceId: `review:${run.id}:terminal`
     });
   }
+}
+
+function waitForReviewAuthority<T>(value: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void;
+  return new Promise<T>((resolve, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void value.then(resolve, reject);
+    if (signal.aborted) abort();
+  }).finally(() => signal.removeEventListener("abort", abort));
 }
 
 function failureCodeForEvidence(error: ReviewEvidenceCaptureError): StoreReviewFailureCode {

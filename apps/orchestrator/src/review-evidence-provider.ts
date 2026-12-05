@@ -4,7 +4,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
 import type { BlobRef, MessageBlock, SessionDescriptor } from "@joko/core";
-import type { OperationalStore, StoredTarget } from "@joko/store";
+import { readWorkerWorkspaceBinding, type OperationalStore, type StoredTarget, type WorkerWorkspaceBinding } from "@joko/store";
 import { extractPdfText, PDF_TEXT_MAX_BYTES, PdfTextExtractionError, type PdfTextWorkerResult } from "@joko/tool-document";
 import type { ArtifactStore } from "./artifact-store.js";
 import { readGitPatchPaths } from "./git-patch-paths.js";
@@ -22,7 +22,8 @@ import { MAX_REVIEW_ATTACHMENTS, type StartReviewRequest } from "./review-types.
 import { isCanonicalWorkspaceRelativePath, MAX_REVIEW_ARTIFACT_EXCERPT_CHARACTERS } from "./review-prompt.js";
 import type { WorkspaceChange, WorkspaceChangeSetRecord, WorkspaceChangeSetService } from "./workspace-change-set.js";
 import type { GitState, WorkspaceGitDiff, WorkspaceService } from "./workspace-service.js";
-import { listAllQueueItems, listAllVisibleSessionEvents } from "./operational-pagination.js";
+import { listAllVisibleSessionEvents } from "./operational-pagination.js";
+import { workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 
 const MAX_ARTIFACT_EXCERPT_BYTES = 48_000;
 const MAX_REVIEW_ARTIFACT_BYTES = 64 * 1024 * 1024;
@@ -75,12 +76,10 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
     assertSourceIdle(this.#store, request.sourceSessionId);
     const source = this.#store.getSession(request.sourceSessionId);
     const target = this.#store.getTarget(source.descriptor.targetId);
-    const registration = exactWorkspaceRegistration(source.descriptor, target, this.#workspaces);
-    if (source.descriptor.worktree !== undefined && this.#store.findPendingSessionLifecycleCleanup(request.sourceSessionId) !== undefined) {
-      throw new ReviewEvidenceCaptureError("source-changed", "The source worktree is being retired.");
-    }
+    const worker = readWorkerWorkspaceBinding(this.#store, request.sourceSessionId);
+    const registration = exactWorkspaceRegistration(this.#store, source.descriptor, target, this.#workspaces, worker);
     const events = listAllVisibleSessionEvents(this.#store, request.sourceSessionId);
-    const visible = visibleMessages(this.#store, request.sourceSessionId, events);
+    const visible = visibleMessages(events);
     const supersededProgress = supersededPiToolMessages(events, visible);
     const messages = visible.map((event, ordinal) => ({
       id: event.id,
@@ -212,6 +211,16 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
         this.#store.getTarget(target.descriptor.id).revision !== target.revision) {
       throw new ReviewEvidenceCaptureError("source-changed", "Review source authority changed during evidence capture.");
     }
+    const currentWorker = readWorkerWorkspaceBinding(this.#store, request.sourceSessionId);
+    if (JSON.stringify(currentWorker) !== JSON.stringify(worker) || currentSource.descriptor.worktree?.leaseId !== source.descriptor.worktree?.leaseId) {
+      throw new ReviewEvidenceCaptureError("source-changed", "The source task's workspace changed during evidence capture.");
+    }
+    if (worker || source.descriptor.worktree) {
+      const current = exactWorkspaceRegistration(this.#store, currentSource.descriptor, target, this.#workspaces, currentWorker);
+      if (current.id !== registration.id || relative(current.root, registration.root) !== "") {
+        throw new ReviewEvidenceCaptureError("source-changed", "The source workspace registration changed during evidence capture.");
+      }
+    }
     const hasContext = messages.some((message) => message.text.trim() !== "");
     const hasFocus = (request.focus?.trim().length ?? 0) > 0;
     const hasChanges = workspaceDiffs.length > 0 || (branch?.fileCount ?? 0) > 0 || (changeSetEvidence?.diffs.length ?? 0) > 0;
@@ -233,7 +242,7 @@ export class DurableReviewEvidenceProvider implements ReviewEvidenceProvider {
           registration.id,
           source.descriptor.binding.opaqueRef,
           source.descriptor.binding.nativeSessionId ?? "",
-          ...(source.descriptor.worktree === undefined ? [] : [source.descriptor.worktree.leaseId, registration.root, target.revision.toString()])
+          ...(worker || source.descriptor.worktree ? [source.descriptor.worktree?.leaseId ?? worker?.inheritedWorktreeLeaseId ?? "", registration.root, target.revision.toString()] : [])
         ])),
         messages
       },
@@ -341,15 +350,26 @@ function assertArtifactBudget(artifacts: readonly ReviewSourceArtifact[]): void 
   }
 }
 
-function exactWorkspaceRegistration(source: SessionDescriptor, target: StoredTarget, workspaces: WorkspaceService) {
+function exactWorkspaceRegistration(store: OperationalStore, source: SessionDescriptor, target: StoredTarget, workspaces: WorkspaceService,
+  worker: WorkerWorkspaceBinding | undefined) {
   const registrations = workspaces.listRegistrations();
-  const worktree = source.worktree;
-  if (worktree !== undefined) {
-    const registration = registrations.find(item => item.id === worktree.workspaceId);
-    if (source.archived || source.deletedAt !== undefined || worktree.state !== "active" || worktree.remote !== undefined
+  const worktree = source.worktree, workspace = worker ?? worktree;
+  if (workspace) {
+    const registration = registrations.find(item => item.id === workspace.workspaceId);
+    if (source.archived || source.deletedAt !== undefined || worktree && (worktree.state !== "active" || worktree.remote !== undefined)
       || source.remoteWorkspace !== undefined || target.descriptor.remoteWorkspace !== undefined || !target.descriptor.trusted
-      || registration === undefined || registration.remote !== undefined || !registration.trusted || relative(worktree.path, registration.root) !== "") {
-      throw new ReviewEvidenceCaptureError("source-changed", "The source task's exact local worktree is unavailable.");
+      || registration === undefined || registration.remote !== undefined || !registration.trusted || relative(workspace.path, registration.root) !== "") {
+      throw new ReviewEvidenceCaptureError("source-changed", "The source task's exact local workspace is unavailable.");
+    }
+    if (worktree && store.findPendingSessionLifecycleCleanup(source.id) !== undefined) {
+      throw new ReviewEvidenceCaptureError("source-changed", "The source worktree is being retired.");
+    }
+    if (worker) {
+      try { workerWorkspaceTarget(store, source, target.descriptor); }
+      catch { throw new ReviewEvidenceCaptureError("source-changed", "The source task's worker workspace is unavailable."); }
+      if (worker.inheritedSessionId && store.findPendingSessionLifecycleCleanup(worker.inheritedSessionId) !== undefined) {
+        throw new ReviewEvidenceCaptureError("source-changed", "The inherited workspace is being retired.");
+      }
     }
     return registration;
   }
@@ -383,16 +403,15 @@ type MessageEvent = ListedEvent & {
   readonly payload: Extract<ListedEvent["payload"], { readonly type: "message_complete" }>;
 };
 
-function visibleMessages(store: OperationalStore, sessionId: string, events: ListedEvent[]): MessageEvent[] {
+function visibleMessages(events: ListedEvent[]): MessageEvent[] {
   const deleted = new Set(events.flatMap((event) => event.payload.type === "message_deleted" ? event.payload.deletedEventIds : []));
-  const disposition = new Map(listAllQueueItems(store, { sessionId }).map((item) => [item.runId, item.disposition] as const));
   return events.flatMap((event) => {
     if (
       event.payload.type !== "message_complete"
+      || event.payload.partnerPrivateOrigin !== undefined
       || isInternalContinuation(event.payload)
       || deleted.has(event.id)
     ) return [];
-    if (event.payload.role === "user" && event.runId !== undefined && disposition.get(event.runId) !== "prompt") return [];
     return [event as MessageEvent];
   });
 }

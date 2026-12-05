@@ -8,7 +8,7 @@ import { EventEmitter } from "node:events";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EventPayload, PiEventMetadata, PromptInput } from "@joko/core";
-import { OperationalStore, type PersistedEvent, type QueueItemRecord } from "@joko/store";
+import { OperationalStore, WORKER_WORKSPACE_BINDING_KEY, type PersistedEvent } from "@joko/store";
 import { extractPdfText, PdfTextExtractionError, PDF_TEXT_MAX_BYTES, PDF_TEXT_TIMEOUT_MS, type PdfTextWorkerResult } from "@joko/tool-document";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -19,6 +19,7 @@ import { buildReviewEvidence } from "./review-evidence.js";
 import { DurableReviewEvidenceProvider, ReviewEvidenceCaptureError } from "./review-evidence-provider.js";
 import { buildReviewPrompt } from "./review-prompt.js";
 import type { WorkspaceChangeSetService } from "./workspace-change-set.js";
+import { workspaceIdFor } from "./workspace-run-capture.js";
 import { WorkspaceService } from "./workspace-service.js";
 
 const cleanups: Array<() => void> = [];
@@ -221,7 +222,7 @@ describe("DurableReviewEvidenceProvider", () => {
     expect(reobserved.freshness).toEqual(initial.freshness);
   });
 
-  it("captures a visible prompt whose Event and Queue Item are both on continuation pages", { timeout: 20_000 }, async () => {
+  it("captures a visible prompt from a continuation page after its queue row is gone", { timeout: 20_000 }, async () => {
     const fixture = setup();
     fixture.store.createRun({
       id: "review-tail-run",
@@ -252,26 +253,14 @@ describe("DurableReviewEvidenceProvider", () => {
       runId: undefined,
       payload: { type: "status", key: "test.review_event_filler", text: "" }
     };
-    const fillerQueue = {
-      id: "review-queue-filler",
-      runId: "review-queue-filler-run",
-      disposition: "steer"
-    } as unknown as QueueItemRecord;
-    const tailQueue = {
-      id: "review-tail-queue",
-      runId: "review-tail-run",
-      disposition: "prompt"
-    } as unknown as QueueItemRecord;
-    const originalQueue = fixture.store.listQueueItems.bind(fixture.store);
+    const privateMessage: PersistedEvent = {
+      ...tail, id: "private-partner-message", globalCursor: 100_002n,
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "private conversation" }],
+        partnerPrivateOrigin: { messageId: "original", threadId: "thread", senderPartnerId: "sender", recipientPartnerId: "recipient", senderDisplayName: "Sender" } }
+    };
     const events = vi.spyOn(fixture.store, "listEvents").mockImplementation((query = {}) => {
       if (query.afterCursor === undefined) return Array<PersistedEvent>(100_000).fill(fillerEvent);
-      if (query.afterCursor === 100_000n) return [{ ...tail, globalCursor: 100_001n }];
-      return [];
-    });
-    const queue = vi.spyOn(fixture.store, "listQueueItems").mockImplementation((options = {}) => {
-      if (options.limit !== 100_000) return originalQueue(options);
-      if ((options.offset ?? 0) === 0) return Array<QueueItemRecord>(100_000).fill(fillerQueue);
-      if (options.offset === 100_000) return [tailQueue];
+      if (query.afterCursor === 100_000n) return [{ ...tail, globalCursor: 100_001n }, privateMessage];
       return [];
     });
     try {
@@ -288,8 +277,22 @@ describe("DurableReviewEvidenceProvider", () => {
       }]);
     } finally {
       events.mockRestore();
-      queue.mockRestore();
     }
+  });
+
+  it("captures Review and run output against the registered worker subproject", async () => {
+    const fixture = setup(), root = path.join(fixture.root, "subproject"), workspaceId = "worker-project";
+    writeWorkspaceFile(root, "report.txt", "Worker deliverable");
+    fixture.store.setSetting("service", "source", WORKER_WORKSPACE_BINDING_KEY, {
+      format: 1, targetId: "workspace", targetRoot: fixture.root, projectRoot: fixture.root, workspaceId, path: root
+    });
+    const workspaces = workspaceStub(fixture.root, cleanGit(), cleanDiff());
+    workspaces.listRegistrations.mockReturnValue([...workspaces.listRegistrations(), { id: workspaceId, root, displayName: "Worker", trusted: true }]);
+    const captured = await providerFor(fixture.store, workspaces, []).capture({ sourceSessionId: "source", focus: "report.txt", attachments: [] });
+    expect(workspaceIdFor(fixture.store, fixture.store.getTarget("workspace").descriptor, "source")).toBe(workspaceId);
+    expect(captured.workspace.workspaceId).toBe(workspaceId);
+    expect(captured.focusedWorkspaceFile).toBe("report.txt");
+    expect(workspaces.gitState).toHaveBeenCalledWith(workspaceId);
   });
 
   it("includes clean branch base and merge-base movement in freshness", async () => {
