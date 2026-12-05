@@ -3,6 +3,7 @@ import { StoreError } from "./errors.js";
 import type { OperationalStore } from "./operational-store.js";
 
 const SCOPE = "task-sharing.host.v1";
+const MAXIMUM_TASK_SHARE_MEMBERS = 256;
 export function taskShareQueueLockOwner(proof: TaskShareGuestProof): string {
   return JSON.stringify([proof.shareId, proof.shareGeneration, proof.memberId, proof.memberGeneration]);
 }
@@ -89,6 +90,7 @@ export class TaskShareStore {
         if (previous.credentialSha256Hex !== credential || previous.homeDeviceId !== input.homeDeviceId || previous.status !== "active") throw new StoreError("The original join is no longer authorized.");
         return { share, member: previous };
       }
+      if (share.members.length >= MAXIMUM_TASK_SHARE_MEMBERS) throw new StoreError("The task share has reached its membership limit.");
       if (this.store.findSetting("service", SCOPE, `credential.${credential}.digest`)) throw new StoreError("The guest credential is already bound.");
       const member: TaskShareMemberRecord = { memberId: id(input.memberId), memberGeneration: 1,
         displayName: name(input.displayName), status: "active", joinedAt: this.now(),

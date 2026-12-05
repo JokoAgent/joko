@@ -3631,7 +3631,8 @@ export async function createOrchestratorApplication(
     pairedWorkerExecution.recoverAfterBackendStartup();
     await partnerRoutines.hydrate();
     await sessionHost.initialize();
-    await taskSharingHome.initialize();
+    if (!await taskSharingHome.initialize()) store.appendDiagnostic({ severity: "warning", component: "task-sharing",
+      code: "TASK_SHARING_HOME_CAPACITY", message: "The shared task directory requires storage recovery. Its original data remains available." });
     await personalDevelopmentCoordinator.initialize();
     personalDevelopmentDoctor.initialize();
     personalDevelopmentCoordinator.setDoctorReports(personalDevelopmentDoctor);
