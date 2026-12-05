@@ -549,7 +549,7 @@ export class TaskCopyHost {
       if (stage) await removePrivateDirectory(stage).catch(() => undefined);
       if (!ready) {
         this.#releaseStaging(stagedPackages);
-        await Promise.allSettled(destinations.map(removePrivateDirectory));
+        await Promise.allSettled(destinations.map(directory => removePrivateDirectory(directory)));
       }
     }
   }
