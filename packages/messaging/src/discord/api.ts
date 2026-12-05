@@ -121,7 +121,7 @@ export class DiscordApi {
     );
   }
 
-  async acknowledgeInteraction(interaction: DiscordInteraction): Promise<void> {
+  async acknowledgeInteraction(interaction: DiscordInteraction, signal?: AbortSignal): Promise<void> {
     const token = interaction.token;
     if (typeof token !== "string" || !INTERACTION_TOKEN_PATTERN.test(token)) {
       throw invalidInput("Discord interaction token is invalid.");
@@ -130,7 +130,7 @@ export class DiscordApi {
       "POST",
       `interactions/${interaction.id}/${token}/callback`,
       { type: 6 },
-      { effect: "unknown", redact: token }
+      { effect: "unknown", redact: token, signal }
     );
   }
 

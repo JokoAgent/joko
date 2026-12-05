@@ -116,6 +116,8 @@ const TELEGRAM_GROUP_MEDIA_LIMIT = 200;
 const TELEGRAM_GROUP_MEDIA_MAX_AGE_MS = 24 * 60 * 60_000;
 const TELEGRAM_GROUP_MEDIA_QUOTA = { image: 6, file: 4 } as const;
 const LIFECYCLE_DRAIN_TIMEOUT_MS = 1_500;
+const MAXIMUM_CREDENTIAL_TICKETS = 128;
+const MAXIMUM_TRACKED_TELEGRAM_SPEAKERS = 1_024;
 const WECOM_EMPTY_REPLY_TEXT = "_(Empty reply)_";
 const WECOM_ATTACHMENT_REPLY_TEXT = "Attachments follow.";
 const WECHAT_EMPTY_REPLY_TEXT = "(No text response.)";
@@ -363,6 +365,7 @@ interface DiscordTransportPort extends MessagingTransportEffectsPort {
     readonly signal?: AbortSignal;
   }): Promise<DiscordPollResult>;
   normalize(updates: readonly DiscordGatewayUpdate[]): DiscordNormalizationResult;
+  releaseInteractionAck?(interactionId: string): void;
   ownerAddress(): MessagingAddress;
 }
 
@@ -1176,6 +1179,9 @@ export class MessagingManager {
     if (!isSupportedMessagingChannel(connection.channel)) throw unavailableChannel();
     if (connection.channel === "wechat") throw invalid("WeChat credentials require the connection authorization flow.");
     decodeSupportedConnection(connection);
+    const now = this.#now();
+    for (const [id, binding] of this.#tickets) if (binding.expiresAt <= now) this.#tickets.delete(id);
+    if (this.#tickets.size >= MAXIMUM_CREDENTIAL_TICKETS) throw invalid("Messaging credential upload capacity is exhausted.");
     const ticket = this.#credentials.createUploadTicket({
       maximumBytes: CREDENTIAL_MAXIMUM_BYTES,
       kind: "api_key",
@@ -1201,13 +1207,13 @@ export class MessagingManager {
     return this.#mutate(async () => {
       const ticketId = requiredIdentifier(input.credentialUploadTicketId, "credential upload ticket");
       const binding = this.#tickets.get(ticketId);
-      this.#tickets.delete(ticketId);
       if (
         binding === undefined || binding.expiresAt <= this.#now() ||
         binding.clientConnectionId !== requiredIdentifier(input.clientConnectionId, "client connection")
       ) {
         throw invalid("Credential ticket does not authorize this Messaging connection.");
       }
+      this.#tickets.delete(ticketId);
       const current = this.#store.getMessagingConnection(binding.messagingConnectionId);
       assertConnectionFence(current, binding.expectedRevision, binding.expectedGeneration);
       if (current.channel !== binding.channel) throw unavailableChannel();
@@ -1585,8 +1591,8 @@ export class MessagingManager {
     if (input.recovering || input.outcome === 'failed' && recovery?.reason === 'context_overflow' && recovery.replaySafe && recovery.sourceRunId === input.runId) return;
     const request = this.#store.findMessagingInboundRequestByRunId(input.runId);
     if (request?.runId === input.runId) this.#workers.get(request.connectionId)?.telegramHistorySelections?.delete(request.id);
-    if (request !== undefined) this.#stopWeChatPresence(request);
-    if (request !== undefined) this.#stopSlackPresence(request);
+    if (request !== undefined) this.#stopWeChatPresence(request.id);
+    if (request !== undefined) this.#stopSlackPresence(request.id);
     if (request !== undefined) this.#stopFeishuProgress(request.id);
     if (request !== undefined) this.#stopReplyStream(request.id);
     if (request === undefined || request.status !== "queued") return;
@@ -1834,11 +1840,9 @@ export class MessagingManager {
     this.#workers.delete(connectionId);
     const connection = this.#store.getMessagingConnection(connectionId);
     for (const [requestId, state] of this.#replyStreams) if (state.connectionId === connectionId) this.#stopReplyStream(requestId);
-    for (const [requestId, state] of this.#slackPresence) {
-      if (state.connectionId !== connectionId || (connection.enabled && state.generation === connection.generation)) continue;
-      clearTimeout(state.timer);
-      this.#slackPresence.delete(requestId);
-    }
+    for (const [requestId, state] of this.#feishuProgress) if (state.connectionId === connectionId) this.#stopFeishuProgress(requestId);
+    for (const [requestId, state] of this.#weChatPresence) if (state.connectionId === connectionId) this.#stopWeChatPresence(requestId);
+    for (const [requestId, state] of this.#slackPresence) if (state.connectionId === connectionId) this.#stopSlackPresence(requestId);
     const priorRetirement = this.#workerRetirements.get(connectionId);
     const delivery = this.#deliveryFlights.get(connectionId);
     if (previous !== undefined || priorRetirement !== undefined || delivery !== undefined) {
@@ -2016,8 +2020,16 @@ export class MessagingManager {
       // outbound interaction while the parallel delivery flight is still
       // committing its receipt. Fence that flight before matching inbound
       // replies so the durable sent interaction is visible.
-      await this.#deliveryFlights.get(connection.id);
-      await this.#processMessagingBatch(connection, transport, normalized, signal, acknowledge);
+      try {
+        await this.#deliveryFlights.get(connection.id);
+        await this.#processMessagingBatch(connection, transport, normalized, signal, acknowledge);
+      } finally {
+        if (transport.channel === "discord") {
+          for (const event of normalized.events) {
+            if (event.kind === "interaction") transport.releaseInteractionAck?.(event.interactionId);
+          }
+        }
+      }
       const latest = this.#requireWorkerConnection(transport.connectionId, transport.generation);
       this.#store.transaction((store) => {
         if (
@@ -3590,12 +3602,13 @@ export class MessagingManager {
     const worker = this.#workers.get(connection.id);
     if (worker === undefined || worker.generation !== connection.generation || worker.controller.signal.aborted) return;
     const registered = worker.registeredTelegramSpeakers ??= new Set<string>();
-    if (registered.has(speaker.providerUserId)) return;
+    if (registered.delete(speaker.providerUserId)) { registered.add(speaker.providerUserId); return; }
     try {
       if (this.#contacts.registerTelegramGroupSpeaker({
         providerUserId: telegramUserId(speaker.providerUserId), displayName: speaker.displayName, username: speaker.username
       })) {
         registered.add(speaker.providerUserId);
+        if (registered.size > MAXIMUM_TRACKED_TELEGRAM_SPEAKERS) registered.delete(registered.values().next().value!);
       }
     } catch (error) {
       this.#recordFailure("TELEGRAM_CONTACT_REGISTRATION_FAILED", connection.id, error);
@@ -4423,17 +4436,17 @@ export class MessagingManager {
     this.#weChatPresence.set(request.id, state);
   }
 
-  #stopWeChatPresence(request: MessagingInboundRequestRecord): void {
-    const state = this.#weChatPresence.get(request.id);
+  #stopWeChatPresence(requestId: string): void {
+    const state = this.#weChatPresence.get(requestId);
     if (state === undefined) return;
     clearTimeout(state.timer);
-    this.#weChatPresence.delete(request.id);
+    this.#weChatPresence.delete(requestId);
     const worker = this.#workers.get(state.connectionId);
     const transport = worker?.transport;
     if (worker?.generation !== state.generation || transport?.channel !== "wechat") return;
     const connection = this.#store.findMessagingConnection(state.connectionId);
     const conversation = this.#store.findMessagingConversation(state.conversationId);
-    if (connection?.generation !== state.generation || conversation?.status !== "active") return;
+    if (connection?.generation !== state.generation || !connection.enabled || conversation?.status !== "active") return;
     try {
       const contextToken = this.#openWeChatConversationContext(connection, conversation);
       void transport.stopTyping?.(addressFor(connection, conversation), worker.controller.signal, contextToken)
@@ -4456,16 +4469,18 @@ export class MessagingManager {
     try {
       const request = this.#store.findMessagingInboundRequest(requestId);
       if (request?.status !== "queued") {
-        if (request !== undefined) this.#stopWeChatPresence(request);
+        this.#stopWeChatPresence(requestId);
         return;
       }
       const worker = this.#workers.get(state.connectionId);
       const transport = worker?.transport;
       const connection = this.#store.findMessagingConnection(state.connectionId);
       const conversation = this.#store.findMessagingConversation(state.conversationId);
-      if (worker?.generation !== state.generation || transport?.channel !== "wechat"
-        || connection?.generation !== state.generation || !connection.enabled
-        || conversation?.status !== "active" || conversation.sessionId === undefined) return;
+      if (worker?.generation !== state.generation || connection?.generation !== state.generation || !connection.enabled
+        || conversation?.status !== "active" || conversation.sessionId === undefined || request.conversationId !== conversation.id) {
+        this.#stopWeChatPresence(requestId); return;
+      }
+      if (transport?.channel !== "wechat") return;
       const address = addressFor(connection, conversation);
       const contextToken = this.#openWeChatConversationContext(connection, conversation);
       await transport.sendTyping(address, worker.controller.signal, contextToken);
@@ -4494,7 +4509,7 @@ export class MessagingManager {
       }
     } catch { /* Network presence must never fail the admitted task. */ }
     finally {
-      if (!this.#closed && this.#weChatPresence.get(requestId) === state) {
+      if (this.#closeFlight === undefined && this.#weChatPresence.get(requestId) === state) {
         state.timer = setTimeout(() => void this.#tickWeChatPresence(requestId, state), this.#weChatPresenceTiming.tickMs);
         state.timer.unref?.();
       }
@@ -4544,11 +4559,11 @@ export class MessagingManager {
     this.#slackPresence.set(request.id, state);
   }
 
-  #stopSlackPresence(request: MessagingInboundRequestRecord): void {
-    const state = this.#slackPresence.get(request.id);
+  #stopSlackPresence(requestId: string): void {
+    const state = this.#slackPresence.get(requestId);
     if (state === undefined) return;
     clearTimeout(state.timer);
-    this.#slackPresence.delete(request.id);
+    this.#slackPresence.delete(requestId);
   }
 
   async #tickSlackPresence(
@@ -4565,17 +4580,16 @@ export class MessagingManager {
     try {
       const request = this.#store.findMessagingInboundRequest(requestId);
       if (request?.status !== "queued") {
-        if (request !== undefined) {
-          this.#stopSlackPresence(request);
-          this.#finishSlackProgress(request);
-        }
+        this.#stopSlackPresence(requestId);
+        if (request !== undefined) this.#finishSlackProgress(request);
         return;
       }
-      if (this.#now() < state.nextProgressAt || request.conversationId === undefined) return;
       const connection = this.#store.findMessagingConnection(state.connectionId);
-      const conversation = this.#store.findMessagingConversation(request.conversationId);
+      const conversation = request.conversationId === undefined ? undefined : this.#store.findMessagingConversation(request.conversationId);
       if (connection?.channel !== "slack" || !connection.enabled
-        || connection.generation !== state.generation || conversation?.status !== "active") return;
+        || connection.generation !== state.generation || this.#workers.get(state.connectionId)?.generation !== state.generation
+        || conversation?.status !== "active") { this.#stopSlackPresence(requestId); return; }
+      if (this.#now() < state.nextProgressAt) return;
       const start = this.#store.findMessagingDeliveryByDedupe({
         connectionId: connection.id,
         channelGeneration: state.generation,
@@ -4588,7 +4602,7 @@ export class MessagingManager {
       state.nextProgressAt = this.#now() + this.#slackProgressTiming.repeatProgressMs;
     } catch { /* Progress is best effort and cannot change task authority. */ }
     finally {
-      if (!this.#closed && this.#slackPresence.get(requestId) === state) {
+      if (this.#closeFlight === undefined && this.#slackPresence.get(requestId) === state) {
         state.timer = setTimeout(() => void this.#tickSlackPresence(requestId, state), this.#slackProgressTiming.tickMs);
         state.timer.unref?.();
       }

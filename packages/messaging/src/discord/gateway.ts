@@ -11,6 +11,9 @@ import type {
 
 const GATEWAY_VERSION = 10;
 const MAXIMUM_GATEWAY_MESSAGE_BYTES = 1024 * 1024;
+const MAXIMUM_BUFFERED_DISPATCH_BYTES = 16 * 1024 * 1024;
+const MAXIMUM_BUFFERED_DISPATCHES = 256;
+const MAXIMUM_INTERACTION_ACKS = 512;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000;
 const DEFAULT_INVALID_SESSION_DELAY_MS = 1_000;
 const DISCORD_GATEWAY_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
@@ -59,11 +62,13 @@ export class DiscordGatewayClient {
   readonly #invalidSessionDelayMs: number;
   readonly #createSocket: (url: string) => WebSocket;
   readonly #handshakeOnly: boolean;
+  readonly #lifetime = new AbortController();
   readonly #dispatches: DiscordGatewayDispatch[] = [];
   readonly #retiredBatches: { cursor: DiscordGatewayCursor; dispatches: DiscordGatewayDispatch[] }[] = [];
   readonly #interactionAcks = new Map<string, Promise<void>>();
   readonly #interactionAckFailures = new Map<string, MessagingTransportError>();
   readonly #waiters = new Set<() => void>();
+  #bufferedDispatchBytes = 0;
   #cursor: DiscordGatewayCursor | null;
   #socket: WebSocket | null = null;
   #connectPromise: Promise<void> | null = null;
@@ -95,7 +100,7 @@ export class DiscordGatewayClient {
       5_000,
       "Gateway invalid-session delay"
     );
-    this.#createSocket = options.createSocket ?? ((url) => new WebSocket(url));
+    this.#createSocket = options.createSocket ?? ((url) => new WebSocket(url, { maxPayload: MAXIMUM_GATEWAY_MESSAGE_BYTES }));
   }
 
   async connect(signal?: AbortSignal): Promise<void> {
@@ -141,7 +146,7 @@ export class DiscordGatewayClient {
       const remaining = deadline - Date.now();
       if (this.#dispatches.length || remaining <= 0) {
         if (!this.#cursor) throw malformed("Discord Gateway did not establish a resumable session.");
-        return this.#pollResult(this.#cursor, this.#dispatches.splice(0));
+        return this.#pollResult(this.#cursor, this.#takeDispatches());
       }
       await this.#waitForChange(remaining, input.signal);
     }
@@ -162,8 +167,7 @@ export class DiscordGatewayClient {
 
   interactionAckFailure(interactionId: string): MessagingTransportError | undefined {
     const failure = this.#interactionAckFailures.get(interactionId);
-    this.#interactionAckFailures.delete(interactionId);
-    this.#interactionAcks.delete(interactionId);
+    this.consumeInteractionAck(interactionId);
     return failure;
   }
 
@@ -176,6 +180,11 @@ export class DiscordGatewayClient {
     if (this.#stopped) return;
     this.#stopped = true;
     this.#ready = false;
+    this.#lifetime.abort();
+    this.#takeDispatches();
+    this.#retiredBatches.splice(0);
+    this.#interactionAcks.clear();
+    this.#interactionAckFailures.clear();
     this.#clearHeartbeat();
     const socket = this.#socket;
     this.#socket = null;
@@ -226,9 +235,11 @@ export class DiscordGatewayClient {
       };
 
       socket.on("message", (data) => {
-        if (this.#socket !== socket || this.#stopped || invalidSession !== undefined) return;
+        if (this.#socket !== socket || socket.readyState !== WebSocket.OPEN || this.#stopped
+          || invalidSession !== undefined || this.#disconnectError !== null) return;
         try {
-          const packet = decodeGatewayPacket(data);
+          const bytes = rawBytes(data);
+          const packet = decodeGatewayPacket(bytes);
           if (packet.op === 9) {
             invalidSession = packet.d !== true || this.#cursor === null;
             reconnectTimer = setTimeout(() => {
@@ -237,7 +248,7 @@ export class DiscordGatewayClient {
             reconnectTimer.unref?.();
             return;
           }
-          this.#handlePacket(socket, packet, () => { handshaken = true; finish(); });
+          this.#handlePacket(socket, packet, bytes.byteLength, () => { handshaken = true; finish(); });
         } catch (error) {
           const failure = error instanceof MessagingTransportError ? error : malformed("Discord Gateway packet was invalid.");
           this.#terminalError = failure;
@@ -247,15 +258,17 @@ export class DiscordGatewayClient {
       });
       socket.once("error", () => {
         const failure = network("Discord Gateway connection failed.");
+        let receivedReplay = false;
         if (this.#socket === socket) {
           this.#ready = false;
-          if (handshaken) {
+          receivedReplay = this.#dispatches.length > 0;
+          if (handshaken || receivedReplay) {
             this.#retireDispatches();
-            this.#disconnectError = failure;
+            this.#disconnectError ??= failure;
           }
           this.#notify();
         }
-        finish(failure);
+        finish(receivedReplay ? undefined : failure);
       });
       socket.once("close", (code) => {
         clearTimeout(reconnectTimer);
@@ -266,11 +279,13 @@ export class DiscordGatewayClient {
           const failure = gatewayCloseFailure(code);
           if (!failure.options.retryable) this.#terminalError = failure;
           const expired = code === 4007 || code === 4009 || invalidSession === true;
-          if (handshaken || expired) this.#retireDispatches();
-          if (handshaken && failure.options.retryable) this.#disconnectError ??= failure;
+          const receivedReplay = this.#dispatches.length > 0;
+          this.#retireDispatches();
+          if ((handshaken || receivedReplay) && failure.options.retryable) this.#disconnectError ??= failure;
           if (expired) this.#cursor = null;
           this.#notify();
-          if (expired && resume && failure.options.retryable) finish(undefined, true);
+          if (receivedReplay && failure.options.retryable) finish();
+          else if (expired && resume && failure.options.retryable) finish(undefined, true);
           else finish(failure);
         } else finish(cancelled());
       });
@@ -280,11 +295,16 @@ export class DiscordGatewayClient {
 
   #retireDispatches(): void {
     if (this.#cursor && this.#dispatches.length) {
-      this.#retiredBatches.push({ cursor: this.#cursor, dispatches: this.#dispatches.splice(0) });
+      this.#retiredBatches.push({ cursor: this.#cursor, dispatches: this.#takeDispatches() });
     }
   }
 
-  #handlePacket(socket: WebSocket, packet: DiscordGatewayPacket, ready: () => void): void {
+  #takeDispatches(): DiscordGatewayDispatch[] {
+    this.#bufferedDispatchBytes = 0;
+    return this.#dispatches.splice(0);
+  }
+
+  #handlePacket(socket: WebSocket, packet: DiscordGatewayPacket, bytes: number, ready: () => void): void {
     if (this.#socket !== socket || this.#stopped) return;
     if (packet.op === 10) {
       const interval = heartbeatInterval(packet.d);
@@ -338,6 +358,20 @@ export class DiscordGatewayClient {
       return;
     }
     if (this.#cursor === null) throw malformed("Discord Gateway dispatched before READY.");
+    const buffersEvent = !this.#handshakeOnly && (packet.t === "MESSAGE_CREATE" || packet.t === "INTERACTION_CREATE");
+    if (buffersEvent && (this.#dispatches.length >= MAXIMUM_BUFFERED_DISPATCHES
+      || this.#bufferedDispatchBytes + bytes > MAXIMUM_BUFFERED_DISPATCH_BYTES
+      || (packet.t === "INTERACTION_CREATE" && this.#interactionAcks.size >= MAXIMUM_INTERACTION_ACKS))) {
+      this.#disconnectError = network("Discord Gateway inbound buffer is full.");
+      this.#ready = false;
+      this.#clearHeartbeat();
+      this.#retireDispatches();
+      // Replays precede RESUMED. Let the poller commit the accepted prefix before retrying.
+      ready();
+      socket.close(4000, "Inbound buffer is full");
+      this.#notify();
+      return;
+    }
     this.#cursor = { ...this.#cursor, sequence: numericSequence };
     if (packet.t === "RESUMED") {
       this.#ready = true;
@@ -348,6 +382,7 @@ export class DiscordGatewayClient {
     if (this.#handshakeOnly) return;
     if (packet.t === "MESSAGE_CREATE") {
       const message = discordMessage(packet.d);
+      this.#bufferedDispatchBytes += bytes;
       this.#dispatches.push({ sequence: numericSequence, eventType: "MESSAGE_CREATE", message });
       this.#notify();
       return;
@@ -355,18 +390,22 @@ export class DiscordGatewayClient {
     if (packet.t === "INTERACTION_CREATE") {
       const interaction = discordInteraction(packet.d);
       const { token: _token, ...durableInteraction } = interaction;
+      this.#bufferedDispatchBytes += bytes;
       this.#dispatches.push({
         sequence: numericSequence,
         eventType: "INTERACTION_CREATE",
         interaction: durableInteraction
       });
-      const ack = this.#api.acknowledgeInteraction(interaction).catch((error: unknown) => {
-        const failure = error instanceof MessagingTransportError
-          ? error
-          : network("Discord interaction acknowledgement failed.", "unknown");
-        this.#interactionAckFailures.set(interaction.id, failure);
-      });
-      this.#interactionAcks.set(interaction.id, ack);
+      if (!this.#interactionAcks.has(interaction.id)) {
+        const ack = this.#api.acknowledgeInteraction(interaction, this.#lifetime.signal).catch((error: unknown) => {
+          if (this.#interactionAcks.get(interaction.id) !== ack) return;
+          const failure = error instanceof MessagingTransportError
+            ? error
+            : network("Discord interaction acknowledgement failed.", "unknown");
+          this.#interactionAckFailures.set(interaction.id, failure);
+        });
+        this.#interactionAcks.set(interaction.id, ack);
+      }
       this.#notify();
     }
   }
@@ -500,8 +539,7 @@ function normalizeGatewayUrl(source: string, allowLoopback: boolean): string {
   return url.toString();
 }
 
-function decodeGatewayPacket(data: RawData): DiscordGatewayPacket {
-  const bytes = rawBytes(data);
+function decodeGatewayPacket(bytes: Uint8Array): DiscordGatewayPacket {
   if (bytes.byteLength > MAXIMUM_GATEWAY_MESSAGE_BYTES) throw malformed("Discord Gateway packet was too large.");
   let value: unknown;
   try {

@@ -212,6 +212,53 @@ describe("DiscordGatewayClient", () => {
     } finally { await client.close(); }
   });
 
+  it("commits the accepted prefix of a large replay before resuming the rest", async () => {
+    const server = await gatewayServer();
+    const resumes: number[] = [];
+    server.on("connection", socket => {
+      socket.on("message", raw => {
+        const packet = parse(raw) as { op: number; d: { seq: number } };
+        if (packet.op !== 6) return;
+        const start = packet.d.seq;
+        resumes.push(start);
+        for (let sequence = start + 1; sequence <= 259; sequence += 1) {
+          socket.send(JSON.stringify({ op: 0, t: "MESSAGE_CREATE", s: sequence, d: {
+            id: snowflake(NOW + sequence, 0), channel_id: CHANNEL_ID, content: String(sequence),
+            timestamp: new Date(NOW).toISOString(), author: { id: OWNER_ID, username: "owner" }
+          } }));
+        }
+        socket.send(JSON.stringify({ op: 0, t: "RESUMED", s: 260, d: {} }));
+      });
+      socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 60_000 } }));
+    });
+    const options = {
+      api: { acknowledgeInteraction: async () => undefined }, token: TOKEN, botUserId: BOT_ID,
+      allowLoopback: true, gatewayUrl: serverUrl(server), random: () => 0.9
+    };
+    const client = new DiscordGatewayClient({ ...options, initialCursor: JSON.stringify({
+      format: 1, sequence: 1, sessionId: "replay", resumeGatewayUrl: serverUrl(server)
+    }) });
+    let cursor: string;
+    try {
+      await client.connect();
+      const accepted = await client.poll({ timeoutSeconds: 0 });
+      expect(accepted.dispatches).toHaveLength(256);
+      expect(accepted.dispatches.at(-1)?.sequence).toBe(257);
+      expect(decodeDiscordGatewayCursor(accepted.nextCursor, true)?.sequence).toBe(257);
+      await expect(client.poll({ timeoutSeconds: 0 })).rejects.toMatchObject({ code: "network", options: { retryable: true } });
+      cursor = accepted.nextCursor;
+    } finally { await client.close({ preserveSession: true }); }
+
+    const retry = new DiscordGatewayClient({ ...options, initialCursor: cursor });
+    try {
+      await retry.connect();
+      const remaining = await retry.poll({ timeoutSeconds: 0 });
+      expect(remaining.dispatches.map(entry => entry.sequence)).toEqual([258, 259]);
+      expect(decodeDiscordGatewayCursor(remaining.nextCursor, true)?.sequence).toBe(260);
+      expect(resumes).toEqual([1, 257]);
+    } finally { await retry.close(); }
+  });
+
   it("resumes from a durable cursor and maps authentication close codes", async () => {
     const server = await gatewayServer();
     const cursor = JSON.stringify({

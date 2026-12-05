@@ -107,6 +107,7 @@ export class DingTalkStreamClient {
   async close(): Promise<void> {
     if (this.#stopped) return;
     this.#stopped = true;
+    this.#updates.splice(0);
     this.#clearHeartbeat();
     const socket = this.#socket;
     this.#socket = null;
