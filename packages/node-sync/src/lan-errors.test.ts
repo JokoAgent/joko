@@ -39,7 +39,7 @@ describe("LAN error diagnostics", () => {
       displayName: second.displayName, publicKey: second.publicKey, port: receiver.listenerPort()
     })), { address: "127.0.0.1" });
     announce();
-    expect(sender.onlinePeerIds()).toEqual([second.nodeId]);
+    await vi.waitFor(() => expect(sender.onlinePeerIds()).toEqual([second.nodeId]));
     const encrypted = encryptNodeSyncBytes("voice-dictionary", Buffer.from("private document"), first.privateKey, second.publicKey,
       { sourceNodeId: first.nodeId, destinationNodeId: second.nodeId, transferId: "recovery-frame", totalChunks: 1 });
     const frame = { version: 1, type: "cipher-chunk", senderPublicKey: first.publicKey, transferId: "recovery-frame", index: 0, total: 1,
@@ -71,7 +71,7 @@ describe("LAN error diagnostics", () => {
         vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
         announce();
       }
-      expect(sender.onlinePeerIds()).toEqual([second.nodeId]);
+      await vi.waitFor(() => expect(sender.onlinePeerIds()).toEqual([second.nodeId]));
       expect(await sender.send(second.nodeId, frame)).toBe(true);
       expect(received).toBe(1);
       expect(outgoingSends).toBe(2);

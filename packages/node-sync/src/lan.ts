@@ -56,6 +56,7 @@ export interface NodeSyncLanTransportOptions {
   readonly onCandidate: (candidate: NodeSyncLanCandidate) => void;
   readonly onFrame: (sourceNodeId: string, frame: NodeSyncCipherChunkFrame, delivery: NodeSyncDeliveryContext) => void | Promise<void>;
   readonly onPresenceChanged?: () => void;
+  readonly onStopped?: () => void;
   readonly logger: NodeSyncLanLogger;
   readonly multicastGroup?: string;
   readonly multicastInterface?: string;
@@ -75,6 +76,7 @@ export class NodeSyncLanTransport {
   readonly #candidates = new Map<string, PeerEndpoint>();
   readonly #retryAfter = new Map<string, { readonly until: number; readonly endpoint: PeerEndpoint }>();
   readonly #authentication = new Map<string, object>();
+  readonly #probes = new Map<string, AbortController>();
   #udpSocket?: DgramSocket;
   #beaconTimer?: NodeJS.Timeout;
   #starting?: Promise<void>;
@@ -98,8 +100,7 @@ export class NodeSyncLanTransport {
     this.#tcp = new NodeSyncTcpTransport({ purpose: options.purpose, getSelf: options.getSelf, isPeerAllowed: options.isPeerAllowed,
       onFrame: options.onFrame,
       onPeerAuthenticated: (nodeId, publicKey, delivery) => this.#authenticatedIngress(nodeId, publicKey, delivery),
-      logger: { debug: (message, metadata) => options.logger.debug(message, metadata),
-        warn: (message, metadata) => { options.logger.warn(message, metadata); this.stop(); } },
+      logger: options.logger, onStopped: () => this.#fail(this.#generation),
       connectTimeoutMilliseconds: this.#options.connectTimeoutMilliseconds });
   }
 
@@ -123,14 +124,25 @@ export class NodeSyncLanTransport {
     this.#starting = undefined;
     if (this.#beaconTimer !== undefined) clearInterval(this.#beaconTimer);
     this.#beaconTimer = undefined;
-    this.#udpSocket?.close();
+    const udp = this.#udpSocket;
     this.#udpSocket = undefined;
+    if (udp !== undefined) {
+      try { udp.close(); } catch { /* An errored discovery socket can already be closed. */ }
+    }
     this.#tcp.stop();
     this.#endpoints.clear();
     this.#candidates.clear();
     this.#retryAfter.clear();
     this.#authentication.clear();
+    for (const probe of this.#probes.values()) probe.abort();
+    this.#probes.clear();
     this.#options.onPresenceChanged?.();
+  }
+
+  #fail(generation: number): void {
+    if (generation !== this.#generation || !this.#running) return;
+    this.stop();
+    this.#options.onStopped?.();
   }
 
   listenerPort(): number | undefined { return this.#tcp.listenerPort(); }
@@ -200,7 +212,7 @@ export class NodeSyncLanTransport {
     this.#udpSocket = udp;
     udp.on("error", (error) => {
       this.#options.logger.debug("Node sync LAN discovery is unavailable.", { code: transportErrorCode(error) });
-      if (this.#udpSocket === udp) { udp.close(); this.#udpSocket = undefined; }
+      if (this.#udpSocket === udp) this.#fail(generation);
     });
     udp.on("message", (message, remote) => {
       if (generation === this.#generation && this.#udpSocket === udp) this.#handleBeacon(message, remote);
@@ -253,12 +265,10 @@ export class NodeSyncLanTransport {
     if (allowed) {
       if (!this.#endpoints.has(parsed.nodeId) && this.#endpoints.size >= MAX_PEER_ENDPOINTS) return;
       this.#candidates.delete(parsed.nodeId);
-      const previous = this.#endpoints.get(parsed.nodeId) ?? this.#retryAfter.get(parsed.nodeId)?.endpoint;
-      if (previous?.publicKey !== endpoint.publicKey) this.#authentication.delete(parsed.nodeId);
-      this.#endpoints.set(parsed.nodeId, endpoint);
-      const retryAfter = this.#retryAfter.get(parsed.nodeId);
-      if (retryAfter !== undefined && (retryAfter.until <= endpoint.seenAt ||
-        (retryAfter.endpoint.publicKey === endpoint.publicKey && !sameRoute(retryAfter.endpoint, endpoint)))) this.#retryAfter.delete(parsed.nodeId);
+      const previous = this.#endpoints.get(parsed.nodeId), retry = this.#retryAfter.get(parsed.nodeId);
+      if (previous !== undefined && sameRoute(previous, endpoint)) this.#endpoints.set(parsed.nodeId, endpoint);
+      else if (retry !== undefined && sameRoute(retry.endpoint, endpoint)) this.#retryAfter.set(parsed.nodeId, { ...retry, endpoint });
+      else this.#verifyRoute(parsed.nodeId, endpoint);
     } else {
       if (!this.#candidates.has(parsed.nodeId) && this.#candidates.size >= MAX_PEER_ENDPOINTS) return;
       const activeAllowed = this.#endpoints.get(parsed.nodeId);
@@ -269,6 +279,25 @@ export class NodeSyncLanTransport {
     this.#options.onCandidate({ nodeId: parsed.nodeId, displayName: parsed.displayName, publicKey: parsed.publicKey,
       fingerprint: fingerprint(parsed.publicKey), address: endpoint.address, port: endpoint.port, seenAt: endpoint.seenAt });
     this.#options.onPresenceChanged?.();
+  }
+
+  #verifyRoute(nodeId: string, endpoint: PeerEndpoint): void {
+    if (this.#probes.has(nodeId) || this.#probes.size >= MAX_PEER_ENDPOINTS) return;
+    const probe = new AbortController(), generation = this.#generation;
+    this.#probes.set(nodeId, probe);
+    const isCurrent = () => this.#running && this.#generation === generation && this.#probes.get(nodeId) === probe
+      && !probe.signal.aborted && this.#options.isPeerAllowed(nodeId, endpoint.publicKey);
+    void this.#tcp.probe({ host: endpoint.address, port: endpoint.port, publicKey: endpoint.publicKey }, nodeId, {
+      signal: probe.signal, isCurrent
+    }).then(verified => {
+      if (!verified || !isCurrent() || (!this.#endpoints.has(nodeId) && this.#endpoints.size >= MAX_PEER_ENDPOINTS)) return;
+      this.#endpoints.set(nodeId, { ...endpoint, seenAt: Date.now() });
+      this.#retryAfter.delete(nodeId);
+      this.#authentication.set(nodeId, {});
+      this.#options.onPresenceChanged?.();
+    }).catch(() => undefined).finally(() => {
+      if (this.#probes.get(nodeId) === probe) this.#probes.delete(nodeId);
+    });
   }
   #prune(now: number): void {
     let changed = false;
