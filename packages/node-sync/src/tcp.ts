@@ -12,6 +12,9 @@ const MAX_PACKET_BYTES = 512 * 1024;
 const MAX_ACK_BYTES = 4_096;
 const MAX_PROBE_BYTES = 1_024;
 const MAX_CONCURRENT_CONNECTIONS = 32;
+const DEFAULT_PROCESSING_TIMEOUT_MILLISECONDS = 45_000;
+const RECEIPT_TTL_MILLISECONDS = 5 * 60_000;
+const MAX_PACKET_RECEIPTS = 4_096;
 
 interface CipherPacket {
   readonly version: 1;
@@ -70,13 +73,17 @@ export interface NodeSyncTcpTransportOptions {
   readonly listenPort?: number;
   readonly listenHost?: string;
   readonly connectTimeoutMilliseconds?: number;
+  readonly processingTimeoutMilliseconds?: number;
+  readonly onStopped?: () => void;
 }
 
 /** Authenticated TCP exchange shared by discovery and explicit routes. It owns no peer grant or document. */
 export class NodeSyncTcpTransport {
   readonly #options: NodeSyncTcpTransportOptions;
-  readonly #timeout: number;
+  readonly #connectTimeout: number;
+  readonly #processingTimeout: number;
   readonly #activeSockets = new Set<Socket>();
+  readonly #receipts = new Map<string, { completedAt?: number }>();
   #server?: Server;
   #starting?: Promise<void>;
   #port?: number;
@@ -85,10 +92,12 @@ export class NodeSyncTcpTransport {
 
   constructor(options: NodeSyncTcpTransportOptions) {
     this.#options = options;
-    this.#timeout = options.connectTimeoutMilliseconds ?? 1_500;
+    this.#connectTimeout = options.connectTimeoutMilliseconds ?? 1_500;
+    this.#processingTimeout = options.processingTimeoutMilliseconds ?? DEFAULT_PROCESSING_TIMEOUT_MILLISECONDS;
     const port = options.listenPort ?? 0;
     if (!Number.isSafeInteger(port) || port < 0 || port > 65_535 ||
-      !validHost(options.listenHost ?? "0.0.0.0") || !Number.isSafeInteger(this.#timeout) || this.#timeout < 100 || this.#timeout > 60_000) {
+      !validHost(options.listenHost ?? "0.0.0.0") || !Number.isSafeInteger(this.#connectTimeout) || this.#connectTimeout < 100 || this.#connectTimeout > 60_000
+      || !Number.isSafeInteger(this.#processingTimeout) || this.#processingTimeout < 100 || this.#processingTimeout > 60_000) {
       throw new TypeError("Node sync TCP transport options are invalid.");
     }
   }
@@ -102,8 +111,10 @@ export class NodeSyncTcpTransport {
     server.maxConnections = MAX_CONCURRENT_CONNECTIONS;
     this.#server = server;
     server.on("error", (error) => {
+      if (this.#server !== server) return;
       this.#options.logger.warn("Node sync TCP listener failed.", { code: transportErrorCode(error) });
-      if (this.#server === server) this.stop();
+      this.stop();
+      this.#options.onStopped?.();
     });
     const signal = this.#abortController.signal;
     let abortStart!: () => void;
@@ -142,6 +153,7 @@ export class NodeSyncTcpTransport {
     this.#server = undefined;
     this.#starting = undefined;
     this.#port = undefined;
+    this.#receipts.clear();
     server?.close();
     for (const socket of this.#activeSockets) socket.destroy();
     this.#activeSockets.clear();
@@ -178,7 +190,7 @@ export class NodeSyncTcpTransport {
     return this.#request(endpoint, peerId, self, generation, body, MAX_PROBE_BYTES, (parsed) =>
       isProbe(parsed, "probe-ack") && parsed.sourceNodeId === peerId && parsed.destinationNodeId === self.nodeId &&
       parsed.senderPublicKey === endpoint.publicKey && parsed.challenge === challenge &&
-      verifyNodeSyncProbeProof(this.#options.purpose, parsed.proof, self.privateKey, endpoint.publicKey, { ...auth, kind: "probe-ack" }), delivery);
+      verifyNodeSyncProbeProof(this.#options.purpose, parsed.proof, self.privateKey, endpoint.publicKey, { ...auth, kind: "probe-ack" }), delivery, this.#connectTimeout);
   }
 
   #canRequest(endpoint: NodeSyncTcpEndpoint, peerId: string, generation: number, self: NodeSyncTcpIdentity, delivery?: NodeSyncDeliveryContext): boolean {
@@ -188,7 +200,7 @@ export class NodeSyncTcpTransport {
   }
 
   #request(endpoint: NodeSyncTcpEndpoint, peerId: string, self: NodeSyncTcpIdentity, generation: number, body: Buffer,
-    maxAck: number, accept: (parsed: unknown) => boolean, delivery?: NodeSyncDeliveryContext): Promise<boolean> {
+    maxAck: number, accept: (parsed: unknown) => boolean, delivery?: NodeSyncDeliveryContext, ackTimeout = this.#processingTimeout): Promise<boolean> {
     if (body.byteLength > MAX_PACKET_BYTES) return Promise.resolve(false);
     const isCurrent = (): boolean => this.#isCurrent(generation, self, peerId, endpoint.publicKey) &&
       (delivery === undefined || (!delivery.signal.aborted && delivery.isCurrent()));
@@ -212,7 +224,7 @@ export class NodeSyncTcpTransport {
         if (closed) { this.#activeSockets.delete(socket); resolve(result); }
       };
       const aborted = (): void => finish(false);
-      const timer = setTimeout(aborted, this.#timeout);
+      let timer = setTimeout(aborted, this.#connectTimeout);
       timer.unref?.();
       transportSignal.addEventListener("abort", aborted, { once: true });
       delivery?.signal.addEventListener("abort", aborted, { once: true });
@@ -240,6 +252,9 @@ export class NodeSyncTcpTransport {
       });
       socket.once("connect", () => {
         if (!isCurrent()) return finish(false);
+        clearTimeout(timer);
+        timer = setTimeout(aborted, ackTimeout);
+        timer.unref?.();
         socket.write(encodePacket(body));
       });
       if (!isCurrent()) finish(false);
@@ -250,7 +265,7 @@ export class NodeSyncTcpTransport {
     if (generation !== this.#generation || this.#activeSockets.size >= MAX_CONCURRENT_CONNECTIONS) { socket.destroy(); return; }
     this.#activeSockets.add(socket);
     socket.once("close", () => this.#activeSockets.delete(socket));
-    socket.setTimeout(this.#timeout, () => socket.destroy());
+    socket.setTimeout(this.#connectTimeout, () => socket.destroy());
     let buffer = Buffer.alloc(0);
     let expected: number | undefined;
     let handled = false;
@@ -265,11 +280,18 @@ export class NodeSyncTcpTransport {
       if (expected === undefined || buffer.byteLength < expected) return;
       if (buffer.byteLength !== expected) return socket.destroy();
       handled = true;
+      socket.setTimeout(0);
+      const deadline = setTimeout(() => socket.destroy(), this.#processingTimeout);
+      deadline.unref?.();
       const connection = new AbortController();
       const transportSignal = this.#abortController.signal;
       const departed = (): void => connection.abort(new Error("Node sync connection authority was retired."));
       transportSignal.addEventListener("abort", departed, { once: true });
-      socket.once("close", () => { departed(); transportSignal.removeEventListener("abort", departed); });
+      socket.once("close", () => {
+        clearTimeout(deadline);
+        departed();
+        transportSignal.removeEventListener("abort", departed);
+      });
       if (transportSignal.aborted || socket.destroyed) departed();
       void this.#acceptPacket(socket, buffer, generation, connection.signal);
     });
@@ -303,9 +325,31 @@ export class NodeSyncTcpTransport {
       const auth = authContext("request", parsed.sourceNodeId, parsed.destinationNodeId, parsed.challenge, parsed.frame);
       if (!verifyNodeSyncLanProof(this.#options.purpose, parsed.proof, self.privateKey, parsed.frame.senderPublicKey, auth)) { socket.destroy(); return; }
       const isCurrent = (): boolean => !signal.aborted && !socket.destroyed && this.#isCurrent(generation, self, parsed.sourceNodeId, parsed.frame.senderPublicKey);
-      this.#options.onPeerAuthenticated?.(parsed.sourceNodeId, parsed.frame.senderPublicKey, { signal, isCurrent });
       if (!isCurrent()) { socket.destroy(); return; }
-      await this.#options.onFrame(parsed.sourceNodeId, parsed.frame, { signal, isCurrent });
+      const key = `${parsed.sourceNodeId}\0${parsed.frame.senderPublicKey}\0${parsed.frame.transferId}\0${parsed.frame.index}\0${parsed.challenge}`;
+      const now = Date.now();
+      const prior = this.#receipts.get(key);
+      if (prior !== undefined && prior.completedAt === undefined) { socket.destroy(); return; }
+      if (prior?.completedAt === undefined || now - prior.completedAt >= RECEIPT_TTL_MILLISECONDS) {
+        this.#receipts.delete(key);
+        if (this.#receipts.size >= MAX_PACKET_RECEIPTS) {
+          for (const [id, receipt] of this.#receipts) {
+            if (receipt.completedAt === undefined) continue;
+            this.#receipts.delete(id);
+            break;
+          }
+        }
+        if (this.#receipts.size >= MAX_PACKET_RECEIPTS) { socket.destroy(); return; }
+        const receipt: { completedAt?: number } = {};
+        this.#receipts.set(key, receipt);
+        try {
+          this.#options.onPeerAuthenticated?.(parsed.sourceNodeId, parsed.frame.senderPublicKey, { signal, isCurrent });
+          if (isCurrent()) await this.#options.onFrame(parsed.sourceNodeId, parsed.frame, { signal, isCurrent });
+          if (isCurrent()) receipt.completedAt = Date.now();
+        } finally {
+          if (receipt.completedAt === undefined && this.#receipts.get(key) === receipt) this.#receipts.delete(key);
+        }
+      }
       if (!isCurrent()) { socket.destroy(); return; }
       const ack: CipherAck = { version: 1, sourceNodeId: self.nodeId, destinationNodeId: parsed.sourceNodeId, challenge: parsed.challenge,
         transferId: parsed.frame.transferId, index: parsed.frame.index,

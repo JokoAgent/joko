@@ -144,6 +144,26 @@ describe("authenticated node TCP probe ingress", () => {
 });
 
 describe("authenticated node LAN lifetime", () => {
+  it("allows an authenticated merge to finish after the shorter connection deadline", async () => {
+    const first = identity("sender"), second = identity("receiver");
+    const logger = { debug: () => undefined, warn: () => undefined };
+    const sender = new NodeSyncTcpTransport({ purpose: "contacts", getSelf: () => first,
+      isPeerAllowed: (nodeId, key) => nodeId === second.nodeId && key === second.publicKey,
+      onFrame: () => undefined, logger, listenHost: "127.0.0.1", connectTimeoutMilliseconds: 150 });
+    let completed = 0;
+    const receiver = new NodeSyncTcpTransport({ purpose: "contacts", getSelf: () => second,
+      isPeerAllowed: (nodeId, key) => nodeId === first.nodeId && key === first.publicKey,
+      onFrame: async (_peer, _frame, delivery) => {
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (delivery.isCurrent()) completed += 1;
+      }, logger, listenHost: "127.0.0.1", connectTimeoutMilliseconds: 150 });
+    cleanups.push(() => sender.stop(), () => receiver.stop());
+    await Promise.all([sender.start(), receiver.start()]);
+    const endpoint = { host: "127.0.0.1", port: receiver.listenerPort()!, publicKey: second.publicKey };
+    expect(await sender.send(endpoint, second.nodeId, encryptedFrame(first, second, "contacts"))).toBe(true);
+    expect(completed).toBe(1);
+  });
+
   it("delivers on its granted purpose and excludes another purpose even on the same discovery port", { timeout: 15_000 }, async () => {
     const port = randomInt(42_000, 48_000);
     const first = identity("first");

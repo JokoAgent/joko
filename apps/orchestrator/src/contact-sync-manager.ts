@@ -31,6 +31,8 @@ import {
 const PRIVATE_KEY_ASSOCIATION_PREFIX = "joko:contacts-device-sync:x25519-private-key:v1:";
 const AUTOMATIC_SYNC_INTERVAL_MILLISECONDS = 30_000;
 const FULL_SYNC_INTERVAL_MILLISECONDS = 30 * 60_000;
+const RECEIVED_TRANSFER_TTL_MILLISECONDS = 5 * 60_000;
+const MAXIMUM_RECEIVED_TRANSFERS = 1_024;
 
 export type ContactSyncPhase = "off" | "waiting" | "syncing" | "up_to_date" | "error";
 export type ContactSyncErrorCode = "identity_unavailable" | "peer_identity_changed" | "sync_failed";
@@ -123,6 +125,7 @@ export class ContactSyncManager {
   #configuration?: ContactSyncConfigurationRecord;
   #privateKey?: string;
   #transport?: ContactSyncTransportPort;
+  readonly #receivedTransfers = new Map<string, number>();
   #transportStart?: { readonly promise: Promise<void>; readonly cancel: () => void };
   #abortController = new AbortController();
   #generation = 0;
@@ -336,6 +339,7 @@ export class ContactSyncManager {
     this.#revokeRuntimeAuthority();
     this.#stopTransport();
     this.#codec.close?.();
+    this.#receivedTransfers.clear();
     this.#privateKey = undefined;
   }
 
@@ -381,6 +385,14 @@ export class ContactSyncManager {
       },
       onCandidate: presenceChanged,
       onPresenceChanged: presenceChanged,
+      onStopped: () => {
+        if (this.#transport !== transport) return;
+        this.#revokeRuntimeAuthority();
+        this.#stopTransport();
+        this.#setError(new ContactSyncManagerError("UNAVAILABLE", "Contacts sync transport stopped."));
+        this.#emitChanged();
+        this.#scheduleAutomaticSync(1_000);
+      },
       onFrame: (sourceNodeId, frame, delivery) => this.#receiveFrame(sourceNodeId, frame, delivery),
       logger: this.#logger
     });
@@ -459,6 +471,9 @@ export class ContactSyncManager {
     if (!delivery.isCurrent() || !configuration.enabled || privateKey === undefined || peer === undefined || peer.publicKey !== frame.senderPublicKey) {
       throw new ContactSyncManagerError("NOT_FOUND", "The Contacts sync sender is not granted.");
     }
+    const receiptKey = `${sourceNodeId}\0${peer.publicKey}\0${frame.transferId}`;
+    const alreadyReceived = () => (this.#receivedTransfers.get(receiptKey) ?? 0) > this.#now();
+    if (alreadyReceived()) return;
     this.#activeSyncs += 1;
     this.#emitChanged();
     try {
@@ -472,10 +487,17 @@ export class ContactSyncManager {
       });
       this.#assertGeneration(generation);
       if (!delivery.isCurrent()) throw new ContactSyncManagerError("UNAVAILABLE", "Contacts sync delivery authority was retired.");
-      if (message === null) return;
+      if (message === null || alreadyReceived()) return;
       const merged = this.#store.mergeContactSyncState(configuration.nodeId, message.state);
+      const receivedAt = this.#now();
+      this.#receivedTransfers.delete(receiptKey);
+      this.#receivedTransfers.set(receiptKey, receivedAt + RECEIVED_TRANSFER_TTL_MILLISECONDS);
+      if (this.#receivedTransfers.size > MAXIMUM_RECEIVED_TRANSFERS) {
+        const oldest = this.#receivedTransfers.keys().next().value;
+        if (oldest !== undefined) this.#receivedTransfers.delete(oldest);
+      }
       this.#peerKnownClocks.set(peer.peerId, message.state.clocks.map((clock) => ({ ...clock })));
-      this.#store.recordContactSyncSuccess(peer.peerId, "lan", this.#now());
+      this.#store.recordContactSyncSuccess(peer.peerId, "lan", receivedAt);
       this.#errorCode = undefined;
       if (merged.materialized) this.#emitChanged();
       if (message.requestReply === true) {
