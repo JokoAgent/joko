@@ -267,6 +267,7 @@ describe("ArtifactStore publication", () => {
       .rejects.toThrow("Publication authority ended.");
     publicationFaults.opened = undefined;
     expect(f.store.listArtifacts()).toEqual([]);
+    f.store.close();
     const store = new OperationalStore(join(f.directory, "orchestrator.db"));
     publicationStores.push(store);
     const repository = new OperationalArtifactRepository(store);
