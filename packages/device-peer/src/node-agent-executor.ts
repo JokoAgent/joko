@@ -1345,27 +1345,38 @@ export class NodeDevicePeerAgentExecutor {
     const terminalId = randomUUID();
     this.#activeTerminals.set(terminalId, terminal);
     void this.#recentDirectories.record(cwd).catch(() => undefined);
-    await output.emit(DevicePeerResponsePhase.COMPLETED, {
-      case: "terminalOpened",
-      value: create(DevicePeerTerminalOpenedResultSchema, { terminalId })
-    });
     let resolveExit!: (value: TerminalExit) => void;
     const exited = new Promise<TerminalExit>((resolveExitPromise) => { resolveExit = resolveExitPromise; });
-    const dataSubscription = terminal.onData((data) => {
-      for (const chunk of splitUtf8(data, MAXIMUM_STREAM_FRAME_BYTES)) {
-        void output.emit(DevicePeerResponsePhase.STARTED, {
-          case: "terminalOutput",
-          value: create(DevicePeerTerminalOutputResultSchema, { terminalId, data: new TextEncoder().encode(chunk) })
-        }).catch(() => terminal.kill().catch(() => undefined));
-      }
-    });
-    const exitSubscription = terminal.onExit((event) => resolveExit(event));
+    let dataSubscription: ReturnType<DevicePeerTerminalHandle["onData"]> | undefined;
+    const exitSubscription = terminal.onExit(resolveExit);
     let resolveAborted!: () => void;
     const abortedRequest = new Promise<void>((resolvePromise) => { resolveAborted = resolvePromise; });
-    const abort = (): void => { void terminal.kill().catch(() => undefined); resolveAborted(); };
+    let retirementRequested = false;
+    const abort = (): void => {
+      if (retirementRequested) return;
+      retirementRequested = true;
+      void terminal.kill().catch(() => undefined);
+      resolveAborted();
+    };
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
+    let exitConfirmed = false;
+    const releaseTerminal = () => { exitSubscription.dispose(); this.#activeTerminals.delete(terminalId); };
     try {
+      signal.throwIfAborted();
+      const opened = output.emit(DevicePeerResponsePhase.COMPLETED, {
+        case: "terminalOpened",
+        value: create(DevicePeerTerminalOpenedResultSchema, { terminalId })
+      });
+      dataSubscription = terminal.onData((data) => {
+        for (const chunk of splitUtf8(data, MAXIMUM_STREAM_FRAME_BYTES)) {
+          void output.emit(DevicePeerResponsePhase.STARTED, {
+            case: "terminalOutput",
+            value: create(DevicePeerTerminalOutputResultSchema, { terminalId, data: new TextEncoder().encode(chunk) })
+          }).catch(abort);
+        }
+      });
+      await opened;
       const result = signal.aborted
         ? await settleValueWithin(exited, RESOURCE_RETIRE_TIMEOUT_MS)
         : await Promise.race([
@@ -1373,6 +1384,7 @@ export class NodeDevicePeerAgentExecutor {
           abortedRequest.then(() => settleValueWithin(exited, RESOURCE_RETIRE_TIMEOUT_MS))
         ]);
       if (result === undefined) throw unknownAgentError(DevicePeerFailureCode.CANCELLED);
+      exitConfirmed = true;
       await output.drain();
       await output.emit(DevicePeerResponsePhase.STARTED, {
         case: "terminalExited",
@@ -1385,9 +1397,12 @@ export class NodeDevicePeerAgentExecutor {
       return undefined;
     } finally {
       signal.removeEventListener("abort", abort);
-      dataSubscription.dispose();
-      exitSubscription.dispose();
-      this.#activeTerminals.delete(terminalId);
+      dataSubscription?.dispose();
+      if (exitConfirmed) releaseTerminal();
+      else {
+        abort();
+        void exited.then(releaseTerminal);
+      }
     }
   }
 
@@ -1401,16 +1416,18 @@ export class NodeDevicePeerAgentExecutor {
       throw agentError(DevicePeerFailureCode.UNAVAILABLE, true);
     }
     const socket = createConnection({ host: loopbackHost(destination), port: tcpPort(port) });
+    socket.on("error", () => { /* The connection or read loop owns error settlement. */ });
     await socketConnected(socket, signal);
     const forwardId = randomUUID();
     this.#activeForwards.set(forwardId, socket);
-    await output.emit(DevicePeerResponsePhase.COMPLETED, {
-      case: "loopbackForwardOpened",
-      value: create(DevicePeerLoopbackForwardOpenedResultSchema, { forwardId })
-    });
     const abort = (): void => { socket.destroy(); };
     signal.addEventListener("abort", abort, { once: true });
     try {
+      signal.throwIfAborted();
+      await output.emit(DevicePeerResponsePhase.COMPLETED, {
+        case: "loopbackForwardOpened",
+        value: create(DevicePeerLoopbackForwardOpenedResultSchema, { forwardId })
+      });
       try {
         for await (const chunk of socket) {
           const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -1461,14 +1478,6 @@ export class NodeDevicePeerAgentExecutor {
     const listenerId = randomUUID();
     const listener: ReverseListener = { server, connections: new Set(), pumps: new Set() };
     this.#activeListeners.set(listenerId, listener);
-    await output.emit(DevicePeerResponsePhase.COMPLETED, {
-      case: "loopbackListenerOpened",
-      value: create(DevicePeerLoopbackListenerOpenedResultSchema, {
-        listenerId,
-        peerListenHost: action.peerListenHost,
-        peerListenPort: address.port
-      })
-    });
     let resolveClosed!: () => void;
     const closed = new Promise<void>((resolveClosedPromise) => { resolveClosed = resolveClosedPromise; });
     server.once("close", resolveClosed);
@@ -1479,6 +1488,7 @@ export class NodeDevicePeerAgentExecutor {
       }
       const connectionId = randomUUID();
       const key = reverseConnectionKey(listenerId, connectionId);
+      socket.on("error", () => socket.destroy());
       listener.connections.add(key);
       this.#reverseConnections.set(key, socket);
       const pump = this.#pumpReverseConnection(listenerId, connectionId, socket, output)
@@ -1498,11 +1508,23 @@ export class NodeDevicePeerAgentExecutor {
       for (const key of listener.connections) this.#reverseConnections.get(key)?.destroy();
       server.close();
     };
+    let listenerError: Error | undefined;
+    server.on("error", (error) => { listenerError = error; abort(); });
     signal.addEventListener("abort", abort, { once: true });
     try {
+      signal.throwIfAborted();
+      await output.emit(DevicePeerResponsePhase.COMPLETED, {
+        case: "loopbackListenerOpened",
+        value: create(DevicePeerLoopbackListenerOpenedResultSchema, {
+          listenerId,
+          peerListenHost: action.peerListenHost,
+          peerListenPort: address.port
+        })
+      });
       await closed;
       for (const key of listener.connections) this.#reverseConnections.get(key)?.destroy();
       await Promise.allSettled([...listener.pumps]);
+      if (listenerError !== undefined) throw listenerError;
       await output.drain();
       await output.emit(DevicePeerResponsePhase.STARTED, {
         case: "loopbackListenerClosed",
@@ -1511,7 +1533,7 @@ export class NodeDevicePeerAgentExecutor {
       return undefined;
     } finally {
       signal.removeEventListener("abort", abort);
-      server.close();
+      abort();
       this.#activeListeners.delete(listenerId);
     }
   }

@@ -426,6 +426,42 @@ describe("Node Device peer recent project ownership", () => {
       await executor.retire();
     }
   });
+
+  it("captures a Terminal exit during publication of the open receipt", async () => {
+    const root = await testRoot();
+    const terminal = new TestTerminalHandle();
+    const executor = new NodeDevicePeerAgentExecutor({
+      recentDirectoriesPath: join(root, "private", "recent.json"),
+      terminals: { open: async () => terminal }
+    });
+    try {
+      const results = await execute(executor, openTerminal(root), (result) => {
+        if (result.payload.case === "terminalOpened") terminal.finish();
+      });
+      expect(results.map(result => result.payload.case)).toEqual(["acknowledgement", "terminalOpened", "terminalExited"]);
+    } finally {
+      await executor.retire();
+    }
+  });
+
+  it("closes the Terminal when its open receipt cannot be delivered", async () => {
+    const root = await testRoot();
+    const terminal = new TestTerminalHandle();
+    const kill = vi.spyOn(terminal, "kill");
+    const executor = new NodeDevicePeerAgentExecutor({
+      recentDirectoriesPath: join(root, "private", "recent.json"),
+      terminals: { open: async () => terminal }
+    });
+    const retired = new Error("Terminal receipt could not be delivered.");
+    try {
+      await expect(executor.execute(openTerminal(root), new AbortController().signal, async result => {
+        if (result.payload.case === "terminalOpened") throw retired;
+      })).rejects.toBe(retired);
+      expect(kill).toHaveBeenCalledOnce();
+    } finally {
+      await executor.retire();
+    }
+  });
 });
 
 describe("Node Device peer account-home ownership", () => {
