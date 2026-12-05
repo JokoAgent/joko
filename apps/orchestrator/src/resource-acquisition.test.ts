@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +84,20 @@ describe("Pi package acquisition source", () => {
     expect(result.signal).toBeNull();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe(runtime.version);
+  });
+
+  it("rejects a package with a linked dependencies directory before preparing it", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-npm-linked-tree-"));
+    const packageRoot = join(root, "package");
+    const modules = join(root, "dependencies");
+    try {
+      await Promise.all([mkdir(packageRoot), mkdir(modules)]);
+      await writeFile(join(packageRoot, "package.json"), "{}");
+      await symlink(modules, join(packageRoot, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+      await expect(prepareSelfContainedNpmPayload(packageRoot)).rejects.toThrow(/unsafe parent/u);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it("keeps Electron in Node mode only for Electron-backed executable launches", () => {
