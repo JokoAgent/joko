@@ -48,9 +48,11 @@ export async function startManagedProviderConnector(application: OrchestratorApp
       const cleanup = store.findOperation(cleanupId) ?? store.claimDeferredEffectOperation({ id: cleanupId, kind: "connection.public.reconcile", body: cleanupBody }).operation;
       if (cleanup.kind !== "connection.public.reconcile" || cleanup.completionMode !== "external_effect" || cleanup.connectionId !== undefined
         || cleanup.bodyHash !== operationBodyHash(cleanupBody) || cleanup.status === "failed") throw new Error("The original connector cleanup operation conflicts with this recovery.");
-      const processRetired = config.provider !== "zrok" && (previous.resource.processId !== undefined
-        ? linkspanProcessIsRetired(previous.resource.processId, previous.resourceProcessIdentity)
-        : previous.ownerProcessId !== undefined && linkspanProcessIsRetired(previous.ownerProcessId, previous.ownerProcessIdentity));
+      if (previous.resource.requestId !== previous.requestId || previous.resource.provider !== config.provider) {
+        throw new Error("The recovered connector resource belongs to another operation.");
+      }
+      const processRetired = config.provider !== "zrok" && previous.resource.processId !== undefined
+        && linkspanProcessIsRetired(previous.resource.processId, previous.resourceProcessIdentity);
       const result = cleanup.status === "completed" || processRetired ? { state: "retired" as const } : await reconcileConnectorResource(config, previous.resource, {
         requestId: previous.requestId, deadline: Date.now() + 10000,
         ...(input.signal === undefined ? {} : { signal: input.signal })

@@ -30,7 +30,7 @@ export interface RemoteDesktopUdpMappingProvider {
   mapAnswer(input: MediaUdpInput, sdp: string): Promise<string>;
   exchangeIce(input: MediaUdpInput, after: number, dispatch: (nativeAfter: number) => Promise<RemoteDesktopIceExchangeResult>): Promise<RemoteDesktopIceExchangeResult>;
   releaseLease(leaseId: string): Promise<void>;
-  retireLocalCapture(input: { readonly hostConnectionId: string; readonly targetDeviceId: string; readonly leaseId: string; readonly attemptId: string }): Promise<void>;
+  retireLocalCapture(input: MediaCaptureIdentity): Promise<void>;
   close(): Promise<void>;
 }
 interface MediaJournal {
@@ -41,6 +41,16 @@ interface MediaJournal {
   readonly ownerProcessId: number; readonly ownerProcessIdentity: string;
   readonly resource?: ConnectorResource; readonly resourceProcessIdentity?: string;
   readonly state: "starting" | "active" | "outcome_unknown" | "closed";
+}
+type MediaCaptureIdentity = Pick<MediaJournal, "hostConnectionId" | "targetDeviceId" | "leaseId" | "attemptId">;
+
+export function assertLinkspanMediaUdpCaptureRetired(store: OperationalStore, input: MediaCaptureIdentity): void {
+  const unresolved = store.listSettingsByKeyPrefix("service", "orchestrator", PREFIX).some(({ value }) => {
+    const record = value as MediaJournal;
+    return record.hostConnectionId === input.hostConnectionId && record.targetDeviceId === input.targetDeviceId
+      && record.leaseId === input.leaseId && record.attemptId === input.attemptId && record.state !== "closed";
+  });
+  if (unresolved) throw new Error("The original capture UDP cleanup is unconfirmed.");
 }
 interface Section { readonly index: number; readonly mid?: string; readonly ufrag: string; readonly passwordDigest: string; readonly fingerprints: string; }
 interface HostCandidate { readonly address: string; readonly port: number; readonly priority: number; readonly ufrag?: string; }
@@ -75,6 +85,8 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
     readonly resolvePublicAddress?: (host: string, signal: AbortSignal) => Promise<string>;
   }) {}
 
+  get cleanupPending(): boolean { return this.#blocked; }
+
   async initialize(): Promise<void> {
     const entryId = this.options.config.remoteDesktopUdp?.entryId;
     if (!entryId) return;
@@ -93,6 +105,7 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
         credentials: this.options.credentials }, { entryId, datagram: selected });
     }
     this.#configuration = await prepareLinkspanPrivateProviderPaths(this.options.config, linkspanMediaUdpEntryId(entryId), this.options.serverId, selected);
+    this.#blocked = false;
     for (const setting of this.options.store.listSettingsByKeyPrefix("service", "orchestrator", PREFIX)) {
       const record = setting.value as MediaJournal;
       if (record.entryId !== entryId || record.state === "closed") continue;
@@ -188,7 +201,7 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
     await this.#retire(attempt);
     if (this.#attempts.get(leaseId) === attempt) this.#attempts.delete(leaseId);
   }
-  async retireLocalCapture(input: { readonly hostConnectionId: string; readonly targetDeviceId: string; readonly leaseId: string; readonly attemptId: string }): Promise<void> {
+  async retireLocalCapture(input: MediaCaptureIdentity): Promise<void> {
     const attempt = this.#attempts.get(input.leaseId);
     if (attempt?.attemptId === input.attemptId) {
       if (attempt.hostConnectionId !== input.hostConnectionId || attempt.targetDeviceId !== input.targetDeviceId) throw new Error("The capture retirement belongs to another host.");
@@ -196,11 +209,7 @@ export class LinkspanRemoteDesktopUdpMapping implements RemoteDesktopUdpMappingP
     }
     // A restart cannot acknowledge a still-unknown previous publication merely
     // because its process-local capture table was lost.
-    const unresolved = this.options.store.listSettingsByKeyPrefix("service", "orchestrator", PREFIX).some(({ value }) => {
-      const record = value as MediaJournal; return record.hostConnectionId === input.hostConnectionId && record.targetDeviceId === input.targetDeviceId
-        && record.leaseId === input.leaseId && record.attemptId === input.attemptId && record.state !== "closed";
-    });
-    if (unresolved) throw new Error("The original capture UDP cleanup is unconfirmed.");
+    assertLinkspanMediaUdpCaptureRetired(this.options.store, input);
   }
   async close(): Promise<void> { this.#closed = true; await Promise.all([...this.#attempts.values()].map(attempt => this.#retire(attempt))); this.#attempts.clear(); }
   #eligible(input: MediaUdpInput): boolean {
