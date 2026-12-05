@@ -124,27 +124,29 @@ export class SchedulerRuntimeState {
       readonly scheduleName?: string;
       readonly executionMode?: ScheduleRuntimeExecutionMode;
       readonly markProgress?: boolean;
+      readonly progressAt?: number;
     } = {}
   ): void {
     const current = this.#inFlight.get(runId);
     if (current === undefined) return;
     current.phase = phase;
-    if (patch.markProgress !== false) current.lastProgressAt = this.#now();
+    if (patch.markProgress !== false) current.lastProgressAt = Math.max(current.lastProgressAt, patch.progressAt ?? this.#now());
     if (patch.scheduleName !== undefined) current.scheduleName = boundedName(patch.scheduleName);
     if (patch.executionMode !== undefined) current.executionMode = patch.executionMode;
     this.#emit();
   }
 
-  progress(runId: string): void {
+  progress(runId: string, at = this.#now()): void {
     const current = this.#inFlight.get(runId);
-    if (current !== undefined) current.lastProgressAt = this.#now();
+    if (current !== undefined) current.lastProgressAt = Math.max(current.lastProgressAt, at);
   }
 
   /** Excludes a host suspension from duration/no-progress accounting. */
-  absorbClockGap(gapMs: number): void {
+  absorbClockGap(runId: string, gapMs: number): void {
     if (!Number.isSafeInteger(gapMs) || gapMs < 0) throw new Error("Schedule clock gap is invalid.");
     if (gapMs === 0) return;
-    for (const run of this.#inFlight.values()) {
+    const run = this.#inFlight.get(runId);
+    if (run) {
       run.startedAt += gapMs;
       run.lastProgressAt += gapMs;
     }

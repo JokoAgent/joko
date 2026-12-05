@@ -139,7 +139,7 @@ export class ScheduleCoordinator {
       ...(options.onRuntimeStateChange === undefined ? {} : { onChange: options.onRuntimeStateChange })
     });
     this.#recovery = new SchedulerOccurrenceRecovery(store, this.#runtime, {
-      now: this.#now,
+      ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.heartbeatIntervalMs === undefined ? {} : { heartbeatIntervalMs: options.heartbeatIntervalMs }),
       ...(options.heartbeatLeaseMs === undefined ? {} : { heartbeatLeaseMs: options.heartbeatLeaseMs }),
       ...(options.runStallMs === undefined ? {} : { runStallMs: options.runStallMs }),
@@ -594,6 +594,7 @@ export class ScheduleCoordinator {
       ...(executionMode === undefined ? {} : { executionMode }),
       scheduledAt,
       phase: "loading",
+      signal: controller.signal,
       abort: () => {
         controller.abort();
         const history = this.#store.findScheduleRunByRunId(runtimeRunId);
@@ -776,7 +777,7 @@ export class ScheduleCoordinator {
         subscription?.assertCurrent();
         accountMatches = subscription?.accountKey === savedKey;
       } catch { /* The account must still be provable before this occurrence starts. */ }
-      if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
+      if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
       if (signal.aborted || this.#deletionFences.has(schedule.id) || options.canDispatch?.() === false
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision) return { runId, status: "aborted" };
       if (!projectIsTrusted()) return projectTrustFailed();
@@ -821,7 +822,7 @@ export class ScheduleCoordinator {
           assertProjectTrust();
           const current = this.#store.findSchedule(schedule.id);
           if (!current || current.revision !== schedule.revision || current.sessionId !== session.descriptor.id
-            || this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId) || options.canDispatch?.() === false) {
+            || this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(signal) || options.canDispatch?.() === false) {
             throw new Error("The Schedule changed or was cancelled before its task could be restored.");
           }
         } });
@@ -836,7 +837,7 @@ export class ScheduleCoordinator {
     };
     if (options.canDispatch?.() === false) return { runId, status: "aborted" };
     const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, assertTriggerCurrent);
-    if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
+    if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     if ((options.pullRequestUrl !== undefined || options.pluginBatch !== undefined) && (signal.aborted || options.canDispatch?.() === false)) {
       return { runId, status: "aborted" };
     }
@@ -914,7 +915,7 @@ export class ScheduleCoordinator {
       });
     }
     const resolved = await this.resolveSession(schedule, operationId, runId, worktree, signal, options.canDispatch);
-    if (this.#recovery.wasForceReleased(runId)) return { runId, status: "failed" };
+    if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     schedule = resolved.schedule;
     const sessionId = resolved.sessionId;
     if (signal.aborted || this.#deletionFences.has(schedule.id) || options.canDispatch?.() === false) {
@@ -1006,7 +1007,7 @@ export class ScheduleCoordinator {
         && this.#store.findSession(schedule.sessionId)?.descriptor.deletedAt === undefined) this.requireUsableSession(schedule, schedule.sessionId);
       const current = this.#store.getTarget(schedule.targetId);
       const currentExecution = isolated ? this.#host.scheduledExecutionTarget(schedule.sessionId!) : current.descriptor;
-      if (this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(runId)
+      if (this.#deletionFences.has(schedule.id) || this.#recovery.wasForceReleased(signal)
         || this.#store.findSchedule(schedule.id)?.revision !== schedule.revision
         || current.revision !== capturedTarget.revision || currentExecution.workspaceRoot !== target.workspaceRoot
         || !current.descriptor.trusted || current.descriptor.remoteWorkspace || currentExecution.remoteWorkspace) {
@@ -1179,7 +1180,7 @@ export class ScheduleCoordinator {
       const currentSchedule = this.#store.findSchedule(runningSchedule.id);
       // Configuration edits belong to the next occurrence. Pause/delete still
       // abort the captured signal, and a direct disable also retires this scope.
-      if (!scopeOpen || this.#recovery.wasForceReleased(input.runId) || this.#deletionFences.has(runningSchedule.id)
+      if (!scopeOpen || this.#recovery.wasForceReleased(input.signal) || this.#deletionFences.has(runningSchedule.id)
         || currentSchedule === undefined || runningSchedule.enabled && !currentSchedule.enabled
         || input.canDispatch?.() === false || !ownsOccurrence()) {
         throw new Error("The Schedule occurrence is no longer active.");
@@ -1233,7 +1234,7 @@ export class ScheduleCoordinator {
       });
       return { runId: input.runId, ...(sessionId === undefined ? {} : { sessionId }), status: "success" };
     } catch (error) {
-      if (this.#recovery.wasForceReleased(input.runId) || !ownsOccurrence()) return { runId: input.runId, status: "failed" };
+      if (this.#recovery.wasForceReleased(input.signal) || !ownsOccurrence()) return { runId: input.runId, status: "failed" };
       const status = input.signal.aborted ? "aborted" : "failed";
       const current = this.#store.findSchedule(runningSchedule.id);
       if (current !== undefined) {
@@ -1464,7 +1465,7 @@ export class ScheduleCoordinator {
     canDispatch?: () => boolean
   ): Promise<{ readonly schedule: ScheduleRecord; readonly sessionId: string }> {
     const assertOwner = () => {
-      if (this.#recovery.wasForceReleased(runId) || canDispatch?.() === false) {
+      if (this.#recovery.wasForceReleased(signal) || canDispatch?.() === false) {
         throw new Error("The Schedule occurrence authority changed before task admission.");
       }
     };
