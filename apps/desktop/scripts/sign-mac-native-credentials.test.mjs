@@ -166,7 +166,7 @@ async function create() {
   const resource = Buffer.from('{}'); await writeFile(join(root, bundle, "credentials.json"), resource);
   const original = digest(bytes);
   const simple = [];
-  for (const kind of ["gamepad", "menuBar", "frontmost", "trackpad"]) {
+  for (const kind of ["gamepad", "menuBar", "frontmost", "trackpad", "voiceShortcut"]) {
     const artifact = SIMPLE_NATIVE_ARTIFACTS[kind], helper = artifact.helpers.darwin;
     const location = join(app, "Contents", "Resources", artifact.directory), path = join(location, helper);
     await mkdir(location, { recursive: true });
