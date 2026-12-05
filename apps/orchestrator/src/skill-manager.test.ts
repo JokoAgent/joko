@@ -74,6 +74,24 @@ async function installGlobalSkill(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("SkillManager", () => {
+  it("rejects a global rename that would occupy another Skill's name on the same Backend", async () => {
+    const f = await fixture();
+    try {
+      const installed = await installGlobalSkill(f);
+      const source = join(f.root, "reserved-skill");
+      await mkdir(source);
+      await writeFile(join(source, "SKILL.md"), "---\nname: reserved-skill\n---\nExisting Skill\n");
+      const reserved = await f.resources.discover({ id: "skill-global-reserved", backendId: "pi", kind: "skill",
+        scope: "managed", source: { kind: "local", path: source }, name: "reserved-skill" });
+      const approved = await f.resources.approve(reserved.id, reserved.discoveredRevision, "connection-a");
+      await f.resources.install(approved.id);
+      const opened = await f.skills.openSkill("connection-a", installed.id, installed.versionNumber);
+      await expect(f.skills.prepareRename({ connectionId: "connection-a", sessionId: opened.sessionId, name: "reserved-skill" })).rejects.toThrow(/already exists/u);
+      expect(f.resources.get(installed.id).name).toBe("sample-skill");
+      expect(f.resources.get(reserved.id).name).toBe("reserved-skill");
+    } finally { await f.skills.close(); f.store.close(); }
+  });
+
   it("keeps paths private while browsing metadata, lazy files, editing, and applying an actual diff", async () => {
     const f = await fixture();
     const installed = await installGlobalSkill(f);

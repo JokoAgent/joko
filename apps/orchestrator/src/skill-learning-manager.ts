@@ -167,20 +167,36 @@ export class SkillLearningManager {
     await mkdir(this.#root, { recursive: true, mode: 0o700 });
     const retained = new Set<string>();
     for (const run of this.#storedRuns()) {
-      if (run.state === "collecting" || run.state === "distilling") {
-        this.#save(run, {
-          state: "failed",
+      const interrupted = run.state === "collecting" || run.state === "distilling";
+      if (run.proposal !== undefined && (interrupted || run.state === "failed" || run.state === "awaiting_review")) {
+        if (run.expiresAt <= this.#now()) {
+          this.#save(run, { state: "expired", proposal: undefined });
+          continue;
+        }
+        if (run.state !== "awaiting_review") {
+          const review = { ...run, state: "awaiting_review" as const };
+          try {
+            await this.#public(review);
+          } catch {
+            this.#save(run, { state: "failed", proposal: undefined, processedRunId: run.modelRunId,
+              error: "The previous proposal is unavailable. Return to the distillation task and revise it." });
+            continue;
+          }
+          this.#save(run, { state: "awaiting_review", processedRunId: run.modelRunId,
+            error: "The revision was interrupted. The previous proposal is still available for review." });
+        }
+        retained.add(run.id);
+      } else if (interrupted) {
+        this.#save(run, { state: "failed", proposal: undefined,
           error: "Learning was interrupted by a service restart. Return to the distillation task and revise the proposal.",
           processedRunId: run.modelRunId
         });
       } else if (run.state === "awaiting_review" && run.expiresAt <= this.#now()) {
         this.#save(run, { state: "expired", proposal: undefined });
-      } else if (run.state === "awaiting_review" && run.proposal !== undefined) {
-        retained.add(run.id);
       }
     }
     for (const name of await readdir(this.#root)) {
-      if (!RUN_ID.test(name) || retained.has(name)) continue;
+      if ((!RUN_ID.test(name) && !/^market-[a-f0-9]{32}$/u.test(name)) || retained.has(name)) continue;
       await rm(join(this.#root, name), { recursive: true, force: true });
     }
   }

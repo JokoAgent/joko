@@ -22,7 +22,11 @@ export async function executeSourceGit(args: readonly string[], options: SourceG
     return await new Promise<{ readonly stdout: string; readonly stderr: string }>((resolve, reject) => {
       let result: { readonly stdout: string; readonly stderr: string } | undefined;
       let failure: Error | undefined;
-      const child = execFile("git", ["-c", "core.longpaths=true", "-c", "credential.helper=", "-c", `core.hooksPath=${hooks.replaceAll("\\", "/")}`, ...args], {
+      const child = execFile("git", [
+        "-c", "core.longpaths=true", "-c", "credential.helper=", "-c", `core.hooksPath=${hooks.replaceAll("\\", "/")}`,
+        "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+        "-c", "http.followRedirects=false", ...args
+      ], {
         cwd: options.cwd ?? home,
         timeout: options.timeoutMs,
         killSignal: "SIGKILL",

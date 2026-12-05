@@ -9,6 +9,7 @@ import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type Native
 import { operationBodyHash, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
+import { skillInstallSlotMutationKey, skillResourceMutationKey } from "./skill-mutation-coordinator.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
 import { RemoteSkillSourceOwner, remoteProjectSkillSourceIdentity, validateRemoteProjectSkillSource,
   type StoredRemoteProjectSkillSource } from "./remote-skill-source.js";
@@ -1017,6 +1018,30 @@ export class PiResourceManager {
     }
   }
 
+  skillContentMutationKeys(resourceId: string, requestedName?: string): readonly string[] {
+    const record = this.#require(resourceId);
+    const keys = [skillResourceMutationKey(resourceId)];
+    const project = isDirectProjectResource(record) && record.targetId !== undefined && record.workspaceRoot !== undefined;
+    if (!project && (record.targetId !== undefined || record.scope === "project")) return keys;
+    const slot = project ? { backendId: record.backendId, scope: "project" as const, targetId: record.targetId,
+      parentKey: relative(record.workspaceRoot!, dirname(record.canonicalPath)).split(sep).join("/") }
+      : { backendId: record.backendId, scope: "global" as const };
+    keys.push(skillInstallSlotMutationKey({ ...slot, name: project ? basename(record.canonicalPath) : record.name }));
+    if (requestedName !== undefined) keys.push(skillInstallSlotMutationKey({ ...slot, name: requestedName }));
+    return keys;
+  }
+
+  assertSkillRenameAvailable(resourceId: string, name: string): void {
+    this.#assertGlobalSkillNameAvailable(this.#require(resourceId), portableSkillName(name));
+  }
+
+  #assertGlobalSkillNameAvailable(current: StoredResource, requestedName: string): void {
+    if (current.targetId !== undefined || current.scope === "project" || requestedName === current.name) return;
+    if ([...this.#records.values()].some(record => record.id !== current.id && record.backendId === current.backendId
+      && record.targetId === undefined && record.scope !== "project" && record.kind === "skill" && record.state !== "removed"
+      && record.name.toLowerCase() === requestedName.toLowerCase())) throw new Error("A global Skill with that name already exists on this Backend.");
+  }
+
   async prepareReplaceSkillContent(
     input: PreparePiSkillContentInput
   ): Promise<PreparedPiResourceMutation<PiSkillContentMutationResult>> {
@@ -1027,6 +1052,7 @@ export class PiResourceManager {
     const expectedObservedRevision = normalizedContentRevision(input.expectedObservedRevision, "Observed Skill revision");
     const changedByConnectionId = nonBlank(input.changedByConnectionId, "Changing connection ID");
     const requestedName = input.name === undefined ? current.name : portableSkillName(input.name);
+    this.#assertGlobalSkillNameAvailable(current, requestedName);
     const candidateRoot = await canonicalDirectory(input.candidateRoot, "Skill candidate root");
     const candidateInspection = await inspectSkillPackage(candidateRoot, this.#filesFor(current), this.#maximumBytes);
     const runtimeVersion = this.#runtimeVersion(current.backendId);
@@ -3832,7 +3858,7 @@ export class PiResourceManager {
       return this.#prepareMutation(
         [{ id: current.id, expected: current, next: updated }],
         { resource },
-        undefined,
+        () => this.#assertGlobalSkillNameAvailable(current, requestedName),
         {
           rollback: () => this.#removeCandidateGeneration(current, candidateContainer),
           cleanupAfterCommit: () => this.#removeInstalledIncarnation(current)

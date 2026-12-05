@@ -673,11 +673,11 @@ export class SkillPublicationManager {
         const current = this.#require(jobId);
         const published = publishedJob(current, result, this.#now());
         store.setSetting("service", this.#scopeId, SETTING_KEY, this.#catalogReplacing(published));
+        store.afterCommit(() => { this.#records.set(jobId, published); });
         return published;
       });
       if (recovered.committed) {
         active.finalSwitched = true;
-        this.#records.set(jobId, recovered.value);
         await this.#afterStatePersisted?.(publicJob(recovered.value, true));
         return;
       }
@@ -773,10 +773,10 @@ export class SkillPublicationManager {
           if (!active.finalSwitched) throw new Error("Skill publication did not confirm the final manifest switch.");
           const published = publishedJob(current, result, this.#now());
           store.setSetting("service", this.#scopeId, SETTING_KEY, this.#catalogReplacing(published));
+          store.afterCommit(() => { this.#records.set(jobId, published); });
           return published;
         }
       }, signal);
-      this.#records.set(jobId, committed.value);
       await this.#afterStatePersisted?.(publicJob(committed.value, true));
     } catch (error) {
       if (active.finalSwitched) {

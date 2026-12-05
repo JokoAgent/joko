@@ -50,6 +50,9 @@ describe("source Git credential isolation", () => {
     expect(options.cwd).toBe(options.env.HOME); expect(options.windowsHide).toBe(true); expect(options.timeout).toBe(10_000);
     await expect(stat(options.env.HOME!)).rejects.toMatchObject({ code: "ENOENT" });
     expect(mocked.execFile.mock.calls[0]?.[1]).toContain("credential.helper=");
+    expect(mocked.execFile.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([
+      "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always", "http.followRedirects=false"
+    ]));
   });
 
   it("waits for the original child to close before cleaning an aborted acquisition", async () => {
