@@ -73,17 +73,19 @@ describe("ObjectiveManager", () => {
     const original = store.putObjective({ sessionId, text: "Original Objective" });
     const limited = store.updateObjective({ sessionId, expectedRevision: original.revision, expectedOwnerGeneration: original.ownerGeneration,
       status: "usage_limited", lastReason: "usage limit reached", dispatchRejections: 4 });
-    const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    let markEntered!: () => void, finish!: () => void;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const finishCheck = new Promise<void>(resolve => { finish = resolve; });
     const checking = manager.resumeRestoredQuota("a".repeat(64), async () => {
-      entered.resolve(); await finish.promise; return false;
+      markEntered(); await finishCheck; return false;
     }, () => {});
-    await entered.promise;
+    await entered;
     let active = true;
     const update = { sessionId, operationId: "replace-objective", text: "Updated Objective",
       expectedRevision: limited.revision, expectedOwnerGeneration: limited.ownerGeneration,
       assertCaller: () => { if (!active) throw new Error("Original caller retired"); } };
     const denied = expect(manager.update(update)).rejects.toThrow("Original caller retired");
-    active = false; finish.resolve();
+    active = false; finish();
     await checking; await denied;
     expect(store.findOperation(update.operationId)).toBeUndefined();
     expect(store.getObjective(sessionId).revision).toBe(limited.revision);

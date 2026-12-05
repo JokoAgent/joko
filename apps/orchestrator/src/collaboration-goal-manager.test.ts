@@ -127,14 +127,16 @@ describe("CollaborationGoalManager", () => {
     const secondary = a.store.createConnection({ id: "second-lead-connection", deviceId: controller.deviceId,
       name: "Second connection on Lead computer", authKeyDigest: "second-lead-digest" });
     const blockPeerCall = (matches: (request: { kind: string; operationId?: string }) => boolean) => {
-      const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      let markEntered!: () => void, finish!: () => void;
+      const entered = new Promise<void>(resolve => { markEntered = resolve; });
+      const released = new Promise<void>(resolve => { finish = resolve; });
       beforePeerCall = async command => {
         if (command.action.case !== "invokeHostedAgent") return;
         if (!matches(JSON.parse(new TextDecoder().decode(command.action.value.requestBytes)))) return;
-        entered.resolve(); await finish.promise;
+        markEntered(); await released;
       };
-      cleanups.push(finish.resolve);
-      return { entered: entered.promise, finish: finish.resolve };
+      cleanups.push(finish);
+      return { entered, finish };
     };
     const interruptCheck = blockPeerCall(call => call.kind === "interrupt_target");
     const revokedRequest = changeRequest("revoked-interrupt", { case: "interrupt", value: "Updated assignment" });
