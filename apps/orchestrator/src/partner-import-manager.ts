@@ -495,7 +495,7 @@ export class PartnerImportManager {
         const binding = environment?.automations[milestone.id]; if (!environment || !binding) throw new AgentImportError("CREDENTIAL_STORAGE_UNAVAILABLE");
         await this.options.storage.environment.update(partnerId, assertOwner, value => { value.automations[milestone.id]!.handover = "pending"; });
         await changeSourceAutomationState(environment.source, { automation: { sourceId: binding.sourceId, original: binding.original } }, true,
-          this.#readers(assertOwner), assertOwner, false, environment.env);
+          this.#readers(assertOwner), assertOwner);
         milestone.sourceRestored = true; this.options.storage.saveReceipt(receipt); assertOwner();
       }
     }
