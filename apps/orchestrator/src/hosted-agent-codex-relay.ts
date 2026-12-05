@@ -5,7 +5,8 @@ import type { CommandConcurrencyGate } from "@joko/runtime-governance";
 import type { RemoteProcessHandle } from "@joko/remote-ssh";
 import type { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 import { HostedAgentExecutorError } from "./hosted-agent-executor.js";
-import { execServerActions, mapExecServerParams, mapExecServerFileData, mapExecServerResult, type HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
+import { execServerActions, mapExecServerParams, mapExecServerFileData, mapExecServerResult, readExecServerShell,
+  type ExecServerShell, type HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
 import { parseHostedCodexHttpRequest, type HostedCodexHttpRequest, type HostedCodexHttpResponse } from "./hosted-agent-codex-http.js";
 export type { HostedAgentCodexAction } from "./hosted-agent-codex-mapping.js";
 
@@ -54,6 +55,7 @@ interface Connection {
   readonly drains: Set<() => void>;
   readonly serverRequests: Map<string, { readonly assertCurrent: () => void; readonly action: HostedAgentCodexAction }>;
   readonly exited: Promise<void>;
+  sourceShell: ExecServerShell | undefined;
   buffer: string;
   bytes: number;
   closed: boolean;
@@ -124,7 +126,7 @@ export class HostedAgentCodexExecServerRelay {
     const connection: Connection = { child, lifetime: new AbortController(), decoder: new StringDecoder("utf8"), messages: [],
       observed: new Set(), commands: new Map(), starts: new Map(), responses: new Map(), processOwners: new Map(), files: new Map(), openingFiles: new Map(), networkOwners: new Map(), networkResponses: new Map(), serverRequests: new Map(),
       hostedHttp: new Set(), drains: new Set(),
-      exited, buffer: "", bytes: 0, closed: false, retired: false, polling: false, tail: Promise.resolve() };
+      exited, sourceShell: undefined, buffer: "", bytes: 0, closed: false, retired: false, polling: false, tail: Promise.resolve() };
     this.#connections.set(id, connection);
     const finish = () => {
       connection.closed = true; connection.retired = true;
@@ -152,6 +154,7 @@ export class HostedAgentCodexExecServerRelay {
           const native: unknown = isolateExecutorCapabilities(JSON.parse(line));
           const assertResponse = this.#responseOwner(connection, native); assertResponse();
           this.#observeProcess(connection, native);
+          if (!this.#options.identityPaths) connection.sourceShell ??= readExecServerShell(native);
           const data = JSON.stringify(this.#options.identityPaths ? native : mapExecServerResult(native, this.#options.workspace));
           const bytes = Buffer.byteLength(JSON.stringify(data));
           if (connection.bytes + bytes > MAXIMUM_PENDING_BYTES) throw new Error("Native output exceeds its limit.");
@@ -197,7 +200,7 @@ export class HostedAgentCodexExecServerRelay {
         .catch(() => undefined).finally(() => connection.hostedHttp.delete(request.requestId));
       return;
     }
-    if (!this.#options.identityPaths) message.params = mapExecServerParams(message.params, this.#options.workspace, method, false);
+    if (!this.#options.identityPaths) message.params = mapExecServerParams(message.params, this.#options.workspace, method, false, connection.sourceShell);
     const params = message.params && typeof message.params === "object" && !Array.isArray(message.params) ? message.params as Record<string, unknown> : {};
     const handleId = typeof params.handleId === "string" && params.handleId.length > 0 && params.handleId.length <= 512 ? params.handleId : undefined;
     if (["fs/open", "fs/readBlock", "fs/close"].includes(method) && !handleId) throw new HostedAgentExecutorError("INVALID_REQUEST");

@@ -1,7 +1,7 @@
 import { posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { execServerActions, execServerCommand, mapExecServerFileData, mapExecServerParams, mapExecServerResult } from "./hosted-agent-codex-mapping.js";
+import { execServerActions, execServerCommand, mapExecServerFileData, mapExecServerParams, mapExecServerResult, readExecServerShell } from "./hosted-agent-codex-mapping.js";
 import { ExecutorWorkspace } from "./hosted-agent-workspace.js";
 
 const machines = [
@@ -52,6 +52,24 @@ describe("native exec-server effects and Source path mapping", () => {
     expect(mapped).toMatchObject({ argv: ["/usr/bin/bash", "-c", script] });
     expect(execServerActions("process/start", mapped, "/source/project", "posix"))
       .toEqual([{ kind: "exec", cwd: "/source/project", command: script }]);
+  });
+
+  it("restores literal paths for the Source-advertised PowerShell while preserving other arguments", () => {
+    const workspace = new ExecutorWorkspace({ workingDir: "D:\\source\\project",
+      remote: { pathStyle: "win32", home: "D:\\source", temporary: "D:\\temp" },
+      aliases: [{ from: "/model/project", to: "D:\\source\\project" }, { from: "/model/runtime", to: "D:\\tools" },
+        { from: "/model/approved", to: "D:\\source\\Reader's notes" }] });
+    workspace.setVirtualRoot("/model/project");
+    const shell = readExecServerShell({ result: { environmentInfo: { shell: { name: "powershell", path: "D:\\tools\\pwsh.exe" } } } });
+    const script = 'Get-Content -LiteralPath "/model/approved/day one.txt"; Write-Output "Value $env:LANG"';
+    const request = { cwd: "file:///model/project", argv: ["/model/runtime/pwsh.exe", "-NoProfile", "-Command", script] };
+    const nativeScript = "Get-Content -LiteralPath 'D:\\source\\Reader''s notes\\day one.txt'; Write-Output \"Value $env:LANG\"";
+    expect(mapExecServerParams(request, workspace, "process/start", false, shell)).toMatchObject({
+      argv: ["D:\\tools\\pwsh.exe", "-NoProfile", "-Command", nativeScript]
+    });
+    expect(mapExecServerParams(request, workspace, "process/start", false)).toMatchObject({
+      argv: ["D:\\tools\\pwsh.exe", "-NoProfile", "-Command", script]
+    });
   });
 
   it("rejects incomplete native file and capability requests before policy review", () => {

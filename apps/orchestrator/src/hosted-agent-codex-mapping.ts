@@ -11,6 +11,11 @@ export type HostedAgentCodexAction =
   | { readonly kind: "network"; readonly url: string; readonly method: string }
   | { readonly kind: "exec"; readonly command: string; readonly cwd: string };
 
+export interface ExecServerShell {
+  readonly name: string;
+  readonly path: string;
+}
+
 function readExistingTextSync(target: string): string | null {
   try {
     const info = fs.lstatSync(target);
@@ -110,7 +115,8 @@ export function execServerActions(method: string, params: unknown, cwd: string, 
 }
 
 /** 映射协议路径、命令和可逆的 UTF-8 文件数据；二进制内容保持原样。 */
-export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
+export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true,
+  sourceShell?: ExecServerShell): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const result = { ...value as Record<string, unknown> };
   const windowsAgent = agentUsesWindowsPaths(workspace);
@@ -126,10 +132,15 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
     result.roots = result.roots.map(root => mapExecServerParams(root, workspace, undefined, false));
   }
   if (Array.isArray(result.argv)) {
-    const argv = [...result.argv];
+    const argv: unknown[] = [...result.argv];
     // The initialization reply projects the Source shell path through the same aliases as other paths.
     if (typeof argv[0] === 'string') argv[0] = workspace.mapAlias(argv[0]);
-    if (systemShellArgv(argv, sourceUsesWindowsPaths(workspace) ? 'win32' : 'posix')) {
+    const windows = sourceUsesWindowsPaths(workspace);
+    const powershell = windows ? powerShellScript(argv, sourceShell) : undefined;
+    if (powershell !== undefined) {
+      argv[powershell.index] = mapPowerShellLiteralPaths(powershell.text, workspace);
+      result.argv = argv;
+    } else if (systemShellArgv(argv, windows ? 'win32' : 'posix')) {
       argv[2] = workspace.mapCommand(argv[2], 'bash');
       result.argv = argv;
     } else {
@@ -145,6 +156,37 @@ type JsonRecord = Record<string, unknown>;
 
 function asJsonRecord(value: unknown): JsonRecord | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
+}
+
+export function readExecServerShell(message: unknown): ExecServerShell | undefined {
+  const result = asJsonRecord(asJsonRecord(message)?.result);
+  const shell = asJsonRecord(asJsonRecord(result?.environmentInfo)?.shell);
+  if (typeof shell?.name !== 'string' || typeof shell.path !== 'string' || !shell.path || /[\0\r\n]/u.test(shell.path)) return;
+  return { name: shell.name, path: shell.path };
+}
+
+function powerShellScript(argv: readonly unknown[], shell?: ExecServerShell): { index: number; text: string } | undefined {
+  if (shell?.name !== 'powershell' || typeof argv[0] !== 'string'
+    || argv[0].replaceAll('/', '\\').toLowerCase() !== shell.path.replaceAll('/', '\\').toLowerCase()) return;
+  // Match the native Codex shell launcher with its optional non-login flag.
+  const commandFlag = argv[1] === '-NoProfile' ? 2 : 1;
+  const index = commandFlag + 1, text = argv[index];
+  if (argv.length === index + 1 && argv[commandFlag] === '-Command' && typeof text === 'string' && !text.includes('\0')) return { index, text };
+}
+
+function mapPowerShellLiteralPaths(script: string, workspace: ExecutorWorkspace): string {
+  // These forms can change the boundaries of quoted paths for the rest of the script.
+  if (/@['"]\r?\n|(?:^|\s)--%(?:\s|$)|\$\(|[\u2018\u2019\u201c\u201d]/u.test(script)) return script;
+  return script.replace(/\x60[\s\S]|"(?:\x60[\s\S]|""|[^"\x60])*"|'(?:''|[^'])*'/gu, token => {
+    const quote = token[0]!;
+    if (quote === '`') return token;
+    const spelling = token.slice(1, -1);
+    if (quote === '"' && /[$\x60"]/u.test(spelling)) return token;
+    const literal = quote === "'" ? spelling.replaceAll("''", "'") : spelling;
+    const mapped = workspace.mapAlias(literal);
+    if (literal === mapped) return token;
+    return "'" + mapped.replace(/['\u2018\u2019]/gu, '$&$&') + "'";
+  });
 }
 
 function sourceUsesWindowsPaths(workspace: ExecutorWorkspace): boolean {
