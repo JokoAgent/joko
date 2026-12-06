@@ -56,6 +56,7 @@ export type HostedNativeCommand =
   | { readonly kind: "turn_activity" }
   | { readonly kind: "idle_release"; readonly idleMinutes: number }
   | { readonly kind: "idle_release_status"; readonly releaseCallId: string }
+  | { readonly kind: "close_status" }
   | { readonly kind: "send"; readonly input: PromptInput; readonly durableFence: boolean; readonly newGroupRound?: boolean }
   | { readonly kind: "abort" }
   | { readonly kind: "delete" }

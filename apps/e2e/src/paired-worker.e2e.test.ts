@@ -499,6 +499,9 @@ it("moves the same paired Worker to the execution owner's selected model compute
     expect((await api.managePairedWorker(second)).worker?.lastQueueItemId).toBe(queued.lastQueueItemId);
     expect(store.getQueueItem(queued.lastQueueItemId).state).toBe("completed");
     expect(store.listQueueItems({ sessionId })).toHaveLength(2); expect(execution.providerRequests).toHaveLength(1); expect(await modelNode.count()).toBe(requests);
+    phase = "confirm the old native lease after the model computer reconnects";
+    await execution.application.hostedAgentSources!.releaseTransportSessions();
+    expect(await modelNode.count()).toBe(requests);
   } catch (error) { failedPhase = phase; errors.push(error); }
   const cleanup = [
     ["close the Worker session", () => ownedSessionId && execution?.application.sessionHost.closeIfActive(ownedSessionId)],

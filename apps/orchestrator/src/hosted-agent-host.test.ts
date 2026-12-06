@@ -346,6 +346,34 @@ it("expires a disconnected controller, retains closing output, and holds its quo
   } finally { release(); await f.host.dispose(); }
 });
 
+it("confirms only the original paired native run after its retiring route finishes cleanup", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const f = fixture({ beforeClose: () => gate });
+  const original: HostedAgentPrincipal = { ...f.principal, trust: "owner", pairedControllerNodeId: "source-server" };
+  const restored = { ...original, assertCurrent: () => {} };
+  const receipt = (principal: HostedAgentPrincipal, id = f.input.runId) => f.host.call(principal, id, "read-close", { kind: "close_status" });
+  try {
+    await f.host.open(original, f.input);
+    expect(await receipt(restored)).toBe(false);
+    const retirement = f.host.closePrincipal(original);
+    f.disconnect();
+    expect(await receipt(restored)).toBe(false);
+    release();
+    await retirement;
+    expect(await receipt(restored)).toBe(true);
+    await expect(receipt(original)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    await expect(receipt({ ...restored, deviceId: "other-device" })).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    await expect(receipt({ ...restored, trust: "guest" })).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    expect(await receipt(restored, "other-run")).toBe(false);
+    f.setNow(60_002); await f.host.sweep();
+    expect(await receipt(restored)).toBe(true);
+    f.setNow(240_002); await f.host.sweep();
+    expect(await receipt(restored)).toBe(false);
+    expect(f.createRun).toHaveBeenCalledOnce();
+  } finally { release(); await f.host.dispose(); }
+});
+
 it("closes native ownership when Provider permission is revoked even with an otherwise current device connection", async () => {
   const f = fixture(); await f.host.open(f.principal, f.input);
   try { f.disable(); await f.host.sweep(); expect(f.slots.usage("source-device").device).toBe(0); }

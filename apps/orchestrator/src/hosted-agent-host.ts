@@ -57,6 +57,7 @@ interface Entry {
   detach?: () => void;
   touchedAt: number;
   closedAt?: number;
+  nativeCloseConfirmed?: true;
   closing?: Promise<void>;
   assertAccess?: () => void;
   purgeRequested?: boolean;
@@ -75,7 +76,7 @@ export class HostedAgentHost {
   readonly #inferences = new Map<string, { readonly principal: HostedAgentPrincipal; readonly digest: string; readonly expiresAt: number;
     readonly owner: AbortController; readonly promise: Promise<string>; readonly assertAccess: () => void }>();
   readonly #entries = new Map<string, Entry>();
-  readonly #expired = new Map<string, { readonly deviceId: string; readonly trust: "owner" | "guest"; readonly expiresAt: number }>();
+  readonly #expired = new Map<string, { readonly deviceId: string; readonly trust: "owner" | "guest"; readonly expiresAt: number; readonly nativeCloseConfirmed: boolean }>();
   readonly #nativeOwners = new Map<string, Entry>();
   readonly #polling = new Set<string>();
   readonly #wake = new Set<() => void>();
@@ -186,6 +187,10 @@ export class HostedAgentHost {
       if (!this.#options.manageDerivation) throw new HostedAgentHostError("UNAVAILABLE");
       await this.#options.manageDerivation(principal, command); this.#assertPrincipal(principal); return null;
     }
+    if (command.kind === "close_status") {
+      if (principal.trust !== "owner" || !principal.pairedControllerNodeId || principal.providerGrant) throw new HostedAgentHostError("ACCESS_DENIED");
+      return this.#confirmedClosed(principal, runId, true);
+    }
     if (command.kind === "idle_release_status" && this.#confirmedClosed(principal, runId)) return "released";
     const entry = this.#entry(principal, runId), run = await entry.opening; this.#assertEntry(principal, entry);
     entry.touchedAt = this.#now(); return run.call(callId, command);
@@ -284,7 +289,8 @@ export class HostedAgentHost {
       }
       if (entry.closedAt !== undefined && now - entry.closedAt >= (entry.run?.idleReclaimed ? 180_000 : 60_000)) {
         entry.detach?.(); entry.run?.disposeExchange(); this.#entries.delete(key);
-        this.#expired.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000 });
+        this.#expired.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000,
+          nativeCloseConfirmed: entry.nativeCloseConfirmed === true });
       }
     }));
   }
@@ -306,6 +312,7 @@ export class HostedAgentHost {
   async #closeRun(entry: Entry, run: HostedAgentRun): Promise<void> {
     if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge();
     else { await run.close(); if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge(); }
+    entry.nativeCloseConfirmed = true;
   }
   #entry(principal: HostedAgentPrincipal, runId: string): Entry {
     this.#assertPrincipal(principal); const entry = this.#entries.get(this.#key(principal, runId));
@@ -324,9 +331,12 @@ export class HostedAgentHost {
   #key(principal: HostedAgentPrincipal, runId: string): string {
     if (!validId(runId)) throw new HostedAgentHostError("INVALID_REQUEST"); return JSON.stringify([principal.id, runId]);
   }
-  #confirmedClosed(principal: HostedAgentPrincipal, runId: string): boolean {
-    const owner = this.#expired.get(this.#key(principal, runId));
-    if (!owner || owner.expiresAt <= this.#now()) return false;
+  #confirmedClosed(principal: HostedAgentPrincipal, runId: string, requireNativeReceipt = false): boolean {
+    const key = this.#key(principal, runId), expired = this.#expired.get(key);
+    const entry = requireNativeReceipt ? this.#entries.get(key) : undefined;
+    const receipt = expired && expired.expiresAt > this.#now() && (!requireNativeReceipt || expired.nativeCloseConfirmed) ? expired : undefined;
+    const owner = entry?.nativeCloseConfirmed ? entry.principal : receipt;
+    if (!owner) return false;
     if (owner.deviceId !== principal.deviceId || owner.trust !== principal.trust) throw new HostedAgentHostError("ACCESS_DENIED");
     return true;
   }

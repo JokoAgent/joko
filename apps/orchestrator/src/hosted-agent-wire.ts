@@ -41,6 +41,7 @@ const callSchema = z.discriminatedUnion("kind", [
   ...noArgs.map(kind => z.strictObject({ kind: z.literal(kind) })),
   z.strictObject({ kind: z.literal("idle_release"), idleMinutes: z.number().int().min(1).max(120) }),
   z.strictObject({ kind: z.literal("idle_release_status"), releaseCallId: id }),
+  z.strictObject({ kind: z.literal("close_status") }),
   z.strictObject({ kind: z.literal("set_model"), providerId: id, modelId: id }),
   z.strictObject({ kind: z.literal("set_effort"), effort: id }),
   z.strictObject({ kind: z.literal("set_fast"), enabled: z.union([z.boolean(), z.literal("ultrafast")]) }),

@@ -605,7 +605,7 @@ export class HostedAgentRun {
       }
       case "cancel_background": if (!adapter.cancelBackgroundTask) throw new Error("Hosted background task cancellation is unsupported."); await adapter.cancelBackgroundTask(context, command.taskId); return null;
       case "background_output": if (!adapter.getBackgroundTaskOutput) throw new Error("Hosted background task output is unsupported."); return adapter.getBackgroundTaskOutput(context, command.taskId, command.maximumBytes);
-      case "workflow_progress": case "engine_account_state": throw new Error("This observation requires its durable native owner read port.");
+      case "close_status": case "workflow_progress": case "engine_account_state": throw new Error("This observation requires its native owner read port.");
     }
   }
   async #derive(id: string, command: Extract<HostedAgentCall, { kind: "derive" }>, context: AdapterContext): Promise<{ readonly editorText?: string }> {
