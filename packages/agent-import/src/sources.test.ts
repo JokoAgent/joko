@@ -7,6 +7,7 @@ import { createImportSourceReader, discoverImportSources, inspectImportSource, r
 import { readOpenClawCronDatabase } from "./nativeCron.js";
 import { previewImportRedactions } from "./environmentSelection.js";
 import { redactEnvironmentValues } from "./process.js";
+import { sourceTakeoverEnvironment } from "./takeover.js";
 import type { ImportedRoutineInput } from "./types.js";
 
 const temporaryBase = resolve(tmpdir()); const roots: string[] = [];
@@ -21,6 +22,19 @@ function reader(home: string, overrides: Partial<SourceReaderDeps> = {}): Source
   return { home, env: {}, assertOwner: () => {}, parseRoutineInput: value => value as ImportedRoutineInput,
     readCronDatabase: input => readOpenClawCronDatabase(input, () => {}), ...overrides };
 }
+
+it("keeps the original source configuration and absolute host command directories", () => {
+  const hermes = { kind: "hermes", root: "/home/user/.hermes", configFile: "/home/user/.hermes/config.yaml" } as const;
+  expect(sourceTakeoverEnvironment(hermes, { PATH: "/usr/bin:relative::/bin" }, "linux"))
+    .toEqual({ HERMES_HOME: hermes.root, PATH: "/usr/bin:/bin" });
+  expect(sourceTakeoverEnvironment(hermes, { PATH: "relative:" }, "linux")).toEqual({ HERMES_HOME: hermes.root });
+
+  const openclaw = { kind: "openclaw", root: "C:\\Profiles\\Work", configFile: "C:\\Profiles\\Work\\openclaw.json" } as const;
+  expect(sourceTakeoverEnvironment(openclaw, { Path: "C:\\Tools;;relative;\\Programs;D:\\Apps" }, "win32")).toEqual({
+    OPENCLAW_STATE_DIR: openclaw.root, OPENCLAW_CONFIG_PATH: openclaw.configFile,
+    PATH: "C:\\Tools;D:\\Apps", NoDefaultCurrentDirectoryInExePath: "1"
+  });
+});
 
 describe("installed source capture", () => {
   it("discovers native profiles and captures all five categories without shortening skill or document originals", async () => {
