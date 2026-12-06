@@ -362,6 +362,38 @@ describe("ProviderSettings model visibility", () => {
     expect(document.body.querySelector<HTMLInputElement>('.provider-editor input[required]')?.value).toBe("Editable provider");
   });
 
+  it.each(["provider", "credential"] as const)("retires an open %s editor on service restart and preserves it across ordinary revisions", async kind => {
+    const base = emptySnapshot();
+    const editable = provider("editable", "Editable provider", {
+      runtimes: [runtimeConfiguration({ models: [configuredModel("editable-model", "Editable model")] })]
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const saveProvider = vi.fn(async () => undefined);
+    const saveCredential = vi.fn(async () => undefined);
+    const show = async (generation: bigint, revision: bigint) => {
+      const snapshot = { ...base, generation, revision, settings: { ...base.settings, providers: [editable] } };
+      await act(async () => root.render(<ProviderSettings controller={{ ...controllerFor(snapshot), saveProvider, saveCredential }}
+        snapshot={snapshot} initialView={kind === "credential" ? "credentials" : undefined}
+        runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    };
+    const editor = () => document.body.querySelector(kind === "credential" ? ".credential-editor-modal" : ".provider-editor");
+    await show(1n, 1n);
+    if (kind === "credential") await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-vault-header button")).click());
+    else {
+      const row = required([...container.querySelectorAll<HTMLButtonElement>(".provider-master-row")].find(button => button.textContent?.includes("Editable provider")));
+      await act(async () => row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 })));
+    }
+    const original = required(editor());
+    await show(1n, 2n);
+    expect(editor()).toBe(original);
+    await show(2n, 1n);
+    expect(editor()).toBeNull();
+    expect(saveProvider).not.toHaveBeenCalled();
+    expect(saveCredential).not.toHaveBeenCalled();
+  });
+
   it("keeps an absent local runtime out of the configured rail and offers it only from the add flow", async () => {
     const base = emptySnapshot();
     const absentRuntime: ManagedModelRuntimeView = {
