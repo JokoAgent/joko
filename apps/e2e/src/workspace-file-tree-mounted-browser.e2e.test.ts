@@ -134,26 +134,34 @@ mountedIt("shows a contrasting model maximize control and the dark image matte o
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
       backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Media appearance"
     })));
-    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true, args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
     const page = await browser.newPage({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 960 } });
+    const modelErrors: string[] = [];
+    page.on("pageerror", error => modelErrors.push(error.message));
+    page.on("console", message => { if (message.type() === "error") modelErrors.push(message.text()); });
     await pairFilesBrowser(page, fixture, sessionId, "Media browser");
     const setTheme = (theme: string) => page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
     await setTheme("light");
     await page.locator('[data-workspace-tree-row][data-relative-path="triangle.gltf"]').click();
-    const contrast = await page.locator(".workspace-file-body__model-open").evaluate(button => {
+    await page.locator('.workspace-model-viewer[data-load-state="ready"]').waitFor({ timeout: 15_000 }).catch(error => {
+      throw new Error(`The glTF preview did not load. ${modelErrors.join(" | ")}`, { cause: error });
+    });
+    const paint = await page.locator(".workspace-file-body__model-open").evaluate(button => {
       const context = document.createElement("canvas").getContext("2d")!;
       const luminance = (color: string) => {
+        context.clearRect(0, 0, 1, 1);
         context.fillStyle = color;
         context.fillRect(0, 0, 1, 1);
         const pixel = context.getImageData(0, 0, 1, 1).data;
+        if (pixel[3] !== 255) throw new Error(`Expected an opaque model control color, received ${color}`);
         const linear = (channel: number) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
         return 0.2126 * linear(pixel[0]! / 255) + 0.7152 * linear(pixel[1]! / 255) + 0.0722 * linear(pixel[2]! / 255);
       };
-      const background = luminance(getComputedStyle(button).backgroundColor);
-      const foreground = luminance(getComputedStyle(button.querySelector("svg")!).color);
-      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      const backgroundColor = getComputedStyle(button).backgroundColor, iconColor = getComputedStyle(button.querySelector("svg")!).stroke;
+      const background = luminance(backgroundColor), foreground = luminance(iconColor);
+      return { backgroundColor, iconColor, contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05) };
     });
-    expect(contrast).toBeGreaterThanOrEqual(3);
+    expect(paint.contrast, `${paint.iconColor} on ${paint.backgroundColor}`).toBeGreaterThanOrEqual(3);
     await page.locator('[data-workspace-tree-row][data-relative-path="transparent.png"]').click();
     const preview = page.locator(".workspace-file-body__image-open > img");
     const matte = () => preview.evaluate(async image => {
