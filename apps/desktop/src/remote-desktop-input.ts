@@ -869,9 +869,12 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
     const source = platform === "darwin"
       ? join(sourceRoot, "macos-input.swift")
       : join(sourceRoot, "windows-input", "src", "main.rs");
-    const digest = createHash("sha256").update(await readFile(source)).update(process.arch).update("v1-O");
-    if (platform === "darwin") {
-      digest.update(await readFile(join(sourceRoot, "macos-caller.swift"))).update("\0").update(process.execPath);
+    const sourceBytes = await readFile(source);
+    const callerBytes = platform === "darwin" ? await readFile(join(sourceRoot, "macos-caller.swift")) : undefined;
+    const executable = process.execPath;
+    const digest = createHash("sha256").update(sourceBytes).update(process.arch).update("v1-O");
+    if (callerBytes !== undefined) {
+      digest.update(callerBytes).update("\0").update(executable);
     } else {
       for (const file of [
         join(sourceRoot, "windows-input", "src", "desktop.rs"),
@@ -893,15 +896,13 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const temporary = `${binary}.${process.pid}.tmp`;
     try {
-      if (platform === "darwin") {
+      if (callerBytes !== undefined) {
         const buildDirectory = await mkdtemp(join(directory, "compile-"));
         try {
           const main = join(buildDirectory, "main.swift");
-          const caller = await readFile(join(sourceRoot, "macos-caller.swift"), "utf8");
-          const body = await readFile(source, "utf8");
-          const program = `${caller}\n${body}`.replace(
+          const program = `${callerBytes.toString("utf8")}\n${sourceBytes.toString("utf8")}`.replace(
             "REMOTE_DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE",
-            Buffer.from(process.execPath).toString("base64")
+            Buffer.from(executable).toString("base64")
           );
           await writeFile(main, program, { mode: 0o600 });
           await exec("xcrun", ["--sdk", "macosx", "swiftc", "-D", "REMOTE_DESKTOP_INPUT_DEVELOPMENT",

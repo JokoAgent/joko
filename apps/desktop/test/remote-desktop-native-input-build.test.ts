@@ -1,0 +1,71 @@
+import * as fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { resolveDesktopRemoteDesktopInputBinary } from "../src/remote-desktop-input.js";
+
+const development = vi.hoisted(() => ({ appPath: "", userData: "", compile: vi.fn() }));
+vi.mock("electron", () => ({ app: { isPackaged: false, getAppPath: () => development.appPath, getPath: () => development.userData }, screen: {} }));
+vi.mock("node:fs/promises", { spy: true });
+vi.mock("node:child_process", async importOriginal => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  return { ...original, execFile: Object.assign(vi.fn(), { [promisify.custom]: development.compile }) };
+});
+
+it("keeps the macOS development helper cache tied to the source bytes and executable compiled into it", async () => {
+  const actualFs = await vi.importActual<typeof fs>("node:fs/promises");
+  const root = await fs.mkdtemp(join(tmpdir(), "joko-input-helper-"));
+  development.appPath = join(root, "application");
+  development.userData = join(root, "user-data");
+  const sourceRoot = join(development.appPath, "native", "remote-desktop");
+  const main = join(sourceRoot, "macos-input.swift"), caller = join(sourceRoot, "macos-caller.swift");
+  const firstExecutable = "/Applications/Joko Source.app/Contents/MacOS/Joko";
+  const secondExecutable = "/Applications/Joko New.app/Contents/MacOS/Joko";
+  let executable = firstExecutable;
+  vi.stubGlobal("process", new Proxy(process, { get(target, property) {
+    if (property === "platform") return "darwin";
+    if (property === "execPath") return executable;
+    return Reflect.get(target, property);
+  } }));
+  const initialCaller = 'let caller = "REMOTE_DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE"';
+  const updatedCaller = "// Updated caller\n" + initialCaller;
+  const programs: string[] = [];
+  development.compile.mockImplementation(async (command: string, args: string[]) => {
+    expect(command).toBe("xcrun");
+    const staged = args.find(arg => arg.endsWith("main.swift"))!;
+    programs.push(await fs.readFile(staged, "utf8"));
+    await fs.writeFile(args[args.indexOf("-o") + 1]!, "fixture helper");
+  });
+  try {
+    await fs.mkdir(sourceRoot, { recursive: true });
+    await fs.writeFile(main, "// Original input");
+    await fs.writeFile(caller, initialCaller);
+    vi.mocked(fs.access).mockImplementationOnce(async (path, mode) => {
+      await fs.writeFile(main, "// Updated input");
+      await fs.writeFile(caller, updatedCaller);
+      await actualFs.access(path, mode);
+    });
+
+    const original = await resolveDesktopRemoteDesktopInputBinary();
+    const updated = await resolveDesktopRemoteDesktopInputBinary();
+    expect(updated).not.toBe(original);
+    executable = secondExecutable;
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).rejects.toThrow("REMOTE_DESKTOP_INPUT_NOT_PREPARED");
+    const relocated = await resolveDesktopRemoteDesktopInputBinary();
+    expect(relocated).not.toBe(updated);
+    executable = firstExecutable;
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).resolves.toBe(updated);
+    const firstIdentity = Buffer.from(firstExecutable).toString("base64");
+    const secondIdentity = Buffer.from(secondExecutable).toString("base64");
+    expect(programs).toEqual([
+      `let caller = "${firstIdentity}"\n// Original input`,
+      `// Updated caller\nlet caller = "${firstIdentity}"\n// Updated input`,
+      `// Updated caller\nlet caller = "${secondIdentity}"\n// Updated input`
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(fs.access).mockRestore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
