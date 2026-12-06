@@ -89,14 +89,16 @@ export async function buildSourceConsumers(checkout, destination, pnpm) {
     const browserLog = stderr.replace(/\r+\n/gu, '\n');
     const fixedArchiveUnavailable = /^Error: The fixed WASM build tool could not be fetched\.$/mu.test(browserLog)
       && /^[ \t]+at downloadFixedArchive \(file:\/\/\/[^\n]+\/packages\/iroh-wasm\/scripts\/toolchains\.mjs:\d+:\d+\)$/mu.test(browserLog);
-    const browserToolDownloadFailure = /^Error: Command failed: .+ build:browser-runtimes$/mu.test(browserLog)
+    const fixedLicenseUnavailable = /^Error: The fixed upstream license could not be read for [A-Za-z0-9_-]+@[A-Za-z0-9.+-]+$/mu.test(browserLog)
+      && /^[ \t]+at collectRustNotices \(file:\/\/\/[^\n]+\/packages\/iroh-wasm\/scripts\/notices\.mjs:\d+:\d+\)$/mu.test(browserLog);
+    const browserRuntimeDownloadFailure = /^Error: Command failed: .+ build:browser-runtimes$/mu.test(browserLog)
       && (/^\[TypeError: fetch failed\] \{\n[ \t]+\[cause\]: Error: read ECONNRESET$/mu.test(browserLog)
-        || responseBodyReset.test(browserLog) || fixedArchiveUnavailable);
-    if (!(rustToolchainDnsFailure || browserToolDownloadFailure)
+        || responseBodyReset.test(browserLog) || fixedArchiveUnavailable || fixedLicenseUnavailable);
+    if (!(rustToolchainDnsFailure || browserRuntimeDownloadFailure)
       || !(await readdir(destination).then(entries => entries.length === 0, () => false))) throw error;
     console.warn(rustToolchainDnsFailure
       ? 'The fixed Rust download could not resolve its official host. Retrying the same Linkspan build once.'
-      : 'A Linkspan browser build tool download did not complete. Retrying the same build once.');
+      : 'A Linkspan browser runtime download did not complete. Retrying the same build once.');
     await delay(1_000);
     await pnpm(args, checkout);
   }
