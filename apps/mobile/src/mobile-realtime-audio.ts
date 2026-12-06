@@ -179,19 +179,20 @@ async function startNativeAudio(
   onError: (error: Error) => void,
   signal: AbortSignal
 ): Promise<() => Promise<void>> {
-  let stopped = false;
+  let stopping: Promise<void> | undefined;
   let nextChunkIndex = 0;
   const subscriptions: EventSubscription[] = [];
-  const stop = async (): Promise<void> => {
-    if (stopped) return;
-    stopped = true;
-    subscriptions.splice(0).forEach((subscription) => subscription.remove());
-    await module.stop().catch(() => undefined);
+  const stop = (): Promise<void> => {
+    if (!stopping) {
+      subscriptions.splice(0).forEach((subscription) => subscription.remove());
+      stopping = Promise.resolve().then(() => module.stop()).catch(() => undefined);
+    }
+    return stopping;
   };
   const onAbort = (): void => { void stop(); };
   try {
     subscriptions.push(module.addListener("onAudioChunk", (event) => {
-      if (stopped || signal.aborted) return;
+      if (stopping || signal.aborted) return;
       try {
         if (event.sampleRate !== TARGET_SAMPLE_RATE || event.chunkIndex !== nextChunkIndex
           || !Number.isFinite(event.capturedAt) || event.capturedAt <= 0) {
@@ -206,7 +207,7 @@ async function startNativeAudio(
       }
     }));
     subscriptions.push(module.addListener("onAudioError", (event) => {
-      if (!stopped && !signal.aborted) onError(new Error(event.message || "Native voice capture failed."));
+      if (!stopping && !signal.aborted) onError(new Error(event.message || "Native voice capture failed."));
     }));
     signal.addEventListener("abort", onAbort, { once: true });
     await module.start({ sampleRate: TARGET_SAMPLE_RATE, bufferSize: NATIVE_BUFFER_SIZE });
