@@ -28,7 +28,19 @@ import kotlin.math.sqrt
 internal class JokoPartnerPcmPlayer(
   private val onLevel: (generation: Long, itemId: String, level: Double, playedMs: Double) -> Unit,
   private val onFinished: (generation: Long, itemId: String, playedMs: Double) -> Unit,
+  private val createTrack: (Int) -> PlaybackTrack = ::createAudioTrack,
+  private val elapsedRealtime: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
+  interface PlaybackTrack {
+    val isPlaying: Boolean
+    val playbackHeadPosition: Int
+    fun play()
+    fun pause()
+    fun flush()
+    fun release()
+    fun write(pcm: ByteArray, offset: Int, size: Int): Int
+  }
+
   private data class PlaybackChunk(
     val generation: Long,
     val itemId: String,
@@ -39,7 +51,7 @@ internal class JokoPartnerPcmPlayer(
 
   private data class PlaybackItem(val id: String, val start: Long, var end: Long, var done: Boolean = false)
 
-  private class PlaybackOutput(val track: AudioTrack, val sampleRate: Int) {
+  private class PlaybackOutput(val track: PlaybackTrack, val sampleRate: Int) {
     val queue = LinkedBlockingQueue<PlaybackChunk>(256)
     val items = ArrayDeque<PlaybackItem>()
     var writtenFrames = 0L
@@ -58,7 +70,7 @@ internal class JokoPartnerPcmPlayer(
   fun start(sampleRate: Int) {
     stop()
     val rate = sampleRate.coerceIn(8_000, 48_000)
-    val next = PlaybackOutput(createAudioTrack(rate), rate)
+    val next = PlaybackOutput(createTrack(rate), rate)
     next.writer = Thread({ runWriterLoop(next) }, "joko-partner-audio-playback")
     synchronized(lock) {
       output = next
@@ -80,7 +92,7 @@ internal class JokoPartnerPcmPlayer(
     var playedMs = 0.0
     if (active != null) {
       runCatching {
-        if (active.track.playState == AudioTrack.PLAYSTATE_PLAYING) active.track.pause()
+        if (active.track.isPlaying) active.track.pause()
       }
       val head = playbackHead(active)
       val item = active.items.firstOrNull { head >= it.start && head < it.end }
@@ -197,8 +209,8 @@ internal class JokoPartnerPcmPlayer(
         if (output !== active || chunk.generation != generation) return
         val track = active.track
         val count = runCatching {
-          if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
-          track.write(pcm, offset, min(size - offset, active.sampleRate / 50 * 2), AudioTrack.WRITE_NON_BLOCKING)
+          if (!track.isPlaying) track.play()
+          track.write(pcm, offset, min(size - offset, active.sampleRate / 50 * 2))
         }.getOrDefault(AudioTrack.ERROR_INVALID_OPERATION)
         if (count > 0) {
           active.writtenFrames += count / 2
@@ -206,7 +218,7 @@ internal class JokoPartnerPcmPlayer(
         }
         val head = playbackHead(active)
         retirePlayedItems(active, head)
-        val now = SystemClock.elapsedRealtime()
+        val now = elapsedRealtime()
         if (count > 0 && offset == 0 && now - active.lastLevelEmitMs >= 50L) {
           active.lastLevelEmitMs = now
           val played = (head - item.start).coerceIn(0L, item.end - item.start)
@@ -238,32 +250,6 @@ internal class JokoPartnerPcmPlayer(
       active.items.removeFirst()
       if (item.done) onFinished(generation, item.id, active.milliseconds(item.end - item.start))
     }
-  }
-
-  private fun createAudioTrack(sampleRate: Int): AudioTrack {
-    val minBuf = AudioTrack.getMinBufferSize(
-      sampleRate,
-      AudioFormat.CHANNEL_OUT_MONO,
-      AudioFormat.ENCODING_PCM_16BIT,
-    ).coerceAtLeast(sampleRate / 10 * 2)
-    val attrs = AudioAttributes.Builder()
-      .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-      .build()
-    val format = AudioFormat.Builder()
-      .setSampleRate(sampleRate)
-      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-      .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-      .build()
-    val builder = AudioTrack.Builder()
-      .setAudioAttributes(attrs)
-      .setAudioFormat(format)
-      .setTransferMode(AudioTrack.MODE_STREAM)
-      .setBufferSizeInBytes(max(minBuf, sampleRate / 10 * 2))
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-    }
-    return builder.build()
   }
 
   private fun resampleIfNeeded(pcm: ByteArray, srcRate: Int, dstRate: Int): ByteArray {
@@ -340,5 +326,41 @@ internal class JokoPartnerPcmPlayer(
       val env = cueGain(t, attack, decayAt, duration, volume, bodyVolume)
       out[idx] = (out[idx] + (sin(phase) * env).toFloat()).coerceIn(-1f, 1f)
     }
+  }
+}
+
+private fun createAudioTrack(sampleRate: Int): JokoPartnerPcmPlayer.PlaybackTrack {
+  val minBuf = AudioTrack.getMinBufferSize(
+    sampleRate,
+    AudioFormat.CHANNEL_OUT_MONO,
+    AudioFormat.ENCODING_PCM_16BIT,
+  ).coerceAtLeast(sampleRate / 10 * 2)
+  val attrs = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+  val format = AudioFormat.Builder()
+    .setSampleRate(sampleRate)
+    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+    .build()
+  val builder = AudioTrack.Builder()
+    .setAudioAttributes(attrs)
+    .setAudioFormat(format)
+    .setTransferMode(AudioTrack.MODE_STREAM)
+    .setBufferSizeInBytes(max(minBuf, sampleRate / 10 * 2))
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+  }
+  val track = builder.build()
+  return object : JokoPartnerPcmPlayer.PlaybackTrack {
+    override val isPlaying: Boolean get() = track.playState == AudioTrack.PLAYSTATE_PLAYING
+    override val playbackHeadPosition: Int get() = track.playbackHeadPosition
+    override fun play() = track.play()
+    override fun pause() = track.pause()
+    override fun flush() = track.flush()
+    override fun release() = track.release()
+    override fun write(pcm: ByteArray, offset: Int, size: Int): Int =
+      track.write(pcm, offset, size, AudioTrack.WRITE_NON_BLOCKING)
   }
 }
