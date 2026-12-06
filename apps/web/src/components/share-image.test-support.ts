@@ -46,9 +46,4 @@ export function pngBlob(): Blob {
   return new Blob([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1])], { type: "image/png" });
 }
 
-export function deferredShareValue<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: Error) => void;
-  const promise = new Promise<T>((accept, decline) => { resolve = accept; reject = decline; });
-  return { promise, resolve, reject };
-}
+export { deferred as deferredShareValue } from "../deferred.test-support.js";

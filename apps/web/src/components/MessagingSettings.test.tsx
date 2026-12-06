@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import { translate } from "../i18n.js";
 import {
   emptySnapshot,
@@ -890,7 +891,7 @@ describe("Messaging settings", () => {
   });
 
   it.each(["verification", "retry"])("aborts the current WeChat %s request when its dialog unmounts", async action => {
-    const pending = Promise.withResolvers<WeChatAuthorizationAttemptView>();
+    const pending = deferred<WeChatAuthorizationAttemptView>();
     const initial = wechatAttempt({ status: action === "verification" ? "verificationRequired" : "expired" });
     const begin = vi.fn<AppController["beginWeChatAuthorization"]>().mockResolvedValueOnce(initial).mockReturnValue(pending.promise);
     const submit = vi.fn<AppController["submitWeChatVerificationCode"]>().mockReturnValue(pending.promise);

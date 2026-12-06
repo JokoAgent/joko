@@ -1,4 +1,5 @@
 import { unicodeCorpus } from "./i18n/test-corpus.js";
+import { deferred } from "./deferred.test-support.js";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
@@ -79,8 +80,8 @@ describe("formal Workspace Files gateway", () => {
 
   it.each([true, false])("projects committed workspace trust after an unrelated event overtakes the owner's refreshed catalog (trusted=%s)", async trusted => {
     let serverTrusted = !trusted, sequence = 1n, catalogs = 0;
-    const listingStarted = Promise.withResolvers<void>(), finishListing = Promise.withResolvers<void>();
-    const sendEvent = Promise.withResolvers<void>(), finishStream = Promise.withResolvers<void>();
+    const listingStarted = deferred<void>(), finishListing = deferred<void>();
+    const sendEvent = deferred<void>(), finishStream = deferred<void>();
     const writes: boolean[] = [];
     const shown: { cursor: bigint; trusted: boolean | undefined }[] = [];
     const transport = transportFor(async (method, input) => {
