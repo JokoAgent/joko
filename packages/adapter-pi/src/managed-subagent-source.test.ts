@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, realpathSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -367,6 +367,31 @@ describe("managed Pi subagent extension", () => {
     expect(MANAGED_SUBAGENT_SOFT_LIMIT_ENV).toBe("JOKO_PI_WORKER_SOFT_LIMIT");
     expect(MANAGED_SUBAGENT_HARD_LIMIT_ENV).toBe("JOKO_PI_WORKER_HARD_LIMIT");
     expect(MANAGED_SUBAGENT_IDLE_RELEASE_ENV).toBe("JOKO_PI_WORKER_IDLE_RELEASE_MINUTES");
+  });
+
+  it.each([
+    { stage: "before queueing", queued: false, runnerPid: undefined },
+    { stage: "after queueing before spawn", queued: true, runnerPid: undefined },
+    { stage: "after runner startup", queued: true, runnerPid: 12345 }
+  ])("matches Pi child home cleanup to runner ownership on launch failure ($stage)", async ({ queued, runnerPid }) => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-launch-failure-"));
+    const run = join(root, "run"), home = join(root, "child-home"), status = join(run, "status.json");
+    try {
+      await mkdir(run); await mkdir(home);
+      await writeFile(join(home, "models.json"), "{}");
+      if (queued) await writeFile(status, JSON.stringify({ state: "queued", taskId: "original" }));
+      const cleanup = MANAGED_SUBAGENT_SOURCE.slice(MANAGED_SUBAGENT_SOURCE.indexOf("function cleanupHome("), MANAGED_SUBAGENT_SOURCE.indexOf("function extensionPaths("));
+      const failure = MANAGED_SUBAGENT_SOURCE.slice(MANAGED_SUBAGENT_SOURCE.indexOf("function recordDurableLaunchFailure("), MANAGED_SUBAGENT_SOURCE.indexOf("async function queueDurableControl("));
+      const locals = { join, rmSync, liveHomes: new Set<string>(), MAX_DURABLE_JSON_BYTES: 4096,
+        readPrivateJson: (path: string) => JSON.parse(readFileSync(path, "utf8")),
+        atomicWritePrivateJson: (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value)),
+        clampText: (text: string, limit: number) => text.slice(0, limit), redact: (text: string) => text };
+      const record = Function(...Object.keys(locals), cleanup + failure + "\nreturn recordDurableLaunchFailure;")(...Object.values(locals));
+      record(run, home, runnerPid, new Error("Launch interrupted"));
+      expect(existsSync(home)).toBe(runnerPid !== undefined);
+      expect(existsSync(run)).toBe(queued);
+      if (queued) expect(JSON.parse(await readFile(status, "utf8"))).toMatchObject({ taskId: "original", state: "failed" });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("separates durable background ownership from foreground shutdown cleanup", () => {
