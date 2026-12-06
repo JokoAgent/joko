@@ -755,6 +755,11 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
 
     await callTool("schedule_create", { name: "Bound interval", prompt: "Scheduled work", intervalMs: 3_600_000,
       targetSessionId: sessionId, enabled: false });
+    const { catalog } = await clients.tool.getRuntimeToolCatalog({ sessionId });
+    const createScheduleTool = catalog?.tools.find(tool => tool.name === "schedule_create");
+    expect(createScheduleTool?.inputSchema?.fields).toEqual(expect.arrayContaining([
+      expect.objectContaining({ fieldPath: "dedicatedSession.useWorktree" })
+    ]));
     const [schedule] = store.listSchedules();
     expect(schedule).toMatchObject({ targetId, kind: "interval", expression: "3600000", sessionMode: "bound", sessionId });
     const id = schedule!.id;

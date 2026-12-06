@@ -361,6 +361,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/tool-catalog.test.ts
           pnpm --filter @joko/orchestrator exec vitest run src/scheduler-worktree.test.ts src/scheduler-tool-provider.test.ts src/schedule-hook-connect-service.test.ts src/schedule-pre-run-hook.test.ts
           pnpm --filter @joko/e2e exec vitest run src/real-pi-system.e2e.test.ts -t 'preserves omitted, explicit and null Schedule patches'
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions

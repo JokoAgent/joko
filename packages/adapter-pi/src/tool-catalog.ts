@@ -318,13 +318,15 @@ function directSchemaFieldType(schema: Readonly<Record<string, unknown>>): Dynam
   if (value === "string" || value === "number" || value === "integer" || value === "boolean" || value === "object" || value === "array") {
     return value;
   }
-  // JSON Schema permits a scalar const without a redundant type. Keep the
-  // invocation schema intact; this only supplies the display projection.
+  // Scalar literals and string enums can declare their values without type.
+  // Only infer a display type. The original schema still governs invocation.
   if (value === undefined) {
     const literal = schema["const"];
     if (typeof literal === "string") return "string";
     if (typeof literal === "boolean") return "boolean";
     if (typeof literal === "number" && Number.isFinite(literal)) return Number.isInteger(literal) ? "integer" : "number";
+    const choices = schema["enum"];
+    if (Array.isArray(choices) && choices.length > 0 && choices.every(choice => typeof choice === "string")) return "string";
   }
   return undefined;
 }
