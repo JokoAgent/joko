@@ -8,7 +8,7 @@ import { AnswerDesktopExtensionFormRequestSchema, ExtensionCardService, encodeEx
 import { create } from "@bufbuild/protobuf";
 import { ExtensionFormHost } from "../extension-form-host.js";
 import { ConnectionManager } from "../connection-manager.js";
-import { CredentialVault } from "../credential-vault.js";
+import { CredentialVault, type EncryptedCredential } from "../credential-vault.js";
 import { ExtensionMainViewManager } from "../extension-main-view-manager.js";
 import type { ExtensionCatalogDescriptor } from "../extension-catalog.js";
 import type { PiInstalledPackageLease, PiResourceDescriptor } from "../resource-manager.js";
@@ -35,7 +35,7 @@ it("allows the bounded image envelope only for plugin task and target sends", ()
   expect(() => validateExtensionRuntimeRequest({ type: "targets-request", kind: "resolve", attachments })).toThrow();
   expect(() => validateExtensionRuntimeRequest({ type: "card-update", kind: "send", attachments })).toThrow();
 });
-browserIt("runs inspected tools in Chromium, preserves mail edits through sending and revokes a disabled source", async () => {
+browserIt("runs inspected tools in Chromium, compacts settled mail by count and bytes, preserves edits through sending and revokes a disabled source", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-card-runtime-")), store = new OperationalStore(join(root, "store.db"));
   const vault = await CredentialVault.open(join(root, "vault.key"));
   store.upsertBackend({ id: "runtime", displayName: "Runtime", version: "test", health: "healthy", adapterKind: "fixture", instanceGeneration: 0,
@@ -364,7 +364,38 @@ browserIt("runs inspected tools in Chromium, preserves mail edits through sendin
     expect(originalOpens).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ extensionId: id, sessionId: "other-task", focus: true }));
     expect(otherOpens).not.toHaveBeenCalled();
     stopSource(); stopOther();
+    const activeMail = { account: "account-one", draftId: "still-editing", state: "draft", fingerprint: "saved-edit" };
+    const pendingMail = { account: "account-one", draftId: "awaiting-confirmation", state: "pending", fingerprint: "original-send" };
+    const archive = Array.from({ length: 300 }, (_, settledAt) => {
+      const draftId = `archived-${settledAt}`;
+      return [draftId, { account: "account-one", draftId, state: settledAt % 2 ? "sent" : "deleted", settledAt }] as const;
+    });
+    const seedMail = (records: typeof archive, nearByteLimit: boolean) => {
+      const data = { mailDraftCards: { ...Object.fromEntries(records), editing: activeMail, uncertain: pendingMail }, folder: "" };
+      if (nearByteLimit) {
+        const remaining = 64 * 1024 - Buffer.byteLength(JSON.stringify(data));
+        data.folder = "档".repeat(Math.floor(remaining / Buffer.byteLength("档")));
+      }
+      store.setSetting("service", "extension-runtime-kv", id, vault.seal(JSON.stringify({ version: 1, data }), id));
+      return data.folder;
+    };
+    const readMailData = () => {
+      const sealed = store.findSetting<EncryptedCredential>("service", "extension-runtime-kv", id)!.value;
+      return (JSON.parse(vault.open(sealed, id)) as { data: { mailDraftCards: Record<string, { state: string }>; folder: string } }).data;
+    };
+    seedMail(archive, false);
+    expect((await provider.callTool("mail", {}, undefined, context)).isError).toBe(false);
+    const compacted = readMailData().mailDraftCards;
+    expect(Object.keys(compacted).filter(key => key.startsWith("archived-")).sort())
+      .toEqual(archive.slice(-40).map(([key]) => key).sort());
+    expect(compacted).toMatchObject({ editing: activeMail, uncertain: pendingMail });
+    const folder = seedMail(archive.slice(-12), true);
     const shown = await provider.callTool("mail", {}, undefined, context); expect(shown.isError).toBe(false);
+    const bounded = readMailData();
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(64 * 1024);
+    expect(bounded.folder).toBe(folder);
+    expect(bounded.mailDraftCards).toMatchObject({ editing: activeMail, uncertain: pendingMail, "archived-299": { state: "sent" } });
+    expect(bounded.mailDraftCards["archived-288"]).toBeUndefined();
     const mailId = shown.structuredContent?.joko_card_id as string;
     let draft = readMailCard(manager.get("task", mailId).card.html)!; expect(draft.state).toBe("draft");
     const fields = Object.fromEntries(draft.fields.map(field => [field.name, field.value]));
