@@ -594,18 +594,26 @@ const workspaceMarkdownFormattingKeymap = Prec.high(keymap.of([
 // Conceal/reveal can reflow a Markdown line between clicks. Reuse the first
 // click's document coordinate so double/triple click and drag keep targeting
 // the character the user actually aimed at.
-const lastWorkspaceMarkdownPrimaryClickPosition = new WeakMap<EditorView, number>();
-
-const workspaceMarkdownMouseSelection = EditorView.domEventHandlers({
+const workspaceMarkdownMouseSelection = ViewPlugin.fromClass(class {
+  lastClick?: number;
+  cancelDrag?: () => void;
+  update(update: ViewUpdate): void {
+    if (update.docChanged) { this.cancelDrag?.(); this.lastClick = undefined; }
+  }
+  destroy(): void { this.cancelDrag?.(); }
+}, { eventHandlers: {
   mousedown(event, view) {
     if (event.button !== 0 || event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return false;
-    const target = event.target instanceof Element ? event.target : null;
-    if (target !== null && target.closest(".cm-md-table-widget, .cm-md-image-widget, .cm-md-mermaid-widget") !== null) return false;
+    this.cancelDrag?.();
+    const document = view.dom.ownerDocument;
+    const owner = document.defaultView;
+    const target = event.target as Element | null;
+    if (target?.nodeType === 1 && target.closest(".cm-md-table-widget, .cm-md-image-widget, .cm-md-mermaid-widget") !== null) return false;
     const coordinatePosition = view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
     if (coordinatePosition === null) return false;
-    const stored = event.detail >= 2 ? lastWorkspaceMarkdownPrimaryClickPosition.get(view) : undefined;
+    const stored = event.detail >= 2 ? this.lastClick : undefined;
     const position = stored === undefined ? coordinatePosition : Math.min(stored, view.state.doc.length);
-    if (event.detail === 1) lastWorkspaceMarkdownPrimaryClickPosition.set(view, coordinatePosition);
+    if (event.detail === 1) this.lastClick = coordinatePosition;
     if (event.detail === 2) {
       event.preventDefault();
       view.focus();
@@ -629,6 +637,9 @@ const workspaceMarkdownMouseSelection = EditorView.domEventHandlers({
     const cleanup = (): void => {
       document.removeEventListener("mousemove", onMouseMove, true);
       document.removeEventListener("mouseup", onMouseUp, true);
+      document.removeEventListener("pointercancel", cleanup, true);
+      owner?.removeEventListener("blur", cleanup);
+      this.cancelDrag = undefined;
     };
     const onMouseMove = (moveEvent: MouseEvent): void => {
       const moved = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
@@ -645,9 +656,12 @@ const workspaceMarkdownMouseSelection = EditorView.domEventHandlers({
     };
     document.addEventListener("mousemove", onMouseMove, true);
     document.addEventListener("mouseup", onMouseUp, true);
+    document.addEventListener("pointercancel", cleanup, true);
+    owner?.addEventListener("blur", cleanup);
+    this.cancelDrag = cleanup;
     return true;
   }
-});
+} });
 
 function findWorkspaceMarkdownVisibleWordAt(view: EditorView, position: number): { readonly from: number; readonly to: number } {
   const line = view.state.doc.lineAt(position);

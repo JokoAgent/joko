@@ -1253,7 +1253,7 @@ jobs:
       - name: Verify native editor themes, reduced motion and buffered realtime playback
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkspaceTextEditor.search.test.tsx src/components/PinnedPlanPanel.test.tsx src/components/DesktopVoiceConversation.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkspaceTextEditor.search.test.tsx src/components/workspace-markdown-live-preview.drag.test.ts src/components/PinnedPlanPanel.test.tsx src/components/DesktopVoiceConversation.test.tsx
 
       - name: Check history navigation, new task preparation, workspace files, artifact ownership and Browser transfers
         id: browser_owners
