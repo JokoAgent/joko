@@ -243,7 +243,7 @@ jobs:
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           test -f "$JOKO_MOUNTED_WEB_DIR/index.html" || pnpm --filter @joko/web build
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-cards/runtime.test.ts src/extension-cards/service.test.ts src/extension-catalog.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-cards/runtime.test.ts src/extension-cards/service.test.ts src/extension-cards/node-workers.test.ts src/extension-catalog.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/extension-library-mounted-browser.e2e.test.ts -t 'delivers an installed plugin form'
       - name: Verify the original task deletion receipt and staged files after a browser restart
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}

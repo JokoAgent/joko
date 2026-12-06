@@ -142,17 +142,21 @@ export class ExtensionNodeWorkers {
     let directory: string | undefined;
     let installed: Awaited<ReturnType<PiResourceManager["acquireInstalledPackage"]>> | undefined;
     const finish = async () => {
-      await transport?.forceClose();
-      transport = undefined;
-      const released = await Promise.allSettled([
-        ...[...files].map(async ([name, file]) => { file.release(); files.delete(name); }),
+      const [packageRelease, processExit] = await Promise.allSettled([
         (async () => { await installed?.release(); installed = undefined; })(),
+        (async () => { await transport?.forceClose(); transport = undefined; })()
+      ]);
+      // The worker has access to its copied package and leased downloads until it exits.
+      const local = processExit.status === "rejected" ? [] : await Promise.allSettled([
+        ...[...files].map(async ([name, file]) => { file.release(); files.delete(name); }),
         (async () => {
           if (directory !== undefined) await rm(directory, { recursive: true, force: true, maxRetries: 3 });
           directory = undefined;
         })()
       ]);
-      if (released.some(result => result.status === "rejected")) throw new Error("Extension worker resources still need cleanup.");
+      if (packageRelease.status === "rejected" || processExit.status === "rejected" || local.some(result => result.status === "rejected")) {
+        throw new Error("Extension worker resources still need cleanup.");
+      }
     };
     try {
       const workers = await this.prepare();
