@@ -259,6 +259,8 @@ export function buildMobilePdfViewerHtml({
       var expectedChunk = 0;
       var received = 0;
       var disposed = false;
+      var listeners = new window.AbortController();
+      var listenerOptions = { signal: listeners.signal };
       var loadingTask = null;
       var pdfDocument = null;
       var textSelectionAllowed = false;
@@ -690,7 +692,7 @@ export function buildMobilePdfViewerHtml({
           event.preventDefault();
         } else if (fingers.length === 1) tap = { x: a.clientX, y: a.clientY, time: Date.now() };
         else cancelGesture();
-      }, { passive: false });
+      }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchmove', function (event) {
         var a = event.touches[0], b = event.touches[1];
         if (pinch && event.touches.length === 2) {
@@ -700,7 +702,7 @@ export function buildMobilePdfViewerHtml({
           pinch.anchor.section.style.transform = 'translate(' + (pinch.x - pinch.anchor.x) + 'px,' +
             (pinch.y - pinch.anchor.y) + 'px) scale(' + pinch.ratio + ')';
         } else if (tap && a && Math.hypot(a.clientX - tap.x, a.clientY - tap.y) > 10) tap = null;
-      }, { passive: false });
+      }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchend', function (event) {
         if (pinch && event.touches.length < 2) {
           var completed = pinch; cancelGesture();
@@ -716,8 +718,8 @@ export function buildMobilePdfViewerHtml({
           Math.hypot(point.x - previousTap.x, point.y - previousTap.y) < 30) {
           event.preventDefault(); previousTap = null; zoomAt(anchor, anchor.scale * 2, !fit, point.x, point.y);
         } else previousTap = { number: anchor.number, time: end, x: point.x, y: point.y };
-      }, { passive: false });
-      pages.addEventListener('touchcancel', cancelGesture);
+      }, { passive: false, signal: listeners.signal });
+      pages.addEventListener('touchcancel', cancelGesture, listenerOptions);
       async function openDocument(data) {
         loadingTask = window.pdfjsLib.getDocument({ data: data, cMapUrl: 'embedded-cmaps/', cMapPacked: true,
           standardFontDataUrl: 'embedded-fonts/', BinaryDataFactory: EmbeddedBinaryDataFactory,
@@ -730,8 +732,9 @@ export function buildMobilePdfViewerHtml({
           document.getElementById('password-hint').textContent = reason === 2 ? labels.incorrectPassword : '';
           passwordForm.hidden = false; emit('password', null); passwordText.focus();
         };
-        pdfDocument = await loadingTask.promise;
+        var opened = await loadingTask.promise;
         if (disposed) return;
+        pdfDocument = opened;
         pageCount = pdfDocument.numPages;
         if (!Number.isSafeInteger(pageCount) || pageCount < 1 || pageCount > MAX_PAGES) throw new Error('The PDF page count exceeds the mobile preview budget.');
         try {
@@ -748,7 +751,7 @@ export function buildMobilePdfViewerHtml({
         currentPage = Math.min(${initialPosition.page}, pageCount);
         pages.replaceChildren(fragment);
         pageAreaWidth = pages.clientWidth;
-        window.addEventListener('resize', refitOnResize);
+        window.addEventListener('resize', refitOnResize, listenerOptions);
         if (currentPage > 1) document.getElementById('page-' + String(currentPage))?.scrollIntoView({ block: 'start' });
         emit('document', null);
         if (typeof IntersectionObserver === 'function') {
@@ -767,12 +770,12 @@ export function buildMobilePdfViewerHtml({
       }
       async function dispose() {
         if (disposed) return; disposed = true; bytes = null; resourceCache = Object.create(null);
-        window.removeEventListener('resize', refitOnResize);
+        listeners.abort();
         passwordReply = null; passwordText.value = ''; passwordForm.hidden = true; closeFind(); cancelGesture();
         if (observer) observer.disconnect(); observer = null; renderTasks.forEach(cancelPageRender); renderTasks.clear();
         if (textLayerResizer) textLayerResizer.disconnect();
         document.querySelectorAll('.page-content').forEach(removePageContent);
-        rendered.forEach(function (drawing) { drawing.release(); }); rendered.clear();
+        rendered.forEach(function (drawing) { drawing.release(); }); rendered.clear(); resident = []; seen.clear();
         try { if (loadingTask) await loadingTask.destroy(); else if (pdfDocument) await pdfDocument.destroy(); } catch (_) {}
         loadingTask = null; pdfDocument = null; pages.replaceChildren();
       }
@@ -811,8 +814,8 @@ export function buildMobilePdfViewerHtml({
         } catch (error) { emit('error', error); }
       }
 
-      window.addEventListener('message', handleCommand); document.addEventListener('message', handleCommand);
-      pages.addEventListener('scroll', function () { renderVisiblePages(); updateCurrentPage(); }, { passive: true });
+      window.addEventListener('message', handleCommand, listenerOptions); document.addEventListener('message', handleCommand, listenerOptions);
+      pages.addEventListener('scroll', function () { renderVisiblePages(); updateCurrentPage(); }, { passive: true, signal: listeners.signal });
       function cancelFind() {
         findGeneration++;
         if (findReader) { void findReader.cancel().catch(function () {}); findReader = null; }
@@ -861,8 +864,8 @@ export function buildMobilePdfViewerHtml({
           document.getElementById('page-' + first).scrollIntoView({ block: 'start' }); emit(currentState, null);
         }
       }
-      document.getElementById('find-close').addEventListener('click', closeFind);
-      findText.addEventListener('input', cancelFind);
+      document.getElementById('find-close').addEventListener('click', closeFind, listenerOptions);
+      findText.addEventListener('input', cancelFind, listenerOptions);
       findForm.addEventListener('submit', function (event) {
         event.preventDefault();
         if (disposed || findForm.hidden || !textSelectionAllowed) return;
@@ -872,13 +875,13 @@ export function buildMobilePdfViewerHtml({
         if (query) void findPages(query, generation, ++linkRequest).catch(function () {
           if (generation === findGeneration) findResult.textContent = labels.error;
         });
-      });
+      }, listenerOptions);
       passwordForm.addEventListener('submit', function (event) {
         event.preventDefault();
         if (disposed || !passwordReply) return;
         var reply = passwordReply, value = passwordText.value;
         passwordReply = null; passwordText.value = ''; passwordText.blur(); passwordForm.hidden = true; reply(value);
-      });
+      }, listenerOptions);
       if (!window.pdfjsLib || !window.pdfjsWorker || !window.ReactNativeWebView) { emit('error', 'The offline PDF runtime is unavailable.'); return; }
       emit('ready', null);
     })();
