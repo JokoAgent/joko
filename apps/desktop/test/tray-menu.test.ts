@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  resolveDesktopRemoteDesktopTrayFailureLabels,
   resolveDesktopRemoteDesktopTrayLabels,
   resolveDesktopTrayMenuLabels
 } from "../src/i18n/tray-menu.js";
+import { desktopCloseToTrayFailureLabels } from "../src/i18n/window-lifecycle.js";
 import { TRAY_MENU_CASES } from "./i18n/menu-corpus.js";
 
 import {
@@ -99,6 +101,22 @@ describe("Desktop tray menu", () => {
       viewing: "远程桌面：正在查看",
       controlling: "远程桌面：正在控制",
       disconnect: "断开远程桌面"
+    });
+  });
+
+  it("uses the application language for both native tray failure dialogs", () => {
+    expect(desktopCloseToTrayFailureLabels("zh-CN")).toEqual({
+      title: "Joko 无法收起到托盘", message: "系统托盘图标不可用。",
+      detail: "窗口将保持打开，你可以继续访问 Joko 和本地服务。", buttons: ["确定"]
+    });
+    expect(resolveDesktopRemoteDesktopTrayFailureLabels("zh-CN")).toEqual({
+      title: "远程桌面", message: "Joko 无法更新远程桌面设置。", buttons: ["确定"]
+    });
+    expect(desktopCloseToTrayFailureLabels("en-US")).toMatchObject({
+      title: "Joko could not close to the tray", buttons: ["OK"]
+    });
+    expect(resolveDesktopRemoteDesktopTrayFailureLabels("en-US")).toMatchObject({
+      title: "Remote Desktop", buttons: ["OK"]
     });
   });
 

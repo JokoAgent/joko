@@ -102,9 +102,11 @@ packagedIt("keeps the native window controls clickable and restores project regi
   timeout: 150_000
 }, async () => {
   fixture = await OrchestratorE2eFixture.start();
-  const { application, profilePath } = await launchSettingsDesktop();
+  const { application, profilePath } = await launchSettingsDesktop(undefined, "http://127.0.0.1:9");
   const main = await application.firstWindow({ timeout: 60_000 });
   main.setDefaultTimeout(30_000);
+  expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
+  await main.waitForURL(url => url.protocol === "joko:" && url.hostname === "app");
   const captureDirectory = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "joko-web-evidence", "packaged-desktop", "appearance");
   await pairSettingsDesktop(main, fixture);
   const card = main.locator(".projects-page .project-card").first();
@@ -858,7 +860,7 @@ windowsPackagedIt("uses the original native CONNECT host after a real file draft
   }
 });
 
-async function launchSettingsDesktop(existingProfile?: string): Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
+async function launchSettingsDesktop(existingProfile?: string, developmentUrl?: string): Promise<{ readonly application: ElectronApplication; readonly profilePath: string; readonly startupReceipt: string }> {
   const executablePath = resolve(process.env.JOKO_PACKAGED_DESKTOP_EXECUTABLE!);
   const profilePath = existingProfile ?? await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
   profileDirectory = profilePath;
@@ -868,6 +870,7 @@ async function launchSettingsDesktop(existingProfile?: string): Promise<{ readon
     args: process.platform === "linux" && process.env.JOKO_DESKTOP_SMOKE_NO_SANDBOX === "1" ? ["--no-sandbox"] : [],
     env: {
       ...process.env,
+      ...(developmentUrl === undefined ? {} : { JOKO_WEB_DEV_URL: developmentUrl }),
       JOKO_DESKTOP_MANAGED_ORCHESTRATOR: "0",
       JOKO_DESKTOP_PACKAGED_SMOKE: "1",
       JOKO_DESKTOP_SMOKE_SCOPE: "external",
