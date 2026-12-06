@@ -315,7 +315,7 @@ export class PartnerSkillsManager {
     } finally {
       try { if (prepared) await this.resources.discardPreparedMutation(prepared); }
       finally {
-        try { if (draft !== undefined) await rm(draft, { recursive: true, force: true, maxRetries: 3 }); }
+        try { await this.#cleanWorkingDirectory(draft); }
         finally { mutationLease.release(); }
       }
     }
@@ -352,9 +352,20 @@ export class PartnerSkillsManager {
     } finally {
       try { if (prepared) await this.resources.discardPreparedMutation(prepared); }
       finally {
-        try { if (recovery !== undefined) await rm(recovery, { recursive: true, force: true, maxRetries: 3 }); }
+        try { await this.#cleanWorkingDirectory(recovery); }
         finally { mutationLease.release(); }
       }
+    }
+  }
+
+  async #cleanWorkingDirectory(directory: string | undefined): Promise<void> {
+    if (directory === undefined) return;
+    try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+    catch {
+      try {
+        this.store.appendDiagnostic({ severity: "warning", component: "partner-skills", code: "PARTNER_SKILL_WORKING_DIRECTORY_CLEANUP",
+          message: "A private Skill working directory could not be retired.", details: {} });
+      } catch { /* Reporting cleanup must preserve the original operation outcome. */ }
     }
   }
   caller(context: BridgeToolCallContext, signal?: AbortSignal) {

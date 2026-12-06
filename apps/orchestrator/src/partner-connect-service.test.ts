@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdir, mkdtemp, readFile, readdir, lstat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, lstat, rm, writeFile } from "node:fs/promises";
 
 import { create } from "@bufbuild/protobuf";
 import { createClient, Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
@@ -574,7 +574,19 @@ describe("PartnerService", () => {
       throw new Error("Fixture recovery directory unavailable.");
     });
     await expect(next.remove(removal)).rejects.toThrow("Fixture recovery directory unavailable");
-    await next.remove(removal);
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const failedCleanup = vi.fn();
+    await vi.mocked(rm).withImplementation(async (path, options) => {
+      await fs.rm(path, options);
+      if (typeof path === "string" && /joko-skill-recovery-[^/\\]+$/u.test(path)) {
+        failedCleanup();
+        throw new Error("Fixture cleanup confirmation unavailable.");
+      }
+    }, () => next.remove(removal));
+    expect(failedCleanup).toHaveBeenCalledOnce();
+    expect(f.operationalStore.listDiagnostics({ component: "partner-skills" })).toEqual([
+      expect.objectContaining({ code: "PARTNER_SKILL_WORKING_DIRECTORY_CLEANUP", details: {} })
+    ]);
     expect((await next.list(partner.id)).total).toBe(0); await expect(lstat(join(root, ".agents", "skills", "report"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await new PartnerSkillsToolProvider(next).callTool("save_partner_skill", { name: "Report", description: "New incarnation", body: "New content." }, undefined, caller)).isError).toBe(false);
   });
