@@ -411,8 +411,9 @@ it("moves the same paired Worker to the execution owner's selected model compute
     expect(store.getBackend("pi").descriptor.instanceGeneration).toBeGreaterThan(restoredWorker.open.project.backendGeneration);
     recoveredOwner.assertExecution(restoredWorker);
     phase = "dispatch the original Worker's assignment and read its result";
+    const assignment = "Read this project's proof.txt and the original Lead, then report.";
     const send = create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: "move-input", command: { case: "update", value: {
-      workerId: worker.workerId, expectedRevision: worker.revision, action: { case: "send", value: "Read this project's proof.txt and the original Lead, then report." }
+      workerId: worker.workerId, expectedRevision: worker.revision, action: { case: "send", value: assignment }
     } } });
     expect((await api.managePairedWorker(send)).worker).toMatchObject({ workerId: worker.workerId, sessionId });
     const dispatched = (await waitFor(async () => (await api.getCollaborationGoal({ goalId: goal.goalId, viewerSessionId: leadId })).tree?.pairedWorkers[0],
@@ -442,6 +443,23 @@ it("moves the same paired Worker to the execution owner's selected model compute
     expect((await api.managePairedWorker(open)).worker?.openedProfile).toEqual(worker.openedProfile);
     expect(store.listQueueItems({ sessionId })).toHaveLength(1); expect(await modelNode.count()).toBe(requests);
     expect((await modelNode.owner.clients.session.listSessions({})).sessions.some(row => row.sessionId === sessionId)).toBe(false);
+    phase = "read the settled assignment while the relocated model computer is offline";
+    const origin = { workerId: worker.workerId, sessionId, goalId: goal.goalId, leadSessionId: leadId,
+      executionServerId: execution.application.serverId, operationId: send.operationId };
+    const observation = { ...origin, queueItemId: dispatched.lastQueueItemId };
+    const settlement = recoveredOwner.settlement(lead.application.serverId, owner.deviceId, observation);
+    expect(settlement).toMatchObject({ state: "manual", requestId: expect.any(String) });
+    const relocated = store.getSetting<typeof restoredWorker>("service", "paired-worker-executions-v1", worker.workerId).value;
+    expect(relocated.relocatedRuntime).toMatchObject({ backendId: selected.backendId });
+    await modelNode.disconnect();
+    await waitFor(modelSource, candidate => candidate === undefined, "the selected model computer to go offline", 35_000);
+    expect(() => recoveredOwner.assertExecution(relocated)).toThrow();
+    expect(recoveredOwner.settlement(lead.application.serverId, owner.deviceId, observation)).toEqual(settlement);
+    expect(recoveredOwner.commandReceipt(lead.application.serverId, owner.deviceId, { ...origin, kind: "send", message: assignment }))
+      .toEqual({ workerId: worker.workerId, sessionId, operationId: send.operationId, queueItemId: dispatched.lastQueueItemId, state: "ready" });
+    expect(await modelNode.count()).toBe(requests);
+    await modelNode.connect(execution.baseUrl, execution.application.serverId, modelPeer);
+    await waitFor(modelSource, candidate => candidate?.backendId === selected.backendId, "the original model computer to reconnect", 35_000);
     phase = "fence the revoked model selection";
     const temporary = await execution.pair("Temporary execution operator", contract.DeviceKind.DESKTOP);
     const selectLocal = async (actor: PairedClient) => {
