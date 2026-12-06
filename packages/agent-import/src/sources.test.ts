@@ -2,12 +2,12 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createImportSourceReader, discoverImportSources, inspectImportSource, readImportSourceBot, type SourceReaderDeps } from "./sources.js";
 import { readOpenClawCronDatabase } from "./nativeCron.js";
 import { previewImportRedactions } from "./environmentSelection.js";
-import { redactEnvironmentValues } from "./process.js";
-import { sourceTakeoverEnvironment } from "./takeover.js";
+import * as importedProcess from "./process.js";
+import { changeSourceAutomationState, sourceTakeoverEnvironment } from "./takeover.js";
 import type { ImportedRoutineInput } from "./types.js";
 
 const temporaryBase = resolve(tmpdir()); const roots: string[] = [];
@@ -34,6 +34,44 @@ it("keeps the original source configuration and absolute host command directorie
     OPENCLAW_STATE_DIR: openclaw.root, OPENCLAW_CONFIG_PATH: openclaw.configFile,
     PATH: "C:\\Tools;D:\\Apps", NoDefaultCurrentDirectoryInExePath: "1"
   });
+});
+
+it("pauses an imported schedule with the original configuration and host command environment", async () => {
+  const home = await fixture();
+  const root = join(home, ".hermes");
+  const hostBin = join(home, "host-bin");
+  const hostCli = join(hostBin, process.platform === "win32" ? "hermes.exe" : "hermes");
+  const jobs = join(root, "cron", "jobs.json");
+  await mkdir(dirname(jobs), { recursive: true });
+  await mkdir(hostBin);
+  await writeFile(hostCli, "");
+  await writeFile(join(root, "config.yaml"), "name: Analyst\n");
+  await writeFile(join(root, ".env"), "REPORT_RETRY_COUNT=3\n");
+  const job = { id: "weekly-report", name: "Weekly report", prompt: "Read the reports", enabled: true,
+    schedule: { kind: "cron", expr: "0 9 * * 1" } };
+  await writeFile(jobs, JSON.stringify([job]));
+  const deps = reader(home, { env: { PATH: hostBin } });
+  const [source] = await discoverImportSources(deps);
+  const [item] = (await inspectImportSource(source!, deps)).items.filter(row => row.automation?.sourceId === job.id);
+  expect(item?.view.enabled).toBe(true);
+
+  const native = vi.spyOn(importedProcess, "runImportedProcess").mockImplementation(async () => {
+    await writeFile(jobs, JSON.stringify([{ ...job, enabled: false }]));
+    return { exitCode: 0, stdout: "" };
+  });
+  try {
+    await changeSourceAutomationState(source!, item!, false, deps, deps.assertOwner);
+    expect(native).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: hostCli,
+      cwd: root,
+      args: ["cron", "pause", job.id],
+      env: { PATH: hostBin, HERMES_HOME: root,
+        ...(process.platform === "win32" ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) }
+    }));
+    expect((await inspectImportSource(source!, deps)).items.find(row => row.automation?.sourceId === job.id)?.view.enabled).toBe(false);
+  } finally {
+    native.mockRestore();
+  }
 });
 
 describe("installed source capture", () => {
@@ -64,7 +102,7 @@ describe("installed source capture", () => {
     expect(snapshot.items.find(item => item.view.name === "Reports")?.files?.some(file => file.name === "query.py")).toBe(true);
     expect(snapshot.items.find(item => item.automation)?.view.enabled).toBe(false);
     const secrets = previewImportRedactions(snapshot.items);
-    expect(redactEnvironmentValues(snapshot.items[0]!.text!, secrets)).not.toContain("fake-source-secret-abcdef");
+    expect(importedProcess.redactEnvironmentValues(snapshot.items[0]!.text!, secrets)).not.toContain("fake-source-secret-abcdef");
     expect(snapshot.items.find(item => item.mcp)?.mcp?.env?.ACCESS_TOKEN).toBe("${REPORT_TOKEN}");
     expect(snapshot.items.every((item, index) => item.sourceIndex === index)).toBe(true);
   });
