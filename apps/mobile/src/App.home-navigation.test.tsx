@@ -117,6 +117,7 @@ const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
 const onBack = vi.fn(), onSearchFocus = vi.fn(), onNavigated = vi.fn();
 let dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
+let safeAreaBottom = 0;
 let platformOS = "android";
 let taskWindowGeometry: MobileWindowGeometry | undefined;
 let observedHeaderRole: "ordinary" | "worker" = "ordinary";
@@ -243,12 +244,12 @@ beforeAll(async () => {
       onInput: event => input.onChangeText?.(event.currentTarget.value), onChange() {} })),
     Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) => visible
       ? createElement("div", { "data-testid": "native-modal" }, children) : null,
-    Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityHint, accessibilityState, accessibilityRole }: {
+    Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityHint, accessibilityState, accessibilityRole, style }: {
       children?: ReactNode | ((value: { pressed: boolean }) => ReactNode); onPress?: () => void; disabled?: boolean;
-      accessibilityLabel?: string; accessibilityHint?: string;
+      accessibilityLabel?: string; accessibilityHint?: string; style?: unknown;
       accessibilityState?: { selected?: boolean; disabled?: boolean; checked?: boolean | "mixed"; expanded?: boolean }; accessibilityRole?: string;
     }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel,
-      "aria-description": accessibilityHint,
+      "aria-description": accessibilityHint, "data-native-style": JSON.stringify(style),
       role: accessibilityRole === "tab" || accessibilityRole === "checkbox" ? accessibilityRole : undefined,
       "aria-selected": accessibilityState?.selected, "aria-checked": accessibilityState?.checked, "aria-expanded": accessibilityState?.expanded },
       typeof children === "function" ? children({ pressed: false }) : children),
@@ -265,7 +266,7 @@ beforeAll(async () => {
     useWindowDimensions: () => dimensions
   }));
   vi.doMock("react-native-safe-area-context", () => ({ SafeAreaProvider: surface, SafeAreaView: surface,
-    useSafeAreaInsets: () => ({ top: 0, left: 0, bottom: 0, right: 0 }) }));
+    useSafeAreaInsets: () => ({ top: 0, left: 0, bottom: safeAreaBottom, right: 0 }) }));
   vi.doMock("react-native-webview", () => ({ WebView: surface }));
   vi.doMock("./MobileAdaptiveWindow", () => ({ MobileAdaptiveWindowProvider: surface,
     useMobileAdaptiveWindow: () => taskWindowGeometry ?? { ...dimensions, insets: { top: 0, left: 0, bottom: 0, right: 0 },
@@ -397,6 +398,7 @@ beforeEach(async () => {
   cachedConnectingTaskId = undefined;
   taskWindowGeometry = undefined;
   platformOS = "android";
+  safeAreaBottom = 0;
   themeSnapshot = { preference: "system", status: "ready", saving: false };
   setNativeColorScheme.mockClear();
   observedHeaderRole = "ordinary"; shareSelectionActive = false;
@@ -915,6 +917,7 @@ describe("actual Home navigation hosts", () => {
   });
   it("opens a paired Partner call from its task header, saves the model and returns from the live call bar", async () => {
     const { MobilePartnerVoiceSurface } = await import("./MobilePartnerVoiceSurface");
+    safeAreaBottom = 34;
     const partner = { id: profilePartner.partnerId, name: "Ada", sessionId: "current", generation: 1n };
     learningPartner = { ...profilePartner, canonicalSessionId: partner.sessionId, homeTargetId: "dialogue" };
     let sequence = 0;
@@ -932,8 +935,9 @@ describe("actual Home navigation hosts", () => {
     });
     partnerVoicePort = { ownerKey: "paired", list: async () => [partner], assertCurrent: () => {}, control, newId: () => "voice-" + ++sequence };
     await renderTask();
-    await act(async () => root.render(createElement(MobilePartnerVoiceSurface, { client, colors, locale: "en", enabled: true,
+    const renderSurface = () => act(async () => root.render(createElement(MobilePartnerVoiceSurface, { client, colors, locale: "en", enabled: true,
       children: createElement(TaskScreen, taskProps) })));
+    await renderSurface();
     const action = headerProps.actions.find(item => item.id === "partner-voice");
     expect(action?.disabled).toBe(false); await act(async () => action!.onPress());
     expect(host.textContent).not.toContain("Earlier transcript");
@@ -943,7 +947,12 @@ describe("actual Home navigation hosts", () => {
       .toEqual(["openai-realtime", "qwen-audio-realtime", undefined, "openai-realtime", "openai-realtime"]);
     expect(control.mock.calls.find(args => args[1].action === VoiceAction.START)?.[1].selection?.voice).toBe("cedar");
     expect(partnerCallAudio.start).toHaveBeenCalledOnce();
-    await press("Close"); await press("Ada · Listening"); await press("Mute"); await press("End call");
+    await press("Close");
+    const bannerStyle = () => JSON.parse(button("Ada · Listening").getAttribute("data-native-style")!);
+    expect(bannerStyle()).toContainEqual(expect.objectContaining({ minHeight: 78, paddingBottom: 42 }));
+    safeAreaBottom = 0; await renderSurface();
+    expect(bannerStyle()).toContainEqual(expect.objectContaining({ minHeight: 44, paddingBottom: 8 }));
+    await press("Ada · Listening"); await press("Mute"); await press("End call");
     expect(control.mock.calls.map(args => args[1].action)).toEqual([
       VoiceAction.SNAPSHOT, VoiceAction.SNAPSHOT, ...Array(5).fill(VoiceAction.SAVE_PREFERENCE), VoiceAction.START, VoiceAction.REALTIME_READ, VoiceAction.END
     ]);

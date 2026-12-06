@@ -144,6 +144,11 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx
           -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input'
 
+      - name: Verify partner call safe areas and the bilingual directory header
+        run: >-
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/MobilePartnerDirectoryScreen.test.tsx
+          -t 'returns from the live call bar|keeps the directory title independent'
+
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs
 
