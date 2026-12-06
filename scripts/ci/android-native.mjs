@@ -145,14 +145,15 @@ function test() {
     throw new Error("CI requires an explicit isolated Joko emulator and absolute SDK/APK paths.");
   }
   const adb = join(sdk, "platform-tools", "adb");
-  if (capture(adb, ["-s", serial, "emu", "avd", "name"]).split(/\r?\n/u)[0] !== avd
-    || capture(adb, ["-s", serial, "shell", "getprop", "ro.kernel.qemu"]) !== "1") {
+  const adbTimeout = { timeout: 30_000 };
+  if (capture(adb, ["-s", serial, "emu", "avd", "name"], adbTimeout).split(/\r?\n/u)[0] !== avd
+    || capture(adb, ["-s", serial, "shell", "getprop", "ro.kernel.qemu"], adbTimeout) !== "1") {
     throw new Error("The Android CI target is not the owned Joko AVD.");
   }
   // The fresh emulator uses an unavailable loopback DNS server. Keep Private DNS
   // disabled too: the configured example update authority stays offline, while
   // the test's numeric loopback address and ADB reverse remain usable.
-  run(adb, ["-s", serial, "shell", "settings", "put", "global", "private_dns_mode", "off"]);
+  run(adb, ["-s", serial, "shell", "settings", "put", "global", "private_dns_mode", "off"], adbTimeout);
   const directory = dirname(apk);
   const report = join(directory, "android-native-gui-result.json");
   const environment = { ...process.env, JOKO_ANDROID_TEST_SERIAL: serial, JOKO_ANDROID_ADB: adb };
@@ -167,7 +168,8 @@ function test() {
     }
     passed = true;
   } finally {
-    const logs = spawnSync(adb, ["-s", serial, "logcat", "-d", "-t", "2000"], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+    const logs = spawnSync(adb, ["-s", serial, "logcat", "-d", "-t", "2000"],
+      { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, timeout: 10_000 });
     writeFileSync(join(directory, "android-logcat.txt"), logs.stdout ?? logs.stderr ?? "No logcat output was available.\n");
     const diagnosticReceipts = [];
     for (const [file, args] of [
