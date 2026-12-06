@@ -21,12 +21,14 @@ import { exerciseMountedEngineAccounts } from "./extension-engine-account-window
 
 const scenarios = ["native resume", "service shutdown", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
+it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
   "propagates original account and native task changes between two mounted ACP windows", { timeout: 120_000 }, () => exerciseAcp("account windows"));
 
-async function exerciseAcp(scenario: typeof scenarios[number] | "account windows") {
-  const shared = scenario === "shared account quota", remote = scenario === "paired workspace" || shared;
-  const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace", taskSharing: shared,
+async function exerciseAcp(scenario: typeof scenarios[number] | "account windows" | "paired worker restart") {
+  const shared = scenario === "shared account quota", pairedWorker = scenario === "paired worker restart";
+  const remote = scenario === "paired workspace" || pairedWorker || shared;
+  const fixture = await RealPiSystemFixture.start({ enableInternalServer: scenario === "paired workspace" || pairedWorker, taskSharing: shared,
     webDirectory: scenario === "account windows" ? process.env.JOKO_MOUNTED_WEB_DIR : undefined });
   try {
     const owner = await fixture.pair("Approve plugin execution"), { clients, connectionId, authKey } = owner;
@@ -127,7 +129,7 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
         .toBe(OperationState.SUCCEEDED);
       if (shared) await exerciseSharedAcpQuota(fixture, owner, backendId, targetId);
       else if (scenario === "account windows") await exerciseMountedEngineAccounts(fixture, owner, backendId, targetId);
-      else if (scenario === "paired workspace") await exercisePairedAcp(fixture, owner, backendId, targetId);
+      else if (scenario === "paired workspace" || pairedWorker) await exercisePairedAcp(fixture, owner, backendId, targetId, pairedWorker);
       else if (scenario === "original login quota") await exerciseOriginalLoginUsage(originalLogin, clients, backendId);
       else await exerciseEngineAccounts(fixture, { clients, connectionId, authKey }, backendId, targetId);
       await fixture.close();

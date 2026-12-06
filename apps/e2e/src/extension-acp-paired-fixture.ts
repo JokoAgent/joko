@@ -8,8 +8,10 @@ import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit"
 import { expect } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
 import { waitFor } from "./fixture.js";
-import { archiveMutation, createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
-import { RealPiSystemFixture } from "./real-pi-fixture.js";
+import { archiveMutation, createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+
+const coldAssignment = "Resume the original ACP Worker after service restart.";
 
 export function pairedAcpEngine(root: string, guestWorkspace = false) {
   return `
@@ -48,6 +50,13 @@ createInterface({ input: process.stdin }).on("line", async line => {
     if (method !== "session/prompt") return;
     if (params.sessionId !== nativeId) throw Error("Wrong native prompt owner");
     const text = params.prompt.at(-1)?.text;
+    const acceptedAssignment = !remote && ["Record the original ACP Worker.", ${JSON.stringify(coldAssignment)}]
+      .find(task => params.prompt.some(part => part.text?.includes(task)));
+    if (acceptedAssignment) {
+      log(method, { text: acceptedAssignment });
+      send({ method: "session/update", params: { sessionId: nativeId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Acknowledged: " + acceptedAssignment } } } });
+      return send({ id, result: { stopReason: "end_turn" } });
+    }
     const denied = await mcp("tools/list", {}, 1, false);
     await mcp("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fixture", version: "1" } }, 2);
     const listed = await mcp("tools/list", {}, 3);
@@ -82,7 +91,7 @@ export function fixtureEngineAccounts(model: RealPiSystemFixture, modelOwner: Pa
   return { addAccount, selectionFor };
 }
 
-export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: PairedClient, backendId: string, localTargetId: string) {
+export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: PairedClient, backendId: string, localTargetId: string, pairedWorker = false) {
   const api = modelOwner.clients.backend, settings = modelOwner.clients.hostedAgent;
   const { addAccount, selectionFor } = fixtureEngineAccounts(model, modelOwner, backendId);
   const receipt = await addAccount("paired-engine-login", "private-fixture-input");
@@ -100,6 +109,7 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
   const publicOffer = JSON.stringify(offer, (_, v) => typeof v === "bigint" ? v.toString() : v);
   for (const secret of [receipt!.accountId, "Independent identity", "private-fixture-input", "never-return-this"]) expect(publicOffer).not.toContain(secret);
   expect(() => model.application.hostedAgents!.shareableProvider(backendId, backendId)).toThrow();
+  if (pairedWorker) return exercisePairedWorkerRestart(model, modelOwner, backendId, localTargetId);
   const rawOpen = { nativeSessionId: "paired-engine-original", start: "create", sessionId: "separate-task", targetId: "separate-project",
     generation: 1, ...provider, modelId: "alpha", permissionMode: "ask", fastMode: false,
     workspace: { platform: process.platform, shell: "bash", isGitRepository: false } };
@@ -228,4 +238,95 @@ export async function exercisePairedAcp(model: RealPiSystemFixture, modelOwner: 
     }
     if (cleanup.length && !failure) throw new AggregateError(cleanup, "Paired ACP cleanup did not confirm the original runtimes stopped.");
   }
+}
+
+async function exercisePairedWorkerRestart(original: RealPiSystemFixture, operator: PairedClient, backendId: string, targetId: string) {
+  const lead = await RealPiSystemFixture.start({ enableInternalServer: true });
+  let reopened: RealPiSystemFixture | undefined, agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined;
+  const workspaceId = "workspace-real-pi";
+  const mutate = async (actor: PairedClient, payload: MessageInitShape<typeof contract.OperationMutationSchema>["payload"]) => {
+    const operation = await submit(actor.clients.operation, actor.connectionId, create(contract.OperationMutationSchema, { payload }));
+    expect(operation.state, operation.error?.message).toBe(contract.OperationState.SUCCEEDED);
+  };
+  try {
+    const owner = await lead.pair("ACP review Lead", contract.DeviceKind.DESKTOP);
+    const peer = await lead.pair("ACP Worker computer", contract.DeviceKind.SERVICE);
+    for (const actor of [owner, operator]) await mutate(actor, { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } });
+    await mutate(owner, { case: "setDeviceControlTargetEnabled", value: { targetDeviceId: peer.deviceId, enabled: true } });
+    await mutate(peer, { case: "setDeviceRemoteControlEnabled", value: { enabled: true } });
+    await mutate(peer, { case: "setDeviceControllerAllowed", value: { controllerDeviceId: owner.deviceId, allowed: true } });
+    const directory = join(await realpath(original.rootDirectory), "acp-worker-peer");
+    await mkdir(directory, { mode: 0o700 });
+    if (process.platform === "win32") await makeWindowsDirectoryPrivate(directory);
+    const config = { controllerOrigin: lead.baseUrl, controllerServerId: lead.application.serverId, connectionId: peer.connectionId,
+      deviceId: peer.deviceId, stateDirectory: directory, credentialPath: join(directory, "credential") };
+    await writePrivateFixture(config.credentialPath, peer.authKey);
+    agent = await startServiceDevicePeerAgent(original.application, config);
+    const leadId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+      backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, targetId: workspaceId, displayName: "Original ACP review Lead"
+    })));
+    const leadGeneration = (await owner.clients.session.getSession({ sessionId: leadId })).session!.nativeBinding!.runtimeGeneration;
+    const api = owner.clients.collaboration;
+    const { tree } = await api.createCollaborationGoal({ operationId: "acp-worker-goal", leadSessionId: leadId,
+      expectedSessionGeneration: leadGeneration, title: "Recover the ACP Worker", objective: "Retain the original assignments" });
+    const scope = { callerLeadSessionId: leadId, goalId: tree!.goal!.goalId };
+    const leadQueue = (await owner.clients.queue.getQueueControl({ sessionId: leadId })).queueControl!;
+    const paused = await submit(owner.clients.operation, owner.connectionId, pauseQueueMutation(leadQueue));
+    expect(paused.state, paused.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    const routes = () => api.listCollaborationExecutionTargets(scope);
+    const route = () => waitFor(routes, value => value.devices.some(node => node.route?.targetDeviceId === peer.deviceId), "the paired ACP execution computer", 35_000);
+    const device = (await route()).devices.find(node => node.route?.targetDeviceId === peer.deviceId)!.route!;
+    const { catalog } = await api.listCollaborationExecutionTargets({ ...scope, device });
+    const project = catalog?.targets.find(target => target.targetId === targetId && target.backendId === backendId);
+    expect(project?.models).toContainEqual(expect.objectContaining({ providerId: backendId, modelId: "alpha" }));
+    const { worker } = await api.managePairedWorker({ ...scope, operationId: "acp-worker-open", command: { case: "open", value: {
+      expectedGoalRevision: tree!.goal!.revision, device, label: "ACP reviewer", role: "verification", initialTask: "Record the original ACP Worker.",
+      project: { backendId, targetId, targetRevision: project!.revision, backendGeneration: project!.backendGeneration,
+        serverId: catalog!.serverId, providerId: backendId, modelId: "alpha" }
+    } } });
+    const sessionId = worker!.sessionId, oldStore = original.application.store;
+    await waitFor(async () => oldStore.getQueueItem(worker!.lastQueueItemId), row => row.state === "completed", "the ACP Worker's first assignment", 35_000);
+    const originalBinding = oldStore.getSession(sessionId).descriptor.binding;
+    expect(originalBinding.nativeSessionId).toBeTruthy();
+    const queueControl = async () => (await operator.clients.queue.getQueueControl({ sessionId })).queueControl!;
+    const held = await submit(operator.clients.operation, operator.connectionId, pauseQueueMutation(await queueControl()));
+    expect(held.state, held.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    const request = create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: "acp-worker-accepted", command: { case: "update", value: {
+      workerId: worker!.workerId, expectedRevision: worker!.revision, action: { case: "send", value: coldAssignment }
+    } } });
+    const queued = (await api.managePairedWorker(request)).worker!;
+    const accepted = oldStore.getQueueItem(queued.lastQueueItemId);
+    expect(accepted.state).toBe("accepted");
+    await agent.close(); agent = undefined;
+    await original.close({ removeRoot: false });
+    reopened = await RealPiSystemFixture.start({ rootDirectory: original.rootDirectory, port: Number(new URL(original.baseUrl).port),
+      persistedProviderPort: original.providerPort, enableInternalServer: true });
+    const store = reopened.application.store, recoveredBackend = store.getBackend(backendId).descriptor;
+    expect(BigInt(recoveredBackend.instanceGeneration)).toBeGreaterThan(project!.backendGeneration);
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(originalBinding);
+    agent = await startServiceDevicePeerAgent(reopened.application, config);
+    await route();
+    expect((await api.managePairedWorker(request)).worker?.lastQueueItemId).toBe(accepted.id);
+    const resumed = await submit(operator.clients.operation, operator.connectionId, resumeQueueMutation(await queueControl()));
+    expect(resumed.state, resumed.error?.message).toBe(contract.OperationState.SUCCEEDED);
+    const finished = await waitFor(async () => {
+      const current = store.getQueueItem(accepted.id);
+      if (current.state === "failed") throw new Error(store.getRun(current.runId).descriptor.error?.message ?? "The original ACP Worker failed.");
+      return current;
+    }, row => row.state === "completed", "the accepted ACP Worker assignment after startup", 35_000);
+    expect(finished).toMatchObject({ runId: accepted.runId, operationId: accepted.operationId, backendInstanceGeneration: recoveredBackend.instanceGeneration });
+    expect(store.getSession(sessionId).descriptor.binding.nativeSessionId).toBe(originalBinding.nativeSessionId);
+    const nativePrompts = (await readFile(join(original.rootDirectory, "acp-hosted-audit"), "utf8")).trim().split("\n")
+      .map(line => JSON.parse(line) as { method: string; text?: string; id: string })
+      .filter(row => row.method === "session/prompt");
+    expect(nativePrompts.map(row => [row.id, row.text])).toEqual([
+      [originalBinding.nativeSessionId, "Record the original ACP Worker."], [originalBinding.nativeSessionId, coldAssignment]
+    ]);
+    await waitFor(async () => lead.application.store.listQueueItems({ sessionId: leadId }),
+      rows => rows.some(row => row.body.text.includes("Acknowledged: " + coldAssignment)), "the original Lead's restored ACP result", 25_000);
+    const archive = await api.managePairedWorker({ ...scope, operationId: "acp-worker-archive", command: { case: "update", value: {
+      workerId: worker!.workerId, expectedRevision: queued.revision, action: { case: "archive", value: true }
+    } } });
+    expect(archive.worker?.state).toBe("archived");
+  } finally { try { await agent?.close(); } finally { try { await reopened?.close({ removeRoot: true }); } finally { await lead.close(); } } }
 }
