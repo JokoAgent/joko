@@ -22,6 +22,7 @@ import {
   type DedicatedHardwareSettingsStore
 } from "./dedicated-hardware/settings-store.js";
 import type { DedicatedHardwareHostClient } from "./dedicated-hardware/host-client.js";
+import type { DedicatedHardwareInputController } from "./dedicated-hardware/input-controller.js";
 import type { DedicatedHardwareCancellationReason } from "./dedicated-hardware-action/router.js";
 
 export interface DedicatedHardwareProjectedTaskSlot {
@@ -54,7 +55,7 @@ export interface DedicatedHardwarePhysicalInputController {
       readonly taskSlots: DedicatedHardwareTaskSlotSelection;
     }
   ) => void;
-  readonly handleInput: (model: DedicatedHardwareModelId, input: DedicatedHardwareInputEvent) => void;
+  readonly handleInput: DedicatedHardwareInputController["handleInput"];
   readonly setPreview: (model: DedicatedHardwareModelId, enabled: boolean) => void;
   readonly cancelModel: (model: DedicatedHardwareModelId) => void;
   readonly cancelAll: () => void;
@@ -98,6 +99,7 @@ export function createDedicatedHardwareMainController<Owner>(options: {
   readonly store: DedicatedHardwareSettingsStore;
   readonly host: DedicatedHardwareHostClient;
   readonly input: DedicatedHardwarePhysicalInputController;
+  readonly isInputSuspended?: () => boolean;
   readonly cancelRoutedActions?: (model: DedicatedHardwareModelId, reason: DedicatedHardwareCancellationReason) => void;
   readonly ownersEqual?: (left: Owner, right: Owner) => boolean;
   readonly onStateChanged?: (state: DedicatedHardwareProjectedState) => void;
@@ -245,17 +247,18 @@ export function createDedicatedHardwareMainController<Owner>(options: {
     });
     unsubscribeInput = options.host.subscribeInput((model, _sequence, input) => {
       if (disposed || connections.get(model)?.status !== "connected") return;
-      const activePreview = preview;
-      if (activePreview?.model === model) {
-        options.input.handleInput(model, input);
-        try {
-          options.onPreviewInput?.(activePreview.owner, Object.freeze({ version: 1, model, ...input }));
-        } catch {
-          // A renderer preview cannot make the physical input path actionable.
-        }
+      if (options.isInputSuspended?.()) {
+        options.input.handleInput(model, input, "observe-only");
         return;
       }
+      const activePreview = preview;
       options.input.handleInput(model, input);
+      if (activePreview?.model !== model) return;
+      try {
+        options.onPreviewInput?.(activePreview.owner, Object.freeze({ version: 1, model, ...input }));
+      } catch {
+        // A renderer preview cannot make the physical input path actionable.
+      }
     });
     const inspected = await options.host.inspectCreatorKeymapRecovery().catch(() => undefined);
     if (inspected !== undefined && !disposed) {

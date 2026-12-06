@@ -15,6 +15,7 @@ import type {
   DedicatedHardwareInputEvent
 } from "./dedicated-hardware/protocol.js";
 import type { DedicatedHardwareHostClient } from "./dedicated-hardware/host-client.js";
+import { createDedicatedHardwareInputController } from "./dedicated-hardware/input-controller.js";
 import type {
   DedicatedHardwareSettingsRead,
   DedicatedHardwareSettingsStore
@@ -131,6 +132,53 @@ describe("dedicated hardware main controller", () => {
     expect(cancelRoutedActions).toHaveBeenLastCalledWith(model, "disconnected");
     controller.cancelPhysicalInput();
     expect(owner.input.cancelAll).toHaveBeenCalledOnce();
+    await controller.dispose();
+  });
+
+  it("observes physical controls during suspension and routes fresh input after resuming", async () => {
+    const owner = harness();
+    const emitAction = vi.fn();
+    const onPreviewInput = vi.fn();
+    const input = createDedicatedHardwareInputController({ emitAction });
+    let suspended = false;
+    const controller = createDedicatedHardwareMainController({
+      store: owner.store,
+      host: owner.host,
+      input,
+      isInputSuspended: () => suspended,
+      onPreviewInput
+    });
+    const model = "codex-micro";
+    const turn = { kind: "encoder", delta: -1, pressed: false } as const;
+    const press = (pressed: boolean) => owner.sendInput(model, { kind: "key", key: "ACT10", pressed });
+    await controller.initialize();
+    await controller.setSettings(model, { ...createDefaultDedicatedHardwareSettings(model), enabled: true });
+    owner.setConnection(model, "connected");
+
+    suspended = true;
+    controller.cancelPhysicalInput();
+    owner.sendInput(model, turn);
+    owner.sendInput(model, { kind: "encoder", delta: 0, pressed: true });
+    press(true);
+    controller.setPreview(model, "window", true);
+    owner.sendInput(model, turn);
+    expect(onPreviewInput).not.toHaveBeenCalled();
+    controller.setPreview(model, "window", false);
+
+    suspended = false;
+    press(true);
+    press(false);
+    owner.sendInput(model, { kind: "encoder", delta: 0, pressed: false });
+    expect(emitAction).not.toHaveBeenCalled();
+    press(true);
+    press(false);
+    expect(emitAction.mock.calls).toEqual([
+      [model, { kind: "button", phase: "press", action: { kind: "voice" } }],
+      [model, { kind: "button", phase: "release", action: { kind: "voice" } }]
+    ]);
+    controller.setPreview(model, "window", true);
+    owner.sendInput(model, turn);
+    expect(onPreviewInput).toHaveBeenCalledExactlyOnceWith("window", { version: 1, model, ...turn });
     await controller.dispose();
   });
 

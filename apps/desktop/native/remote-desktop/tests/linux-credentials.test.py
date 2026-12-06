@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 import time
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import uuid
 import tempfile
 from types import SimpleNamespace
@@ -313,6 +313,31 @@ class PlatformTests(unittest.IsolatedAsyncioTestCase):
     async def test_unknown_locker_is_unavailable(self):
         with patch.object(platform, "snapshot", AsyncMock(side_effect=Error("UNLOCK_UNAVAILABLE"))):
             self.assertEqual(await platform.lock_state(), "unavailable")
+
+
+class LockerDiscoveryTests(unittest.TestCase):
+    def test_selects_the_current_users_locker_among_other_sessions(self):
+        def entry(pid, uid):
+            process = MagicMock()
+            process.name = str(pid)
+            process.stat.return_value = SimpleNamespace(st_uid=uid)
+            process.__truediv__.return_value.read_text.return_value = "hyprlock"
+            return process
+
+        foreign = entry(120, 1001)
+        owned = entry(121, 1000)
+        identity = (121, "456", (1, 2))
+        with (
+            patch.object(platform, "Path", return_value=SimpleNamespace(iterdir=lambda: (foreign, owned))),
+            patch.object(platform, "trusted_file"),
+            patch.object(platform.os, "getuid", return_value=1000, create=True),
+            patch.object(platform.os, "pidfd_open", create=True),
+            patch.object(platform.signal, "pidfd_send_signal", create=True),
+            patch.object(platform, "locker_identity", return_value=identity) as get_identity,
+        ):
+            self.assertEqual(platform.lockers(), [identity])
+        foreign.__truediv__.assert_not_called()
+        get_identity.assert_called_once_with(121)
 
 
 class StorageTests(unittest.TestCase):

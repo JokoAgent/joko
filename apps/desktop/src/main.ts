@@ -919,6 +919,7 @@ const dedicatedHardwareWindowLifecycles = new WeakMap<WebContents, {
 }>();
 const downloadBlockedSessions = new WeakSet<Electron.Session>();
 let dedicatedHardwarePowerLifecycleInstalled = false;
+const dedicatedHardwareInputSuspensions = new Set<"sleep" | "lock">();
 const dedicatedHardwarePermissionRecovery = createDedicatedHardwarePermissionRecovery({
   platform: process.platform,
   openSettings: async () => {
@@ -11293,6 +11294,16 @@ function getDesktopSystemFrontmostInput(): ReturnType<typeof createPlatformSyste
 }
 
 async function initializeDedicatedHardwareInput(): Promise<void> {
+  if (!dedicatedHardwarePowerLifecycleInstalled) {
+    dedicatedHardwarePowerLifecycleInstalled = true;
+    powerMonitor.on("suspend", () => suspendDedicatedHardwareInput("sleep"));
+    powerMonitor.on("lock-screen", () => suspendDedicatedHardwareInput("lock"));
+    powerMonitor.on("resume", () => { dedicatedHardwareInputSuspensions.delete("sleep"); });
+    powerMonitor.on("unlock-screen", () => {
+      dedicatedHardwareInputSuspensions.delete("lock");
+      dedicatedHardwarePermissionRecovery.screenUnlocked();
+    });
+  }
   dedicatedHardwareTaskFocusFence.clear();
   dedicatedHardwareSystemVoiceController?.retire();
   dedicatedHardwareSystemVoiceController = undefined;
@@ -11385,6 +11396,7 @@ async function initializeDedicatedHardwareInput(): Promise<void> {
     store,
     host,
     input,
+    isInputSuspended: (): boolean => dedicatedHardwareController !== controller || dedicatedHardwareInputSuspensions.size > 0,
     cancelRoutedActions: actions.cancelModel,
     onStateChanged: (state) => {
       dedicatedHardwareTaskFocusFence.clear();
@@ -11416,12 +11428,6 @@ async function initializeDedicatedHardwareInput(): Promise<void> {
     await controller.dispose().catch(() => undefined);
     process.stderr.write(`JOKO_DEDICATED_HARDWARE_INIT_FAILED ${safeSmokeError(error)}\n`);
   }
-  if (!dedicatedHardwarePowerLifecycleInstalled) {
-    dedicatedHardwarePowerLifecycleInstalled = true;
-    powerMonitor.on("suspend", suspendDedicatedHardwareInput);
-    powerMonitor.on("lock-screen", suspendDedicatedHardwareInput);
-    powerMonitor.on("unlock-screen", dedicatedHardwarePermissionRecovery.screenUnlocked);
-  }
 }
 
 async function stopDedicatedHardwareForQuitHandoff(): Promise<void> {
@@ -11448,7 +11454,10 @@ async function recoverDedicatedHardwareAfterQuitFailure(): Promise<void> {
   await initializeDedicatedHardwareInput();
 }
 
-function suspendDedicatedHardwareInput(): void {
+function suspendDedicatedHardwareInput(reason: "sleep" | "lock"): void {
+  const alreadySuspended = dedicatedHardwareInputSuspensions.size > 0;
+  dedicatedHardwareInputSuspensions.add(reason);
+  if (alreadySuspended) return;
   dedicatedHardwareTaskFocusFence.clear();
   dedicatedHardwareController?.cancelPhysicalInput();
   dedicatedHardwareActions?.cancelAll("suspended");

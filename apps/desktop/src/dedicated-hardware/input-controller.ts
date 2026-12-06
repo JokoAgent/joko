@@ -34,7 +34,7 @@ export interface DedicatedHardwareInputModel {
 export interface DedicatedHardwareInputController {
   readonly updateModel: (model: DedicatedHardwareModelId, value: DedicatedHardwareInputModel) => void;
   readonly setPreview: (model: DedicatedHardwareModelId, enabled: boolean) => void;
-  readonly handleInput: (model: DedicatedHardwareModelId, input: DedicatedHardwareInputEvent) => void;
+  readonly handleInput: (model: DedicatedHardwareModelId, input: DedicatedHardwareInputEvent, mode?: "observe-only") => void;
   readonly cancelModel: (model: DedicatedHardwareModelId, reason?: string) => void;
   readonly cancelAll: () => void;
 }
@@ -328,14 +328,16 @@ export function createDedicatedHardwareInputController(options: {
       cancelRuntime(model, runtime);
       runtime.preview = enabled;
     },
-    handleInput: (model, input) => {
+    handleInput: (model, input, mode) => {
       assertModel(model);
       if (!isInput(input)) return;
       const runtime = runtimes.get(model);
       if (runtime === undefined) return;
-      if (runtime.preview) {
-        trackPreviewNeutral(runtime, input);
-        try { options.emitPreview?.(model, cloneInput(input)); } catch { /* Preview cannot own input. */ }
+      if (mode === "observe-only" || runtime.preview) {
+        trackNeutralInput(runtime, input);
+        if (mode !== "observe-only") {
+          try { options.emitPreview?.(model, cloneInput(input)); } catch { /* Preview cannot own input. */ }
+        }
         return;
       }
       if (!runtime.value.settings.enabled) return;
@@ -447,7 +449,7 @@ function mergeForKey(
   return merges.find((merge) => merge.origin === key || merge.cover === key);
 }
 
-function trackPreviewNeutral(runtime: ModelRuntime, input: DedicatedHardwareInputEvent): void {
+function trackNeutralInput(runtime: ModelRuntime, input: DedicatedHardwareInputEvent): void {
   if (input.kind === "key") {
     if (input.pressed) {
       runtime.downKeys.add(input.key);
