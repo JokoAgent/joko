@@ -259,6 +259,9 @@ it("waits for the live appearance acknowledgement, replays current overrides aft
 it("keeps the terminal writable when clipboard focus moves during a dispatched focus report", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(window, "getComputedStyle").mockReturnValue({
+    getPropertyValue: () => "#123456", fontFamily: "monospace", fontSize: "14px"
+  } as unknown as CSSStyleDeclaration);
   const watchTerminal = vi.fn<AppController["watchTerminal"]>(async (_session, _id, _generation, _appearance, update, _after, signal) => {
     await update({ kind: "reset", terminal: initial, appearanceRevision: 1n, sequence: 1n, data: "Original terminal" });
     if (signal === undefined || signal.aborted) return;
