@@ -12,7 +12,7 @@ import { claudeNativeDerivationOperationId } from "@joko/adapter-claude-code";
 import { HostedAgentSettings } from "./hosted-agent-settings.js";
 import { NotFoundError, SessionRuntimeHandoffStore, TaskShareStore, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { BackendInstanceRegistry } from "./backend-instance-registry.js";
-import type { DevicePeerOwner } from "./device-peer-owner.js";
+import { DevicePeerAuthorityError, type DevicePeerOwner } from "./device-peer-owner.js";
 import type { SessionHost } from "./session-host.js";
 import { ACP_ENGINE_KIND } from "./extension-acp-adapter.js";
 import type { HostedAgentExecutorPolicy } from "./hosted-agent-executor.js";
@@ -409,14 +409,14 @@ export class HostedAgentSources {
     this.#pools.clear();
     for (const pool of this.#connectionPools.values()) pool.close(); this.#connectionPools.clear();
   }
-  /** Existing Source leases must send CLOSE over the captured transport while its Device is still connected. */
+  /** Drain each original Source lease before retiring the Device transports. */
   releaseTransportSessions(): Promise<void> {
     return this.#transportShutdown ??= (async () => {
       await this.stopDiscovery();
       const results = await Promise.allSettled([...this.#entries.keys()].map(id => this.#options.registry.adapter(id)?.dispose()));
       const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
       if (errors.length) throw new AggregateError(errors, "Native Source shutdown could not confirm all original leases.");
-    })();
+    })().catch(error => { this.#transportShutdown = undefined; throw error; });
   }
   async stopDiscovery(): Promise<void> { this.#discoveryClosed = true; await Promise.allSettled([...this.#refreshing.values(), ...this.#workerRefreshes]); }
   async #pairedCatalog(source: Pick<HostedAgentDeviceSource, "controllerDeviceId" | "targetDeviceId">) {
@@ -722,7 +722,7 @@ export class HostedAgentSources {
     this.#connectionPools.set(key, pool); return pool;
   }
   #capture(entry: SourceEntry, runId: string): { readonly pool: Pool; readonly client: HostedAgentConnectClient; readonly assertCurrent: () => void; readonly close: (signal?: AbortSignal) => Promise<void> } {
-    if (this.#transportShutdown) throw new Error("Native Sources are shutting down.");
+    if (this.#discoveryClosed) throw new Error("Native Sources are shutting down.");
     const received = entry.record.received;
     if (received) {
       const sharing = this.#options.sharing; if (!sharing || !this.#options.sourceDeviceId) throw new Error("Provider share authority is unavailable.");
@@ -733,7 +733,22 @@ export class HostedAgentSources {
     }
     const pool = this.#pool(entry.record.source);
     const authority = this.#options.peers.captureBinding(entry.record.source.controllerDeviceId, entry.record.source.targetDeviceId, ["native_agents"]);
-    return { pool, client: pool.client, assertCurrent: pool.assertCurrent, close: this.#options.peers.captureHostedAgentCleanup(authority, runId) };
+    const close = this.#options.peers.captureHostedAgentCleanup(authority, runId);
+    return { pool, client: pool.client, assertCurrent: pool.assertCurrent, close: async (signal = AbortSignal.timeout(15_000)) => {
+      try { await close(signal); }
+      catch (error) {
+        if (!(error instanceof DevicePeerAuthorityError) || error.code !== "route_unavailable") throw error;
+        signal.throwIfAborted();
+        const original = authority.identity;
+        const restored = this.#options.peers.captureBinding(authority.controllerDeviceId, original.targetDeviceId, ["native_agents"],
+          { relationId: original.relationId, relationRevision: original.relationRevision.toString() });
+        if (restored.identity.routeGeneration === original.routeGeneration || restored.identity.targetDeviceRevision !== original.targetDeviceRevision) throw error;
+        // The retiring peer closes its own native process. The restored route may only read that run's receipt.
+        const client = new HostedAgentConnectClient(createClient(contract.HostedAgentService,
+          createHostedAgentPeerTransport({ owner: this.#options.peers, authority: restored })), () => restored.assertCurrent(["native_agents"]));
+        if (await client.call(runId, randomUUID(), { kind: "close_status" }, signal) !== true) throw error;
+      }
+    } };
   }
   #descriptor(entry: SourceEntry): BackendDescriptor {
     const native = new Map(entry.catalog.capabilities.map(fromProtoCapability).map(capability => [capability.key, capability]));
