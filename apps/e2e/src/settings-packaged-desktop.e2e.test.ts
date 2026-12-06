@@ -202,6 +202,29 @@ packagedIt("keeps the native window controls clickable and restores project regi
       return [image.naturalWidth, image.naturalHeight];
     });
     expect(dimensions).toEqual([png.readUInt32BE(16), png.readUInt32BE(20)]);
+    const themes = main.locator(".theme-picker"), originalTheme = await themes.getByRole("radio", { checked: true }).innerText();
+    const veil = () => main.locator('.app[data-wallpaper-active="true"]').evaluate(app => {
+      const probe = document.createElement("span");
+      probe.style.opacity = "var(--app-wallpaper-veil)";
+      app.append(probe);
+      try { return Number(getComputedStyle(probe).opacity); }
+      finally { probe.remove(); }
+    });
+    try {
+      await themes.getByRole("radio", { name: /system|跟随系统/iu }).click();
+      await main.locator('html[data-theme="system"]').waitFor({ state: "attached" });
+      await main.emulateMedia({ colorScheme: "light" });
+      const light = await veil();
+      await main.emulateMedia({ colorScheme: "dark" });
+      const systemDark = await veil();
+      expect(systemDark).toBeGreaterThan(light);
+      await themes.getByRole("radio", { name: /^(?:Dark|深色)$/iu }).click();
+      await main.locator('html[data-theme="dark"]').waitFor({ state: "attached" });
+      expect(await veil()).toBe(systemDark);
+    } finally {
+      await themes.getByRole("radio", { name: originalTheme.trim(), exact: true }).click();
+      await main.emulateMedia({ colorScheme: null });
+    }
   } finally {
     await picker.evaluate(restore => restore());
     await picker.dispose();

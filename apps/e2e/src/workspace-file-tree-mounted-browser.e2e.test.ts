@@ -115,6 +115,60 @@ mountedIt("uses the document palette for focused and unfocused workspace selecti
   } finally { await browser?.close(); await fixture?.close(); }
 });
 
+mountedIt("shows a contrasting model maximize control and the dark image matte on the system theme", { timeout: 90_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined, browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    const positions = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer);
+    await writeFile(join(fixture.workspaceDirectory, "triangle.gltf"), JSON.stringify({
+      asset: { version: "2.0" }, scene: 0, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+      bufferViews: [{ buffer: 0, byteLength: positions.length }],
+      buffers: [{ byteLength: positions.length, uri: "data:application/octet-stream;base64," + positions.toString("base64") }]
+    }));
+    await writeFile(join(fixture.workspaceDirectory, "transparent.png"), Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg==", "base64"));
+    const manager = await fixture.pair("Media owner");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Media appearance"
+    })));
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 960 } });
+    await pairFilesBrowser(page, fixture, sessionId, "Media browser");
+    const setTheme = (theme: string) => page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+    await setTheme("light");
+    await page.locator('[data-workspace-tree-row][data-relative-path="triangle.gltf"]').click();
+    const contrast = await page.locator(".workspace-file-body__model-open").evaluate(button => {
+      const context = document.createElement("canvas").getContext("2d")!;
+      const luminance = (color: string) => {
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+        const pixel = context.getImageData(0, 0, 1, 1).data;
+        const linear = (channel: number) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        return 0.2126 * linear(pixel[0]! / 255) + 0.7152 * linear(pixel[1]! / 255) + 0.0722 * linear(pixel[2]! / 255);
+      };
+      const background = luminance(getComputedStyle(button).backgroundColor);
+      const foreground = luminance(getComputedStyle(button.querySelector("svg")!).color);
+      return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+    });
+    expect(contrast).toBeGreaterThanOrEqual(3);
+    await page.locator('[data-workspace-tree-row][data-relative-path="transparent.png"]').click();
+    const preview = page.locator(".workspace-file-body__image-open > img");
+    const matte = () => preview.evaluate(async image => {
+      await (image as HTMLImageElement).decode();
+      return getComputedStyle(image).backgroundColor;
+    });
+    const light = await matte();
+    await setTheme("dark");
+    const dark = await matte();
+    expect(dark).not.toBe(light);
+    await setTheme("system");
+    expect(await matte()).toBe(dark);
+  } finally { await browser?.close(); await fixture?.close(); }
+});
+
 mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true },
