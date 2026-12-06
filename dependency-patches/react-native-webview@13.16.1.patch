@@ -1,7 +1,13 @@
 diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
 --- a/apple/RNCWebViewImpl.m
 +++ b/apple/RNCWebViewImpl.m
-@@ -52,6 +52,7 @@ @interface RNCWKWebView : WKWebView
+@@ -8,4 +8,5 @@
+ #import "RNCWebViewImpl.h"
++#import "RNCWebViewJokoMenu.h"
+ #import <React/RCTConvert.h>
+ #import <React/RCTAutoInsetsProtocol.h>
+ #import "RNCWKProcessPoolManager.h"
+@@ -52,6 +53,7 @@
  #if !TARGET_OS_OSX
  @property (nonatomic, copy) NSArray<NSDictionary *> * _Nullable menuItems;
  @property (nonatomic, copy) NSArray<NSString *> * _Nullable suppressMenuItems;
@@ -9,7 +15,7 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
  #endif // !TARGET_OS_OSX
  @end
  @implementation RNCWKWebView
-@@ -87,16 +88,39 @@ - (BOOL)canPerformAction:(SEL)action
+@@ -87,16 +89,40 @@
        }
    }
  
@@ -23,13 +29,14 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
  - (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder API_AVAILABLE(ios(13.0))  {
      if (@available(iOS 16.0, *)) {
 -      if(self.menuItems){
+-        [builder removeMenuForIdentifier:UIMenuLookup];
 +      if (builder.system == UIMenuSystem.contextSystem && self.menuItems.count > 0) {
-         [builder removeMenuForIdentifier:UIMenuLookup];
 +        NSMutableArray<UIMenuElement *> *customActions = [NSMutableArray new];
 +        __weak RNCWKWebView *weakSelf = self;
 +        for (NSDictionary *menuItem in self.menuItems) {
-+          NSString *label = [RCTConvert NSString:menuItem[@"label"]];
-+          NSString *key = [RCTConvert NSString:menuItem[@"key"]];
++          if (![menuItem isKindOfClass:[NSDictionary class]]) continue;
++          NSString *label = RNCJokoCustomMenuString(menuItem[@"label"]);
++          NSString *key = RNCJokoCustomMenuString(menuItem[@"key"]);
 +          if (label.length == 0 || key.length == 0) {
 +            continue;
 +          }
@@ -45,6 +52,7 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
 +          [customActions addObject:action];
 +        }
 +        if (customActions.count > 0) {
++          [builder removeMenuForIdentifier:UIMenuLookup];
 +          UIMenu *customMenu = [UIMenu menuWithTitle:@""
 +                                               image:nil
 +                                          identifier:@"joko.rncwebview.custommenu"
@@ -55,7 +63,7 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
        }
      }
      [super buildMenuWithBuilder:builder];
-@@ -262,9 +286,8 @@ - (void)startLongPress:(UILongPressGestureRecognizer *)pressSender
+@@ -262,9 +288,8 @@
          return;
      }
      if (@available(iOS 16.0, *)) {
@@ -67,25 +75,25 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
      } else {
        // When a long press ends, bring up our custom UIMenu if defined
        if (self.menuItems.count == 0) {
-@@ -325,12 +348,15 @@ - (void)tappedMenuItem:(NSString *)eventType
+@@ -325,15 +350,8 @@
        RCTLogWarn(@"%@", [NSString stringWithFormat:@"Error evaluating injectedJavaScript: This is possibly due to an unsupported return type. Try adding true to the end of your injectedJavaScript string. %@", error]);
      } else {
        if (self.onCustomMenuSelection) {
 -        NSPredicate *filter = [NSPredicate predicateWithFormat:@"key contains[c] %@ ",eventType];
-+        NSPredicate *filter = [NSPredicate predicateWithFormat:@"key == %@", eventType];
-         NSArray *filteredMenuItems = [self.menuItems filteredArrayUsingPredicate:filter];
+-        NSArray *filteredMenuItems = [self.menuItems filteredArrayUsingPredicate:filter];
 -        NSDictionary *selectedMenuItem = filteredMenuItems[0];
-+        NSDictionary *selectedMenuItem = filteredMenuItems.firstObject;
-         NSString *label = [RCTConvert NSString:selectedMenuItem[@"label"]];
-+        if (label.length == 0 || ![result isKindOfClass:[NSString class]]) {
-+          return;
-+        }
-         self.onCustomMenuSelection(@{
-           @"key": eventType,
-           @"label": label,
-           @"selectedText": result
-         });
-@@ -521,6 +547,10 @@ - (void)didMoveToWindow
+-        NSString *label = [RCTConvert NSString:selectedMenuItem[@"label"]];
+-        self.onCustomMenuSelection(@{
+-          @"key": eventType,
+-          @"label": label,
+-          @"selectedText": result
+-        });
++        NSDictionary *event = RNCJokoCustomMenuSelectionEvent(self.menuItems, eventType, result);
++        if (event != nil) self.onCustomMenuSelection(event);
+       } else {
+         RCTLogWarn(@"Error evaluating onCustomMenuSelection: You must implement an `onCustomMenuSelection` callback when using custom menu items");
+       }
+@@ -521,6 +539,10 @@
  #if !TARGET_OS_OSX
      _webView.menuItems = _menuItems;
      _webView.suppressMenuItems = _suppressMenuItems;
@@ -96,3 +104,33 @@ diff --git a/apple/RNCWebViewImpl.m b/apple/RNCWebViewImpl.m
      _webView.scrollView.delegate = self;
  #endif // !TARGET_OS_OSX
      _webView.UIDelegate = self;
+diff --git a/apple/RNCWebViewJokoMenu.h b/apple/RNCWebViewJokoMenu.h
+new file mode 100644
+--- /dev/null
++++ b/apple/RNCWebViewJokoMenu.h
+@@ -0,0 +1,25 @@
++#import <Foundation/Foundation.h>
++
++NS_ASSUME_NONNULL_BEGIN
++
++static inline NSString * _Nullable RNCJokoCustomMenuString(id _Nullable value) {
++  return [value isKindOfClass:[NSString class]] && [value length] > 0 ? value : nil;
++}
++
++static inline NSDictionary * _Nullable RNCJokoCustomMenuSelectionEvent(
++    NSArray<NSDictionary *> * _Nullable items, NSString *eventType, id _Nullable selectedText) {
++  if (!RNCJokoCustomMenuString(eventType) || ![selectedText isKindOfClass:[NSString class]]) return nil;
++  for (NSDictionary *item in items) {
++    if (![item isKindOfClass:[NSDictionary class]] || ![eventType isEqual:item[@"key"]]) continue;
++    NSString *label = RNCJokoCustomMenuString(item[@"label"]);
++    if (label == nil) return nil;
++    return @{
++      @"key": eventType,
++      @"label": label,
++      @"selectedText": selectedText
++    };
++  }
++  return nil;
++}
++
++NS_ASSUME_NONNULL_END
