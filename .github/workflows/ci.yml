@@ -738,7 +738,7 @@ jobs:
         run: |
           pnpm --filter @joko/core exec vitest run src/model-pricing.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/route-prices.log"
           pnpm --filter @joko/adapter-pi exec vitest run src/config.test.ts src/adapter.test.ts -t 'reference price|projects each model' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-catalog-prices.log"
-          pnpm --filter @joko/orchestrator exec vitest run src/managed-provider-proxy.test.ts -t 'qualifies the account tariff|original credential is revoked' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/proxy-prices.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts -t 'qualifies the account tariff|original credential is revoked|rechecks the selected descendant credential' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/proxy-prices.log"
           pnpm --filter @joko/orchestrator exec vitest run src/session-host.test.ts -t 'tariffs using request time and observed usage' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/usage-tariffs.log"
       - name: Check the published Linux Pi executable staged for SSH
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
