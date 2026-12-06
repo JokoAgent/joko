@@ -148,7 +148,6 @@ export class PartnerWorkbenchManager {
   readonly #grants = new Map<string, PartnerWorkbenchState>();
   readonly #resolvedGrants = new Map<string, readonly ResolvedWorkbenchGrant[]>();
   readonly #referenceWorkspaces = new Map<string, { readonly partnerId: string; readonly project: string; readonly approval?: PartnerWorkbenchProject }>();
-  readonly #sources = new Map<string, ReadonlyMap<string, TaskSource>>();
   readonly #continuations = new Map<string, { readonly operationId: string; readonly message: string; readonly result: Promise<{ readonly sessionId: string; readonly runId: string; readonly status: "queued" | "started" }> }>();
 
   constructor(options: {
@@ -206,7 +205,7 @@ export class PartnerWorkbenchManager {
     const grant = this.#grants.get(partnerId);
     if (grant) this.#host.extraDirectories.replaceWorkbenchGrant({ targetId, revision: grant.revision,
       directories: [], current: () => false });
-    this.#grants.delete(partnerId); this.#resolvedGrants.delete(partnerId); this.#sources.delete(partnerId);
+    this.#grants.delete(partnerId); this.#resolvedGrants.delete(partnerId);
     for (const [id, reference] of this.#referenceWorkspaces) {
       if (reference.partnerId === partnerId) { this.#workspaces.unregister(id); this.#referenceWorkspaces.delete(id); }
     }
@@ -224,7 +223,7 @@ export class PartnerWorkbenchManager {
     await this.#installGrant(owner.stamp, state, false);
     state = await this.#reconcileBackgrounds(owner.stamp, state);
     await this.#installGrant(owner.stamp, state, false);
-    return this.#view(owner.stamp, state);
+    return (await this.#view(owner.stamp, state)).view;
   }
 
   async addProject(owner: PartnerWorkbenchOwner, expectedRevision: bigint, rawPath: string): Promise<PartnerWorkbenchStateView & { readonly acceptedProject: string }> {
@@ -240,7 +239,7 @@ export class PartnerWorkbenchManager {
     this.#assertOwner(owner);
     await this.#installGrant(owner, state, true);
     this.#publish(owner);
-    return { ...await this.#view(owner, state), acceptedProject };
+    return { ...(await this.#view(owner, state)).view, acceptedProject };
   }
 
   async removeProject(owner: PartnerWorkbenchOwner, expectedRevision: bigint, rawPath: string): Promise<PartnerWorkbenchStateView> {
@@ -253,7 +252,7 @@ export class PartnerWorkbenchManager {
     this.#assertOwner(owner);
     await this.#installGrant(owner, state, true);
     this.#publish(owner);
-    return this.#view(owner, state);
+    return (await this.#view(owner, state)).view;
   }
 
   async setJudgment(owner: PartnerWorkbenchOwner, expectedRevision: bigint, input: Omit<PartnerWorkbenchJudgment, "updatedAt">): Promise<PartnerWorkbenchStateView> {
@@ -266,8 +265,8 @@ export class PartnerWorkbenchManager {
       ? (await this.#remoteProjects!.resolve(this.#remote(owner)!, project, input.ref, () => { this.#assertOwner(owner); })).actual
       : validatePartnerWorkbenchReference(input.ref, [project], this.#environment.caseInsensitive);
     if (input.ref !== undefined && ref === undefined) throw invalid("A reference must be HTTPS without credentials or a path inside this project.");
-    const view = await this.#view(owner, before);
-    const source = this.#sources.get(owner.partnerId)?.get(input.taskId);
+    const { sources } = await this.#view(owner, before);
+    const source = sources.get(input.taskId);
     if (source?.carried) throw invalid("This judgment belongs to another computer. Grant a project here before starting new work.");
     const previous = before.judgments.find((item) => item.taskId === input.taskId);
     if (source === undefined && previous === undefined && !/^item:[A-Za-z0-9._:-]{1,240}$/u.test(input.taskId)) throw taskMissing();
@@ -277,7 +276,7 @@ export class PartnerWorkbenchManager {
     this.#assertOwner(owner);
     this.#publish(owner);
     // A judgment changes presentation only; durable runtime signals own state.
-    return { ...view, state, ...await this.#collect(owner, state, view.projects) };
+    return (await this.#view(owner, state)).view;
   }
 
   async setManyJudgments(owner: PartnerWorkbenchOwner, inputs: readonly Omit<PartnerWorkbenchJudgment, "updatedAt">[]): Promise<{
@@ -301,9 +300,9 @@ export class PartnerWorkbenchManager {
 
   async readDetail(owner: PartnerWorkbenchOwner, taskId: string): Promise<PartnerWorkbenchDetail> {
     const state = await this.#stateFor(owner);
-    const view = await this.#view(owner, state);
+    const { view, sources } = await this.#view(owner, state);
     const task = [...view.tasks, ...view.candidates].find((item) => item.id === taskId);
-    const source = this.#sources.get(owner.partnerId)?.get(taskId);
+    const source = sources.get(taskId);
     if (task === undefined || source === undefined) throw taskMissing();
     if (source.carried) return { task, transcript: [], truncated: false, artifacts: [] };
     if (source.project !== "") await this.#requireProject(owner, state, source.project);
@@ -430,9 +429,9 @@ export class PartnerWorkbenchManager {
       throw new PartnerWorkbenchError(record.status === "unknown" || record.status === "preparing" ? "WORKBENCH_DISPATCH_UNKNOWN" : "WORKBENCH_UNAVAILABLE",
         "This task effect has already been attempted. Inspect its result before sending a new direction.");
     }
-    const view = await this.#view(owner, state);
+    const { view, sources } = await this.#view(owner, state);
     const task = [...view.tasks, ...view.candidates].find((item) => item.id === taskId);
-    const source = this.#sources.get(owner.partnerId)?.get(taskId);
+    const source = sources.get(taskId);
     if (task === undefined || source === undefined || task.kind === "automation") throw taskMissing();
     if (source.carried) throw invalid("This task belongs to another computer. Start new work in a project granted here.");
     if (source.project === "" && source.delegationId === undefined && source.independentTaskId === undefined) throw invalid("Hand over this task's project before continuing it.");
@@ -764,7 +763,8 @@ export class PartnerWorkbenchManager {
   }
   #publishIfCurrent(owner: PartnerWorkbenchOwner): void { try { this.#publish(owner); } catch { /* The changed owner is not notified by an old effect. */ } }
 
-  async #collect(owner: PartnerWorkbenchOwner, state: PartnerWorkbenchState, projects: readonly PartnerWorkbenchProjectView[]): Promise<Omit<PartnerWorkbenchStateView, "owner" | "state" | "projects">> {
+  async #collect(owner: PartnerWorkbenchOwner, state: PartnerWorkbenchState, projects: readonly PartnerWorkbenchProjectView[],
+    sources: Map<string, TaskSource>): Promise<Omit<PartnerWorkbenchStateView, "owner" | "state" | "projects">> {
     const available = projects.filter((project) => project.exists).map((project) => project.path);
     const since = this.#now() - PARTNER_WORKBENCH_RECENT_WINDOW_MS;
     const judgments = new Map(state.judgments.filter((item) => available.includes(item.project)).map((item) => [item.taskId, item]));
@@ -774,7 +774,6 @@ export class PartnerWorkbenchManager {
     this.#assertOwner(owner);
     const ownDelegations = new Map(delegations.filter((item) => item.delegation.childSessionId !== undefined).map((item) => [item.delegation.childSessionId!, item.delegation]));
     const independent = new Map((this.#sessionTasks()?.list(owner.partnerId) ?? []).flatMap(task => task.sessionId === undefined ? [] : [[task.sessionId, task] as const]));
-    const sources = new Map<string, TaskSource>();
     const candidates: PartnerWorkbenchTask[] = [];
     const options = new Map<string, PartnerWorkbenchProjectOption>();
     const option = (path: string, key: "taskCount" | "nativeCount" | "automationCount", repository = false): void => {
@@ -918,7 +917,6 @@ export class PartnerWorkbenchManager {
     }));
     await this.#assertScopeAfter(owner, "");
     if (this.#grants.get(owner.partnerId)?.revision !== state.revision) throw new PartnerWorkbenchError("WORKBENCH_OWNER_CHANGED", "The workbench changed while loading. Reload its current state.");
-    this.#sources.set(owner.partnerId, sources);
     for (const target of this.#store.listTargets().slice(0, 500)) {
       if (!target.descriptor.trusted || !this.#sameComputer(owner, target.descriptor) || target.descriptor.managed
         || typeof target.metadata === "object" && target.metadata !== null && "deletedAt" in target.metadata) continue;
@@ -978,7 +976,10 @@ export class PartnerWorkbenchManager {
       outputs, olderCount, truncated: candidates.filter((item) => item.routine === undefined).length > 200 || options.size > 500 || available.length > 8, unavailableSources: [...new Set(unavailableSources)] };
   }
 
-  async #view(owner: PartnerWorkbenchOwner, state: PartnerWorkbenchState): Promise<PartnerWorkbenchStateView> {
+  async #view(owner: PartnerWorkbenchOwner, state: PartnerWorkbenchState): Promise<{
+    readonly view: PartnerWorkbenchStateView;
+    readonly sources: ReadonlyMap<string, TaskSource>;
+  }> {
     const remote = this.#remote(owner);
     const projects = await Promise.all(state.projects.map(async (project): Promise<PartnerWorkbenchProjectView> => ({
       path: project.path, addedAt: project.addedAt, name: basename(project.path) || project.path,
@@ -987,9 +988,11 @@ export class PartnerWorkbenchManager {
         .catch(() => false)
     })));
     this.#assertOwner(owner);
-    const collected = await this.#collect(owner, state, projects);
+    const sources = new Map<string, TaskSource>();
+    const collected = await this.#collect(owner, state, projects, sources);
+    this.#assertOwner(owner);
+    if (this.#grants.get(owner.partnerId)?.revision !== state.revision) throw new PartnerWorkbenchError("WORKBENCH_OWNER_CHANGED", "The workbench changed while loading. Reload its current state.");
     const location = this.#homeLocation?.(owner.partnerId), foreign = location ? this.#homeTransit?.foreign(owner.partnerId, location.deviceId) ?? [] : [];
-    const sources = new Map(this.#sources.get(owner.partnerId));
     const carried = foreign.flatMap(computer => computer.judgments.map(judgment => {
       const id = `carried:${createHash("sha256").update(JSON.stringify([computer.deviceId, judgment.taskId])).digest("hex").slice(0, 40)}`;
       sources.set(id, { carried: true, project: judgment.project, item: judgment });
@@ -998,11 +1001,11 @@ export class PartnerWorkbenchManager {
         updatedAt: judgment.updatedAt, sourceLabel: computer.deviceName, readOnly: true, ownedBackground: false, unread: false,
         judgment, digest: { purpose: judgment.next, recent: [] } };
     }));
-    this.#sources.set(owner.partnerId, sources);
-    return { owner, state, projects: [...projects, ...foreign.flatMap(computer => computer.projects.map(project => ({
+    const view: PartnerWorkbenchStateView = { owner, state, projects: [...projects, ...foreign.flatMap(computer => computer.projects.map(project => ({
       path: project.path, addedAt: project.addedAt,
       name: project.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? project.path, exists: false, readOnly: true,
       sourceComputerId: computer.deviceId, sourceComputerName: computer.deviceName })))], ...collected, tasks: [...collected.tasks, ...carried] };
+    return { view, sources };
   }
 
   #owner(partnerId: string): OwnedPartnerWorkbench {

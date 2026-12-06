@@ -153,6 +153,36 @@ describe("Partner workbench service and Queue ownership", () => {
     expect(getPullRequest).toHaveBeenCalledTimes(6);
   });
 
+  it("retires the original workbench pull request on account replacement and target retirement", async () => {
+    let revision = 1;
+    let authorization!: CodeHostSessionAuthorizationPort;
+    const result = { state: "merged" as const, draft: false, title: "First account", headBranch: "topic" };
+    const getPullRequest = vi.fn<CodeHostProvider["getPullRequest"]>().mockResolvedValue(result);
+    const f = await fixture([], {
+      now: () => 1_700_000_000_000,
+      pullRequestCredentialRevision: () => revision,
+      pullRequestProviders: port => {
+        authorization = port;
+        return [{ capability: "code-host.pull-request", supports: () => true, getPullRequest }];
+      }
+    });
+    const granted = await grant(f);
+    await f.workbench.setJudgment(granted.owner, granted.state.revision, { taskId: "item:change", project: f.project,
+      title: "Change", verdict: "unfinished", next: "Review", ref: "https://code.example/acme/work/pull/42" });
+    const observation = async () => (await f.workbench.readState(f.partner.id)).tasks.find(task => task.id === "item:change")?.pullRequest?.projection;
+    await vi.waitFor(async () => expect((await observation())?.title).toBe("First account"));
+    const reference = getPullRequest.mock.calls[0]![0];
+    const first = authorization.authorize(granted.owner.sessionId, reference)!;
+    expect(authorization.isCurrent(first, reference)).toBe(true);
+    revision++;
+    getPullRequest.mockResolvedValue({ ...result, title: "Second account" });
+    expect(authorization.isCurrent(first, reference)).toBe(false);
+    expect(await observation()).toBeUndefined();
+    await vi.waitFor(async () => expect((await observation())?.title).toBe("Second account"));
+    f.workbench.retirePartner(f.partner.id, granted.owner.targetId);
+    expect(authorization.authorize(granted.owner.sessionId, reference)).toBeUndefined();
+  });
+
   it.each([[404, 200], [200, 200], [200, 404]])("refreshes an anonymous %i workbench observation with authenticated status %i", async (anonymousStatus, firstAuthenticatedStatus) => {
     let now = Date.now();
     let loggedIn = false;
@@ -612,6 +642,36 @@ describe("Partner workbench service and Queue ownership", () => {
     expect(result.sessionId).toBe(imported.sessionId);
   });
 
+  it("keeps a native detail's own catalog when an overlapping overview cannot read that backend", async () => {
+    const f = await fixture();
+    f.adapter.entries = [entry(f.project)];
+    const view = await grant(f);
+    const native = view.candidates.find(task => task.kind === "external")!;
+    let pauseReached!: () => void;
+    let resume!: () => void;
+    const reached = new Promise<void>(resolve => { pauseReached = resolve; });
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    // Let the first read collect its catalog and outputs before its final grant check.
+    const listArtifacts = f.store.listArtifacts.bind(f.store);
+    const read = f.workbenches.read.bind(f.workbenches);
+    vi.spyOn(f.store, "listArtifacts").mockImplementationOnce((...args) => {
+      vi.spyOn(f.workbenches, "read").mockImplementationOnce(async id => {
+        pauseReached();
+        await paused;
+        return read(id);
+      });
+      return listArtifacts(...args);
+    });
+    const detail = f.workbench.readDetail(view.owner, native.id);
+    await reached;
+    try {
+      vi.spyOn(f.host, "scanNativeSessionPreviews").mockRejectedValueOnce(new Error("Catalog temporarily unavailable"));
+      const overview = await f.workbench.readState(f.partner.id);
+      expect(overview.candidates.some(task => task.id === native.id)).toBe(false);
+    } finally { resume(); }
+    expect(await detail).toMatchObject({ task: { id: native.id }, transcript: [{ role: "user" }, { role: "assistant" }] });
+  });
+
   it("retires a native read when its project grant is removed during the await", async () => {
     const f = await fixture(); f.adapter.entries = [entry(f.project)]; const view = await grant(f);
     const native = view.candidates.find((task) => task.kind === "external")!;
@@ -653,7 +713,7 @@ describe("Partner workbench service and Queue ownership", () => {
   });
 });
 
-async function fixture(additionalAdapters: readonly FakeBackendAdapter[] = [], options: Partial<Pick<ConstructorParameters<typeof PartnerWorkbenchManager>[0], "pullRequestProviders" | "now">> = {}) {
+async function fixture(additionalAdapters: readonly FakeBackendAdapter[] = [], options: Partial<Pick<ConstructorParameters<typeof PartnerWorkbenchManager>[0], "pullRequestProviders" | "pullRequestCredentialRevision" | "now">> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "joko-workbench-manager-")));
   const managed = join(root, "managed"); const project = join(root, "project"); const home = join(root, "home");
   mkdirSync(managed); mkdirSync(project); mkdirSync(home);
