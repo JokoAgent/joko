@@ -154,13 +154,16 @@ function DrawerFixture(props: MobileDrawerProps): ReactNode {
 let state: MobileState;
 let cachedConnectingTaskId: string | undefined;
 let learningPartner: typeof profilePartner | undefined;
+const richAnswerText = '```joko-ui\n' + JSON.stringify({ seq: 1, op: "create", id: "go", kind: "button", props: { label: "Continue", send: "Continue this task" } }) + '\n```';
+let richAnswerBinding: ComponentProps<typeof import("./MobileMarkdownMessage").MobileMarkdownMessage>["onSendRichAnswer"];
+const sendRichAnswer = vi.fn<MobileClient["sendRichAnswer"]>(async () => true);
 let partnerVoicePort: MobilePartnerVoiceTransport | undefined;
 const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
   mute: vi.fn(async () => {}), interrupt: vi.fn(async () => undefined), play: vi.fn(async () => {}), background: vi.fn(async () => {}) };
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const client = new Proxy({
-  get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition,
+  get state() { return state; }, select, around, latest, taskReadingPosition, restoreTaskReadingPosition, sendRichAnswer,
   searchHome, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, reconcile, dismissUnconfirmed, refresh,
   partnerRosterSources: () => empty,
   completeRetainedInboxTask, canQueueOfflineInbox, queueOfflineInbox, offlineInboxProjection: () => state.owner,
@@ -338,7 +341,10 @@ beforeAll(async () => {
     vi.doMock(`./${name}`, () => new Proxy({}, { get: (_object, key) => key === "then" ? undefined : () => null,
       has: () => true, getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: () => null }) }));
   vi.doMock("./MobileMarkdownMessage", () => ({
-    MobileMarkdownMessage: ({ text }: { readonly text: string }) => createElement("span", null, text)
+    MobileMarkdownMessage: ({ text, onSendRichAnswer }: { readonly text: string; readonly onSendRichAnswer?: typeof richAnswerBinding }) => {
+      if (text === richAnswerText) richAnswerBinding = onSendRichAnswer;
+      return createElement("span", null, text);
+    }
   }));
   vi.doMock("./SwipeableSessionRow", () => ({ SwipeableSessionRow: surface }));
   vi.doMock("./MobileActionSheet", () => ({ MobileActionSheet: (props: NonNullable<typeof messageActionsProps>) => {
@@ -386,6 +392,7 @@ beforeEach(async () => {
   messageActionsProps = undefined;
   collaborationApi = undefined;
   learningPartner = undefined; learningProfileProps = undefined;
+  richAnswerBinding = undefined; sendRichAnswer.mockClear();
     partnerVoicePort = undefined;
   cachedConnectingTaskId = undefined;
   taskWindowGeometry = undefined;
@@ -669,6 +676,38 @@ async function renderTask(patch: Partial<TaskProps> = {}): Promise<void> {
 async function closeTaskDrawer(): Promise<void> { await act(async () => finishDrawerClose?.()); }
 
 describe("actual Home navigation hosts", () => {
+  it("retires a completed rich answer binding when its original writable task surface closes", async () => {
+    const completion = create(EventSchema, { eventId: "rich-completed", identity: { sessionId: "current", runId: "run", backendId: "backend" },
+      cursor: { generation: 1n, sequence: 5n }, payload: { kind: { case: "messageCompleted", value: { messageId: "rich-answer",
+        role: MessageRole.ASSISTANT, blocks: [{ content: { case: "text", value: richAnswerText } }] } } } });
+    state = { ...state, detail: create(SnapshotSchema, { ...state.detail, timeline: [completion] }) };
+    let settle!: (role: "ordinary" | "worker") => void;
+    pendingHeaderRole = new Promise(done => { settle = done; });
+    await renderTask();
+    expect(host.textContent).toContain("Continue this task");
+    expect(richAnswerBinding).toBeUndefined();
+    await act(async () => settle("worker"));
+    expect(richAnswerBinding).toBeUndefined();
+
+    pendingHeaderRole = undefined; headerSourceEpoch++;
+    await renderTask();
+    const original = richAnswerBinding!;
+    expect(await original("Continue this task", "answer:go")).toBe(true);
+    const isViewCurrent = sendRichAnswer.mock.calls[0]![3]!;
+    expect(isViewCurrent()).toBe(true);
+    state = { ...state, window: [completion] };
+    await renderTask();
+    expect(richAnswerBinding).toBeUndefined();
+    expect(isViewCurrent()).toBe(false);
+    state = { ...state, window: undefined };
+    await renderTask();
+    const restored = richAnswerBinding!;
+    expect(await original("Continue this task", "answer:go")).toBe(false);
+    learningPartner = { ...profilePartner, canonicalSessionId: "current", homeTargetId: "dialogue", lifecycle: "paused" };
+    await renderTask();
+    expect(await restored("Continue this task", "answer:go")).toBe(false);
+    expect(sendRichAnswer).toHaveBeenCalledOnce();
+  });
   it("binds handheld voice only to a confirmed ordinary task in the active surface", async () => {
     await renderTask();
     expect(voiceOptions.handheld).toBe(true);

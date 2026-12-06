@@ -11738,7 +11738,7 @@ export class MobileClient {
     }
   }
 
-  async sendRichAnswer(sourceKey: string, text: string, receiptKey: string): Promise<boolean> {
+  async sendRichAnswer(sourceKey: string, text: string, receiptKey: string, isViewCurrent: () => boolean = () => true): Promise<boolean> {
     if (!text.trim() || text.length > 16_000 || !receiptKey || receiptKey.length > 8192) throw new Error("A bounded answer is required.");
     const credential = this.#ready(), epoch = this.#epoch, signal = this.#abort!.signal;
     const session = this.#selectedSession(), generation = session?.nativeBinding?.runtimeGeneration;
@@ -11748,7 +11748,8 @@ export class MobileClient {
     const current = () => !signal.aborted && this.#current(epoch) && this.#foreground && this.#credential === credential
       && this.#state.status === "connected" && this.#state.window === undefined && this.taskHeaderSourceKey() === sourceKey
       && !this.#selectedSession()?.archived && ![SessionState.CLOSED, SessionState.ARCHIVED].includes(this.#selectedSession()?.state ?? SessionState.CLOSED);
-    if (!current()) return false;
+    const beforeDispatch = () => current() && isViewCurrent();
+    if (!beforeDispatch()) return false;
     const intent = ["rich-answer", credential.serverId, credential.connectionId, this.taskDraftProfileId(), sessionId, receiptKey, text];
     const action = this.#claimMutation();
     try {
@@ -11769,6 +11770,7 @@ export class MobileClient {
           if ([OperationState.FAILED, OperationState.CONFLICT, OperationState.CANCELLED].includes(previous.state)) continue;
           return true;
         }
+        if (!beforeDispatch()) return false;
         if (this.#state.pending.some(value => value.kind === "send" && value.sessionId === sessionId && value.state === "unknown" && value.operationId !== operationId)) {
           throw new Error("Check the original input operation before sending another message.");
         }
@@ -11779,7 +11781,7 @@ export class MobileClient {
           preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: generation }],
           payload: { case: "sendInput", value: { sessionId, deliveryMode: QueueDeliveryMode.PROMPT,
             input: { parts: [{ content: { case: "text", value: text } }] } } }
-        }), { kind: "send", sessionId }, false, operationId, true, true, { signal, isCurrent: current, beforeDispatch: current });
+        }), { kind: "send", sessionId }, false, operationId, true, true, { signal, isCurrent: current, beforeDispatch });
         return result.accepted;
       }
       throw new Error("The answer has too many rejected attempts. Send the text from the composer.");

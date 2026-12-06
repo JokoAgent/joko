@@ -139,8 +139,10 @@ jobs:
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/mobile-release-artifact.test.mjs
           src/native-remote-desktop-presentation-boundary.test.mjs
 
-      - name: Verify that forgetting a saved connection affects only the confirmed owner
-        run: pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'forgets only the requested local profile'
+      - name: Verify saved connection removal and rich-answer task ownership
+        run: >-
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx
+          -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input'
 
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs
