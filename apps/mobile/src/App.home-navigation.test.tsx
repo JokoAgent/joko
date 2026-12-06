@@ -682,7 +682,7 @@ describe("actual Home navigation hosts", () => {
     const completion = create(EventSchema, { eventId: "rich-completed", identity: { sessionId: "current", runId: "run", backendId: "backend" },
       cursor: { generation: 1n, sequence: 5n }, payload: { kind: { case: "messageCompleted", value: { messageId: "rich-answer",
         role: MessageRole.ASSISTANT, blocks: [{ content: { case: "text", value: richAnswerText } }] } } } });
-    state = { ...state, detail: create(SnapshotSchema, { ...state.detail, timeline: [completion] }) };
+    state = { ...state, detail: create(SnapshotSchema, { ...state.detail!, timeline: [completion] }) };
     let settle!: (role: "ordinary" | "worker") => void;
     pendingHeaderRole = new Promise(done => { settle = done; });
     await renderTask();
