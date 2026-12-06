@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,6 +8,8 @@ import { ExtensionNetwork, type ExtensionNetworkScope } from "./extension-cards/
 import { parseExtensionNetwork } from "./extension-cards/network-manifest.js";
 import type { ExtensionCardScope } from "./extension-cards/service.js";
 import type { ExtensionMainViewSurface } from "./extension-main-view-manager.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const surface = { id: "original-settings", extensionId: "plugin", authority: { settings: { html: "settings.html" } } } as ExtensionMainViewSurface;
 const scope: ExtensionCardScope = { extensionId: "plugin", authorityKey: "installation", sessionId: "real-task", sessionCreatedAt: 1, targetId: "real-workspace", toolUseId: null };
@@ -152,6 +154,32 @@ describe("native author settings directory selection", () => {
     expect(next.entries).toHaveLength(5); expect(new Set([...first.entries, ...next.entries].map(value => value.entryId)).size).toBe(105);
     await mkdir(path.join(f.root, "later-directory"));
     await expect(f.picker.browse(id, "connection", { entryId: first.directory!.entryId, pageToken: first.nextPageToken })).rejects.toThrow("contents changed");
+  }));
+
+  it("lists readable siblings when the filesystem denies or loses individual directories", async () => fixture(async f => {
+    const root = await realpath(f.root);
+    const failures = new Map([
+      ["denied", "EACCES"], ["reserved", "EPERM"], ["disappearing", "ENOENT"], ["no-longer-directory", "ENOTDIR"]
+    ]);
+    await Promise.all(["first", ...failures.keys(), "last"].map(name => mkdir(path.join(root, name))));
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const encountered: string[] = [];
+    await vi.mocked(realpath).withImplementation(async (name, options) => {
+      if (typeof name === "string" && path.dirname(name) === root) {
+        const code = failures.get(path.basename(name));
+        if (code) {
+          encountered.push(code);
+          throw Object.assign(new Error("Fixture directory unavailable"), { code });
+        }
+      }
+      return fs.realpath(name, options);
+    }, async () => {
+      const { picker } = await f.picker.open(surface, "connection", () => {});
+      const page = await f.picker.browse(picker.pickerId, "connection", { directoryPath: root });
+      expect(page.entries.map(entry => entry.name)).toEqual(["first", "last"]);
+      expect(page.nextPageToken).toBe("");
+    });
+    expect(encountered.sort()).toEqual([...failures.values()].sort());
   }));
 
   it("rejects replacement of the actual selected directory and retires accepted byte reads on installation changes", async () => fixture(async f => {
