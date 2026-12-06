@@ -6,7 +6,7 @@ import {
   BackendHealth, ExtensionPackageAction, MessageRole, OperationMutationSchema, OperationState, RunState, ScheduleRunCostAttribution, ScheduleRunOutcome, ScheduleSessionMode, ToolCallState,
   UsageReportGroup
 } from "@joko/contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { waitFor } from "./fixture.js";
 import {
   abortRunMutation, archiveMutation, createManualScheduleMutation, createSessionMutation, modelMutation, queueRunIdFrom,
@@ -19,7 +19,7 @@ import { exercisePairedAcp, pairedAcpEngine } from "./extension-acp-paired-fixtu
 import { exerciseSharedAcpQuota } from "./extension-acp-shared-quota-fixture.js";
 import { exerciseMountedEngineAccounts } from "./extension-engine-account-windows-fixture.js";
 
-const scenarios = ["native resume", "service shutdown", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
+const scenarios = ["native resume", "service shutdown", "failed launch cleanup", "prompt receipts", "engine accounts", "original login quota", "paired workspace", "shared account quota"] as const;
 it.each(scenarios)("keeps the approved ACP engine's task and original receipts through %s", { timeout: 120_000 }, exerciseAcp);
 it("recovers a paired ACP Worker's accepted assignment after execution restarts", { timeout: 180_000 }, () => exerciseAcp("paired worker restart"));
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim())(
@@ -137,13 +137,42 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     }
     const launches = join(fixture.workspaceDirectory, "acp-launches.txt");
     await expect(access(launches)).rejects.toMatchObject({ code: "ENOENT" });
-    const created = await submit(clients.operation, connectionId, createSessionMutation({
+    const createTask = () => submit(clients.operation, connectionId, createSessionMutation({
       backendId, targetId, providerId: backendId, modelId: "default", displayName: "Task owned by the plugin engine"
     }));
+    if (scenario === "failed launch cleanup") {
+      const resources = fixture.application.piResources!;
+      const acquire = resources.acquireInstalledPackage.bind(resources);
+      let releaseAttempts = 0, released = false;
+      const failingSnapshot = vi.spyOn(resources, "acquireInstalledPackage").mockImplementationOnce(async input => {
+        expect(input.resourceId).toBe(resourceId);
+        const lease = await acquire(input);
+        return { ...lease, async snapshotTo() { throw new Error("Temporary snapshot write failure."); },
+          async release() {
+            releaseAttempts += 1;
+            if (releaseAttempts === 1) throw new Error("Temporary package cleanup failure.");
+            await lease.release();
+            released = true;
+          } };
+      });
+      try {
+        expect((await createTask()).state).toBe(OperationState.FAILED);
+      } finally { failingSnapshot.mockRestore(); }
+      await expect(access(launches)).rejects.toMatchObject({ code: "ENOENT" });
+      await waitFor(async () => released, value => value, "the failed launch released its original package lease");
+      expect(releaseAttempts).toBe(2);
+      expect(await readdir(join(fixture.rootDirectory, "data", "extension-acp", "snapshots"))).toEqual([]);
+    }
+    const created = await createTask();
     expect(created.state, created.error?.message).toBe(OperationState.SUCCEEDED);
     const sessionId = sessionIdFrom(created);
     const binding = store.getSession(sessionId).descriptor.binding;
     expect(binding.nativeSessionId).toBe("managed-acp-session");
+    if (scenario === "failed launch cleanup") {
+      expect(await readFile(launches, "utf8")).toBe("new\n");
+      await fixture.close();
+      return;
+    }
     const models = async (id: string) => (await clients.session.getSession({ sessionId: id })).session?.modelCatalog?.models.map(model => model.key?.modelId);
     const switchModel = (id: string, model: string) => submit(clients.operation, connectionId, modelMutation(id, backendId, model, "", false));
     expect(await models(sessionId)).toEqual(["alpha", "beta"]);
