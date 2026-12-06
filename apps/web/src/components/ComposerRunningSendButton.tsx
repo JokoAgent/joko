@@ -16,7 +16,7 @@ export function ComposerRunningSendButton({ mode, preference, shortcut, platform
   const alternate = mode === "steer" ? "followUp" : "steer";
   const nextDefault = preference === "steer" ? "queue" : "steer";
   const label = (value: RunningMode) => t(value === "steer" ? "composer.steer" : "composer.followUp");
-  return <SidebarHoverCard<HTMLButtonElement> interactive className="composer-delivery-tip" label={t("settings.composerFollowUp")}
+  return <SidebarHoverCard<HTMLButtonElement> interactive placement="above" className="composer-delivery-tip" label={t("settings.composerFollowUp")}
     trigger={({ ref, ...events }) => <IconButton {...events} buttonRef={node => { ref(node); sendRef(node); }}
       className="send-button" label={label(mode)} tooltipOpen={false}
       onClick={event => onSend(shortcut === "enter" && hasComposerModifier(event, platform) ? alternate : mode)}>
