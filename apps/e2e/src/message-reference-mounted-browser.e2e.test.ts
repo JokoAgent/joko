@@ -1,5 +1,5 @@
 import { RunState, taskMessageReferenceHref } from "@joko/contracts";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Locator } from "playwright-core";
 import { expect, it } from "vitest";
 
 import { waitFor } from "./fixture.js";
@@ -123,23 +123,32 @@ mountedIt.each(["keyboard", "touch"] as const)("opens a completed tool payload w
     const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: device })).challenge!;
     browser = await chromium.launch({ executablePath: browserPath, headless: true });
     const touch = input === "touch";
-    const page = await browser.newPage({ locale: "en-US", viewport: { width: touch ? 1024 : 1440, height: 960 }, hasTouch: touch, reducedMotion: "reduce" });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: touch ? 1024 : 1440, height: 960 },
+      hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
+    const activate = (locator: Locator) => touch ? locator.tap() : locator.click();
     await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
-    await page.locator(".connection-tabs > button").nth(2).click();
-    await page.locator("details.device-authorization__manual > summary").click();
+    await activate(page.locator(".connection-tabs > button").nth(2));
+    await activate(page.locator("details.device-authorization__manual > summary"));
     await page.getByLabel("Joko node address").fill(fixture.baseUrl);
     await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
     await page.getByLabel("Device name").fill(device);
-    await page.locator("form.pair-form button[type=submit]").click();
+    await activate(page.locator("form.pair-form button[type=submit]"));
 
     const timeline = page.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
-    await timeline.locator(".work-group__header").click();
+    await timeline.waitFor();
+    if (touch) {
+      // Apply the touch device to the renderer that owns the paired task.
+      const emulation = await page.context().newCDPSession(page);
+      await emulation.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+    }
+    await activate(timeline.locator(".work-group__header"));
     const tool = timeline.locator(`[data-work-child-id="${callId}"] .tool-block`);
-    await tool.locator("summary").click();
+    await activate(tool.locator("summary"));
     const openInput = tool.getByRole("button", { name: "Open full payload · Input", exact: true });
     const openOutput = tool.getByRole("button", { name: "Open full payload · Output", exact: true });
-    await page.mouse.move(0, 0);
-    expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(touch);
+    if (!touch) await page.mouse.move(0, 0);
+    expect(await page.evaluate(() => ({ coarse: matchMedia("(any-pointer: coarse)").matches,
+      wide: matchMedia("(min-width: 701px)").matches }))).toEqual({ coarse: touch, wide: true });
     for (const button of [openInput, openOutput]) {
       expect(await button.evaluate(element => [getComputedStyle(element).opacity, getComputedStyle(element).pointerEvents]))
         .toEqual(touch ? ["1", "auto"] : ["0", "none"]);
