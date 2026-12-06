@@ -85,12 +85,28 @@ test('follows remote main advances and preserves edited source instead of resett
     await writeFile(join(consumers, 'core', 'dist', 'source-build.json'), JSON.stringify({ ...first, name: '@jokoagent/linkspan-core' }));
     await verifySourcePackages(consumers, first);
     await writeFile(join(remote, 'value'), 'second'); git(['commit', '--quiet', '-am', 'second']);
+    const probe = join(root, 'upload-pack.sh');
+    await writeFile(probe, [
+      'if test ! -f "$0.calls"; then',
+      '  echo interrupted > "$0.calls"',
+      '  echo "fatal: expected flush after ref listing" >&2',
+      '  exit 1',
+      'fi',
+      'echo served >> "$0.calls"',
+      'exec git upload-pack "$@"'
+    ].join('\n') + '\n');
+    const quotedProbe = "'" + probe.replaceAll('\\', '/').replaceAll("'", "'\\''") + "'";
+    execFileSync('git', ['config', 'remote.origin.uploadpack', `sh ${quotedProbe}`], { cwd: cache });
     const second = await checkoutSource(cache, source);
+    assert.deepEqual((await readFile(probe + '.calls', 'utf8')).trim().split(/\r?\n/u), ['interrupted', 'served']);
     assert.deepEqual(await inspectSource(remote), second);
     assert.notEqual(first.sourceCommit, second.sourceCommit);
     assert.equal(await readFile(join(cache, 'value'), 'utf8'), 'second');
     await assert.rejects(verifySourcePackages(consumers, second), /do not match the selected source/);
     assert.equal(execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/heads'], { cwd: cache, encoding: 'utf8' }).trim(), '');
+    await assert.rejects(checkoutSource(cache, { ...source, ref: 'missing' }), /couldn't find remote ref/u);
+    assert.deepEqual((await readFile(probe + '.calls', 'utf8')).trim().split(/\r?\n/u), ['interrupted', 'served', 'served']);
+    assert.deepEqual(await inspectSource(cache), second);
     await writeFile(join(cache, 'value'), 'local edit');
     await assert.rejects(checkoutSource(cache, source), /edited tracked files/);
     assert.equal(await readFile(join(cache, 'value'), 'utf8'), 'local edit');
