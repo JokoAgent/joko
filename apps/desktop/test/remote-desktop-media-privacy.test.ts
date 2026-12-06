@@ -1,4 +1,4 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import { ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +63,30 @@ describe("Remote Desktop privacy capture receipt", () => {
     await expect(f.media.release()).rejects.toThrow("cleanup_unknown"); expect(original.isDestroyed()).toBe(false);
     fail = false; await f.media.release(); expect(original.isDestroyed()).toBe(true);
     expect(retired.mock.calls).toEqual([["lease", "attempt"], ["lease", "attempt"]]);
+  });
+  it("releases a cancelled capture command before accepting the next ICE exchange", async () => {
+    const f = fixture(); await f.offer();
+    const original = new AbortController(), next = new AbortController();
+    const exchange = (signal: AbortSignal) => f.media.exchangeIce({ leaseId: "lease", attemptId: "attempt", candidates: [], after: 0, signal });
+    const cancelled = exchange(original.signal);
+    const first = h.commands.at(-1);
+    if (first?.op !== "ice") throw new Error("The first fixture command did not reach the capture window.");
+    expect(getEventListeners(original.signal, "abort")).toHaveLength(1);
+    original.abort();
+    await expect(cancelled).rejects.toBe(original.signal.reason);
+    expect(getEventListeners(original.signal, "abort")).toHaveLength(0);
+
+    const continuing = exchange(next.signal);
+    const second = h.commands.at(-1);
+    if (second?.op !== "ice") throw new Error("The second fixture command did not reach the capture window.");
+    expect(second.id).not.toBe(first.id);
+    const reply = h.handlers.get(REMOTE_DESKTOP_CAPTURE_CHANNELS.reply)!;
+    const sender = { sender: h.owner, senderFrame: h.owner!.mainFrame };
+    const result = { attemptId: "attempt", candidates: [], next: 0, complete: true };
+    expect(() => reply(sender, first.id, { kind: "ice", ...result })).toThrow("stale");
+    reply(sender, second.id, { kind: "ice", ...result });
+    await expect(continuing).resolves.toEqual(result);
+    expect(getEventListeners(next.signal, "abort")).toHaveLength(0);
   });
   it("captures only the Source's current native window and discards pixels if the request retires during capture", async () => {
     const f = fixture(); let current = true;

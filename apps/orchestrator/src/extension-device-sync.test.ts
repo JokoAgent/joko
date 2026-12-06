@@ -22,7 +22,7 @@ async function fixture() {
     runtime: { html: "ui/index.html", tools: [], extensionEntry: "extensions/main.js", deviceSync: true } } as unknown as ExtensionCatalogDescriptor));
   const resources = states.map(state => () => ({ id: "resource", kind: "package", scope: "managed", enabled: true, state: "installed", packageIdentity: "@test/sync",
     sourceKind: "npm", sourceIdentity: state.source, discoveredRevision: "content", versionNumber: state.revision } as unknown as PiResourceDescriptor));
-  let receiver!: ExtensionDeviceSync, sender!: ExtensionDeviceSync, linked = true, autoReply = true, loseReply = false;
+  let receiver!: ExtensionDeviceSync, sender!: ExtensionDeviceSync, linked = true, autoReply = true, loseReply = false, route = 0;
   const events: { readonly requestId: string; readonly data: unknown }[] = [], wire: Uint8Array[] = [];
   receiver = new ExtensionDeviceSync({ store: stores[1]!, vault: vaults[1]!, peers: new DevicePeerOwner({ store: stores[1]! }),
     catalog: { get: extensions[1]!, snapshot: () => ({ revision: 1n, entries: [extensions[1]!()], recoveredFromCorruption: false }) }, resources: { get: resources[1]! },
@@ -33,13 +33,21 @@ async function fixture() {
     } });
   sender = new ExtensionDeviceSync({ store: stores[0]!, vault: vaults[0]!, peers: new DevicePeerOwner({ store: stores[0]! }),
     catalog: { get: extensions[0]!, snapshot: () => ({ revision: 1n, entries: [extensions[0]!()], recoveredFromCorruption: false }) }, resources: { get: resources[0]! },
-    deliver: async () => false, peerDirectory: () => linked ? [{ id: "desktop-b", name: "Desktop B", epoch: "original-route",
-      assertCurrent: () => { if (!linked) throw new Error("Route revoked."); }, exchange: async (bytes, signal) => {
-        wire.push(bytes); const response = await receiver.invoke("original-route:", bytes, signal, () => { if (!linked) throw new Error("Peer retired."); });
-        if (loseReply && fromBinary(ExtensionDeviceSyncEnvelopeSchema, bytes).data.byteLength) throw new Error("Reply lost."); return response;
-      } }] : [] });
+    deliver: async () => false, peerDirectory: () => {
+      if (!linked) return [];
+      const currentRoute = route, scope = `route-${currentRoute}:`;
+      const assertCurrent = () => { if (!linked || route !== currentRoute) throw new Error("Route revoked."); };
+      return [{ id: "desktop-b", name: "Desktop B", epoch: scope, assertCurrent, exchange: async (bytes, signal) => {
+        wire.push(bytes);
+        const response = await receiver.invoke(scope, bytes, signal, assertCurrent);
+        if (loseReply && fromBinary(ExtensionDeviceSyncEnvelopeSchema, bytes).data.byteLength) throw new Error("Reply lost.");
+        return response;
+      } }];
+    } });
   sender.setActive(true); receiver.setActive(true);
-  return { root, sender, receiver, states, stores, events, wire, setAutoReply: (value: boolean) => { autoReply = value; }, loseReply: () => { loseReply = true; }, unlink: () => { linked = false; receiver.retire("original-route:"); },
+  return { root, sender, receiver, states, stores, events, wire, setAutoReply: (value: boolean) => { autoReply = value; }, loseReply: () => { loseReply = true; },
+    unlink: () => { linked = false; receiver.retire(`route-${route}:`); },
+    reconnect: () => { receiver.retire(`route-${route}:`); route += 1; },
     close: async () => { sender.close(); receiver.close(); stores.forEach(store => store.close()); if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -58,6 +66,20 @@ it("exchanges only ciphertext between matching approved plugin namespaces and le
     expect(f.events).toHaveLength(1);
   } finally { await f.close(); }
 });
+
+it("keeps the original desktop usable after 2050 successive sync route generations", async () => {
+  const f = await fixture();
+  const signal = new AbortController().signal;
+  try {
+    for (let generation = 1; generation <= 2050; generation += 1) {
+      expect(await f.sender.request("plugin-0", { op: "request", peer: "desktop-b", data: generation }, signal, () => {}))
+        .toEqual({ ok: true, data: { received: generation } });
+      f.reconnect();
+    }
+    expect(f.events).toHaveLength(2050);
+    expect(f.wire).toHaveLength(4100);
+  } finally { await f.close(); }
+}, 25_000);
 
 it("lists and uses only relationships owned by the active local Desktop", async () => {
   const f = await fixture();
