@@ -14,6 +14,7 @@ import { ListResourcesRequestSchema, ListRootsRequestSchema, ListRootsResultSche
 import { afterEach, describe, expect, it } from "vitest";
 
 import { acquireManagerLock, createManagerState, ManagerConnection } from "./remote-manager/manager.mjs";
+import { deferred } from "./async-input-gate.js";
 import * as sessionStoreModule from "./claude-session-store.js";
 import * as freshContextModule from "./fresh-context-owner.js";
 
@@ -652,6 +653,72 @@ describe("remote Claude manager protocol", () => {
       authority, access: sessionAccess, sessionId: FORK_ID, dir: "/srv/project-derived"
     })).resolves.toBeUndefined();
   });
+
+  it("drains the owned CLI's stderr before its stdout and exit receipt", { timeout: 45_000 }, async () => {
+    const { root, connection, sdk } = await freshManagerFixture();
+    const cwd = await realpath(root), executable = await realpath(process.execPath);
+    const previousMode = process.env["JOKO_CLAUDE_LOCATOR_MODE"];
+    process.env["JOKO_CLAUDE_LOCATOR_MODE"] = "device-peer";
+    process.env["JOKO_CLAUDE_RUNTIME_ROOT"] = cwd;
+    process.env["JOKO_CLAUDE_EXECUTABLE"] = executable;
+    cleanups.push(async () => restoreEnvironment("JOKO_CLAUDE_LOCATOR_MODE", previousMode));
+    const manifests = join(cwd, "run", "queries");
+    await mkdir(manifests, { recursive: true, mode: 0o700 });
+    const owner = { ownerKey: "a".repeat(64), ownerGeneration: "target:host:stderr" };
+    const start = await connection.request("query.start", {
+      ...owner, requestId: QUERY_ID, queryId: QUERY_ID, sessionId: SESSION_ID,
+      options: { ...queryOptions(), cwd, managedAgentTool: undefined }
+    }) as { attachmentId: string };
+    const options = sdk.queries[0]!.options;
+    const spawnCli = options["spawnClaudeCodeProcess"] as (input: {
+      command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv;
+    }) => ChildProcessWithoutNullStreams;
+    const child = spawnCli({ command: executable, cwd, env: options["env"] as NodeJS.ProcessEnv, args: ["-e",
+      "process.stdin.once('data', () => process.stderr.write(Buffer.alloc(1024 * 1024), () => process.stdout.end('complete')))"
+    ] });
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
+    const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
+    try {
+      child.stdin.end("start");
+      expect(await closed).toEqual([0, null]);
+      expect(output).toBe("complete");
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+    await expect(connection.request("query.retire", {
+      ...owner, queryId: QUERY_ID, attachmentId: start.attachmentId, timeoutMs: 5_000
+    })).resolves.toEqual({ retired: true });
+    expect(await readdir(manifests)).toEqual([]);
+  });
+
+  it("coalesces matching starts from two connections while the native Query options are pending", async () => {
+    const { connection, sdk, managerState, authority, identity } = await freshManagerFixture();
+    await connection.request("fresh.markSourceRetired", { authority, input: identity });
+    const claim = await connection.request("fresh.adopt", { authority, identity, proof: { retirementConfirmed: true } });
+    const optionsEntered = deferred<void>(), moduleReady = deferred<typeof freshContextModule>();
+    Object.defineProperty(managerState, "freshContextModule", { get() {
+      optionsEntered.resolve();
+      return moduleReady.promise;
+    } });
+    const first = managerRequestClient(managerState), second = managerRequestClient(managerState);
+    const params = {
+      requestId: QUERY_ID, queryId: QUERY_ID, sessionId: FORK_ID,
+      ownerKey: "a".repeat(64), ownerGeneration: "target:host:retry", afterSeq: 0,
+      options: { ...queryOptions(), managedAgentTool: undefined, sessionId: FORK_ID, freshContextClaim: claim, freshContextAuthority: authority }
+    };
+    await expect(first("query.start", { ...params, afterSeq: -1 })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(sdk.queries).toHaveLength(0);
+    const opening = first("query.start", params);
+    await optionsEntered.promise;
+    const starts = Promise.all([opening, second("query.start", params)]);
+    expect(sdk.queries).toHaveLength(0);
+    moduleReady.resolve(freshContextModule);
+    const replies = await starts;
+    for (const reply of replies) expect(reply).toMatchObject({ queryId: QUERY_ID, sessionId: FORK_ID });
+    expect(sdk.queries).toHaveLength(1);
+    expect(managerState.queries.size).toBe(1);
+  });
 });
 
 class ControlledInputQuery implements AsyncIterable<unknown> {
@@ -705,10 +772,6 @@ async function freshManagerFixture(module: typeof freshContextModule = freshCont
   };
   await connection.request("fresh.reserve", { authority, identity });
   const restartedState = createManagerState({} as never, { ...stateOptions, freshContextModule });
-  const frames: Array<Record<string, unknown>> = [];
-  const socket = { on: () => socket, once: () => socket, destroy: () => undefined,
-    write: (bytes: Buffer, callback: () => void) => { frames.push(JSON.parse(bytes.toString("utf8"))); callback(); return true; } };
-  const restarted = new ManagerConnection(socket, restartedState);
   return { root, sdk, managerState, connection, authority, identity,
     start: (claim: unknown) => connection.request("query.start", {
       requestId: QUERY_ID, queryId: QUERY_ID, sessionId: FORK_ID,
@@ -716,12 +779,27 @@ async function freshManagerFixture(module: typeof freshContextModule = freshCont
       options: { ...queryOptions(), managedAgentTool: undefined, sessionId: FORK_ID,
         freshContextClaim: claim, freshContextAuthority: authority }
     }),
-    restartedRequest: async (method: string, params: Record<string, unknown>): Promise<unknown> => {
-      await restarted.handle({ v: 1, kind: "request", id: randomUUID(), method, params });
-      const frame = frames.at(-1)!;
-      if (frame["ok"] !== true) throw Object.assign(new Error("Manager request failed."), frame["error"]);
-      return frame["value"];
-    }
+    restartedRequest: managerRequestClient(restartedState)
+  };
+}
+
+function managerRequestClient(state: ReturnType<typeof createManagerState>) {
+  const frames = new Map<string, Record<string, unknown>>();
+  const socket = { on: () => socket, once: () => socket, destroy: () => undefined,
+    write: (bytes: Buffer, done: () => void) => {
+      const frame = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+      if (frame["kind"] === "response") frames.set(String(frame["id"]), frame);
+      done();
+      return true;
+    } };
+  const client = new ManagerConnection(socket, state);
+  return async (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const id = randomUUID();
+    await client.handle({ v: 1, kind: "request", id, method, params });
+    const frame = frames.get(id)!;
+    frames.delete(id);
+    if (frame["ok"] !== true) throw Object.assign(new Error("Manager request failed."), frame["error"]);
+    return frame["value"];
   };
 }
 
