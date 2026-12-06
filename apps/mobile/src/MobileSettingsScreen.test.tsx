@@ -29,7 +29,7 @@ import type { MobileThemePreferenceState } from "./mobile-theme-preference";
 import type { MobileDiagnosticsState } from "./mobile-diagnostics";
 import type { MobileLocalePreferenceState } from "./mobile-locale-preference";
 import { MobileDeviceAuthorizationSettings } from "./MobileDeviceAuthorizationSettings";
-import type { DeviceAuthorizationOwner, DeviceAuthorizationView } from "@joko/connection-transport/device-authorization";
+import { formatDeviceTransportRequest, type DeviceAuthorizationOwner, type DeviceAuthorizationView, type DeviceInvitation } from "@joko/connection-transport/device-authorization";
 import { MobileVoiceDictionaryReadOnlyCache } from "./mobile-voice-dictionary-readonly-cache";
 import { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dictionary-readonly-controller";
 import type { MobileVoicePreferencesStoreState } from "./mobile-voice-preferences-store";
@@ -43,10 +43,15 @@ const native = vi.hoisted(() => ({
   alert: vi.fn(),
   pickWallpaper: vi.fn(),
   copied: vi.fn(async (_value: string) => undefined),
+  scan: undefined as ((event: { data: string }) => void) | undefined,
+  requestCamera: vi.fn(async () => ({ granted: true })),
   hardwareBack: undefined as (() => boolean) | undefined
 }));
 
-vi.mock('expo-camera', () => ({ CameraView: () => null, useCameraPermissions: () => [undefined, vi.fn()] }));
+vi.mock('expo-camera', () => ({
+  CameraView: ({ onBarcodeScanned }: { onBarcodeScanned(event: { data: string }): void }) => { native.scan = onBarcodeScanned; return null; },
+  useCameraPermissions: () => [{ granted: true }, native.requestCamera]
+}));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children) }));
 vi.mock("expo-image-picker", () => ({ launchImageLibraryAsync: native.pickWallpaper }));
 vi.mock("./mobile-handheld", () => ({ mobileHandheld: () => null }));
@@ -80,6 +85,7 @@ vi.mock("react-native", async () => {
     }, props.children);
   return {
     Alert: { alert: native.alert },
+    Modal: ({ children, visible = true }: { children?: ReactNode; visible?: boolean }) => visible ? React.createElement("div", { role: "dialog" }, children) : null,
     AppState: { currentState: "active", addEventListener: () => ({ remove: () => undefined }) },
     BackHandler: { addEventListener: (_name: string, handler: () => boolean) => {
       native.hardwareBack = handler;
@@ -294,6 +300,7 @@ afterEach(() => {
   root = undefined;
   native.alert.mockReset();
   native.copied.mockClear();
+  native.scan = undefined;
   native.hardwareBack = undefined;
 });
 
@@ -538,6 +545,50 @@ describe("MobileSettingsScreen", () => {
     await act(async () => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Cancel invitation")!.click());
     expect(resolve).toHaveBeenCalledExactlyOnceWith(invitation.invitationId, "", "cancelled");
     expect(container.textContent).not.toContain("Unused invitation");
+  });
+  it("binds scanned requests to the selected entrance and retires the camera at the invitation deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T10:00:00Z"));
+      const container = document.createElement("div"); root = createRoot(container);
+      const entries = ["first", "second"].map(entryId => ({ entryId, displayName: entryId, provider: "iroh", transportKind: "iroh", requiresClientIdentity: true, origin: "http://127.0.0.1:4318" }));
+      const invite = vi.fn(async ({ invitationId }: { invitationId: string }) => ({
+        entries, serverId: "node", endpointPublicKey: `ed25519:${"a".repeat(64)}`, origin: entries[0]!.origin,
+        authorization: { invitationId, state: DeviceAuthorizationState.INVITED, requestId: "", userCode: "", deviceName: "", platform: "",
+          expiresAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 1), nanos: 0 } }
+      }));
+      const prepare = vi.fn(async (invitation: DeviceInvitation) => ({ ...invitation, origin: "https://node.example" }));
+      const api = { list: async () => [], entries: async () => entries, create: invite, invitationEntry: prepare } as unknown as DeviceAuthorizationOwner;
+      const link = formatDeviceTransportRequest({ kind: "iroh", requestId: "22222222-2222-4222-8222-222222222222", publicKey: "b".repeat(64), expiresAt: Date.now() + 60_000 });
+      const action = (label: string) => Array.from(container.querySelectorAll("button")).find(item => item.textContent === label);
+      const press = async (label: string) => {
+        expect(action(label)?.disabled).toBe(false);
+        await act(async () => action(label)!.click());
+      };
+      await act(async () => root!.render(<MobileDeviceAuthorizationSettings getApi={() => api} colors={colors} locale="en" node="Node" />));
+      await press("Create invitation"); await press("Scan the new device request");
+      await act(async () => native.scan!({ data: "ordinary text" }));
+      expect(container.textContent).toContain("This is not a valid Joko device request.");
+      await press("Scan again");
+      await act(async () => native.scan!({ data: link }));
+      expect(input(container, "Request link from the new device").value).toBe(link);
+      await press("second");
+      expect(input(container, "Request link from the new device").value).toBe("");
+      expect(action("Prepare this invitation")?.disabled).toBe(true);
+      await press("Scan the new device request");
+      const retired = native.scan!;
+      await act(async () => { vi.advanceTimersByTime(999); });
+      expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      await press("Create invitation"); await press("Scan the new device request");
+      await act(async () => retired({ data: link }));
+      expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(input(container, "Request link from the new device").value).toBe("");
+      await act(async () => native.scan!({ data: link }));
+      await press("Prepare this invitation");
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitationId: invite.mock.calls[1]![0].invitationId }), "first", link);
+    } finally { vi.useRealTimers(); }
   });
   it.each([Code.FailedPrecondition, Code.Unavailable])("handles a knock admission error before switching invitation modes (%s)", async code => {
     const container = document.createElement("div"); root = createRoot(container);

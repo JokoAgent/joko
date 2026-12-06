@@ -75,6 +75,34 @@ describe('request-bound device authorization UI', () => {
     expect(element.textContent).toContain('Request link from the new device');
     expect(button('Prepare this invitation').disabled).toBe(true);
   });
+  it('requires the private device request for the newly selected invitation entrance', async () => {
+    setup({});
+    const node = parseDeviceInvitation(link);
+    const entries = ['first', 'second'].map(entryId => ({ entryId, displayName: entryId, origin: node.origin, provider: 'iroh', transportKind: 'iroh', requiresClientIdentity: true }));
+    const create = vi.fn(async (input: { invitationId: string }) => ({ ...node, entries, authorization: {
+      invitationId: input.invitationId, state: DeviceAuthorizationState.INVITED, requestId: '', userCode: '', deviceName: '', platform: '',
+      expiresAt: { seconds: BigInt(Math.floor(Date.now() / 1000) + 600), nanos: 0 }
+    } }));
+    const prepare = vi.fn(async () => node);
+    const controller = { state: { activeProfile: { id: 'owner', origin: node.origin, transportKind: 'iroh' }, connectionGeneration: 1 },
+      deviceAuthorizationOwner: () => ({ list: async () => [], entries: async () => entries, create, invitationEntry: prepare }) } as unknown as AppController;
+    await act(async () => root!.render(<DeviceAuthorizationSettings controller={controller} t={t} />));
+    await act(async () => { button('Add a device').click(); await vi.waitFor(() => expect(create).toHaveBeenCalledOnce()); });
+    const request = formatDeviceTransportRequest({ kind: 'iroh', requestId: progress.requestId, publicKey: 'b'.repeat(64), expiresAt: progress.expiresAt });
+    const enterRequest = () => act(async () => {
+      const field = element.querySelector('textarea')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, request);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await enterRequest();
+    expect(button('Prepare this invitation').disabled).toBe(false);
+    await act(async () => element.querySelectorAll<HTMLButtonElement>('.connection-method')[1]!.click());
+    expect(element.querySelector('textarea')!.value).toBe('');
+    expect(button('Prepare this invitation').disabled).toBe(true);
+    await enterRequest();
+    await act(async () => button('Prepare this invitation').click());
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ invitationId: create.mock.calls[0]![0].invitationId }), 'second', request);
+  });
   it.each([Code.FailedPrecondition, Code.Unavailable])('handles a knock admission error before switching invitation modes (%s)', async code => {
     setup({});
     const node = parseDeviceInvitation(link);
