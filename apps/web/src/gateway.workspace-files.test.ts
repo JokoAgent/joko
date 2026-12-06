@@ -4,6 +4,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
   ErrorInfoSchema,
+  EventCursorSchema,
   DiffLineKind,
   FileChangeKind,
   FileKind,
@@ -97,7 +98,9 @@ describe("formal Workspace Files gateway", () => {
         result: { payload: { case: "workspace", value: { workspaceId: "workspace-1", targetId: "target-1", trusted: serverTrusted } } } } });
     }, () => {
       catalogs += 1;
-      const snapshot = create(SnapshotSchema, { ...snapshotWithWorkspace(), generation: 1n, resumeCursor: { generation: 1n, sequence } });
+      const snapshot = snapshotWithWorkspace();
+      snapshot.generation = 1n;
+      snapshot.resumeCursor = create(EventCursorSchema, { generation: 1n, sequence });
       snapshot.workspaces[0]!.trusted = serverTrusted;
       return snapshot;
     }, async function* (method) {
