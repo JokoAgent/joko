@@ -1,7 +1,43 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createPcm16Converter, decodeBase64Pcm, mobilePcmIsVoiced } from "./mobile-pcm";
+import { __testing, startMobileRealtimeAudio } from "./mobile-realtime-audio";
+
+const nativeModule = vi.hoisted(() => vi.fn());
+vi.mock("expo-modules-core", () => ({ requireNativeModule: nativeModule }));
+vi.mock("react-native", () => ({ Platform: { OS: "ios" }, AppState: { currentState: "active" } }));
 
 describe("mobile realtime PCM", () => {
+  it("waits for the original native stop after cancellation before opening another microphone", async () => {
+    let finish!: () => void;
+    const stopping = new Promise<void>(resolve => { finish = resolve; });
+    const native = { addListener: vi.fn(() => ({ remove: vi.fn() })), start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}).mockImplementationOnce(() => stopping) };
+    nativeModule.mockReturnValue(native);
+    const owner = new AbortController();
+    const stop = await startMobileRealtimeAudio(vi.fn(), vi.fn(), owner.signal);
+    const successor = new AbortController();
+    let opening: ReturnType<typeof startMobileRealtimeAudio> | undefined;
+    try {
+      owner.abort();
+      await vi.waitFor(() => expect(native.stop).toHaveBeenCalledOnce());
+      const closed = stop();
+      opening = startMobileRealtimeAudio(vi.fn(), vi.fn(), successor.signal);
+      const confirmed = vi.fn();
+      void closed.then(confirmed);
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      expect(confirmed).not.toHaveBeenCalled();
+      expect(native.start).toHaveBeenCalledOnce();
+      finish(); await closed;
+      const nextStop = await opening;
+      expect(native.start).toHaveBeenCalledTimes(2);
+      await nextStop();
+      expect(native.stop).toHaveBeenCalledTimes(2);
+    } finally {
+      finish(); successor.abort();
+      await stop(); await opening?.then(close => close(), () => undefined);
+      __testing.resetBindings();
+    }
+  });
   it("classifies silence and voiced PCM using the shared normalized RMS boundary", () => {
     expect(mobilePcmIsVoiced(new Uint8Array(320))).toBe(false);
     const voiced = new Uint8Array(320);

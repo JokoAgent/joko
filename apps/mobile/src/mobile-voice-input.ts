@@ -208,6 +208,7 @@ export class MobileVoiceInputRun {
   #pollAbort: AbortController | undefined;
   #pollTimer: ReturnType<typeof setTimeout> | undefined;
   #stopCapture: (() => Promise<void>) | undefined;
+  #closingCapture?: Promise<void>;
   #audioGate: AudioGate | undefined;
   #appendChain: Promise<void> = Promise.resolve();
   #startBarrier: Promise<void> = Promise.resolve();
@@ -250,6 +251,7 @@ export class MobileVoiceInputRun {
   async start(): Promise<void> {
     if (this.#disposed || this.#cancellation || !["idle", "done", "error", "cancelled"].includes(this.#state)) return;
     const generation = ++this.#generation;
+    this.#closingCapture = undefined;
     this.#stopRequested = false;
     this.#session = undefined;
     this.#capability = undefined;
@@ -591,14 +593,20 @@ export class MobileVoiceInputRun {
     this.#audioGate = undefined;
   }
 
-  async #finishCapture(): Promise<void> {
+  #finishCapture(): Promise<void> {
     const stop = this.#stopCapture;
+    const previous = this.#closingCapture;
+    if (!stop && previous) return previous;
     this.#stopCapture = undefined;
-    try { await stop?.(); }
-    finally {
-      this.#backgroundSensitiveResources = false;
-      await this.#capture.release().catch(() => undefined);
-    }
+    return this.#closingCapture = (async () => {
+      // Publish this close before a native stop can synchronously notify another caller.
+      await previous?.catch(() => undefined);
+      try { await stop?.(); }
+      finally {
+        this.#backgroundSensitiveResources = false;
+        await this.#capture.release().catch(() => undefined);
+      }
+    })();
   }
 
   #setState(state: MobileVoiceRunState, session = this.#session, error?: MobileVoiceRunError): void {

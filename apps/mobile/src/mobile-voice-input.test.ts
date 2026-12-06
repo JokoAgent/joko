@@ -537,6 +537,40 @@ describe("MobileVoiceInputRun", () => {
     expect(transport.stop).not.toHaveBeenCalled();
   });
 
+  it.each(["terminal transcript", "append failure"] as const)("keeps cancellation final while capture stops after a %s", async outcome => {
+    const transport = fakeTransport(), capture = fakeCapture();
+    if (outcome === "terminal transcript") {
+      transport.append.mockResolvedValueOnce(voiceSession({ state: "done", outcome: "success",
+        nextChunkSequence: 2n, acceptedAudioBytes: 2, acceptedAudioDurationMs: 1,
+        result: { text: "cancelled transcript", source: "stable", salvaged: false }, updatedAt: 1_001 }));
+    } else transport.append.mockRejectedValueOnce(new Error("Append failed"));
+    let finish!: () => void;
+    const stopping = new Promise<void>(resolve => { finish = resolve; });
+    capture.stop.mockImplementationOnce(async () => { await stopping; return undefined; });
+    const states: string[] = [], transcripts: string[] = [];
+    const run = new MobileVoiceInputRun({ transport, capture, requestId: () => "request-pending-stop",
+      onUpdate: update => {
+        states.push(update.state);
+        if (update.session?.result) transcripts.push(update.session.result.text);
+      } });
+    try {
+      await run.start();
+      capture.emit({ audio: Uint8Array.of(1, 0), durationMs: 1, voiced: true });
+      await vi.waitFor(() => expect(capture.stop).toHaveBeenCalledOnce());
+      const cancellation = run.cancel();
+      await Promise.resolve();
+      expect(capture.release).not.toHaveBeenCalled();
+      finish(); await cancellation;
+      expect(run.currentState).toBe("cancelled");
+      expect(states.at(-1)).toBe("cancelled");
+      expect(states).not.toContain("done");
+      expect(states).not.toContain("error");
+      expect(transcripts).toEqual([]);
+      expect(capture.release).toHaveBeenCalledOnce();
+      expect(transport.cancel).toHaveBeenCalledExactlyOnceWith("voice-one");
+    } finally { finish(); await run.dispose(); }
+  });
+
   it("does not send a second stop after an append returns a terminal session", async () => {
     const transport = fakeTransport();
     transport.append = vi.fn(async () => voiceSession({

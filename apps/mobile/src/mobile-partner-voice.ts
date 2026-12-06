@@ -42,11 +42,12 @@ export interface MobilePartnerVoiceState {
   readonly history: readonly DesktopVoiceCallRecord[];
   readonly historyDetail?: DesktopVoiceCallRecord;
   readonly muted: boolean;
+  readonly playbackActive: boolean;
   readonly error?: string;
   readonly farewellSeconds?: number;
   readonly speakerNotice?: "filtered" | "unavailable";
 }
-const empty: MobilePartnerVoiceState = { phase: "idle", models: [], history: [], muted: false };
+const empty: MobilePartnerVoiceState = { phase: "idle", models: [], history: [], muted: false, playbackActive: false };
 interface VoiceOwner {
   port: MobilePartnerVoiceTransport; partner: VoicePartner; abort: AbortController; car: boolean;
   callId: string; startId: string; preferenceRevision: bigint; started: boolean; prompted?: boolean; sentStart?: boolean;
@@ -209,9 +210,10 @@ export class MobilePartnerVoice {
         }
       }
       this.#current(owner);
-      const phase = result.realtimeReconnecting ? "reconnecting" : (owner.playbackUntil ?? 0) > performance.now() ? "speaking" : "listening";
+      const playbackActive = (owner.playbackUntil ?? 0) > performance.now();
+      const phase = result.realtimeReconnecting ? "reconnecting" : playbackActive ? "speaking" : "listening";
       if (phase === "reconnecting") owner.discardInput?.();
-      if (phase !== this.#state.phase) this.#set({ ...this.#state, phase });
+      if (phase !== this.#state.phase || playbackActive !== this.#state.playbackActive) this.#set({ ...this.#state, phase, playbackActive });
       if (Date.now() >= nextSnapshot) {
         const snapshot = await this.#command(owner, Action.SNAPSHOT);
         this.#current(owner);
@@ -254,7 +256,7 @@ export class MobilePartnerVoice {
     const owner = this.#owner; if (!owner?.started) return;
     owner.playbackEpoch = (owner.playbackEpoch ?? 0) + 1;
     owner.playbackUntil = undefined;
-    if (this.#state.phase === "speaking") this.#set({ ...this.#state, phase: "listening" });
+    if (this.#state.playbackActive) this.#set({ ...this.#state, playbackActive: false, phase: this.#state.phase === "speaking" ? "listening" : this.#state.phase });
     const played = await this.audio.interrupt(); this.#current(owner);
     await this.#command(owner, Action.INTERRUPT, { ...(played ? { realtimePlayback: { $typeName: "joko.v1.DesktopRealtimePlaybackPosition", ...played } } : {}),
       interruptThroughResponse: through });
@@ -280,7 +282,7 @@ export class MobilePartnerVoice {
     if (!owner) return;
     this.#owner = undefined; owner.abort.abort(); owner.discardInput?.(); this.keepTalking();
     const currentCall = this.#state.call;
-    this.#set({ ...this.#state, phase: error ? "error" : "ended", muted: false, error,
+    this.#set({ ...this.#state, phase: error ? "error" : "ended", muted: false, playbackActive: false, error,
       call: currentCall && { ...currentCall, turns: currentCall.turns.filter(turn => turn.complete) } });
     if (!owner.sentStart) return;
     const end = create(ControlDesktopVoiceConversationRequestSchema, { action: Action.END, sessionId: owner.partner.sessionId,
