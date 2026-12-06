@@ -38,7 +38,15 @@ export async function checkoutSource(directory, source) {
     if (await git(['remote', 'get-url', 'origin']) !== source.repository) throw new Error('The source cache belongs to another remote.');
     if (await git(['status', '--porcelain', '--untracked-files=no'])) throw new Error('The source cache contains edited tracked files.');
   }
-  await git(['fetch', '--quiet', '--depth=1', 'origin', `refs/heads/${source.ref}`]);
+  const fetchArgs = ['fetch', '--quiet', '--depth=1', 'origin', `refs/heads/${source.ref}`];
+  try {
+    await git(fetchArgs);
+  } catch (error) {
+    if (typeof error?.stderr !== 'string' || !/^fatal: expected flush after ref listing\r?$/mu.test(error.stderr)) throw error;
+    console.warn('Git did not finish reading the Linkspan remote refs. Retrying the same fetch once.');
+    await delay(1_000);
+    await git(fetchArgs);
+  }
   await git(['checkout', '--quiet', '--detach', 'FETCH_HEAD']);
   return { sourceCommit: await git(['rev-parse', 'HEAD']), sourceTree: await git(['rev-parse', 'HEAD^{tree}']) };
 }
