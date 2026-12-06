@@ -171,7 +171,6 @@ export function ModelPicker({
   const favoriteSeedAttemptRef = useRef<string | undefined>(undefined);
   const selectionBusyRef = useRef(false);
   const favoriteOwnerRef = useRef(ownerId);
-  favoriteOwnerRef.current = ownerId;
   const favorites = favoriteSettings?.favorites ?? preferences.favorites;
   const favoritesSeeded = favoriteSettings?.seeded ?? preferences.seeded;
   const remoteFavorites = favoriteSettings !== undefined && onMutateFavorite !== undefined;
@@ -201,6 +200,18 @@ export function ModelPicker({
     () => providerGroups.flatMap((provider) => provider.models),
     [providerGroups]
   );
+
+  useLayoutEffect(() => {
+    if (favoriteOwnerRef.current === ownerId) return;
+    favoriteOwnerRef.current = ownerId;
+    favoriteFlightRef.current += 1;
+    favoriteSeedAttemptRef.current = undefined;
+    setFavoriteBusy(false);
+    setFavoriteError(false);
+    selectionBusyRef.current = false;
+    setSelectionBusy(false);
+    setSelectionError(false);
+  }, [ownerId]);
 
   useEffect(() => {
     if (seedDefault === undefined || favoritesSeeded || favoriteBusy || favoriteError) return;
@@ -410,16 +421,6 @@ export function ModelPicker({
   }, [cancelFocus]);
 
   useEffect(() => {
-    favoriteFlightRef.current += 1;
-    favoriteSeedAttemptRef.current = undefined;
-    setFavoriteBusy(false);
-    setFavoriteError(false);
-    selectionBusyRef.current = false;
-    setSelectionBusy(false);
-    setSelectionError(false);
-  }, [ownerId]);
-
-  useEffect(() => {
     if (activeRowKey === undefined) return;
     rowRefs.current.get(activeRowKey)?.scrollIntoView?.({ block: "nearest" });
   }, [activeRowKey]);
@@ -559,7 +560,7 @@ export function ModelPicker({
       if (row !== undefined && (effortEnabled && row.model.efforts.length > 0 || fastEnabled && (row.model.supportsFast || row.model.supportsUltrafast))) {
         setConfigRowKey(activeRowKey);
         queueFocus(() => configFlyoutRef.current
-          ?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)")
+          ?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled), select:not(:disabled)")
           ?.focus(), true);
       }
       return;

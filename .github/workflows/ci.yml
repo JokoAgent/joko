@@ -369,7 +369,7 @@ jobs:
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/paired-subscription-source.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'first group list or preview|selects a live brand route'
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx -t 'covered subscription|ordinary representative'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ModelPicker.test.tsx
       - name: Verify ordinary conversation choices and dedicated speech routes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -619,6 +619,114 @@ describe("ModelPicker", () => {
       }
     }, 4n);
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("retries a rejected initial shared seed once when the picker reopens", async () => {
+    let reject!: (error: Error) => void;
+    const first = new Promise<void>((_, failed) => { reject = failed; });
+    const onMutateFavorite = vi.fn().mockReturnValueOnce(first).mockResolvedValue(undefined);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<StrictMode><ModelPicker
+      models={models} ownerId="owner-one" value={undefined}
+      seedDefault={{ backendId: "backend-picker", providerId: "provider-a", modelId: "model-small", effort: "high", fastMode: true }}
+      effortEnabled={false} favoriteSettings={{ favorites: [], revision: 4n, seeded: false }}
+      onMutateFavorite={onMutateFavorite} onSelect={vi.fn()} t={(key, values) => translate("en", key, values)}
+    /></StrictMode>));
+    await openPicker();
+    expect(onMutateFavorite).toHaveBeenCalledTimes(1);
+    await act(async () => reject(new Error("Service unavailable")));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(translate("en", "modelPicker.favoriteSaveFailed"));
+    expect(onMutateFavorite).toHaveBeenCalledTimes(1);
+    await act(async () => required(document.querySelector<HTMLButtonElement>(".model-picker-trigger")).click());
+    await openPicker();
+    expect(onMutateFavorite).toHaveBeenCalledTimes(2);
+    for (const [change, revision] of onMutateFavorite.mock.calls) {
+      expect(change).toEqual({ kind: "seed", item: { uid: expect.any(String), backendId: "backend-picker", providerId: "provider-a", modelId: "model-small", fast: true } });
+      expect(revision).toBe(4n);
+    }
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it.each(["effort", "speed"] as const)("preserves saved %s when editing with that capability disabled", async disabled => {
+    const candidate = { ...models[0]!, supportsUltrafast: true };
+    const item = { uid: "favorite-one", backendId: candidate.backendId, providerId: candidate.providerId,
+      modelId: candidate.modelId, effort: "high", fast: "ultrafast" as const };
+    const onMutateFavorite = vi.fn().mockResolvedValue(undefined);
+    const props: ModelPickerProps = { models: [candidate], ownerId: "owner-one", value: undefined,
+      favoriteSettings: { favorites: [item], seeded: true, revision: 7n }, onSelect: vi.fn(), onMutateFavorite,
+      t: (key, values) => translate("en", key, values) };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ModelPicker {...props} />));
+    await openPicker();
+    const favorite = required(document.querySelector<HTMLElement>(".model-picker__row.is-favorite"));
+    const summary = required(favorite.querySelector(".model-picker__row-config-summary"));
+    expect(summary.textContent).toContain("high");
+    expect(summary.querySelector('[aria-label="Ultrafast"]')).not.toBeNull();
+    await act(async () => root.render(<ModelPicker {...props} effortEnabled={disabled !== "effort"} fastEnabled={disabled !== "speed"} />));
+    expect(summary.textContent?.includes("high")).toBe(disabled !== "effort");
+    expect(summary.querySelector('[aria-label="Ultrafast"]') !== null).toBe(disabled !== "speed");
+    await act(async () => required(favorite.querySelector<HTMLButtonElement>(".model-picker__configure")).click());
+    const flyout = required(document.querySelector<HTMLElement>(".model-picker__config-flyout"));
+    if (disabled === "effort") {
+      const speed = required(flyout.querySelector<HTMLSelectElement>("select"));
+      await act(async () => { speed.value = "fast"; speed.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(onMutateFavorite).toHaveBeenCalledWith({ kind: "replace", item: { ...item, fast: true } }, 7n);
+    } else {
+      await act(async () => required([...flyout.querySelectorAll("button")].find(button => button.textContent === "low")).click());
+      expect(onMutateFavorite).toHaveBeenCalledWith({ kind: "replace", item: { ...item, effort: "low" } }, 7n);
+    }
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("opens an Ultrafast-only model with the configure button and focuses its speed selector with ArrowLeft", async () => {
+    vi.useFakeTimers();
+    try {
+      await renderPicker(vi.fn(), "owner-one", undefined, false, undefined, [{ ...models[2]!, supportsUltrafast: true }]);
+      await openPicker();
+      const row = findRow("Beta model");
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 40, 240, 40));
+      vi.spyOn(required(row.closest(".model-picker__content")), "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 620, 480));
+      const button = required(row.querySelector<HTMLButtonElement>(".model-picker__configure"));
+      await act(async () => button.click());
+      expect([...required(document.querySelector<HTMLSelectElement>('.model-picker__config-flyout select')).options].map(option => option.value)).toEqual(["standard", "ultrafast"]);
+      await act(async () => button.click());
+      expect(document.querySelector(".model-picker__config-flyout")).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      const search = required(document.querySelector<HTMLInputElement>(".model-picker__header input"));
+      expect(document.activeElement).toBe(search);
+      await act(async () => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+      await act(async () => vi.advanceTimersToNextFrame());
+      expect(document.activeElement).toBe(required(document.querySelector('.model-picker__config-flyout select[aria-label="Speed"]')));
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels the pending search and flyout focus when closing or unmounting", async () => {
+    vi.useFakeTimers();
+    try {
+      await renderPicker();
+      await openPicker();
+      const search = required(document.querySelector<HTMLInputElement>(".model-picker__header input"));
+      const searchFocus = vi.spyOn(search, "focus");
+      await act(async () => required(document.querySelector<HTMLButtonElement>(".model-picker-trigger")).click());
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(search.isConnected).toBe(false);
+      expect(searchFocus).not.toHaveBeenCalled();
+      await openPicker();
+      const next = required(document.querySelector<HTMLInputElement>(".model-picker__header input"));
+      await act(async () => { next.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+      const control = required(document.querySelector<HTMLButtonElement>(".model-picker__config-flyout button"));
+      const controlFocus = vi.spyOn(control, "focus");
+      await act(async () => required(roots.pop()).unmount());
+      await act(async () => vi.advanceTimersByTimeAsync(20));
+      expect(control.isConnected).toBe(false);
+      expect(controlFocus).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
 });
