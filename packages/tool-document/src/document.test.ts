@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { existsSync, promises as fs, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
-import { expect, it } from "vitest";
-import { markdownToDocxBuffer, publishDocumentOutput, readDocumentInput, type DocumentPathAuthorizer } from "./index.js";
+import { expect, it, vi } from "vitest";
+import { DocumentOutputError, markdownToDocxBuffer, publishDocumentOutput, readDocumentInput, type DocumentPathAuthorizer } from "./index.js";
 
 it("builds editable Word structure and publishes it only inside the task root", async () => {
   const root = await mkdtemp(join(tmpdir(), "joko-document-"));
@@ -126,4 +126,36 @@ it("preserves the workspace document when its owner is retired after staging", a
     expect(await readFile(path)).toEqual(previous);
     expect(readdirSync(root)).toEqual(["report.docx"]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it.each(["grows", "disappears"] as const)("bounds document readback when the published file %s", async change => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-document-readback-")));
+  const output = join(root, "report.docx");
+  const bytes = Buffer.from("published content");
+  const larger = Buffer.alloc(1024 * 1024);
+  const allocate = vi.spyOn(Buffer, "allocUnsafeSlow");
+  const resolveFile = fs.realpath.bind(fs);
+  let observed: Buffer | undefined;
+  try {
+    const publication = publishDocumentOutput({ root, outPath: "report.docx", bytes, overwrite: false,
+      assertCurrent: () => {
+        if (observed !== undefined || !existsSync(output)) return;
+        vi.spyOn(fs, "realpath").mockImplementationOnce(async path => {
+          const canonical = await resolveFile(path);
+          observed = await readFile(canonical);
+          if (change === "grows") await writeFile(canonical, larger);
+          else await rm(canonical);
+          return canonical;
+        });
+      } });
+    await expect(publication).rejects.toBeInstanceOf(DocumentOutputError);
+    await expect(publication).rejects.toMatchObject({ code: "OUTPUT_FAILED" });
+    expect(observed).toEqual(bytes);
+    expect(allocate).not.toHaveBeenCalledWith(larger.byteLength);
+    if (change === "grows") expect((await fs.stat(output)).size).toBe(larger.byteLength);
+    else expect(existsSync(output)).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    await rm(root, { recursive: true, force: true });
+  }
 });

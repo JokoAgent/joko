@@ -689,7 +689,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-helper-tool-provider.test.ts -t 'keeps private partner traffic'
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document|exact parser retires'
+        run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document|bounds document readback|exact parser retires'
       - name: Verify browser reads, proxy ownership and bundled recipe dispatch
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
