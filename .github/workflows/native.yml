@@ -140,7 +140,7 @@ jobs:
       - name: Verify that suspension cancels pending hardware input
         id: hardware
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
-        run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/dedicated-hardware/input-controller.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/hardware-input.log"
+        run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/dedicated-hardware/input-controller.test.ts src/dedicated-hardware-main-controller.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/hardware-input.log"
 
       - name: Record native check scope and retain short logs
         if: always()
