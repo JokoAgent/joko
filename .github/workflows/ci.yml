@@ -1261,6 +1261,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.trees.test.tsx src/components/Inspector.browser-panel.test.tsx src/components/Composer.model-source.test.tsx
 
+      - name: Check saved connection and MCP removal confirmations
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx
+
       - name: Check history navigation, new task preparation, workspace files, artifact ownership and Browser transfers
         id: browser_owners
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}

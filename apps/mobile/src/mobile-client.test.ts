@@ -6883,7 +6883,13 @@ describe("native mobile connection and operation ownership", () => {
     const app = client(fakeNetwork(), saved.storage);
     await app.start();
 
-    await app.forgetConnection(otherCredential.profileId);
+    const original = app.state.saved.find(profile => profile.profileId === otherCredential.profileId)!;
+    await expect(app.forgetConnection({ ...original, connectionId: "retired-connection" })).rejects.toThrow("saved connection has changed");
+    const retiredPage = new AbortController();
+    retiredPage.abort();
+    await expect(app.forgetConnection(original, retiredPage.signal)).rejects.toThrow();
+    expect(saved.storage.deleteConnection).not.toHaveBeenCalled();
+    await app.forgetConnection(original);
 
     expect(saved.storage.deleteConnection).toHaveBeenCalledWith(otherCredential.profileId);
     expect(saved.key(otherCredential.profileId)).toBeUndefined();

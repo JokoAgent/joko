@@ -5,14 +5,18 @@ import { AlertTriangle, ArrowLeft, ArrowRight, KeyRound, Laptop, Moon, RefreshCc
 import { connectionArtworkGroupAt, nextConnectionArtworkGroupIndex } from "../connection-artwork.js";
 import type { ConnectionArtworkVariant } from "../connection-artwork.js";
 import type { ConnectionScreenController, ConnectionScreenManagedStatus, ConnectionScreenMode, ConnectionScreenProfile } from "../connection-contract.js";
+import { savedConnectionProfileKey } from "../connection-owner.js";
 import { isInsecureLanOrigin, normalizeOrchestratorOrigin } from "../connection-origin.js";
 import { persistentWebSecretEncryptionAvailable } from "../web-crypto.js";
 import type { Translator } from "./types.js";
-import { Button, ErrorBanner, IconButton, Pill, Spinner, formatRelativeTime, CheckboxControl } from "./ui.js";
+import { Button, ErrorBanner, IconButton, Modal, Pill, Spinner, formatRelativeTime, CheckboxControl } from "./ui.js";
 import { DeviceAuthorizationEntry } from './DeviceAuthorizationEntry.js';
 import { ConnectionEntries } from './ConnectionEntries.js';
 
-export function ConnectionScreen({ controller, t, initialInvitation }: { readonly controller: ConnectionScreenController; readonly t: Translator; readonly initialInvitation?: string }): JSX.Element {
+export function ConnectionScreen({ controller, t, initialInvitation, hostConfirmsForget = false }: {
+  readonly controller: ConnectionScreenController; readonly t: Translator; readonly initialInvitation?: string;
+  readonly hostConfirmsForget?: boolean;
+}): JSX.Element {
   const { state } = controller;
   const originHintId = useId();
   const remoteProfiles = useMemo(() => {
@@ -346,7 +350,7 @@ export function ConnectionScreen({ controller, t, initialInvitation }: { readonl
             </header>}
             {sortedProfiles.length === 0 && <div className="discovery-empty">{t("connection.empty")}</div>}
             {sortedProfiles.map((profile) => (
-              <article className="profile-card" key={profile.id}>
+              <article className="profile-card" key={savedConnectionProfileKey(profile)}>
                 <div className="profile-card__icon"><Server aria-hidden="true" /></div>
                 <div className="profile-card__body">
                   <strong>{profile.name}</strong>
@@ -370,10 +374,8 @@ export function ConnectionScreen({ controller, t, initialInvitation }: { readonl
                   <Button disabled={actionsDisabled || state.capabilities?.irohNativeAvailable !== true} onClick={() => runAction('iroh-native', () => controller.setProfileIrohMode!(profile.id, 'native'))}>{t('connection.irohNativeMode')}</Button>
                   <Button disabled={actionsDisabled || state.capabilities?.irohRelayAvailable !== true} onClick={() => runAction('iroh-relay', () => controller.setProfileIrohMode!(profile.id, 'relay'))}>{t('connection.irohRelayMode')}</Button>
                 </>}
-                {profile.managedLocal !== true && <IconButton className="profile-card__forget" label={t("connection.forget", { name: profile.name })} disabled={actionsDisabled}
-                  onClick={() => runAction("forget", () => controller.forgetProfile(profile.id))}>
-                  <Trash2 aria-hidden="true" />
-                </IconButton>}
+                {profile.managedLocal !== true && <ForgetProfileButton name={profile.name} t={t} disabled={actionsDisabled}
+                  hostConfirms={hostConfirmsForget} onForget={() => runAction("forget", () => controller.forgetProfile(profile.id))} />}
                 <ConnectionEntries profile={profile} controller={controller} t={t} disabled={actionsDisabled} run={runAction} />
               </article>
             ))}
@@ -510,6 +512,21 @@ function managedOrchestratorStatusText(status: ConnectionScreenManagedStatus, t:
   if (status.reason === "credentialUnavailable") return t("managedOrchestrator.credentialUnavailable");
   if (status.reason === "credentialRejected") return t("managedOrchestrator.credentialRejected");
   return t("managedOrchestrator.identityConflict");
+}
+
+function ForgetProfileButton({ name, t, disabled, hostConfirms, onForget }: {
+  readonly name: string; readonly t: Translator; readonly disabled: boolean; readonly hostConfirms: boolean; readonly onForget: () => void;
+}): JSX.Element {
+  const [confirming, setConfirming] = useState(false);
+  return <>
+    <IconButton className="profile-card__forget" label={t("connection.forget", { name })} disabled={disabled}
+      onClick={() => hostConfirms ? onForget() : setConfirming(true)}><Trash2 aria-hidden="true" /></IconButton>
+    {confirming && <Modal danger open size="small" title={t("settings.forgetProfileTitle", { name })}
+      closeLabel={t("common.close")} onClose={() => setConfirming(false)}>
+      <div className="modal__actions"><Button onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
+        <Button tone="danger" disabled={disabled} onClick={() => { setConfirming(false); onForget(); }}>{t("common.remove")}</Button></div>
+    </Modal>}
+  </>;
 }
 
 type ConnectionMode = ConnectionScreenMode;

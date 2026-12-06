@@ -71,6 +71,36 @@ describe("MCP server editor", () => {
     });
   });
 
+  it("requires confirmation for the current saved MCP revision before deletion", async () => {
+    const base = emptySnapshot();
+    const initial = server();
+    const deleteMcpServer = vi.fn(async () => undefined);
+    const controller = { state: { connectionGeneration: 1 }, deleteMcpServer } as unknown as AppController;
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const show = (current: McpServerView) => act(async () => root.render(<McpSettings controller={controller}
+      snapshot={{ ...base, settings: { ...base.settings, mcpServers: [current] } }}
+      runAction={(_key, action) => { void action(); }} t={(key, values) => translate("en", key, values)} />));
+    const open = (name: string) => act(async () => required(container.querySelector<HTMLButtonElement>(`[aria-label="Delete ${name}"]`)).click());
+    const dialog = () => container.querySelector<HTMLElement>('[role="dialog"]');
+    const choose = (label: string) => act(async () => [...required(dialog()).querySelectorAll("button")].find(button => button.textContent === label)!.click());
+    await show(initial);
+    await open(initial.name);
+    expect(dialog()?.textContent).toContain(initial.name);
+    await choose("Cancel");
+    expect(deleteMcpServer).not.toHaveBeenCalled();
+    await open(initial.name);
+    const next = { ...initial, revision: initial.revision + 1n, name: "Other configuration" };
+    await show(next);
+    expect(dialog()).toBeNull();
+    expect(deleteMcpServer).not.toHaveBeenCalled();
+    await open(next.name);
+    expect(dialog()?.textContent).toContain(next.name);
+    await choose("Delete");
+    expect(deleteMcpServer).toHaveBeenCalledExactlyOnceWith(next.id);
+  });
+
   it("opens the saved server from its list Edit action", async () => {
     const snapshot = emptySnapshot();
     const configured = {

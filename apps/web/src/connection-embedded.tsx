@@ -154,7 +154,7 @@ export function mountConnectionEmbedded(initial: ConnectionEmbeddedSnapshot): Co
       ready = true;
       try { post({ type: "ready", instanceId }); } catch { /* The host owns availability and retry. */ }
     }, []);
-    return <ConnectionScreen controller={controller} t={embeddedTranslator(value)} />;
+    return <ConnectionScreen controller={controller} t={embeddedTranslator(value)} hostConfirmsForget />;
   }
 
   const render = (): void => {

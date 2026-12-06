@@ -5947,9 +5947,20 @@ export class MobileClient {
     }
   }
 
-  async forgetConnection(profileId: string): Promise<void> {
+  async forgetConnection(selection: string | MobileConnectionProfile, signal?: AbortSignal): Promise<void> {
+    const expected = typeof selection === "string" ? this.#profiles.find(profile => profile.profileId === selection) : selection;
+    if (!expected) return;
+    const ownsProfile = (): boolean => {
+      signal?.throwIfAborted();
+      const current = this.#profiles.find(profile => profile.profileId === expected.profileId);
+      if (current && (!credentialMatchesProfile(expected, current) || expected.entryId !== current.entryId)) {
+        throw new Error("The selected saved connection has changed.");
+      }
+      return current !== undefined;
+    };
+    if (!ownsProfile()) return;
     this.#entryAttempt?.abort();
-    return this.#changeEntries(() => this.#forgetConnection(profileId));
+    return this.#changeEntries(async () => { if (ownsProfile()) await this.#forgetConnection(expected.profileId); });
   }
   async #forgetConnection(profileId: string): Promise<void> {
     if (this.#mutationOwner || this.#state.busy) {
@@ -19670,7 +19681,7 @@ function ownsPendingOperation(operation: PendingOperation, profile: MobileConnec
   return true;
 }
 
-function credentialMatchesProfile(credential: PairedCredential, profile: MobileConnectionProfile): boolean {
+function credentialMatchesProfile(credential: MobileConnectionProfile, profile: MobileConnectionProfile): boolean {
   return credential.profileId === profile.profileId && credential.origin === profile.origin
     && credential.serverId === profile.serverId && credential.connectionId === profile.connectionId
     && credential.deviceId === profile.deviceId && credential.endpointPublicKey === profile.endpointPublicKey
