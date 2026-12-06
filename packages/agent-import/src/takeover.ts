@@ -14,18 +14,36 @@ function definition(job: Record<string, unknown>): string {
   return fingerprint(rest);
 }
 
-/** Resolve executable/interpreter only from the host, before adding source env. */
+function isAbsoluteHostPath(value: string, platform: NodeJS.Platform): boolean {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  return paths.isAbsolute(value) && (platform !== 'win32' || paths.parse(value).root.length > 1);
+}
+
+export function sourceTakeoverEnvironment(source: Pick<ImportSource, 'kind' | 'root' | 'configFile'>, host: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform): Record<string, string> {
+  const env = importedProcessEnvironment(source.kind === 'hermes' ? { HERMES_HOME: source.root }
+    : { OPENCLAW_STATE_DIR: source.root, OPENCLAW_CONFIG_PATH: source.configFile }, host, platform);
+  const delimiter = platform === 'win32' ? path.win32.delimiter : path.posix.delimiter;
+  const folders = (env.PATH ?? '').split(delimiter).filter(folder => isAbsoluteHostPath(folder, platform));
+  // An empty PATH entry resolves against the child's working directory.
+  if (folders.length > 0) env.PATH = folders.join(delimiter);
+  else delete env.PATH;
+  if (platform === 'win32') env.NoDefaultCurrentDirectoryInExePath = '1';
+  return env;
+}
+
+/** Resolve the native executable and interpreter from host command directories. */
 export async function resolveSourceCli(source: ImportSource, home: string, host: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform): Promise<{ executable: string; interpreter?: string }> {
   if (source.kind === 'package') throw new AgentImportError('SOURCE_COMMAND_UNAVAILABLE');
   const name = source.kind === 'hermes' ? 'hermes' : 'openclaw';
   const paths = platform === 'win32' ? path.win32 : path.posix;
-  const env = importedProcessEnvironment({}, host, platform);
+  const env = sourceTakeoverEnvironment(source, host, platform);
   const folders = [paths.join(home, '.local', 'bin'), ...(env.PATH ?? '').split(paths.delimiter),
     ...(platform === 'win32' ? [] : ['/opt/homebrew/bin', '/usr/local/bin'])];
   for (const dir of folders) {
     // Relative/empty entries would be reinterpreted against the source cwd.
-    if (!paths.isAbsolute(dir)) continue;
+    if (!isAbsoluteHostPath(dir, platform)) continue;
     for (const suffix of platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']) {
       const executable = paths.join(dir, `${name}${suffix}`);
       let exists = false;
@@ -34,7 +52,7 @@ export async function resolveSourceCli(source: ImportSource, home: string, host:
       if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(executable)) return { executable };
       const systemRoot = env.SYSTEMROOT || env.WINDIR;
       const interpreter = env.COMSPEC || (systemRoot ? paths.join(systemRoot, 'System32', 'cmd.exe') : '');
-      if (!paths.isAbsolute(interpreter)) throw new AgentImportError('SOURCE_COMMAND_UNAVAILABLE');
+      if (!isAbsoluteHostPath(interpreter, platform)) throw new AgentImportError('SOURCE_COMMAND_UNAVAILABLE');
       return { executable, interpreter };
     }
   }
@@ -60,8 +78,7 @@ export async function changeSourceAutomationState(source: ImportSource, item: { 
     throw new AgentImportError('SOURCE_AUTOMATION_CHANGED');
   }
   const cli = await resolveSourceCli(source, readers.home, readers.env); assertOwner();
-  const env = importedProcessEnvironment(source.kind === 'hermes' ? { HERMES_HOME: source.root }
-    : { OPENCLAW_STATE_DIR: source.root, OPENCLAW_CONFIG_PATH: source.configFile }, readers.env);
+  const env = sourceTakeoverEnvironment(source, readers.env);
   const args = ['cron', source.kind === 'hermes' ? enabled ? 'resume' : 'pause' : enabled ? 'enable' : 'disable', original.sourceId];
   let commandFailed = false;
   try {

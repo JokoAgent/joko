@@ -1,9 +1,9 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createImportBudget, optionalText } from "./files.js";
-import { importedProcessEnvironment, runImportedProcess } from "./process.js";
+import { runImportedProcess } from "./process.js";
 import { readImportSourceBot, type SourceReaderDeps } from "./sources.js";
-import { resolveSourceCli } from "./takeover.js";
+import { resolveSourceCli, sourceTakeoverEnvironment } from "./takeover.js";
 import { AgentImportError, object, string, type ImportItem, type ImportSource } from "./types.js";
 
 type SourceSwitch = boolean | "on" | "off" | "true" | "false";
@@ -42,8 +42,7 @@ export async function takeOverImportedBot(input: {
   const run = async (args: string[], stdin?: string, timeoutMs = 15_000) => {
     cli ??= await resolveSourceCli(source, readers.home, readers.env);
     assertOwner();
-    const env = importedProcessEnvironment(source.kind === "hermes" ? { HERMES_HOME: source.root }
-      : { OPENCLAW_STATE_DIR: source.root, OPENCLAW_CONFIG_PATH: source.configFile }, readers.env);
+    const env = sourceTakeoverEnvironment(source, readers.env);
     try {
       return await runImportedProcess({ command: cli.interpreter ?? cli.executable,
         args: cli.interpreter ? ["/d", "/s", "/c", `""${cli.executable}" ${args.join(" ")}"`] : args,
