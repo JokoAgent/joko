@@ -6,7 +6,7 @@ import { Code, ConnectError, createClient, createRouterTransport } from "@connec
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { createInProcessDevicePeerHarness, NodeDevicePeerAgentExecutor } from "@joko/device-peer";
-import { PairedWorkerController, pairedWorkers } from "./paired-worker-controller.js";
+import { activePairedWorkerCount, PairedWorkerController, pairedWorkers } from "./paired-worker-controller.js";
 import { PairedWorkerExecution, incomingPairedWorker } from "./paired-worker-execution.js";
 import { listCollaborationExecutionTargets, withCollaborationWorkerCatalog } from "./collaboration-peer-catalog.js";
 import { DevicePeerOwner } from "./device-peer-owner.js";
@@ -284,6 +284,24 @@ describe("CollaborationGoalManager", () => {
     expect(() => restarting.interruptPlan(nodeId, controller.deviceId, interruptTarget)).toThrow("authority changed");
     restarting.recoverAfterBackendStartup();
     expect(restarting.interruptPlan(nodeId, controller.deviceId, interruptTarget)).toEqual({ target: null });
+
+    const releaseAfterRestart = create(contract.ManagePairedWorkerRequestSchema, {
+      goalId: goal.id, callerLeadSessionId: a.leadSessionId, operationId: "release-before-execution-control-is-disabled",
+      command: { case: "update", value: { workerId: restoredWorker.workerId, expectedRevision: restoredWorker.revision,
+        action: { case: "release", value: true } } }
+    });
+    loseResponse = true;
+    expect((await owner.manage(controller, releaseAfterRestart, signal())).worker?.state).toBe("releasing");
+    expect(incomingPairedWorker(b.store, restoredWorker.sessionId)?.state).toBe("released");
+    expect(activePairedWorkerCount(a.store, goal.id)).toBe(1);
+    settings.update({ kind: "remote_control", enabled: false }, settings.snapshot().revision);
+    loseResponse = false;
+    const observedRelease = vi.spyOn(execution!, "commandReceipt");
+    const recovered = (await owner.manage(controller, releaseAfterRestart, signal())).worker;
+    expect(observedRelease).toHaveReturnedWith({ workerId: restoredWorker.workerId, sessionId: restoredWorker.sessionId,
+      operationId: releaseAfterRestart.operationId, state: "released" });
+    expect(recovered).toMatchObject({ workerId: restoredWorker.workerId, sessionId: restoredWorker.sessionId, state: "released" });
+    expect(activePairedWorkerCount(a.store, goal.id)).toBe(0);
   });
 
   it("binds execution computer discovery to the active Lead and its trusted project revision", async () => {
