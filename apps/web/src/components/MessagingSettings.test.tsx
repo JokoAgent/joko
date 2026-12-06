@@ -48,6 +48,34 @@ describe("Messaging settings", () => {
     expect(putMessagingRoute).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: "acceptEdits" }));
   });
 
+  it("keeps the edited route and its original revision when the five-second poll returns a newer route", async () => {
+    vi.useFakeTimers();
+    try {
+      const current = snapshot(), route = messagingRoute();
+      const original = { ...messagingSettings([]), routes: [route] };
+      const get = vi.fn(async () => original);
+      const put = vi.fn<AppController["putMessagingRoute"]>().mockRejectedValue(new ConnectError("Route changed", Code.Aborted));
+      const container = await renderSettings(controllerFixture(original, { getMessagingSettings: get, putMessagingRoute: put }), {
+        ...current, targets: [...current.targets, { ...current.targets[0]!, id: "target-two", name: "Second project", workspaceId: "workspace-two" }]
+      });
+      await act(async () => button(container, "Edit route").click());
+      const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+      const selectOption = (value: string) => required(Array.from(dialog.querySelectorAll("option")).find(option => option.value === value)?.closest("select"));
+      const target = selectOption("target-two"), model = selectOption(JSON.stringify(["provider-one", "model-one"])), permission = selectOption("auto");
+      await change(target, "target-two");
+      await change(model, JSON.stringify(["provider-one", "model-one"]));
+      await change(permission, "auto");
+      get.mockResolvedValue({ ...original, routes: [{ ...route, planMode: true, revision: 2n }] });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+      expect(get).toHaveBeenCalledTimes(2);
+      expect([target.value, model.selectedOptions[0]?.textContent, permission.value]).toEqual(["target-two", "Provider · Model One", "auto"]);
+      await act(async () => button(dialog, "Save").click());
+      expect(put).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ expectedRevision: 1n, targetId: "target-two",
+        providerId: "provider-one", modelId: "model-one", permissionMode: "auto", planMode: false }));
+      expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("keeps its polling owner through connection snapshots and projects a later connected state", async () => {
     let poll: (() => void) | undefined;
     const interval = vi.spyOn(window, "setInterval").mockImplementation((callback: TimerHandler) => {
@@ -764,6 +792,28 @@ describe("Messaging settings", () => {
     expect(container.textContent).toContain("Waiting for first direct message");
   });
 
+  it.each(["configuration", "owner"])("preserves a concurrent iMessage %s edit after a revision conflict", async changed => {
+    const configuration = { serverOrigin: "https://messages.example", aliases: ["Joko"],
+      chats: [{ guid: "iMessage;-;peer@example.test", activation: "always" as const }] };
+    const original: MessagingConnectionView = { id: "imessage-one", channel: "imessage", ownerProviderUserId: "owner@example.test",
+      generation: 3n, revision: 9n, enabled: true, credentialConfigured: true, runtimeStatus: "connected",
+      createdAt: 1_000, updatedAt: 2_000, imessageConfiguration: configuration };
+    const concurrent = { ...original, revision: 10n, ...(changed === "owner" ? { ownerProviderUserId: "next@example.test" }
+      : { imessageConfiguration: { ...configuration, aliases: ["Concurrent"] } }) };
+    const settings = messagingSettings([original]);
+    const get = vi.fn().mockResolvedValueOnce(settings).mockResolvedValueOnce(settings).mockResolvedValue(messagingSettings([concurrent]));
+    const update = vi.fn<NonNullable<AppController["updateIMessageMessagingConfiguration"]>>().mockRejectedValueOnce(new ConnectError("Revision changed", Code.Aborted));
+    const container = await renderSettings(controllerFixture(settings, { getMessagingSettings: get, updateIMessageMessagingConfiguration: update }), snapshot());
+    await act(async () => button(container, "Configure").click());
+    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]')), aliases = required(dialog.querySelector("textarea"));
+    await change(aliases, "Local draft");
+    await act(async () => button(dialog, "Save").click());
+    expect(update).toHaveBeenCalledExactlyOnceWith(original.id, 9n, 3n, original.ownerProviderUserId, { ...configuration, aliases: ["Local draft"] });
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(translate("en", "messaging.connectionChanged"));
+    expect(aliases.isConnected && aliases.value).toBe("Local draft");
+  });
+
   it("creates WeChat without a token form, presents the QR, and cancels its exact attempt", async () => {
     const created = wechatConnection();
     const waiting = wechatAttempt();
@@ -836,6 +886,27 @@ describe("Messaging settings", () => {
     expect(container.textContent).toContain("Connected WeChat bot wx-new-bot");
     expect(dialog.textContent).toContain("WeChat connected");
     await act(async () => button(dialog, "Close").click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it.each(["verification", "retry"])("aborts the current WeChat %s request when its dialog unmounts", async action => {
+    const pending = Promise.withResolvers<WeChatAuthorizationAttemptView>();
+    const initial = wechatAttempt({ status: action === "verification" ? "verificationRequired" : "expired" });
+    const begin = vi.fn<AppController["beginWeChatAuthorization"]>().mockResolvedValueOnce(initial).mockReturnValue(pending.promise);
+    const submit = vi.fn<AppController["submitWeChatVerificationCode"]>().mockReturnValue(pending.promise);
+    const settings = messagingSettings([wechatConnection()], true);
+    const container = await renderSettings(controllerFixture(settings, { beginWeChatAuthorization: begin, submitWeChatVerificationCode: submit }), snapshot());
+    await act(async () => button(container, "Authorize with WeChat").click());
+    const dialog = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    if (action === "verification") {
+      await change(required(dialog.querySelector<HTMLInputElement>('input[type="password"]')), "654321");
+      await act(async () => button(dialog, "Submit code").click());
+    } else await act(async () => button(dialog, "Try authorization again").click());
+    const signal = required(action === "verification" ? submit.mock.calls[0]?.[2] : begin.mock.calls[1]?.[3]);
+    expect(signal.aborted).toBe(false);
+    await act(async () => roots.at(-1)!.render(null));
+    expect(signal.aborted).toBe(true);
+    await act(async () => pending.resolve(wechatAttempt({ status: "succeeded", connection: wechatConnection() })));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
