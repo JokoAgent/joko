@@ -15682,7 +15682,7 @@ describe("native current-task Files ownership", () => {
     const guide = create(WorkspaceEntrySchema, { ...readme, relativePath: "docs/guide.md", displayName: "guide.md",
       revision: { ...revision, byteSize: BigInt(content.length) } });
     const list = vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, path) => ({
-      entries: path === "docs" ? [guide] : [], revision: `directory:${path}`
+      entries: path === "docs" ? [{ ...guide }] : [], revision: `directory:${path}`
     }));
     vi.mocked(network.readAround).mockResolvedValue([event]);
     vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, { entry: guide,
@@ -15698,10 +15698,23 @@ describe("native current-task Files ownership", () => {
     await expect(app.openUnresolvedMarkdownPath("markdown-completed", text, JSON.stringify(["link", "./docs/other.md:7"]), signal))
       .rejects.toThrow(/path is unavailable/u);
     expect(list).toHaveBeenCalledTimes(1);
-    await expect(app.openUnresolvedMarkdownPath("markdown-completed", text, key, signal))
-      .resolves.toMatchObject({ kind: "workspace-entry", entry: guide });
+    vi.useFakeTimers();
+    const readMessage = vi.mocked(network.readAround).mockClear().mockImplementation(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 6_000));
+      return [event];
+    });
+    const [source] = await Promise.all([
+      app.openUnresolvedMarkdownPath("markdown-completed", text, key, signal),
+      vi.advanceTimersByTimeAsync(18_001)
+    ]);
+    expect(readMessage).toHaveBeenCalledTimes(3);
+    if (source?.kind !== "workspace-entry") throw new Error("Expected the original Workspace file.");
+    expect(source.entry).toBe(app.state.files.entries[0]);
+    expect(source.entry).toMatchObject(guide);
     expect(list).toHaveBeenLastCalledWith(credential, "workspace", "docs", expect.any(AbortSignal));
     expect(network.readWorkspaceFile).toHaveBeenCalledWith(credential, "workspace", guide.relativePath, guide.revision, expect.any(AbortSignal));
+    await app.openFilesPreviewPager(source);
+    expect(app.state.files.previewPager?.pages[0]?.title).toBe("guide.md");
     expect(app.state.files.preview).toMatchObject({ kind: "text", text: content, focusLine: 7 });
     app.dispose();
   });

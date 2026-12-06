@@ -145,7 +145,7 @@ jobs:
 
       - name: Verify saved connection removal and rich-answer task ownership
         run: >-
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.home-navigation.test.tsx src/App.runtime-resource-command.test.tsx
           -t 'forgets only the requested local profile|retires rich-answer callbacks|retires a completed rich answer binding|retains an unknown guest input'
 
       - name: Verify partner call safe areas and the bilingual directory header

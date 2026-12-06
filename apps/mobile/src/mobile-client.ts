@@ -943,6 +943,7 @@ const textOnlyIncomingSharePolicy: MobileAttachmentControls["policy"] = {
   fileMediaTypes: []
 };
 const savedHomeCacheReadBudgetMs = 2_000;
+const markdownFilesHandoffTimeoutMs = 45_000;
 
 function confirmedMobileDeviceName(operation: Operation, deviceId: string, connectionId: string): Device {
   const confirmed = operation.result?.payload.case === "device" ? operation.result.payload.value : undefined;
@@ -9320,10 +9321,11 @@ export class MobileClient {
   }
 
   async openUnresolvedMarkdownPath(messageId: string, text: string, key: string, signal: AbortSignal): Promise<MobileFilesComposerSource | undefined> {
-    const prepared = await this.#markdownResources.prepare(this.newId(), text, this.#markdownResourceContext(messageId, text), signal, key);
+    const current = AbortSignal.any([signal, AbortSignal.timeout(markdownFilesHandoffTimeoutMs)]);
+    const prepared = await this.#markdownResources.prepare(this.newId(), text, this.#markdownResourceContext(messageId, text), current, key);
     try {
       if (!prepared.references.has(key)) throw new Error("The message path is unavailable.");
-      return await this.openMarkdownPath(prepared.leaseId, key, signal);
+      return await this.openMarkdownPath(prepared.leaseId, key, current);
     } finally { this.#markdownResources.release(prepared.leaseId); }
   }
 
@@ -9661,7 +9663,8 @@ export class MobileClient {
     const retireFiles = () => { if (this.#filesEpoch === filesEpoch && this.#state.files.authorityKey === authorityKey) this.closeFiles(); };
     signal.addEventListener("abort", abort, { once: true });
     current.addEventListener("abort", retireFiles, { once: true });
-    const deadline = setTimeout(abort, 15_000);
+    // The handoff includes separate message, directory and preview reads with their own deadlines.
+    const deadline = setTimeout(abort, markdownFilesHandoffTimeoutMs);
     const unsubscribe = this.subscribe(() => {
       try { this.#markdownResources.assertCurrent(leaseId); } catch { abort(); }
     });
@@ -9680,10 +9683,13 @@ export class MobileClient {
         await awaitMobileMarkdownResourceRead(this.previewWorkspaceEntry(entry), current);
         await this.#markdownResources.revalidate(leaseId, key, current);
         if (this.filesAuthorityKey() !== authorityKey) continue;
-        const preview = this.#state.files.preview;
-        if (preview?.kind === "text" && candidate.line) this.#set({ files: { ...this.#state.files,
+        const files = this.#state.files;
+        const listedEntry = files.entries.find((item) => sameFilesWorkspaceEntry(item, entry));
+        if (this.#filesEpoch !== filesEpoch || !listedEntry) throw new Error("The Workspace changed before file preview opened.");
+        const preview = files.preview;
+        if (preview?.kind === "text" && candidate.line) this.#set({ files: { ...files,
           preview: { ...preview, focusLine: candidate.line, ...(candidate.column ? { focusColumn: candidate.column } : {}) } } });
-        return { kind: "workspace-entry", entry };
+        return { kind: "workspace-entry", entry: listedEntry };
       }
       throw new Error("The Workspace changed before file preview opened.");
     } catch (error) {

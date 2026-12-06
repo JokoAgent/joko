@@ -514,17 +514,25 @@ final class JokoConnectionUITests: XCTestCase {
         tap(task)
         let title = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "Original workspace PDF task")).firstMatch
-        let retry = app.buttons["task.partner-read.retry"].firstMatch
+        let files = app.buttons["Files"].firstMatch
+        let roleRetry = app.buttons["task.header-role.retry"].firstMatch
+        let partnerRetry = app.buttons["task.partner-read.retry"].firstMatch
+        let retries = [roleRetry, partnerRetry]
         let taskRead = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            title.exists || (retry.exists && retry.isHittable)
+            let ready = title.exists && files.exists && files.isEnabled && files.isHittable
+            return ready || retries.contains(where: { $0.exists && $0.isHittable })
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [taskRead], timeout: 60), .completed,
-                       "The paired app must show the original task title or a read recovery action.")
-        if !title.exists && retry.exists && retry.isHittable {
+                       "The paired app must make the task Files action available or show a read recovery action.")
+        if let retry = retries.first(where: { $0.exists && $0.isHittable }) {
             screenshot("11-pdf-task-read-retried")
             tap(retry, atCenter: true)
+            if let other = retries.first(where: { $0 != retry && $0.exists && $0.isHittable }) {
+                tap(other, atCenter: true)
+            }
         }
         XCTAssertTrue(title.waitForExistence(timeout: 35), "The paired app must open the original task.")
+        wait(files, "exists == true AND enabled == true AND hittable == true", timeout: 45)
         reportCheckpoint("11-pdf-task-opened")
         // This reply contains only the Workspace link. Fabric can expose its
         // label on the native paragraph covering the full line.
@@ -536,7 +544,7 @@ final class JokoConnectionUITests: XCTestCase {
         leadingEdge.withOffset(CGVector(dx: min(24, link.frame.width / 2), dy: 0)).tap()
         reportCheckpoint("11-pdf-task-link-tapped")
         let word = app.webViews.staticTexts["Quartz"].firstMatch
-        XCTAssertTrue(word.waitForExistence(timeout: 35), "The actual PDF page must expose the Quartz text span.")
+        XCTAssertTrue(word.waitForExistence(timeout: 60), "The actual PDF page must expose the Quartz text span.")
         XCTAssertTrue(word.isHittable)
         XCTAssertLessThan(word.frame.width, app.windows.firstMatch.frame.width / 2)
         XCTAssertTrue(app.staticTexts["manual.pdf"].firstMatch.exists, "The preview must show the original Workspace file name.")

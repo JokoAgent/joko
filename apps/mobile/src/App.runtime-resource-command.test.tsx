@@ -113,6 +113,7 @@ const loadEarlier = vi.fn(async () => undefined);
 const loadNewer = vi.fn(async (_signal: AbortSignal) => {});
 const retryOutbox = vi.fn(async (_id: string) => undefined);
 const shareFilesItem = vi.fn<MobileClient["shareFilesItem"]>();
+const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
 let retainedDraftEditable = false;
 const returnToLatest = vi.fn(() => {
@@ -147,7 +148,7 @@ const client = new Proxy({
   taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox,
   canEditRetainedTaskDraft: () => retainedDraftEditable,
   filesAuthorityKey: () => renderedState.files?.authorityKey,
-  openFilesPreviewPager: async () => undefined,
+  openFilesPreviewPager,
   searchFiles: async () => undefined,
   shareFilesItem,
   taskStopControl: () => stopControl, stopTaskTurn,
@@ -299,6 +300,7 @@ beforeEach(async () => {
   retainedOutbox = []; retryOutbox.mockClear();
   retainedDraftEditable = false;
   shareFilesItem.mockReset().mockResolvedValue(undefined);
+  openFilesPreviewPager.mockReset().mockResolvedValue(undefined);
   taskMessageActions = undefined;
   writeClipboard.mockClear();
   nativeAppState.currentState = "active";
@@ -341,6 +343,21 @@ it("preserves edits to the retained task draft while the same node reconnects", 
   retainedDraftEditable = false;
   await act(async () => root.render(taskScreen()));
   expect(input.editable).toBe(false);
+});
+
+it("opens the linked Workspace preview when its direct preview was retired before Files mounted", async () => {
+  const entry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/manual.pdf",
+    displayName: "manual.pdf", mediaType: "application/pdf", kind: FileKind.REGULAR,
+    revision: create(FileRevisionSchema, { opaqueRevision: "original-pdf", byteSize: 601n }) });
+  const source: MobileFilesComposerSource = { kind: "workspace-entry", entry };
+  renderedState = { ...state, files: { ...emptyMobileFilesState(), open: true, status: "ready", authorityKey: "workspace-owner",
+    location: { kind: "workspace", path: "docs" }, entries: [entry] } };
+  const renderFiles = () => act(async () => root.render(createElement(FilesScreen, {
+    colors, state: renderedState, locale: "en", initialSource: source, onBack() {}, onAdded() {}
+  })));
+  await renderFiles();
+  await renderFiles();
+  expect(openFilesPreviewPager).toHaveBeenCalledExactlyOnceWith(source, "name");
 });
 
 it("shows the original file share failure in the open preview and retires it when the source changes", async () => {
