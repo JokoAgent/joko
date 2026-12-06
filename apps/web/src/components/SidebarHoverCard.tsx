@@ -44,12 +44,14 @@ interface HoverCardPosition {
 export function SidebarHoverCard<TElement extends HTMLElement>({
   label,
   interactive = false,
+  placement = "side",
   className,
   trigger,
   children
 }: {
   readonly label: string;
   readonly interactive?: boolean;
+  readonly placement?: "side" | "above";
   readonly className?: string;
   readonly trigger: (props: SidebarHoverCardTriggerProps<TElement>) => ReactNode;
   readonly children: ReactNode;
@@ -114,14 +116,23 @@ export function SidebarHoverCard<TElement extends HTMLElement>({
     const panelWidth = panelRect.width || panel.offsetWidth;
     const panelHeight = panelRect.height || panel.offsetHeight;
     const right = anchorRect.right + CARD_GAP;
-    const left = right + panelWidth <= ownerWindow.innerWidth - VIEWPORT_PADDING
+    let left = right + panelWidth <= ownerWindow.innerWidth - VIEWPORT_PADDING
       ? right
       : anchorRect.left - CARD_GAP - panelWidth;
+    let top = anchorRect.top;
+    if (placement === "above") {
+      left = anchorRect.right - panelWidth;
+      const spaceAbove = anchorRect.top - VIEWPORT_PADDING - CARD_GAP;
+      const spaceBelow = ownerWindow.innerHeight - VIEWPORT_PADDING - anchorRect.bottom - CARD_GAP;
+      top = panelHeight <= spaceAbove || spaceAbove >= spaceBelow
+        ? anchorRect.top - CARD_GAP - panelHeight
+        : anchorRect.bottom + CARD_GAP;
+    }
     setPosition({
       left: Math.max(VIEWPORT_PADDING, Math.min(left, ownerWindow.innerWidth - VIEWPORT_PADDING - panelWidth)),
-      top: Math.max(VIEWPORT_PADDING, Math.min(anchorRect.top, ownerWindow.innerHeight - VIEWPORT_PADDING - panelHeight))
+      top: Math.max(VIEWPORT_PADDING, Math.min(top, ownerWindow.innerHeight - VIEWPORT_PADDING - panelHeight))
     });
-  }, []);
+  }, [placement]);
 
   useLayoutEffect(() => {
     if (!open) {

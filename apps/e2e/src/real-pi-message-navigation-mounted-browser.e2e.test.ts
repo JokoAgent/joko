@@ -51,12 +51,23 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await steer.waitFor(); await editor.press(`${sendModifier}+Enter`);
     await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP]);
     await editor.fill("Keep this draft's explicit mode");
-    const queueOption = page.getByRole("radio", { name: "Follow up after completion", exact: true });
-    if (await queueOption.isVisible()) await queueOption.click();
-    else {
-      await page.locator(".composer__mobile-delivery").getByRole("combobox").click();
-      await page.getByRole("option", { name: "Follow up after completion", exact: true }).click();
-    }
+    const details = page.locator(".inspector-dock-group[data-edge]");
+    await details.getByRole("button", { name: "Close details", exact: true }).click();
+    await details.waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 430, height: 900 });
+    await closeCompactNavigationDrawer(page);
+    const modePicker = page.locator(".composer__mobile-delivery").getByRole("combobox");
+    await modePicker.waitFor();
+    await steer.hover();
+    const sendChoices = page.getByRole("dialog", { name: "Messages sent during a run", exact: true });
+    await sendChoices.waitFor();
+    await expect.poll(async () => {
+      const card = await sendChoices.boundingBox(), picker = await modePicker.boundingBox();
+      return card !== null && picker !== null && card.y >= 0 && card.y + card.height <= picker.y;
+    }).toBe(true);
+    await modePicker.click();
+    await page.getByRole("option", { name: "Follow up after completion", exact: true }).click();
+    await page.setViewportSize({ width: 1760, height: 1000 });
     const savedMode = () => page.evaluate(async () => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("joko-ui"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
