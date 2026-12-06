@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import { create, fromBinary, fromJson, type JsonValue, type MessageInitShape } from "@bufbuild/protobuf";
@@ -918,9 +918,13 @@ for (const backendId of ["codex", "claude-code"] as const) {
   });
 }
 
-taskIt("runs two sequential Pi BYOM turns and writes local receipts from the production task command", { timeout: 120_000 }, async () => {
+taskIt.each([
+  { shutdown: "normal shutdown", failResultClose: false },
+  { shutdown: "a result directory close failure", failResultClose: true }
+])("runs two sequential Pi BYOM turns and writes local receipts through $shutdown", { timeout: 120_000 }, async ({ failResultClose }) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-standalone-task-e2e-")));
   const workspace = join(root, "work"), output = join(root, "result"), profile = join(root, "provider.json"), turns = join(root, "turns.json");
+  const runtimeTemp = join(root, "runtime-temp"), closeFault = join(root, "close-fault.mjs");
   const secret = "joko-test-standalone-private-provider-value";
   const requests: CapturedProviderRequest[] = [];
   let releaseFirst!: () => void;
@@ -935,6 +939,25 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
     });
     const address = provider.address() as AddressInfo;
     await mkdir(workspace);
+    await mkdir(runtimeTemp);
+    if (failResultClose) {
+      await writeFile(closeFault, `import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const open = fs.open;
+fs.open = async (path, ...args) => {
+  const handle = await open(path, ...args);
+  if (typeof path === "string" && path.startsWith("/proc/self/fd/") && await fs.realpath(path) === ${JSON.stringify(output)}) {
+    const close = handle.close.bind(handle);
+    handle.close = async () => {
+      await close();
+      throw new Error("fixture private result close detail");
+    };
+  }
+  return handle;
+};
+syncBuiltinESMExports();
+`);
+    }
     execFileSync("git", ["init", "-b", "main"], { cwd: workspace, stdio: "ignore" });
     await writeFile(join(workspace, "config.local.json"), '{"ordinary":true}\n', { mode: 0o644 });
     const before = await stat(join(workspace, "config.local.json"));
@@ -964,15 +987,24 @@ taskIt("runs two sequential Pi BYOM turns and writes local receipts from the pro
       "run-task", "--profile", profile, "--model", REAL_PI_MODEL_ID, "--working-dir", workspace,
       "--turns-file", turns, "--output-dir", output, "--timeout-ms", "20000", "--trust-workspace"];
     completion = promisify(execFile)(staged || process.execPath, args, { cwd: workspace, timeout: 100_000,
-      env: { PATH: process.env.PATH, JOKO_STANDALONE_FIXTURE_KEY: secret, JOKO_DATA_DIR: join(workspace, "must-not-use") },
+      env: { PATH: process.env.PATH, TMPDIR: runtimeTemp, JOKO_STANDALONE_FIXTURE_KEY: secret, JOKO_DATA_DIR: join(workspace, "must-not-use"),
+        ...(failResultClose ? { NODE_OPTIONS: `--import=${pathToFileURL(closeFault).href}` } : {}) },
       encoding: "utf8", maxBuffer: 1024 * 1024 }).then(value => value, error => ({ error }));
     await Promise.race([pollOwned(async () => requests.length, length => length > 0, "the first Provider request", 45_000),
       completion.then(value => { throw "error" in value ? value.error : new Error("The task finished before requesting its first turn."); })]);
     await new Promise<void>(resolve => setTimeout(resolve, 200));
     expect(requests).toHaveLength(1);
+    const runtimeDirectories = (await readdir(runtimeTemp)).filter(name => name.startsWith("joko-task-run-"));
+    expect(runtimeDirectories).toHaveLength(1);
+    const runtimeDirectory = join(runtimeTemp, runtimeDirectories[0]!);
     releaseFirst();
     const invocation = await completion;
     if ("error" in invocation) throw invocation.error;
+    await expect(stat(runtimeDirectory)).rejects.toMatchObject({ code: "ENOENT" });
+    if (failResultClose) {
+      expect(invocation.stderr).toContain("Standalone task could not clean up the result directory handle.");
+      expect(invocation.stderr).not.toContain("fixture private result close detail");
+    }
     expect(requests).toHaveLength(2);
     expect(requests.every(request => request.headers.authorization === `Bearer ${secret}`)).toBe(true);
     expect(requests.map(request => request.body.reasoning_effort)).toEqual(["low", "low"]);
