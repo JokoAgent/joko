@@ -50,7 +50,7 @@ it('keeps the original save operation after a lost reply and restores focus when
   }
 });
 
-it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['button', 'glm-realtime'],
+it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['buffered turn', 'openai-realtime'], ['button', 'glm-realtime'],
   ['missing gap receipt', 'openai-realtime'], ['mismatched gap receipt', 'openai-realtime']])('handles %s on the original %s capture and playback lease', async (trigger, protocol) => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const desktop = Object.getOwnPropertyDescriptor(window, 'jokoDesktop');
@@ -67,11 +67,13 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
   let audioTime = 0;
   const allocateBuffer = vi.fn((_channels: number, length: number, rate: number) =>
     ({ duration: length / rate, getChannelData: () => decoded }));
-  const output = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() };
+  const source = () => ({ start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null as (() => void) | null });
+  const output = source(), unpositioned = source(), nextTurn = source();
+  const createBufferSource = vi.fn(source).mockReturnValueOnce(output).mockReturnValueOnce(unpositioned).mockReturnValueOnce(nextTurn);
   vi.stubGlobal('AudioContext', class {
     state = 'running'; get currentTime() { return audioTime; } destination = {};
     createBuffer = allocateBuffer;
-    createBufferSource() { return output; }
+    createBufferSource = createBufferSource;
     async resume() {}
     async suspend() {}
     async close() {}
@@ -95,12 +97,15 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
       const firstAudio = request.action === Action.REALTIME_READ && request.audioSequence === 1n;
       if (request.action === Action.REALTIME_READ && !firstAudio) await new Promise<void>(resolve => { finishRead = resolve; });
       const speechStarted = trigger === 'speech start' && request.action === Action.REALTIME_READ && request.audioSequence === 2n;
+      const buffering = trigger === 'buffered turn' && request.action === Action.REALTIME_READ;
       const gapFrame = trigger === 'button' && protocol === 'openai-realtime' && request.action === Action.REALTIME_INPUT && request.audioSequence === 2n;
       const badReceipt = trigger.endsWith('gap receipt') && request.action === Action.REALTIME_INPUT;
       return toBinary(ControlDesktopVoiceConversationResponseSchema, create(ControlDesktopVoiceConversationResponseSchema, {
         preference, realtimeModels: [{ ...selection, protocolLocked: true, displayName: 'Realtime', providerName: 'My key' }],
         ...(callId ? { call: { callId, kind: 'realtime' } } : {}), audioSequence: badReceipt && trigger === 'mismatched gap receipt' ? 99n : request.audioSequence,
         ...(firstAudio ? { pcm, realtimePlayback: { itemId: 'speaking', contentIndex: 1, sampleOffset: 4800 } } : {}),
+        ...(buffering && request.audioSequence === 2n ? { pcm } : {}),
+        ...(buffering && request.audioSequence === 3n ? { pcm, realtimePlayback: { itemId: 'next-turn', contentIndex: 0, sampleOffset: 0 } } : {}),
         ...(speechStarted ? { audioInterrupted: true, interruptThroughResponse: 1 } : {}), sampleRate: 24_000, accepted: !gapFrame && !badReceipt,
         ...(gapFrame || badReceipt && trigger === 'mismatched gap receipt' ? { realtimeReconnecting: true } : {})
       }));
@@ -128,6 +133,20 @@ it.each([['button', 'openai-realtime'], ['speech start', 'openai-realtime'], ['b
     expect(Array.from(input.microphonePcm)).toEqual([42, 0]);
     expect(allocateBuffer).toHaveBeenCalledWith(1, 2400, 24_000);
     expect(decoded[0]).toBe(0.5); expect(output.start).toHaveBeenCalledOnce();
+    if (trigger === 'buffered turn') {
+      audioTime = 0.1;
+      output.onended!();
+      await act(async () => finishRead());
+      expect(unpositioned.start).toHaveBeenCalledWith(audioTime);
+      await act(async () => finishRead());
+      expect(nextTurn.start).toHaveBeenCalledWith(0.2);
+      await act(async () => button('Interrupt reply').click());
+      expect(requests.find(row => row.action === Action.INTERRUPT)).toMatchObject({ callId: input.callId,
+        realtimePlayback: { itemId: 'next-turn', contentIndex: 0, sampleOffset: 0 } });
+      expect(output.stop).not.toHaveBeenCalled();
+      expect(unpositioned.stop).toHaveBeenCalledOnce(); expect(nextTurn.stop).toHaveBeenCalledOnce();
+      return;
+    }
     await act(async () => button('Mute microphone').click()); expect(track.enabled).toBe(false);
     if (trigger === 'button') {
       await act(async () => finishRead());
