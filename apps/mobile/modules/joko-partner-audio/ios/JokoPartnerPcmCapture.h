@@ -1,5 +1,6 @@
 // Adapted from the Apache-2.0 mobile implementation; see third-party/partner-voice/NOTICE.
 #import <AVFoundation/AVFoundation.h>
+#import "JokoPartnerPlaybackEnqueueResult.h"
 
 NS_ASSUME_NONNULL_BEGIN
 /// Single-producer audio ring + optional full-duplex voice-processing playback.
@@ -27,11 +28,11 @@ NS_ASSUME_NONNULL_BEGIN
       allowCarRouteFallback:(BOOL)allowCarRouteFallback
                       error:(NSError **)error;
 - (NSArray<NSDictionary *> *)drain;
-- (BOOL)enqueuePlaybackItemId:(NSString *)itemId
-                        pcm16:(NSData *)pcm16
-                   sampleRate:(double)sampleRate
-                         done:(BOOL)done
-                 sampleOffset:(nullable NSNumber *)sampleOffset;
+- (JokoPartnerPlaybackEnqueueResult)enqueuePlaybackItemId:(NSString *)itemId
+                                                     pcm16:(NSData *)pcm16
+                                                sampleRate:(double)sampleRate
+                                                      done:(BOOL)done
+                                              sampleOffset:(nullable NSNumber *)sampleOffset;
 - (NSDictionary *)stopPlayback;
 - (void)playCueKind:(NSString *)kind;
 - (void)stop;

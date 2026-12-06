@@ -249,28 +249,29 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   return NO;
 }
 
-- (BOOL)enqueuePlaybackItemId:(NSString *)itemId
-                        pcm16:(NSData *)pcm16
-                   sampleRate:(double)sampleRate
-                         done:(BOOL)done
-                 sampleOffset:(NSNumber *)sampleOffset {
-  if (!_player || !_playbackFormat || !_engine.isRunning || itemId.length == 0) {
-    return NO;
+- (JokoPartnerPlaybackEnqueueResult)enqueuePlaybackItemId:(NSString *)itemId
+                                                     pcm16:(NSData *)pcm16
+                                                sampleRate:(double)sampleRate
+                                                      done:(BOOL)done
+                                              sampleOffset:(NSNumber *)sampleOffset {
+  if (!_player || !_playbackFormat || itemId.length == 0) {
+    return JokoPartnerPlaybackEnqueueResultRejected;
   }
+  if (!_engine.isRunning) return JokoPartnerPlaybackEnqueueResultEngineStopped;
   const double effectiveRate = (isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000)
     ? sampleRate : _playbackRate;
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
-  if (inputFrames == 0 && !done) return YES;
+  if (inputFrames == 0 && !done) return JokoPartnerPlaybackEnqueueResultAccepted;
   NSUInteger outputFrames = inputFrames;
   if (inputFrames > 0 && effectiveRate != _playbackRate) {
     outputFrames = MAX((NSUInteger)1, (NSUInteger)llround((double)inputFrames * _playbackRate / effectiveRate));
   }
-  if (outputFrames > UINT32_MAX) return NO;
+  if (outputFrames > UINT32_MAX) return JokoPartnerPlaybackEnqueueResultRejected;
   // An empty terminal chunk uses a one-frame silent marker behind its audio.
   const AVAudioFrameCount scheduledFrames = (AVAudioFrameCount)MAX(outputFrames, 1);
   AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
                                                            frameCapacity:scheduledFrames];
-  if (!buffer) return NO;
+  if (!buffer) return JokoPartnerPlaybackEnqueueResultRejected;
   buffer.frameLength = scheduledFrames;
   float *dst = buffer.floatChannelData[0];
   double sumSq = 0.0;
@@ -356,7 +357,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
       if (capture && atomic_load(&capture->_playbackGeneration) == generation) levelCallback(span.itemId, level, playedMs);
     });
   }
-  return YES;
+  return JokoPartnerPlaybackEnqueueResultAccepted;
 }
 
 - (AVAudioFramePosition)renderedPlaybackFrame {

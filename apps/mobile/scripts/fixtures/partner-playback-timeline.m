@@ -1,4 +1,5 @@
 #import "JokoPartnerPlaybackSpan.h"
+#import "JokoPartnerPlaybackEnqueueResult.h"
 #import <assert.h>
 #import <math.h>
 
@@ -13,6 +14,12 @@ static JokoPartnerPlaybackSpan *makeSpan(NSString *itemId, int64_t startFrame, i
 
 int main(void) {
   @autoreleasepool {
+    assert(JokoPartnerPlaybackNeedsEngineRecovery(JokoPartnerPlaybackEnqueueResultEngineStopped, YES));
+    assert(!JokoPartnerPlaybackNeedsEngineRecovery(JokoPartnerPlaybackEnqueueResultEngineStopped, NO));
+    assert(!JokoPartnerPlaybackNeedsEngineRecovery(JokoPartnerPlaybackEnqueueResultRejected, YES));
+    assert(!JokoPartnerPlaybackNeedsEngineRecovery(JokoPartnerPlaybackEnqueueResultAccepted, YES));
+    NSLog(@"Partner playback requests voice-engine recovery only for a native engine stop.");
+
     const double rate = 24000;
     JokoPartnerPlaybackSpan *first = makeSpan(@"first", 0, 24000);
     JokoPartnerPlaybackSpan *second = makeSpan(@"second", 72000, 48000);

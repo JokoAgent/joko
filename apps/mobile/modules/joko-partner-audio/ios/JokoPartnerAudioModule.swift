@@ -235,9 +235,17 @@ public class JokoPartnerAudioModule: Module {
       return true
     }
     guard let pcm = Data(base64Encoded: base64Pcm16) else { return false }
-    let accepted = capture.enqueuePlaybackItemId(itemId, pcm16: pcm, sampleRate: sampleRate, done: done, sampleOffset: sampleOffset)
-    if accepted && !pcm.isEmpty { interruptedPlayback = nil }
-    return accepted
+    let result = capture.enqueuePlaybackItemId(
+      itemId, pcm16: pcm, sampleRate: sampleRate, done: done, sampleOffset: sampleOffset
+    )
+    // The engine can stop between the Swift check and the native enqueue.
+    if JokoPartnerPlaybackNeedsEngineRecovery(result, ownedVoiceProcessing) {
+      scheduleEngineRecoveryLocked()
+      return true
+    }
+    guard result == .accepted else { return false }
+    if !pcm.isEmpty { interruptedPlayback = nil }
+    return true
   }
 
   private func prewarmAudioSession() {
