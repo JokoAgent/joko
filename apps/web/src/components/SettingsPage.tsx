@@ -2026,8 +2026,11 @@ type TaskHistoryMaintenanceCardProps = {
 };
 
 export function TaskHistoryMaintenanceCard(props: TaskHistoryMaintenanceCardProps): JSX.Element {
-  const { activeProfile, connectionGeneration } = props.controller.state;
-  return <TaskHistoryMaintenanceForConnection key={JSON.stringify([activeProfile?.id, connectionGeneration])} {...props} />;
+  return <TaskHistoryMaintenanceForConnection key={settingsConnectionKey(props.controller.state)} {...props} />;
+}
+
+function settingsConnectionKey(state: AppController["state"]): string {
+  return authenticatedConnectionKey(state) ?? JSON.stringify([state.activeProfile?.id, state.connectionGeneration]);
 }
 
 function TaskHistoryMaintenanceForConnection({ controller, t }: TaskHistoryMaintenanceCardProps): JSX.Element {
@@ -3573,8 +3576,7 @@ type ProviderSettingsProps = { readonly controller: AppController; readonly snap
   readonly onSuccess?: (text: string) => void; readonly initialView?: "credentials" | "usage"; readonly t: Translator };
 
 export function ProviderSettings(props: ProviderSettingsProps): JSX.Element {
-  const { activeProfile, connectionGeneration } = props.controller.state;
-  return <ProviderSettingsForConnection key={JSON.stringify([activeProfile?.id, connectionGeneration])} {...props} />;
+  return <ProviderSettingsForConnection key={settingsConnectionKey(props.controller.state)} {...props} />;
 }
 
 function ProviderSettingsForConnection({ controller, snapshot, runAction, onSuccess, initialView, t }: ProviderSettingsProps): JSX.Element {

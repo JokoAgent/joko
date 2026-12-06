@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import { translate } from "../i18n.js";
 import { TaskHistoryMaintenanceCard } from "./SettingsPage.js";
 
@@ -22,6 +23,37 @@ afterEach(async () => {
 });
 
 describe("TaskHistoryMaintenanceCard", () => {
+  it("retires the original scan report and late scans when the connected service restarts", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const pending = deferred<ReturnType<typeof scan>>();
+    const scanTaskHistory = vi.fn(async () => scan()).mockResolvedValueOnce(scan()).mockImplementationOnce(() => pending.promise);
+    const beginTaskHistoryCleanup = vi.fn();
+    const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
+    const show = (generation: bigint, revision: bigint) => act(async () => root.render(<TaskHistoryMaintenanceCard
+      controller={{ state: { activeProfile: { id: "profile", serverId: "node", deviceId: "device", origin: "https://node.example" },
+        connectionState: "connected", connectionGeneration: 1, snapshot: { generation, revision } },
+        getTaskHistoryMaintenanceSupport: async () => ({ supported: true }), scanTaskHistory, beginTaskHistoryCleanup
+      } as unknown as AppController} t={t} />));
+    await show(1n, 1n);
+    await clickButton(container, "Scan database");
+    const report = () => [...container.querySelectorAll("button")].find(button => button.textContent === "Confirm database cleanup");
+    const original = report();
+    expect(original).toBeDefined();
+    await show(1n, 2n);
+    expect(report()).toBe(original);
+    await show(2n, 1n);
+    expect(report()).toBeUndefined();
+    await act(async () => original!.click());
+    await clickButton(container, "Scan database");
+    await show(3n, 1n);
+    await act(async () => pending.resolve(scan()));
+    expect(report()).toBeUndefined();
+    expect(beginTaskHistoryCleanup).not.toHaveBeenCalled();
+    expect(scanTaskHistory).toHaveBeenCalledTimes(2);
+  });
+
   it("uses safe defaults, presents the scan report, and executes the exact accepted scan", async () => {
     const scanTaskHistory = vi.fn(async () => scan());
     const cleanupResult = {

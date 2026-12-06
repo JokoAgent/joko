@@ -1266,6 +1266,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx
 
+      - name: Check task history scans and configuration editors after a service restart
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/TaskHistoryMaintenanceCard.test.tsx src/components/ProviderSettings.model-visibility.test.tsx -t 'service restart|connected service restarts'
+
       - name: Check history navigation, new task preparation, workspace files, artifact ownership and Browser transfers
         id: browser_owners
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
