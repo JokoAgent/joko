@@ -52,6 +52,7 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP]);
     await editor.fill("Keep this draft's explicit mode");
     await page.setViewportSize({ width: 430, height: 900 });
+    await closeCompactNavigationDrawer(page);
     const modePicker = page.locator(".composer__mobile-delivery").getByRole("combobox");
     await modePicker.waitFor();
     await steer.hover();
