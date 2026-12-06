@@ -94,6 +94,14 @@ describe('sanitizeExtensionCardHtml', () => {
     expect(out2).toContain('background:none');
   });
 
+  it('仅通过普通 url() 装载媒体仓图片', () => {
+    const markup = ok(`<style>.icon{background-image:url("${GOOD_IMG}")}</style><p>图标</p>`);
+    expect(markup).toContain(`background-image:url("${GOOD_IMG}")`);
+    for (const name of ['image-set', '-webkit-image-set']) {
+      expect(ok(`<style>.icon{background-image:${name}(url("${GOOD_IMG}") 1x)}</style><p>图标</p>`)).toBe('<p>图标</p>');
+    }
+  });
+
   it('未知标签拆壳留子(<article> 丢壳留文字)', () => {
     const out = ok('<article><marquee>点我</marquee></article>');
     expect(out).toBe('点我');
@@ -209,6 +217,13 @@ describe('CSS 动画剥除(历史卡纯静态,主机代码强制)', () => {
     const inline = ok('<div style="animation:pulse 2s infinite;color:blue">x</div>');
     expect(inline).not.toContain('animation');
     expect(inline).toContain('color:blue');
+  });
+
+  it('删除嵌套规则后的动画声明，保留其余静态样式', () => {
+    const out = ok('<style>.a{& span{color:navy}animation:pulse 1s;color:red;transition:opacity .2s}</style><p>内容</p>');
+    expect(out).toContain('& span{color:navy}');
+    expect(out).toContain('color:red;transition:opacity .2s');
+    expect(out).not.toContain('animation:');
   });
 });
 
