@@ -51,6 +51,9 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await steer.waitFor(); await editor.press(`${sendModifier}+Enter`);
     await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP]);
     await editor.fill("Keep this draft's explicit mode");
+    const details = page.locator(".inspector-dock-group[data-edge]");
+    await details.getByRole("button", { name: "Close details", exact: true }).click();
+    await details.waitFor({ state: "hidden" });
     await page.setViewportSize({ width: 430, height: 900 });
     await closeCompactNavigationDrawer(page);
     const modePicker = page.locator(".composer__mobile-delivery").getByRole("combobox");
