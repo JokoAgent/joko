@@ -200,8 +200,8 @@ function sanitizeCss(css: string, opts: CssOpts): string {
   // 保留——无脚本下只有 :hover 等瞬态能触发,属一次性过渡,不常驻。
   out = out.replace(/@[-a-z]*keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '');
   // 容 -webkit- 等厂商前缀:`-webkit-animation` 是 Blink 认的别名,不带前缀
-  // 匹配会整体漏过。
-  out = out.replace(/(^|[;{])\s*(?:-[a-z]+-)?animation[a-z-]*\s*:[^;}]*/gi, '$1');
+  // 匹配会整体漏过。嵌套规则结束后可以直接接声明。
+  out = out.replace(/(^|[;{}])\s*(?:-[a-z]+-)?animation[a-z-]*\s*:[^;}]*/gi, '$1');
   if (/@[-a-z]*keyframes|(?:^|[^-\w])(?:-[a-z]+-)?animation[-a-z]*\s*:/iu.test(out)) return '';
   return out;
 }
