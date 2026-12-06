@@ -3166,11 +3166,33 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   recordPackagedSmokeProgress("task_windows_same_session_independent_documents");
   recordPackagedFullSmokeStage("task_window_peer_reload_verified");
 
+  if (taskWindow.isMinimized()) taskWindow.restore();
+  const taskFocused = taskWindow.isFocused() ? Promise.resolve() : new Promise<void>(resolve => taskWindow.once("focus", () => resolve()));
+  taskWindow.show();
+  taskWindow.focus();
+  await waitForPackagedSmokeDeadline(taskFocused, 5_000, "Task room preview focus");
+  const roomPreviewId = randomUUID(), roomPreviewTitle = `Joko recovery preview ${roomPreviewId}.html`;
+  const priorWindows = new Set(BrowserWindow.getAllWindows());
+  const openedPreview = await taskContents.executeJavaScript(`window.jokoDesktop.partnerNetworkHtml.open({
+    requestId: ${JSON.stringify(roomPreviewId)}, name: ${JSON.stringify(roomPreviewTitle)},
+    bytes: new TextEncoder().encode("<p>Preview for renderer recovery.</p>")
+  })`, true);
+  const previewWindow = BrowserWindow.getAllWindows().find(candidate => !priorWindows.has(candidate) && !candidate.isDestroyed()
+    && candidate.webContents.getURL().endsWith(".preview.joko.localhost/document.html"));
+  const originalFileScope = nativeFileActionScopes.get(taskContents);
+  if (openedPreview !== true || previewWindow === undefined || !originalFileScope?.isCurrent()) {
+    throw new Error("The packaged Task did not open an isolated preview under its current document.");
+  }
+  const previewClosed = new Promise<void>(resolve => previewWindow.once("closed", () => resolve()));
   const rendererLost = new Promise<void>((resolveLoss) => taskContents.once("render-process-gone", () => resolveLoss()));
   recordPackagedFullSmokeStage("task_window_crash_requested");
   taskContents.forcefullyCrashRenderer();
   await waitForPackagedSmokeDeadline(rendererLost, 10_000, "Task renderer crash");
   recordPackagedFullSmokeStage("task_window_crash_observed");
+  if (nativeFileActionScopes.get(taskContents) === originalFileScope || originalFileScope.isCurrent()) {
+    throw new Error("The packaged Task renderer crash retained its original file action scope.");
+  }
+  await waitForPackagedSmokeDeadline(previewClosed, 5_000, "Room preview retirement after the Task renderer crash");
   await Promise.all([
     waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner, firstDocument),
     waitForPackagedSmokeTaskPresentation(peerWindow, task, taskOwner),
@@ -3179,6 +3201,12 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   recordPackagedFullSmokeStage("task_window_crash_reload_loaded");
   await waitForPackagedSmokeTaskDraft(taskWindow, crashDraftText, false);
   await waitForPackagedSmokeTaskDraft(peerWindow, peerDraftText, false);
+  const renewedPreview = await taskContents.executeJavaScript(`window.jokoDesktop.partnerNetworkHtml.renew(${JSON.stringify(roomPreviewId)})`);
+  const recoveredFileScope = nativeFileActionScopes.get(taskContents);
+  if (renewedPreview !== false || recoveredFileScope === originalFileScope || !recoveredFileScope?.isCurrent()) {
+    throw new Error("The recovered Task document did not acquire an independent file action scope.");
+  }
+  recordPackagedSmokeProgress("task_window_file_scope_retired_on_crash");
   assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
   assertPackagedSmokeTaskWindowOwner(peerWindow, taskOwner);
   assertPackagedSmokeTaskWindowOwner(concurrentWindow, concurrentOwner);
