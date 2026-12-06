@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { ProviderGroupRebalanceView } from "@joko/contracts";
 import { composerDocumentPlainText, plainTextToComposerDocument } from "../composer-quote-document.js";
+import { deferred } from "../deferred.test-support.js";
 import { dispatchGamepadOwnedAction } from "../gamepad-actions.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
@@ -171,6 +172,42 @@ describe("Composer model authorization", () => {
     await view.render([provider], nativeSession, { ...backend, authenticationState: "authenticated" });
     expect(view.send().disabled).toBe(false);
     expect(view.api.send).not.toHaveBeenCalled();
+  });
+
+  it("releases both image previews when a submitted draft is rejected after switching tasks", async () => {
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL(blob: Blob): string { return `blob:${(blob as File).name}`; }
+      static override revokeObjectURL = revokeObjectURL;
+    });
+    const view = await mount();
+    const source = { ...session, id: "image-task", model: visionModel };
+    const imageBackend = { ...backend, capabilities: new Map([...backend.capabilities, ["input.image", { name: "input.image", supported: true, options: [] }]]) };
+    const file = (name: string) => new File(["frame"], name, { type: "image/png" });
+    const photo = { id: "photo", kind: "image" as const, file: file("photo.png") };
+    const screenshot = { id: "capture", kind: "image" as const, file: file("capture.png") };
+    const comment = { id: "note", markerNumber: 1, pageUrl: "https://example.test/", comment: "Review this",
+      target: { kind: "element" as const, point: { x: 10, y: 20 }, viewport: { width: 800, height: 600 } }, screenshot };
+    vi.mocked(view.api.readDraftSnapshot).mockResolvedValueOnce({ revision: 2, draft: {
+      text: "Two images", attachments: [photo], browserComments: [comment], mentions: [], deliveryMode: "prompt"
+    } });
+    vi.mocked(view.api.readDraft).mockResolvedValueOnce(undefined);
+    const rejected = deferred<void>();
+    vi.mocked(view.api.send).mockImplementationOnce(() => rejected.promise);
+    await view.render([provider], source, imageBackend);
+    expect(view.draft()).toBe("Two images");
+    await act(async () => view.send().click());
+    expect(view.api.send).toHaveBeenCalledOnce();
+    await view.render([provider], session);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    await act(async () => { rejected.reject(new Error("Send rejected")); await Promise.all(view.actions); });
+    expect(revokeObjectURL.mock.calls).toEqual([["blob:photo.png"], ["blob:capture.png"]]);
+    expect(view.draft()).toBe("Keep this draft");
+    expect(view.api.saveDraft).toHaveBeenCalledWith(source.id, expect.objectContaining({
+      text: "Two images", attachments: [expect.objectContaining(photo)],
+      browserComments: [expect.objectContaining({ id: comment.id, screenshot: expect.objectContaining(screenshot) })]
+    }));
+    expect(view.api.send).toHaveBeenCalledOnce();
   });
 
   it("applies one rejected-first-input recovery after an older draft hydration without duplicating it", async () => {

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import type {
   BackendView,
   NativeSessionTreeView,
@@ -43,6 +44,42 @@ afterEach(async () => {
 });
 
 describe("Inspector production trees", () => {
+  it("releases the original Files image when another connection caches the same blob ID", async () => {
+    const entries = [file("photo.png")];
+    const selected = workspace(entries);
+    const preview = { path: "photo.png", name: "photo.png", kind: "image", blobId: "shared-id", truncated: false } as const;
+    const previous = { url: Promise.resolve("blob:first"), release: vi.fn() };
+    const delayed = deferred<string>();
+    const waiting = { url: delayed.promise, release: vi.fn() };
+    const latest = { url: Promise.resolve("blob:third"), release: vi.fn() };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const show = async (generation: number, lease: typeof previous) => {
+      const acquireArtifactUrl = vi.fn(() => lease);
+      const controller = {
+        state: { connectionGeneration: generation }, listWorkspaceEntries: async () => entries,
+        peekWorkspaceFile: () => preview, readWorkspaceFile: async () => preview, acquireArtifactUrl
+      } as unknown as AppController;
+      await act(async () => root.render(<FilesPanel controller={controller} workspace={selected} sessionId="session-one"
+        canWrite={false} t={t} onSelectionQuote={vi.fn()} selection={{ path: preview.path, setPath: vi.fn() }} />));
+      expect(acquireArtifactUrl).toHaveBeenCalledExactlyOnceWith(preview.blobId);
+    };
+
+    await show(1, previous);
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("blob:first");
+    await show(2, waiting);
+    expect(previous.release).toHaveBeenCalledOnce();
+    expect(host.querySelector("img")).toBeNull();
+    await show(3, latest);
+    expect(waiting.release).toHaveBeenCalledOnce();
+    await act(async () => delayed.resolve("blob:retired"));
+    expect(host.querySelector("img")?.getAttribute("src")).toBe("blob:third");
+    expect(latest.release).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    expect(latest.release).toHaveBeenCalledOnce();
+  });
+
   it("keeps the search query but retires settled matches after a workspace rebind", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const page = { matches: [], truncated: false, totalFiles: 0, totalMatches: 0, revision: "new" };
