@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { create } from "@bufbuild/protobuf";
 import { GitSafetyMode, OperationMutationSchema } from "@joko/contracts";
-import { chromium, type Browser } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 import { pairMountedNode, routeFixtureDiscovery } from "./fixture.js";
 import { submit } from "./operations.js";
 import { REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+import { launchSetupMountedBrowser, type SetupMountedBrowser } from "./setup-mounted-browser.js";
 
 const nodes: RealPiSystemFixture[] = [];
-let browser: Browser | undefined;
+let owner: SetupMountedBrowser | undefined;
 afterEach(async () => {
-  const activeBrowser = browser;
-  browser = undefined;
-  await Promise.all([activeBrowser?.close(), ...nodes.splice(0).map(node => node.close({ removeRoot: true }))]);
+  const active = owner;
+  owner = undefined;
+  await Promise.all([active?.close(), ...nodes.splice(0).map(node => node.close({ removeRoot: true }))]);
 });
 
 it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR)(
@@ -31,8 +31,8 @@ it.runIf(process.env.JOKO_BROWSER_EXECUTABLE && process.env.JOKO_MOUNTED_WEB_DIR
     await submit(origin.clients.operation, origin.connectionId, create(OperationMutationSchema, {
       payload: { case: "updateGitSafetySettings", value: { patch: { mode: GitSafetyMode.OFF } } }
     }), randomUUID());
-    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE, headless: true });
-    const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
+    owner = await launchSetupMountedBrowser(process.env.JOKO_BROWSER_EXECUTABLE!);
+    const context = await owner.browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
     await routeFixtureDiscovery(context, destination.baseUrl);
     const page = await context.newPage();
     await page.goto(`${destination.baseUrl}/#/tasks`);

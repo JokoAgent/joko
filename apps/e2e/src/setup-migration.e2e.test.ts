@@ -6,11 +6,11 @@ import { Code } from "@connectrpc/connect";
 import { BackendMemoryKind, BlobDisposition, CompletePairingResponseSchema, GitSafetyMode, InputPartSchema, ManagedProcessPriority, McpCredentialTarget, McpServerState, McpTransport, ModelPriceCurrency, OperationMutationSchema, OperationState, ProviderApiCompatibility, ProviderKind, RemoteHostAuthenticationMode, RunState, SetupBuiltinTool, SetupProvidersSchema, SetupSettingsOverridesSchema, SetupSshHostsSchema, SubmitOperationRequestSchema, type SubmitOperationRequest } from "@joko/contracts";
 import { RuntimeGovernanceSettingsRepository, SubagentModelSettings } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
-import { chromium, type Browser, type BrowserServer } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode, reconnectSavedMountedNode, routeFixtureDiscovery, type PairedClient } from "./fixture.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
+import { launchSetupMountedBrowser, type SetupMountedBrowser } from "./setup-mounted-browser.js";
 import { testTimeoutMs } from "./test-deadlines.js";
 
 type Payload = NonNullable<MessageInitShape<typeof OperationMutationSchema>["payload"]>;
@@ -29,35 +29,20 @@ const sourcePackageCatalog = { ...packageCatalog, additions: [{ ...packageModel,
 const catalogFile = (node: RealPiSystemFixture) => join(node.application.config.dataDirectory, "model-catalog-overrides.json");
 const publicNames = { "openai/gpt-6.2-sol": { name: "Study Sol", description: "Selected for evaluations." },
   "qwen/qwen3.5-4b": { name: "Study four" } };
-let browser: Browser | undefined;
-let browserServer: BrowserServer | undefined;
+let browserOwner: SetupMountedBrowser | undefined;
 
 async function launchSettingsBrowser() {
-  browserServer = await chromium.launchServer({
-    executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true, host: "127.0.0.1"
-  });
-  return chromium.connect(browserServer.wsEndpoint());
+  browserOwner = await launchSetupMountedBrowser(process.env.JOKO_BROWSER_EXECUTABLE!);
+  return browserOwner.browser;
 }
 
 afterEach(async ({ task }) => {
-  const activeBrowser = browser;
-  const activeServer = browserServer;
-  browser = undefined;
-  browserServer = undefined;
+  const active = browserOwner;
+  browserOwner = undefined;
   const pending = new Map<string, string>();
   const closeBrowser = async () => {
-    if (!activeServer) return;
-    pending.set("Chromium", "browser contexts");
-    try {
-      const contexts = await Promise.allSettled((activeBrowser?.contexts() ?? []).map(async context => {
-        try { await context.unrouteAll({ behavior: "ignoreErrors" }); }
-        finally { await context.close({ reason: "Settings migration test finished" }); }
-      }));
-      const failures = contexts.flatMap(result => result.status === "rejected" ? [result.reason] : []);
-      pending.set("Chromium", "browser process");
-      try { await activeServer.kill(); } catch (error) { failures.push(error); }
-      if (failures.length) throw new AggregateError(failures, "Unable to close the settings browser.");
-    } finally { pending.delete("Chromium"); }
+    try { await active?.close(phase => { pending.set("Chromium", phase); }); }
+    finally { pending.delete("Chromium"); }
   };
   const notice = setTimeout(() => console.warn("Settings migration cleanup is still draining", task.name, [...pending]), 20_000);
   try {
@@ -527,7 +512,7 @@ mounted("opens the receiving messaging settings only for source configured chann
   const body = JSON.stringify(facts.overrides!.credentialHints);
   for (const hidden of [secret, privateAccount, "source-private-reference"]) expect(body).not.toContain(hidden);
   expect((await receiver.clients.settings.getSettings({})).settings?.setupOverrides?.credentialHints).toBeUndefined();
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
@@ -563,7 +548,7 @@ mounted("opens the receiving Android automation settings without transferring th
   expect((await to.clients.settings.getSetupSettingsOverrides({})).overrides?.androidAutomationEnabled).toBe(false);
   await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
 
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
@@ -616,7 +601,7 @@ mounted("previews public SSH host identity from a paired source and opens the re
   expect((await from.clients.settings.getSettings({})).settings?.setupOverrides?.sshHosts).toBeUndefined();
   await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
 
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
@@ -691,7 +676,7 @@ mounted("imports a reviewed custom Provider through normal creation, preserving 
   const projected = toJsonString(SetupProvidersSchema, snapshot);
   for (const hidden of [referenceId, secret, "source-only-tenant", "X-Original-Header", "JOKO_SOURCE_ONLY_KEY", "65300"]) expect(projected).not.toContain(hidden);
 
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
@@ -785,7 +770,7 @@ mounted("reviews remote MCP entries on two paired nodes, keeps local configurati
   for (const hidden of [privateReference, privateHeader, "local-command", "source-only-argument"]) expect(projection).not.toContain(hidden);
   await expect(source.anonymous.settings.getSetupSettingsOverrides({})).rejects.toMatchObject({ code: Code.Unauthenticated });
 
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage(); await page.goto(destination.baseUrl + "/#/tasks");
@@ -889,7 +874,7 @@ mounted("imports only a selected built-in tool into new native tasks and preserv
     return { id, generation };
   };
   const before = await newTask("Before built-in tool migration");
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext();
   await routeFixtureDiscovery(context, receiver.baseUrl);
   const page = await context.newPage();
@@ -1092,7 +1077,7 @@ mounted("previews two paired nodes, recovers lost settings receipts, and explici
   await change(owner, { case: "updateAuxiliaryTextSettings", value: { expectedRevision: sourceAuxiliary.revision, models: [auxiliaryRoute] } });
   await change(receiver, { case: "updateAgentResourceSettings", value: { patch: { processPriority: ManagedProcessPriority.LOWEST } } });
 
-  browser = await launchSettingsBrowser();
+  const browser = await launchSettingsBrowser();
   const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 900 } });
   await routeFixtureDiscovery(context, destination.baseUrl);
   const page = await context.newPage();
