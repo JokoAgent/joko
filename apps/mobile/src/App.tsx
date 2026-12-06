@@ -8649,11 +8649,11 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
   [state.activeProfileId, state.owner?.server?.serverId, files.workspace?.workspaceId]);
   const filesPreferences = useMemo(() => mobileFilesPreferences.get(preferenceScope), [preferenceRevision, preferenceScope]);
   useEffect(() => {
-    if (!initialSource || initialPagerSource.current === initialSource || files.previewPager || !files.preview
-      || files.preview.kind === "loading" || files.status !== "ready") return;
+    if (!connected || !files.open || files.authorityKey !== authorityKey || files.status !== "ready"
+      || !initialSource || initialPagerSource.current === initialSource || files.previewPager || files.preview?.kind === "loading") return;
     initialPagerSource.current = initialSource;
     void client.openFilesPreviewPager(initialSource, filesPreferences.sort).catch((error) => setLocalError(errorText(error)));
-  }, [initialSource, files.preview, files.previewPager, files.status, filesPreferences.sort]);
+  }, [authorityKey, connected, files.authorityKey, files.open, files.preview, files.previewPager, files.status, filesPreferences.sort, initialSource]);
   const preferenceScopeKey = preferenceScope ? JSON.stringify(preferenceScope) : "";
   const preferenceScopeRef = useRef(preferenceScopeKey); preferenceScopeRef.current = preferenceScopeKey;
   const [preferenceFailed, setPreferenceFailed] = useState(false);

@@ -9680,10 +9680,13 @@ export class MobileClient {
         await awaitMobileMarkdownResourceRead(this.previewWorkspaceEntry(entry), current);
         await this.#markdownResources.revalidate(leaseId, key, current);
         if (this.filesAuthorityKey() !== authorityKey) continue;
-        const preview = this.#state.files.preview;
-        if (preview?.kind === "text" && candidate.line) this.#set({ files: { ...this.#state.files,
+        const files = this.#state.files;
+        const listedEntry = files.entries.find((item) => sameFilesWorkspaceEntry(item, entry));
+        if (this.#filesEpoch !== filesEpoch || !listedEntry) throw new Error("The Workspace changed before file preview opened.");
+        const preview = files.preview;
+        if (preview?.kind === "text" && candidate.line) this.#set({ files: { ...files,
           preview: { ...preview, focusLine: candidate.line, ...(candidate.column ? { focusColumn: candidate.column } : {}) } } });
-        return { kind: "workspace-entry", entry };
+        return { kind: "workspace-entry", entry: listedEntry };
       }
       throw new Error("The Workspace changed before file preview opened.");
     } catch (error) {
