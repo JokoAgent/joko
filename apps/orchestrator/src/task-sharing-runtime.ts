@@ -196,8 +196,10 @@ export function createTaskSharingRuntime(
         }
         case "resumeSession":
           return effect(async (signal, complete) => {
-            lease.assertCurrent(); signal.throwIfAborted();
-            await host.resume(sessionId);
+            await host.resume(sessionId, () => {
+              assertCurrent(); signal.throwIfAborted();
+              if (store.getSession(sessionId).descriptor.backendId !== currentBackendId) throw denied();
+            });
             return complete();
           }, { accepted: true, resultCase: "session", entityId: sessionId });
         case "setSessionModel": {

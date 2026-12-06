@@ -5962,10 +5962,10 @@ export class SessionHost {
     }
   }
 
-  async resume(sessionId: string) {
+  async resume(sessionId: string, assertAdmission?: () => void) {
     if (this.isReviewReadOnlySession(sessionId)) throw new StoreError("Reviewer runtimes cannot be resumed.");
-    await this.activate(sessionId);
-    return this.inspect(sessionId);
+    const active = await this.activate(sessionId, undefined, assertAdmission);
+    return assertAdmission === undefined ? this.inspect(sessionId) : this.inspectActiveSession(sessionId, active);
   }
 
   async detach(sessionId: string): Promise<void> {
@@ -11366,7 +11366,10 @@ export class SessionHost {
   }
 
   async inspect(sessionId: string) {
-    const active = await this.activate(sessionId);
+    return this.inspectActiveSession(sessionId, await this.activate(sessionId));
+  }
+
+  private async inspectActiveSession(sessionId: string, active: ActiveSession) {
     this.assertSessionProviderAuthenticationAvailable(this.#store.getSession(sessionId));
     const lease = this.beginActiveBackendSideEffect(sessionId, active);
     try {
@@ -15612,7 +15615,8 @@ export class SessionHost {
 
   private async activate(
     sessionId: string,
-    providerAuthenticationRouteId?: string
+    providerAuthenticationRouteId?: string,
+    assertAdmission?: () => void
   ): Promise<ActiveSession> {
     return this.activateWithPolicy(
       sessionId,
@@ -15621,7 +15625,8 @@ export class SessionHost {
       undefined,
       false,
       false,
-      providerAuthenticationRouteId
+      providerAuthenticationRouteId,
+      assertAdmission
     );
   }
 
@@ -15636,9 +15641,11 @@ export class SessionHost {
     lifecycleOperationId?: string,
     allowRuntimeRestart = false,
     allowBackendReplacement = false,
-    providerAuthenticationRouteId?: string
+    providerAuthenticationRouteId?: string,
+    assertAdmission?: () => void
   ): Promise<ActiveSession> {
     this.#assertOpen();
+    assertAdmission?.();
     if (this.#partnerPolicyRetirements.has(sessionId) || this.#partnerSessionPolicy(sessionId)?.status === "error") {
       throw new StoreError("The Partner permission runtime requires confirmed recovery.");
     }
@@ -15703,10 +15710,15 @@ export class SessionHost {
         providerAuthenticationRouteId
       );
     }
+    assertAdmission?.();
     const inflight = this.#activating.get(sessionId);
     if (inflight !== undefined) return inflight;
-    if (this.#active.has(sessionId)) {
-      await this.refreshServiceRuntimePrompt(sessionId);
+    const prepareBeforeAdmission = assertAdmission !== undefined;
+    if (prepareBeforeAdmission || this.#active.has(sessionId)) {
+      // Prepare a scoped request before publishing the shared native flight.
+      // An expired caller cannot start it or make an owner join its failure.
+      await this.refreshServiceRuntimePrompt(sessionId, assertAdmission);
+      assertAdmission?.();
       const resolvedInflight = this.#activating.get(sessionId);
       if (resolvedInflight !== undefined) return resolvedInflight;
     }
@@ -15747,11 +15759,13 @@ export class SessionHost {
         return task;
       }
     }
-    const task = this.activateOnce(sessionId, allowance, providerAuthenticationRouteId).finally(() => {
+    let start!: (activation: Promise<ActiveSession>) => void;
+    const task = new Promise<ActiveSession>(resolve => { start = resolve; }).finally(() => {
       this.#activating.delete(sessionId);
       this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId);
     });
     this.#activating.set(sessionId, task);
+    start(this.activateOnce(sessionId, allowance, providerAuthenticationRouteId, prepareBeforeAdmission));
     return task;
   }
 
@@ -15834,9 +15848,10 @@ export class SessionHost {
   private async activateOnce(
     sessionId: string,
     allowance: BackendSideEffectAdmissionAllowance,
-    providerAuthenticationRouteId?: string
+    providerAuthenticationRouteId?: string,
+    runtimePromptPrepared = false
   ): Promise<ActiveSession> {
-    await this.refreshServiceRuntimePrompt(sessionId);
+    if (!runtimePromptPrepared) await this.refreshServiceRuntimePrompt(sessionId);
     let stored = this.#store.getSession(sessionId);
     this.assertSessionProviderAuthenticationAvailable(stored, providerAuthenticationRouteId);
     if (this.isReviewReadOnlySession(sessionId)) {
@@ -21153,12 +21168,13 @@ export class SessionHost {
     return this.#decorateRuntimePrompt === undefined ? base : this.#decorateRuntimePrompt(base);
   }
 
-  private async refreshServiceRuntimePrompt(sessionId: string): Promise<void> {
+  private async refreshServiceRuntimePrompt(sessionId: string, assertAdmission?: () => void): Promise<void> {
     if (this.#resolveServiceRuntimePrompt === undefined && this.#resolveServiceRuntimeConfiguration === undefined) return;
     const initial = this.#store.getSession(sessionId);
     const target = this.#store.getTarget(initial.descriptor.targetId);
     const backendGeneration = this.#store.getBackend(initial.descriptor.backendId).descriptor.instanceGeneration;
     const assertCurrent = () => {
+      assertAdmission?.();
       this.#assertOpen();
       const current = this.#store.getSession(sessionId);
       if (current.revision !== initial.revision || current.descriptor.archived || current.descriptor.deletedAt !== undefined

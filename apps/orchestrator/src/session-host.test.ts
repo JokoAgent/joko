@@ -14753,6 +14753,51 @@ describe("SessionHost", () => {
     expect(adapter.resumeContexts).toHaveLength(count);
   });
 
+  it("rechecks shared resume authority before native attachment and lets the owner resume independently", async () => {
+    const adapter = new PersonalizationPromptFakeAdapter();
+    let blockNextPrompt = false;
+    let reachPrompt!: () => void;
+    let releasePrompt!: () => void;
+    const reached = new Promise<void>(resolve => { reachPrompt = resolve; });
+    const held = new Promise<void>(resolve => { releasePrompt = resolve; });
+    const fixture = await createFixture(adapter, { resolveServiceRuntimePrompt: async (session, assertCurrent) => {
+      if (blockNextPrompt) {
+        blockNextPrompt = false;
+        reachPrompt();
+        await held;
+      }
+      assertCurrent();
+      return session.appendSystemPrompt;
+    } });
+    const created = await fixture.host.createSession({ operationId: "create-shared-resume", connection: fixture.connection,
+      targetId: "target-one", title: "Shared resume", fastMode: false, permissionMode: "ask", planMode: false });
+    const id = created.value.sessionId;
+    await fixture.host.close(id);
+    const before = fixture.store.getSession(id).descriptor.binding;
+    const count = adapter.resumeContexts.length;
+    let membershipCurrent = true;
+    blockNextPrompt = true;
+    const scopedResume = fixture.host.resume(id, () => {
+      if (!membershipCurrent) throw new Error("Shared resume membership ended.");
+    });
+    const rejected = expect(scopedResume).rejects.toThrow("Shared resume membership ended.");
+    await reached;
+    membershipCurrent = false;
+    try {
+      expect(fixture.store.getSession(id).descriptor.binding).toEqual(before);
+      expect(adapter.resumeContexts).toHaveLength(count);
+      const ownerResume = fixture.host.resume(id);
+      await vi.waitFor(() => expect(adapter.resumeContexts).toHaveLength(count + 1));
+      const resumed = await ownerResume;
+      expect(resumed.binding.opaqueRef).toBe(before.opaqueRef);
+    } finally { releasePrompt(); }
+    await rejected;
+    expect(adapter.resumeContexts).toHaveLength(count + 1);
+    await fixture.host.close(id);
+    await expect(fixture.host.resume(id, () => {})).resolves.toMatchObject({ binding: { opaqueRef: before.opaqueRef } });
+    expect(adapter.resumeContexts).toHaveLength(count + 2);
+  });
+
   it("refreshes private connection configuration at an idle boundary and keeps an in-flight runtime frozen", async () => {
     const adapter = new PersonalizationPromptFakeAdapter(); let configuration = "private-selection-one";
     const fixture = await createFixture(adapter, { resolveServiceRuntimeConfiguration: () => configuration });
