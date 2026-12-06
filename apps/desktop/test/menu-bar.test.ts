@@ -213,6 +213,25 @@ it("exposes a native start failure and admits an explicit retry without overlapp
   await f.service.dispose();
 });
 
+it("keeps menu bar usage dates aligned with daily rows for both scopes", () => {
+  const menuView = view();
+  const daily: MenubarView["usage"]["scopes"]["local"]["daily"] = [
+    { money: [1, 0, 0], paid: 0, tokens: [100, 0, 0] },
+    { money: [2, 0, 0], paid: 0, tokens: [200, 0, 0] }
+  ];
+  const local = { ...menuView.usage.scopes.local, daily };
+  const all = { ...menuView.usage.scopes.all, daily };
+  const snapshot = (days: string[], scopes: MenubarView["usage"]["scopes"]) => ({
+    ownerId: "main", revision: "1", view: { ...menuView, usage: { days, scopes } }
+  });
+  const days = ["2026-01-15", "2026-01-16"];
+  const valid = snapshot(days, { local, all });
+  expect(parseMenubarSnapshot(valid)).toEqual(valid);
+  expect(() => parseMenubarSnapshot(snapshot([], { local, all }))).toThrow();
+  expect(() => parseMenubarSnapshot(snapshot(days, { local: { ...local, daily: daily.slice(1) }, all }))).toThrow();
+  expect(() => parseMenubarSnapshot(snapshot(days, { local, all: { ...all, daily: daily.slice(1) } }))).toThrow();
+});
+
 it("rejects malformed native payloads and enforces current-main-document publication before effects", async () => {
   const valid = { ownerId: "main", revision: "1", view: view() };
   expect(parseMenubarSnapshot(valid)).toEqual(valid);
