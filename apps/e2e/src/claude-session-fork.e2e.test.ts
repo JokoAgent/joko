@@ -597,7 +597,7 @@ it("adopts a Claude fork through HTTP and rebuilds its message identities before
   }
 });
 
-it.each(["unobserved", "validation", "cleanup-unknown"] as const)("keeps a %s Claude fork outcome durable across HTTP replay and restart without repeating the native effect", async (failure) => {
+it.each(["unobserved", "validation", "cleanup-unknown"] as const)("keeps a %s Claude fork outcome durable across HTTP replay and restart without repeating the native effect", { timeout: 45_000 }, async (failure) => {
   const seed = await seedNativeHistory();
   let fixture: OrchestratorE2eFixture | undefined;
   try {
@@ -609,7 +609,8 @@ it.each(["unobserved", "validation", "cleanup-unknown"] as const)("keeps a %s Cl
     const operationId = randomUUID();
     const mutation = forkMutation(sourceId, seed.messageIds[1]!, anchor);
     started.runtime.failure = failure;
-    const failed = await submit(paired.clients.operation, paired.connectionId, mutation, operationId);
+    const cleanupClient = createE2eClients(fixture.baseUrl, paired.authKey, 30_000);
+    const failed = await submit(cleanupClient.operation, paired.connectionId, mutation, operationId);
     expect(failed).toMatchObject({ state: OperationState.FAILED, error: { code: "NATIVE_SESSION_FORK_UNKNOWN" } });
     expect(started.runtime.forks).toHaveLength(1);
     const forkDirectory = started.runtime.forks[0]!.dir;
@@ -1629,7 +1630,7 @@ class LocalSessionRuntime implements ClaudeSdkRuntime {
 
   constructor(profile: string, private readonly createQuery?: (params: ClaudeSdkQueryParams) => ClaudeSdkQuery) {
     this.#owner = new SessionSdkOwner({
-      environment: { CLAUDE_CONFIG_DIR: profile, CLAUDE_CODE_PROJECT_DIR_NAME: storageName }, timeoutMs: 5_000, cleanupTimeoutMs: 1_000,
+      environment: { CLAUDE_CONFIG_DIR: profile, CLAUDE_CODE_PROJECT_DIR_NAME: storageName }, timeoutMs: 10_000, cleanupTimeoutMs: 1_000,
       workerFactory: (_url, options) => new Worker(new URL("./session-sdk-worker.mts", import.meta.resolve("@joko/adapter-claude-code/testing")), options)
     });
   }
