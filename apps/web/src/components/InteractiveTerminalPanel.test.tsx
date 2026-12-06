@@ -20,6 +20,7 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
     this.element = slot;
     this.textarea = slot.appendChild(slot.ownerDocument.createElement("textarea"));
     this.textarea.className = "xterm-helper-textarea";
+    this.textarea.addEventListener("focus", () => { if (this.modes.sendFocusMode && !this.options.disableStdin) this.input("\x1b[I"); });
     this.textarea.addEventListener("blur", () => { if (this.modes.sendFocusMode && !this.options.disableStdin) this.input("\x1b[O"); });
   }
   loadAddon() {} attachCustomKeyEventHandler(handler: typeof this.key) { this.key = handler; }
@@ -253,6 +254,51 @@ it("waits for the live appearance acknowledgement, replays current overrides aft
   await render(readOnlyConnection);
   expect(mocks.terminals.at(-1)!.options.disableStdin).toBe(false);
   document.documentElement.removeAttribute("data-theme");
+});
+
+it("keeps the terminal writable when clipboard focus moves during a dispatched focus report", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const watchTerminal = vi.fn<AppController["watchTerminal"]>(async (_session, _id, _generation, _appearance, update, _after, signal) => {
+    await update({ kind: "reset", terminal: initial, appearanceRevision: 1n, sequence: 1n, data: "Original terminal" });
+    if (signal === undefined || signal.aborted) return;
+    await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+  });
+  let acknowledgeFocus!: () => void;
+  const writeTerminal = vi.fn<AppController["writeTerminal"]>(async () => undefined);
+  writeTerminal.mockImplementationOnce(async (_session, _id, _generation, _writer, _sequence, _data, signal) => {
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal?.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      acknowledgeFocus = () => { signal?.removeEventListener("abort", abort); resolve(); };
+    });
+  });
+  const controller = {
+    state: { connectionState: "connected" }, watchTerminal, getTerminal: async () => initial, writeTerminal,
+    resizeTerminal: async () => undefined,
+    updateTerminalAppearance: vi.fn<AppController["updateTerminalAppearance"]>(async (_session, _id, _generation, appearance, claim, expected) => ({
+      accepted: true, acceptedViewRevision: appearance.viewRevision, appearanceRevision: claim ? expected + 1n : 1n, ownsDefaults: true
+    }))
+  } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div"));
+  const clipboard = document.body.appendChild(document.createElement("textarea"));
+  root = createRoot(host);
+  await act(async () => root!.render(<InteractiveTerminalPanel active controller={controller} sessionId={initial.sessionId}
+    terminalId={initial.id} capabilities={capabilities} t={t} onState={vi.fn()} />));
+  const terminal = mocks.terminals[0]!;
+  terminal.modes.sendFocusMode = true;
+  await act(async () => terminal.focus());
+  expect(writeTerminal.mock.calls[0]?.slice(4, 6)).toEqual([1n, "\x1b[I"]);
+  await act(async () => clipboard.focus());
+  expect(writeTerminal.mock.calls[0]?.[6]?.aborted).toBe(false);
+  await act(async () => acknowledgeFocus());
+  await act(async () => terminal.focus());
+  await act(async () => terminal.input("x"));
+  expect(writeTerminal.mock.calls.map((call) => call.slice(4, 6))).toEqual([
+    [1n, "\x1b[I"], [2n, "\x1b[O"], [3n, "\x1b[I"], [4n, "x"]
+  ]);
+  expect(terminal.options.disableStdin).toBe(false);
+  expect(host.textContent).not.toContain(t("terminal.inputUncertain"));
 });
 
 it("owns the emulator, ordered input and recovery while hidden, reattached or restarted without closing the process", async () => {

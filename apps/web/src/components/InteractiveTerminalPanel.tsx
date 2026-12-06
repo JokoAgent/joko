@@ -107,16 +107,19 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       }
       return true;
     });
-    let textareaBlur: FocusEvent | undefined;
-    const markFocusLoss = (event: FocusEvent): void => {
+    let textareaFocus: FocusEvent | undefined;
+    const markFocusChange = (event: FocusEvent): void => {
       if (!event.isTrusted || event.target !== terminal.textarea || !terminal.modes.sendFocusMode) return;
-      // xterm emits the report synchronously from the textarea's blur handler.
-      textareaBlur = event;
+      // xterm emits these reports synchronously from the textarea's focus handlers.
+      textareaFocus = event;
     };
-    slot.addEventListener("blur", markFocusLoss, true);
+    slot.addEventListener("focus", markFocusChange, true);
+    slot.addEventListener("blur", markFocusChange, true);
     const input = terminal.onData((data) => {
-      const focusReport = data === "\x1b[O" && textareaBlur?.eventPhase === Event.AT_TARGET;
-      if (focusReport) textareaBlur = undefined;
+      const focusEvent = textareaFocus?.eventPhase === Event.AT_TARGET ? textareaFocus.type : undefined;
+      const focusGained = focusEvent === "focus" && data === "\x1b[I";
+      const focusLost = focusEvent === "blur" && data === "\x1b[O";
+      if (focusGained || focusLost) textareaFocus = undefined;
       const current = descriptorRef.current;
       if (current === undefined || current.status !== "running" || connectionRef.current !== "ready" || !latest.current.active || latest.current.capabilities.support === "disabledByPolicy" || latest.current.controller.state.connectionState !== "connected") return;
       if (data === "") return;
@@ -131,17 +134,19 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       if (writerRef.current.generation !== current.generation || writerRef.current.id !== appearance.viewId) writerRef.current = { id: appearance.viewId, sequence: 0n, generation: current.generation, blocked: false, chain: Promise.resolve() };
       const writer = writerRef.current;
       if (writer.blocked) return;
-      const admission = focusReport ? { signal: appearance.signal, ready: Promise.resolve() } : appearance.captureControl();
+      const admission = focusLost ? { signal: appearance.signal, ready: Promise.resolve() } : appearance.captureControl();
       void admission.ready.catch(() => undefined);
       writer.chain = writer.chain.then(async () => {
         if (writer.blocked || !alive || writerRef.current !== writer || descriptorRef.current?.generation !== current.generation) return;
         try { await admission.ready; }
         catch { return; } // A failed view claim has not sent any bytes or consumed a sequence.
         if (appearance.signal.aborted || appearanceRef.current !== appearance || writerRef.current !== writer) return;
-        if (focusReport && (!latest.current.active || !appearance.ownsControl())) return;
+        if (focusLost && (!latest.current.active || !appearance.ownsControl())) return;
         if (admission.signal.aborted || latest.current.capabilities.support === "disabledByPolicy") return;
         const sequence = ++writer.sequence;
-        await api.writeTerminal(sessionId, terminalId, current.generation, writer.id, sequence, data, admission.signal);
+        // A dispatched focus report can finish on the current view while clipboard focus moves.
+        const signal = focusGained ? appearance.signal : admission.signal;
+        await api.writeTerminal(sessionId, terminalId, current.generation, writer.id, sequence, data, signal);
       }).catch(() => {
         writer.blocked = true;
         if (!alive || scopeRef.current !== scope || writerRef.current !== writer || descriptorRef.current?.generation !== current.generation) return;
@@ -230,7 +235,8 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       themeObserver.disconnect();
       colorScheme?.removeEventListener("change", refreshTheme);
       ownerWindow.removeEventListener("pageshow", refreshTheme);
-      slot.removeEventListener("blur", markFocusLoss, true);
+      slot.removeEventListener("focus", markFocusChange, true);
+      slot.removeEventListener("blur", markFocusChange, true);
       input.dispose();
       queries.forEach((query) => query.dispose());
       terminal.dispose();
