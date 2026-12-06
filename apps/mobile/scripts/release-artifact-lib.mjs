@@ -54,8 +54,10 @@ export function captureAndroidArtifactCommand(command, args, options = {}) {
 }
 
 export async function runCiAndroidGradle(tasks, { cwd, env }) {
-  const foojay = "org.gradle.toolchains.foojay-resolver-convention";
-  const unresolved = `could not resolve plugin artifact '${foojay}:${foojay}.gradle.plugin:1.0.0'`;
+  const pinnedPlugins = [
+    { file: "settings.gradle.kts", id: "org.gradle.toolchains.foojay-resolver-convention", version: "1.0.0" },
+    { file: "build.gradle.kts", id: "org.jetbrains.kotlin.jvm", version: "2.1.20" }
+  ];
   const initScript = fileURLToPath(new URL("./react-native-foojay.init.gradle", import.meta.url));
   for (const refresh of [false, true]) {
     const args = [...tasks, "--init-script", initScript, ...(refresh ? ["--refresh-dependencies"] : [])];
@@ -67,11 +69,13 @@ export async function runCiAndroidGradle(tasks, { cwd, env }) {
     child.stderr.pipe(process.stderr, { end: false });
     const [status] = await once(child, "close");
     if (status === 0) return;
-    if (refresh || status !== 1 || !tail.includes("/@react-native/gradle-plugin/settings.gradle.kts") || !tail.includes(unresolved)) {
+    const plugin = pinnedPlugins.find(({ file, id, version }) => tail.includes(`/@react-native/gradle-plugin/${file}'`)
+      && tail.includes(`could not resolve plugin artifact '${id}:${id}.gradle.plugin:${version}'`));
+    if (refresh || status !== 1 || !plugin) {
       throw new Error(`./gradlew failed with exit code ${String(status)}.`);
     }
     // Gradle caches missing artifacts. The retry refreshes the same repository metadata.
-    process.stderr.write("  Gradle could not resolve the pinned React Native Foojay plugin. Retrying once with refreshed dependencies.\n");
+    process.stderr.write(`  Could not resolve ${plugin.id} ${plugin.version} for React Native. Retrying once with refreshed dependencies.\n`);
   }
 }
 
