@@ -99,7 +99,7 @@ vi.mock("react-native", async () => {
       ...(onPress ? { onClick: onPress } : {}),
       ...(disabled ? { disabled: true } : {}),
       ...(testID ? { "data-testid": testID } : {}),
-      style: undefined
+      style: { flexWrap: (props.style as React.CSSProperties | undefined)?.flexWrap }
     }, props.children);
   return {
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
@@ -466,6 +466,22 @@ it("pastes an image into the mounted group composer and reuses its uploaded byte
 });
 
 describe("MobilePartnerDirectoryScreen", () => {
+  it.each(["en", "zh-CN"] as const)("keeps the directory title independent of the four wrapping actions (%s)", async locale => {
+    const active = transport(), onOpenConversations = vi.fn(), onOpenIdentities = vi.fn();
+    await render(active, undefined, { ownerKey: active.ownerKey } as MobilePartnerCreationTransport, undefined, undefined, undefined, undefined, undefined,
+      { locale, onOpenConversations, onOpenIdentities });
+    const actions = container.querySelector('[data-testid="partnerDirectory.refresh"]')!.parentElement!;
+    const heading = actions.previousElementSibling!;
+    expect(heading.textContent).toContain(mobileMessage(locale, "partnerDirectory.title"));
+    expect(heading.textContent).toContain(mobileMessage(locale, "partnerDirectory.subtitle"));
+    expect(Array.from(heading.querySelectorAll("button"), item => item.textContent)).toEqual([mobileMessage(locale, "common.back")]);
+    expect(actions.style.flexWrap).toBe("wrap");
+    const conversations = locale === "en" ? "Group conversations" : "群聊", identities = groupWire.partnerIdentityMessages(locale).title;
+    expect(Array.from(actions.querySelectorAll("button"), item => item.textContent)).toEqual(
+      [conversations, identities, mobileMessage(locale, "common.refresh"), mobileMessage(locale, "partnerCreation.create")]);
+    await press(conversations, actions); await press(identities, actions);
+    expect(onOpenConversations).toHaveBeenCalledOnce(); expect(onOpenIdentities).toHaveBeenCalledOnce();
+  });
   it.each([
     { platform: "ios", partial: false, outcome: "success" },
     { platform: "android", partial: true, outcome: "success" },

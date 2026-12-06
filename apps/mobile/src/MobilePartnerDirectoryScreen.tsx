@@ -484,12 +484,14 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="partnerDirectory.screen">
     <View style={styles.header}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={leaveDirectory} />
-      {onOpenConversations && <Action label={locale === "zh-CN" ? "群聊" : "Group conversations"} colors={colors} onPress={onOpenConversations} />}
-      {onOpenIdentities && <Action label={partnerIdentityMessages(locale).title} colors={colors} onPress={onOpenIdentities} />}
       <View style={styles.grow}>
         <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.subtitle")}</Text>
       </View>
+    </View>
+    <View style={styles.headerActions}>
+      {onOpenConversations && <Action label={locale === "zh-CN" ? "群聊" : "Group conversations"} colors={colors} onPress={onOpenConversations} />}
+      {onOpenIdentities && <Action label={partnerIdentityMessages(locale).title} colors={colors} onPress={onOpenIdentities} />}
       <Action label={mobileMessage(locale, "common.refresh")} colors={colors}
         disabled={roster ? !rosterActive : !transport || status === "loading" || state.refreshing}
         onPress={() => { load(); roster?.refresh(); groupRoster?.refresh(); void groups.view?.refresh(); }}
@@ -723,6 +725,7 @@ const styles = StyleSheet.create({
   groupAvatars: { width: 54, height: 54, flexDirection: "row", flexWrap: "wrap" },
   groupAvatar: { width: 27, height: 27 },
   header: { minHeight: 54, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingHorizontal: 14 },
+  headerActions: { flexDirection: "row", flexWrap: "wrap", gap: 10, paddingHorizontal: 14 },
   grow: { flex: 1, minWidth: 0 },
   title: { fontSize: 23, lineHeight: 29, fontWeight: "700" },
   name: { flexShrink: 1, fontSize: 18, lineHeight: 28, fontWeight: "500" },
