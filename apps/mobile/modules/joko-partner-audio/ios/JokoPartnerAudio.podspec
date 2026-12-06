@@ -12,4 +12,5 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'SWIFT_COMPILATION_MODE' => 'wholemodule' }
   s.source_files = '**/*.{h,m,swift}'
+  s.private_header_files = 'JokoPartnerPlaybackSpan.h'
 end
