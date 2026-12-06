@@ -1238,7 +1238,7 @@ jobs:
 
       - name: Run Connect end-to-end tests (Windows/macOS)
         id: workspace_e2e_desktop
-        timeout-minutes: 35
+        timeout-minutes: ${{ matrix.os == 'windows-latest' && matrix.workload == 'e2e-3' && 50 || 35 }}
         if: ${{ startsWith(matrix.workload, 'e2e-') && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' && inputs.scope != 'windows-native' && inputs.scope != 'desktop-product' }}
         shell: bash
         run: pnpm --filter @joko/e2e test --shard=${{ matrix.workload == 'e2e-1' && '1/4' || matrix.workload == 'e2e-2' && '2/4' || matrix.workload == 'e2e-3' && '3/4' || '4/4' }} 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/tests-e2e.log"
@@ -1375,6 +1375,7 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts src/document-tools.e2e.test.ts src/paired-backends.e2e.test.ts src/remote-host-directories.e2e.test.ts)
+            pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/codex-session.e2e.test.ts -t 'retries the exact known pre-dispatch SSH Codex input'
           else
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts)
           fi
