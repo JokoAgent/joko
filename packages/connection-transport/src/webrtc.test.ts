@@ -48,22 +48,24 @@ it('pins Noise signaling before accepting the DTLS peer and sends no business cr
 it.each(['cancel', 'deadline'] as const)('retires a late WebRTC channel after the original %s', async reason => {
   vi.useFakeTimers();
   const { peer, channel } = fixture();
-  const opening = Promise.withResolvers<OperationOptions>();
-  const late = Promise.withResolvers<ByteChannel>();
-  state.open.mockImplementationOnce((options: OperationOptions) => { opening.resolve(options); return late.promise; });
+  let started!: (options: OperationOptions) => void;
+  let deliver!: (channel: ByteChannel) => void;
+  const opening = new Promise<OperationOptions>(resolve => { started = resolve; });
+  const late = new Promise<ByteChannel>(resolve => { deliver = resolve; });
+  state.open.mockImplementationOnce((options: OperationOptions) => { started(options); return late; });
   const owner = new AbortController();
   const deadline = Date.now() + 500;
   const rejected = expect(connectWebRtcEndpoint({ origin, expectedPublicKey: pin, signal: owner.signal, deadline }))
     .rejects.toMatchObject({ code: reason === 'cancel' ? 'cancelled' : 'deadline_exceeded' });
-  const options = await opening.promise;
+  const options = await opening;
   expect(options.deadline).toBe(deadline);
   if (reason === 'cancel') owner.abort();
   else await vi.advanceTimersByTimeAsync(500);
   await rejected;
   expect(options.signal?.aborted).toBe(true);
   expect(peer.close).toHaveBeenCalledOnce();
-  late.resolve(channel);
-  await late.promise;
+  deliver(channel);
+  await late;
   expect(channel.abort).toHaveBeenCalledOnce();
   expect(channel.send).not.toHaveBeenCalled();
 });

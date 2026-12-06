@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import type { WorkspaceFilePreviewView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
 import { WorkspaceFileBody, type WorkspaceFileBodyHandle } from "./WorkspaceFileBody.js";
@@ -75,7 +76,7 @@ it("restores the original draft and disk baseline after the Files editor remount
 it.each([false, true])("honors the newer disk revision that arrives before a write receipt (continued typing: %s)", async continuedTyping => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const path = "note.txt", workspaceId = "write-workspace", sessionId = "write-session";
-  const pending = Promise.withResolvers<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
+  const pending = deferred<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
   const write = vi.fn<AppController["writeWorkspaceTextFile"]>(() => pending.promise);
   const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
     getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
@@ -116,7 +117,7 @@ it.each([false, true])("honors the newer disk revision that arrives before a wri
 it("keeps the next file's reconnect draft after the previous editor's save fails", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
-  const pending = Promise.withResolvers<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
+  const pending = deferred<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
   const write = vi.fn<AppController["writeWorkspaceTextFile"]>(() => pending.promise);
   const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
     getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
