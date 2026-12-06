@@ -9,6 +9,7 @@ import { createImportBudget, fingerprint, inside, optionalText, readImportFile, 
 import { discoverImportSkills } from './skills.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
+import { sniffImportedMediaMime } from './media.js';
 import { AgentImportError, object, string, type ImportItem, type ImportSnapshot, type ImportSource, type ImportedRoutineInput } from './types.js';
 
 export interface SourceReaderDeps {
@@ -32,6 +33,12 @@ function importFileRoot(file: string, roots: readonly string[]): string {
   const root = roots.find(candidate => inside(candidate, file));
   if (root === undefined) throw new AgentImportError('SOURCE_LINK_OUTSIDE_FOLDER');
   return root;
+}
+
+function importAvatarBase64(bytes: Buffer): string | undefined {
+  if (bytes.length >= 1_500_000) return undefined;
+  const mime = sniffImportedMediaMime(bytes);
+  return mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' ? bytes.toString('base64') : undefined;
 }
 
 async function config(root: string, file: string, budget = createImportBudget(), ancestors: string[] = [], readText = optionalText, cache?: Map<string, Record<string, unknown>>): Promise<Record<string, unknown>> {
@@ -532,13 +539,14 @@ export async function inspectImportSource(source: ImportSource, deps: SourceRead
   }
   const identity = items.find(item => item.view.name === 'IDENTITY.md')?.text ?? '';
   const avatar = string(object(row.identity).avatar) || string(row.avatar) || /^\s*[-*]?\s*\*{0,2}Avatar\*{0,2}:\s*(.+)$/im.exec(identity)?.[1]?.trim() || '';
+  const inlineAvatar = avatar.length < 2_000_000 ? /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/u.exec(avatar)?.[1] : undefined;
   let avatarImageBase64: string | undefined;
-  if (/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]+$/.test(avatar) && avatar.length < 2_000_000) avatarImageBase64 = avatar.split(',')[1];
+  if (inlineAvatar) avatarImageBase64 = importAvatarBase64(Buffer.from(inlineAvatar, 'base64'));
   else if (avatar && !/^[a-z][a-z0-9+.-]*:/i.test(avatar) && /\.(png|jpe?g|webp)$/i.test(avatar)) {
     const file = sourcePath(deps.home, avatar, workspace);
     try {
       const bytes = (await readImportFile(importFileRoot(file, [workspace, source.root]), file, budget)).bytes;
-      if (bytes.length < 1_500_000) avatarImageBase64 = bytes.toString('base64');
+      avatarImageBase64 = importAvatarBase64(bytes);
     } catch (error) {
       if (error instanceof AgentImportError && error.code === 'SOURCE_SNAPSHOT_TOO_LARGE') throw error;
       // A stale source portrait falls back to the existing portrait picker.

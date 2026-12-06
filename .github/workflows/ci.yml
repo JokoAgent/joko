@@ -494,7 +494,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
-          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/automation-monitor.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
+          pnpm --filter @joko/agent-import exec vitest run --reporter=verbose src/files.test.ts src/sources.test.ts src/automation-monitor.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/import-files.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-import-manager.test.ts -t 'serializes import deletion|keeps imported tools on the local home|checks the source monitor'
       - name: Check model catalog pagination and withdrawal reviews
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

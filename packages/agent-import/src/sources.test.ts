@@ -54,6 +54,27 @@ describe("installed source capture", () => {
     expect(snapshot.items.find(item => item.mcp)?.mcp?.env?.ACCESS_TOKEN).toBe("${REPORT_TOKEN}");
     expect(snapshot.items.every((item, index) => item.sourceIndex === index)).toBe(true);
   });
+  it("keeps supported source avatar images and falls back for invalid file or inline bytes", async () => {
+    const home = await fixture(), root = join(home, ".hermes");
+    await mkdir(root);
+    const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const invalid = Buffer.from("The portrait has not been selected yet.");
+    const config = join(root, "config.yaml"), file = join(root, "portrait.png");
+    const deps = reader(home);
+    const preview = async (avatar: string) => {
+      await writeFile(config, JSON.stringify({ name: "Research partner", avatar }));
+      const [source] = await discoverImportSources(deps);
+      return (await inspectImportSource(source!, deps)).avatarImageBase64;
+    };
+
+    await writeFile(file, Buffer.from(picture, "base64"));
+    expect(await preview("portrait.png")).toBe(picture);
+    expect(await preview(`data:image/png;base64,${picture}`)).toBe(picture);
+    await writeFile(file, invalid);
+    expect(await preview("portrait.png")).toBeUndefined();
+    expect(await preview(`data:image/png;base64,${invalid.toString("base64")}`)).toBeUndefined();
+  });
+
   it("reads current native SQLite including WAL with exact agent ownership and never substitutes a stale JSON store", async () => {
     const home = await fixture(); const root = join(home, ".openclaw"); await mkdir(join(root, "state"), { recursive: true }); await mkdir(join(root, "cron"));
     await writeFile(join(root, "openclaw.json"), "{agents: {entries: [{id:'main', default:true}, {id:'worker'}]}}");
