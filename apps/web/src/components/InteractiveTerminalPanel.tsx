@@ -133,22 +133,14 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       if (writer.blocked) return;
       const admission = focusReport ? { signal: appearance.signal, ready: Promise.resolve() } : appearance.captureControl();
       void admission.ready.catch(() => undefined);
-      let sent = false;
       writer.chain = writer.chain.then(async () => {
         if (writer.blocked || !alive || writerRef.current !== writer || descriptorRef.current?.generation !== current.generation) return;
         try { await admission.ready; }
-        catch (failure) {
-          if (!(failure instanceof DOMException && failure.name === "AbortError") && !appearance.signal.aborted) writer.blocked = true;
-          return;
-        }
+        catch { return; } // A failed view claim has not sent any bytes or consumed a sequence.
         if (appearance.signal.aborted || appearanceRef.current !== appearance || writerRef.current !== writer) return;
         if (focusReport && (!latest.current.active || !appearance.ownsControl())) return;
-        if (admission.signal.aborted || latest.current.capabilities.support === "disabledByPolicy") {
-          if (sent) { writer.blocked = true; terminal.options.disableStdin = true; setError(latest.current.t("terminal.inputUncertain")); }
-          return;
-        }
+        if (admission.signal.aborted || latest.current.capabilities.support === "disabledByPolicy") return;
         const sequence = ++writer.sequence;
-        sent = true;
         await api.writeTerminal(sessionId, terminalId, current.generation, writer.id, sequence, data, admission.signal);
       }).catch(() => {
         writer.blocked = true;
@@ -318,7 +310,7 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       let appearanceChain = Promise.resolve();
       let backgroundAppearancePending = 0;
       let appearanceFailed = false;
-      let confirmed: { readonly revision: bigint; readonly palette: string; readonly ownsDefaults: boolean } | undefined;
+      let confirmed: { readonly revision: bigint; readonly palette: string; readonly ownsControl: boolean } | undefined;
       const viewId = randomUuid();
       setConnection(cursorRef.current === undefined ? "connecting" : "reconnecting");
       connectionRef.current = cursorRef.current === undefined ? "connecting" : "reconnecting";
@@ -348,7 +340,7 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
             if (claim && !focused()) throw new DOMException("Terminal view is not focused.", "AbortError");
             const palette = readTerminalAppearance(slot).palette;
             const paletteKey = JSON.stringify(palette);
-            if (confirmed?.revision === appearanceRevision && confirmed.palette === paletteKey && (!claim || confirmed.ownsDefaults)) return;
+            if (confirmed?.revision === appearanceRevision && confirmed.palette === paletteKey && (!claim || confirmed.ownsControl)) return;
             let revision = ++viewRevision;
             for (let attempt = 0; attempt < 4; attempt += 1) {
               if (!current() || claimSignal.aborted || claim && !focused()) throw new DOMException("Terminal appearance retired.", "AbortError");
@@ -360,7 +352,10 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
               appearanceRevision = appearanceRevision > result.appearanceRevision ? appearanceRevision : result.appearanceRevision;
               if (result.accepted) {
                 if (claim && !result.ownsDefaults) { revision = ++viewRevision; continue; }
-                confirmed = { revision: result.appearanceRevision, palette: paletteKey, ownsDefaults: result.ownsDefaults };
+                // A background view can supply the palette before anyone has claimed input.
+                const keepControl = confirmed?.ownsControl === true && confirmed.revision === result.appearanceRevision;
+                confirmed = { revision: result.appearanceRevision, palette: paletteKey, ownsControl: result.ownsDefaults && (claim || keepControl) };
+                if (appearanceFailed && !writerRef.current.blocked) setError(undefined);
                 appearanceFailed = false;
                 return;
               }
@@ -370,6 +365,7 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
           appearanceChain = task.catch(() => undefined);
           void task.catch((failure: unknown) => {
             if (!current() || failure instanceof DOMException && failure.name === "AbortError") return;
+            confirmed = undefined;
             appearanceFailed = true;
             terminal.options.disableStdin = true;
             setError(failure instanceof Error ? failure.message : latest.current.t("terminal.disconnected"));
@@ -380,7 +376,7 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
           return task;
         };
         const appearance = { signal, viewId, synchronize, cancelFocus,
-          ownsControl: () => current() && registered && confirmed?.ownsDefaults === true && confirmed.revision === appearanceRevision,
+          ownsControl: () => current() && registered && confirmed?.ownsControl === true && confirmed.revision === appearanceRevision,
           captureControl: () => ({ signal: AbortSignal.any([signal, focusLifetime.signal]), ready: synchronize(true) }) };
         appearanceRef.current = appearance;
         const initialAppearance = { viewId, viewRevision, palette: readTerminalAppearance(slot).palette };

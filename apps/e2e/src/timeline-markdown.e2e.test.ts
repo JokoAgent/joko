@@ -128,7 +128,8 @@ describe("mounted Timeline Markdown documents", () => {
     await input.focus();
     await waitFor(() => input.evaluate(element => ({
       focused: element === element.ownerDocument.activeElement && element.ownerDocument.hasFocus(),
-      writable: element instanceof HTMLTextAreaElement && !element.readOnly
+      writable: element instanceof HTMLTextAreaElement && !element.readOnly,
+      feedback: element.closest(".interactive-terminal")?.querySelector(".interactive-terminal__status")?.textContent?.slice(0, 240)
     })), state => state.focused && state.writable, "the original terminal to accept input after the paste check");
     await input.press("x");
     const screen = await waitFor(async () => (await manager.clients.terminal.getTerminal({
