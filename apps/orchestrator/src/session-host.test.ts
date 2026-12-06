@@ -14361,8 +14361,9 @@ describe("SessionHost", () => {
         await deleteGate.entered;
         expect(fixture.store.findNativeSessionDerivation(input.operationId)?.state).toBe("cleanup_claimed");
         if (interruption === "deadline") {
-          await vi.advanceTimersByTimeAsync(4_999);
+          await vi.advanceTimersByTimeAsync(9_999);
           expect(cleanupSignal?.aborted).toBe(false);
+          expect(fixture.store.findNativeSessionDerivation(input.operationId)?.state).toBe("cleanup_claimed");
           await vi.advanceTimersByTimeAsync(1);
           await failure;
           const current = fixture.store.getBackend(adapter.id).descriptor;

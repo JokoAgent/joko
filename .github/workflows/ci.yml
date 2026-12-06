@@ -1398,6 +1398,9 @@ jobs:
             pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/codex-session.e2e.test.ts -t 'retries the exact known pre-dispatch SSH Codex input'
           else
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts)
+            pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'bounds derived native cleanup'
+            pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose \
+              src/claude-session-fork.e2e.test.ts -t 'keeps a .* Claude fork outcome durable'
           fi
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" src/timeline-markdown.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-native-routes.log"
 
