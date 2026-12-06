@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -13,6 +13,15 @@ import { workspaceOpenTabsStore } from "../workspace-open-tabs.js";
 import { WorkspaceFilesRoute } from "./WorkspaceFilesRoute.js";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
+
+beforeEach(() => {
+  if (typeof Range.prototype.getClientRects === "function") return;
+  const createRange = document.createRange.bind(document);
+  vi.spyOn(document, "createRange").mockImplementation(() => Object.assign(createRange(), {
+    getClientRects: () => Object.assign([], { item: () => null }),
+    getBoundingClientRect: () => new DOMRect()
+  }));
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
