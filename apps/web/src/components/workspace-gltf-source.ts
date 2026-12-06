@@ -28,7 +28,7 @@ export async function materializeWorkspaceModelSource(
 }
 
 /**
- * Rebinds relative glTF buffers and images to authenticated in-memory URLs.
+ * Rebinds embedded and workspace-relative glTF buffers and images to owned URLs.
  * Remote, absolute, and workspace-escaping resource references fail closed.
  */
 export async function materializeWorkspaceGltfSource({
@@ -45,33 +45,10 @@ export async function materializeWorkspaceGltfSource({
     if (!response.ok) throw new Error("The model source could not be read.");
     const document = JSON.parse(await response.text()) as unknown;
     if (!isRecord(document)) throw new Error("The model source is not a glTF document.");
-    const resources = gltfResourceSlots(document);
-    const localUrls = new Map<string, string>();
-    for (const resource of resources) {
-      const uri = resource.uri;
-      if (typeof uri !== "string" || uri === "") continue;
-      if (/^data:/iu.test(uri)) continue;
-      const path = resolveWorkspaceGltfResourcePath(modelPath, uri);
-      if (path === undefined || path === modelPath) throw new Error("The model contains an unavailable resource reference.");
-      let url = localUrls.get(path);
-      if (url === undefined) {
-        url = createObjectUrl(await loadResource(path));
-        ownedUrls.push(url);
-        localUrls.set(path, url);
-      }
-      resource.uri = url;
-    }
+    await rebindGltfResources(document, modelPath, loadResource, createObjectUrl, ownedUrls);
     const url = createObjectUrl(new Blob([JSON.stringify(document)], { type: "model/gltf+json" }));
     ownedUrls.push(url);
-    let disposed = false;
-    return {
-      url,
-      dispose() {
-        if (disposed) return;
-        disposed = true;
-        for (const owned of ownedUrls) revokeObjectUrl(owned);
-      }
-    };
+    return disposableSource(url, ownedUrls, revokeObjectUrl);
   } catch (error) {
     for (const owned of ownedUrls) revokeObjectUrl(owned);
     throw error;
@@ -178,12 +155,13 @@ async function rebindGltfResources(
   for (const resource of gltfResourceSlots(document)) {
     const uri = resource.uri;
     if (typeof uri !== "string" || uri === "") continue;
-    if (/^data:/iu.test(uri)) continue;
-    const path = resolveWorkspaceGltfResourcePath(modelPath, uri);
+    const embedded = /^data:/iu.test(uri);
+    const path = embedded ? uri : resolveWorkspaceGltfResourcePath(modelPath, uri);
     if (path === undefined || path === modelPath) throw new Error("The model contains an unavailable resource reference.");
     let url = localUrls.get(path);
     if (url === undefined) {
-      url = createObjectUrl(await loadResource(path));
+      const blob = embedded ? embeddedGltfResource(uri) : await loadResource(path);
+      url = createObjectUrl(blob);
       ownedUrls.push(url);
       localUrls.set(path, url);
     }
@@ -191,6 +169,23 @@ async function rebindGltfResources(
     changed = true;
   }
   return changed;
+}
+
+function embeddedGltfResource(uri: string): Blob {
+  const dataUrl = new URL(uri);
+  dataUrl.hash = "";
+  const serialized = dataUrl.href;
+  const comma = serialized.indexOf(",");
+  if (comma < 0) throw new Error("The model contains an invalid embedded resource.");
+  const header = serialized.slice(5, comma);
+  const mediaType = header.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  const type = /^image\/(?:png|jpeg|webp|avif|ktx2)$/u.test(mediaType) ? mediaType : "application/octet-stream";
+  // URL serialization percent-encodes non-ASCII text. Decode octets without a UTF-8 round trip.
+  const payload = serialized.slice(comma + 1).replace(/%([\da-f]{2})/giu, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  const binary = /;\s*base64\s*$/iu.test(header) ? atob(payload) : payload;
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
 }
 
 function disposableSource(

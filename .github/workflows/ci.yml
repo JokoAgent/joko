@@ -1262,6 +1262,7 @@ jobs:
         run: |
           test -n "$JOKO_BROWSER_EXECUTABLE"
           test -s "$JOKO_MOUNTED_WEB_DIR/index.html"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/workspace-gltf-source.test.ts src/components/TimelineArtifactModel.test.tsx
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/workspace-file-tree-mounted-browser.e2e.test.ts -t 'shows a contrasting model maximize control'
 
       - name: Check image ownership across file previews, Browser captures and rejected task inputs

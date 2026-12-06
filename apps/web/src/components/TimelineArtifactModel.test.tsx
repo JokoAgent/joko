@@ -94,7 +94,7 @@ describe("Timeline model previews", () => {
       expect(viewer.hasAttribute("src")).toBe(false);
     }
     expect(acquire.mock.calls).toEqual([["glb"], ["gltf"]]);
-    expect(revokeUrl).toHaveBeenCalledWith("blob:materialized-1");
+    expect(revokeUrl.mock.calls).toEqual([["blob:materialized-1"], ["blob:materialized-2"]]);
     await act(async () => root.render(null));
     expect(release.mock.calls).toEqual([["glb"], ["gltf"]]);
   });
