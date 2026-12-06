@@ -201,6 +201,18 @@ it("waits for the live appearance acknowledgement, replays current overrides aft
   await act(async () => confirmFocus());
   expect(api.writeTerminal).toHaveBeenCalledTimes(3);
   expect(api.writeTerminal).toHaveBeenLastCalledWith("session-one", "terminal-one", 1n, watches[0]!.appearance.viewId, 3n, "x", expect.any(AbortSignal));
+  await act(async () => watches[0]!.update({ kind: "output", sequence: 4n, appearanceRevision: 200n, data: "" }));
+  updateAppearance.mockRejectedValueOnce(new Error("view claim unavailable"));
+  await act(async () => terminal.input("not admitted"));
+  expect(api.writeTerminal).toHaveBeenCalledTimes(3);
+  expect(terminal.options.disableStdin).toBe(true);
+  expect(host.textContent).toContain("view claim unavailable");
+  await act(async () => outside.focus());
+  await act(async () => terminal.focus());
+  expect(terminal.options.disableStdin).toBe(false);
+  expect(host.textContent).not.toContain("view claim unavailable");
+  await act(async () => terminal.input("next key"));
+  expect(api.writeTerminal).toHaveBeenLastCalledWith("session-one", "terminal-one", 1n, watches[0]!.appearance.viewId, 4n, "next key", expect.any(AbortSignal));
   let rejectOld!: (reason: Error) => void;
   updateAppearance.mockImplementationOnce(async () => new Promise((_, reject) => { rejectOld = reject; }));
   color = "#abcdef";

@@ -133,22 +133,14 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
       if (writer.blocked) return;
       const admission = focusReport ? { signal: appearance.signal, ready: Promise.resolve() } : appearance.captureControl();
       void admission.ready.catch(() => undefined);
-      let sent = false;
       writer.chain = writer.chain.then(async () => {
         if (writer.blocked || !alive || writerRef.current !== writer || descriptorRef.current?.generation !== current.generation) return;
         try { await admission.ready; }
-        catch (failure) {
-          if (!(failure instanceof DOMException && failure.name === "AbortError") && !appearance.signal.aborted) writer.blocked = true;
-          return;
-        }
+        catch { return; } // A failed view claim has not sent any bytes or consumed a sequence.
         if (appearance.signal.aborted || appearanceRef.current !== appearance || writerRef.current !== writer) return;
         if (focusReport && (!latest.current.active || !appearance.ownsControl())) return;
-        if (admission.signal.aborted || latest.current.capabilities.support === "disabledByPolicy") {
-          if (sent) { writer.blocked = true; terminal.options.disableStdin = true; setError(latest.current.t("terminal.inputUncertain")); }
-          return;
-        }
+        if (admission.signal.aborted || latest.current.capabilities.support === "disabledByPolicy") return;
         const sequence = ++writer.sequence;
-        sent = true;
         await api.writeTerminal(sessionId, terminalId, current.generation, writer.id, sequence, data, admission.signal);
       }).catch(() => {
         writer.blocked = true;
@@ -363,6 +355,7 @@ export function InteractiveTerminalPanel({ controller, sessionId, terminalId, ac
                 // A background view can supply the palette before anyone has claimed input.
                 const keepControl = confirmed?.ownsControl === true && confirmed.revision === result.appearanceRevision;
                 confirmed = { revision: result.appearanceRevision, palette: paletteKey, ownsControl: result.ownsDefaults && (claim || keepControl) };
+                if (appearanceFailed && !writerRef.current.blocked) setError(undefined);
                 appearanceFailed = false;
                 return;
               }
