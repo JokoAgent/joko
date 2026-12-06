@@ -251,7 +251,7 @@
   min-height: 240px;
 }
 
-.workspace-file-body__model-open {
+.workspace-file-body__model-stage > .workspace-file-body__model-open {
   position: absolute;
   z-index: 2;
   top: 12px;
