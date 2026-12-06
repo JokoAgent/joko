@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { mkdtemp } from "./test-paths.js";
 import { createRequire } from "node:module";
@@ -7,10 +7,14 @@ import { basename, dirname, join } from "node:path";
 
 import { operationBodyHash, OperationalStore } from "@joko/store";
 import { snapshotNativeSkills } from "@joko/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { PiPackageAcquisition, PiPackageAcquisitionRequest } from "./resource-acquisition.js";
+import { inspectPiResourceCompatibility } from "./pi-package-compatibility.js";
 import { PiResourceManager } from "./resource-manager.js";
+
+vi.mock("node:fs/promises", { spy: true });
+vi.mock("./pi-package-compatibility.js", { spy: true });
 
 class FakeAcquisition implements PiPackageAcquisition {
   readonly requests: PiPackageAcquisitionRequest[] = [];
@@ -128,6 +132,31 @@ function registerTarget(store: OperationalStore, input: {
 }
 
 describe("PiResourceManager", () => {
+  it("discards local discovery if package content changes during compatibility inspection", async () => {
+    const { root, store, manager } = await fixture();
+    try {
+      const source = join(root, "editing-package");
+      await mkdir(source);
+      const main = join(source, "index.mjs");
+      await writeFile(join(source, "package.json"), JSON.stringify({ name: "editing-package", version: "1.0.0", pi: { extensions: ["index.mjs"] } }));
+      await writeFile(main, "export default function setup() {}\n");
+      const original = await vi.importActual<typeof import("./pi-package-compatibility.js")>("./pi-package-compatibility.js");
+      const input = { id: "editing-package", backendId: "pi", kind: "package", scope: "managed", source: { kind: "local", path: source } } as const;
+      const changed = vi.fn();
+      await vi.mocked(inspectPiResourceCompatibility).withImplementation(async (...args) => {
+        const inspection = await original.inspectPiResourceCompatibility(...args);
+        await writeFile(main, "export default function setup() {  }\n");
+        changed();
+        return inspection;
+      }, async () => {
+        await expect(manager.discover(input)).rejects.toThrow("Resource changed during compatibility inspection");
+      });
+      expect(changed).toHaveBeenCalledOnce();
+      expect(manager.list({ kind: "package" })).toEqual([]);
+      await expect(manager.discover(input)).resolves.toMatchObject({ id: input.id, kind: "package" });
+    } finally { store.close(); }
+  });
+
   it("leases complete native skill directories only to the approved Backend Target and revokes disabled owners", async () => {
     const { root, store, manager } = await fixture();
     registerBackend(store, "native", "Native");
@@ -1454,7 +1483,7 @@ describe("PiResourceManager", () => {
     store.close();
   });
 
-  it.each(["replace", "remove"] as const)("rolls back a project Skill %s after its catalog changes concurrently", async kind => {
+  it.each(["replace", "remove"] as const)("keeps a sibling backup during project Skill %s rollback after a concurrent catalog change", async kind => {
     const { root, store, manager } = await fixture();
     const workspace = join(root, "workspace-concurrent-skill");
     const source = join(workspace, ".agents", "skills", "concurrent-skill");
@@ -1475,10 +1504,22 @@ describe("PiResourceManager", () => {
         ? await manager.prepareReplaceSkillContent({ ...preparedInput, candidateRoot, changedByConnectionId: "connection-project" })
         : await manager.prepareRemoveSkillContent({ ...preparedInput, recoveryDestination });
       const changed = kind === "replace" ? await manager.setEnabled(approved.id, false) : await manager.remove(approved.id);
-      await expect(manager.completePreparedMutation<unknown, void>(prepared, finalize => store.transaction(finalize))).rejects.toThrow("mutation is stale");
+      const transactionParent = join(dirname(source), ".joko-skill-transactions");
+      const sibling = join(transactionParent, `${randomUUID()}.backup`);
+      const preserved = join(sibling, "SKILL.md");
+      const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      await vi.mocked(rmdir).withImplementation(async (path, options) => {
+        if (path === transactionParent) {
+          await mkdir(sibling, { recursive: true });
+          await writeFile(preserved, "The sibling's rollback content.");
+        }
+        return fs.rmdir(path, options);
+      }, async () => {
+        await expect(manager.completePreparedMutation<unknown, void>(prepared, finalize => store.transaction(finalize))).rejects.toThrow("mutation is stale");
+      });
       expect(await readFile(join(source, "SKILL.md"), "utf8")).toBe(original);
       expect(await readdir(join(root, "managed", ".skill-transactions"))).toEqual([]);
-      expect(await directoryMissingOrEmpty(join(dirname(source), ".joko-skill-transactions"))).toBe(true);
+      expect(await readFile(preserved, "utf8")).toBe("The sibling's rollback content.");
       if (kind === "remove") expect(await pathExists(recoveryDestination)).toBe(false);
       const reopened = new PiResourceManager({ store, managedRoot: join(root, "managed") });
       await reopened.initialize();
