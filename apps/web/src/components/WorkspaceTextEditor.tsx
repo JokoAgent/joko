@@ -36,7 +36,8 @@ import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { documentUsesDarkTheme } from "../appearance-settings.js";
 import {
   EditorView,
   crosshairCursor,
@@ -310,9 +311,11 @@ export const WorkspaceTextEditor = forwardRef<WorkspaceTextEditorHandle, Workspa
     const parent = hostRef.current;
     if (parent === null) return;
     const degradation = workspaceEditorDegradation(value);
+    const themeMode = new Compartment();
+    const editorTheme = () => EditorView.darkTheme.of(documentUsesDarkTheme(parent.ownerDocument));
     const state = EditorState.create({
       doc: value,
-      extensions: workspaceEditorExtensions({
+      extensions: [themeMode.of(editorTheme()), workspaceEditorExtensions({
         focusable,
         language,
         readOnly,
@@ -323,20 +326,20 @@ export const WorkspaceTextEditor = forwardRef<WorkspaceTextEditorHandle, Workspa
         markdownMermaidLabels,
         markdownImageLabels,
         markdownImageResolver
-      }, applyingExternalRef, callbacksRef)
+      }, applyingExternalRef, callbacksRef)]
     });
     const view = new EditorView({ state, parent });
     viewRef.current = view;
     const ownerWindow = parent.ownerDocument.defaultView;
-    const refreshMermaidTheme = (): void => {
-      if (viewRef.current === view) view.dispatch({ effects: workspaceMarkdownMermaidThemeChanged.of(undefined) });
+    const refreshTheme = (): void => {
+      if (viewRef.current !== view) return;
+      view.dispatch({ effects: [themeMode.reconfigure(editorTheme()),
+        ...(workspaceEditorChrome(language) === "markdown" ? [workspaceMarkdownMermaidThemeChanged.of(undefined)] : [])] });
     };
-    const themeObserver = workspaceEditorChrome(language) === "markdown" && ownerWindow !== null
-      ? new ownerWindow.MutationObserver(refreshMermaidTheme)
-      : undefined;
+    const themeObserver = ownerWindow && new ownerWindow.MutationObserver(refreshTheme);
     themeObserver?.observe(parent.ownerDocument.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const colorScheme = workspaceEditorChrome(language) === "markdown" ? ownerWindow?.matchMedia("(prefers-color-scheme: dark)") : undefined;
-    colorScheme?.addEventListener("change", refreshMermaidTheme);
+    const colorScheme = ownerWindow?.matchMedia?.("(prefers-color-scheme: dark)");
+    colorScheme?.addEventListener?.("change", refreshTheme);
     const savedScroll = !rememberScroll || suppressInitialScrollRestore ? undefined : loadWorkspaceFileScroll(scrollKey);
     let restoreFrame: number | undefined;
     let restoreTicks = savedScroll === undefined ? 0 : 8;
@@ -388,7 +391,7 @@ export const WorkspaceTextEditor = forwardRef<WorkspaceTextEditorHandle, Workspa
     if (savedScroll !== undefined) restore();
     return () => {
       themeObserver?.disconnect();
-      colorScheme?.removeEventListener("change", refreshMermaidTheme);
+      colorScheme?.removeEventListener?.("change", refreshTheme);
       if (restoreFrame !== undefined) window.cancelAnimationFrame(restoreFrame);
       restoring = false;
       // Scroll events already persist stable positions. Avoid writing during
@@ -583,7 +586,7 @@ const workspaceEditorBaseTheme = {
   "&.cm-focused": { outline: "1px solid var(--accent-edge)", outlineOffset: "-1px" },
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
   ".cm-selectionLayer .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--accent) 18%, transparent)" },
-  "&.cm-focused .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection": { backgroundColor: "color-mix(in srgb, var(--accent) 28%, transparent)" },
   ".cm-selectionMatch": { backgroundColor: "color-mix(in srgb, var(--accent) 16%, transparent)" },
   ".cm-dropCursor": { borderLeftColor: "var(--accent)" },
   ".cm-panels, .cm-panel": { backgroundColor: "var(--surface-raised)", color: "var(--text)", borderColor: "var(--line)" },

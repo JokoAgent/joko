@@ -1,4 +1,5 @@
 import { assertBrowserActionCurrent, type BrowserActionContext } from "../browser-action.js";
+import { documentUsesDarkTheme } from "../appearance-settings.js";
 
 type MermaidApi = typeof import("mermaid")["default"];
 export type MermaidTheme = "dark" | "default";
@@ -15,9 +16,7 @@ async function loadMermaid(): Promise<MermaidApi> {
 }
 
 export function mermaidDocumentTheme(ownerDocument: Document): MermaidTheme {
-  const theme = ownerDocument.documentElement.dataset.theme;
-  return theme === "dark" || (theme === "system" && ownerDocument.defaultView?.matchMedia("(prefers-color-scheme: dark)").matches === true)
-    ? "dark" : "default";
+  return documentUsesDarkTheme(ownerDocument) ? "dark" : "default";
 }
 
 /** Configuration, parsing and rendering share one queue because the library keeps global configuration. */
