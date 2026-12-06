@@ -13045,6 +13045,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     ) await this.refresh();
   }
 
+  private async refreshAfterOperation(signal?: AbortSignal): Promise<void> {
+    // A snapshot already being read can still describe the state before this receipt.
+    const earlier = this.#refreshPromise;
+    if (earlier !== undefined) await earlier.catch(() => undefined);
+    if (!signal?.aborted) await this.refresh();
+  }
+
   private async submit(
     payload: MutationPayload,
     waitForTerminal = false,
@@ -13145,7 +13152,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       });
     }
     callerSignal?.throwIfAborted();
-    void this.refresh().catch((error: unknown) => { if (!signal?.aborted) this.#callbacks.onError?.(normalizeError(error)); });
+    void this.refreshAfterOperation(signal).catch((error: unknown) => { if (!signal?.aborted) this.#callbacks.onError?.(normalizeError(error)); });
     return operation;
   }
 

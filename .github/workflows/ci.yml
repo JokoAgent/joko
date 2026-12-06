@@ -1299,6 +1299,16 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
 
+      - name: Check committed workspace trust and the paired Collaboration project (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.workspace-files.test.ts -t 'projects committed workspace trust' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust.log"
+          xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/collaboration-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust-gui.log"
+        env:
+          XDG_SESSION_TYPE: x11
+          WAYLAND_DISPLAY: ""
+
       - name: Run the affected production Web chains (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 25
@@ -1360,6 +1370,8 @@ jobs:
             ${{ runner.temp }}/joko-ci-logs/browser-owners.log
             ${{ runner.temp }}/joko-ci-logs/provisional-model-group.log
             ${{ runner.temp }}/joko-ci-logs/browser-transfers.log
+            ${{ runner.temp }}/joko-ci-logs/workspace-trust.log
+            ${{ runner.temp }}/joko-ci-logs/workspace-trust-gui.log
             ${{ runner.temp }}/joko-ci-logs/terminal-provider.log
             ${{ runner.temp }}/joko-ci-logs/terminal-web.log
             ${{ runner.temp }}/joko-ci-logs/mobile-pdf-reader.log

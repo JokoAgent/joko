@@ -22,12 +22,60 @@ import {
   WorkspaceEntryListingPolicy,
   WorkspaceFileChangeKind,
   WatchWorkspaceFileChangesResponseSchema,
+  type Snapshot,
   workspaceEntryAbsentRevision
 } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("formal Workspace Files gateway", () => {
+  it.each([true, false])("projects committed workspace trust past an in-flight owner snapshot (trusted=%s)", async trusted => {
+    let serverTrusted = !trusted;
+    let delayListing = false;
+    let releaseListing: (() => void) | undefined;
+    const writes: boolean[] = [];
+    const shown: (boolean | undefined)[] = [];
+    const transport = transportFor(async (method, input) => {
+      if (method.localName === "listWorkspaceEntries") {
+        if (delayListing) {
+          delayListing = false;
+          await new Promise<void>(resolve => { releaseListing = resolve; });
+        }
+        return create(ListWorkspaceEntriesResponseSchema);
+      }
+      if (method.localName !== "submitOperation") throw new Error(`Unexpected RPC ${method.localName}`);
+      expect(input.mutation.payload).toMatchObject({ case: "setWorkspaceTrust", value: { workspaceId: "workspace-1", trusted } });
+      serverTrusted = input.mutation.payload.value.trusted;
+      writes.push(serverTrusted);
+      return create(SubmitOperationResponseSchema, { operation: {
+        operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "workspace", value: { workspaceId: "workspace-1", targetId: "target-1", trusted: serverTrusted } } }
+      } });
+    }, () => {
+      const snapshot = snapshotWithWorkspace();
+      snapshot.workspaces[0]!.trusted = serverTrusted;
+      return snapshot;
+    });
+    const gateway = createOrchestratorGateway(
+      { id: "connection-trust", deviceId: "device-test", serverId: "server-test", name: "Browser", origin: "https://orchestrator.example" },
+      "secret", { onSnapshot: snapshot => shown.push(snapshot.workspaces.find(workspace => workspace.id === "workspace-1")?.trusted) },
+      () => transport
+    );
+    try {
+      await gateway.connect({ snapshotOnly: true });
+      expect(shown.at(-1)).toBe(!trusted);
+      delayListing = true;
+      const earlier = gateway.refresh();
+      await vi.waitFor(() => expect(releaseListing).toBeTypeOf("function"));
+      const update = gateway.setWorkspaceTrust("workspace-1", trusted);
+      await vi.waitFor(() => expect(writes).toEqual([trusted]));
+      releaseListing!();
+      await Promise.all([earlier, update]);
+      await vi.waitFor(() => expect(shown.at(-1)).toBe(trusted));
+      expect(writes).toEqual([trusted]);
+    } finally { releaseListing?.(); gateway.disconnect(); }
+  });
+
   it("paints previous text immediately while actual reads still revalidate the original source", async () => {
     let body = "first", reads = 0;
     const transport = transportFor(method => {
@@ -882,13 +930,13 @@ function snapshotWithWorkspace(): ReturnType<typeof create<typeof SnapshotSchema
 
 function transportFor(
   handle: (method: any, input: any) => Promise<unknown> | unknown,
-  snapshot = create(SnapshotSchema),
+  snapshot: Snapshot | (() => Snapshot) = create(SnapshotSchema),
   handleStream?: (method: any, input: any) => AsyncIterable<unknown>
 ): Transport {
   return {
     unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
       if (method.localName === "getSnapshot") {
-        return response(method, create(GetSnapshotResponseSchema, { snapshot }));
+        return response(method, create(GetSnapshotResponseSchema, { snapshot: typeof snapshot === "function" ? snapshot() : snapshot }));
       }
       return response(method, await handle(method, input));
     }),

@@ -146,7 +146,15 @@ describe("mounted Collaboration Goal product chain", () => {
     const trustDialog = page.getByRole("dialog", { name: "Trust this workspace?", exact: true });
     await trustDialog.getByText(project.serverPathDisplay, { exact: true }).waitFor({ state: "visible" });
     await trustDialog.getByRole("button", { name: "Trust workspace", exact: true }).click();
-    await projectCard.getByRole("button", { name: "Revoke trust", exact: true }).waitFor({ state: "visible" });
+    try {
+      await projectCard.getByRole("button", { name: "Revoke trust", exact: true }).waitFor({ state: "visible" });
+    } catch (cause) {
+      const current = (await paired.clients.workspace.getWorkspace({ workspaceId: project.workspaceId })).workspace;
+      throw new Error(`The project card did not show the trust change. ${JSON.stringify({
+        serverTrusted: current?.trusted, dialogOpen: await trustDialog.isVisible(),
+        reviewVisible: await projectCard.getByRole("button", { name: "Review trust", exact: true }).isVisible()
+      })}`, { cause });
+    }
     expect((await paired.clients.workspace.getWorkspace({ workspaceId: project.workspaceId })).workspace).toMatchObject({
       workspaceId: project.workspaceId,
       targetId: project.targetId,
