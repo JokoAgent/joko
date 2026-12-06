@@ -118,6 +118,10 @@ describe("NativeAuthRecoveryStore", () => {
       runnerEvidence: validateEvidence
     })).resolves.toMatchObject({ released: false, recoveryId: reissued.snapshot.recoveryId });
     const afterValidate = await readFile(catalogPath, "utf8");
+    expect(JSON.parse(afterValidate)).toMatchObject({ records: [{
+      signedNonceDigest: validateEvidence.nonceDigest,
+      signedNonceHistory: [acquireEvidence.nonceDigest, reissueEvidence.nonceDigest]
+    }] });
     const replayRestart = recoveryStore(fixture, () => now, new Map());
     await replayRestart.initialize();
     await expect(replayRestart.recover({
