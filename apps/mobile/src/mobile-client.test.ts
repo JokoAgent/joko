@@ -7059,7 +7059,7 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.composer.readSync(identity)?.text).toBe("My unfinished draft");
   });
 
-  it("retires rich-answer callbacks on task navigation and checks ownership again after receipt lookup", async () => {
+  it.each(["task navigation", "read-only surface"])("retires rich-answer callbacks after receipt lookup on %s", async change => {
     const network = fakeNetwork(), app = client(network, memoryStorage(credential).storage);
     await app.start();
     const oldKey = app.taskHeaderSourceKey()!;
@@ -7071,8 +7071,11 @@ describe("native mobile connection and operation ownership", () => {
     vi.mocked(network.getOperation).mockImplementationOnce(async () => {
       entered(); await new Promise<void>(resolve => { release = resolve; }); return undefined;
     });
-    const pending = app.sendRichAnswer(app.taskHeaderSourceKey()!, "Continue", "answer:button");
-    await reached; await app.select(); release();
+    let writable = true;
+    const pending = app.sendRichAnswer(app.taskHeaderSourceKey()!, "Continue", "answer:button", () => writable);
+    await reached;
+    if (change === "task navigation") await app.select(); else writable = false;
+    release();
     expect(await pending).toBe(false);
     expect(network.submit).not.toHaveBeenCalled();
   });

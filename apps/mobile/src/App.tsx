@@ -5354,6 +5354,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   };
   const composerOwnerReady = loadedDraftKey === draftIdentityKey && draftReady && partnerRead.ready && !navigationBusy
     && partnerRead.partner?.lifecycle !== "paused" && !partnerSettingsVisible && !searchVisible;
+  const richAnswerSourceKey = state.status === "connected" && headerRole.role !== undefined && !workerReadOnly
+    && state.window === undefined && composerOwnerReady && !session?.archived && !conversationShare.active ? headerSourceKey : undefined;
+  const richAnswerSurface = useMemo(() => richAnswerSourceKey === undefined ? undefined : { sourceKey: richAnswerSourceKey }, [richAnswerSourceKey]);
+  const richAnswerSurfaceRef = useRef(richAnswerSurface);
+  richAnswerSurfaceRef.current = richAnswerSurface;
   useEffect(() => {
     if (!composerOwnerReady || !focusComposer) return;
     const timer = setTimeout(() => {
@@ -7320,11 +7325,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     ? <MobileDelegatedTaskCard key={entry.key} entry={entry} entries={delegatedEntries} readClient={client}
       controls={delegatedControls} colors={colors} locale={locale} enabled={state.status === "connected"} />
     : undefined;
-  const richAnswerSourceKey = state.status === "connected" && headerRole.role !== undefined && !workerReadOnly
-    && state.window === undefined && composerOwnerReady && !session?.archived && !conversationShare.active ? headerSourceKey : undefined;
-  const sendRichAnswer = richAnswerSourceKey === undefined ? undefined : async (text: string, receiptKey: string) => {
-    if (!taskMountedRef.current || AppState.currentState !== "active" || client.state.taskSource !== state.taskSource) return false;
-    return client.sendRichAnswer(richAnswerSourceKey, text, receiptKey);
+  const sendRichAnswer = richAnswerSurface === undefined ? undefined : async (text: string, receiptKey: string) => {
+    const isViewCurrent = () => taskMountedRef.current && AppState.currentState === "active"
+      && richAnswerSurfaceRef.current === richAnswerSurface && client.state.taskSource === state.taskSource;
+    if (!isViewCurrent()) return false;
+    return client.sendRichAnswer(richAnswerSurface.sourceKey, text, receiptKey, isViewCurrent);
   };
   const renderTimelineItem = (item: MobileWorkItem<TimelineRow>, focused: boolean, compactThinking = false): ReactElement => {
     if (isWorkGroup(item)) return <MobileWorkGroupCard blockKey={item.id} ownerKey={blockOwnerKey} streaming={item.streaming}
