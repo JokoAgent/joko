@@ -496,6 +496,13 @@ jobs:
       - name: Check the Swift receiver and clipboard state machines
         run: node apps/mobile/scripts/test-remote-desktop-native.mjs
 
+      - name: Verify native WebView menu replies against current menu items
+        run: |
+          xcrun --sdk macosx clang -fobjc-arc -fblocks -framework Foundation \
+            -I apps/mobile/node_modules/react-native-webview/apple \
+            apps/mobile/scripts/fixtures/webview-custom-menu.m -o "$RUNNER_TEMP/webview-custom-menu"
+          "$RUNNER_TEMP/webview-custom-menu"
+
       - name: Verify the native Partner playback timeline
         run: |
           xcrun --sdk macosx clang -fobjc-arc -Wall -Werror -framework Foundation \
