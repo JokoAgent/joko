@@ -1323,7 +1323,7 @@ jobs:
           else
             files=(src/session-events.e2e.test.ts src/timeline-history.e2e.test.ts)
           fi
-          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-native-routes.log"
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose "${files[@]}" src/timeline-markdown.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-native-routes.log"
 
       - name: Verify Provider configuration, messaging and task controls (Windows/macOS)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && runner.os != 'Linux' }}

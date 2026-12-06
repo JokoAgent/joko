@@ -295,7 +295,10 @@ it("owns the emulator, ordered input and recovery while hidden, reattached or re
   await render();
   const terminal = mocks.terminals[0];
   expect(watches[0]?.after).toBeUndefined();
+  const outside = host.appendChild(document.createElement("button"));
+  await act(async () => outside.focus());
   await act(async () => watches[0]!.update({ appearanceRevision: 1n, activeColorOverrides: "", kind: "reset", terminal: initial, sequence: 8n, data: "\x1b[31mprior screen" }));
+  expect(methods.updateTerminalAppearance).toHaveBeenLastCalledWith("session-one", "terminal-one", 1n, expect.anything(), false, 0n, expect.any(AbortSignal));
   expect(terminal.reset).toHaveBeenCalledTimes(1);
   expect(terminal.resize).toHaveBeenCalledWith(80, 24);
   expect(terminal.resize.mock.invocationCallOrder[0]).toBeLessThan(terminal.reset.mock.invocationCallOrder[0]);
@@ -303,6 +306,9 @@ it("owns the emulator, ordered input and recovery while hidden, reattached or re
   expect(terminal.write).toHaveBeenCalledWith("\x1b[31mprior screen", expect.any(Function));
   await act(async () => watches[0]!.update({ appearanceRevision: 1n, activeColorOverrides: "", kind: "output", sequence: 9n, data: "live output" }));
   expect(terminal.write).toHaveBeenLastCalledWith("live output", expect.any(Function));
+  await act(async () => terminal.focus());
+  expect(methods.updateTerminalAppearance).toHaveBeenLastCalledWith("session-one", "terminal-one", 1n, expect.anything(), true, 1n, expect.any(AbortSignal));
+  expect(writeTerminal).not.toHaveBeenCalled();
   await act(async () => terminal.input("a😀b"));
   expect(writeTerminal).not.toHaveBeenCalled();
   expect(host.textContent).toContain(t("terminal.inputTooLarge", { maximum: 5 }));
