@@ -21,7 +21,7 @@ import {
   abortRunMutation, createManualScheduleMutation, createSessionMutation, navigateMutation, pauseQueueMutation, queueItemIdFrom, queueRunIdFrom, resumeQueueMutation,
   retryRunMutation, runIdFrom, scheduleIdFrom, sendInputMutation, sessionIdFrom, setQueueInteractionLockMutation, submit, triggerScheduleMutation
 } from "./operations.js";
-import { nativeRunTimeoutMs } from "./test-deadlines.js";
+import { nativeRunTimeoutMs, rpcTimeoutMs } from "./test-deadlines.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim()
   ? it : it.skip;
@@ -1639,13 +1639,14 @@ mountedIt("retries the exact known pre-dispatch SSH Codex input after opening th
     const row = page.locator(`[data-queue-item-id="${pendingId}"]`);
     await row.getByText(pendingText, { exact: true }).waitFor({ state: "visible" });
     const retry = row.getByRole("button", { name: "Retry", exact: true });
+    await retry.click({ trial: true, timeout: rpcTimeoutMs });
     const refresh = page.waitForResponse(response => {
       if (!response.url().endsWith("/joko.v1.EventService/GetSnapshot")) return false;
       const bytes = response.request().postDataBuffer();
       if (bytes === null) return false;
       const scope = fromBinary(GetSnapshotRequestSchema, bytes).scope?.kind;
       return scope?.case === "session" && scope.value.sessionId === sessionId && scope.value.recentTimelineItems === 0;
-    }, { timeout: 10_000 }).then(async response => response.ok()
+    }, { timeout: rpcTimeoutMs }).then(async response => response.ok()
       ? fromBinary(GetSnapshotResponseSchema, await response.body()).snapshot : undefined).catch(() => undefined);
     const [response] = await Promise.all([page.waitForResponse(response => {
       if (!response.url().endsWith("/joko.v1.OperationService/SubmitOperation")) return false;
@@ -1653,7 +1654,7 @@ mountedIt("retries the exact known pre-dispatch SSH Codex input after opening th
       if (bytes === null) return false;
       const payload = fromBinary(SubmitOperationRequestSchema, bytes).mutation?.payload;
       return payload?.case === "retryRun" && payload.value.runId === pendingRunId;
-    }, { timeout: 10_000 }), retry.click()]).catch(async cause => {
+    }, { timeout: rpcTimeoutMs }), retry.click({ timeout: rpcTimeoutMs })]).catch(async cause => {
       const feedback = await page.locator(".app-banners").allTextContents();
       const checked = await refresh;
       const observed = checked?.queueItems.find(item => item.queueItemId === pendingId);
