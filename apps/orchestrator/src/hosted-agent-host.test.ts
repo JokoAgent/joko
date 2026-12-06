@@ -295,18 +295,26 @@ it("reserves one open across async authorization and rejects conflicting identit
 
 it("rechecks a previously denied open after its original grant becomes available", async () => {
   const f = fixture();
+  const principal: HostedAgentPrincipal = { ...f.principal, trust: "owner", pairedControllerNodeId: "source-server" };
   f.authorize.mockRejectedValueOnce(new Error("Provider access is unavailable"));
   try {
-    const first = f.host.open(f.principal, f.input);
-    expect(f.host.open(f.principal, f.input)).toBe(first);
+    const first = f.host.open(principal, f.input);
+    expect(f.host.open(principal, f.input)).toBe(first);
     await expect(first).rejects.toThrow("Provider access is unavailable");
     expect(f.createRun).not.toHaveBeenCalled();
-    await expect(f.host.close(f.principal, f.input.runId)).rejects.toMatchObject({ code: "UNAVAILABLE" });
-    const admitted = await f.host.begin(f.principal, f.input);
+    await expect(f.host.close(principal, f.input.runId)).resolves.toBeUndefined();
+    await expect(f.host.close({ ...principal, deviceId: "other-device" }, f.input.runId)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    await expect(f.host.close(f.principal, f.input.runId)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    await expect(f.host.close(principal, "unseen")).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    await expect(f.host.call(principal, f.input.runId, "read-close", { kind: "close_status" })).resolves.toBe(false);
+    const admitted = await f.host.begin(principal, f.input);
     expect(admitted.id).toBe(f.input.runId);
     expect(f.authorize).toHaveBeenCalledTimes(2);
     expect(f.createRun).toHaveBeenCalledOnce();
     expect(f.slots.summary().total).toBe(1);
+    await f.host.close(principal, f.input.runId);
+    expect(f.slots.summary().total).toBe(0);
+    await expect(f.host.call(principal, f.input.runId, "read-close", { kind: "close_status" })).resolves.toBe(true);
   } finally { await f.host.dispose(); }
 });
 
@@ -342,6 +350,7 @@ it("carries native admission rejection through the generated service while keepi
   try {
     const response = await generated.openHostedAgent({ format: 1, openJson: encodeHostedAgentValue(f.input) });
     expect(response.capacityRejection).toBe(contract.HostedAgentCapacityRejection.DEVICE_LIMIT); expect(response.virtualRoot).toBe("");
+    await expect(generated.closeHostedAgent({ format: 1, runId: f.input.runId })).resolves.toMatchObject({ format: 1 });
     await expect(client.open({ ...f.input, runId: "another-rejected-open" }, new AbortController().signal)).rejects.toMatchObject({ code: Code.ResourceExhausted });
     expect(f.slots.summary().total).toBe(16); expect(f.exchanges.size).toBe(0);
     occupied.pop()!.release();
@@ -349,6 +358,8 @@ it("carries native admission rejection through the generated service while keepi
     expect(admitted.capacityRejection).toBe(contract.HostedAgentCapacityRejection.UNSPECIFIED);
     expect(admitted.virtualRoot).toBeTruthy();
     expect(f.exchanges.size).toBe(1);
+    f.setNow(180_002); await f.host.sweep();
+    await expect(f.host.close(f.principal, "another-rejected-open")).rejects.toMatchObject({ code: "UNAVAILABLE" });
   } finally { occupied.forEach(slot => slot.release()); await f.host.dispose(); }
 });
 

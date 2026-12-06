@@ -64,6 +64,13 @@ interface Entry {
   purgeRequested?: boolean;
   readonly nativeKey: string;
 }
+interface CloseReceipt {
+  readonly deviceId: string;
+  readonly trust: HostedAgentPrincipal["trust"];
+  readonly expiresAt: number;
+}
+const retainedOpenLimit = 65_536;
+const retainedOpensPerPrincipal = 8_192;
 export class HostedAgentHostError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "ACCESS_DENIED" | "CONFLICT" | "UNAVAILABLE" | "RESOURCE_EXHAUSTED") {
     super("The hosted Agent request could not be completed.");
@@ -77,7 +84,9 @@ export class HostedAgentHost {
   readonly #inferences = new Map<string, { readonly principal: HostedAgentPrincipal; readonly digest: string; readonly expiresAt: number;
     readonly owner: AbortController; readonly promise: Promise<string>; readonly assertAccess: () => void }>();
   readonly #entries = new Map<string, Entry>();
-  readonly #expired = new Map<string, { readonly deviceId: string; readonly trust: "owner" | "guest"; readonly expiresAt: number; readonly nativeCloseConfirmed: boolean }>();
+  readonly #expired = new Map<string, CloseReceipt & { readonly principalId: string; readonly nativeCloseConfirmed: boolean }>();
+  readonly #retainedByPrincipal = new Map<string, number>();
+  readonly #declined = new Map<string, Map<string, CloseReceipt>>();
   readonly #nativeOwners = new Map<string, Entry>();
   readonly #polling = new Set<string>();
   readonly #wake = new Set<() => void>();
@@ -102,7 +111,7 @@ export class HostedAgentHost {
       return existing.promise.then(result => { this.#assertPrincipal(principal); existing.assertAccess(); signal.throwIfAborted(); return result; });
     }
     if (!this.#options.infer) throw new HostedAgentHostError("UNAVAILABLE");
-    if (this.#inferences.size >= 128 || [...this.#inferences.values()].filter(entry => entry.principal.id === principal.id).length >= 16) {
+    if (this.#inferences.size >= (principal.trust === "owner" ? 128 : 112) || [...this.#inferences.values()].filter(entry => entry.principal.id === principal.id).length >= 16) {
       throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
     }
     const assertAccess = this.#options.authorizeInference?.(principal, request) ?? (() => this.#assertPrincipal(principal)); assertAccess();
@@ -127,10 +136,12 @@ export class HostedAgentHost {
     }
     const closed = this.#expired.get(key);
     if (closed && closed.expiresAt > this.#now()) throw new HostedAgentHostError("UNAVAILABLE");
-    if (closed) this.#expired.delete(key);
+    if (closed) { this.#expired.delete(key); this.#releaseIdentity(closed.principalId); }
     const nativeKey = JSON.stringify([principal.id, principal.deviceId, input.sessionId, input.targetId, input.backendId, input.nativeSessionId]);
     if (this.#nativeOwners.has(nativeKey)) throw new HostedAgentHostError("CONFLICT");
-    if (this.#entries.size + this.#expired.size >= 65_536) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
+    const retained = this.#retainedByPrincipal.get(principal.id) ?? 0;
+    const limit = principal.trust === "owner" ? retainedOpenLimit : retainedOpenLimit - retainedOpensPerPrincipal;
+    if (retained >= retainedOpensPerPrincipal || this.#entries.size + this.#expired.size >= limit) throw new HostedAgentHostError("RESOURCE_EXHAUSTED");
     // Reserve the operation identity before authorization can await credentials
     // or SDK startup. An uncertain open never creates a second process.
     const snapshot = structuredClone(input);
@@ -159,15 +170,20 @@ export class HostedAgentHost {
       preparedReject(error);
       if (error instanceof HostedAgentCleanupError) entry.run = error.run;
       else {
-        // Authorization and native slot admission can definitively decline
-        // before any native work. Only an attempted start needs a receipt.
-        if (!entry.assertAccess || (!entry.run && error instanceof HostedAgentLimitError)) this.#entries.delete(key);
+        // A caller can close a positively declined open before trying the next
+        // member. It never held a native slot, and may reauthorize the same ID.
+        if (!entry.assertAccess || (!entry.run && error instanceof HostedAgentLimitError)) {
+          this.#entries.delete(key); this.#releaseIdentity(principal.id);
+          this.#rememberDecline(principal, entry.runId);
+        }
         else entry.closedAt ??= this.#now();
         if (this.#nativeOwners.get(nativeKey) === entry) this.#nativeOwners.delete(nativeKey);
       }
       this.#notify(); throw error;
     }) };
-    this.#entries.set(key, entry); this.#nativeOwners.set(nativeKey, entry); void entry.opening.catch(() => {}); return entry.opening;
+    this.#declined.get(principal.id)?.delete(input.runId);
+    this.#entries.set(key, entry); this.#retainedByPrincipal.set(principal.id, retained + 1);
+    this.#nativeOwners.set(nativeKey, entry); void entry.opening.catch(() => {}); return entry.opening;
   }
   /** Return the authenticated run handle before SDK initialization finishes.
    * Startup native tools can then use the ordinary Source poll/reply path. */
@@ -212,6 +228,11 @@ export class HostedAgentHost {
   }
   async close(principal: HostedAgentPrincipal, runId: string): Promise<void> {
     this.#assertPrincipal(principal); if (this.#confirmedClosed(principal, runId)) return;
+    const decline = this.#declined.get(principal.id)?.get(runId);
+    if (decline && decline.expiresAt > this.#now()) {
+      if (decline.deviceId !== principal.deviceId || decline.trust !== principal.trust) throw new HostedAgentHostError("ACCESS_DENIED");
+      return;
+    }
     const entry = this.#entry(principal, runId); await this.#closeEntry(entry);
   }
   activeProviderTurns(backendId: string, providerId: string): number {
@@ -282,7 +303,13 @@ export class HostedAgentHost {
   async sweep(): Promise<void> {
     const now = this.#now();
     this.#retireInferenceReceipts(now);
-    for (const [key, owner] of this.#expired) if (owner.expiresAt <= now) this.#expired.delete(key);
+    for (const [key, receipt] of this.#expired) if (receipt.expiresAt <= now) {
+      this.#expired.delete(key); this.#releaseIdentity(receipt.principalId);
+    }
+    for (const [principalId, receipts] of this.#declined) {
+      for (const [runId, receipt] of receipts) if (receipt.expiresAt <= now) receipts.delete(runId);
+      if (!receipts.size) this.#declined.delete(principalId);
+    }
     let idleMinutes: number | undefined;
     // An unreadable setting does not authorize closing an idle native runtime.
     try { idleMinutes = this.#options.providerIdleMinutes?.(); } catch { /* Retry on the next ordinary sweep. */ }
@@ -296,7 +323,7 @@ export class HostedAgentHost {
       }
       if (this.#entries.get(key) === entry && entry.closedAt !== undefined && now - entry.closedAt >= (entry.run?.idleReclaimed ? 180_000 : 60_000)) {
         entry.detach?.(); entry.run?.disposeExchange(); this.#entries.delete(key);
-        this.#expired.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000,
+        this.#expired.set(key, { principalId: entry.principal.id, deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000,
           nativeCloseConfirmed: entry.nativeCloseConfirmed === true });
       }
     }));
@@ -308,7 +335,7 @@ export class HostedAgentHost {
     for (const result of results) if (result.status === "rejected") throw new HostedAgentHostError("UNAVAILABLE");
     for (const entry of this.#entries.values()) { entry.detach?.(); entry.run?.disposeExchange(); }
     this.#entries.clear(); this.#expired.clear(); this.#nativeOwners.clear();
-    this.#inferences.clear();
+    this.#inferences.clear(); this.#retainedByPrincipal.clear(); this.#declined.clear();
   }
   #closeEntry(entry: Entry): Promise<void> {
     return entry.closing ??= (async () => {
@@ -355,6 +382,21 @@ export class HostedAgentHost {
       entry.owner.abort();
       this.#inferences.delete(key);
     }
+  }
+  #releaseIdentity(principalId: string): void {
+    const remaining = this.#retainedByPrincipal.get(principalId)! - 1;
+    if (remaining === 0) this.#retainedByPrincipal.delete(principalId);
+    else this.#retainedByPrincipal.set(principalId, remaining);
+  }
+  #rememberDecline(principal: HostedAgentPrincipal, runId: string): void {
+    let receipts = this.#declined.get(principal.id);
+    if (!receipts) {
+      if (this.#declined.size >= 128) this.#declined.delete(this.#declined.keys().next().value!);
+      receipts = new Map();
+      this.#declined.set(principal.id, receipts);
+    }
+    if (receipts.size >= 64) receipts.delete(receipts.keys().next().value!);
+    receipts.set(runId, { deviceId: principal.deviceId, trust: principal.trust, expiresAt: this.#now() + 180_000 });
   }
   #now(): number { return (this.#options.now ?? Date.now)(); }
   #notify(): void { for (const wake of [...this.#wake]) wake(); }
