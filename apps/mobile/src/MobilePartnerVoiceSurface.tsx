@@ -130,7 +130,7 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
           </>}
           {voice.active && <View style={styles.row}>
             {button(state.muted ? labels.unmute : labels.mute, () => { void act(() => voice.mute()); }, working)}
-            {button(labels.interrupt, () => { void act(() => voice.interrupt()); }, working || state.phase !== "speaking")}
+            {button(labels.interrupt, () => { void act(() => voice.interrupt()); }, working || !state.playbackActive)}
             {button(labels.end, () => { void voice.end(); })}
           </View>}
           {state.farewellSeconds !== undefined && button(labels.ending + " " + state.farewellSeconds + "s · " + labels.keep, () => voice.keepTalking())}

@@ -107,6 +107,44 @@ describe("mobile Partner duplex call", () => {
     expect(f.requests(Action.END)[0]).toMatchObject({ sessionId: "task", sessionGeneration: 3n, callId: "id-1", operationId: "id-2" });
     expect(f.audio.stop).toHaveBeenCalledWith("id-1");
   });
+  it.each(["drain", "interrupt during reconnect"] as const)("keeps two buffered seconds interruptible through empty reads until %s", async outcome => {
+    const f = fixture();
+    let now = 100;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      await f.voice.prepare(f.port, partner); await f.voice.start();
+      const read = async (fields: Fields) => {
+        const next = f.requests(Action.REALTIME_READ).length + 1;
+        f.read(fields);
+        await vi.waitFor(() => expect(f.requests(Action.REALTIME_READ)).toHaveLength(next));
+      };
+      await read({ pcm: new Uint8Array(48_000) });
+      await read({ pcm: new Uint8Array(48_000) });
+      expect(f.audio.play).toHaveBeenCalledTimes(2);
+      now += 1_500;
+      await read({});
+      expect(f.voice.state).toMatchObject({ phase: "speaking", playbackActive: true });
+      if (outcome === "drain") {
+        now += 500;
+        await read({});
+        expect(f.voice.state).toMatchObject({ phase: "listening", playbackActive: false });
+      } else {
+        // The microphone can receive a reconnect receipt before the outstanding
+        // speaker read delivers the server's interruption.
+        f.control.mockImplementationOnce(async (_target, request) => create(Reply, {
+          audioSequence: request.audioSequence, realtimeReconnecting: true
+        }));
+        f.send(new Uint8Array(2_560));
+        await vi.waitFor(() => expect(f.voice.state.phase).toBe("reconnecting"));
+        expect(f.voice.state.playbackActive).toBe(true);
+        await f.voice.interrupt();
+        expect(f.voice.state).toMatchObject({ phase: "reconnecting", playbackActive: false });
+        expect(f.requests(Action.INTERRUPT)[0]?.realtimePlayback?.sampleOffset).toBe(480);
+        f.send(new Uint8Array(2_560));
+        expect(f.requests(Action.REALTIME_INPUT)).toHaveLength(1);
+      }
+    } finally { clock.mockRestore(); await f.voice.end(); }
+  });
   it("cancels the original start across an owner switch and never opens a late microphone", async () => {
     const f = fixture(); await f.voice.prepare(f.port, partner);
     let finish!: () => void;
