@@ -499,6 +499,13 @@ jobs:
             apps/mobile/scripts/fixtures/partner-playback-timeline.m -o "$RUNNER_TEMP/partner-playback-timeline"
           "$RUNNER_TEMP/partner-playback-timeline"
 
+      - name: Verify iOS audio session ownership on background and dictation expiry
+        run: |
+          xcrun --sdk macosx swiftc -parse-as-library \
+            apps/mobile/modules/joko-partner-audio/ios/JokoAudioSessionOwnership.swift \
+            apps/mobile/scripts/fixtures/partner-audio-session.swift -o "$RUNNER_TEMP/partner-audio-session"
+          "$RUNNER_TEMP/partner-audio-session"
+
       - name: Check paired Keychain metadata in standard and CarPlay builds
         run: |
           xcrun --sdk macosx swiftc -parse-as-library \
