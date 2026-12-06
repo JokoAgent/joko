@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DurableProcessOwner, type ProcessIdentitySupervisor } from "@joko/runtime-governance";
 import {
   CLAUDE_AGENT_SDK_CLI_VERSION,
   DefaultClaudeSdkRuntime,
+  readAccountUsageVersion,
   spawnOwnedClaudeCodeProcess,
   type ClaudeSdkQuery,
   type ClaudeSdkQueryParams
@@ -34,6 +37,22 @@ afterEach(async () => {
 });
 
 describe("Claude SDK owned custom spawn", () => {
+  it.each(["exit first", "stdout first"])("waits for the complete account CLI version and successful exit (%s)", async order => {
+    const events = new EventEmitter();
+    const stdout = new PassThrough();
+    const settled = vi.fn((value: string) => value);
+    const version = readAccountUsageVersion({ stdout, once: events.once.bind(events), kill: () => true }).then(settled);
+    stdout.write(CLAUDE_AGENT_SDK_CLI_VERSION.slice(0, -1));
+    const drain = () => stdout.end(CLAUDE_AGENT_SDK_CLI_VERSION.slice(-1) + " (Claude Code)\n");
+    if (order === "exit first") events.emit("exit", 0, null);
+    else drain();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    if (order === "exit first") drain();
+    else events.emit("exit", 0, null);
+    await expect(version).resolves.toBe(CLAUDE_AGENT_SDK_CLI_VERSION);
+  });
+
   it("reads quota through an isolated control Query and retires its exact owned process", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-claude-quota-owner-"));
     roots.push(root);

@@ -1247,7 +1247,7 @@ async function* accountUsageSdkInput(signal: AbortSignal): AsyncGenerator<Native
   await new Promise<void>(resolvePromise => signal.addEventListener("abort", () => resolvePromise(), { once: true }));
 }
 
-async function readAccountUsageVersion(child: NativeSpawnedProcess): Promise<string> {
+export async function readAccountUsageVersion(child: Pick<NativeSpawnedProcess, "once" | "stdout" | "kill">): Promise<string> {
   const exited = new Promise<void>((resolvePromise, reject) => {
     child.once("error", () => reject(new Error("The native account usage CLI version could not be read.")));
     child.once("exit", (code: number | null) => code === 0

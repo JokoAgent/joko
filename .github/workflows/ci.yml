@@ -137,7 +137,8 @@ jobs:
           pnpm --filter @joko/local-model-runtime exec vitest run --reporter=verbose src/manager.test.ts src/runtime-launcher.test.ts src/ollama-client.test.ts src/installer.test.ts src/curated-catalog.test.ts src/local-catalog-overrides.test.ts src/llama-cpp-manager.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderSettings.model-advanced.test.tsx src/components/ProviderSettings.model-visibility.test.tsx src/components/ManagedModelRuntimeSettings.test.tsx src/components/ProviderEditor.test.tsx src/dev/VisualHarness.scheduler.test.tsx
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'carries the full original two-frame GIF'
-          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint'
+          pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/hosted-authentication.test.ts -t 'binds a subscription fingerprint|cancels account and subscription waiters'
+          pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/sdk-runtime.process-owner.test.ts -t 'waits for the complete account CLI version'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses the bound Claude model catalog image correction'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts -t 'publishes one owner when opening a runtime with a stale empty startup record'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx

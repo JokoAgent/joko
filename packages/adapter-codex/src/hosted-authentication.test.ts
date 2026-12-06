@@ -37,6 +37,32 @@ function oauth(authority: CodexHostedAuthenticationAuthority) {
 }
 
 describe("original native account authority", () => {
+  it("cancels account and subscription waiters while the original host startup continues", async () => {
+    const f = await fixture();
+    const start = f.host.ensureStarted.bind(f.host);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(f.host, "ensureStarted").mockImplementationOnce(async () => { await gate; return start(); });
+    const survivor = f.adapter.readAccount();
+    const request = new AbortController();
+    const settled = vi.fn();
+    const cancelled = Promise.allSettled([
+      f.adapter.readAccount(false, request.signal),
+      f.adapter.captureSubscriptionFingerprint("openai", "original-pair", request.signal)
+    ]).then(settled);
+    try {
+      request.abort();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toHaveBeenCalledWith([
+        { status: "rejected", reason: request.signal.reason }, { status: "rejected", reason: request.signal.reason }
+      ]);
+      expect(f.fake.transport).toBeUndefined();
+    } finally { release(); }
+    await cancelled;
+    expect(await survivor).toMatchObject({ authenticationState: "authenticated" });
+    expect(f.fake.transport!.requests.filter(call => call.method === "account/read")).toHaveLength(1);
+  });
+
   it("binds a subscription fingerprint to the pairing, user and workspace across SDK credential refreshes", async () => {
     const f = await fixture(), audience = "paired-controller";
     const capture = () => f.adapter.captureSubscriptionFingerprint("openai", audience);
