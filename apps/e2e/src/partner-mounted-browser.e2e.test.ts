@@ -406,7 +406,6 @@ describe("mounted Partner collaboration product chain", () => {
       const path = new URL(request.url()).pathname;
       if (/\/(?:SavePartnerRoutine|UpdatePartnerAutonomySettings|UpdatePartnerTodo|SendInput)$/u.test(path)) mutations.push(path);
     });
-    const taskUrl = `${fixture.baseUrl}/#/tasks/${encodeURIComponent(partner.canonicalSessionId)}`;
     await page.goto(`${fixture.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
     await page.locator(".connection-tabs > button").nth(2).click();
     await page.locator('details.device-authorization__manual > summary').click();
@@ -414,14 +413,18 @@ describe("mounted Partner collaboration product chain", () => {
     await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
     await page.getByLabel("Device name").fill(device);
     await page.locator("form.pair-form button[type=submit]").click();
-    await page.locator(partnerCard(partner.partnerId)).waitFor({ state: "visible", timeout: 30_000 });
-    await page.goto(taskUrl, { waitUntil: "domcontentloaded" });
+    await page.locator(partnerCard(partner.partnerId)).getByRole("button", { name: "Open task", exact: true }).click();
 
-    const glance = page.locator("details.partner-glance > summary");
+    const header = page.locator('.partner-conversation-header[aria-busy="false"]');
+    const glance = header.locator("details.partner-glance > summary");
     const openGlance = async () => {
+      await glance.waitFor({ state: "visible" });
       const [response] = await Promise.all([
         page.waitForResponse(value => value.url().endsWith("/joko.v1.PartnerService/GetPartnerGlance")),
-        glance.click()
+        (async () => {
+          await glance.click();
+          await header.locator("details.partner-glance[open]").waitFor({ state: "visible", timeout: 10_000 });
+        })()
       ]);
       expect(response.ok()).toBe(true);
       await page.locator(".partner-glance__content").getByRole("heading", { name: "Computer", exact: true }).waitFor();
