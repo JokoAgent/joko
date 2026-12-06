@@ -20,7 +20,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "./fixture.js";
-import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createSessionMutation, queueItemIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, startLocalProvider, type CapturedProviderRequest } from "./real-pi-fixture.js";
 import { writeSkillMarketSource } from "./skill-market-system-fixture.js";
 
@@ -885,12 +885,12 @@ describe("production Skill learning", () => {
       .toEqual([]);
   });
 
-  it.each(["interrupted revision", "missing staged file"] as const)(
+  it.each(["interrupted revision", "unconfirmed native revision", "missing staged file"] as const)(
     "keeps Skill learning list, get and revision usable after restart (%s)", { timeout: 120_000 }, async condition => {
       const interrupted = barrier();
       fixture = await RealPiSystemFixture.start({ keepRoot: true, providerResponder: async ({ requestNumber }) => {
         if (requestNumber > 1) await interrupted.promise;
-        return { kind: "text", text: proposal("# Original proposal") };
+        return { kind: "text", text: proposal(requestNumber === 1 ? "# Original proposal" : "# In-flight proposal") };
       } });
       const { rootDirectory, providerPort } = fixture;
       const paired = await fixture.pair("Skill proposal reviewer");
@@ -901,13 +901,23 @@ describe("production Skill learning", () => {
         value => value.run?.state === SkillLearningState.AWAITING_REVIEW, "initial proposal before restart", 45_000)).run!;
       const sessionId = initial.distillationSessionId!;
       expect(initial.proposal?.files[0]?.content).toContain("# Original proposal");
+      let originalQueueId: string | undefined;
       try {
-        if (condition === "interrupted revision") {
-          await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId,
-            BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "Revise the original proposal."));
+        if (condition !== "missing staged file") {
+          originalQueueId = queueItemIdFrom(await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId,
+            BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "Revise the original proposal.")));
+          await waitFor(async () => fixture!.providerRequests.length, count => count === 2, "original revision at the Provider");
           const revising = (await waitFor(() => paired.clients.skill.getSkillLearningRun(request),
             value => value.run?.state === SkillLearningState.DISTILLING, "original revision in progress", 45_000)).run!;
           expect(revising.proposal).toEqual(initial.proposal);
+          if (condition === "interrupted revision") {
+            // The native reply commits before the learning manager stages it.
+            interrupted.release();
+            const queueId = originalQueueId;
+            await waitFor(async () => fixture!.application.store.getQueueItem(queueId).state,
+              state => state === "completed", "original native revision receipt");
+          }
+          expect(fixture.application.store.findSetting("service", "skill-learning", request.runId)?.value).toMatchObject({ state: "distilling" });
         }
         await fixture.close({ removeRoot: false, onPhase: phase => { if (phase === "fixture Provider") interrupted.release(); } });
       } finally { interrupted.release(); }
@@ -929,7 +939,7 @@ describe("production Skill learning", () => {
       expect(listed).toEqual(recoveredSummary);
       expect(recovered.distillationSessionId).toBe(sessionId);
       expect(await readdir(staging)).not.toContain(orphan);
-      if (condition === "interrupted revision") {
+      if (condition !== "missing staged file") {
         expect(recovered.state).toBe(SkillLearningState.AWAITING_REVIEW);
         expect(recoveredProposal).toEqual(initial.proposal);
       } else {
@@ -937,11 +947,33 @@ describe("production Skill learning", () => {
         expect(recoveredProposal).toBeUndefined();
         expect(await readdir(staging)).not.toContain(request.runId);
       }
-      await submit(restored.clients.operation, restored.connectionId, sendInputMutation(sessionId,
+      const input = await submit(restored.clients.operation, restored.connectionId, sendInputMutation(sessionId,
         BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "Review the recovered workflow."));
+      expect(input.state).toBe(OperationState.SUCCEEDED);
+      if (condition === "unconfirmed native revision") {
+        expect(fixture.application.store.getQueueItem(originalQueueId!).state).toBe("dispatch_unknown");
+        expect(fixture.application.store.getQueueItem(queueItemIdFrom(input)).state).toBe("accepted");
+        const current = (await restored.clients.skill.getSkillLearningRun(request)).run!;
+        const { proposal: pendingProposal, ...pendingSummary } = current;
+        expect(current.state).toBe(SkillLearningState.DISTILLING);
+        expect(pendingProposal).toEqual(initial.proposal);
+        expect((await restored.clients.skill.listSkillLearningRuns({})).runs).toContainEqual(pendingSummary);
+        expect(fixture.providerRequests).toHaveLength(0);
+        return;
+      }
       const revised = (await waitFor(() => restored.clients.skill.getSkillLearningRun(request),
         value => value.run?.state === SkillLearningState.AWAITING_REVIEW
-          && value.run.proposal?.files[0]?.content.includes("# Recovered revision") === true, "new proposal on original session", 45_000)).run!;
+          && value.run.proposal?.files[0]?.content.includes("# Recovered revision") === true, "new proposal on original session", 45_000)
+        .catch(cause => {
+          const store = fixture!.application.store;
+          const progress = {
+            paused: store.getQueueControl(sessionId).paused,
+            queue: store.listQueueItems({ sessionId }).map(item => ({ id: item.id, state: item.state, error: item.error?.code })),
+            runs: store.listRuns({ sessionId }).map(({ descriptor }) => ({ id: descriptor.id, state: descriptor.state })),
+            providerRequests: fixture!.providerRequests.length
+          };
+          throw new Error(`The recovered revision did not settle. ${JSON.stringify(progress)}`, { cause });
+        })).run!;
       expect(revised.distillationSessionId).toBe(sessionId);
       const { proposal: revisedProposal, ...revisedSummary } = revised;
       expect(revisedProposal?.files[0]?.content).toContain("# Recovered revision");
