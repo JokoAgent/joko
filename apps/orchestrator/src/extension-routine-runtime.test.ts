@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, type Browser } from "playwright-core";
 import { describe, expect, it, vi } from "vitest";
 import type { RoutineInput } from "@joko/core";
 import { PartnerRoutineStore, type StoredBackend } from "@joko/store";
@@ -41,6 +41,45 @@ describe("resident Extension event authority", () => {
       entries[1] = { ...entries[1]!, revision: 2n };
       expect(runtime.availableSources()).toEqual([]);
     } finally { await runtime.stop(); }
+  });
+
+  it("waits for the browser opened during publisher shutdown to finish closing", async () => {
+    const revision = `sha256:${"f".repeat(64)}`;
+    const events = { html: "ui/index.html", events: [{ type: "changed", name: "Changed", fields: [] }] };
+    const entry = {
+      id: "calendar", revision: 1n, name: "Calendar", installed: true, enabled: true,
+      owner: { kind: "resource", resourceId: "calendar", resourceVersion: 1n, discoveredRevision: revision },
+      setup: { state: "not_required" }, routineEvents: { ...events, extensionEntry: "main.js" }
+    } as unknown as ExtensionCatalogDescriptor;
+    const engine = new RoutineEngine({ load: async () => null, save: async state => state, execute: async () => ({}),
+      id: () => "calendar-review-routine", now: Date.now, changed: () => undefined, onError: () => undefined });
+    let openBrowser!: (browser: Browser) => void, finishClose!: () => void;
+    const opening = new Promise<Browser>(resolve => { openBrowser = resolve; });
+    const closing = new Promise<void>(resolve => { finishClose = resolve; });
+    const launch = vi.fn(() => opening), close = vi.fn(() => closing);
+    const browser = { close } as unknown as Browser;
+    const runtime = new ExtensionRoutineRuntime({ engine, surfaces: {} as ExtensionMainViewManager, launch,
+      store: { getBackend: () => ({ revision: 1n, descriptor: { instanceGeneration: 1 } } as StoredBackend) },
+      resources: { get: () => ({ id: "calendar", kind: "package", scope: "managed", state: "installed", enabled: true, backendId: "pi",
+        versionNumber: 1n, discoveredRevision: revision, packageIdentity: "calendar",
+        resourceDetails: [{ kind: "extension", entryPath: "main.js", routineEvents: events }] } as unknown as PiResourceDescriptor) },
+      catalog: { get: () => entry, snapshot: () => ({ revision: 1n, entries: [entry], recoveredFromCorruption: false }), onAuthorityChanged: () => () => {} } });
+    try {
+      await engine.start();
+      await runtime.start();
+      await engine.createOnce("partner", { name: "Calendar review", prompt: "Review the calendar.", enabled: true, silentWhenIdle: false,
+        triggers: [{ id: "changed", kind: "event", sourceId: "extension:calendar", eventType: "changed", filters: [] }] }, "calendar-review-creation");
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+      let stopped = false;
+      const stopping = runtime.stop().then(() => { stopped = true; });
+      openBrowser(browser);
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      expect(stopped).toBe(false);
+      finishClose();
+      await stopping;
+      expect(runtime.availableSources()).toEqual([]);
+      expect(engine.listSources()).toMatchObject([{ id: "extension:calendar", status: "disconnected" }]);
+    } finally { openBrowser(browser); finishClose(); await runtime.stop(); await engine.stop(); }
   });
 
   it("bounds the complete request including ignored fields, cycles, arrays and hostile prototypes", () => {
