@@ -68,6 +68,53 @@ mountedIt("renders ordinary draw.io files offline in a fresh sandbox after a fai
   }
 });
 
+mountedIt("uses the document palette for focused and unfocused workspace selections and native editor panels", { timeout: 90_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+    { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined;
+  let browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    await writeFile(join(fixture.workspaceDirectory, "colors.ts"), "marker\nmarker\n");
+    const manager = await fixture.pair("Editor manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "Editor theme"
+    })));
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", colorScheme: "dark", viewport: { width: 1440, height: 960 } });
+    await pairFilesBrowser(page, fixture, sessionId, "Editor browser");
+    await page.locator('[data-workspace-tree-row][data-relative-path="colors.ts"]').click();
+    const root = page.locator(".workspace-files-route__document .cm-editor"), editor = root.locator(".cm-content");
+    const paletteMatches = (selector: string, property: string, token: string) => root.evaluate((root, { selector, property, token }) => {
+      const element = root.querySelector(selector);
+      if (!element) return false;
+      const probe = document.createElement("span");
+      root.parentElement!.append(probe);
+      try {
+        probe.style.color = token;
+        return getComputedStyle(element).getPropertyValue(property) === getComputedStyle(probe).color;
+      } finally { probe.remove(); }
+    }, { selector, property, token });
+    for (const theme of ["dark", "system"]) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await editor.focus(); await editor.press("Home"); await editor.press("Shift+End");
+      await root.locator(".cm-selectionMatch").first().waitFor({ state: "attached" });
+      await expect.poll(() => paletteMatches(".cm-selectionBackground", "background-color", "color-mix(in srgb, var(--accent) 28%, transparent)")).toBe(true);
+      expect(await paletteMatches(".cm-selectionMatch", "background-color", "color-mix(in srgb, var(--accent) 16%, transparent)")).toBe(true);
+      await editor.press(process.platform === "darwin" ? "Meta+Alt+g" : "Control+Alt+g");
+      const field = root.locator('.cm-panel input[name="line"]');
+      await field.waitFor();
+      await expect.poll(() => paletteMatches(".cm-selectionBackground", "background-color", "color-mix(in srgb, var(--accent) 18%, transparent)")).toBe(true);
+      expect(await paletteMatches(".cm-panel", "background-color", "var(--surface-raised)")).toBe(true);
+      expect(await paletteMatches(".cm-textfield", "color", "var(--text)")).toBe(true);
+      expect(await paletteMatches(".cm-button", "background-color", "var(--surface)")).toBe(true);
+      await field.press("Escape");
+      await field.waitFor({ state: "detached" });
+    }
+    expect(await editor.innerText()).toContain("marker\nmarker");
+  } finally { await browser?.close(); await fixture?.close(); }
+});
+
 mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true },

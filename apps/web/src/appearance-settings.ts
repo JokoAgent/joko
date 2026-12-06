@@ -12,6 +12,11 @@ export interface AppearancePreferences {
 
 export type WindowZoomIntent = "increase" | "decrease" | "reset";
 
+export function documentUsesDarkTheme(owner: Document): boolean {
+  const theme = owner.documentElement.dataset.theme;
+  return theme === "dark" || (theme === "system" && owner.defaultView?.matchMedia?.("(prefers-color-scheme: dark)").matches === true);
+}
+
 export const DEFAULT_APPEARANCE_PREFERENCES: AppearancePreferences = {
   chatLayout: "standard",
   chatWidthPercent: 75,

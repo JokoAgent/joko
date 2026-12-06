@@ -38,6 +38,30 @@ async function mountEditor(path: string, value: string) {
   return { host, editor: ref.current! };
 }
 
+it.each(["notes.ts", "notes.md"])("updates CodeMirror's native theme on the original %s document", async path => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => media);
+  const root = document.documentElement, previous = root.dataset.theme;
+  root.dataset.theme = "dark";
+  try {
+    const { host } = await mountEditor(path, "one two");
+    const view = EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)!;
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+    await act(async () => { root.dataset.theme = "system"; });
+    expect(view.state.facet(EditorView.darkTheme)).toBe(false);
+    await act(async () => { media.matches = true; media.dispatchEvent(new Event("change")); });
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+    await act(async () => { root.dataset.theme = "light"; });
+    expect(view.state.facet(EditorView.darkTheme)).toBe(false);
+    expect(EditorView.findFromDOM(host.querySelector<HTMLElement>(".cm-editor")!)).toBe(view);
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("one");
+  } finally {
+    if (previous === undefined) delete root.dataset.theme;
+    else root.dataset.theme = previous;
+  }
+});
+
 it("matches visible Markdown text and moves the active mark between a table and source text", async () => {
   const value = [
     "# Heading", "", "| Name | Value |", "| --- | --- |", "| **Needle** | Later | hidden needle |", "",
