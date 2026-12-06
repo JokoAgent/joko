@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -108,7 +108,11 @@ it("uses the production TLS listener for pinned WSS pairing and rejects a wrong 
     vi.stubGlobal("WebSocket", class extends WebSocket { constructor(url: string | URL) { super(url, { ca }); } });
     store = new OperationalStore(join(root, "state.db"));
     const connections = new ConnectionManager(store), identity = await createIdentity();
-    const application = { config: { publicOrigin: "https://127.0.0.1", webDirectory: join(root, "web"), corsOrigins: [],
+    const webDirectory = join(root, "web");
+    await mkdir(webDirectory);
+    await writeFile(join(webDirectory, "isolated-surface.html"), '<!doctype html><title>Isolated preview</title><script src="./isolated-surface.js"></script>');
+    await writeFile(join(webDirectory, "isolated-surface.js"), "void 0;");
+    const application = { config: { publicOrigin: "https://127.0.0.1", webDirectory, corsOrigins: [],
       tls: { certificatePath, privateKeyPath } }, serverId: "direct-wss-node", linkspanIdentity: identity, store, connections,
       workspaces: {}, workspaceChanges: {}, scheduler: {}, adapters: [], browserActivity: [], sessionHost: {}
     } as unknown as OrchestratorApplication;
@@ -116,6 +120,15 @@ it("uses the production TLS listener for pinned WSS pairing and rejects a wrong 
     const backendOrigin = await backend.listen({ host: "127.0.0.1", port: 0 });
     primary = await createPublicServer(application); primary.log.level = "silent";
     const origin = await primary.listen({ host: "127.0.0.1", port: 0 });
+    const remoteAddress = "203.0.113.12";
+    const surface = await primary.inject({ method: "GET", url: "/isolated-surface.html?revision=1", remoteAddress });
+    expect(surface.statusCode).toBe(200);
+    expect(surface.body).toContain("Isolated preview");
+    expect(surface.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+    expect(surface.headers["strict-transport-security"]).toBe("max-age=31536000; includeSubDomains");
+    const script = await primary.inject({ method: "GET", url: "/isolated-surface.js?revision=1", remoteAddress });
+    expect(script.statusCode).toBe(200);
+    expect(script.headers["cross-origin-resource-policy"]).toBe("cross-origin");
     ingress = createLinkspanIngress(application, { backendOrigin, server: primary.server });
     const client = createClient(ConnectionService, createConnectTransport({ baseUrl: origin, endpointPublicKey: identity.publicKey, httpVersion: "1.1" }));
     expect((await client.getServerInfo({})).server?.endpointPublicKey).toBe(identity.publicKey);
