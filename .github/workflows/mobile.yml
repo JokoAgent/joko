@@ -487,6 +487,14 @@ jobs:
       - name: Check the Swift receiver and clipboard state machines
         run: node apps/mobile/scripts/test-remote-desktop-native.mjs
 
+      - name: Verify the native Partner playback timeline
+        run: |
+          xcrun --sdk macosx clang -fobjc-arc -Wall -Werror -framework Foundation \
+            -I apps/mobile/modules/joko-partner-audio/ios \
+            apps/mobile/modules/joko-partner-audio/ios/JokoPartnerPlaybackSpan.m \
+            apps/mobile/scripts/fixtures/partner-playback-timeline.m -o "$RUNNER_TEMP/partner-playback-timeline"
+          "$RUNNER_TEMP/partner-playback-timeline"
+
       - name: Check paired Keychain metadata in standard and CarPlay builds
         run: |
           xcrun --sdk macosx swiftc -parse-as-library \

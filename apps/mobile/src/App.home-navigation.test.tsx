@@ -160,7 +160,7 @@ let richAnswerBinding: ComponentProps<typeof import("./MobileMarkdownMessage").M
 const sendRichAnswer = vi.fn<MobileClient["sendRichAnswer"]>(async () => true);
 let partnerVoicePort: MobilePartnerVoiceTransport | undefined;
 const partnerCallAudio = { permission: vi.fn(async () => true), start: vi.fn(async () => {}), stop: vi.fn(async () => {}),
-  mute: vi.fn(async () => {}), interrupt: vi.fn(async () => undefined), play: vi.fn(async () => {}), background: vi.fn(async () => {}) };
+  mute: vi.fn(async () => {}), interrupt: vi.fn(async () => undefined), play: vi.fn(async () => "queued" as const), background: vi.fn(async () => {}) };
 let collaborationApi: import("./mobile-collaboration").MobileCollaborationApi | undefined;
 let learningProfileProps: ComponentProps<typeof import("./MobilePartnerProfileSheet").MobilePartnerProfileSheet> | undefined;
 const client = new Proxy({

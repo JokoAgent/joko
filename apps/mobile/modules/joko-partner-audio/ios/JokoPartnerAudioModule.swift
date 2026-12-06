@@ -8,6 +8,12 @@ private let onAudioError = "onAudioError"
 private let onPlaybackLevel = "onPlaybackLevel"
 private let onPlaybackFinished = "onPlaybackFinished"
 
+private enum PlaybackEnqueueResult: String {
+  case queued
+  case dropped
+  case rejected
+}
+
 #if compiler(>=6.2)
 private let bluetoothHfpOption: AVAudioSession.CategoryOptions = .allowBluetoothHFP
 #else
@@ -130,21 +136,27 @@ public class JokoPartnerAudioModule: Module {
     // Additive full-duplex voice-call playback methods (probed by JS for old binaries).
     AsyncFunction("enqueuePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool) in
       self.sessionStateQueue.sync {
-        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: nil)
+        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: nil) != .rejected
       }
     }
 
     AsyncFunction("enqueuePlaybackPositioned") { (itemId: String, base64Pcm16: String, sampleRate: Double, done: Bool, sampleOffset: Int) in
       self.sessionStateQueue.sync {
-        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: NSNumber(value: sampleOffset))
+        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, done, sampleOffset: NSNumber(value: sampleOffset)) != .rejected
+      }
+    }
+
+    AsyncFunction("enqueueRealtimePlayback") { (itemId: String, base64Pcm16: String, sampleRate: Double, sampleOffset: Int?) in
+      self.sessionStateQueue.sync {
+        self.enqueuePlaybackLocked(itemId, base64Pcm16, sampleRate, false,
+          sampleOffset: sampleOffset.map { NSNumber(value: $0) }).rawValue
       }
     }
 
     AsyncFunction("stopPlayback") { () -> [String: Any] in
       self.sessionStateQueue.sync {
-        let current = self.capture.stopPlayback() as? [String: Any] ?? ["playedMs": 0]
         defer { self.interruptedPlayback = nil }
-        return current["itemId"] is String ? current : (self.interruptedPlayback ?? current)
+        return self.capture.stopPlayback(interruptedPosition: self.interruptedPlayback)
       }
     }
 
@@ -225,19 +237,26 @@ public class JokoPartnerAudioModule: Module {
     }
   }
 
-  private func enqueuePlaybackLocked(_ itemId: String, _ base64Pcm16: String, _ sampleRate: Double, _ done: Bool, sampleOffset: NSNumber?) -> Bool {
+  private func enqueuePlaybackLocked(_ itemId: String, _ base64Pcm16: String, _ sampleRate: Double, _ done: Bool, sampleOffset: NSNumber?) -> PlaybackEnqueueResult {
     // Drop audio that cannot be played during the pause. The next accepted
     // provider chunk carries its own sample offset across the resulting gap.
-    if interruptedVoiceCall || engineRecoveryWorkItem != nil { return true }
-    guard isCapturing else { return false }
+    if interruptedVoiceCall || engineRecoveryWorkItem != nil { return .dropped }
+    guard isCapturing else { return .rejected }
     if ownedVoiceProcessing && !capture.engine.isRunning {
       scheduleEngineRecoveryLocked()
-      return true
+      return .dropped
     }
-    guard let pcm = Data(base64Encoded: base64Pcm16) else { return false }
-    let accepted = capture.enqueuePlaybackItemId(itemId, pcm16: pcm, sampleRate: sampleRate, done: done, sampleOffset: sampleOffset)
-    if accepted && !pcm.isEmpty { interruptedPlayback = nil }
-    return accepted
+    guard let pcm = Data(base64Encoded: base64Pcm16) else { return .rejected }
+    let result = capture.enqueuePlaybackItemId(
+      itemId, pcm16: pcm, sampleRate: sampleRate, done: done, sampleOffset: sampleOffset
+    )
+    // The engine can stop between the Swift check and the native enqueue.
+    if JokoPartnerPlaybackNeedsEngineRecovery(result, ownedVoiceProcessing) {
+      scheduleEngineRecoveryLocked()
+      return .dropped
+    }
+    guard result == .accepted else { return .rejected }
+    return .queued
   }
 
   private func prewarmAudioSession() {
@@ -652,9 +671,8 @@ public class JokoPartnerAudioModule: Module {
     drainTimer?.cancel()
     drainTimer = nil
     voiceCaptureMutedBeforeInterruption = capture.captureMuted
-    if let current = capture.stopPlayback() as? [String: Any], current["itemId"] is String {
-      interruptedPlayback = current
-    }
+    let position = capture.stopPlayback(interruptedPosition: interruptedPlayback)
+    interruptedPlayback = position["itemId"] is String ? position : nil
     capture.stop()
     collectChunksLocked(emit: false)
     isCapturing = false

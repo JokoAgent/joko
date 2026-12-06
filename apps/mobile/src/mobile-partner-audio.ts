@@ -13,6 +13,7 @@ interface AudioBinding {
   stop(): Promise<void>;
   setCaptureMuted(muted: boolean): Promise<void>;
   setAllowBackground?(allowed: boolean): Promise<void>;
+  enqueueRealtimePlayback?(id: string, pcm: string, rate: number, sampleOffset: number | null): Promise<"queued" | "dropped" | "rejected">;
   enqueuePlayback(id: string, pcm: string, rate: number, done: boolean): Promise<boolean>;
   enqueuePlaybackPositioned?(id: string, pcm: string, rate: number, done: boolean, sampleOffset: number): Promise<boolean>;
   stopPlayback(): Promise<{ itemId?: string; playedMs: number; sampleOffset?: number }>;
@@ -76,18 +77,25 @@ export function createPartnerAudio(): PartnerAudio {
     async background(value) { await binding?.setAllowBackground?.(value && Boolean((await mobileCarPlay()?.getConnection())?.connected)); },
     play(pcm, position) {
       const owner = current;
-      return serialize(async () => {
-        if (!owner || current !== owner || !binding) return;
+      return serialize<"queued" | "dropped">(async () => {
+        if (!owner || current !== owner || !binding) return "dropped";
         const id = position ? JSON.stringify([position.itemId, position.contentIndex]) : owner;
+        const encoded = encodeMobileBase64(pcm);
+        if (binding.enqueueRealtimePlayback) {
+          const result = await binding.enqueueRealtimePlayback(id, encoded, 24_000, position?.sampleOffset ?? null);
+          if (result === "dropped") return result;
+          if (result !== "queued") throw new Error("Mobile playback could not keep up.");
+        } else {
+          const accepted = position && binding.enqueuePlaybackPositioned
+            ? await binding.enqueuePlaybackPositioned(id, encoded, 24_000, false, position.sampleOffset)
+            : await binding.enqueuePlayback(id, encoded, 24_000, false);
+          if (!accepted) throw new Error("Mobile playback could not keep up.");
+        }
         if (position && !positions.has(id)) {
           if (positions.size >= 32) positions.delete(positions.keys().next().value!);
           positions.set(id, position);
         }
-        const encoded = encodeMobileBase64(pcm);
-        const accepted = position && binding.enqueuePlaybackPositioned
-          ? await binding.enqueuePlaybackPositioned(id, encoded, 24_000, false, position.sampleOffset)
-          : await binding.enqueuePlayback(id, encoded, 24_000, false);
-        if (!accepted) throw new Error("Mobile playback could not keep up.");
+        return "queued";
       });
     },
     interrupt() {

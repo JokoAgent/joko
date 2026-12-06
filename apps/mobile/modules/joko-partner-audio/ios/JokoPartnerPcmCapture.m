@@ -1,5 +1,6 @@
 // Licensed under the Apache License, Version 2.0; see apps/mobile/third-party/partner-voice/NOTICE.
 #import "JokoPartnerPcmCapture.h"
+#import "JokoPartnerPlaybackSpan.h"
 #import <stdatomic.h>
 #import <mach/mach_time.h>
 #import <math.h>
@@ -76,18 +77,6 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   }
 }
 
-@interface JokoPartnerPlaybackSpan : NSObject
-@property(nonatomic, copy) NSString *itemId;
-@property(nonatomic) AVAudioFramePosition startFrame;
-@property(nonatomic) AVAudioFramePosition endFrame;
-@property(nonatomic) AVAudioFramePosition earlierItemFrames;
-@property(nonatomic) AVAudioFramePosition audioFrames;
-@property(nonatomic, strong, nullable) NSNumber *providerSampleOffset;
-@end
-
-@implementation JokoPartnerPlaybackSpan
-@end
-
 @implementation JokoPartnerPcmCapture {
   AudioRing *_ring;
   AVAudioSinkNode *_sink;
@@ -110,6 +99,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   NSMutableDictionary<NSString *, NSNumber *> *_itemFrames;
   NSMutableOrderedSet<NSString *> *_playbackItems;
   AVAudioFramePosition _scheduledThrough;
+  BOOL _scheduledPlaybackAudio;
   double _lastLevelEmitMs;
 }
 
@@ -260,28 +250,29 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   return NO;
 }
 
-- (BOOL)enqueuePlaybackItemId:(NSString *)itemId
-                        pcm16:(NSData *)pcm16
-                   sampleRate:(double)sampleRate
-                         done:(BOOL)done
-                 sampleOffset:(NSNumber *)sampleOffset {
-  if (!_player || !_playbackFormat || !_engine.isRunning || itemId.length == 0) {
-    return NO;
+- (JokoPartnerPlaybackEnqueueResult)enqueuePlaybackItemId:(NSString *)itemId
+                                                     pcm16:(NSData *)pcm16
+                                                sampleRate:(double)sampleRate
+                                                      done:(BOOL)done
+                                              sampleOffset:(NSNumber *)sampleOffset {
+  if (!_player || !_playbackFormat || itemId.length == 0) {
+    return JokoPartnerPlaybackEnqueueResultRejected;
   }
+  if (!_engine.isRunning) return JokoPartnerPlaybackEnqueueResultEngineStopped;
   const double effectiveRate = (isfinite(sampleRate) && sampleRate >= 8000 && sampleRate <= 48000)
     ? sampleRate : _playbackRate;
   const NSUInteger inputFrames = pcm16.length / sizeof(int16_t);
-  if (inputFrames == 0 && !done) return YES;
+  if (inputFrames == 0 && !done) return JokoPartnerPlaybackEnqueueResultAccepted;
   NSUInteger outputFrames = inputFrames;
   if (inputFrames > 0 && effectiveRate != _playbackRate) {
     outputFrames = MAX((NSUInteger)1, (NSUInteger)llround((double)inputFrames * _playbackRate / effectiveRate));
   }
-  if (outputFrames > UINT32_MAX) return NO;
+  if (outputFrames > UINT32_MAX) return JokoPartnerPlaybackEnqueueResultRejected;
   // An empty terminal chunk uses a one-frame silent marker behind its audio.
   const AVAudioFrameCount scheduledFrames = (AVAudioFrameCount)MAX(outputFrames, 1);
   AVAudioPCMBuffer *buffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:_playbackFormat
                                                            frameCapacity:scheduledFrames];
-  if (!buffer) return NO;
+  if (!buffer) return JokoPartnerPlaybackEnqueueResultRejected;
   buffer.frameLength = scheduledFrames;
   float *dst = buffer.floatChannelData[0];
   double sumSq = 0.0;
@@ -318,6 +309,7 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   span.audioFrames = (AVAudioFramePosition)outputFrames;
   span.providerSampleOffset = sampleOffset;
   _scheduledThrough = span.endFrame;
+  if (outputFrames) _scheduledPlaybackAudio = YES;
   _itemFrames[itemId] = @(span.earlierItemFrames + span.audioFrames);
   [_playbackItems removeObject:itemId];
   [_playbackItems addObject:itemId];
@@ -361,13 +353,13 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
     _lastLevelEmitMs = nowMs;
     const double level = fmin(1.0, sqrt(sumSq / (double)outputFrames) * 3.5);
     const AVAudioFramePosition audible = [self audiblePlaybackFrame];
-    const double playedMs = [self playedMillisecondsForSpan:span audibleFrame:audible];
+    const double playedMs = [span playedMillisecondsAt:audible sampleRate:_playbackRate];
     dispatch_async(dispatch_get_main_queue(), ^{
       __strong typeof(self) capture = weakSelf;
       if (capture && atomic_load(&capture->_playbackGeneration) == generation) levelCallback(span.itemId, level, playedMs);
     });
   }
-  return YES;
+  return JokoPartnerPlaybackEnqueueResultAccepted;
 }
 
 - (AVAudioFramePosition)renderedPlaybackFrame {
@@ -382,43 +374,27 @@ static void MixCueTone(float *out, NSUInteger totalFrames, double sampleRate,
   return MAX(0, [self renderedPlaybackFrame] - latency);
 }
 
-- (double)playedMillisecondsForSpan:(JokoPartnerPlaybackSpan *)span audibleFrame:(AVAudioFramePosition)frame {
-  const AVAudioFramePosition inBuffer = MIN(span.audioFrames, MAX(0, frame - span.startFrame));
-  return (span.earlierItemFrames + inBuffer) / _playbackRate * 1000.0;
-}
-
-- (JokoPartnerPlaybackSpan *)spanAtAudibleFrame:(AVAudioFramePosition)frame {
-  for (JokoPartnerPlaybackSpan *span in _playbackSpans) {
-    if (frame < span.endFrame) return span;
-  }
-  return _playbackSpans.lastObject;
-}
-
 - (void)resetPlaybackClock {
   atomic_fetch_add(&_playbackGeneration, 1);
   [_playbackSpans removeAllObjects];
   [_playbackItems removeAllObjects];
   [_itemFrames removeAllObjects];
   _scheduledThrough = 0;
+  _scheduledPlaybackAudio = NO;
   _lastLevelEmitMs = 0;
 }
 
-- (NSDictionary *)stopPlayback {
+- (NSDictionary<NSString *, id> *)stopPlaybackWithInterruptedPosition:(nullable NSDictionary<NSString *, id> *)interruptedPosition {
   const AVAudioFramePosition audible = [self audiblePlaybackFrame];
-  JokoPartnerPlaybackSpan *span = [self spanAtAudibleFrame:audible];
-  double playedMs = span ? [self playedMillisecondsForSpan:span audibleFrame:audible] : 0;
+  NSDictionary<NSString *, id> *position = [JokoPartnerPlaybackSpan stopPositionIn:_playbackSpans
+                                                                     audibleFrame:audible
+                                                                        sampleRate:_playbackRate
+                                                                     scheduledAudio:_scheduledPlaybackAudio
+                                                                interruptedPosition:interruptedPosition];
   [self resetPlaybackClock];
   [_player stop];
   [_player reset];
-  if (span) {
-    if (span.providerSampleOffset) {
-      const AVAudioFramePosition frames = MIN(span.audioFrames, MAX(0, audible - span.startFrame));
-      const int64_t offset = span.providerSampleOffset.longLongValue + (int64_t)floor(frames * 24000.0 / _playbackRate);
-      return @{ @"itemId": span.itemId, @"playedMs": @(floor(playedMs)), @"sampleOffset": @(offset) };
-    }
-    return @{ @"itemId": span.itemId, @"playedMs": @(floor(playedMs)) };
-  }
-  return @{ @"itemId": [NSNull null], @"playedMs": @(0) };
+  return position;
 }
 
 - (void)playCueKind:(NSString *)kind {

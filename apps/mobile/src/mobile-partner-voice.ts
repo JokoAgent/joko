@@ -29,7 +29,7 @@ export interface PartnerAudio {
     signal?: AbortSignal, speakerNotice?: (notice: "filtered" | "unavailable") => void): Promise<void>;
   stop(callId: string): Promise<void>;
   mute(muted: boolean): Promise<void>;
-  play(pcm: Uint8Array, position?: Position): Promise<void>;
+  play(pcm: Uint8Array, position?: Position): Promise<"queued" | "dropped">;
   interrupt(): Promise<Position | undefined>;
   background(allowed: boolean): Promise<void>;
 }
@@ -203,10 +203,13 @@ export class MobilePartnerVoice {
       this.#current(owner);
       if (result.pcm.length) {
         const playbackEpoch = owner.playbackEpoch;
-        await this.audio.play(result.pcm, result.realtimePlayback);
+        const playback = await this.audio.play(result.pcm, result.realtimePlayback);
         if (owner.playbackEpoch === playbackEpoch) {
-          const now = performance.now();
-          owner.playbackUntil = Math.max(now, owner.playbackUntil ?? 0) + result.pcm.length / 48;
+          if (playback === "dropped") owner.playbackUntil = undefined;
+          else {
+            const now = performance.now();
+            owner.playbackUntil = Math.max(now, owner.playbackUntil ?? 0) + result.pcm.length / 48;
+          }
         }
       }
       this.#current(owner);

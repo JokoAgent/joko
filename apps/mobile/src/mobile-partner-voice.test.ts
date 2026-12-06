@@ -15,7 +15,7 @@ function fixture() {
   let next = 0, send!: (pcm: Uint8Array) => void, deliver!: (fields: Fields) => void;
   const call = { callId: "id-1", sessionId: "task", sessionGeneration: 3n, turns: [] as { id: string; role: string; text: string; complete: boolean }[] };
   const audio = { permission: vi.fn<PartnerAudio["permission"]>(async () => true), start: vi.fn(async (_id, _car, onAudio) => { send = onAudio; }),
-    stop: vi.fn(async () => {}), play: vi.fn(async () => {}), mute: vi.fn(async () => {}), background: vi.fn(async () => {}),
+    stop: vi.fn(async () => {}), play: vi.fn<PartnerAudio["play"]>(async () => "queued"), mute: vi.fn(async () => {}), background: vi.fn(async () => {}),
     interrupt: vi.fn(async () => ({ itemId: "output", contentIndex: 1, sampleOffset: 480 })) } satisfies PartnerAudio;
   const control = vi.fn<MobilePartnerVoiceTransport["control"]>(async (_target, request, signal) => {
     if (request.action === Action.REALTIME_READ) return new Promise((resolve, reject) => {
@@ -107,7 +107,7 @@ describe("mobile Partner duplex call", () => {
     expect(f.requests(Action.END)[0]).toMatchObject({ sessionId: "task", sessionGeneration: 3n, callId: "id-1", operationId: "id-2" });
     expect(f.audio.stop).toHaveBeenCalledWith("id-1");
   });
-  it.each(["drain", "interrupt during reconnect"] as const)("keeps two buffered seconds interruptible through empty reads until %s", async outcome => {
+  it.each(["drain", "native playback discard", "interrupt during reconnect"] as const)("keeps two buffered seconds interruptible through empty reads until %s", async outcome => {
     const f = fixture();
     let now = 100;
     const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -126,6 +126,16 @@ describe("mobile Partner duplex call", () => {
       expect(f.voice.state).toMatchObject({ phase: "speaking", playbackActive: true });
       if (outcome === "drain") {
         now += 500;
+        await read({});
+        expect(f.voice.state).toMatchObject({ phase: "listening", playbackActive: false });
+      } else if (outcome === "native playback discard") {
+        f.audio.play.mockResolvedValueOnce("dropped");
+        await read({ pcm: new Uint8Array(48_000) });
+        expect(f.voice.state).toMatchObject({ phase: "listening", playbackActive: false });
+        expect(f.requests(Action.END)).toHaveLength(0);
+        await read({ pcm: new Uint8Array(48_000) });
+        expect(f.voice.state).toMatchObject({ phase: "speaking", playbackActive: true });
+        now += 1_000;
         await read({});
         expect(f.voice.state).toMatchObject({ phase: "listening", playbackActive: false });
       } else {
