@@ -106,7 +106,7 @@ it.each([false, true])("adopts only the newer native invitation and settles its 
   await act(async () => render());
   const name = host.querySelector<HTMLInputElement>('input[aria-label="Your display name"]')!;
   expect(name.dataset.placeholderColor).toBe("#a4abb5");
-  expect([...host.querySelectorAll("button")].find(button => button.textContent === "Preview invitation")?.dataset.minHeight).toBe("44");
+  expect(button("Preview invitation")?.dataset.minHeight).toBe("44");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Participant");
     name.dispatchEvent(new Event("input", { bubbles: true }));
