@@ -52,7 +52,7 @@ describe("resident Extension event authority", () => {
       setup: { state: "not_required" }, routineEvents: { ...events, extensionEntry: "main.js" }
     } as unknown as ExtensionCatalogDescriptor;
     const engine = new RoutineEngine({ load: async () => null, save: async state => state, execute: async () => ({}),
-      id: () => "unused", now: Date.now, changed: () => undefined, onError: () => undefined });
+      id: () => "calendar-review-routine", now: Date.now, changed: () => undefined, onError: () => undefined });
     let openBrowser!: (browser: Browser) => void, finishClose!: () => void;
     const opening = new Promise<Browser>(resolve => { openBrowser = resolve; });
     const closing = new Promise<void>(resolve => { finishClose = resolve; });
@@ -68,7 +68,7 @@ describe("resident Extension event authority", () => {
       await engine.start();
       await runtime.start();
       await engine.createOnce("partner", { name: "Calendar review", prompt: "Review the calendar.", enabled: true, silentWhenIdle: false,
-        triggers: [{ id: "changed", kind: "event", sourceId: "extension:calendar", eventType: "changed", filters: [] }] }, "calendar-review");
+        triggers: [{ id: "changed", kind: "event", sourceId: "extension:calendar", eventType: "changed", filters: [] }] }, "calendar-review-creation");
       await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
       let stopped = false;
       const stopping = runtime.stop().then(() => { stopped = true; });
@@ -77,7 +77,8 @@ describe("resident Extension event authority", () => {
       expect(stopped).toBe(false);
       finishClose();
       await stopping;
-      expect(engine.listSources()).toEqual([]);
+      expect(runtime.availableSources()).toEqual([]);
+      expect(engine.listSources()).toMatchObject([{ id: "extension:calendar", status: "disconnected" }]);
     } finally { openBrowser(browser); finishClose(); await runtime.stop(); await engine.stop(); }
   });
 
