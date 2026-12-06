@@ -415,7 +415,8 @@ describe("mounted Partner collaboration product chain", () => {
     await page.locator("form.pair-form button[type=submit]").click();
     await page.locator(partnerCard(partner.partnerId)).getByRole("button", { name: "Open task", exact: true }).click();
 
-    const header = page.locator('.partner-conversation-header[aria-busy="false"]');
+    const pane = page.locator(`.session-pane[data-input-session-id="${partner.canonicalSessionId}"]`);
+    const header = pane.locator('.partner-conversation-header[aria-busy="false"]');
     const glance = header.locator("details.partner-glance > summary");
     const openGlance = async () => {
       await glance.waitFor({ state: "visible" });
@@ -432,11 +433,17 @@ describe("mounted Partner collaboration product chain", () => {
       expect(await page.getByRole("button", { name: /Help me check|Start following up/u }).count()).toBe(0);
     };
     await openGlance();
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
-    await page.locator(".connection-card .profile-card").filter({ hasText: device })
-      .getByRole("button", { name: "Connect", exact: true }).click();
-    const draft = page.locator(`.session-pane[data-input-session-id="${partner.canonicalSessionId}"] .composer-rich-editor__content`);
+    const nodeOrigin = new URL(fixture.baseUrl).origin;
+    const [snapshot, reloadedPage] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.origin === nodeOrigin && url.pathname === "/joko.v1.EventService/GetSnapshot";
+      }),
+      page.reload({ waitUntil: "domcontentloaded" })
+    ]);
+    expect(reloadedPage?.ok()).toBe(true);
+    expect(snapshot.ok()).toBe(true);
+    const draft = pane.locator(".composer-rich-editor__content");
     await draft.fill("Keep this separate composer draft.");
     await openGlance();
     expect(await draft.innerText()).toBe("Keep this separate composer draft.");
