@@ -27,6 +27,7 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
   const backend = await createPublicServer(fixture.application, { secureBridge: true }); backend.log.level = 'silent';
   const pairingRequests: string[] = [];
   let firstIdentityRequest: 'anonymous' | 'credentialed' | undefined;
+  let anonymousIdentityResponses = 0;
   backend.addHook('onRequest', async request => {
     const path = new URL(request.url, 'http://localhost').pathname;
     if (pairingRequests.length < 24) pairingRequests.push(path);
@@ -34,6 +35,12 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
       firstIdentityRequest = request.headers.authorization === undefined ? 'anonymous' : 'credentialed';
       // The first pinned identity response can outlive a background discovery sweep.
       await new Promise(resolve => setTimeout(resolve, 2_500));
+    }
+  });
+  backend.addHook('onResponse', async (request, reply) => {
+    if (reply.statusCode === 200 && request.headers.authorization === undefined
+      && new URL(request.url, 'http://localhost').pathname.endsWith('/GetServerInfo')) {
+      anonymousIdentityResponses++;
     }
   });
   const backendOrigin = await backend.listen({ host: '127.0.0.1', port: 0 });
@@ -98,13 +105,21 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
     primary.addHook('onRequest', async () => { observePreferred('http'); });
     primary.server.on('upgrade', () => { observePreferred('upgrade'); });
     expect(await primary.listen({ host: '127.0.0.1', port: Number(new URL(primaryOrigin).port) })).toBe(primaryOrigin);
+    const identityResponsesBeforeRestore = anonymousIdentityResponses;
     ingress = createLinkspanIngress(fixture.application, { server: primary.server, backendOrigin });
-    await expect.poll(async () => (await profiles())[0]?.origin, { timeout: 120_000 }).toBe(primaryOrigin).catch(async (cause: unknown) => {
+    try {
+      // The first probe follows the switch cooldown. Stability and authenticated adoption start afterward.
+      await expect.poll(() => anonymousIdentityResponses, { timeout: 90_000 }).toBeGreaterThan(identityResponsesBeforeRestore);
+      await expect.poll(async () => (await profiles())[0]?.origin, { timeout: 75_000 }).toBe(primaryOrigin);
+    } catch (cause) {
       throw new Error(`The original preferred entrance did not return: ${JSON.stringify({
-        elapsedMs: Date.now() - restoredAt, preferredActivity, profiles: await profiles(),
+        elapsedMs: Date.now() - restoredAt, preferredActivity, identityResponses: anonymousIdentityResponses - identityResponsesBeforeRestore,
+        profiles: await profiles(),
         entries: (await panel.allTextContents()).join('\n').slice(0, 5_000)
       })}`, { cause });
-    });
+    }
+    expect(await profiles()).toEqual([original]);
+    const restoredIdentityResponses = anonymousIdentityResponses - identityResponsesBeforeRestore;
     expect(fixture.application.store.listConnections()).toHaveLength(1);
     // An explicit remote preference is respected even with the other entrance online.
     if (!await panel.evaluate(element => (element as HTMLDetailsElement).open)) await panel.locator('summary').click();
@@ -129,7 +144,7 @@ mountedIt('prepares a second real Noise entrance, survives loss of the preferred
     await capture('impostor-rejected');
     expect(errors).toEqual([]);
     if (evidence) await writeFile(join(evidence, 'entrances-receipt.json'), JSON.stringify({ realNoiseListeners: 2, preferredOffline: true,
-      cachedBackup: true, stableReturn: true, explicitPreferenceSurvivesReload: true, copiedServerIdRejected: true, impostorRequests, impostorCredentials,
+      cachedBackup: true, stableReturn: true, restoredIdentityResponses, explicitPreferenceSurvivesReload: true, copiedServerIdRejected: true, impostorRequests, impostorCredentials,
       savedServers: 1, deviceAuthorizations: 1, pageErrors: errors }, null, 2));
   } catch (error) { await capture('failure'); throw error; }
   finally { await browser.close(); retire(); await ingress.close(); await primary.close(); await backend.close(); await impostorBackend.close(); await impostor.close(); await fixture.close(); await rm(root, { recursive: true, force: true }); }
