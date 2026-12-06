@@ -359,6 +359,50 @@ it("requests file edits by default only for an unstarted supported task, and let
   f.store.updateSession(second.taskId, { permissionMode: "ask" });
   await expect(f.request({ kind: "requestWriteAccess", taskId: second.taskId })).rejects.toMatchObject({ code: "TASK_BUSY" });
 });
+it("applies approved plugin write access after resuming the original stopped native task", async () => {
+  const f = await fixture({ edits: true });
+  const task = await f.request({ kind: "create", requestKey: "cold-edit-task", title: "Cold draft" }) as { taskId: string };
+  const original = f.store.getSession(task.taskId).descriptor.binding;
+  await f.host.closeIfActive(task.taskId);
+  const resume = vi.spyOn(f.adapter, "resumeSession");
+  const pending = f.request({ kind: "requestWriteAccess", taskId: task.taskId });
+  await vi.waitFor(() => expect(f.store.listInteractions({ sessionId: task.taskId, status: "open" })).toHaveLength(1));
+  expect(resume).not.toHaveBeenCalled();
+  const prompt = f.store.listInteractions({ sessionId: task.taskId, status: "open" })[0]!;
+  f.host.resolveInteraction(prompt.id, prompt.generation, { kind: "permission", decision: "allow_once" }, "approve-cold-edit");
+  await expect(pending).resolves.toMatchObject({ granted: true });
+  const resumed = f.store.getSession(task.taskId).descriptor;
+  expect(resume).toHaveBeenCalledExactlyOnceWith(original, expect.objectContaining({ sessionId: task.taskId }));
+  expect(resumed.binding.generation).toBeGreaterThan(original.generation);
+  expect(resumed.binding).toMatchObject({ opaqueRef: original.opaqueRef, nativeSessionId: original.nativeSessionId });
+  expect(resumed.permissionMode).toBe("acceptEdits");
+  expect(f.tasks.preferences(f.extensionId).config.permissionMode).toBe("acceptEdits");
+});
+
+it("retires an archived plugin task's write request and keeps other tasks eligible for approval", async () => {
+  const f = await fixture({ edits: true });
+  const first = await f.request({ kind: "create", requestKey: "archive-write-task", title: "Archived draft" }) as { taskId: string };
+  const refused = f.request({ kind: "requestWriteAccess", taskId: first.taskId });
+  await vi.waitFor(() => expect(f.store.listInteractions({ sessionId: first.taskId, status: "open" })).toHaveLength(1));
+  const firstPrompt = f.store.listInteractions({ sessionId: first.taskId, status: "open" })[0]!;
+  f.host.resolveInteraction(firstPrompt.id, firstPrompt.generation, { kind: "permission", decision: "deny_once" }, "deny-before-archive");
+  await expect(refused).resolves.toMatchObject({ granted: false });
+  expect(f.tasks.preferences(f.extensionId).writeRequests.map(request => request.taskId)).toEqual([first.taskId]);
+
+  await f.host.prepareSessionLifecycleClose(first.taskId, "archive");
+  f.store.updateSession(first.taskId, { archived: true });
+  expect(f.tasks.preferences(f.extensionId).writeRequests).toEqual([]);
+  await expect(f.request({ kind: "requestWriteAccess", taskId: first.taskId })).rejects.toMatchObject({ code: "TASK_NOT_FOUND" });
+  expect(f.store.listInteractions({ sessionId: first.taskId, status: "open" })).toEqual([]);
+
+  const second = await f.request({ kind: "create", requestKey: "other-write-task", title: "New draft" }) as { taskId: string };
+  const next = f.request({ kind: "requestWriteAccess", taskId: second.taskId });
+  await vi.waitFor(() => expect(f.store.listInteractions({ sessionId: second.taskId, status: "open" })).toHaveLength(1));
+  const secondPrompt = f.store.listInteractions({ sessionId: second.taskId, status: "open" })[0]!;
+  f.host.resolveInteraction(secondPrompt.id, secondPrompt.generation, { kind: "permission", decision: "allow_once" }, "approve-next-draft");
+  await expect(next).resolves.toMatchObject({ granted: true });
+});
+
 it("does not consume a task's automatic permission attempt while another host request is pending", async () => {
   const f = await fixture(), first = await f.request({ kind: "create", requestKey: "gate-first", title: "First" }) as { taskId: string }, second = await f.request({ kind: "create", requestKey: "gate-second", title: "Second" }) as { taskId: string };
   const request = f.request({ kind: "requestWriteAccess", taskId: first.taskId, mode: "auto" });
