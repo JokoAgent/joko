@@ -215,6 +215,23 @@ jobs:
               apps/desktop/native/remote-desktop/macos-caller.swift "$RUNNER_TEMP/joko-macos-input/main.swift" || exit 1
           done 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/input-typecheck.log"
 
+      - name: Verify the selected display requires its own approved privacy mask
+        id: macos-privacy-mask
+        run: |
+          fixture="$RUNNER_TEMP/joko-macos-privacy-mask"
+          xcrun --sdk macosx clang -fobjc-arc -fblocks \
+            -framework Foundation -framework AppKit -framework CoreGraphics -framework CoreImage \
+            -framework IOSurface -framework ImageIO -framework IOKit -framework ScreenCaptureKit \
+            -framework CoreMedia -framework CoreVideo scripts/ci/macos-privacy-mask-fixture.m -o "$fixture"
+          "$fixture" selected
+          printf '%s\n' 'Both approved masks were accepted when the selected display was completely covered.'
+          for scenario in secondary-only partial-selected; do
+            status=0
+            "$fixture" "$scenario" || status=$?
+            [ "$status" -eq 5 ]
+            printf '%s exited with status %s\n' "$scenario" "$status"
+          done
+
       - name: Compile and audit both macOS trackpad targets
         id: trackpad
         run: |
@@ -235,6 +252,7 @@ jobs:
             '- Native credential state and quota: ${{ steps.credential-state.outcome }}' \
             '- Menu bar helper Swift compilation, x64 and arm64 at macOS 14.0: ${{ steps.menu-bar.outcome }}' \
             '- Production input helper Swift typecheck, x64 and arm64 at macOS 11.0: ${{ steps.macos-input.outcome }}' \
+            '- Selected display coverage using synthetic native window metadata: ${{ steps.macos-privacy-mask.outcome }}' \
             '- Trackpad addon compilation and artifact audit, x64 and arm64: ${{ steps.trackpad.outcome }}' \
             '' \
             'Scope: existing Node test files outside the Vitest include patterns. Signing uses controlled fixtures; no real signing identity, notarization, simulator session, GUI, Accessibility/Input Monitoring/Screen Recording grant, or physical device was exercised.' \
