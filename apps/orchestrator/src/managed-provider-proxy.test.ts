@@ -40,7 +40,8 @@ async function fixture(
     accountId: string | undefined;
     fedramp: string | undefined;
   }[] = [];
-  let hold = false; let reject = false; let pending: ServerResponse | undefined; let closed = false;
+  let hold = false; let rejectionStatus: number | undefined; let pending: ServerResponse | undefined; let closed = false;
+  let beforeHeaders: Promise<void> | undefined;
   let fixtureResponseBody = "data: fixture\n\n";
   let fixtureResponseContentType = "text/event-stream";
   let nativeResponseBody = "data: native fixture\n\n";
@@ -53,10 +54,11 @@ async function fixture(
     forwardedProxyTokens.push(request.headers["x-joko-provider-proxy-token"] as string | undefined);
     forwardedFedrampHeaders.push(request.headers["x-openai-fedramp"] as string | undefined);
     forwardedClaudeKeys.push(request.headers["x-api-key"] as string | undefined);
+    if (beforeHeaders !== undefined) await beforeHeaders;
     if (typeof configuredPath === "string" && request.url !== configuredPath && request.url !== `${configuredPath.replace(/\/$/u, "")}/compact`) {
       response.writeHead(404); response.end(); return;
     }
-    if (reject) { response.writeHead(302, { location: "https://external.invalid/", "content-type": "text/plain" }); response.end("upstream-private-detail"); return; }
+    if (rejectionStatus !== undefined) { response.writeHead(rejectionStatus, { location: "https://external.invalid/", "content-type": "text/plain" }); response.end("upstream-private-detail"); return; }
     response.writeHead(200, { "content-type": fixtureResponseContentType });
     if (nativeResponses) {
       const index = received.length;
@@ -185,7 +187,8 @@ async function fixture(
     checkOwnerWith: (check: (owner: ManagedProviderRouteOwner) => void) => { checkOwner = check; },
     write, markProviderUnavailable, requestPath,
     token: port.environment[port.secretEnvironmentNames[0]!]!, toolOutcome: () => toolOutcome,
-    hold: () => { hold = true; }, reject: () => { reject = true; },
+    hold: () => { hold = true; }, reject: (status = 302) => { rejectionStatus = status; },
+    delayHeadersUntil: (gate: Promise<void>) => { beforeHeaders = gate; },
     respondWith: (body: string, contentType = "text/event-stream") => {
       fixtureResponseBody = body;
       fixtureResponseContentType = contentType;
@@ -677,6 +680,38 @@ describe("Managed Provider native proxy", () => {
       expect(f.receivedBodies[0]?.tools).toMatchObject([{ function: { name: "read_note" } }]);
       lease.release(); binding.dispose();
     } finally { await f.dispose(); }
+  });
+
+  it.each([200, 429])("rechecks the selected descendant credential before forwarding upstream headers (%s)", async status => {
+    const f = await fixture();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const child = f.port.listSmartRoutingCandidates!().find(candidate => candidate.model.modelId === "child-model")!;
+      const binding = await f.port.prepareSmartRouting!({ ...f.owner, nativeProviderId: "openai", rootProviderId: "openai",
+        rootModelId: "native-root", revision: "catalog",
+        routes: [{ providerId: child.providerId, modelId: child.model.modelId, revision: child.revision, native: false }] });
+      binding.bindRoot({ threadId: "root", providerId: "openai", modelId: "native-root" });
+      const lease = await binding.activate({ operationId: "smart-turn", signal: new AbortController().signal, assertCurrent: () => {} });
+      const endpoint = binding.baseUrl + "/responses";
+      const headers = { "content-type": "application/json", "x-joko-provider-proxy-token": f.token };
+      f.delayHeadersUntil(gate);
+      if (status !== 200) f.reject(status);
+      const pending = fetch(endpoint, { method: "POST", headers: { ...headers, "thread-id": "child",
+        "x-codex-parent-thread-id": "root", "x-openai-subagent": "collab_spawn" }, body: JSON.stringify({ model: "child-model" }) });
+      await vi.waitFor(() => expect(f.received).toHaveLength(1));
+      expect(f.received[0]?.model).toBe("child-model");
+      await f.credentials.replaceSecret("credential-0", "rotated-child-credential");
+      release();
+      const closed = await pending;
+      expect(closed.status).toBe(502);
+      expect(await closed.json()).toEqual({ error: { type: "api_error", message: "The managed Provider request could not be completed." } });
+      const root = await fetch(endpoint, { method: "POST", headers: { ...headers, "thread-id": "root", authorization: "Bearer native-test" },
+        body: JSON.stringify({ model: "native-root" }) });
+      expect(await root.text()).toBe("data: native fixture\n\n");
+      expect(f.nativeReceived).toHaveLength(1);
+      lease.release(); binding.dispose();
+    } finally { release(); await f.dispose(); }
   });
 
   it.each(["child-model", "model"])("retains the active smart response after %s is disabled and fences only new route admission", async modelId => {
