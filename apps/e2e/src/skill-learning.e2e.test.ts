@@ -925,15 +925,16 @@ describe("production Skill learning", () => {
       const restored = await fixture.pair("Recovered proposal reviewer");
       const listed = (await restored.clients.skill.listSkillLearningRuns({})).runs.find(run => run.runId === request.runId);
       const recovered = (await restored.clients.skill.getSkillLearningRun(request)).run!;
-      expect(recovered).toEqual(listed);
+      const { proposal: recoveredProposal, ...recoveredSummary } = recovered;
+      expect(listed).toEqual(recoveredSummary);
       expect(recovered.distillationSessionId).toBe(sessionId);
       expect(await readdir(staging)).not.toContain(orphan);
       if (condition === "interrupted revision") {
         expect(recovered.state).toBe(SkillLearningState.AWAITING_REVIEW);
-        expect(recovered.proposal).toEqual(initial.proposal);
+        expect(recoveredProposal).toEqual(initial.proposal);
       } else {
         expect(recovered.state).toBe(SkillLearningState.FAILED);
-        expect(recovered.proposal).toBeUndefined();
+        expect(recoveredProposal).toBeUndefined();
         expect(await readdir(staging)).not.toContain(request.runId);
       }
       await submit(restored.clients.operation, restored.connectionId, sendInputMutation(sessionId,
@@ -942,7 +943,9 @@ describe("production Skill learning", () => {
         value => value.run?.state === SkillLearningState.AWAITING_REVIEW
           && value.run.proposal?.files[0]?.content.includes("# Recovered revision") === true, "new proposal on original session", 45_000)).run!;
       expect(revised.distillationSessionId).toBe(sessionId);
-      expect((await restored.clients.skill.listSkillLearningRuns({})).runs).toContainEqual(revised);
+      const { proposal: revisedProposal, ...revisedSummary } = revised;
+      expect(revisedProposal?.files[0]?.content).toContain("# Recovered revision");
+      expect((await restored.clients.skill.listSkillLearningRuns({})).runs).toContainEqual(revisedSummary);
     }
   );
 });
