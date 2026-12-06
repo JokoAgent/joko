@@ -13439,6 +13439,16 @@ export function projectSnapshotEvent(
     return { rawSnapshot: raw, snapshot: projected, refresh: "batched" };
   }
 
+  const piMessage = event.pi?.payload;
+  if ((kind.case === "textDelta" || kind.case === "thinkingDelta" || kind.case === "messageCompleted")
+    && piMessage?.case === "messageLifecycle" && piMessage.value.role === "assistant"
+    && piMessage.value.nativeEntryId && piMessage.value.nativeEntryId === kind.value.messageId
+    && event.identity?.trace?.traceId === `native-history:${event.eventId}`) {
+    // The branch marker publishes these imported rows together. Applying them over the
+    // live answer would display the same turn under its stream and native entry IDs.
+    return { rawSnapshot: raw, snapshot: projected, refresh: "none" };
+  }
+
   if (!options?.skipTimeline && isTimelineEvent(kind.case) && !isVisionBridgeStatusEvent(event)) {
     raw = { ...raw, timeline: [...raw.timeline, event] };
     projected = { ...projected, timelineBySession: projectTimelineEvent(projected.timelineBySession, event, isLocalUserInput) };

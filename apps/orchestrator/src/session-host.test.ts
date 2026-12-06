@@ -15813,10 +15813,23 @@ describe("SessionHost", () => {
     await fixture.host.navigateTree(sessionId, { kind: "native_entry", entryId: "custom-message" }, false, undefined, undefined, { connection: fixture.connection, operationId: "native-navigation-3", protocol: { kind: "internal" } });
     expect(fixture.store.listEvents({ sessionId, limit: 100 })).toHaveLength(initial.length);
 
+    const restored = fakeHistoryEvent("branch-a", "message_assistant_text", { type: "text_delta", blockId: "branch-a", delta: "Branch A" });
+    adapter.history = { ...adapter.history, events: [...adapter.history.events, {
+      ...restored, metadata: { namespace: "pi.native_history", fields: { nativeHydration: true } }
+    }] };
+    const refreshLeaf = (operationId: string) => fixture.host.navigateTree(sessionId, { kind: "native_entry", entryId: "custom-message" },
+      false, undefined, undefined, { connection: fixture.connection, operationId, protocol: { kind: "internal" } });
+    await refreshLeaf("restore-native-projection");
+    const repaired = fixture.store.listEvents({ sessionId, limit: 100 });
+    expect(repaired.slice(initial.length).map(event => event.payload.type)).toEqual(["text_delta", "native_session_changed"]);
+    expect(repaired.at(-1)?.payload).toMatchObject({ leafId: "custom-message" });
+    await refreshLeaf("confirm-restored-projection");
+    expect(fixture.store.listEvents({ sessionId, limit: 100 })).toHaveLength(repaired.length);
+
     adapter.history = { ...adapter.history, activeEntryId: "branch-b" };
     await fixture.host.navigateTree(sessionId, { kind: "native_entry", entryId: "branch-b" }, false, undefined, undefined, { connection: fixture.connection, operationId: "native-navigation-4", protocol: { kind: "internal" } });
     const switched = fixture.store.listEvents({ sessionId, limit: 100 });
-    expect(switched).toHaveLength(initial.length + 1);
+    expect(switched).toHaveLength(repaired.length + 1);
     expect(switched.at(-1)?.payload).toMatchObject({ type: "native_session_changed", leafId: "branch-b" });
     expect(switched.some((event) => event.metadata?.fields["nativeEntryId"] === "branch-a")).toBe(true);
 
