@@ -20,7 +20,12 @@ vi.mock("react-native", async () => {
   const React = await import("react"); const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
   return { View: box, ScrollView: box, Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => createElement("span", { role: accessibilityRole }, children),
     ActivityIndicator: () => createElement("span", {}, "Loading"), StyleSheet: { create: (styles: unknown) => styles }, Linking: { openURL: native.openURL }, Alert: { alert: () => undefined },
-    Pressable: ({ children, accessibilityRole, accessibilityState, disabled, onPress }: { children?: ReactNode; accessibilityRole?: string; accessibilityState?: { checked?: boolean }; disabled?: boolean; onPress(): void }) => createElement("button", { role: accessibilityRole, "aria-checked": accessibilityState?.checked, disabled, onClick: onPress }, children),
+    Pressable: ({ children, accessibilityRole, accessibilityLabel, accessibilityState, disabled, onPress, onLongPress, style }: {
+      children?: ReactNode; accessibilityRole?: string; accessibilityLabel?: string; accessibilityState?: { checked?: boolean };
+      disabled?: boolean; onPress?(): void; onLongPress?(): void; style?: { minHeight?: number } | { minHeight?: number }[];
+    }) => createElement("button", { role: accessibilityRole, "aria-label": accessibilityLabel, "aria-checked": accessibilityState?.checked,
+      style: { minHeight: (Array.isArray(style) ? Object.assign({}, ...style) : style)?.minHeight },
+      disabled, onClick: onPress, onContextMenu: onLongPress }, children),
     TextInput: ({ value, onChangeText, onSelectionChange, editable, accessibilityLabel }: { value: string; onChangeText(value: string): void;
       onSelectionChange?(event: { nativeEvent: { selection: { start: number; end: number } } }): void; editable?: boolean; accessibilityLabel?: string }) =>
       createElement("input", { value, disabled: editable === false, "aria-label": accessibilityLabel, onChange: () => {},
@@ -133,6 +138,19 @@ it("keeps a quote and its exact addressee on the original native outbox request"
   const original = f.send.mock.calls[0]![0];
   expect(original).toMatchObject({ roomId: "room", text: "@Nova (Owner) yes", quoteId: "original", mentions: ["partner"] });
   await click("Retry"); expect(f.send.mock.calls[1]![0]).toEqual(original);
+});
+it("keeps the room author's long-press mention reachable with a 44-point target", async () => {
+  const f = fixture();
+  f.room.id = "mention-target-room";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "reply", sequence: 1n, kind: "message", authorId: "partner", authorName: "Nova", text: "Hello" }));
+  const { container } = await mount(f);
+  await click("Shared room");
+  const author = container.querySelector<HTMLButtonElement>('button[aria-label="@Nova"]')!;
+  expect(parseFloat(author.style.minHeight)).toBeGreaterThanOrEqual(44);
+  await act(async () => { author.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!.value).toBe("@Nova (Owner) ");
+  await click("Send");
+  expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
 it("keeps owner settings reachable and hides last-owner leave until transfer or dissolution", async () => {
   const f = fixture(); await mount(f); await click("Shared room"); await click("Group settings");
