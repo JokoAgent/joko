@@ -19172,14 +19172,20 @@ export class SessionHost {
   }
 
   /** Holds dispatch until the approved policy is committed or the original native policy is safe to use. */
-  async applyApprovedExtensionTaskWrite(sessionId: string, mode: "acceptEdits" | "auto", assertCurrent: () => void,
-    commit: (store: OperationalStore) => void): Promise<void> {
+  async applyApprovedExtensionTaskWrite(sessionId: string, mode: "acceptEdits" | "auto", assertCurrent: (binding?: NativeSessionBinding) => void,
+    commit: (store: OperationalStore, binding: NativeSessionBinding) => void): Promise<void> {
     await this.#withSessionRuntimeControlLock(sessionId, async () => {
       assertCurrent(); this.assertSessionLifecycleIdle(sessionId);
+      const source = this.#store.getSession(sessionId).descriptor.binding;
       this.#extensionPermissionUpdates.add(sessionId);
       try {
         const active = await this.activate(sessionId);
-        assertCurrent(); this.assertSessionLifecycleIdle(sessionId);
+        const resumed = this.#store.getSession(sessionId).descriptor.binding;
+        if (!samePolicyBinding(source, resumed) && (active.resumption?.sourceGeneration !== source.generation
+          || resumed.opaqueRef !== source.opaqueRef || resumed.nativeSessionId !== source.nativeSessionId)) {
+          throw new StoreError("The original plugin task's native Session changed before applying its approved permission.");
+        }
+        assertCurrent(resumed); this.assertSessionLifecycleIdle(sessionId);
         const backend = this.#store.getBackend(active.adapter.id).descriptor;
         const modes = backend.capabilities.get("permission.modes");
         if (backend.capabilities.get("permission.change")?.supported !== true || modes?.supported !== true || !modes.options?.includes(mode)) {
@@ -19196,11 +19202,11 @@ export class SessionHost {
           await active.adapter.setPermissionMode(mode, lease.context);
           currentBinding();
           const observed = await this.refreshNativeStateObservation(sessionId, active);
-          currentBinding(); assertCurrent();
+          currentBinding(); assertCurrent(binding);
           if (observed.permissionMode !== mode) throw new StoreError("The Backend did not confirm the approved permission mode.");
           if (!this.canEnterSessionArchive(sessionId, false, 1)) throw new StoreError("Wait for the task to be idle before changing write access.");
           this.persistRuntimeUsage(sessionId, observed.binding.generation, observed.usage, false, observed.providerId, observed.modelId);
-          this.#store.transaction(commit);
+          this.#store.transaction(store => commit(store, binding));
         } catch (error) {
           let durableMode: PermissionMode;
           try { durableMode = currentBinding().permissionMode; } catch { throw error; }

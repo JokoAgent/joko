@@ -9,7 +9,7 @@ import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
 import type { SessionHost } from "./session-host.js";
 import type { AppDefaultModelCoordinator } from "./app-default-model.js";
 import type { CollaborationGoalManager } from "./collaboration-goal-manager.js";
-import type { NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, TargetDescriptor } from "@joko/core";
+import type { NativeSessionBinding, NativeToolAuthorization, NativeToolAuthorizationDecision, NativeToolAuthorizationRequest, TargetDescriptor } from "@joko/core";
 import { classifyToolCall, evaluateOrderedPolicyRules, isInternalContinuation, policyObservationForToolCall, type PolicyContext, type PolicySnapshot } from "@joko/core";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 import { policySnapshotFor } from "./policy-settings.js";
@@ -73,9 +73,9 @@ function limit(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > 100) return failure("INVALID_REQUEST", "Limit must be between 1 and 100.");
   return Number(value);
 }
-function taskScope(session: StoredSession): string {
+function taskScope(session: StoredSession, binding = session.descriptor.binding): string {
   const task = session.descriptor;
-  return hash([task.targetId, task.worktree, task.binding, task.backendId, task.providerId, task.modelId, task.effort, task.fastMode, task.permissionMode, task.planMode, task.archived, task.deletedAt]);
+  return hash([task.targetId, task.worktree, binding, task.backendId, task.providerId, task.modelId, task.effort, task.fastMode, task.permissionMode, task.planMode, task.archived, task.deletedAt]);
 }
 const teamScope = (session: StoredSession): string => hash([session.descriptor.targetId, session.descriptor.worktree?.path]);
 const withinTeamRoot = (root: string, directory: string): boolean => {
@@ -416,7 +416,9 @@ export class ExtensionTasks {
     exact(request, ["type", "kind", "taskId", "mode"]); this.#assert(owner);
     const mode = request.mode === undefined ? "acceptEdits" : request.mode;
     if (mode !== "auto" && mode !== "acceptEdits") return failure("UNSUPPORTED_PERMISSION_MODE", "Only edit approval or Auto may be requested.");
-    const task = this.#own(owner, text(request.taskId)), initial = this.preferences(owner.extensionId), stamp = hash(initial.config);
+    const task = this.#own(owner, text(request.taskId));
+    if (task.descriptor.archived || task.descriptor.deletedAt !== undefined) failure("TASK_NOT_FOUND", "This plugin task no longer accepts permission changes.");
+    const initial = this.preferences(owner.extensionId), stamp = hash(initial.config);
     if (permissionAllowed(task.descriptor.permissionMode, initial.config.permissionMode) && !task.descriptor.planMode
       && (mode === "auto" ? task.descriptor.permissionMode === "auto" : ["acceptEdits", "auto"].includes(task.descriptor.permissionMode))) return { granted: true, task: this.#view(task) };
     const backend = this.options.store.getBackend(task.descriptor.backendId).descriptor;
@@ -424,13 +426,12 @@ export class ExtensionTasks {
     this.options.host.assertSessionLifecycleIdle(task.descriptor.id);
     if (mode === "acceptEdits" && this.options.store.countRuns({ sessionId: task.descriptor.id, includeCleared: true }) !== 0) failure("TASK_BUSY", "Only an unstarted task may request edit approval.");
     if (task.descriptor.planMode) failure("PERMISSION_DENIED", "Exit read-only planning before requesting plugin write access.");
-    const scope = taskScope(task);
     const key = hash([owner.installation, task.descriptor.id]);
     const previous = this.#writeAttempts.get(key);
     if (previous?.pending || previous && !explicit) return { granted: false, task: this.#view(task) };
     if ([...this.#writeAttempts.values()].some(value => value.pending)) failure("TASK_BUSY", "Another plugin permission request is already pending.");
-    const assertCurrent = () => {
-      if (taskScope(this.#own(owner, task.descriptor.id)) !== scope || hash(this.preferences(owner.extensionId).config) !== stamp
+    const assertCurrent = (binding: NativeSessionBinding = task.descriptor.binding) => {
+      if (taskScope(this.#own(owner, task.descriptor.id)) !== taskScope(task, binding) || hash(this.preferences(owner.extensionId).config) !== stamp
         || this.options.store.getBackend(backend.id).descriptor.instanceGeneration !== backend.instanceGeneration) {
         failure("STALE_REVISION", "Task configuration or plugin permission preferences changed.");
       }
@@ -441,8 +442,8 @@ export class ExtensionTasks {
     try { await this.options.host.authorizeExtensionTaskWrite(task.descriptor.id, owner.signal, assertCurrent, mode); }
     catch { this.#assert(owner); return { granted: false, task: this.#view(this.#own(owner, task.descriptor.id)) }; }
     assertCurrent();
-    await this.options.host.applyApprovedExtensionTaskWrite(task.descriptor.id, mode, assertCurrent, store => {
-      assertCurrent(); const current = this.#own(owner, task.descriptor.id);
+    await this.options.host.applyApprovedExtensionTaskWrite(task.descriptor.id, mode, assertCurrent, (store, binding) => {
+      assertCurrent(binding); const current = this.#own(owner, task.descriptor.id);
       if (current.descriptor.planMode) failure("PERMISSION_DENIED", "Plan mode changed during plugin permission approval.");
       store.updateSession(task.descriptor.id, { permissionMode: mode });
       store.setSetting("service", PREFS, owner.extensionId, { ...initial.config, permissionMode: mode === "auto" || initial.config.permissionMode === "ask" ? mode : initial.config.permissionMode });
