@@ -280,9 +280,10 @@ export class PartnerSkillsManager {
     const slot = skillInstallSlotMutationKey({ backendId, targetId: scope.owner.homeTargetId, scope: "project", parentKey: ".agents/skills", name: item?.slug ?? input.slug });
     const mutationLease = this.mutations.acquire([slot, ...(item ? [skillResourceMutationKey(item.resource.id)] : [])]);
     if (!mutationLease) return fail("Skill is being changed. Refresh before saving.", Code.Aborted);
-    const draft = await mkdtemp(join(tmpdir(), "joko-personal-skill-"));
+    let draft: string | undefined;
     let prepared: PreparedPiResourceMutation<unknown> | undefined;
     try {
+      draft = await mkdtemp(join(tmpdir(), "joko-personal-skill-"));
       let entryName = item?.slug ?? input.slug;
       if (item) {
         const lease = await this.resources.acquireSkillContent({ resourceId: item.resource.id, expectedResourceVersion: item.resource.versionNumber });
@@ -313,7 +314,10 @@ export class PartnerSkillsManager {
         created: item === undefined, effective: !input.deferRefresh && this.requestRefresh?.(scope.owner.canonicalSessionId) ? "next-turn" as const : "next-session" as const };
     } finally {
       try { if (prepared) await this.resources.discardPreparedMutation(prepared); }
-      finally { await rm(draft, { recursive: true, force: true }); mutationLease.release(); }
+      finally {
+        try { await this.#cleanWorkingDirectory(draft); }
+        finally { mutationLease.release(); }
+      }
     }
   }
   async update(request: contract.UpdatePartnerSkillRequest, signal?: AbortSignal, assertCaller?: () => void) {
@@ -333,9 +337,10 @@ export class PartnerSkillsManager {
     if (detail(item, file, scope.owner.readOnly).readOnly) return fail("This skill is read-only.");
     const mutationLease = this.mutations.acquire([skillResourceMutationKey(item.resource.id)]);
     if (!mutationLease) return fail("Skill is being changed.", Code.Aborted);
-    const recovery = await mkdtemp(join(tmpdir(), "joko-skill-recovery-"));
+    let recovery: string | undefined;
     let prepared: PreparedPiResourceMutation<PiResourceDescriptor> | undefined;
     try {
+      recovery = await mkdtemp(join(tmpdir(), "joko-skill-recovery-"));
       prepared = await this.resources.prepareRemoveSkillContent({ resourceId: item.resource.id, expectedResourceVersion: item.resource.versionNumber,
         expectedObservedRevision: item.resource.discoveredRevision, recoveryDestination: recovery });
       scope.assertCurrent(); mutationLease.assertActive();
@@ -346,7 +351,21 @@ export class PartnerSkillsManager {
       return { owner: scope.owner, skillId: item.resource.id };
     } finally {
       try { if (prepared) await this.resources.discardPreparedMutation(prepared); }
-      finally { await rm(recovery, { recursive: true, force: true }); mutationLease.release(); }
+      finally {
+        try { await this.#cleanWorkingDirectory(recovery); }
+        finally { mutationLease.release(); }
+      }
+    }
+  }
+
+  async #cleanWorkingDirectory(directory: string | undefined): Promise<void> {
+    if (directory === undefined) return;
+    try { await rm(directory, { recursive: true, force: true, maxRetries: 3 }); }
+    catch {
+      try {
+        this.store.appendDiagnostic({ severity: "warning", component: "partner-skills", code: "PARTNER_SKILL_WORKING_DIRECTORY_CLEANUP",
+          message: "A private Skill working directory could not be retired.", details: {} });
+      } catch { /* Reporting cleanup must preserve the original operation outcome. */ }
     }
   }
   caller(context: BridgeToolCallContext, signal?: AbortSignal) {
