@@ -16,6 +16,8 @@ const startupDiagnosticsOnly = process.argv.length === 3 && process.argv[2] === 
 const sdkRuntime = process.env.JOKO_IOS_SDK_RUNTIME ?? 'relay';
 if (!['relay', 'iroh-native', 'http-connect-native'].includes(sdkRuntime)) throw new Error('Unknown selected Mobile UI-test runtime.');
 const verifyWorkspacePdf = !startupDiagnosticsOnly && sdkRuntime === "relay" && process.env.JOKO_IOS_WORKSPACE_PDF === "1";
+const verifyNarrowPartnerDirectory = process.env.JOKO_IOS_NARROW_DIRECTORY === "1";
+if (verifyNarrowPartnerDirectory && !verifyWorkspacePdf) throw new Error("The narrow Partner directory check requires the paired relay app.");
 const abort = new AbortController();
 const observationStartedAt = Date.now();
 // Cold boot, two app observations and XCTest share this deadline. The relay
@@ -593,7 +595,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"] : [])];
+    ...(verifyWorkspacePdf ? ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"] : []),
+    ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : [])];
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
@@ -610,7 +613,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         : workspacePdf?.pairingCode ? { code: workspacePdf.pairingCode } : undefined;
       if (!value) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      response.end(JSON.stringify(value)); return;
+      response.end(JSON.stringify(request.url === "/ci-pdf-fixture" && verifyNarrowPartnerDirectory
+        ? { ...value, narrowPartnerDirectory: "1" } : value)); return;
     }
     if (request.method === "GET" && request.url === "/ci-probe-status") {
       response.writeHead(200, { "content-type": "application/json" });
@@ -827,8 +831,10 @@ async function startOwnedSimulator(applicationIdentity) {
   const devices = JSON.parse(await command("xcrun", ["simctl", "list", "devices", "available", "--json"],
     { startupLabel: "list-available-devices" })).devices[runtime.identifier] ?? [];
   const template = devices.find(device => device.name.startsWith("iPhone"));
-  const type = types.find(type => type.identifier === template?.deviceTypeIdentifier || type.name === template?.name)
-    ?? types.find(type => type.name === "iPhone 16") ?? types.find(type => type.name === "iPhone 15");
+  const type = verifyNarrowPartnerDirectory
+    ? types.find(type => type.identifier === "com.apple.CoreSimulator.SimDeviceType.iPhone-16e")
+    : types.find(type => type.identifier === template?.deviceTypeIdentifier || type.name === template?.name)
+      ?? types.find(type => type.name === "iPhone 16") ?? types.find(type => type.name === "iPhone 15");
   if (!type) throw new Error("No compatible iPhone Simulator device type is available.");
   deviceName = `joko-ci-${process.env.GITHUB_RUN_ID ?? "runtime"}-${randomUUID().slice(0, 8)}`;
   const created = await command("xcrun", ["simctl", "create", deviceName, type.identifier, runtime.identifier],
