@@ -5,9 +5,16 @@
  */
 import { isSensitiveCredentialPath } from './hosted-agent-credential-paths.js';
 import { shellCommandReadsCredentials } from './hosted-agent-credential-command.js';
+import { execFileSync } from 'node:child_process';
+import { rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitReads, textSpellsOutSecret } from './hosted-agent-credentials.js';
+import { GitCredentialHistory } from './hosted-agent-git-credentials.js';
+import { parseShellInputRedirections } from './hosted-agent-shell-input-redirections.js';
+import { mkdtemp } from './test-paths.js';
 
 beforeEach(() => vi.stubEnv('RIPGREP_CONFIG_PATH', undefined));
 afterEach(() => vi.unstubAllEnvs());
@@ -63,6 +70,16 @@ describe('isShareCredentialPath', () => {
 
 describe('isShareCredentialCommand', () => {
   const roots = ['/repo'];
+
+  it('keeps quoted documentation input scoped to its exact descriptor and ignores an output destination', () => {
+    const command = "cat 0< 'docs/release notes.md' > 'reports/summary.txt'";
+    const redirections = parseShellInputRedirections(command, true);
+    expect(redirections.command.trim()).toBe('cat');
+    expect(redirections.targets).toEqual(['docs/release notes.md']);
+    expect(redirections.targetMayExpand).toEqual([false]);
+    expect(redirections.hasUnresolvedTarget).toBe(false);
+    expect(parseShellInputRedirections("printf '%s' '<draft>'", true).targets).toEqual([]);
+  });
 
   it('holds commands that read or print credentials', () => {
     for (const command of ['cat ~/.ssh/id_rsa', 'cat .env', 'echo $OPENAI_API_KEY', 'cat ~/.claude/.credentials.json']) {
@@ -168,6 +185,30 @@ describe('shareCredentialGitReads', () => {
     expect(shareCredentialGitReads('git diff && cat .env', roots, { cwd: '/repo' })).toBeNull();
     expect(shareCredentialGitReads('git show HEAD:.env', roots, { cwd: '/repo' })).toBeNull();
     expect(shareCredentialGitReads('pnpm test', roots, { cwd: '/repo' })).toBeNull();
+  });
+
+  it.runIf(process.platform === 'linux')('permits a scoped documentation history read and preserves review for rename traversal', { timeout: 15_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'joko-git-read-review-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+    const commit = (title: string) => git('-c', 'user.name=Joko fixture', '-c', 'user.email=joko@example.invalid',
+      '-c', 'commit.gpgsign=false', 'commit', '-qm', title);
+    try {
+      git('init', '-q', '-b', 'main');
+      await writeFile(join(root, 'notes.md'), 'Public project documentation.\n');
+      git('add', '--', 'notes.md');
+      commit('Add documentation');
+      git('mv', 'notes.md', 'guide.md');
+      commit('Rename documentation');
+
+      const history = new GitCredentialHistory({ waitMs: 5_000 });
+      const prove = async (command: string) => {
+        const reads = shareCredentialGitReads(command, [root], { cwd: root });
+        expect(reads).toHaveLength(1);
+        return history.provesSafe(command, reads!);
+      };
+      await expect(prove('git log -p -- guide.md')).resolves.toBe(true);
+      await expect(prove('git log --follow -p -- guide.md')).resolves.toBe(false);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it('hands over git commands that print the git config, but not ones that print saved logins', () => {
