@@ -21,8 +21,10 @@ it("keeps live activity independent from task scope, offline caches and optimist
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { capabilities: ["native.taskStatus"], window: {} } });
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: origin === first.origin ? first.serverId : second.serverId, displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false }));
   const preferences = { ...DEFAULT_UI_PREFERENCES, machineSelection: [first.id] };
-  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, second], listMachineCaches: async () => [], readPreferences: async () => preferences,
-    readAuthKey: async () => "fixture-auth", saveMachineCache: async () => undefined, deleteProfile: async () => undefined,
+  let savedSecond = second;
+  const deleteProfile = vi.fn(async () => undefined);
+  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [first, savedSecond], listMachineCaches: async () => [], readPreferences: async () => preferences,
+    readAuthKey: async () => "fixture-auth", saveMachineCache: async () => undefined, deleteProfile,
     withConnectionEntryLock: async <T,>(_profileId: string, action: () => Promise<T>): Promise<T> => action(),
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (update: (value: typeof preferences) => typeof preferences) => update(preferences)
@@ -68,7 +70,13 @@ it("keeps live activity independent from task scope, offline caches and optimist
   await act(async () => original.onLiveSnapshot?.(snapshot));
   expect(app!.state.nativeTaskStatusLiveSources![0]!.epoch).toBeGreaterThan(firstEpoch);
   expect(app!.nativeTaskStatusCompletionSource!(route)).toBeUndefined();
+  savedSecond = { ...second, deviceId: "rebound" };
+  await act(async () => { await expect(app!.forgetProfile(second.id)).rejects.toThrow("saved connection has changed"); });
+  expect(deleteProfile).not.toHaveBeenCalled();
+  expect(app!.state.profiles).toContainEqual(second);
+  savedSecond = second;
   await act(async () => app!.forgetProfile(second.id));
+  expect(deleteProfile).toHaveBeenCalledExactlyOnceWith(second);
   await act(async () => original.onLiveSnapshot?.(snapshot));
   expect(app!.state.nativeTaskStatusLiveSources).toEqual([]);
 });

@@ -18,6 +18,7 @@ import { DeviceAuthorizationReceiver, parseDeviceInvitation, bindDeviceInvitatio
 import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentityTimeoutMs, isEndpointTrustError, rememberEndpointTrust, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransportKind, trustedEndpointTransport } from "@joko/connection-transport";
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
 import { nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "./native-task-status-projection.js";
+import { assertSavedConnectionOwner } from "./connection-owner.js";
 import type { NativeTaskStatusCompletionSource } from "./native-task-status-completion.js";
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
@@ -2057,25 +2058,31 @@ export function useAppController(): AppController {
   }, [beginConnectionLeave, disconnectNow]);
   const disconnect = useCallback(async (): Promise<void> => { await disconnectProfile(); }, [disconnectProfile]);
 
-  const removeProfile = useCallback(async (profileId: string, leaveConfirmed = false): Promise<void> => {
+  const removeProfile = useCallback(async (profile: ConnectionProfile, leaveConfirmed = false): Promise<void> => {
+    const profileId = profile.id;
+    assertSavedConnectionOwner(profile, profilesRef.current.find(candidate => candidate.id === profileId));
     if (activeProfileRef.current?.id === profileId) {
       if (leaveConfirmed) await disconnectNow();
       else if (!await disconnectProfile()) return;
     }
-    partnerDirectoryRef.current?.invalidate(profileId);
-    if (automaticConnectionTargetMatchesProfile(preferencesRef.current.automaticConnectionTarget, profileId, state.profiles)) {
-      automaticPreferenceIntentRef.current += 1;
-      await updatePreferences({ automaticConnectionTarget: undefined });
-    }
-    const machineSelection = preferencesRef.current.machineSelection;
-    if (machineSelection !== "all" && machineSelection.includes(profileId)) {
-      await updatePreferences({ machineSelection: machineSelection.filter((candidate) => candidate !== profileId) });
-    }
     const local = requireLocal(localRef.current);
     forgottenProfilesRef.current.add(profileId);
     entryAttemptRef.current?.abort();
-    try { await local.withConnectionEntryLock(profileId, () => local.deleteProfile(profileId)); }
-    catch (error) { forgottenProfilesRef.current.delete(profileId); throw error; }
+    try {
+      await local.withConnectionEntryLock(profileId, async () => {
+        assertSavedConnectionOwner(profile, (await local.listProfiles()).find(candidate => candidate.id === profileId));
+        partnerDirectoryRef.current?.invalidate(profileId);
+        if (automaticConnectionTargetMatchesProfile(preferencesRef.current.automaticConnectionTarget, profileId, state.profiles)) {
+          automaticPreferenceIntentRef.current += 1;
+          await updatePreferences({ automaticConnectionTarget: undefined });
+        }
+        const machineSelection = preferencesRef.current.machineSelection;
+        if (machineSelection !== "all" && machineSelection.includes(profileId)) {
+          await updatePreferences({ machineSelection: machineSelection.filter((candidate) => candidate !== profileId) });
+        }
+        await local.deleteProfile(profile);
+      });
+    } catch (error) { forgottenProfilesRef.current.delete(profileId); throw error; }
     profilesRef.current = profilesRef.current.filter(profile => profile.id !== profileId);
     setState((current) => {
       const machinePresenceByProfile = { ...current.machinePresenceByProfile };
@@ -2094,7 +2101,7 @@ export function useAppController(): AppController {
     if (profile?.managedLocal === true) {
       throw new Error("Use Log out to remove the Desktop-managed local connection.");
     }
-    await removeProfile(profileId);
+    if (profile) await removeProfile(profile);
   }, [removeProfile, state.profiles]);
 
   const logoutProfile = useCallback(async (profileId: string): Promise<void> => {
@@ -2117,7 +2124,7 @@ export function useAppController(): AppController {
         if (status.state !== "disabled") throw new Error("Desktop did not complete local Joko logout.");
         setState((current) => ({ ...current, managedOrchestratorStatus: status }));
       },
-      deleteProfile: () => removeProfile(profileId, true)
+      deleteProfile: () => removeProfile(profile, true)
     });
     } finally { leave?.finish(); }
   }, [beginConnectionLeave, removeProfile, state.profiles]);
