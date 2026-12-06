@@ -127,7 +127,7 @@ export class RemoteHostRegistry {
   readonly #listeners = new Map<string, Set<RemoteHostRegistryListener>>();
   readonly #refreshes = new Map<string, Promise<RemoteHostRecord[]>>();
   #autoConnectFlight: Promise<void> | undefined;
-  #closed = false;
+  #closing: Promise<void> | undefined;
 
   constructor(options: RemoteHostRegistryOptions) {
     this.#store = options.store;
@@ -437,6 +437,7 @@ export class RemoteHostRegistry {
       throw new RemoteSshError("EXECUTION_UNAVAILABLE", "Remote Host command execution is unavailable.", false);
     }
     // A successful delayed handshake cannot renew the product caller's grant.
+    this.assertOpen();
     assertCallerCurrent();
     const result = await managed.controller.execute(managed.scope, options);
     assertCallerCurrent();
@@ -555,26 +556,28 @@ export class RemoteHostRegistry {
     return host;
   }
 
-  async close(): Promise<void> {
-    if (this.#closed) return;
+  close(): Promise<void> {
+    return this.#closing ??= Promise.resolve().then(() => this.closeControllers());
+  }
+
+  private async closeControllers(): Promise<void> {
     const reconnects = this.#reconnects;
     this.#reconnects = undefined;
     for (const recovery of reconnects?.values() ?? []) recovery.abort();
     const autoConnectFlight = this.#autoConnectFlight;
     const controllers = [...this.#controllers.values()];
-    for (const managed of controllers) {
+    this.#controllers.clear();
+    await Promise.all(controllers.map(async managed => {
       try {
         await managed.controller.disconnect(managed.scope);
       } catch {
         // Closing a connector cannot disclose its error or prevent other hosts from closing.
       }
       managed.unsubscribe();
-    }
+    }));
     if (autoConnectFlight !== undefined) await autoConnectFlight;
-    this.#controllers.clear();
     this.#trustReviews.clear();
     this.#listeners.clear();
-    this.#closed = true;
   }
 
   private reconcileStartup(): void {
@@ -804,7 +807,7 @@ export class RemoteHostRegistry {
   }
 
   private persistSnapshot(snapshot: RemoteSshSnapshot): RemoteHostRecord {
-    let current = this.get(snapshot.host.targetId, snapshot.host.id);
+    let current = this.#store.getRemoteHost(this.#ownerId, snapshot.host.targetId, snapshot.host.id);
     const changedAt = Math.max(current.status.changedAt, snapshot.statusChangedAt);
     const route = statusCatchUpRoute(current.status.state, snapshot.status);
     for (const state of route) {
@@ -897,7 +900,7 @@ export class RemoteHostRegistry {
   }
 
   private assertOpen(): void {
-    if (this.#closed) throw new StoreError("Remote Host registry is closed.");
+    if (this.#closing !== undefined) throw new StoreError("Remote Host registry is closed.");
   }
 }
 
