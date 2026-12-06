@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { waitFor } from "./fixture.js";
+import { pairMountedNode, waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -40,18 +40,11 @@ mountedIt.each(["stop-button", "delayed-escape"] as const)(
         backendId: "pi", targetId: "workspace-real-pi", displayName: "Stop the original Pi retry", providerId: REAL_PI_PROVIDER_ID,
         modelId: REAL_PI_MODEL_ID, effortId: "off"
       })));
-      const browserName = "Pi retry browser";
-      const { challenge } = await system.anonymous.connection.beginPairing({ deviceDisplayName: browserName });
-      if (challenge === undefined) throw new Error("The original browser pairing challenge was missing.");
       browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
       page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
-      await page.goto(`${system.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
-      await page.locator(".connection-tabs > button").nth(2).click();
-      await page.locator("details.device-authorization__manual > summary").click();
-      await page.getByLabel("Joko node address").fill(system.baseUrl);
-      await page.getByLabel("Pairing code").fill(system.pairingCode(challenge.challengeId));
-      await page.getByLabel("Device name").fill(browserName);
-      await page.locator("form.pair-form button[type=submit]").click();
+      const document = await page.goto(`${system.baseUrl}/#/tasks/${encodeURIComponent(sessionId)}`, { waitUntil: "domcontentloaded" });
+      expect(document?.status()).toBe(200);
+      await pairMountedNode(page, system, "Pi retry browser");
       const pane = page.locator(`.session-pane[data-input-session-id='${sessionId}']`);
       await pane.waitFor({ state: "visible", timeout: 30_000 });
 
