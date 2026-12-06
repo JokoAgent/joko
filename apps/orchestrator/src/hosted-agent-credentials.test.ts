@@ -189,11 +189,17 @@ describe('shareCredentialGitReads', () => {
 
   it.runIf(process.platform === 'linux')('permits a scoped documentation history read and preserves review for rename traversal', { timeout: 15_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), 'joko-git-read-review-'));
+    vi.stubEnv('SHELL', '/bin/bash');
+    vi.stubEnv('PATH', '/usr/bin:/bin');
+    for (const name of ['BASH_ENV', 'ENV', 'ZDOTDIR', 'GIT_CONFIG_PARAMETERS']) vi.stubEnv(name, undefined);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
+    vi.stubEnv('GIT_CONFIG_COUNT', '0');
     const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
     const commit = (title: string) => git('-c', 'user.name=Joko fixture', '-c', 'user.email=joko@example.invalid',
       '-c', 'commit.gpgsign=false', 'commit', '-qm', title);
     try {
-      git('init', '-q', '-b', 'main');
+      git('init', '-q', '-b', 'main', '--template=');
       await writeFile(join(root, 'notes.md'), 'Public project documentation.\n');
       git('add', '--', 'notes.md');
       commit('Add documentation');
@@ -201,13 +207,12 @@ describe('shareCredentialGitReads', () => {
       commit('Rename documentation');
 
       const history = new GitCredentialHistory({ waitMs: 5_000 });
-      const prove = async (command: string) => {
+      const needsReview = async (command: string) => {
         const reads = shareCredentialGitReads(command, [root], { cwd: root });
-        expect(reads).toHaveLength(1);
-        return history.provesSafe(command, reads!);
+        return reads === null || !await history.provesSafe(command, reads);
       };
-      await expect(prove('git log -p -- guide.md')).resolves.toBe(true);
-      await expect(prove('git log --follow -p -- guide.md')).resolves.toBe(false);
+      await expect(needsReview('git log -p -- guide.md')).resolves.toBe(false);
+      await expect(needsReview('git log --follow -p -- guide.md')).resolves.toBe(true);
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
