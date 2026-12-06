@@ -13,4 +13,13 @@ android {
     versionName project.version.toString()
     minSdkVersion 24
   }
+  testOptions {
+    unitTests.all {
+      testLogging {
+        events 'passed', 'failed'
+      }
+    }
+  }
 }
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
