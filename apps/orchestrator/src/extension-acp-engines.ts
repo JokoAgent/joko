@@ -54,6 +54,9 @@ export class ExtensionAcpEngines {
   private work: Promise<void> = Promise.resolve();
   private closed = false;
   private readonly recoveryFailures = new Set<string>();
+  private readonly failedLaunchCleanups = new Set<() => Promise<void>>();
+  private launchCleanupFlight?: Promise<void>;
+  private launchCleanupTimer?: NodeJS.Timeout;
 
   constructor(private readonly options: ExtensionAcpEngineOptions) {
     this.stopAuthorityListener = options.catalog.onAuthorityChanged(() => {
@@ -100,11 +103,37 @@ export class ExtensionAcpEngines {
 
   async close(): Promise<void> {
     this.closed = true;
+    clearTimeout(this.launchCleanupTimer);
+    this.launchCleanupTimer = undefined;
     this.stopAuthorityListener();
     this.fenceLostApprovals();
     await this.work.catch(() => undefined);
     const results = await Promise.allSettled([...this.slots.values()].flatMap(slot => [slot.adapter?.dispose(), slot.accounts?.close(), ...[...slot.hostedAdapters].map(adapter => adapter.dispose())]));
+    await this.launchCleanupFlight;
+    await this.retryFailedLaunchCleanups();
     if (results.some(result => result.status === "rejected")) throw new Error("A plugin task engine has not confirmed exit.");
+    if (this.failedLaunchCleanups.size > 0) throw new Error("A plugin task engine still has launch resources to release.");
+  }
+
+  private scheduleLaunchCleanup(): void {
+    if (this.closed || this.failedLaunchCleanups.size === 0 || this.launchCleanupTimer !== undefined) return;
+    this.launchCleanupTimer = setTimeout(() => {
+      this.launchCleanupTimer = undefined;
+      void this.retryFailedLaunchCleanups();
+    }, 1_000).unref();
+  }
+
+  private retryFailedLaunchCleanups(): Promise<void> {
+    if (this.launchCleanupFlight !== undefined) return this.launchCleanupFlight;
+    if (this.failedLaunchCleanups.size === 0) return Promise.resolve();
+    this.launchCleanupFlight = Promise.allSettled([...this.failedLaunchCleanups].map(async cleanup => {
+      await cleanup();
+      this.failedLaunchCleanups.delete(cleanup);
+    })).then(() => {}).finally(() => {
+      this.launchCleanupFlight = undefined;
+      this.scheduleLaunchCleanup();
+    });
+    return this.launchCleanupFlight;
   }
 
   private fenceLostApprovals(): void {
@@ -401,7 +430,12 @@ export class ExtensionAcpEngines {
       });
       return { transport, assertCurrent: () => { authorize(); this.assertResourceTarget(this.options.resources.get(resourceId), context); }, release };
     } catch (error) {
-      await release();
+      try { await release(); }
+      catch {
+        // The adapter never received a process owner, so retain this cleanup here.
+        this.failedLaunchCleanups.add(release);
+        this.scheduleLaunchCleanup();
+      }
       throw error;
     }
   }

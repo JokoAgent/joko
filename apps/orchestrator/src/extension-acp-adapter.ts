@@ -531,14 +531,22 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       if (account && nativeId === undefined && (beforeSession || refusedStart)) {
         try { cleared = account.clearRefusedStart(); } catch { /* Preserve the original launch failure. */ }
       }
-      if (owner !== undefined) await this.release(owner, true);
+      const nativeRejection = error instanceof RpcRemoteFault && ["session/new", "session/load", "session/resume"].includes(error.requestMethod ?? "");
+      const outcomeUnknown = (nativeRequestSent && !nativeRejection) || (error instanceof TransportFault && error.stateMayHaveChanged);
+      let cleanupFailure: ErrorOptions | undefined;
+      if (owner !== undefined) {
+        try { await this.release(owner, true); }
+        catch (cause) {
+          if (!outcomeUnknown) throw cause;
+          cleanupFailure = { cause };
+        }
+      }
       if (refusal && refusedStart && account && cleared) {
         throw new RefusedAccountStart(account.id, refusal.kind);
       }
       if (error instanceof EngineAccountUnavailable) throw error;
-      const nativeRejection = error instanceof RpcRemoteFault && ["session/new", "session/load", "session/resume"].includes(error.requestMethod ?? "");
-      if (nativeRequestSent && !nativeRejection || error instanceof TransportFault && error.stateMayHaveChanged) {
-        throw acpError("ACP_SESSION_OUTCOME_UNKNOWN", "The engine did not confirm the requested session.", true);
+      if (outcomeUnknown) {
+        throw acpError("ACP_SESSION_OUTCOME_UNKNOWN", "The engine did not confirm the requested session.", true, cleanupFailure);
       }
       if (error instanceof JokoError) throw error;
       throw acpError("ACP_SESSION_UNAVAILABLE", "The task engine could not open the requested session.");
@@ -1017,7 +1025,7 @@ function displayAcpToolContent(value: readonly unknown[] | null): string {
   return parts.join("\n");
 }
 
-function acpError(code: string, message: string, stateMayHaveChanged = false): JokoError {
+function acpError(code: string, message: string, stateMayHaveChanged = false, options?: ErrorOptions): JokoError {
   return new JokoError({ code, message, phase: "runtime", retryable: false, stateMayHaveChanged,
-    recovery: "Check the approved plugin and reopen the affected task." });
+    recovery: "Check the approved plugin and reopen the affected task." }, options);
 }
