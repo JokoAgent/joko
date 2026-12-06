@@ -334,7 +334,7 @@ jobs:
       - name: Verify remote Pi mirror limits and local publication
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-pi-process.test.ts -t 'shares the existing Pi mirror|removes just its private temporary file when Pi|routes a Win32 Device-peer Pi broker|routes explicit termination to the broker-owned child identity' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-mirror.log"
       - name: Verify account discovery, native request compatibility and scoped configuration snapshots
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

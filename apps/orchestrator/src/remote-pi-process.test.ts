@@ -219,7 +219,7 @@ describe("RemotePiProcessFactory", () => {
     }
     expect(files.text(files.paths.join(receipt.remoteSessionsRoot, "native.jsonl"))).toBe(testNativeSession());
   });
-  it("routes a Win32 Device-peer Pi broker through the reserved Node locator with native target paths", async () => {
+  it.each(["ready", "handshake disconnected"] as const)("routes a Win32 Device-peer Pi broker through the reserved Node locator with native target paths (%s)", async state => {
     const fixture = await mkdtemp(join(tmpdir(), "joko-remote-pi-peer-win32-"));
     temporaryDirectories.push(fixture);
     const runtime = join(fixture, "runtime");
@@ -271,7 +271,10 @@ describe("RemotePiProcessFactory", () => {
       }
     });
     const recoveryIdentity = testRecoveryIdentity("peer-session", "target-peer", binding);
-    const mapped = await factory.create({
+    if (state === "handshake disconnected") {
+      remoteProcess.stdin.once("data", () => remoteProcess.emit("error", new Error("Device stream closed")));
+    }
+    const opening = factory.create({
       command: process.execPath,
       args: [cli],
       cwd: binding.workspaceRoot,
@@ -286,7 +289,13 @@ describe("RemotePiProcessFactory", () => {
       },
       remoteWorkspace: binding
     });
-
+    if (state === "handshake disconnected") {
+      await expect(opening).rejects.toThrow("Remote Pi authority handshake transport failed");
+      expect(remoteProcess.signals).toEqual(["SIGKILL"]);
+      expect(requests).toHaveLength(1);
+      return;
+    }
+    const mapped = await opening;
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       executable: DEVICE_PEER_RUNTIME_EXECUTABLES.node,
@@ -1489,7 +1498,7 @@ describe("RemotePiProcessFactory", () => {
     await secondTerminal;
   });
 
-  it("routes explicit termination to the broker-owned child identity", async () => {
+  it.each(["acknowledged", "control stream failed"] as const)("routes explicit termination to the broker-owned child identity (%s)", async result => {
     const fixture = await mkdtemp(join(tmpdir(), "joko-remote-pi-kill-"));
     temporaryDirectories.push(fixture);
     const runtime = join(fixture, "runtime");
@@ -1504,7 +1513,10 @@ describe("RemotePiProcessFactory", () => {
     await files.mkdir("/workspace", { recursive: true });
     await files.mkdir("/home/maker", { recursive: true });
     const bridge = new SignalOnlyRemoteProcess();
-    const auxiliary = new ManualRemoteProcess();
+    const auxiliary = new ManualRemoteProcess({ completeKill: result === "acknowledged" });
+    if (result === "control stream failed") {
+      auxiliary.stdin.once("data", () => auxiliary.stderr.emit("error", new Error("Control transport disconnected")));
+    }
     const requests: RemoteProcessStartRequest[] = [];
     const lease: RemoteSshTransportLease = {
       capabilities: {
@@ -1554,6 +1566,10 @@ describe("RemotePiProcessFactory", () => {
       authority: { processStartIdentity: "c".repeat(64) }
     });
     expect(bridge.signals).toEqual(["SIGKILL"]);
+    if (result === "control stream failed") {
+      await waitUntil(() => auxiliary.signalCode === "SIGKILL");
+      expect(mapped.exitCode).toBeNull();
+    } else await waitUntil(() => auxiliary.exitCode === 0);
     const terminal = new Promise<[number | null, NodeJS.Signals | null]>((resolveExit) => {
       mapped.once("exit", (code, signal) => resolveExit([code, signal]));
     });

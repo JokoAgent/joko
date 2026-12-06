@@ -1793,12 +1793,6 @@ interface RemoteBrokerKillOptions {
 }
 
 async function requestRemoteBrokerKill(options: RemoteBrokerKillOptions): Promise<void> {
-  const request = await options.processes.open({
-    executable: options.nodeExecutable,
-    args: [options.sourcePath, "kill", options.managedRoot],
-    cwd: options.controlCwd,
-    env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 }
-  });
   const body = Buffer.from(`${JSON.stringify({
     action: "kill",
     version: REMOTE_PI_BROKER_PROTOCOL_VERSION,
@@ -1807,14 +1801,28 @@ async function requestRemoteBrokerKill(options: RemoteBrokerKillOptions): Promis
     authority: options.authority
   })}\n`, "utf8");
   if (body.byteLength > MAXIMUM_AUTHORITY_BYTES) {
-    request.kill("SIGKILL");
     throw new Error("Remote Pi broker kill authority exceeded its safety limit.");
   }
-  request.stdin.end(body);
-  request.stdout.resume();
-  request.stderr.resume();
-  const exit = await waitForRemoteProcessExit(request, BROKER_KILL_TIMEOUT_MS);
-  if (exit.code !== 0) throw new Error("Remote Pi broker did not confirm the authority-fenced kill.");
+  const request = await options.processes.open({
+    executable: options.nodeExecutable,
+    args: [options.sourcePath, "kill", options.managedRoot],
+    cwd: options.controlCwd,
+    env: { JOKO_REMOTE_BROKER_SOURCE_HASH: REMOTE_PI_BROKER_SOURCE_SHA256 }
+  });
+  const completion = waitForRemoteProcessExit(request, BROKER_KILL_TIMEOUT_MS);
+  try {
+    request.stdout.resume();
+    request.stderr.resume();
+    request.stdin.end(body);
+    const exit = await completion;
+    if (exit.code !== 0) throw new Error("Remote Pi broker did not confirm the authority-fenced kill.");
+  } catch (error) {
+    if (request.exitCode === null && request.signalCode === null) {
+      try { request.kill("SIGKILL"); } catch { /* The control process may already be closing. */ }
+    }
+    await completion.catch(() => undefined);
+    throw error;
+  }
 }
 
 async function waitForRemoteProcessExit(
