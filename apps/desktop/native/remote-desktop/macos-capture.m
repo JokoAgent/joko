@@ -92,6 +92,20 @@ static NSDictionary *readCursor(CGRect bounds) {
   };
 }
 
+static NSArray<SCWindow *> *requirePrivacyMasksForDisplay(NSArray<SCWindow *> *available,
+                                                         NSSet<NSNumber *> *validatedIds,
+                                                         CGRect displayFrame) {
+  NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
+  BOOL covered = NO;
+  for (SCWindow *window in available) {
+    if (![validatedIds containsObject:@(window.windowID)]) continue;
+    [windows addObject:window];
+    if (!covered && CGRectContainsRect(window.frame, displayFrame)) covered = YES;
+  }
+  if (!covered) _exit(5);
+  return windows;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     // Stream: <display> <native-video|cursor-overlay> <fps> <quality>
@@ -311,15 +325,8 @@ int main(int argc, const char *argv[]) {
           if (error) _exit(5);
           SCDisplay *selected = nil;
           for (SCDisplay *candidate in content.displays) if (candidate.displayID == display) selected = candidate;
-          NSMutableArray<SCWindow *> *windows = [NSMutableArray array];
-          for (SCWindow *window in content.windows)
-            if ([validatedIds containsObject:@(window.windowID)]) [windows addObject:window];
           if (!selected) _exit(5);
-          BOOL selectedMask = NO;
-          for (SCWindow *window in windows) {
-            if (CGRectContainsRect(window.frame, selected.frame)) { selectedMask = YES; break; }
-          }
-          if (!selectedMask) _exit(5);
+          NSArray<SCWindow *> *windows = requirePrivacyMasksForDisplay(content.windows, validatedIds, selected.frame);
           SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:selected excludingWindows:windows];
           SCStreamConfiguration *config = [SCStreamConfiguration new];
           config.width = width;
