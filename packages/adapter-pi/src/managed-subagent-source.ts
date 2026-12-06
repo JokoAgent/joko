@@ -1554,22 +1554,28 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
     if (runnerProcess) {
       try { runnerProcess.kill("SIGKILL"); } catch {}
     }
-    let status;
-    try { status = readPrivateJson(join(runDirectory, "status.json"), MAX_DURABLE_JSON_BYTES); } catch {}
-    if (status) {
-      atomicWritePrivateJson(join(runDirectory, "status.json"), Object.assign({}, status, {
-        state: "failed",
-        summary: "durable runner launch failed",
-        error: clampText(redact(error && error.message ? error.message : error), 2048),
-        endedAt: Date.now(),
-        heartbeatAt: Date.now()
-      }));
-    } else {
-      cleanupHome(childHome);
-      rmSync(runDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
-    }
+    recordDurableLaunchFailure(runDirectory, childHome, runnerProcess?.pid, error);
     throw error;
   }
+}
+
+function recordDurableLaunchFailure(runDirectory, childHome, runnerPid, error) {
+  const statusPath = join(runDirectory, "status.json");
+  let status;
+  try { status = readPrivateJson(statusPath, MAX_DURABLE_JSON_BYTES); } catch {}
+  // A queued status can precede both hosted registration and the actual spawn.
+  if (!status || runnerPid === undefined) cleanupHome(childHome);
+  if (!status) {
+    rmSync(runDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 25 });
+    return;
+  }
+  atomicWritePrivateJson(statusPath, Object.assign({}, status, {
+    state: "failed",
+    summary: "durable runner launch failed",
+    error: clampText(redact(error && error.message ? error.message : error), 2048),
+    endedAt: Date.now(),
+    heartbeatAt: Date.now()
+  }));
 }
 
 async function queueDurableControl(job, action, message) {
