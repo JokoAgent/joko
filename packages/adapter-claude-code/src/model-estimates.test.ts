@@ -5,6 +5,12 @@ import { claudeModelEstimate } from "./model-estimates.js";
 import { providerModel, SafeProjection } from "./projection.js";
 
 describe("Claude model estimates", () => {
+  it("recognizes uppercase Haiku and excludes inherited names from the native estimate catalog", () => {
+    expect(claudeModelEstimate("  CLAUDE-HAIKU-5-5  ")).toMatchObject({ contextWindow: 1_000_000, defaultEffort: "medium" });
+    expect(claudeModelEstimate("constructor")).toBeUndefined();
+    expect(claudeModelEstimate("__proto__")).toBeUndefined();
+  });
+
   it("projects Opus 5.5 only when the native catalog returns its exact model", () => {
     const estimate = claudeModelEstimate(" CLAUDE-OPUS-5-5 ");
     expect(estimate).toEqual({
