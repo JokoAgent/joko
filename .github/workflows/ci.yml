@@ -680,6 +680,7 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-codex-mcp-bridge.test.ts -t 'serves a standard private route'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/hosted-executor.test.ts -t 'releases the original tool scope'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/hosted-execution.test.ts
           pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'

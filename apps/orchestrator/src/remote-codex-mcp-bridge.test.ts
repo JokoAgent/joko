@@ -307,6 +307,7 @@ describe("CodexMcpBridgeManager", () => {
       }
     };
     let authorityCurrent = true;
+    let forwardingCurrent = true;
     let turnActive = true;
     const activeCalls = new Set<AbortController>();
     const input: CodexMcpOpenInput = {
@@ -332,7 +333,7 @@ describe("CodexMcpBridgeManager", () => {
     const bridge = await fixture.manager.open({
       forwarding,
       assertCurrent: () => { if (!authorityCurrent) throw new Error("SSH changed"); },
-      assertForwardingCurrent: () => { if (!authorityCurrent) throw new Error("SSH forward changed"); }
+      assertForwardingCurrent: () => { if (!forwardingCurrent) throw new Error("SSH forward changed"); }
     }, input);
     const snapshot = snapshotSpy.mock.results[0]!.value;
     expect(bridge.routes).toHaveLength(1);
@@ -376,6 +377,27 @@ describe("CodexMcpBridgeManager", () => {
     })).rejects.toThrow();
     await expect(client.callTool({ name: "echo", arguments: { value: "missing identity" } })).rejects.toThrow();
     expect(calls).toHaveLength(1);
+
+    for (const retiring of ["forward", "turn"] as const) {
+      let entered!: () => void, finish!: () => void;
+      const admitting = new Promise<void>(resolve => { entered = resolve; });
+      const allowed = new Promise<void>(resolve => { finish = resolve; });
+      fixture.router.setNativeToolAdmission(async () => {
+        entered(); await allowed;
+        return { assertCurrent: () => {} };
+      }, () => true);
+      const pending = client.callTool({ name: "echo", arguments: { value: "pending" }, _meta: { threadId: "native-root" } });
+      const denied = expect(pending).rejects.toThrow();
+      try {
+        await admitting;
+        expect(activeCalls).toHaveLength(1);
+        if (retiring === "forward") forwardingCurrent = false;
+        else turnActive = false;
+        finish(); await denied;
+        expect(activeCalls).toHaveLength(0);
+        expect(calls).toHaveLength(1);
+      } finally { finish(); forwardingCurrent = true; turnActive = true; }
+    }
 
     const storedSession = fixture.store.getSession("session-remote");
     fixture.store.updateSession("session-remote", { archived: true }, storedSession.revision, 2);
