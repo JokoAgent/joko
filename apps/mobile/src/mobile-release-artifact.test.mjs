@@ -31,8 +31,15 @@ const foojayResolutionFailure = [
   "- Plugin Repositories (could not resolve plugin artifact 'org.gradle.toolchains.foojay-resolver-convention:org.gradle.toolchains.foojay-resolver-convention.gradle.plugin:1.0.0')"
 ].join("\n");
 
+const kotlinResolutionFailure = [
+  "Build file '/runner/node_modules/@react-native/gradle-plugin/build.gradle.kts' line: 8",
+  "- Plugin Repositories (could not resolve plugin artifact 'org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:2.1.20')"
+].join("\n");
+
 it.skipIf(process.platform !== "linux").each([
   { name: "recovers the exact Foojay resolution failure", stderr: foojayResolutionFailure, retryExit: 0, retries: true, succeeds: true },
+  { name: "recovers the pinned Kotlin plugin resolution failure in the React Native build", stderr: kotlinResolutionFailure, retryExit: 0, retries: true, succeeds: true },
+  { name: "preserves a Kotlin plugin resolution failure from another build", stderr: kotlinResolutionFailure.replace("@react-native/gradle-plugin", "other"), retryExit: 0, retries: false, succeeds: false },
   { name: "stops when the refreshed build fails", stderr: foojayResolutionFailure, retryExit: 1, retries: true, succeeds: false },
   { name: "passes through an unrelated build failure", stderr: "Execution failed for task ':app:compileReleaseKotlin'.", retryExit: 0, retries: false, succeeds: false }
 ])("Android CI $name", async ({ stderr, retryExit, retries, succeeds }) => {
