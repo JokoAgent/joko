@@ -567,6 +567,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec node --test test/contract-surface.test.mjs 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/contracts.log"
           pnpm --filter @joko/orchestrator exec vitest run src/partner-home-runtime.test.ts -t 'keeps the original affair readable' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-connect-service.test.ts -t 'after rejecting a retired caller and releasing failed staging'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnersPage.test.tsx -t 'acknowledged Home move' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/partner-home-web.log"
       - name: Check service, client, e2e and dependency types
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

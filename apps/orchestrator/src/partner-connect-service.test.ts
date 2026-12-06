@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mkdir, readFile, readdir, lstat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, lstat, writeFile } from "node:fs/promises";
 
 import { create } from "@bufbuild/protobuf";
 import { createClient, Code, ConnectError, type HandlerContext } from "@connectrpc/connect";
@@ -42,6 +42,8 @@ import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-
 import { ConnectionManager } from "./connection-manager.js";
 import { createPublicServer } from "./server.js";
 import type { OrchestratorApplication } from "./application.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const cleanups: Array<() => Promise<void> | void> = [];
 const PROFILE = {
@@ -507,7 +509,7 @@ describe("PartnerService", () => {
     expect(pages).toBeGreaterThan(1); expect(seen.size).toBe(40);
   });
 
-  it("saves personal skills through the current caller and authenticates full file editing with CAS, assets and reopen", async () => {
+  it("saves and reopens personal skills after rejecting a retired caller and releasing failed staging", async () => {
     const f = await createFixture(0, true), partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Personal skills"));
     const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: join(f.directory, "resources") }); await resources.initialize();
     const refresh = vi.fn(() => true), owner = new PartnerSkillsManager(f.manager, f.partnerStore, f.operationalStore, resources, new SkillMutationCoordinator(), refresh);
@@ -531,6 +533,31 @@ describe("PartnerService", () => {
     const request = create(contract.UpdatePartnerSkillRequestSchema, { partnerId: partner.id, skillId: entry.id,
       expectedPartnerRevision: revision(partner.revision), expectedRevision: base.summary!.revision,
       expectedContentRevision: base.summary!.contentRevision, name: "Report", description: "Updated metadata", body: "Keep the full template." });
+    const prepare = resources.prepareReplaceSkillContent.bind(resources);
+    let authorized = true, release!: () => void, entered!: () => void;
+    const staged = new Promise<void>(resolve => { entered = resolve; });
+    const resume = new Promise<void>(resolve => { release = resolve; });
+    const preparation = vi.spyOn(resources, "prepareReplaceSkillContent").mockImplementationOnce(async input => {
+      const prepared = await prepare(input);
+      entered();
+      await resume;
+      return prepared;
+    });
+    auth.mockImplementation(() => { if (!authorized) throw new ConnectError("Original caller revoked", Code.Unauthenticated); });
+    const updating = Promise.resolve(service.updatePartnerSkill({ ...request, body: "Rejected edit." }, context()));
+    try {
+      await Promise.race([staged, updating.then(() => { throw new Error("Update completed before its staged files could be checked."); })]);
+      authorized = false;
+      release();
+      await expect(updating).rejects.toMatchObject({ code: Code.Unauthenticated });
+    } finally { release(); authorized = true; preparation.mockRestore(); }
+    expect((await owner.read(partner.id, entry.id)).skill).toEqual(base);
+
+    vi.mocked(mkdtemp).mockImplementationOnce(async prefix => {
+      expect(prefix).toMatch(/joko-personal-skill-$/u);
+      throw new Error("Fixture staging directory unavailable.");
+    });
+    await expect(service.updatePartnerSkill(request, context())).rejects.toMatchObject({ code: Code.Unavailable });
     const saved = create(contract.UpdatePartnerSkillResponseSchema, await service.updatePartnerSkill(request, context())).skill!;
     expect(saved.body).toBe("Keep the full template."); expect(await readFile(join(root, ".agents", "skills", "report", "assets", "template.bin"))).toEqual(binary);
     await expect(owner.update(request)).rejects.toMatchObject({ code: Code.Aborted });
@@ -540,8 +567,14 @@ describe("PartnerService", () => {
     const reopened = new PiResourceManager({ store: f.operationalStore, managedRoot: join(f.directory, "resources") }); await reopened.initialize();
     const next = new PartnerSkillsManager(f.manager, f.partnerStore, f.operationalStore, reopened, new SkillMutationCoordinator());
     expect((await next.read(partner.id, entry.id)).skill.body).toBe(saved.body);
-    await next.remove(create(contract.DeletePartnerSkillRequestSchema, { partnerId: partner.id, skillId: entry.id,
-      expectedPartnerRevision: revision(partner.revision), expectedRevision: saved.summary!.revision, expectedContentRevision: saved.summary!.contentRevision }));
+    const removal = create(contract.DeletePartnerSkillRequestSchema, { partnerId: partner.id, skillId: entry.id,
+      expectedPartnerRevision: revision(partner.revision), expectedRevision: saved.summary!.revision, expectedContentRevision: saved.summary!.contentRevision });
+    vi.mocked(mkdtemp).mockImplementationOnce(async prefix => {
+      expect(prefix).toMatch(/joko-skill-recovery-$/u);
+      throw new Error("Fixture recovery directory unavailable.");
+    });
+    await expect(next.remove(removal)).rejects.toThrow("Fixture recovery directory unavailable");
+    await next.remove(removal);
     expect((await next.list(partner.id)).total).toBe(0); await expect(lstat(join(root, ".agents", "skills", "report"))).rejects.toMatchObject({ code: "ENOENT" });
     expect((await new PartnerSkillsToolProvider(next).callTool("save_partner_skill", { name: "Report", description: "New incarnation", body: "New content." }, undefined, caller)).isError).toBe(false);
   });
