@@ -356,6 +356,38 @@ describe("dedicated hardware input controller", () => {
     ]);
   });
 
+  it("cancels a held encoder and key until they are released after a system suspension", () => {
+    vi.useFakeTimers();
+    const events: DedicatedHardwareActionEvent[] = [];
+    const settings = withEncoderMode("session-switch");
+    const controller = createDedicatedHardwareInputController({ emitAction: (_model, event) => events.push(event) });
+    controller.updateModel(MODEL, { settings, taskSlots: selection(settings) });
+    const encoder = (pressed: boolean) => controller.handleInput(MODEL, { kind: "encoder", delta: 0, pressed });
+    const key = (pressed: boolean) => controller.handleInput(MODEL, { kind: "key", key: "ACT10", pressed });
+
+    encoder(true);
+    key(true);
+    vi.advanceTimersByTime(DEDICATED_HARDWARE_ENCODER_LONG_PRESS_MS / 2);
+    controller.cancelAll();
+    vi.advanceTimersByTime(DEDICATED_HARDWARE_ENCODER_LONG_PRESS_MS);
+    encoder(true);
+    key(true);
+    vi.advanceTimersByTime(DEDICATED_HARDWARE_ENCODER_LONG_PRESS_MS);
+    encoder(false);
+    key(false);
+    expect(events.splice(0)).toEqual([button("press", { kind: "voice" }), button("cancel", { kind: "voice" })]);
+
+    tapKey(controller, "ACT10");
+    encoder(true);
+    vi.advanceTimersByTime(DEDICATED_HARDWARE_ENCODER_LONG_PRESS_MS);
+    encoder(false);
+    expect(events).toEqual([
+      button("press", { kind: "voice" }),
+      button("release", { kind: "voice" }),
+      button("press", { kind: "command", command: "open-settings" })
+    ]);
+  });
+
   it("synchronously cancels held voice and scroll on disconnect, disable, and global cancellation", () => {
     const events: DedicatedHardwareActionEvent[] = [];
     const settings = enabledSettings();
