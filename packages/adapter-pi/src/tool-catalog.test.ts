@@ -120,6 +120,20 @@ describe("Pi built-in tool catalog", () => {
     } }, "routine_save")).toThrow("unsupported schema type");
   });
 
+  it("keeps the dedicated Schedule worktree choices in the native tool catalog", () => {
+    const schema = { type: "object", properties: {
+      dedicatedSession: { type: "object", properties: {
+        useWorktree: { anyOf: [{ type: "boolean" }, { enum: ["auto"] }] }
+      } }
+    } };
+    const original = JSON.stringify(schema);
+    expect(projectPiInputSchema(schema, "schedule_create")).toMatchObject({ fields: [
+      { fieldPath: "dedicatedSession", type: "object" },
+      { fieldPath: "dedicatedSession.useWorktree", type: "unknown", enumValues: [] }
+    ] });
+    expect(JSON.stringify(schema)).toBe(original);
+  });
+
   it("projects nullable fields through their concrete branch while retaining nested fields", () => {
     expect(projectPiInputSchema({
       type: "object",
