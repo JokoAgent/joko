@@ -125,9 +125,12 @@ describe("Inspector Browser panel", () => {
       pages: [{ ...source.pages[0]!, screenshotBlobId: "shot-one" }]
     }];
     const perform = vi.fn(async () => `capture-${perform.mock.calls.length}`);
+    const acquireArtifactUrl = vi.fn((_blobId: string) => ({
+      url: Promise.resolve("data:image/png;base64,iVBORw0KGgo="), release: vi.fn()
+    }));
     const controller = {
       state: { preferences: DEFAULT_UI_PREFERENCES, activeProfile: { id: "connection-one" } },
-      acquireArtifactUrl: vi.fn(() => ({ url: Promise.resolve("data:image/png;base64,iVBORw0KGgo="), release: vi.fn() })),
+      acquireArtifactUrl,
       restartBrowser: vi.fn(async () => undefined),
       endBrowserTakeover: vi.fn(async () => undefined),
       captureBrowserScreenshot: vi.fn(async () => "capture"),
@@ -187,6 +190,12 @@ describe("Inspector Browser panel", () => {
     await act(async () => textInput?.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await settle();
     expect(perform).toHaveBeenCalledWith("browser-a", "page-a", { kind: "textInput", text: "hello" });
+    expect(acquireArtifactUrl.mock.calls.map(([id]) => id)).toEqual(["shot-one", "capture-1", "capture-2", "capture-3", "capture-4"]);
+    const leases = acquireArtifactUrl.mock.results.map(result => result.value);
+    for (const lease of leases.slice(0, -1)) expect(lease.release).toHaveBeenCalledOnce();
+    expect(leases.at(-1)!.release).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    for (const lease of leases) expect(lease.release).toHaveBeenCalledOnce();
   });
 });
 

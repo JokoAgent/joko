@@ -814,29 +814,25 @@ export function AuthenticatedImage({ blobId, alt, getUrl, className, unavailable
   readonly unavailableLabel?: string;
   readonly loadingLabel?: string;
 }): JSX.Element {
-  const [url, setUrl] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  const getUrlRef = useRef(getUrl);
-  getUrlRef.current = getUrl;
+  const [preview, setPreview] = useState<{ blobId: string; getUrl: typeof getUrl; url?: string }>();
   useEffect(() => {
     let current = true;
-    setUrl(undefined);
-    setFailed(false);
-    const acquisition = getUrlRef.current(blobId);
+    setPreview(undefined);
+    const acquisition = getUrl(blobId);
     const pending = "url" in acquisition ? acquisition.url : acquisition;
-    void pending.then((next) => {
-      if (current) setUrl(next);
+    void pending.then((url) => {
+      if (current) setPreview({ blobId, getUrl, url });
     }).catch(() => {
-      if (current) setFailed(true);
+      if (current) setPreview({ blobId, getUrl });
     });
     return () => {
       current = false;
       if ("url" in acquisition) acquisition.release();
     };
-  }, [blobId]);
-  if (failed) return <span className="authenticated-image-state" role="alert">{unavailableLabel}</span>;
-  if (url === undefined) return <span className="authenticated-image-state" role="status"><Spinner label={loadingLabel} /></span>;
-  return <img className={className} src={url} alt={alt} />;
+  }, [blobId, getUrl]);
+  if (preview?.blobId !== blobId || preview.getUrl !== getUrl) return <span className="authenticated-image-state" role="status"><Spinner label={loadingLabel} /></span>;
+  if (preview.url === undefined) return <span className="authenticated-image-state" role="alert">{unavailableLabel}</span>;
+  return <img className={className} src={preview.url} alt={alt} />;
 }
 
 export function StatusDot({ state, label }: { readonly state: string; readonly label: string }): JSX.Element {

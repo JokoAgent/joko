@@ -1256,6 +1256,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorkspaceTextEditor.search.test.tsx src/components/workspace-markdown-live-preview.drag.test.ts src/components/PinnedPlanPanel.test.tsx src/components/DesktopVoiceConversation.test.tsx
 
+      - name: Check image ownership across file previews, Browser captures and rejected task inputs
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.trees.test.tsx src/components/Inspector.browser-panel.test.tsx src/components/Composer.model-source.test.tsx
+
       - name: Check history navigation, new task preparation, workspace files, artifact ownership and Browser transfers
         id: browser_owners
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
