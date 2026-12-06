@@ -18,9 +18,9 @@ async function fixture(run: (root: string, files: ExtensionFileDeposits, workspa
   finally { await rm(root, { recursive: true, force: true }); }
 }
 it("issues host-only single-use directory receipts, skips credentials/development residue and binds the task/source", async () => fixture(async (root, files, workspace) => {
-  await mkdir(join(root, "input", "nested"), { recursive: true }); await mkdir(join(root, "input", "node_modules"));
-  await writeFile(join(root, "input", "nested", "report.txt"), "report"); await writeFile(join(root, "input", ".env.local"), "secret");
-  await writeFile(join(root, "input", ".npmrc"), "secret"); await writeFile(join(root, "input", "node_modules", "discard.txt"), "discard");
+  await mkdir(join(root, "input", "nested"), { recursive: true }); await mkdir(join(root, "input", "NODE_MODULES"));
+  await writeFile(join(root, "input", "nested", "report.txt"), "report"); await writeFile(join(root, "input", ".ENV.local"), "unused fixture");
+  await writeFile(join(root, "input", ".NPMRC"), "unused fixture"); await writeFile(join(root, "input", "NODE_MODULES", "discard.txt"), "discard");
   const prepared = await files.prepare(scope, { dir: join(root, "input"), title: "Report" }, workspace, () => {});
   expect(prepared).not.toHaveProperty("dir"); expect(JSON.stringify(prepared)).not.toContain(root);
   expect(prepared.dir_deposit).toMatchObject({ file_count: 1, total_bytes: 6, rel_paths: ["nested/report.txt"] });
@@ -29,6 +29,13 @@ it("issues host-only single-use directory receipts, skips credentials/developmen
   expect(files.take({ ...scope, authorityKey: "replacement" }, token)).toBeUndefined();
   const taken = files.take(scope, token)!; expect(Buffer.from(await taken.files[0]!.read()).toString()).toBe("report");
   expect(files.take(scope, token)).toBeUndefined();
+}));
+it.runIf(process.platform === "linux")("bounds nesting for both workspace and native-picked directory deposits", async () => fixture(async (root, files, workspace) => {
+  await writeFile(join(root, "report.txt"), "report");
+  await mkdir(join(root, ...Array.from({ length: 129 }, () => "a")), { recursive: true });
+  await expect(files.prepare(scope, { dir: root }, workspace, () => {})).rejects.toThrow("scan budget");
+  await expect(files.preparePickedDirectory({ extensionId: scope.extensionId, authorityKey: scope.authorityKey, selectionId: "picked-directory",
+    directory: root, assertCurrent: () => {}, assertDirectoryCurrent: async () => {} })).rejects.toThrow("scan budget");
 }));
 it("refuses forged receipts, outside paths, expired receipts and changed directory links", async () => fixture(async (root, _files, workspace) => {
   let now = 1; const files = new ExtensionFileDeposits(() => now);
