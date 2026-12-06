@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import type { WorkspaceFilePreviewView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
-import { WorkspaceFileBody } from "./WorkspaceFileBody.js";
+import { WorkspaceFileBody, type WorkspaceFileBodyHandle } from "./WorkspaceFileBody.js";
 import type { WorkspaceFileReconnectDraft } from "./workspace-file-editor.js";
 
 vi.mock("./WorkspaceTextEditor.js", async () => {
@@ -109,6 +110,47 @@ it.each([false, true])("honors the newer disk revision that arrives before a wri
     await act(async () => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the next file's reconnect draft after the previous editor's save fails", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  const pending = Promise.withResolvers<Awaited<ReturnType<AppController["writeWorkspaceTextFile"]>>>();
+  const write = vi.fn<AppController["writeWorkspaceTextFile"]>(() => pending.promise);
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const draft: WorkspaceFileReconnectDraft = { current: undefined };
+  const body = createRef<WorkspaceFileBodyHandle>();
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const edit = async (path: string, value: string) => {
+    await act(async () => root.render(<WorkspaceFileBody ref={body} controller={controller} sessionId="task" workspaceId="workspace"
+      path={path} canWrite reconnectDraft={draft} preview={{ kind: "text", name: path, path, text: path, revision: "disk", truncated: false }} />));
+    await act(async () => {
+      const editor = host.querySelector("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, value);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  try {
+    await edit("first.txt", "First edit");
+    let saving!: Promise<boolean>;
+    await act(async () => { saving = body.current!.save(); });
+    expect(write).toHaveBeenCalledExactlyOnceWith("workspace", expect.objectContaining({ path: "first.txt", text: "First edit" }));
+    await act(async () => root.render(null));
+    await edit("second.txt", "Second edit");
+    const second = draft.current;
+    expect(second).toMatchObject({ baseline: { path: "second.txt", revision: "disk" }, editorText: "Second edit" });
+    await act(async () => {
+      pending.reject(new ConnectError("Revision changed", Code.Aborted));
+      expect(await saving).toBe(false);
+    });
+    expect(draft.current).toBe(second);
+    expect(host.querySelector("textarea")?.value).toBe("Second edit");
+    expect(body.current!.isDirty()).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove(); vi.useRealTimers(); vi.unstubAllGlobals();
   }
 });
 

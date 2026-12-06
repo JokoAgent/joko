@@ -45,6 +45,29 @@ it('pins Noise signaling before accepting the DTLS peer and sends no business cr
   expect(direct).not.toHaveBeenCalled();
 });
 
+it.each(['cancel', 'deadline'] as const)('retires a late WebRTC channel after the original %s', async reason => {
+  vi.useFakeTimers();
+  const { peer, channel } = fixture();
+  const opening = Promise.withResolvers<OperationOptions>();
+  const late = Promise.withResolvers<ByteChannel>();
+  state.open.mockImplementationOnce((options: OperationOptions) => { opening.resolve(options); return late.promise; });
+  const owner = new AbortController();
+  const deadline = Date.now() + 500;
+  const rejected = expect(connectWebRtcEndpoint({ origin, expectedPublicKey: pin, signal: owner.signal, deadline }))
+    .rejects.toMatchObject({ code: reason === 'cancel' ? 'cancelled' : 'deadline_exceeded' });
+  const options = await opening.promise;
+  expect(options.deadline).toBe(deadline);
+  if (reason === 'cancel') owner.abort();
+  else await vi.advanceTimersByTimeAsync(500);
+  await rejected;
+  expect(options.signal?.aborted).toBe(true);
+  expect(peer.close).toHaveBeenCalledOnce();
+  late.resolve(channel);
+  await late.promise;
+  expect(channel.abort).toHaveBeenCalledOnce();
+  expect(channel.send).not.toHaveBeenCalled();
+});
+
 it('retires a blocked complete record without replay and gives each large-result record its own write budget', async () => {
   vi.useFakeTimers();
   const sent: Uint8Array[] = [];
