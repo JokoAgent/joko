@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { HostedAgentRun, HostedAgentCleanupError, type HostedAgentCall, type HostedAgentRunOptions } from "./hosted-agent-run.js";
+import { HostedAgentLimitError } from "./hosted-agent-limits.js";
 import { HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
 import type { HostedEngineAccountState, HostedNativeOpen, HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import { decodeHostedAgentInference } from "./hosted-agent-wire.js";
@@ -140,12 +141,12 @@ export class HostedAgentHost {
       entry.run = run; entry.detach ??= run.exchange.onOutput(() => this.#notify()); preparedResolve(run); this.#notify();
     };
     const entry: Entry = { principal, runId: input.runId, digest, nativeKey, prepared, touchedAt: this.#now(), opening: Promise.resolve().then(async () => {
-      const allowed = await this.#options.authorize(principal, snapshot); this.#assertEntry(principal, entry);
-      entry.assertAccess = allowed.assertCurrent;
+      const allowed = await this.#options.authorize(principal, snapshot);
       const assertCurrent = () => { this.#assertEntry(principal, entry); allowed.assertCurrent(); };
       // All awaited catalog/credential work has finished. A withdrawn reshare
       // cannot slip between this synchronous admission and native creation.
-      principal.providerGrant?.assertCurrent();
+      assertCurrent();
+      entry.assertAccess = allowed.assertCurrent;
       const run = await (this.#options.createRun ?? HostedAgentRun.create)({ ...allowed, ...snapshot,
         source: { authorityId: principal.id, deviceId: principal.deviceId, sessionId: snapshot.sessionId, targetId: snapshot.targetId, generation: snapshot.generation },
         trust: principal.trust, assertCurrent, onCreated: captureRun,
@@ -157,7 +158,13 @@ export class HostedAgentHost {
     }).catch(error => {
       preparedReject(error);
       if (error instanceof HostedAgentCleanupError) entry.run = error.run;
-      else { entry.closedAt ??= this.#now(); if (this.#nativeOwners.get(nativeKey) === entry) this.#nativeOwners.delete(nativeKey); }
+      else {
+        // Authorization and native slot admission can definitively decline
+        // before any native work. Only an attempted start needs a receipt.
+        if (!entry.assertAccess || (!entry.run && error instanceof HostedAgentLimitError)) this.#entries.delete(key);
+        else entry.closedAt ??= this.#now();
+        if (this.#nativeOwners.get(nativeKey) === entry) this.#nativeOwners.delete(nativeKey);
+      }
       this.#notify(); throw error;
     }) };
     this.#entries.set(key, entry); this.#nativeOwners.set(nativeKey, entry); void entry.opening.catch(() => {}); return entry.opening;
@@ -287,7 +294,7 @@ export class HostedAgentHost {
         try { if (await entry.run.reclaimIdle(idleMinutes ?? 0)) await this.#closeEntry(entry); }
         catch { /* Unconfirmed native cleanup retains the owner and its slot. */ }
       }
-      if (entry.closedAt !== undefined && now - entry.closedAt >= (entry.run?.idleReclaimed ? 180_000 : 60_000)) {
+      if (this.#entries.get(key) === entry && entry.closedAt !== undefined && now - entry.closedAt >= (entry.run?.idleReclaimed ? 180_000 : 60_000)) {
         entry.detach?.(); entry.run?.disposeExchange(); this.#entries.delete(key);
         this.#expired.set(key, { deviceId: entry.principal.deviceId, trust: entry.principal.trust, expiresAt: now + 180_000,
           nativeCloseConfirmed: entry.nativeCloseConfirmed === true });
@@ -305,7 +312,9 @@ export class HostedAgentHost {
   }
   #closeEntry(entry: Entry): Promise<void> {
     return entry.closing ??= (async () => {
-      const run = entry.run ?? await entry.opening.catch(() => undefined); if (run) await this.#closeRun(entry, run); entry.closedAt ??= this.#now();
+      const run = entry.run ?? await entry.opening.catch(() => entry.run);
+      if (run) await this.#closeRun(entry, run);
+      entry.closedAt ??= this.#now();
       if (this.#nativeOwners.get(entry.nativeKey) === entry) this.#nativeOwners.delete(entry.nativeKey); this.#notify();
     })().finally(() => { entry.closing = undefined; });
   }

@@ -293,6 +293,47 @@ it("reserves one open across async authorization and rejects conflicting identit
   } finally { release(); await f.host.dispose(); }
 });
 
+it("rechecks a previously denied open after its original grant becomes available", async () => {
+  const f = fixture();
+  f.authorize.mockRejectedValueOnce(new Error("Provider access is unavailable"));
+  try {
+    const first = f.host.open(f.principal, f.input);
+    expect(f.host.open(f.principal, f.input)).toBe(first);
+    await expect(first).rejects.toThrow("Provider access is unavailable");
+    expect(f.createRun).not.toHaveBeenCalled();
+    await expect(f.host.close(f.principal, f.input.runId)).rejects.toMatchObject({ code: "UNAVAILABLE" });
+    const admitted = await f.host.begin(f.principal, f.input);
+    expect(admitted.id).toBe(f.input.runId);
+    expect(f.authorize).toHaveBeenCalledTimes(2);
+    expect(f.createRun).toHaveBeenCalledOnce();
+    expect(f.slots.summary().total).toBe(1);
+  } finally { await f.host.dispose(); }
+});
+
+it("retains each principal's inference receipts and releases them at expiry", async () => {
+  let now = 1;
+  const infer = vi.fn(async () => "reply");
+  const host = new HostedAgentHost({ now: () => now, infer, authorize: () => { throw new Error("No native session requested"); } });
+  const guest: HostedAgentPrincipal = { id: "guest", deviceId: "guest-device", trust: "guest", assertCurrent: () => {} };
+  const owner: HostedAgentPrincipal = { id: "owner", deviceId: "owner-device", trust: "owner", assertCurrent: () => {} };
+  const request = { backendId: "native", backendInstanceGeneration: 1, providerId: "provider", modelId: "model",
+    system: "", user: "Summarize this task", timeoutMs: 1_000 };
+  const read = (principal: HostedAgentPrincipal, requestId: string) =>
+    host.infer(principal, { ...request, requestId }, new AbortController().signal);
+  try {
+    for (let i = 0; i < 16; i++) await expect(read(guest, String(i))).resolves.toBe("reply");
+    await expect(read(guest, "next")).rejects.toMatchObject({ code: "RESOURCE_EXHAUSTED" });
+    await expect(read(guest, "0")).resolves.toBe("reply");
+    await expect(read(owner, "0")).resolves.toBe("reply");
+    expect(infer).toHaveBeenCalledTimes(17);
+    now += 180_000;
+    await host.sweep();
+    await expect(read(guest, "next")).resolves.toBe("reply");
+    await expect(read(owner, "0")).resolves.toBe("reply");
+    expect(infer).toHaveBeenCalledTimes(19);
+  } finally { await host.dispose(); }
+});
+
 it("carries native admission rejection through the generated service while keeping payload failures outside that retry authority", async () => {
   const f = fixture(), occupied = Array.from({ length: 16 }, () => f.slots.reserve(f.principal.deviceId));
   const generated = createClient(contract.HostedAgentService, createRouterTransport(router => router.service(contract.HostedAgentService,
@@ -303,6 +344,11 @@ it("carries native admission rejection through the generated service while keepi
     expect(response.capacityRejection).toBe(contract.HostedAgentCapacityRejection.DEVICE_LIMIT); expect(response.virtualRoot).toBe("");
     await expect(client.open({ ...f.input, runId: "another-rejected-open" }, new AbortController().signal)).rejects.toMatchObject({ code: Code.ResourceExhausted });
     expect(f.slots.summary().total).toBe(16); expect(f.exchanges.size).toBe(0);
+    occupied.pop()!.release();
+    const admitted = await generated.openHostedAgent({ format: 1, openJson: encodeHostedAgentValue(f.input) });
+    expect(admitted.capacityRejection).toBe(contract.HostedAgentCapacityRejection.UNSPECIFIED);
+    expect(admitted.virtualRoot).toBeTruthy();
+    expect(f.exchanges.size).toBe(1);
   } finally { occupied.forEach(slot => slot.release()); await f.host.dispose(); }
 });
 
@@ -380,7 +426,7 @@ it("closes native ownership when Provider permission is revoked even with an oth
   finally { await f.host.dispose(); }
 });
 
-it("keeps an uncertain startup's native owner and quota until its exact process cleanup succeeds", async () => {
+it.each(["sweep", "concurrent close"] as const)("keeps an uncertain startup's native owner and quota through %s", async cleanup => {
   const root = await mkdtemp(join(tmpdir(), "joko-hosted-cleanup-owner-")), database = new OperationalStore(":memory:");
   const slots = new HostedAgentSessionSlots(); let disposalAttempts = 0;
   const adapter = { id: "native", hostedExecutionCapabilities: { toolsOnSource: true, isolatedGuests: true },
@@ -393,10 +439,17 @@ it("keeps an uncertain startup's native owner and quota until its exact process 
   const host = new HostedAgentHost({ authorize: () => ({ root, store: new HostedAgentStore(database), slots, modelIds: ["model"], artifactCapacityBytes: 1024,
     assertCurrent: () => {}, assertModelAllowed: () => {}, createAdapter: () => adapter }) });
   try {
-    await expect(host.open(principal, input)).rejects.toThrow("cleanup could not be confirmed");
-    expect(slots.usage(principal.deviceId).device).toBe(1);
+    const opening = host.open(principal, input);
+    const closing = cleanup === "concurrent close" ? host.close(principal, input.runId) : undefined;
     expect(() => host.open(principal, { ...input, runId: "overlapping" })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
-    await host.sweep(); expect(disposalAttempts).toBe(2); expect(slots.usage(principal.deviceId).device).toBe(0);
+    await expect(opening).rejects.toThrow("cleanup could not be confirmed");
+    if (closing) await closing;
+    else {
+      expect(slots.usage(principal.deviceId).device).toBe(1);
+      expect(() => host.open(principal, { ...input, runId: "overlapping" })).toThrow(expect.objectContaining({ code: "CONFLICT" }));
+      await host.sweep();
+    }
+    expect(disposalAttempts).toBe(2); expect(slots.usage(principal.deviceId).device).toBe(0);
     await expect(host.open(principal, { ...input, runId: "uncertain-native-resume", start: "resume" })).rejects.toThrow("cannot");
     expect(disposalAttempts).toBe(2);
   } finally {
