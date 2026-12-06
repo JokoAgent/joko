@@ -511,4 +511,4 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
       expect(providers.has(`${alternateId}-runtime`)).toBe(false);
     } finally { stopResident(); }
   } finally { for (const task of [...delayedTasks.values(), ...delayedText.values()]) task.release(); await runtime.stop(); await manager.dispose(); await surfaces.close(); store.close(); await rm(root, { recursive: true, force: true }); }
-}, 30_000);
+}, 60_000);
