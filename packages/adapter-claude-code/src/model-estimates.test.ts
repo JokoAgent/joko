@@ -1,12 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { catalogModelReferencePricing, modelTokenPricesAt } from "@joko/core";
 
 import { claudeModelEstimate } from "./model-estimates.js";
 import { providerModel, SafeProjection } from "./projection.js";
 
 describe("Claude model estimates", () => {
-  it("recognizes uppercase Haiku and excludes inherited names from the native estimate catalog", () => {
-    expect(claudeModelEstimate("  CLAUDE-HAIKU-5-5  ")).toMatchObject({ contextWindow: 1_000_000, defaultEffort: "medium" });
+  it("recognizes uppercase Haiku with Turkish casing and excludes inherited names from the native estimate catalog", () => {
+    const nativeLower = String.prototype.toLocaleLowerCase;
+    const turkishDefault = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string, locales) {
+      return nativeLower.call(this, locales ?? "tr");
+    });
+    try {
+      expect("HAIKU".toLocaleLowerCase()).toBe("haıku");
+      expect(claudeModelEstimate("  CLAUDE-HAIKU-5-5  ")).toMatchObject({ contextWindow: 1_000_000, defaultEffort: "medium" });
+    } finally { turkishDefault.mockRestore(); }
     expect(claudeModelEstimate("constructor")).toBeUndefined();
     expect(claudeModelEstimate("__proto__")).toBeUndefined();
   });
