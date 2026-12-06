@@ -173,15 +173,14 @@ export class SkillLearningManager {
           this.#save(run, { state: "expired", proposal: undefined });
           continue;
         }
+        try {
+          await this.#public({ ...run, state: "awaiting_review" });
+        } catch {
+          this.#save(run, { state: "failed", proposal: undefined, processedRunId: run.modelRunId ?? run.processedRunId,
+            error: "The previous proposal is unavailable. Return to the distillation task and revise it." });
+          continue;
+        }
         if (run.state !== "awaiting_review") {
-          const review = { ...run, state: "awaiting_review" as const };
-          try {
-            await this.#public(review);
-          } catch {
-            this.#save(run, { state: "failed", proposal: undefined, processedRunId: run.modelRunId,
-              error: "The previous proposal is unavailable. Return to the distillation task and revise it." });
-            continue;
-          }
           this.#save(run, { state: "awaiting_review", processedRunId: run.modelRunId,
             error: "The revision was interrupted. The previous proposal is still available for review." });
         }

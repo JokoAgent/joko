@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
@@ -884,6 +884,67 @@ describe("production Skill learning", () => {
     expect(await readdir(join(rootDirectory, "data", "skill-learning", started.runId)).catch(() => []))
       .toEqual([]);
   });
+
+  it.each(["interrupted revision", "missing staged file"] as const)(
+    "keeps Skill learning list, get and revision usable after restart (%s)", { timeout: 120_000 }, async condition => {
+      const interrupted = barrier();
+      fixture = await RealPiSystemFixture.start({ keepRoot: true, providerResponder: async ({ requestNumber }) => {
+        if (requestNumber > 1) await interrupted.promise;
+        return { kind: "text", text: proposal("# Original proposal") };
+      } });
+      const { rootDirectory, providerPort } = fixture;
+      const paired = await fixture.pair("Skill proposal reviewer");
+      const started = (await paired.clients.skill.startSkillLearning({ requestId: randomUUID(), targetId: "workspace-real-pi",
+        instruction: "Prepare a reviewable proposal." })).run!;
+      const request = { runId: started.runId };
+      const initial = (await waitFor(() => paired.clients.skill.getSkillLearningRun(request),
+        value => value.run?.state === SkillLearningState.AWAITING_REVIEW, "initial proposal before restart", 45_000)).run!;
+      const sessionId = initial.distillationSessionId!;
+      expect(initial.proposal?.files[0]?.content).toContain("# Original proposal");
+      try {
+        if (condition === "interrupted revision") {
+          await submit(paired.clients.operation, paired.connectionId, sendInputMutation(sessionId,
+            BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "Revise the original proposal."));
+          const revising = (await waitFor(() => paired.clients.skill.getSkillLearningRun(request),
+            value => value.run?.state === SkillLearningState.DISTILLING, "original revision in progress", 45_000)).run!;
+          expect(revising.proposal).toEqual(initial.proposal);
+        }
+        await fixture.close({ removeRoot: false, onPhase: phase => { if (phase === "fixture Provider") interrupted.release(); } });
+      } finally { interrupted.release(); }
+      const staging = join(rootDirectory, "data", "skill-learning");
+      if (condition === "missing staged file") {
+        const runRoot = join(staging, request.runId);
+        const generations = await readdir(runRoot);
+        expect(generations).toHaveLength(1);
+        await rm(join(runRoot, generations[0]!, "SKILL.md"));
+      }
+      const orphan = "market-" + randomUUID().replaceAll("-", "");
+      await mkdir(join(staging, orphan));
+      fixture = await RealPiSystemFixture.start({ rootDirectory, persistedProviderPort: providerPort,
+        providerResponder: () => ({ kind: "text", text: proposal("# Recovered revision") }) });
+      const restored = await fixture.pair("Recovered proposal reviewer");
+      const listed = (await restored.clients.skill.listSkillLearningRuns({})).runs.find(run => run.runId === request.runId);
+      const recovered = (await restored.clients.skill.getSkillLearningRun(request)).run!;
+      expect(recovered).toEqual(listed);
+      expect(recovered.distillationSessionId).toBe(sessionId);
+      expect(await readdir(staging)).not.toContain(orphan);
+      if (condition === "interrupted revision") {
+        expect(recovered.state).toBe(SkillLearningState.AWAITING_REVIEW);
+        expect(recovered.proposal).toEqual(initial.proposal);
+      } else {
+        expect(recovered.state).toBe(SkillLearningState.FAILED);
+        expect(recovered.proposal).toBeUndefined();
+        expect(await readdir(staging)).not.toContain(request.runId);
+      }
+      await submit(restored.clients.operation, restored.connectionId, sendInputMutation(sessionId,
+        BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation), "Review the recovered workflow."));
+      const revised = (await waitFor(() => restored.clients.skill.getSkillLearningRun(request),
+        value => value.run?.state === SkillLearningState.AWAITING_REVIEW
+          && value.run.proposal?.files[0]?.content.includes("# Recovered revision") === true, "new proposal on original session", 45_000)).run!;
+      expect(revised.distillationSessionId).toBe(sessionId);
+      expect((await restored.clients.skill.listSkillLearningRuns({})).runs).toContainEqual(revised);
+    }
+  );
 });
 
 function barrier(): { readonly promise: Promise<void>; readonly release: () => void } {
