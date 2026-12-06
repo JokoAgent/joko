@@ -3019,8 +3019,9 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
     }
   }
 
+  const originalDocument = await readPackagedSmokeTaskDocumentIdentity(taskWindow);
   taskContents.reload();
-  await waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner);
+  await waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner, originalDocument);
   assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
   recordPackagedSmokeProgress("task_window_reloaded_exact_owner");
   recordPackagedFullSmokeStage("task_window_original_reload_verified");
@@ -3145,16 +3146,15 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   await waitForPackagedSmokeTaskDraft(peerWindow, peerDraftText, false);
   const firstDocument = await readPackagedSmokeTaskDocumentIdentity(taskWindow);
   const concurrentDocument = await readPackagedSmokeTaskDocumentIdentity(concurrentWindow);
-  const peerReloaded = new Promise<void>((resolveLoad) => peerWindow.webContents.once("did-finish-load", () => resolveLoad()));
+  const previousPeerDocument = await readPackagedSmokeTaskDocumentIdentity(peerWindow);
   recordPackagedFullSmokeStage("task_window_peer_reload_started");
   peerWindow.webContents.reload();
-  await waitForPackagedSmokeDeadline(peerReloaded, 20_000, "Same-Session peer reload");
-  recordPackagedFullSmokeStage("task_window_peer_reload_loaded");
   await Promise.all([
-    waitForPackagedSmokeTaskPresentation(peerWindow, task, taskOwner),
+    waitForPackagedSmokeTaskPresentation(peerWindow, task, taskOwner, previousPeerDocument),
     waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner),
     waitForPackagedSmokeTaskPresentation(concurrentWindow, concurrentTask, concurrentOwner)
   ]);
+  recordPackagedFullSmokeStage("task_window_peer_reload_loaded");
   await waitForPackagedSmokeTaskDraft(peerWindow, peerDraftText, false);
   await waitForPackagedSmokeTaskDraft(taskWindow, crashDraftText, false);
   if (await readPackagedSmokeTaskDocumentIdentity(taskWindow) !== firstDocument
@@ -3167,18 +3167,16 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   recordPackagedFullSmokeStage("task_window_peer_reload_verified");
 
   const rendererLost = new Promise<void>((resolveLoss) => taskContents.once("render-process-gone", () => resolveLoss()));
-  const rendererReloaded = new Promise<void>((resolveLoad) => taskContents.once("did-finish-load", () => resolveLoad()));
   recordPackagedFullSmokeStage("task_window_crash_requested");
   taskContents.forcefullyCrashRenderer();
   await waitForPackagedSmokeDeadline(rendererLost, 10_000, "Task renderer crash");
   recordPackagedFullSmokeStage("task_window_crash_observed");
-  await waitForPackagedSmokeDeadline(rendererReloaded, 20_000, "Task renderer recovery load");
-  recordPackagedFullSmokeStage("task_window_crash_reload_loaded");
   await Promise.all([
-    waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner),
+    waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner, firstDocument),
     waitForPackagedSmokeTaskPresentation(peerWindow, task, taskOwner),
     waitForPackagedSmokeTaskPresentation(concurrentWindow, concurrentTask, concurrentOwner)
   ]);
+  recordPackagedFullSmokeStage("task_window_crash_reload_loaded");
   await waitForPackagedSmokeTaskDraft(taskWindow, crashDraftText, false);
   await waitForPackagedSmokeTaskDraft(peerWindow, peerDraftText, false);
   assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
@@ -3760,7 +3758,7 @@ function assertPackagedSmokeTaskWindowSet(expected: ReadonlySet<BrowserWindow>):
 
 async function readPackagedSmokeTaskDocumentIdentity(window: BrowserWindow): Promise<number> {
   const value: unknown = await waitForPackagedSmokeDeadline(
-    window.webContents.executeJavaScript("performance.timeOrigin", true), 2_000, "Task Document identity probe"
+    window.webContents.mainFrame.executeJavaScript("performance.timeOrigin"), 2_000, "Task Document identity probe"
   );
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
     throw new Error("Packaged smoke could not identify a live Task Document.");
@@ -4722,9 +4720,12 @@ async function verifyPackagedSmokeNewTaskDraftCrash(window: BrowserWindow): Prom
 async function waitForPackagedSmokeTaskPresentation(
   window: BrowserWindow,
   task: PackagedSmokeTask,
-  owner: DesktopSessionWindowOwner
+  owner: DesktopSessionWindowOwner,
+  previousDocument?: number
 ): Promise<void> {
-  const deadline = Date.now() + 20_000;
+  // A replacement has to commit a new Document and mount the Task UI. Probe
+  // the current main frame so a pending subresource cannot mask either state.
+  const deadline = Date.now() + (previousDocument === undefined ? 20_000 : 40_000);
   const contentsId = window.webContents.id;
   let lastObservation: Readonly<Record<string, boolean | number>> = { observed: false };
   while (Date.now() < deadline) {
@@ -4732,7 +4733,7 @@ async function waitForPackagedSmokeTaskPresentation(
       throw new Error("Packaged smoke Task window retired before its product UI loaded.");
     }
     try {
-      const value = await waitForPackagedSmokeDeadline(window.webContents.executeJavaScript([
+      const value = await waitForPackagedSmokeDeadline(window.webContents.mainFrame.executeJavaScript([
         "(async () => {",
         `  const sessionId = ${JSON.stringify(task.sessionId)};`,
         "  const taskOwner = await window.jokoDesktop?.sessionWindows?.getOwner?.();",
@@ -4747,7 +4748,7 @@ async function waitForPackagedSmokeTaskPresentation(
         "    fullStateButtonCount: fullState?.querySelectorAll('button').length ?? 0,",
         "    appErrorBoundary: Boolean(document.querySelector('.error-boundary--app')),",
         "    routeErrorBoundary: Boolean(document.querySelector('.error-boundary--route')),",
-        "    href: location.href,",
+        "    timeOrigin: performance.timeOrigin, href: location.href,",
         "    origin: location.origin,",
         "    hash: location.hash,",
         "    product: Boolean(document.querySelector('.app')),",
@@ -4768,7 +4769,12 @@ async function waitForPackagedSmokeTaskPresentation(
       ].join("\n"), true) as Promise<unknown>, 2_000, "Task product presentation probe");
       if (typeof value === "object" && value !== null && !Array.isArray(value)) {
         const observation = value as Record<string, unknown>;
+        const timeOrigin = observation["timeOrigin"];
+        const documentMatches = typeof timeOrigin === "number" && Number.isFinite(timeOrigin)
+          && timeOrigin > 0 && timeOrigin !== previousDocument;
         lastObservation = {
+          documentMatches,
+          loadingMainFrame: window.webContents.isLoadingMainFrame(),
           rootMounted: observation["rootMounted"] === true,
           rootChildCount: typeof observation["rootChildCount"] === "number" && Number.isSafeInteger(observation["rootChildCount"]) ? observation["rootChildCount"] : -1,
           fullState: observation["fullState"] === true,
@@ -4790,7 +4796,7 @@ async function waitForPackagedSmokeTaskPresentation(
           originMatches: observation["origin"] === "joko://app",
           hashMatches: observation["hash"] === `#/tasks/${encodeURIComponent(task.sessionId)}`
         };
-        if (observation["product"] === true
+        if (documentMatches && observation["product"] === true
           && observation["connectionScreen"] === false
           && observation["preload"] === true
           && observation["nodeGlobalsAbsent"] === true
