@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -482,6 +482,12 @@ taskIt("checks installed standalone profiles, command identities and frozen inpu
         profileDigest: frozen.profileDigest, expectedAgentVersion: frozen.agentVersions[backend] });
     }
     expect(await packageCommand(...frozenCommand)).toEqual(frozen);
+    const profileAlias = join(root, "frozen-profile.json");
+    await symlink(frozenProfile, profileAlias);
+    expect(await packageCommand("profile", "validate", "--profile", profileAlias, "--backend", "pi")).toMatchObject({
+      ok: true, profileLockDigest: frozen.profileLockDigest, profileDigest: frozen.profileDigest
+    });
+    expect(await packageCommand("profile", "freeze", "--profile", profileAlias, "--backend", "pi")).toEqual(frozen);
     await writeFile(frozenPrompt, "Changed local prompt.");
     await expect(frozenSelection("pi")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("system prompt differs from profile.lock.json") });
     await expect(packageCommand(...frozenCommand)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("system prompt differs from profile.lock.json") });
