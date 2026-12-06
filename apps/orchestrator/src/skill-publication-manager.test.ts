@@ -496,7 +496,7 @@ describe("SkillPublicationManager", () => {
     expect(market.getCurrentEntry(completed.result!.sourceId, completed.result!.entryId)).toMatchObject({ version: "1.0.0" });
   });
 
-  it("retains a completed publication as durable history after a clean restart", async () => {
+  it("retains a published job across a second job's cancellation during market cleanup and a clean restart", async () => {
     const f = await fixture();
     const preview = await f.publisher.preview({
       resourceId: f.resource.id,
@@ -511,8 +511,40 @@ describe("SkillPublicationManager", () => {
       tags: [],
       version: "1.0.0"
     }, "publish-clean-restart");
+    const directory = join(f.root, "second-skill");
+    await mkdir(directory);
+    await writeFile(join(directory, "SKILL.md"), "---\nname: second-skill\ndescription: Another sample\n---\n# Second\n");
+    const discovered = await f.resources.discover({ id: "second-skill", backendId: "pi", kind: "skill", scope: "managed",
+      source: { kind: "local", path: directory }, name: "second-skill" });
+    const approved = await f.resources.approve(discovered.id, discovered.discoveredRevision, "connection-publication");
+    const resource = await f.resources.install(approved.id);
+    const secondPreview = await f.publisher.preview({ resourceId: resource.id, expectedResourceRevision: resource.versionNumber,
+      sourceId: f.source.id, expectedSourceRevision: f.source.revision });
+    const other = await startFromPreview(f.publisher, secondPreview,
+      { slug: "second-skill", name: "Second Skill", description: "Another sample.", tags: [], version: "1.0.0" }, "publish-independent");
+    let cancellation: Promise<SkillPublicationJob> | undefined;
+    let cleanupFinished = false;
+    let observed: { duringCleanup: boolean; state?: string } | undefined;
+    const commit = f.market.commitLocalPublication.bind(f.market);
+    f.market.commitLocalPublication = async (input, callbacks, signal) => {
+      const result = await commit(input, { ...callbacks, finalize(store, receipt) {
+        const value = callbacks.finalize(store, receipt);
+        store.afterCommit(() => {
+          cancellation = f.publisher.cancel(other.id, other.revision).then(cancelled => {
+            const catalog = store.findSetting<{ records: { id: string; state: string }[] }>("service", "orchestrator", "skill_publications");
+            observed = { duringCleanup: !cleanupFinished, state: catalog?.value.records.find(record => record.id === job.id)?.state };
+            return cancelled;
+          });
+        });
+        return value;
+      } }, signal);
+      cleanupFinished = true;
+      return result;
+    };
     f.publisher.begin(job.id);
     const published = await f.publisher.wait(job.id);
+    expect(await cancellation).toMatchObject({ id: other.id, state: "cancelled" });
+    expect(observed).toEqual({ duringCleanup: true, state: "published" });
     await f.publisher.close();
     await f.market.close();
     f.store.close();
@@ -539,11 +571,9 @@ describe("SkillPublicationManager", () => {
       store.close();
     });
     expect(publisher.recoveredFromCorruption).toBe(false);
-    expect(publisher.list()).toMatchObject([{
-      id: published.id,
-      state: "published",
-      result: { version: "1.0.0" }
-    }]);
+    expect(publisher.list()).toHaveLength(2);
+    expect(publisher.get(published.id)).toMatchObject({ state: "published", result: { version: "1.0.0" } });
+    expect(publisher.get(other.id)).toMatchObject({ state: "cancelled" });
   });
 });
 
