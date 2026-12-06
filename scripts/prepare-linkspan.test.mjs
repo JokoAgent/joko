@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { buildSourceConsumers, checkoutSource, inspectSource, refreshSourceDependencies, verifySourcePackages } from './prepare-linkspan.mjs';
 import { pnpmInvocation } from './pnpm-invocation.mjs';
 
-test('retries confirmed tool download failures once on the same empty output and checkout', async () => {
+test('retries confirmed download failures once on the same empty output and checkout', async () => {
   const root = await mkdtemp(join(tmpdir(), 'linkspan-source-test-'));
   const checkout = join(root, 'checkout'), output = join(root, 'consumers');
   const dnsFailure = Object.assign(new Error('Consumer build failed'), { stderr:
@@ -26,7 +26,12 @@ test('retries confirmed tool download failures once on the same empty output and
     'Error: The fixed WASM build tool could not be fetched.',
     '    at downloadFixedArchive (file:///D:/a/joko/joko/.runtime/linkspan-source/packages/iroh-wasm/scripts/toolchains.mjs:29:41)'
   ].join('\r\r\n') });
-  const retryable = [dnsFailure, browserFetchFailure, bodyReset, archiveFailure];
+  const licenseFailure = Object.assign(new Error('Consumer build failed'), { stderr: [
+    'Error: Command failed: /usr/bin/node /path/to/pnpm.mjs build:browser-runtimes',
+    'Error: The fixed upstream license could not be read for pharos@0.5.3',
+    '    at collectRustNotices (file:///home/runner/joko/.runtime/linkspan-source/packages/iroh-wasm/scripts/notices.mjs:48:35)'
+  ].join('\n') });
+  const retryable = [dnsFailure, browserFetchFailure, bodyReset, archiveFailure, licenseFailure];
   try {
     await mkdir(output);
     for (const failure of retryable) {
@@ -49,7 +54,10 @@ test('retries confirmed tool download failures once on the same empty output and
       bodyReset.stderr.replace('read ECONNRESET', 'The fixed WASM build tool failed integrity verification.'),
       bodyReset.stderr.replace('build:browser-runtimes', 'build'),
       archiveFailure.stderr.replace('could not be fetched', 'failed integrity verification'),
-      archiveFailure.stderr.replace('iroh-wasm/scripts/toolchains', 'other/toolchains')]) {
+      archiveFailure.stderr.replace('iroh-wasm/scripts/toolchains', 'other/toolchains'),
+      licenseFailure.stderr.replace('build:browser-runtimes', 'build'),
+      licenseFailure.stderr.replace('iroh-wasm/scripts/notices', 'other/notices'),
+      licenseFailure.stderr.replace('The fixed upstream license could not be read for', 'Missing required upstream Rust license texts:')]) {
       let calls = 0;
       const failure = Object.assign(new Error('Consumer build failed'), { stderr });
       await assert.rejects(buildSourceConsumers(checkout, output, async () => { calls++; throw failure; }), failure);
