@@ -26,7 +26,7 @@ import { SessionHost } from "./session-host.js";
 
 const NOW = 1_800_000_000_000;
 
-it("keeps original runtime parameters in the Vault owner, fences ABA writes and clears only the selected secret", async () => {
+it("recovers incompatible parameters in the original Vault owner, fences ABA writes and clears only the selected secret", async () => {
   const { root, store, credentials, catalog } = await fixture();
   try {
     const vault = await CredentialVault.open(join(root, "vault.key"));
@@ -55,6 +55,15 @@ it("keeps original runtime parameters in the Vault owner, fences ABA writes and 
     store.setSetting("service", "extension-runtime-kv", extension.id, vault.seal('{"version":1,"data":{"folder":"other"}}', extension.id));
     store.setSetting("service", "extension-runtime-kv", extension.id, vault.seal('{"version":1,"data":{"folder":"inbox"}}', extension.id));
     expect(() => manager.write(surface, saved.revision, '{"folder":"stale"}')).toThrow(/changed/u);
+    const legacy = store.setSetting("service", "extension-runtime-kv", extension.id, vault.seal('{"version":1,"data":["old folder"]}', extension.id));
+    const editor = manager.read(surface);
+    expect(editor).toEqual({ revision: legacy.revision.toString(), dataJson: "{}" });
+    expect(() => manager.write(surface, saved.revision, '{"folder":"stale"}')).toThrow(/changed/u);
+    expect(store.findSetting("service", "extension-runtime-kv", extension.id)?.value).toEqual(legacy.value);
+    manager.write(surface, editor.revision, '{"folder":"recovered"}');
+    const recovered = manager.read(surface);
+    expect(recovered.dataJson).toBe('{"folder":"recovered"}');
+    expect(BigInt(recovered.revision)).toBeGreaterThan(legacy.revision);
     const candidate = manager.beginCheck(surface, "token", "connection-one");
     credentials.upload(candidate.credentialUploadTicketId, "uninstalled-candidate", "connection-one");
     expect(await manager.check(surface, "token", candidate.credentialUploadTicketId, "connection-one", new AbortController().signal, () => undefined)).toEqual({ valid: true });
