@@ -11,6 +11,7 @@ const binding = readFileSync(new URL(
   project
 ), "utf8");
 const audioSession = readFileSync(new URL("modules/joko-partner-audio/ios/JokoAudioSession.swift", project), "utf8");
+const audioSessionOwnership = readFileSync(new URL("modules/joko-partner-audio/ios/JokoAudioSessionOwnership.swift", project), "utf8");
 const plugin = readFileSync(new URL("with-joko-remote-desktop-presentation.cjs", project), "utf8");
 const app = JSON.parse(readFileSync(new URL("app.json", project), "utf8")).expo;
 
@@ -23,10 +24,12 @@ describe("native Remote Desktop presentation boundary", () => {
     expect(swift).toContain("self.audioLease = try JokoAudioSession.acquire(replacing: nil)");
     expect(swift).toContain(".playback, mode: .moviePlayback, options: [.mixWithOthers]");
     expect(swift).toContain("JokoAudioSession.release(audioLease)");
-    expect(audioSession).toContain("current.lease == lease");
-    expect(audioSession).toContain("Configuration(session) == current.installed");
+    expect(audioSession).toContain("ownership.release(lease?.generation)");
     expect(audioSession).toContain(".notifyOthersOnDeactivation");
-    expect(audioSession).toContain("current.previous.restore(session)");
+    expect(audioSession).toContain("restore: { $0.restore(AVAudioSession.sharedInstance()) }");
+    expect(audioSessionOwnership).toContain("current.generation == lease");
+    expect(audioSessionOwnership).toContain("configuration() == current.installed");
+    expect(audioSessionOwnership).toContain("restore(current.previous)");
   });
 
   it("adds only the PiP audio background mode and keeps Expo audio foreground-only", () => {
