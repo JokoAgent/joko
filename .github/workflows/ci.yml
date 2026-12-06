@@ -778,6 +778,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-device-sync.test.ts src/extension-directory-picker.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-cards/files.test.ts src/skill-manager.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/resource-manager.test.ts -t 'reclaims abandoned generations|keeps a sibling backup|discards local discovery'
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

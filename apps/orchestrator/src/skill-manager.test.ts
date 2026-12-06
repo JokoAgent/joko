@@ -401,6 +401,9 @@ describe("SkillManager", () => {
     await writeFile(join(skillRoot, "large.txt"), Buffer.alloc(2 * 1024 * 1024 + 1, 0x61));
     await mkdir(join(skillRoot, ".config", "gcloud"), { recursive: true });
     await writeFile(join(skillRoot, ".config", "gcloud", "application_default_credentials.json"), "secret\n", "utf8");
+    await mkdir(join(skillRoot, "docs", ".config", "gcloud"), { recursive: true });
+    await writeFile(join(skillRoot, "docs", ".config", "gcloud", "settings.txt"), "Local settings\n", "utf8");
+    await writeFile(join(skillRoot, "docs", ".config", "notes.txt"), "Shared notes\n", "utf8");
     f.store.upsertTarget({
       id: "target-fences",
       backendId: "pi",
@@ -421,6 +424,10 @@ describe("SkillManager", () => {
     await expect(f.skills.readFile("connection-fences", opened.sessionId, "binary.bin")).rejects.toThrow(/UTF-8/u);
     await expect(f.skills.readFile("connection-fences", opened.sessionId, "large.txt")).rejects.toThrow(/byte limit/u);
     await expect(f.skills.readFile("connection-fences", opened.sessionId, ".config/gcloud/application_default_credentials.json")).rejects.toThrow(/excluded/u);
+    const configFiles = await f.skills.listFiles("connection-fences", opened.sessionId, "docs/.config");
+    expect(configFiles.map(file => file.key)).toEqual(["docs/.config/notes.txt"]);
+    await expect(f.skills.listFiles("connection-fences", opened.sessionId, "docs/.config/gcloud")).rejects.toThrow(/excluded/u);
+    await expect(f.skills.readFile("connection-fences", opened.sessionId, "docs/.config/gcloud/settings.txt")).rejects.toThrow(/excluded/u);
     await expect(f.skills.readFile("connection-fences", opened.sessionId, "CON.txt")).rejects.toThrow(/invalid/u);
     await expect(f.skills.listFiles("connection-fences", opened.sessionId, "a/".repeat(32) + "b")).rejects.toThrow(/invalid/u);
     await expect(f.skills.readFile("connection-fences", opened.sessionId, `${"a".repeat(513)}.txt`)).rejects.toThrow(/invalid/u);
