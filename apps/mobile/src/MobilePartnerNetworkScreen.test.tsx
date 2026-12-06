@@ -141,13 +141,14 @@ it("keeps a quote and its exact addressee on the original native outbox request"
 });
 it("keeps the room author's long-press mention reachable with a 44-point target", async () => {
   const f = fixture();
+  f.room.id = "mention-target-room";
   f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "reply", sequence: 1n, kind: "message", authorId: "partner", authorName: "Nova", text: "Hello" }));
   const { container } = await mount(f);
   await click("Shared room");
   const author = container.querySelector<HTMLButtonElement>('button[aria-label="@Nova"]')!;
   expect(parseFloat(author.style.minHeight)).toBeGreaterThanOrEqual(44);
   await act(async () => { author.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
-  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!.value).toBe("@Nova ");
+  expect(container.querySelector<HTMLInputElement>('input[aria-label="Message"]')!.value).toBe("@Nova (Owner) ");
   await click("Send");
   expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
