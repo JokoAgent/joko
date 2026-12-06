@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, forwardRef, useImperativeHandle, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { Alert } from "react-native";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
 import type { MobileClient, MobileState } from "./mobile-client";
@@ -127,6 +128,37 @@ describe("native connection renderer ownership", () => {
       expect(signal?.aborted).toBe(true);
       await act(async () => settle());
       expect(onConnected).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it("uses one native confirmation and ignores its result after the connection page retires", async () => {
+    const root = createRoot(document.createElement("div"));
+    const profile = { profileId: "saved", connectionId: "original", deviceId: "phone", serverId: "node",
+      origin: "https://node.example", displayName: "Original node", credentialState: "available", pendingOperations: [], automatic: false };
+    const state = { saved: [profile], nearby: [], status: "unpaired", connectionMode: "saved", discoveryState: "idle", busy: false } as unknown as MobileState;
+    const forgetConnection = vi.fn(async () => undefined);
+    const client = { state, forgetConnection } as unknown as MobileClient;
+    const alert = vi.mocked(Alert.alert);
+    alert.mockClear();
+    const request = async (renderer: (typeof native.renderers)[number]) => act(async () => {
+      ready(renderer);
+      renderer.props.onMessage({ nativeEvent: { data: JSON.stringify({ type: "action", instanceId: instanceId(renderer), id: 1, name: "forgetProfile", args: [profile.profileId] }) } });
+    });
+    const confirm = () => alert.mock.lastCall?.[2]?.find(button => button.style === "destructive")!.onPress!();
+    try {
+      await act(async () => root.render(createElement(MobileSharedConnectionScreen, { client, state, locale: "en", dark: false,
+        defaultDeviceName: "Phone", onThemeChange: async () => {}, onConnected: vi.fn() })));
+      const first = native.renderers[0]!;
+      await request(first);
+      expect(alert).toHaveBeenCalledOnce();
+      expect(forgetConnection).not.toHaveBeenCalled();
+      await act(async () => first.props.onError());
+      await act(async () => confirm());
+      expect(forgetConnection).not.toHaveBeenCalled();
+      await request(native.renderers.at(-1)!);
+      expect(alert).toHaveBeenCalledTimes(2);
+      await act(async () => confirm());
+      expect(forgetConnection).toHaveBeenCalledExactlyOnceWith(profile, expect.objectContaining({ aborted: false }));
     } finally { await act(async () => root.unmount()); }
   });
   it.each(["onError", "onContentProcessDidTerminate", "onRenderProcessGone"] as const)(

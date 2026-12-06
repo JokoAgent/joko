@@ -2270,7 +2270,7 @@ function ConnectionsScreen({ colors, state, locale, onBack, onSwitch }: ScreenPr
     [{ text: mobileMessage(locale, "common.cancel"), style: "cancel" },
       { text: mobileMessage(locale, "common.forget"), style: "destructive", onPress: () => {
       setLocalError("");
-      void client.forgetConnection(profile.profileId).catch((error) => setLocalError(errorText(error, locale)));
+      void client.forgetConnection(profile).catch((error) => setLocalError(errorText(error, locale)));
     } }]
   );
   return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">

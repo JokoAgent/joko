@@ -256,7 +256,10 @@ async function executeConnectionAction(message: Extract<MobileConnectionMessage,
         [{ text: mobileMessage(locale, "common.keep"), style: "cancel", onPress: () => resolve(false) },
           { text: mobileMessage(locale, "common.forget"), style: "destructive", onPress: () => resolve(true) }],
         { cancelable: true, onDismiss: () => resolve(false) }));
-      if (confirmed) await client.forgetConnection(profile.profileId);
+      if (confirmed) {
+        signal?.throwIfAborted();
+        await client.forgetConnection(profile, signal);
+      }
     }
   }
 }

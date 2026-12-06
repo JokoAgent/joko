@@ -1,5 +1,10 @@
 import type { AppSnapshot, ConnectionProfile } from "./model.js";
 
+export function savedConnectionProfileKey(profile: ConnectionProfile): string {
+  return JSON.stringify([profile.id, profile.serverId, profile.deviceId, profile.origin, profile.endpointPublicKey ?? "",
+    profile.transportKind ?? "https", profile.entryId ?? ""]);
+}
+
 /** One authenticated connection occurrence, independent of ordinary Snapshot revisions. */
 export function authenticatedConnectionKey(state: {
   readonly connectionState: string;

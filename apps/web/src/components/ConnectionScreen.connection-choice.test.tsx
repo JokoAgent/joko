@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
 import type { AutomaticConnectionTarget } from "../local-state.js";
 import type { ConnectionProfile } from "../model.js";
 import type { Translator } from "./types.js";
@@ -59,6 +60,40 @@ afterAll(() => {
 });
 
 describe("ConnectionScreen connection choice", () => {
+  it("requires confirmation for the selected saved profile and retires it when the same ID is rebound", async () => {
+    const controller = controllerFixture({});
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const show = (profile: ConnectionProfile, hostConfirmsForget = false) => act(async () => root.render(<ConnectionScreen
+      controller={{ ...controller, state: { ...controller.state, profiles: [localProfile, profile] } }}
+      t={(key, values) => translate("en", key, values)} hostConfirmsForget={hostConfirmsForget} />));
+    const forget = () => container.querySelector<HTMLButtonElement>(".profile-card__forget")!;
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+    const choose = (label: string) => [...dialog()!.querySelectorAll("button")].find(button => button.textContent === label)!.click();
+    try {
+      await show(remoteProfile);
+      await act(async () => forget().click());
+      expect(dialog()?.textContent).toContain("Remove the saved connection to Remote Joko?");
+      expect(controller.forgetProfile).not.toHaveBeenCalled();
+      await act(async () => choose("Cancel"));
+      expect(dialog()).toBeNull();
+      await act(async () => forget().click());
+      const replacement = { ...remoteProfile, deviceId: "replacement-device", name: "Replacement" };
+      await show(replacement);
+      expect(dialog()).toBeNull();
+      expect(controller.forgetProfile).not.toHaveBeenCalled();
+      await act(async () => forget().click());
+      expect(dialog()?.textContent).toContain("Remove the saved connection to Replacement?");
+      await act(async () => choose("Remove"));
+      expect(controller.forgetProfile).toHaveBeenCalledExactlyOnceWith(replacement.id);
+
+      await show(replacement, true);
+      await act(async () => forget().click());
+      expect(dialog()).toBeNull();
+      expect(controller.forgetProfile).toHaveBeenCalledTimes(2);
+    } finally { await act(async () => root.unmount()); container.remove(); }
+  });
+
   it('keeps the selected nearby node visible in the progressive invitation flow', async () => {
     const original = controllerFixture({});
     const controller = { ...original, state: { ...original.state, initialMode: 'nearby' as const,

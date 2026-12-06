@@ -52,7 +52,7 @@ import {
 } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES, LINK_OPEN_DEFAULTS, type LinkOpenKind, type LinkOpenPreference } from "../local-state.js";
-import { authenticatedConnectionKey } from "../connection-owner.js";
+import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
 import { clampCodeSize, clampUiSize } from "../appearance-settings.js";
 import { WallpaperSection } from "./WallpaperSection.js";
@@ -3409,8 +3409,13 @@ function ThemeButton({ value, current, label, icon, disabled, onChange, onKeyDow
 function ConnectionSettings({ controller, snapshot, locale, t, runAction, showHeading = true }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly locale: string; readonly t: Translator; readonly runAction: RunAction; readonly showHeading?: boolean }): JSX.Element {
   const activeProfile = controller.state.activeProfile;
   const owner = authenticatedConnectionKey(controller.state);
-  const [removal, setRemoval] = useState<{ kind: "forget" | "revoke"; id: string; name: string; owner: string | undefined }>();
-  const confirmedTarget = removal?.owner === owner ? removal : undefined;
+  const [removal, setRemoval] = useState<({ kind: "forget"; profileKey: string } | { kind: "revoke" })
+    & { id: string; name: string; owner: string | undefined }>();
+  const confirmedTarget = removal && removal.owner === owner && (removal.kind === "forget"
+    ? controller.state.profiles.some(profile => !profile.managedLocal && savedConnectionProfileKey(profile) === removal.profileKey)
+    : snapshot.devices.some(device => device.id === removal.id && !device.revoked && device.id !== activeProfile?.deviceId))
+    ? removal : undefined;
+  useEffect(() => { if (removal && !confirmedTarget) setRemoval(undefined); }, [removal, confirmedTarget]);
   const activeConnections = activeRemoteConnections(snapshot.remoteConnections);
   const remoteConnections = logoutEligibleRemoteConnections(activeConnections, activeProfile?.id);
   const automaticTarget = controller.state.preferences.automaticConnectionTarget;
@@ -3447,7 +3452,7 @@ function ConnectionSettings({ controller, snapshot, locale, t, runAction, showHe
     <DesktopLocalAgentSettings t={t} />
     <ProviderGroupOwnerSettings controller={controller} t={t} />
     <h3 className="settings-subheading">{t("settings.savedClient")}</h3>
-    <section className="settings-card settings-list">{controller.state.profiles.map((profile) => <article key={profile.id}><div><StatusDot state={activeProfile?.id === profile.id ? controller.state.connectionState : "muted"} label={activeProfile?.id === profile.id ? controller.state.connectionState : t("settings.saved")} /><span><strong>{profile.name}</strong><small>{profile.origin}{profile.lastConnectedAt === undefined ? "" : ` · ${formatRelativeTime(profile.lastConnectedAt, locale)}`}</small></span></div><div>{activeProfile?.id === profile.id && <Pill tone="success">{t("common.current")}</Pill>}{profile.managedLocal !== true && <IconButton label={`${t("common.remove")} ${profile.name}`} onClick={() => setRemoval({ kind: "forget", id: profile.id, name: profile.name, owner })}><Trash2 aria-hidden="true" /></IconButton>}</div></article>)}{controller.state.profiles.length === 0 && <p className="muted">{t("settings.noProfiles")}</p>}</section>
+    <section className="settings-card settings-list">{controller.state.profiles.map((profile) => <article key={profile.id}><div><StatusDot state={activeProfile?.id === profile.id ? controller.state.connectionState : "muted"} label={activeProfile?.id === profile.id ? controller.state.connectionState : t("settings.saved")} /><span><strong>{profile.name}</strong><small>{profile.origin}{profile.lastConnectedAt === undefined ? "" : ` · ${formatRelativeTime(profile.lastConnectedAt, locale)}`}</small></span></div><div>{activeProfile?.id === profile.id && <Pill tone="success">{t("common.current")}</Pill>}{profile.managedLocal !== true && <IconButton label={`${t("common.remove")} ${profile.name}`} onClick={() => setRemoval({ kind: "forget", id: profile.id, name: profile.name, profileKey: savedConnectionProfileKey(profile), owner })}><Trash2 aria-hidden="true" /></IconButton>}</div></article>)}{controller.state.profiles.length === 0 && <p className="muted">{t("settings.noProfiles")}</p>}</section>
     <h3 className="settings-subheading">{t("settings.orchestratorDevices")}</h3>
     <section className="settings-card settings-list">{snapshot.devices.map((device) => {
     const connections = activeConnections.filter((connection) => connection.deviceId === device.id);
@@ -4860,7 +4865,9 @@ export function McpSettings({ controller, snapshot, runAction, showHeading = tru
   const [editor, setEditor] = useState<{ readonly id: number; readonly save: AppController["saveMcpServer"]; readonly returnFocus: HTMLElement; readonly server?: McpServerView } | null>(null);
   const [removal, setRemoval] = useState<{ server: McpServerView; owner: string | undefined }>();
   const owner = authenticatedConnectionKey(controller.state);
-  const selectedRemoval = removal?.owner === owner ? removal?.server : undefined;
+  const selectedRemoval = removal && removal.owner === owner ? snapshot.settings.mcpServers.find(server =>
+    server.id === removal.server.id && server.revision === removal.server.revision && server.transport !== "loopback") : undefined;
+  useEffect(() => { if (removal && !selectedRemoval) setRemoval(undefined); }, [removal, selectedRemoval]);
   const editorSequence = useRef(0);
   const currentSave = useRef(controller.saveMcpServer);
   currentSave.current = controller.saveMcpServer;

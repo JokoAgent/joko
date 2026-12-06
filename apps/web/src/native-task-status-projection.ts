@@ -1,4 +1,5 @@
 import { NATIVE_TASK_STATUS_SESSION_LIMIT } from "@joko/contracts";
+import { savedConnectionProfileKey } from "./connection-owner.js";
 import type { AppSnapshot, ConnectionProfile, PartnerProfileView, SessionView } from "./model.js";
 import { projectNativeTaskStatusSnapshot } from "./native-task-status-bridge.js";
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
@@ -10,10 +11,7 @@ export interface NativeTaskStatusRoute {
   readonly profileKey?: string;
   readonly connectionGeneration?: number;
 }
-export function nativeTaskStatusProfileKey(profile: ConnectionProfile): string {
-  return JSON.stringify([profile.id, profile.serverId, profile.deviceId, profile.origin, profile.endpointPublicKey ?? "",
-    profile.transportKind ?? "https", profile.entryId ?? ""]);
-}
+export const nativeTaskStatusProfileKey = savedConnectionProfileKey;
 export function nativeTaskStatusRouteKey(route: NativeTaskStatusRoute): string {
   return JSON.stringify([route.profileId, route.serverId, route.sourceGeneration.toString(), route.generation.toString(), route.sessionId,
     route.profileKey ?? "", route.connectionGeneration ?? null]);
