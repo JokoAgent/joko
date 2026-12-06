@@ -773,10 +773,12 @@ jobs:
         run: |
           pnpm --filter @joko/personal-development test:command-host 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/personal-command-host.log"
           pnpm --filter @joko/store exec vitest run src/partner-network-plans.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/plan-requester.log"
-      - name: Verify extension sync reconnection and directory browsing
+      - name: Verify extension resource recovery, sync reconnection and directory browsing
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-device-sync.test.ts src/extension-directory-picker.test.ts
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-device-sync.test.ts src/extension-directory-picker.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/resource-manager.test.ts -t 'reclaims abandoned generations'
       - name: Check the reproduced service boundaries and recovery failures
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         working-directory: apps/orchestrator

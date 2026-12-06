@@ -1,4 +1,5 @@
 import { lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { mkdtemp } from "./test-paths.js";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -932,7 +933,7 @@ describe("PiResourceManager", () => {
     reopenedStore.close();
   });
 
-  it("reclaims abandoned generations and working directories during initialization", async () => {
+  it("reclaims abandoned generations, unrecorded packages, and working directories during initialization", async () => {
     const { root, store, manager } = await fixture();
     const source = join(root, "recovery-skill");
     await mkdir(source);
@@ -963,6 +964,10 @@ describe("PiResourceManager", () => {
     const stagingOrphan = join(root, "managed", ".staging", "interrupted-copy");
     await mkdir(stagingOrphan);
     await writeFile(join(stagingOrphan, "partial.txt"), "partial\n", "utf8");
+    const packageOwner = join(root, "managed", "packages", "unfinished-extension-123456abcdef");
+    const packageGeneration = join(packageOwner, ".generations", randomUUID());
+    await mkdir(packageGeneration, { recursive: true });
+    await writeFile(join(packageGeneration, "package.json"), '{"name":"unfinished-extension","version":"1.0.0"}');
     store.close();
 
     const reopenedStore = new OperationalStore(join(root, "orchestrator.db"));
@@ -972,6 +977,7 @@ describe("PiResourceManager", () => {
     expect(await findNamedFiles(join(root, "managed", "skills"), "SKILL.md")).toEqual([join(durablePath!, "SKILL.md")]);
     expect(await readFile(join(durablePath!, "SKILL.md"), "utf8")).toContain("Durable version");
     expect(await readdir(join(root, "managed", ".staging"))).toEqual([]);
+    await expect(lstat(packageOwner)).rejects.toMatchObject({ code: "ENOENT" });
     expect(reopened.get(discovered.id)).toMatchObject({ state: "update_available", enabled: true });
     expect((await reopened.runtimeSnapshot("pi")).skills).toEqual([durablePath]);
     reopenedStore.close();
