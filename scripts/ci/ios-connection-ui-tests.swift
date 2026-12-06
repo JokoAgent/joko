@@ -507,6 +507,10 @@ final class JokoConnectionUITests: XCTestCase {
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
         XCTAssertTrue(task.waitForExistence(timeout: 35))
         reportCheckpoint("11-pdf-paired-task-visible")
+        if inputs["narrowPartnerDirectory"] == "1" {
+            checkNarrowPartnerDirectory()
+            XCTAssertTrue(task.waitForExistence(timeout: 15))
+        }
         tap(task)
         let title = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "Original workspace PDF task")).firstMatch
@@ -599,6 +603,47 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'")
         XCTAssertEqual(composer.value as? String, "Quartz")
         screenshot("13-pdf-word-pasted")
+    }
+
+    private func checkNarrowPartnerDirectory() {
+        let menu = app.buttons["Open menu"].firstMatch
+        wait(menu, "exists == true AND hittable == true")
+        tap(menu, atCenter: true)
+        let open = app.buttons["Partners"].firstMatch
+        wait(open, "exists == true AND hittable == true")
+        tap(open, atCenter: true)
+
+        let subtitle = app.staticTexts["Long-lived collaborators on this Joko node"].firstMatch
+        XCTAssertTrue(subtitle.waitForExistence(timeout: 15))
+        let heading = app.staticTexts["Partners"].firstMatch
+        XCTAssertTrue(heading.exists)
+        let window = app.windows.firstMatch.frame
+        XCTAssertEqual(window.width, 390, accuracy: 0.5)
+        let bounds = window.insetBy(dx: -1, dy: -1)
+        XCTAssertTrue(bounds.contains(heading.frame))
+        XCTAssertTrue(bounds.contains(subtitle.frame))
+        var rows = Set<Int>()
+        for label in ["Group conversations", "Partner identities", "Refresh", "Invite Partner"] {
+            let action = app.buttons[label].firstMatch
+            guard action.waitForExistence(timeout: 10) else {
+                XCTFail("Missing Partner directory action: \(label)")
+                continue
+            }
+            let frame = action.frame
+            guard !frame.isEmpty && frame.minY.isFinite else {
+                XCTFail("Invalid Partner directory action frame: \(label)")
+                continue
+            }
+            XCTAssertTrue(bounds.contains(frame))
+            XCTAssertGreaterThanOrEqual(frame.minY, subtitle.frame.maxY - 1)
+            rows.insert(Int(frame.minY.rounded()))
+        }
+        XCTAssertGreaterThan(rows.count, 1)
+        screenshot("11-partner-directory-390")
+
+        let back = app.buttons["Back"].firstMatch
+        wait(back, "exists == true AND hittable == true")
+        tap(back, atCenter: true)
     }
 
     func testConnectionPageInteractions() throws {

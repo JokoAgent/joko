@@ -44,6 +44,10 @@ on:
         description: Compile the opt-in CarPlay voice app on a compatible iOS SDK
         type: boolean
         default: false
+      ios_narrow_directory:
+        description: Check the paired Partner directory on a 390-point relay iOS Simulator
+        type: boolean
+        default: false
       sdk_runtime:
         description: SDK runtime included in the native test app
         type: choice
@@ -58,7 +62,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: mobile-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && format('{0}-{1}', github.sha, inputs.platform || 'all') || github.ref }}${{ inputs.scope == 'js-exports' && format('-js-exports-{0}', github.sha) || inputs.scope == 'android-signer-diagnostics' && '-android-signer-diagnostics' || inputs.scope == 'ios-startup-diagnostics' && '-ios-startup-diagnostics' || '' }}-${{ inputs.sdk_runtime || 'relay' }}${{ inputs.scope == 'full' && inputs.platform != 'android' && inputs.ios_runner == 'arm64' && '-arm64' || '' }}${{ inputs.ios_carplay && '-carplay' || '' }}
+  group: mobile-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'full' && format('{0}-{1}', github.sha, inputs.platform || 'all') || github.ref }}${{ inputs.scope == 'js-exports' && format('-js-exports-{0}', github.sha) || inputs.scope == 'android-signer-diagnostics' && '-android-signer-diagnostics' || inputs.scope == 'ios-startup-diagnostics' && '-ios-startup-diagnostics' || '' }}-${{ inputs.sdk_runtime || 'relay' }}${{ inputs.scope == 'full' && inputs.platform != 'android' && inputs.ios_runner == 'arm64' && '-arm64' || '' }}${{ inputs.ios_carplay && '-carplay' || '' }}${{ inputs.ios_narrow_directory && '-narrow-directory' || '' }}
   # Native builds finish while subsequent pushes replace only the pending run.
   cancel-in-progress: false
 
@@ -716,6 +720,7 @@ jobs:
           JOKO_IOS_SIMULATOR_APP_PATH: ${{ runner.temp }}/joko-ios-simulator-app/Joko.app
           JOKO_IOS_RUNTIME_EVIDENCE_DIR: ${{ runner.temp }}/joko-ios-runtime-evidence
           JOKO_IOS_WORKSPACE_PDF: ${{ (inputs.sdk_runtime || 'relay') == 'relay' && '1' || '0' }}
+          JOKO_IOS_NARROW_DIRECTORY: ${{ inputs.ios_narrow_directory && '1' || '0' }}
 
       - name: Upload bounded iOS Simulator startup evidence
         if: ${{ always() }}
