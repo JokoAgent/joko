@@ -687,10 +687,12 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/personal-development-coordinator.test.ts src/terminal-connect-service.test.ts src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/personal-development exec vitest run --reporter=verbose src/owner.test.ts -t 'source tag for each merge channel'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-helper-tool-provider.test.ts -t 'keeps private partner traffic'
-      - name: Verify staged Skill proposals through restart and revision
+      - name: Verify Skill proposals and concurrent market publications through restart
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/skill-learning.e2e.test.ts -t 'keeps Skill learning list'
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/skill-learning.e2e.test.ts -t 'keeps Skill learning list'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/skill-publication-manager.test.ts -t 'during market cleanup'
       - name: Verify document publication after a workspace or external grant changes
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: pnpm --filter @joko/tool-document exec vitest run --reporter=verbose src/document.test.ts src/inspectPdf.test.ts -t 'publishes only to the exact approved directory|preserves the workspace document|bounds document readback|exact parser retires'
