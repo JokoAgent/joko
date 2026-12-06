@@ -74,7 +74,7 @@ function DeviceAuthorizationSettingsBody({ controller, t, reviewRequest }: { rea
   };
   const selectedEntry = entrances.find(entry => entry.entryId === entryId);
   const prepareInvitation = async () => {
-    if (!invitation || !api.current?.invitationEntry) return;
+    if (!invitation || invitation.expiresAt <= Date.now() || !api.current?.invitationEntry) return;
     const result = await api.current.invitationEntry(invitation, entryId, selectedEntry?.requiresClientIdentity ? requestLink.trim() : undefined);
     if (alive.current) { setInvitation(result); setOrigin(result.origin); setEntranceReady(true); setCopied(false); }
   };
@@ -120,7 +120,10 @@ function DeviceAuthorizationSettingsBody({ controller, t, reviewRequest }: { rea
       {shareable ? <>
         {(entrances.length > 1 || !entranceReady) && <details className="device-authorization__details" open={!entranceReady || undefined}><summary>{t('entries.invitationCarrier')}</summary><div>
           <div className="connection-methods">{entrances.map(entry => <button key={entry.entryId} type="button" className={`connection-method${entryId === entry.entryId ? ' connection-method--recommended' : ''}`} disabled={busy || entry.requiresServerSetup}
-            aria-pressed={entryId === entry.entryId} onClick={() => { setEntryId(entry.entryId); setEntranceReady(false); }}>
+            aria-pressed={entryId === entry.entryId} onClick={() => {
+              if (entry.entryId !== entryId) setRequestLink('');
+              setEntryId(entry.entryId); setEntranceReady(false);
+            }}>
             <span className="connection-method__icon">{entry.provider === 'direct' ? <Network aria-hidden="true" /> : <Cloud aria-hidden="true" />}</span>
             <span><strong>{entry.provider === 'direct' ? t('entries.direct') : entry.displayName}</strong><small>{t(entry.requiresServerSetup ? 'entries.requires-setup' : entry.transportKind === 'https' ? 'entries.publicHelp' : 'entries.privateHelp')}</small></span>
             {entryId === entry.entryId ? <Check aria-hidden="true" /> : <ArrowRight aria-hidden="true" />}</button>)}</div>

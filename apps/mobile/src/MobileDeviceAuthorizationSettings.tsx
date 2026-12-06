@@ -36,6 +36,12 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
     return () => { scanRef.current = undefined; subscription.remove(); };
   }, []);
   const [now, setNow] = useState(Date.now());
+  const expiresAt = invitation?.expiresAt;
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
   const [detailsOpen, setDetailsOpen] = useState(false), [lookupOpen, setLookupOpen] = useState(false);
   const zh = locale.startsWith('zh');
   const words = zh ? { invited: '等待新设备使用邀请', pending: '等待批准', approved: '已允许，等待新设备完成', claimed: '设备已添加', denied: '请求已拒绝', cancelled: '请求已取消', expired: '请求已过期' }
@@ -72,7 +78,8 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
   const chosen = rows.find(row => reviewRequest ? row.invitationId === reviewRequest.invitationId && row.requestId === reviewRequest.requestId : row.invitationId === selected);
   const invited = rows.find(row => row.invitationId === invitation?.invitationId);
   const shareable = invitation && invitation.expiresAt > now && (invited === undefined || invited.state === 'invited');
-  const scanOwner = shareable && !chosen && !selected && invitation
+  const selectedEntry = entrances.find(entry => entry.entryId === entryId);
+  const scanOwner = shareable && !reviewRequest && !chosen && !selected && !entranceReady && selectedEntry?.requiresClientIdentity && invitation
     ? JSON.stringify([invitation.invitationId, entryId, route?.serverId, origin]) : undefined;
   const scanAuthority = useRef(scanOwner);
   scanAuthority.current = scanOwner;
@@ -107,9 +114,8 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
       origin: entry?.origin ?? result.origin, endpointPublicKey: result.endpointPublicKey, serverId: result.serverId, expiresAt: value.expiresAt }); setOrigin(entry?.origin ?? result.origin); setCopied(false); }
     await refresh();
   };
-  const selectedEntry = entrances.find(entry => entry.entryId === entryId);
   const prepareInvitation = async () => {
-    if (!invitation || !api.current?.invitationEntry) return;
+    if (!invitation || invitation.expiresAt <= Date.now() || !api.current?.invitationEntry) return;
     const result = await api.current.invitationEntry(invitation, entryId, selectedEntry?.requiresClientIdentity ? requestLink.trim() : undefined);
     if (alive.current) { setInvitation(result); setOrigin(result.origin); setEntranceReady(true); setCopied(false); setCarrierOpen(false); }
   };
@@ -154,12 +160,15 @@ export function MobileDeviceAuthorizationSettings({ getApi, colors, locale, node
           {button(zh ? '邀请使用的接入方式' : 'Invitation connection method', () => setCarrierOpen(value => !value))}
           {(carrierOpen || !entranceReady) && <View style={{ gap: 12 }}>{entrances.map(entry => <View key={entry.entryId}>
             {button(entry.provider === 'direct' ? (zh ? '直接连接' : 'Direct connection') : entry.displayName,
-              () => { setEntryId(entry.entryId); setEntranceReady(false); }, busy || entry.requiresServerSetup, entry.entryId === entryId)}
+              () => {
+                if (entry.entryId !== entryId) { retireScan(); setRequestLink(''); }
+                setEntryId(entry.entryId); setEntranceReady(false);
+              }, busy || entry.requiresServerSetup, entry.entryId === entryId)}
             {entry.requiresServerSetup && <Text style={caption}>{zh ? '需先在服务端配置中允许此设备。' : 'The server must admit this device in its carrier configuration first.'}</Text>}
           </View>)}
             {!entranceReady && <>{selectedEntry?.requiresClientIdentity && <>
               {button(zh ? '扫描新设备请求' : 'Scan the new device request', () => {
-                if (!scanOwner || AppState.currentState !== 'active') return;
+                if (!scanOwner || invitation.expiresAt <= Date.now() || AppState.currentState !== 'active') return;
                 const scan = { owner: scanOwner };
                 scanRef.current = scan; setScanningRequest(scan);
               })}
