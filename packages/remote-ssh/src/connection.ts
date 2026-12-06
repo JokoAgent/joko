@@ -48,6 +48,7 @@ export class RemoteSshConnectionController {
   #statusChangedAt: number;
   #error: RemoteSshError | undefined;
   #connection: AgentAuthConnection | undefined;
+  readonly #retiring = new Set<Promise<void>>();
   #operation: Promise<RemoteSshTestResult> | undefined;
   #operationAbort: AbortController | undefined;
   #generation = 0;
@@ -251,8 +252,13 @@ export class RemoteSshConnectionController {
     this.#operationAbort = undefined;
     const connection = this.#connection;
     this.#connection = undefined;
+    if (connection !== undefined) {
+      const retirement = Promise.resolve().then(() => safeClose(connection));
+      this.#retiring.add(retirement);
+      void retirement.then(() => this.#retiring.delete(retirement));
+    }
     this.setStatus("disconnected");
-    if (connection !== undefined) await safeClose(connection);
+    await Promise.all(this.#retiring);
   }
 
   private async runTest(

@@ -1058,6 +1058,57 @@ describe("RemoteHostRegistry restart and shutdown", () => {
     await expect(registry.connect(second.targetId, second.id, connectedSecond.host.revision))
       .rejects.toBeInstanceOf(StoreError);
   });
+
+  it.each(["replace", "close"] as const)("retires a fresh test while its ready connection is disconnecting (%s)", async action => {
+    const fixture = createFixture();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const oldClose = vi.fn(() => gate);
+    const newClose = vi.fn(async () => {});
+    const connector = recordingConnector(async (request, index) => {
+      request.onAuthenticating();
+      await request.verifyHostKey({ algorithm: "ssh-ed25519", key: Uint8Array.of(7, 8, 9) });
+      return { close: index === 0 ? oldClose : newClose };
+    });
+    const resolveCredential = vi.fn(() => "test-key");
+    const registry = fixture.registry({ credentials: { resolve: resolveCredential }, connector });
+    const host = registry.create(hostCreate({ credentialReferenceId: "agent:original" }));
+    const ready = await registry.connect(host.targetId, host.id, host.revision);
+    expect(ready.ok).toBe(true);
+    const fresh = registry.test(host.targetId, host.id, ready.host.revision);
+    const rejected = expect(fresh).rejects.toThrow(StoreError);
+    try {
+      await vi.waitFor(() => expect(oldClose).toHaveBeenCalledOnce());
+      const disconnected = registry.get(host.targetId, host.id);
+      expect(disconnected.status.state).toBe("disconnected");
+      if (action === "replace") {
+        const updated = registry.update({ targetId: host.targetId, id: host.id, expectedRevision: disconnected.revision,
+          user: "replacement", credentialReferenceId: "agent:replacement" });
+        release();
+        await rejected;
+        expect(connector.callCount).toBe(1);
+        expect(resolveCredential).toHaveBeenCalledOnce();
+        await expect(registry.connect(host.targetId, host.id, updated.revision)).resolves.toMatchObject({ ok: true });
+        expect(connector.safeCalls.at(-1)?.user).toBe("replacement");
+        await registry.close();
+        expect(newClose).toHaveBeenCalledOnce();
+      } else {
+        const closing = registry.close();
+        expect(registry.close()).toBe(closing);
+        await expect(registry.connect(host.targetId, host.id, disconnected.revision)).rejects.toThrow(StoreError);
+        let closed = false;
+        void closing.then(() => { closed = true; });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(closed).toBe(false);
+        release();
+        await Promise.all([closing, rejected]);
+        expect(connector.callCount).toBe(1);
+        expect(resolveCredential).toHaveBeenCalledOnce();
+        expect(newClose).not.toHaveBeenCalled();
+        expect(fixture.store.getRemoteHost("owner-a", host.targetId, host.id).status.state).toBe("disconnected");
+      }
+    } finally { release(); }
+  });
 });
 
 interface RecordingConnector extends ResolvedAgentAuthConnectorPort {
