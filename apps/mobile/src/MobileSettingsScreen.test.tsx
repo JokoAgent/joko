@@ -73,16 +73,21 @@ vi.mock("react-native", async () => {
       contentContainerStyle?: unknown;
       keyboardShouldPersistTaps?: unknown;
       accessibilityLiveRegion?: unknown;
-    }) => React.createElement(tag, {
-      ...props,
-      ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
-      ...(accessibilityRole ? { role: accessibilityRole } : {}),
-      ...(accessibilityState?.selected === undefined ? {} : { "aria-checked": accessibilityState.selected }),
-      ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
-      ...(onPress ? { onClick: onPress } : {}),
-      ...(disabled ? { disabled: true } : {}),
-      style: undefined
-    }, props.children);
+    }) => {
+      const styles = Array.isArray(props.style) ? props.style : [props.style];
+      const backgroundColor = Object.assign({}, ...styles.filter(Boolean)).backgroundColor;
+      return React.createElement(tag, {
+        ...props,
+        ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
+        ...(accessibilityRole ? { role: accessibilityRole } : {}),
+        ...(accessibilityState?.selected === undefined ? {} : { "aria-checked": accessibilityState.selected }),
+        ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
+        ...(onPress ? { onClick: onPress } : {}),
+        ...(disabled ? { disabled: true } : {}),
+        style: undefined,
+        "data-native-background": typeof backgroundColor === "string" ? backgroundColor : undefined
+      }, props.children);
+    };
   return {
     Alert: { alert: native.alert },
     Modal: ({ children, visible = true }: { children?: ReactNode; visible?: boolean }) => visible ? React.createElement("div", { role: "dialog" }, children) : null,
@@ -306,6 +311,7 @@ afterEach(() => {
 
 function mount(options: {
   state?: MobileState;
+  colors?: MobileSettingsColors;
   foreground?: boolean;
   theme?: MobileThemePreferenceState;
   wallpaper?: MobileWallpaperStore;
@@ -343,7 +349,7 @@ function mount(options: {
   let updates = options.updates ?? readyUpdates;
   let push = options.push ?? readyPush;
   const render = () => createElement(MobileSettingsScreen, {
-    colors,
+    colors: options.colors ?? colors,
     state,
     foreground,
     theme,
@@ -438,10 +444,11 @@ describe("MobileSettingsScreen", () => {
     const files = { prepareCustomWallpaper: vi.fn(async () => file), discardCustomWallpaper: vi.fn(async () => {}),
       restoreCustomWallpaper: vi.fn(async () => null), cleanUnusedCustomWallpapers: vi.fn(async () => {}) };
     const wallpaper = new MobileWallpaperStore(storage, true, async () => files);
-    const { container } = mount({ wallpaper });
+    const { container } = mount({ wallpaper, colors: { ...colors, background: "#111318", surface: "#222630", ink: "#f2f4f8" } });
     const first = deferred<{ canceled: true; assets: null }>();
     native.pickWallpaper.mockReset().mockReturnValueOnce(first.promise).mockResolvedValueOnce({ canceled: false, assets: [asset] });
     const choose = button(container, "Choose photo or video");
+    expect(choose.parentElement?.closest('[data-native-background="#222630"]')).toBeTruthy();
     await act(async () => { choose.click(); choose.click(); });
     expect(native.pickWallpaper).toHaveBeenCalledTimes(1);
     await act(async () => first.resolve({ canceled: true, assets: null }));
