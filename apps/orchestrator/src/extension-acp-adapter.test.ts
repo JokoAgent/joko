@@ -244,3 +244,20 @@ it("requires a manual option and a confirmed ACP permission change before admitt
     expect(unconfirmed.methods).toEqual(["initialize", "session/new", "session/set_config_option"]);
   } finally { await unconfirmed.adapter.dispose(); }
 });
+
+it.each(["process stop", "snapshot cleanup"] as const)("keeps the original ACP session outcome when %s fails", async stage => {
+  const f = acpLifecycleFixture({ choices: ["code", "accept_edits"] });
+  const cleanup = stage === "process stop" ? f.closeProcess : f.releaseProcess;
+  const failure = new Error(`Temporary ${stage} failure.`);
+  cleanup.mockRejectedValueOnce(failure);
+  try {
+    await expect(f.start()).rejects.toMatchObject({
+      cause: failure,
+      publicError: { code: "ACP_SESSION_OUTCOME_UNKNOWN", retryable: false, stateMayHaveChanged: true }
+    });
+    expect(f.methods).toEqual(["initialize", "session/new"]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  } finally { await f.adapter.dispose(); }
+  expect(cleanup).toHaveBeenCalledTimes(2);
+  expect(f.releaseHosted).toHaveBeenCalledOnce();
+});
