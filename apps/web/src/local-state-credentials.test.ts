@@ -146,6 +146,24 @@ it.each(["deleteProfile", "deleteAuthKey"] as const)("retires only the original 
   window.localStorage.clear();
 });
 
+it("preserves the replacement credential and draft when an earlier profile removal is confirmed late", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  vi.stubGlobal("IDBKeyRange", FakeKeyRange);
+  vi.stubGlobal("isSecureContext", false);
+  const local = await LocalState.open();
+  const original = { id: "paired", deviceId: "phone", serverId: "home", name: "Home", origin: "https://home.example" };
+  const replacement = { ...original, deviceId: "new-device", serverId: "new-server" };
+  await local.saveProfile(original, "original-credential");
+  await local.saveProfile(replacement, "current-credential");
+  await local.saveDraft(replacement.serverId, replacement.id, "session", { text: "Current draft", attachments: [], mentions: [], deliveryMode: "prompt" });
+  await expect(local.deleteProfile(original)).rejects.toThrow("saved connection has changed");
+  expect(await local.readAuthKey(replacement)).toBe("current-credential");
+  expect(await local.readDraft(replacement.serverId, replacement.id, "session")).toMatchObject({ text: "Current draft" });
+  expect(await local.listProfiles()).toContainEqual(expect.objectContaining(replacement));
+  await local.deleteProfile(replacement);
+  expect(await local.listProfiles()).toEqual([]);
+});
+
 it("forgets a saved profile when the browser denies access to localStorage itself", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("IDBKeyRange", FakeKeyRange);

@@ -1264,7 +1264,7 @@ jobs:
       - name: Check saved connection and MCP removal confirmations
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
 
       - name: Check task history scans and configuration editors after a service restart
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}

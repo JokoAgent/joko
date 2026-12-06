@@ -5,6 +5,13 @@ export function savedConnectionProfileKey(profile: ConnectionProfile): string {
     profile.transportKind ?? "https", profile.entryId ?? ""]);
 }
 
+export function assertSavedConnectionOwner(expected: ConnectionProfile, current: ConnectionProfile | undefined): void {
+  if (current && (savedConnectionProfileKey(current) !== savedConnectionProfileKey(expected)
+    || (current.managedLocal === true) !== (expected.managedLocal === true))) {
+    throw new Error("The selected saved connection has changed.");
+  }
+}
+
 /** One authenticated connection occurrence, independent of ordinary Snapshot revisions. */
 export function authenticatedConnectionKey(state: {
   readonly connectionState: string;

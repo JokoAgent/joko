@@ -17,6 +17,7 @@ import {
   type NavigationMode
 } from "./navigation-layout.js";
 import { persistentWebSecretEncryptionAvailable } from "./web-crypto.js";
+import { assertSavedConnectionOwner } from "./connection-owner.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
   readRendererPreferenceValues, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
   type DesktopAppearanceField, type DesktopAppearanceRequest, type DesktopAppearanceValues } from "@joko/contracts";
@@ -1240,13 +1241,15 @@ export class LocalState {
     await this.#deleteConnectionState(profileId, false);
   }
 
-  async deleteProfile(id: string): Promise<void> {
-    await this.#deleteConnectionState(id, true);
+  async deleteProfile(selection: string | ConnectionProfile): Promise<void> {
+    if (typeof selection === "string") await this.#deleteConnectionState(selection, true);
+    else await this.#deleteConnectionState(selection.id, true, selection);
   }
 
-  async #deleteConnectionState(id: string, forget: boolean): Promise<void> {
+  async #deleteConnectionState(id: string, forget: boolean, expected?: ConnectionProfile): Promise<void> {
     const profiles = await this.listProfiles();
     const original = profiles.find(profile => profile.id === id);
+    if (expected) assertSavedConnectionOwner(expected, original);
     const aliases = original?.endpointPublicKey ? await this.readConnectionEntries(original) : undefined;
     this.#volatileMachineCaches.delete(id);
     this.#volatileSecrets.delete(`entries_${id}`);
