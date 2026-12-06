@@ -43,7 +43,8 @@ import {
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("./MobileKeyboardAvoidingView", () => ({
   useMobileKeyboardState: () => ({ visible: false, height: 0 }),
-  MobileKeyboardAvoidingView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children)
+  MobileKeyboardAvoidingView: ({ children, behavior }: { children?: ReactNode; behavior?: string }) =>
+    createElement("div", { "data-keyboard-behavior": behavior }, children)
 }));
 
 const native = vi.hoisted(() => ({ width: 390, alert: vi.fn() }));
@@ -489,6 +490,7 @@ describe("MobileAutomationsScreen", () => {
     const { container } = mount(state, client);
 
     act(() => button(container, "New").click());
+    expect(input(container, "Scheduled input").closest('[data-keyboard-behavior="height"]')).not.toBeNull();
     act(() => {
       changeInput(input(container, "Automation name"), "Mobile release check");
       changeInput(input(container, "Scheduled input"), "Check the release notes");

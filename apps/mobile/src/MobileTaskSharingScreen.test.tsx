@@ -18,12 +18,13 @@ vi.mock("react-native", () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
   View: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
   Text: ({ children }: { children?: ReactNode }) => createElement("span", {}, children),
-  TextInput: ({ accessibilityLabel, value, editable, onChangeText }: {
+  TextInput: ({ accessibilityLabel, value, editable, onChangeText, placeholderTextColor }: {
     accessibilityLabel: string; value: string; editable: boolean; onChangeText(value: string): void;
-  }) => createElement("input", { "aria-label": accessibilityLabel, value, readOnly: !editable,
+    placeholderTextColor?: string;
+  }) => createElement("input", { "aria-label": accessibilityLabel, value, readOnly: !editable, "data-placeholder-color": placeholderTextColor,
     onChange: (event: ChangeEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
-  Pressable: ({ children, disabled, onPress }: { children?: ReactNode; disabled?: boolean; onPress(): void }) =>
-    createElement("button", { disabled, onClick: onPress }, children),
+  Pressable: ({ children, disabled, onPress, style }: { children?: ReactNode; disabled?: boolean; onPress(): void; style?: { minHeight?: number } }) =>
+    createElement("button", { disabled, onClick: onPress, "data-min-height": style?.minHeight }, children),
   Alert: { alert: (_title: string, _body: string, buttons: Array<{ onPress?: () => void }>) => buttons.at(-1)?.onPress?.() }
 }));
 const cleanups: Array<() => void> = [];
@@ -93,7 +94,7 @@ it.each([false, true])("adopts only the newer native invitation and settles its 
   const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
   cleanups.push(() => { act(() => root.unmount()); host.remove(); });
   const render = (incoming?: string) => root.render(<MobileTaskSharingScreen client={client} state={{} as MobileState}
-    colors={{ background: "#fff", ink: "#111", muted: "#777", border: "#ddd", accent: "#f90" } as never}
+    colors={{ background: "#111", ink: "#fff", muted: "#a4abb5", border: "#343840", accent: "#f90" } as never}
     locale="en" foreground storage={storage} invitation={incoming} onInvitationConsumed={onInvitationConsumed} onBack={() => {}} onOpenTask={onOpenTask} />);
   const button = (label: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === label);
   const click = async (label: string) => {
@@ -104,6 +105,8 @@ it.each([false, true])("adopts only the newer native invitation and settles its 
   await act(async () => render(a));
   await act(async () => render());
   const name = host.querySelector<HTMLInputElement>('input[aria-label="Your display name"]')!;
+  expect(name.dataset.placeholderColor).toBe("#a4abb5");
+  expect(button("Preview invitation")?.dataset.minHeight).toBe("44");
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "Participant");
     name.dispatchEvent(new Event("input", { bubbles: true }));
