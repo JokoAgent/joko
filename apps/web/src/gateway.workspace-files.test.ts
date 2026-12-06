@@ -16,6 +16,7 @@ import {
   ReadWorkspaceFileResponseSchema,
   SearchWorkspaceResponseSchema,
   SnapshotSchema,
+  StreamEventsResponseSchema,
   SubmitOperationResponseSchema,
   StreamWorkspaceSearchResponseSchema,
   WorkspaceEntryCreateKind,
@@ -74,6 +75,52 @@ describe("formal Workspace Files gateway", () => {
       await vi.waitFor(() => expect(shown.at(-1)).toBe(trusted));
       expect(writes).toEqual([trusted]);
     } finally { releaseListing?.(); gateway.disconnect(); }
+  });
+
+  it.each([true, false])("projects committed workspace trust after an unrelated event overtakes the owner's refreshed catalog (trusted=%s)", async trusted => {
+    let serverTrusted = !trusted, sequence = 1n, catalogs = 0;
+    const listingStarted = Promise.withResolvers<void>(), finishListing = Promise.withResolvers<void>();
+    const sendEvent = Promise.withResolvers<void>(), finishStream = Promise.withResolvers<void>();
+    const writes: boolean[] = [];
+    const shown: { cursor: bigint; trusted: boolean | undefined }[] = [];
+    const transport = transportFor(async (method, input) => {
+      if (method.localName === "listWorkspaceEntries") {
+        if (catalogs === 2) { listingStarted.resolve(); await finishListing.promise; }
+        return create(ListWorkspaceEntriesResponseSchema);
+      }
+      if (method.localName !== "submitOperation") throw new Error(`Unexpected RPC ${method.localName}`);
+      expect(input.mutation.payload).toMatchObject({ case: "setWorkspaceTrust", value: { workspaceId: "workspace-1", trusted } });
+      serverTrusted = input.mutation.payload.value.trusted;
+      writes.push(serverTrusted);
+      return create(SubmitOperationResponseSchema, { operation: { operationId: input.operationId, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "workspace", value: { workspaceId: "workspace-1", targetId: "target-1", trusted: serverTrusted } } } } });
+    }, () => {
+      catalogs += 1;
+      const snapshot = create(SnapshotSchema, { ...snapshotWithWorkspace(), generation: 1n, resumeCursor: { generation: 1n, sequence } });
+      snapshot.workspaces[0]!.trusted = serverTrusted;
+      return snapshot;
+    }, async function* (method) {
+      expect(method.localName).toBe("streamEvents");
+      await sendEvent.promise;
+      yield create(StreamEventsResponseSchema, { event: { cursor: { generation: 1n, sequence },
+        payload: { kind: { case: "operationChanged", value: { operation: { operationId: "another-operation", state: OperationState.SUCCEEDED } } } } } });
+      await finishStream.promise;
+    });
+    const gateway = createOrchestratorGateway(
+      { id: "connection-trust", deviceId: "device-test", serverId: "server-test", name: "Browser", origin: "https://orchestrator.example" },
+      "secret", { onSnapshot: snapshot => shown.push({ cursor: snapshot.cursor, trusted: snapshot.workspaces[0]?.trusted }) }, () => transport
+    );
+    try {
+      await gateway.connect();
+      await gateway.setWorkspaceTrust("workspace-1", trusted);
+      await listingStarted.promise;
+      sequence = 2n; sendEvent.resolve();
+      await vi.waitFor(() => expect(shown.at(-1)).toEqual({ cursor: 2n, trusted: !trusted }));
+      finishListing.resolve();
+      await vi.waitFor(() => expect(shown.at(-1)).toEqual({ cursor: 2n, trusted }));
+      expect(catalogs).toBe(3);
+      expect(writes).toEqual([trusted]);
+    } finally { gateway.disconnect(); sendEvent.resolve(); finishStream.resolve(); finishListing.resolve(); }
   });
 
   it("paints previous text immediately while actual reads still revalidate the original source", async () => {

@@ -2442,7 +2442,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       && fetchedCursor !== undefined
       && currentCursor.generation === fetchedCursor.generation
       && fetchedCursor.sequence < currentCursor.sequence
-    ) return;
+    ) {
+      // The newer event may only advance the cursor. An owner catalog change
+      // from this read still needs a snapshot covering that event.
+      if (this.#taskSharing === undefined) this.scheduleEventRefresh();
+      return;
+    }
     const previousRaw = this.#rawSnapshot;
     raw = this.reconcileProviderAccountUsage(raw, accountUsageSequence);
     const sameGeneration = previousRaw?.generation === raw.generation;
