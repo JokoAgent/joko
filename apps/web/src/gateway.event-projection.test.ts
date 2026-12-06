@@ -2775,6 +2775,30 @@ describe("incremental event projection", () => {
     expect(projectSnapshotEvent(raw, mapSnapshot(raw), event).refresh).toBe("authoritative");
   });
 
+  it("keeps the live Pi answer visible once until its native history marker publishes the branch", () => {
+    const identity = { backendId: "pi", targetId: "work", sessionId: "session-1", runId: "run", attemptId: "attempt", generation: 1n };
+    const live = create(EventSchema, { eventId: "live-answer", identity, cursor: { generation: 1n, sequence: 1n },
+      payload: { kind: { case: "messageCompleted", value: { messageId: "live-answer", role: MessageRole.ASSISTANT,
+        blocks: [{ content: { case: "text", value: "Original answer" } }] } } } });
+    const pi = { payload: { case: "messageLifecycle" as const, value: { role: "assistant", nativeMessageId: "entry", nativeEntryId: "entry" } } };
+    const delta = create(EventSchema, { eventId: "native-text", identity: { ...identity, trace: { traceId: "native-history:native-text" } },
+      cursor: { generation: 1n, sequence: 2n }, pi, payload: { kind: { case: "textDelta", value: { messageId: "entry", delta: "Original answer" } } } });
+    const complete = create(EventSchema, { eventId: "native-complete", identity: { ...identity, trace: { traceId: "native-history:native-complete" } },
+      cursor: { generation: 1n, sequence: 3n }, pi, payload: { kind: { case: "messageCompleted", value: { messageId: "entry", role: MessageRole.ASSISTANT,
+        nativeIdentity: { entryId: "entry" }, blocks: [{ content: { case: "text", value: "Original answer" } }] } } } });
+    let raw = create(SnapshotSchema, { generation: 1n, timeline: [live] }), view = mapSnapshot(raw);
+    for (const event of [delta, complete]) {
+      ({ rawSnapshot: raw, snapshot: view } = projectSnapshotEvent(raw, view, event));
+      expect(view.timelineBySession.get("session-1")?.map(item => item.id)).toEqual(["live-answer"]);
+      expect(raw.resumeCursor?.sequence).toBe(event.cursor!.sequence);
+    }
+    const marker = create(EventSchema, { eventId: "native-leaf", identity, cursor: { generation: 1n, sequence: 4n },
+      payload: { kind: { case: "nativeSessionChanged", value: { productSessionId: "session-1", opaqueNativeReference: "pi-session" } } } });
+    expect(projectSnapshotEvent(raw, view, marker).refresh).toBe("authoritative");
+    const canonical = mapSnapshot(create(SnapshotSchema, { timeline: [delta, complete] }));
+    expect(canonical.timelineBySession.get("session-1")).toMatchObject([{ id: "entry", text: "Original answer", streaming: false }]);
+  });
+
   it("retains a sampling-interrupted native item independently of later replies and clears it only on its own completion", () => {
     const identity = { backendId: "codex-instance", targetId: "project", sessionId: "session-1", runId: "run", attemptId: "attempt", generation: 7n };
     const delta = create(EventSchema, { eventId: "native-A-delta", identity, cursor: { generation: 14n, sequence: 1n },

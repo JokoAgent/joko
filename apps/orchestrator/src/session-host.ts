@@ -20675,6 +20675,7 @@ export class SessionHost {
     const inheritedSideChatEntries = ensureSideChatHistoryBoundary(store, session, history);
     const projections = projectNativeHistory(session.id, session.binding.opaqueRef, history);
     const claudeEntries = new Map<string, EventPayload>();
+    let latestPiHistoryCursor = 0n;
     for (const incomingProjection of projections) {
       if (inheritedSideChatEntries?.has(nativeHistoryEventContext(incomingProjection.payload)?.identity?.entryId ?? "")) continue;
       const projection = incomingProjection.payload.type !== "message_complete" ? incomingProjection : (() => {
@@ -20791,7 +20792,7 @@ export class SessionHost {
       }
       const metadata = projection.observedMetadataFields === undefined ? projection.metadata
         : nativeHistoryReplayMetadata(projection, previousImport?.metadata ?? store.findEvent(projection.id)?.metadata);
-      store.appendEventIfAbsent({
+      const recorded = store.appendEventIfAbsent({
         id: projection.id,
         ...(projection.emittedAt === undefined ? {} : { emittedAt: projection.emittedAt }),
         backendId: session.backendId,
@@ -20814,6 +20815,7 @@ export class SessionHost {
           ? { ...metadata, fields: { ...metadata.fields, [PORTABLE_NATIVE_SOURCE_MESSAGE_FIELD]: packageMessageEventId } }
           : metadata
       });
+      if (metadata?.namespace === "pi.native_history" && latestPiHistoryCursor < recorded.globalCursor) latestPiHistoryCursor = recorded.globalCursor;
     }
 
     const runtimeState = store.findSetting<unknown>("session", session.id, SESSION_RUNTIME_STATE_SETTING_KEY)?.value;
@@ -20855,7 +20857,7 @@ export class SessionHost {
     const previousLegacyAnchors = previous?.metadata?.fields[NATIVE_HISTORY_LEGACY_REWIND_ANCHORS_FIELD];
     const previousImages = sameBinding ? previous?.metadata?.fields[NATIVE_HISTORY_USER_IMAGES_FIELD] : undefined;
     const images = ordinaryCodex && typeof observedImages === "string" ? observedImages : previousImages;
-    if (sameLeaf && (unprojectedParents === undefined || unprojectedParents === previousUnprojectedParents)
+    if (previous && sameLeaf && latestPiHistoryCursor <= previous.globalCursor && (unprojectedParents === undefined || unprojectedParents === previousUnprojectedParents)
       && legacyAnchors === previousLegacyAnchors && images === previousImages) return;
     const leafToken = history.activeEntryId ?? "<none>";
     const markerDigest = createHash("sha256")
