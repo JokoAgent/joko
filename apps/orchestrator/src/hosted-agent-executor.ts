@@ -333,20 +333,41 @@ export class HostedAgentExecutor {
           if (gate) { const admitted = await gate.acquire({ commandId, sessionId: this.#options.context.sessionId, signal: activeSignal });
             if (admitted !== "immediate" && admitted !== "queued") throw new HostedAgentExecutorError("ACCESS_DENIED"); }
           try {
-            if (this.#options.remote) { const result = await this.#options.remote.execute(command, cwd, timeout, activeSignal, this.#workspace, effects); assert(); return result; }
-            assert(); let output = Buffer.alloc(0), pendingOutput = Buffer.alloc(0);
+            assert();
+            const commandAbort = new AbortController();
+            const commandSignal = AbortSignal.any([activeSignal, commandAbort.signal]);
+            const outputEffect = effects?.onOutput;
+            const onOutput = outputEffect && ((bytes: Buffer) => {
+              if (commandSignal.aborted) return;
+              try { assert(); }
+              catch (error) { commandAbort.abort(error); return; }
+              outputEffect(bytes);
+            });
+            if (this.#options.remote) {
+              const result = await this.#options.remote.execute(command, cwd, timeout, commandSignal, this.#workspace, onOutput ? { ...effects, onOutput } : effects);
+              commandSignal.throwIfAborted();
+              assert();
+              return result;
+            }
+            let output = Buffer.alloc(0), pendingOutput = Buffer.alloc(0);
             const marker = `\u001eJOKO_CWD_${randomUUID()}:`;
             const emit = (line: Buffer) => {
               const position = line.indexOf(marker), visible = position < 0 ? line : line.subarray(0, position);
-              if (visible.length) effects?.onOutput?.(this.#workspace.mapOutputForAgent(visible));
+              if (visible.length) onOutput?.(this.#workspace.mapOutputForAgent(visible));
             };
             const append = (chunk: Buffer) => {
+              if (commandSignal.aborted) return;
               output = Buffer.concat([output, chunk]); if (output.byteLength > SHELL_OUTPUT_LIMIT) output = output.subarray(output.byteLength - SHELL_OUTPUT_LIMIT);
-              if (effects?.onOutput) {
+              if (onOutput) {
                 pendingOutput = Buffer.concat([pendingOutput, chunk]);
                 for (;;) { const end = pendingOutput.indexOf(10); if (end < 0) break; emit(pendingOutput.subarray(0, end + 1)); pendingOutput = pendingOutput.subarray(end + 1); }
                 if (pendingOutput.length > SHELL_OUTPUT_LIMIT) { emit(pendingOutput.subarray(0, pendingOutput.length - 1024)); pendingOutput = pendingOutput.subarray(pendingOutput.length - 1024); }
               }
+            };
+            const flushOutput = () => {
+              assert();
+              if (pendingOutput.length) emit(pendingOutput);
+              commandSignal.throwIfAborted();
             };
             const projected = () => {
               const position = effects?.captureCwd ? output.lastIndexOf(marker) : -1;
@@ -359,13 +380,13 @@ export class HostedAgentExecutor {
               ? `trap 'joko_shell_exit=$?; printf "\\036JOKO_CWD_${marker.slice(10)}"; ${process.platform === "win32" ? "pwd -W 2>/dev/null || pwd -P" : "pwd -P"}; exit "$joko_shell_exit"' EXIT\n${command}`
               : command;
             try {
-              const result = await createLocalBashOperations().exec(shellCommand, cwd, { signal: activeSignal,
+              const result = await createLocalBashOperations().exec(shellCommand, cwd, { signal: commandSignal,
                 ...(effects?.background ? {} : { timeout }), env: terminalEnvironment(), onData: append });
-              assert(); if (pendingOutput.length) emit(pendingOutput);
+              flushOutput();
               return { ...projected(), exitCode: result.exitCode, timedOut: false, aborted: false };
             } catch (error) {
-              if (activeSignal.aborted) throw new HostedAgentExecutorError("STALE_AUTHORITY");
-              if (error instanceof Error && error.message.startsWith("timeout:")) { assert(); if (pendingOutput.length) emit(pendingOutput);
+              if (commandSignal.aborted) throw new HostedAgentExecutorError("STALE_AUTHORITY");
+              if (error instanceof Error && error.message.startsWith("timeout:")) { flushOutput();
                 return { ...projected(), exitCode: null, timedOut: true, aborted: false }; }
               throw error;
             }

@@ -303,14 +303,18 @@ export class HostedAgentClaudeExecutor {
     const id = scope.backgroundId!; let job!: Job;
     const settled = Promise.resolve().then(async () => {
       let stopped = false;
+      let receivingOutput = true;
       try {
         const response = await this.#primitive(scope, "exec.run", { command: scope.command!, cwd: scope.cwd!, timeout: scope.timeout! }, signal, {
           captureCwd: true, background: true, onOutput: bytes => {
-            this.#assertCurrent(signal);
+            if (!receivingOutput || signal.aborted) return;
+            try { this.#assertCurrent(signal); }
+            catch { abort.abort(); return; }
             job.receivedOutput ||= bytes.byteLength > 0;
             this.#appendBackgroundOutput(job, job.decoder.write(bytes));
           }
         });
+        this.#assertCurrent(signal);
         if (!job.receivedOutput && typeof response.output === "string") {
           this.#appendBackgroundOutput(job, job.decoder.write(Buffer.from(response.output, "base64")));
         }
@@ -318,6 +322,7 @@ export class HostedAgentClaudeExecutor {
         stopped = response.aborted === true || response.timedOut === true;
       } catch { stopped = true; }
       finally {
+        receivingOutput = false;
         this.#appendBackgroundOutput(job, job.decoder.end());
         if (stopped) this.#appendBackgroundOutput(job, "\nThe task command stopped or its execution authority changed.");
         try { await this.#primitive(scope, "tool.end", {}, this.#options.signal); }

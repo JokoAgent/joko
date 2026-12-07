@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AdapterContext } from "@joko/core";
 import { createClaudeHostedTools } from "@joko/adapter-claude-code";
 import { HostedAgentClaudeExecutor, type HostedAgentClaudeAuthorization } from "./hosted-agent-claude-executor.js";
@@ -102,6 +102,44 @@ describe("Claude Source MCP executor", () => {
       expect(f.helper.busy).toBe(false);
     } finally { await f.close(); }
   }, 30_000);
+  it.each(["stop", "retirement"] as const)("discards late native output after Source background %s", async outcome => {
+    let emitOutput!: (bytes: Buffer) => void;
+    let commandSignal!: AbortSignal;
+    let finishCommand!: () => void;
+    const commandPending = new Promise<void>(resolve => { finishCommand = resolve; });
+    let current = true;
+    const f = await fixture(async (input, signal, effects) => {
+      if ((input as { operation: string }).operation !== "exec.run") return {};
+      commandSignal = signal!;
+      emitOutput = effects!.onOutput!;
+      await commandPending;
+      return { output: Buffer.from("late summary").toString("base64"), exitCode: 0 };
+    }, () => {
+      if (!current) throw new Error("Source authority retired");
+    });
+    try {
+      const id = await startBackground(f, "report progress");
+      await vi.waitFor(() => expect(emitOutput).toBeDefined(), { timeout: 5000 });
+      let stopped: ReturnType<typeof f.call> | undefined;
+      if (outcome === "stop") {
+        emitOutput(Buffer.from("accepted\n"));
+        stopped = f.call("KillShell", { shell_id: id });
+        await vi.waitFor(() => expect(commandSignal.aborted).toBe(true), { timeout: 5000 });
+      } else {
+        current = false;
+      }
+      expect(() => emitOutput(Buffer.from("late chunk\n"))).not.toThrow();
+      expect(commandSignal.aborted).toBe(true);
+      finishCommand();
+      if (stopped) await expect(stopped).resolves.toMatchObject({ isError: false });
+      await vi.waitFor(() => expect(f.helper.busy).toBe(false), { timeout: 5000 });
+      current = true;
+      const accepted = outcome === "stop" ? "accepted\n" : "";
+      expect(await f.call("BashOutput", { bash_id: id })).toMatchObject({ isError: false, content: [{
+        text: `Status: completed (exit unknown)\n${accepted}\nThe task command stopped or its execution authority changed.`
+      }] });
+    } finally { finishCommand(); await f.close(); }
+  }, 20_000);
   it("pages completed Source output past four MiB without splitting UTF-8 or consuming it on a rejected filter", async () => {
     const prefix = Buffer.alloc(4 * 1024 * 1024 - 1, "x");
     const tail = Buffer.from("🧪\nFINISH-OK\n", "utf8");
@@ -210,7 +248,7 @@ async function startBackground(f: Awaited<ReturnType<typeof fixture>>, command: 
   return id;
 }
 
-async function fixture(execute?: HostedAgentClaudeAuthorization["execute"]) {
+async function fixture(execute?: HostedAgentClaudeAuthorization["execute"], assertCurrent: () => void = () => {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-hosted-claude-source-"))), source = join(root, "source"), virtual = join(root, "model");
   await Promise.all([mkdir(source), mkdir(virtual)]); const lifetime = new AbortController();
   const context: AdapterContext = { sessionId: "source-task", generation: 1, backendInstanceGeneration: 1, operationId: "source-input", signal: lifetime.signal,
@@ -219,7 +257,10 @@ async function fixture(execute?: HostedAgentClaudeAuthorization["execute"]) {
     storeArtifact: async () => { throw new Error("No Artifact expected."); } };
   const executor = new HostedAgentExecutor({ context, virtualRoot: virtual, assertCurrent: () => lifetime.signal.throwIfAborted(),
     readPolicy: () => ({ revision: "1", permissionMode: "bypassPermissions", planMode: false, approvedRoots: [], confirmCredentials: false }) });
-  const helper = new HostedAgentClaudeExecutor({ workspaceRoot: virtual, signal: lifetime.signal, assertCurrent: () => lifetime.signal.throwIfAborted() });
+  const helper = new HostedAgentClaudeExecutor({ workspaceRoot: virtual, signal: lifetime.signal, assertCurrent: () => {
+    lifetime.signal.throwIfAborted();
+    assertCurrent();
+  } });
   const authorization = { execute: execute ?? executor.execute.bind(executor), readPdf: readHostedAgentClaudePdf };
   const channel = await createHostedAgentToolChannel({ assertCurrent: () => lifetime.signal.throwIfAborted(), execute: async (input, signal) => {
     const { origin, ...primitive } = input as Record<string, unknown>; if (origin !== "agent") throw new Error("Wrong native owner.");

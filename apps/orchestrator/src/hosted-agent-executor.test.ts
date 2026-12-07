@@ -256,3 +256,20 @@ it("captures native shell cwd privately, streams projected output, and releases 
   expect(Buffer.concat(streamed).toString()).toBe("streamed-output\n");
   expect(JSON.stringify(result)).not.toContain("JOKO_CWD_"); expect(f.gate.snapshot()).toEqual({ running: 0, queued: 0 });
 });
+
+it("stops publishing native command output when its admitted policy changes", async () => {
+  const f = await fixture();
+  f.setPolicy({ permissionMode: "bypassPermissions" });
+  const callId = "native-output-policy";
+  const payload = { command: "printf 'first progress\\nsecond progress\\n'", cwd: f.agent, timeout: 10 };
+  await f.executor.execute({ format: 1, callId, requestId: `${callId}:1`, operation: "tool.begin", payload: { name: "bash", input: payload } });
+  const streamed: Buffer[] = [];
+  await expect(f.executor.execute({ format: 1, callId, requestId: `${callId}:2`, operation: "exec.run", payload }, f.context.signal, {
+    onOutput: chunk => {
+      streamed.push(chunk);
+      if (streamed.length === 1) f.setPolicy({ confirmCredentials: true });
+    }
+  })).rejects.toMatchObject({ code: "STALE_AUTHORITY" });
+  expect(Buffer.concat(streamed).toString()).toBe("first progress\n");
+  expect(f.gate.snapshot()).toEqual({ running: 0, queued: 0 });
+});
