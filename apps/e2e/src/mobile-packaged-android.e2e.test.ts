@@ -417,9 +417,11 @@ async function runNativeScenario(): Promise<void> {
         menu: "native-assistant-quote-menu", evidence: "native-assistant-message-quote" }
     ] as const;
     for (const quote of quoteCases) {
-      const source = await scrollToNode((node) => node.text === quote.body, "the original selectable message", "earlier");
+      const source = await waitForStableMessage(quote.body);
       const x = String(Math.round(source.bounds.x1 + Math.min(12, (source.bounds.x2 - source.bounds.x1) / 2)));
       const y = String(Math.round((source.bounds.y1 + source.bounds.y2) / 2));
+      console.log(JSON.stringify({ phase: "native-message-quote-selection", menu: quote.menu, bounds: source.bounds,
+        point: { x: Number(x), y: Number(y) } }));
       await interaction("swipe", () => adb("shell", "input", "swipe", x, y, x, y, "750"));
       await tapSystemMessageQuote(quote.menu);
       await tap("View quote: " + quote.chip);
@@ -703,6 +705,28 @@ async function readAndroidScreenshotText(file: string, tsv = false): Promise<str
     execFile("tesseract", [path, "stdout", "-l", "eng", "--psm", "11", ...(tsv ? ["tsv"] : [])],
       { timeout: 12_000, maxBuffer: 64 * 1024, windowsHide: true }, (error, stdout) => resolve(error ? "" : stdout));
   });
+}
+
+async function waitForStableMessage(body: string): Promise<AndroidUiNode> {
+  const isBody = (node: AndroidUiNode) => node.text === body && node.enabled
+    && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1;
+  await scrollToNode(isBody, "the original message body", "earlier");
+  let previousBounds: string | undefined;
+  const observed = await waitFor(async () => {
+    const items = await nodes();
+    const editable = items.some((node) => node.enabled
+      && (node.contentDescription === "Paste text" || node.text === "Paste text"));
+    const bodies = items.filter(isBody);
+    const selectable = bodies.filter((node) => node.longClickable === true);
+    // The exported node can cover a selectable paragraph without exposing its long-click flag.
+    const unique = bodies.length === 1 ? bodies : selectable;
+    const candidate = editable && unique.length === 1 ? unique[0] : undefined;
+    const bounds = candidate && JSON.stringify(candidate.bounds);
+    const stable = bounds !== undefined && bounds === previousBounds;
+    previousBounds = bounds;
+    return { source: stable ? candidate : undefined, editable, bodies: bodies.length, selectable: selectable.length };
+  }, (state) => state.source !== undefined, "stable native message with an editable composer", 20_000);
+  return observed.source!;
 }
 
 async function tapSystemMessageQuote(name: "native-user-quote-menu" | "native-assistant-quote-menu"): Promise<void> {
