@@ -160,7 +160,13 @@ export async function recoverSimulatorApplicationLaunch({ locateProcess, assertC
   return launchAgain();
 }
 
-export async function locateInstalledSimulatorApplication({ owner, command, getReceipt, isCurrent, signal, onRetry, afterInstallTimeout = false }) {
+export const simulatorApplicationLookupLabels = Object.freeze({
+  "installed": "locate-installed-application",
+  "after-install-timeout": "locate-application-after-install-timeout",
+  "before-launch-retry": "locate-application-before-launch-retry"
+});
+
+export async function locateInstalledSimulatorApplication({ owner, command, getReceipt, isCurrent, signal, onRetry, phase = "installed" }) {
   const assertOwner = () => {
     signal.throwIfAborted();
     if (!owner.simulatorUdid || !owner.bundleId || !owner.deviceName?.startsWith("joko-ci-") || !isCurrent()) {
@@ -170,7 +176,8 @@ export async function locateInstalledSimulatorApplication({ owner, command, getR
   const args = ["simctl", "get_app_container", owner.simulatorUdid, owner.bundleId, "app"];
   const timeoutMs = 30_000;
   const query = label => command("xcrun", args, { timeout: timeoutMs, startupLabel: label });
-  const firstLabel = afterInstallTimeout ? "locate-application-after-install-timeout" : "locate-installed-application";
+  if (!Object.hasOwn(simulatorApplicationLookupLabels, phase)) throw new Error("Unknown Simulator application lookup phase.");
+  const firstLabel = simulatorApplicationLookupLabels[phase];
   let empty = false;
   try {
     assertOwner();

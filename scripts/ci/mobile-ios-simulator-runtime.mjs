@@ -8,8 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
-  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, readUiTestSummary, recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer,
-  simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
+  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, readUiTestSummary, recoverSimulatorApplicationLaunch,
+  simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -45,9 +45,8 @@ const startupCommandReceipts = [];
 const hostResourceSnapshots = [];
 const startupCommandLabels = new Set(["list-ios-runtimes", "list-device-types", "list-available-devices",
   "create-owned-simulator", "boot-owned-simulator", "wait-owned-boot", "set-light-appearance",
-  "install-owned-application", "locate-installed-application", "retry-locate-installed-application", "launch-owned-application",
-  "locate-application-before-launch-retry", "retry-launch-owned-application", "capture-simulator-springboard",
-  "locate-application-after-install-timeout", "retry-locate-application-after-install-timeout",
+  "install-owned-application", "launch-owned-application", "retry-launch-owned-application", "capture-simulator-springboard",
+  ...Object.values(simulatorApplicationLookupLabels).flatMap(label => [label, `retry-${label}`]),
   "capture-pre-appearance-framebuffer", "retry-pre-appearance-framebuffer", "read-initial-appearance", "read-final-appearance", "compile-screen-observer",
   ...Object.values(simulatorProcessLookupLabels),
   "ocr-first-launch-frame", "ocr-reopened-frame"]);
@@ -112,7 +111,8 @@ async function installOwnedApplication(app) {
 async function locateOwnedApplication(afterInstallTimeout) {
   const owner = { simulatorUdid: udid, bundleId, deviceName };
   stage = afterInstallTimeout ? "timed-out installation identity lookup" : "installed application identity lookup";
-  return locateInstalledSimulatorApplication({ owner, command, signal: abort.signal, afterInstallTimeout,
+  return locateInstalledSimulatorApplication({ owner, command, signal: abort.signal,
+    phase: afterInstallTimeout ? "after-install-timeout" : "installed",
     getReceipt: () => startupCommandReceipts.at(-1),
     isCurrent: () => udid === owner.simulatorUdid && bundleId === owner.bundleId && deviceName === owner.deviceName,
     onRetry: () => { stage = `retry ${stage}`; } });
@@ -283,15 +283,16 @@ async function observe(phase, pid, ocr) {
   throw new Error(`${phase}: Joko's real connection page was not observed without a loader, error or permission overlay. See the screenshot and OCR; no GUI success is claimed.`);
 }
 async function launch(metroLocation, expectedHash) {
-  const owner = { udid, bundleId, deviceName, installedExecutable };
+  const owner = { simulatorUdid: udid, bundleId, deviceName, installedExecutable };
+  const isCurrent = () => !metroClosed && udid === owner.simulatorUdid && bundleId === owner.bundleId
+    && deviceName === owner.deviceName && installedExecutable === owner.installedExecutable;
   const assertCurrent = () => {
     abort.signal.throwIfAborted();
-    if (!owner.udid || !owner.bundleId || !owner.installedExecutable || !owner.deviceName?.startsWith("joko-ci-") || metroClosed
-      || udid !== owner.udid || bundleId !== owner.bundleId || deviceName !== owner.deviceName || installedExecutable !== owner.installedExecutable) {
+    if (!owner.simulatorUdid || !owner.bundleId || !owner.installedExecutable || !owner.deviceName?.startsWith("joko-ci-") || !isCurrent()) {
       throw new Error("The owned Simulator application changed during launch.");
     }
   };
-  const args = ["simctl", "launch", owner.udid, owner.bundleId, "-RCT_jsLocation", metroLocation, "-RCT_packager_scheme", "http",
+  const args = ["simctl", "launch", owner.simulatorUdid, owner.bundleId, "-RCT_jsLocation", metroLocation, "-RCT_packager_scheme", "http",
     "-AppleLanguages", "(en)", "-AppleLocale", "en_US"];
   const launchCommand = startupLabel => command("xcrun", args, { timeout: simulatorLaunchTimeoutMs, startupLabel });
   const verifyPid = async output => {
@@ -315,8 +316,9 @@ async function launch(metroLocation, expectedHash) {
     const pid = await recoverSimulatorApplicationLaunch({ assertCurrent, locateProcess: () => findOwnedApplicationProcess("launch-timeout-recovery"),
       launchAgain: async () => {
         stage = "same application launch retry";
-        const container = requireSimulatorApplicationContainer(await command("xcrun", ["simctl", "get_app_container", owner.udid, owner.bundleId, "app"],
-          { startupLabel: "locate-application-before-launch-retry" }));
+        const container = await locateInstalledSimulatorApplication({ owner, command, signal: abort.signal, isCurrent,
+          phase: "before-launch-retry", getReceipt: () => startupCommandReceipts.at(-1),
+          onRetry: () => { stage = "retry application identity lookup before relaunch"; } });
         const installed = realpathSync(join(container, executable));
         if (installed !== owner.installedExecutable || await hashFile(installed) !== expectedHash) {
           throw new Error("The installed application changed before retrying launch.");
