@@ -505,13 +505,13 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("11-pdf-pairing-submitted")
 
         let task = app.buttons["Open task Original workspace PDF task"].firstMatch
-        XCTAssertTrue(task.waitForExistence(timeout: 35))
+        XCTAssertTrue(task.waitForExistence(timeout: 35), "The paired home must show the original PDF task.")
         reportCheckpoint("11-pdf-paired-task-visible")
         if inputs["narrowPartnerDirectory"] == "1" {
-            checkNarrowPartnerDirectory()
-            XCTAssertTrue(task.waitForExistence(timeout: 15))
+            checkNarrowPartnerDirectory(returningTo: task)
         }
         tap(task)
+        reportCheckpoint("11-pdf-original-task-tapped")
         let title = app.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "Original workspace PDF task")).firstMatch
         let files = app.buttons["Files"].firstMatch
@@ -631,7 +631,7 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("13-pdf-word-pasted")
     }
 
-    private func checkNarrowPartnerDirectory() {
+    private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {
         let menu = app.buttons["Open menu"].firstMatch
         wait(menu, "exists == true AND hittable == true")
         tap(menu, atCenter: true)
@@ -667,9 +667,32 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertGreaterThan(rows.count, 1)
         screenshot("11-partner-directory-390")
 
-        let back = app.buttons["Back"].firstMatch
-        wait(back, "exists == true AND hittable == true")
-        tap(back, atCenter: true)
+        let backControls = app.buttons.matching(identifier: "partnerDirectory.back")
+        let back = backControls.firstMatch
+        wait(back, "exists == true AND enabled == true AND hittable == true")
+        XCTAssertEqual(backControls.count, 1, "The Partner directory must expose one Back action.")
+        back.tap()
+        reportCheckpoint("11-partner-directory-back-tapped")
+
+        let homeRestored = NSPredicate { _, _ in
+            !back.exists && task.exists && task.isEnabled && task.isHittable
+        }
+        if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: homeRestored, object: nil)], timeout: 5) != .completed {
+            if !task.exists, subtitle.exists, back.exists, back.isEnabled, back.isHittable, backControls.count == 1 {
+                // Retry navigation only while the original directory still owns the same Back control.
+                let window = app.windows.firstMatch
+                let bounds = window.frame
+                let frame = back.frame
+                XCTAssertTrue(bounds.contains(frame) && !frame.isEmpty, "The Partner directory Back action must be inside the app window.")
+                window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+                reportCheckpoint("11-partner-directory-back-retapped")
+            }
+            let restored = XCTNSPredicateExpectation(predicate: homeRestored, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed,
+                           "Partner directory Back must return to the original task on Home. Directory visible: \(back.exists), task exists: \(task.exists).")
+        }
+        reportCheckpoint("11-partner-directory-home-restored")
     }
 
     func testConnectionPageInteractions() throws {

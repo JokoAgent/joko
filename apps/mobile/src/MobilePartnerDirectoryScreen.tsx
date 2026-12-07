@@ -483,7 +483,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     foreground={rosterActive} colors={colors} locale={locale} onBack={leaveInitialization} onOpenTask={onOpenTask} />;
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="partnerDirectory.screen">
     <View style={styles.header}>
-      <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={leaveDirectory} />
+      <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={leaveDirectory} testID="partnerDirectory.back" />
       <View style={styles.grow}>
         <Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "partnerDirectory.subtitle")}</Text>

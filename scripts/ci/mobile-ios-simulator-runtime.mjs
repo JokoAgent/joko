@@ -581,15 +581,17 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   };
   stage = "UI-test reopened application identity verification";
   await assertIdentity("pre-ui-build");
+  const pdfScreenshots = ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"];
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? ["11-original-workspace-pdf", "11-pdf-find-result", "12-pdf-word-held", "12-native-pdf-selection", "13-pdf-word-pasted"] : []),
+    ...(verifyWorkspacePdf ? pdfScreenshots : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : [])];
   const progressNames = new Set([...names, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
     "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible",
+    "11-partner-directory-back-tapped", "11-partner-directory-back-retapped", "11-partner-directory-home-restored", "11-pdf-original-task-tapped",
     "11-pdf-find-opened", "11-pdf-find-submitted",
     "11-pdf-task-read-retried", "11-pdf-header-role-retry-tapped", "11-pdf-partner-read-retry-tapped",
     "11-pdf-task-opened", "11-pdf-task-link-visible", "11-pdf-task-link-tapped", "12-native-pdf-copy-tapped"]);
@@ -699,7 +701,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       pairingWindowOpened: workspacePdf.pairingWindow?.open === true,
       identityTransport: workspacePdf.identityTransport(),
       passed: workspacePdf.pairingWindow?.open === true && workspacePdf.paired && workspacePdf.pairingRequests === 1
-        && steps.slice(-3).every(step => step.screenshotExported)
+        && pdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported))
     };
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
       steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask,
