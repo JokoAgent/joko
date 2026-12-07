@@ -1815,11 +1815,13 @@ jobs:
           JOKO_DESKTOP_SMOKE_EVIDENCE_DIR: ${{ runner.temp }}/joko-packaged-evidence
 
       - name: Upload the immediate macOS native retirement stack and progress
+        id: mac_native_stack_result
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.desktop_package.outcome == 'success' && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: mac-native-stack-result-${{ github.sha }}
-          path: |
+          path: &mac_native_stack_result_paths |
             ${{ runner.temp }}/joko-packaged-evidence/**/result.json
             ${{ runner.temp }}/joko-packaged-evidence/**/result.txt.progress
             ${{ runner.temp }}/joko-packaged-evidence/**/result.txt.native-retirement-sample.json
@@ -1863,6 +1865,15 @@ jobs:
         run: node apps/desktop/scripts/smoke-remote-desktop-viewer.mjs --scope viewer-lifecycle 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-viewer-lifecycle.log"
         env:
           JOKO_REMOTE_DESKTOP_VIEWER_EVIDENCE_DIR: ${{ runner.temp }}/joko-viewer-evidence
+
+      - name: Retry the macOS native retirement capture upload
+        if: ${{ !cancelled() && steps.mac_native_stack_result.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-native-stack-result-${{ github.sha }}-retry
+          path: *mac_native_stack_result_paths
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Archive the packaged application with its source identity
         id: desktop_archive
