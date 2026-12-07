@@ -956,7 +956,7 @@ async function main() {
     await startOwnedSimulator(applicationIdentity);
     stage = "owned application installation";
     const { container, installation } = await installOwnedApplication(app);
-    installedExecutable = realpathSync(join(requireSimulatorApplicationContainer(container), executable));
+    installedExecutable = realpathSync(join(container, executable));
     if (await hashFile(installedExecutable) !== applicationIdentity.executableSha256) throw new Error("The installed app bytes do not match the compiled artifact.");
     installation.installedExecutableVerified = true;
     save("installation-state.json", installation);
