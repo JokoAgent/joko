@@ -24,6 +24,48 @@ describe("mounted message navigation rail", () => {
     }
   });
 
+  mountedRailIt("recovers the production connection page when a startup module fails", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const origin = fixture.baseUrl;
+    const manager = await fixture.pair("Startup recovery manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      createSessionMutation({ backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName: "Startup recovery" })));
+    const hash = `#/tasks/${encodeURIComponent(sessionId)}`;
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    await routeFixtureDiscovery(page.context(), origin);
+    let documentRequests = 0;
+    let allowModule = false;
+    const failedDocuments = new Set<number>();
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await page.route(url => url.origin === origin, async intercepted => {
+      const request = intercepted.request();
+      const path = new URL(request.url()).pathname;
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame() && path === "/") documentRequests += 1;
+      if (!allowModule && /^\/assets\/markdown-[^/]+\.js$/u.test(path)) {
+        failedDocuments.add(documentRequests);
+        await intercepted.abort("failed");
+      } else {
+        await intercepted.continue();
+      }
+    });
+
+    await page.goto(`${origin}/${hash}`, { waitUntil: "domcontentloaded" });
+    const reload = page.getByRole("button", { name: "Reload Joko", exact: true });
+    await reload.waitFor({ state: "visible", timeout: 25_000 });
+    expect(documentRequests).toBe(2);
+    expect([...failedDocuments]).toEqual([1, 2]);
+    expect(new URL(page.url()).hash).toBe(hash);
+
+    allowModule = true;
+    await reload.click();
+    await page.getByRole("button", { name: "Add Joko node", exact: true }).waitFor({ state: "visible", timeout: 25_000 });
+    expect(documentRequests).toBe(3);
+    expect(new URL(page.url()).hash).toBe(hash);
+    expect(pageErrors).toEqual([]);
+  });
+
   mountedRailIt("owns browser previews, captured scrubbing, virtual jumps, and page retirement", { timeout: 120_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({
       webDirectory: process.env.JOKO_MOUNTED_WEB_DIR!,
