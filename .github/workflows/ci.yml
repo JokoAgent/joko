@@ -1161,6 +1161,15 @@ jobs:
         shell: bash
         run: node scripts/ci/configure-linux-browser-sandbox.mjs 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/linux-browser-sandbox.log"
 
+      - name: Verify the native Electron PDF renderer removes its temporary profiles
+        if: ${{ !cancelled() && runner.os == 'Windows' && (matrix.workload == 'product' || matrix.workload == 'browser-regressions') && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: |
+          export JOKO_PDF_ELECTRON_TEST_APP="$(node -p 'require("node:path").resolve("apps/desktop")')"
+          export JOKO_PDF_ELECTRON_TEST_EXECUTABLE="$(node -p 'require("node:module").createRequire(require("node:path").resolve("apps/desktop/package.json"))("electron")')"
+          node -e 'require("node:fs").accessSync(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE)'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/document-electron-pdf-renderer.test.ts
+
       - name: Upload an immediately available Chromium sandbox setup failure
         if: ${{ !cancelled() && steps.chromium_sandbox.outcome == 'failure' }}
         uses: actions/upload-artifact@v4

@@ -1,5 +1,7 @@
-import { spawn } from "node:child_process";
-import { dirname } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { PdfRenderError, type PdfRenderer, type PdfRenderRequest, type PdfRenderOutput } from "@joko/tool-document";
 
 const MAX_FRAME_BYTES = 90 * 1024 * 1024;
@@ -27,13 +29,6 @@ export class ElectronDocumentPdfRenderer implements PdfRenderer {
 
   async #renderOnce(input: PdfRenderRequest): Promise<PdfRenderOutput> {
     input.signal?.throwIfAborted();
-    const args = [...(this.appPath ? [this.appPath] : []), "--joko-pdf-render-helper"];
-    const child = spawn(this.executablePath, args, {
-      cwd: this.appPath ?? dirname(this.executablePath),
-      env: helperEnvironment(process.env),
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "ignore", "pipe"]
-    });
     const request = JSON.stringify({ version: 1,
       htmlBase64: Buffer.from(input.html, "utf8").toString("base64"),
       pageSize: input.pageSize, landscape: input.landscape,
@@ -41,10 +36,36 @@ export class ElectronDocumentPdfRenderer implements PdfRenderer {
       fontTimeoutMs: input.fontTimeoutMs
     });
     if (Buffer.byteLength(request, "utf8") > MAX_FRAME_BYTES) {
-      child.kill();
       throw new PdfRenderError("FILE_TOO_LARGE", "PDF renderer input exceeds its budget.");
     }
-    return await new Promise<PdfRenderOutput>((resolveResult, reject) => {
+    const profile = await mkdtemp(join(tmpdir(), "joko-pdf-helper-"));
+    const removeProfile = () => rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => undefined);
+    let child: ChildProcess;
+    try {
+      input.signal?.throwIfAborted();
+      const args = [...(this.appPath ? [this.appPath] : []), "--joko-pdf-render-helper"];
+      child = spawn(this.executablePath, args, {
+        cwd: this.appPath ?? dirname(this.executablePath),
+        env: { ...helperEnvironment(process.env), JOKO_PDF_HELPER_PROFILE: basename(profile) },
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore", "pipe"]
+      });
+    } catch (error) {
+      await removeProfile();
+      throw error;
+    }
+    let cleanup: Promise<void> | undefined;
+    const cleanProfile = () => cleanup ??= removeProfile();
+    // Electron and Chromium can keep the profile open until the helper exits.
+    child.once("exit", () => { void cleanProfile(); });
+    child.once("close", () => { void cleanProfile(); });
+    const output = await this.#receive(child, request, input);
+    await cleanProfile();
+    return output;
+  }
+
+  #receive(child: ChildProcess, request: string, input: PdfRenderRequest): Promise<PdfRenderOutput> {
+    return new Promise<PdfRenderOutput>((resolveResult, reject) => {
       const parts: Buffer[] = [];
       let length = 0;
       let settled = false;
@@ -58,9 +79,9 @@ export class ElectronDocumentPdfRenderer implements PdfRenderer {
       };
       const abort = (): void => finish(undefined, input.signal?.reason ?? new Error("PDF rendering cancelled."));
       const timer = setTimeout(() => finish(undefined, new PdfRenderError("RENDER_TIMEOUT", "PDF renderer exceeded 30 seconds.")), input.timeoutMs);
+      child.once("error", () => finish(undefined, new PdfRenderError("RENDER_FAILED", "PDF render helper could not start.")));
       input.signal?.addEventListener("abort", abort, { once: true });
       if (input.signal?.aborted) { abort(); return; }
-      child.once("error", () => finish(undefined, new PdfRenderError("RENDER_FAILED", "PDF render helper could not start.")));
       const inputPipe = child.stdio[3];
       const outputPipe = child.stdout;
       if (!inputPipe || !("end" in inputPipe) || !outputPipe) {
@@ -69,6 +90,7 @@ export class ElectronDocumentPdfRenderer implements PdfRenderer {
       }
       inputPipe.on("error", () => finish(undefined, new PdfRenderError("RENDER_FAILED", "PDF render helper rejected input.")));
       outputPipe.on("data", (chunk: Buffer) => {
+        if (settled) return;
         length += chunk.length;
         if (length > MAX_FRAME_BYTES) {
           finish(undefined, new PdfRenderError("FILE_TOO_LARGE", "PDF render helper output exceeds its budget."));

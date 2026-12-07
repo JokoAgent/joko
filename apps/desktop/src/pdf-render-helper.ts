@@ -159,7 +159,9 @@ async function main(): Promise<void> {
   app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND");
   app.commandLine.appendSwitch("proxy-server", "http://127.0.0.1:0");
   protocol.registerSchemesAsPrivileged([{ scheme: PDF_RENDER_SCHEME, privileges: { standard: true, secure: true } }]);
-  const directory = await mkdtemp(join(tmpdir(), "joko-pdf-helper-"));
+  const profile = process.env.JOKO_PDF_HELPER_PROFILE;
+  if (profile !== undefined && !/^joko-pdf-helper-[a-zA-Z0-9]{6,}$/u.test(profile)) throw new Error("Invalid PDF helper profile.");
+  const directory = profile === undefined ? await mkdtemp(join(tmpdir(), "joko-pdf-helper-")) : join(tmpdir(), profile);
   let exitCode = 0;
   try {
     app.setPath("userData", directory);
@@ -172,7 +174,7 @@ async function main(): Promise<void> {
     const message = error instanceof Error ? error.message : "PDF helper failed.";
     await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify({ version: 1, ok: false, message: message.slice(0, 500) })}\n`, () => resolve()));
   } finally {
-    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    if (profile === undefined) await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
   app.exit(exitCode);
 }
