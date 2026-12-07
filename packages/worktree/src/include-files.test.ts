@@ -13,20 +13,22 @@ const exec = promisify(execFile);
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-async function fixture() {
+async function fixture({ gitRepositories = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), "joko-includes-")); roots.push(root);
   const source = join(root, "source"), destination = join(root, "destination"), outside = join(root, "outside");
   for (const path of [source, destination, outside]) await mkdir(path);
-  for (const path of [source, destination]) {
-    await exec("git", ["init", "--initial-branch=main"], { cwd: path, windowsHide: true });
-    await exec("git", ["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "--allow-empty", "-m", "initial"], { cwd: path, windowsHide: true });
+  if (gitRepositories) {
+    for (const path of [source, destination]) {
+      await exec("git", ["init", "--initial-branch=main"], { cwd: path, windowsHide: true });
+      await exec("git", ["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "--allow-empty", "-m", "initial"], { cwd: path, windowsHide: true });
+    }
   }
   return { source, destination, outside, control: new WorktreeOperationControl(undefined, 30_000) };
 }
 
 describe("local worktree include boundaries", () => {
   it("keeps root anchors, directory-only rules, ordered negation and independent rule files", async () => {
-    const { source } = await fixture();
+    const { source } = await fixture({ gitRepositories: false });
     await writeFile(join(source, ".worktreeinclude"), "/.env\ncache/\n!cache/private/**\nconfig/**\n!extra.json\nsecret**.json\n");
     await writeFile(join(source, ".jokoworktreeinclude"), "extra.json\noutput/**\n");
     const matches = (await readWorktreeIncludeMatcher(source))!;
@@ -36,8 +38,8 @@ describe("local worktree include boundaries", () => {
   });
 
   it("skips the Git file inventory when the project has no effective include rules", async () => {
-    const { source, destination, control } = await fixture();
-    const commands = vi.spyOn(git, "runGit");
+    const { source, destination, control } = await fixture({ gitRepositories: false });
+    const commands = vi.spyOn(git, "runGit").mockRejectedValue(new Error("No Git inventory should start without include rules."));
     try {
       await copyWorktreeIncludeFiles(source, destination, control);
       await writeFile(join(source, ".worktreeinclude"), "  # only a comment\n\n");
