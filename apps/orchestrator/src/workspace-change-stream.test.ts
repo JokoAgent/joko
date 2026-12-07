@@ -1,6 +1,7 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workspaceFileMetadataRevision } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,6 +18,8 @@ import {
 import type { WorkspaceRegistration } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
 
+vi.mock("node:fs/promises", { spy: true });
+
 const WORKSPACE: WorkspaceRegistration = {
   id: "workspace-a",
   root: "C:\\workspace-a",
@@ -25,13 +28,18 @@ const WORKSPACE: WorkspaceRegistration = {
 };
 
 describe("local workspace watcher", () => {
-  it.each(["expires", "returns at another path"] as const)("keeps a replacement when the original file %s", async disposition => {
+  it.each([
+    { disposition: "expires", originalReturns: false, largeFileIds: false },
+    { disposition: "returns at another path", originalReturns: true, largeFileIds: false },
+    { disposition: "returns at another path using distinct NTFS-sized file identities", originalReturns: true, largeFileIds: true }
+  ])("keeps a replacement when the original file $disposition", async ({ originalReturns, largeFileIds }) => {
     const directory = await mkdtemp(join(tmpdir(), "joko-workspace-replacement-"));
     const root = join(directory, "workspace");
     const prior = join(directory, "original.txt");
     const path = "selected.txt";
+    const selected = join(root, path), moved = join(root, "moved.txt");
     await mkdir(root);
-    await writeFile(join(root, path), "Original");
+    await writeFile(selected, "Original");
     const events: Array<Parameters<WorkspaceWatcherObserver["change"]>[0]> = [];
     const overflow = vi.fn();
     const readyPath = "watch-ready.txt";
@@ -43,11 +51,24 @@ describe("local workspace watcher", () => {
         await probe?.();
         await new Promise<void>(resolve => realTimer(resolve, 25));
       }
-      expect(observed(), label).toBe(true);
+      expect(observed(), `${label}. File events: ${events.map(event => `${event.kind}:${event.path}`).join(", ")}; overflows: ${overflow.mock.calls.length}`).toBe(true);
     };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let subscription: WorkspaceWatcherSubscription | undefined;
     try {
+      if (largeFileIds) {
+        const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        const original = await actual.lstat(selected, { bigint: true });
+        const originalInode = 1n << 54n, replacementInode = originalInode + 1n;
+        expect(Number(originalInode)).toBe(Number(replacementInode));
+        vi.mocked(lstat).mockImplementation((async (file: Parameters<typeof lstat>[0], options?: Parameters<typeof lstat>[1]) => {
+          if (file !== selected && file !== moved) return actual.lstat(file, options);
+          const entry = await actual.lstat(file, { bigint: true });
+          const ino = entry.ino === original.ino ? originalInode : replacementInode;
+          return options?.bigint ? Object.assign(entry, { ino })
+            : Object.assign(await actual.lstat(file), { ino: Number(ino) });
+        }) as typeof lstat);
+      }
       subscription = await new NodeWorkspaceWatcherProvider().watch({ ...WORKSPACE, root }, {
         change: event => {
           if (event.path === readyPath) watchReady = true;
@@ -55,25 +76,29 @@ describe("local workspace watcher", () => {
         }, overflow
       });
       await waitForObservation("native watcher readiness", () => watchReady, () => writeFile(join(root, readyPath), "Ready"));
-      await rename(join(root, path), prior);
+      await rename(selected, prior);
       await waitForObservation("queued removal of the original file", () => vi.getTimerCount() === 1);
-      await writeFile(join(root, path), "A replacement with different bytes");
+      await writeFile(selected, "A replacement with different bytes");
       await waitForObservation("creation of the replacement file", () => events.some(event => event.kind === "created" && event.path === path));
-      if (disposition === "returns at another path") {
-        await rename(prior, join(root, "moved.txt"));
+      const expectedRevision = workspaceFileMetadataRevision(await lstat(selected));
+      await waitForObservation("the published metadata revision of the replacement", () => events.some(event =>
+        event.path === path && event.revision?.opaqueRevision === expectedRevision));
+      if (originalReturns) {
+        await rename(prior, moved);
         await waitForObservation("the original file at its new path", () => events.some(event => event.path === "moved.txt"));
         expect(events).toContainEqual(expect.objectContaining({ kind: "created", path: "moved.txt" }));
       }
       await vi.runAllTimersAsync();
       expect(events.some(event => event.kind === "deleted" && event.path === path || event.previousPath === path)).toBe(false);
 
-      await rm(join(root, path));
+      await rm(selected);
       await waitForObservation("queued removal of the replacement file", () => vi.getTimerCount() === 1);
       await vi.runAllTimersAsync();
       expect(events.at(-1)).toMatchObject({ kind: "deleted", path });
       expect(overflow).not.toHaveBeenCalled();
     } finally {
       await subscription?.close();
+      if (largeFileIds) vi.mocked(lstat).mockRestore();
       vi.useRealTimers();
       await rm(directory, { recursive: true, force: true });
     }

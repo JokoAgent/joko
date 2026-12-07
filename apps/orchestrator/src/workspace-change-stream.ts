@@ -3,6 +3,7 @@ import { watch as watchFileSystem, type FSWatcher } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
+import { workspaceFileMetadataRevision } from "@joko/contracts";
 import { isWithin } from "@joko/core/policy";
 
 import type { WorkspaceRegistration } from "./workspace-service.js";
@@ -244,7 +245,7 @@ export class NodeWorkspaceWatcherProvider implements WorkspaceWatcherProvider {
           await observer.change({ kind: "created", path, revision: current.revision });
           return;
         }
-        if (eventType === "change" || previous.revision.opaqueRevision !== current.revision.opaqueRevision) {
+        if (eventType === "change" || previous.identity !== current.identity || previous.revision.opaqueRevision !== current.revision.opaqueRevision) {
           await observer.change({ kind: "modified", path, revision: current.revision });
         }
       }).catch(() => reportOverflow());
@@ -625,24 +626,43 @@ async function observeWorkspaceEntry(root: string, path: string): Promise<Observ
       const info = await lstat(current);
       if (info.isSymbolicLink()) return undefined;
     }
-    const info = await lstat(absolute);
+    // Keep the native file index exact when matching a pending rename. NTFS
+    // file indexes can exceed the range of distinct JavaScript numbers.
+    const info = await lstat(absolute, { bigint: true });
     if (!info.isFile() && !info.isDirectory()) return undefined;
     const canonical = await realpath(absolute);
     if (canonical !== absolute || !isWithin(canonical, root)) return undefined;
+    const metadata = {
+      dev: Number(BigInt.asUintN(64, info.dev)),
+      ino: Number(BigInt.asUintN(64, info.ino)),
+      mode: Number(info.mode),
+      nlink: Number(info.nlink),
+      size: Number(info.size),
+      mtimeMs: workspaceMetadataMilliseconds(info.mtimeNs),
+      ctimeMs: workspaceMetadataMilliseconds(info.ctimeNs)
+    };
     return {
       path,
       directory: info.isDirectory(),
       identity: `${info.dev}:${info.ino}:${info.isDirectory() ? "d" : "f"}`,
       revision: {
-        opaqueRevision: `meta:${info.dev}:${info.ino}:${info.mode}:${info.nlink}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`,
-        byteSize: info.isDirectory() ? 0 : info.size,
-        modifiedAt: info.mtimeMs
+        opaqueRevision: workspaceFileMetadataRevision(metadata),
+        byteSize: info.isDirectory() ? 0 : metadata.size,
+        modifiedAt: metadata.mtimeMs
       }
     };
   } catch (error) {
     if (nodeErrorCode(error) === "ENOENT") return undefined;
     throw error;
   }
+}
+
+/** Match the numeric fs.Stats revision using the seconds and nanoseconds from the same observation. */
+function workspaceMetadataMilliseconds(value: bigint): number {
+  const nanosecondsPerSecond = 1_000_000_000n;
+  const remainder = value % nanosecondsPerSecond;
+  const nanoseconds = remainder < 0n ? remainder + nanosecondsPerSecond : remainder;
+  return Number((value - nanoseconds) / nanosecondsPerSecond) * 1_000 + Number(nanoseconds) / 1_000_000;
 }
 
 function canonicalWatcherPath(raw: string): string | undefined {
