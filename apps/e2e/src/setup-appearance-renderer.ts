@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { DesktopAppearanceReply, DesktopAppearanceValues, RendererPreferenceValues } from "@joko/contracts";
 import type { BrowserContext, Page } from "playwright-core";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
+import { nativeRunTimeoutMs } from "./test-deadlines.js";
 
 type Counts = { appliedFields: number; retainedFields: number };
 interface Endpoint { isDestroyed(): boolean; send(channel: string, value: unknown): void }
@@ -48,7 +49,8 @@ export async function mountAppearanceRenderer(context: BrowserContext, origin: s
   });
   let storeId: string | undefined;
   await page.exposeBinding("appearanceFixtureIpc", (sender, channel: string, claimed: string, id: unknown, reply?: DesktopAppearanceReply) => {
-    if (sender.frame !== page.mainFrame() || claimed !== occurrence) throw new Error("Wrong fixture document.");
+    if (sender.frame !== page.mainFrame() || new URL(sender.frame.url()).origin !== origin ||
+      claimed !== occurrence) throw new Error("Wrong fixture document.");
     if (channel === "joko:setup-appearance:ready") {
       host.ready(document, occurrence, id); storeId = typeof id === "string" ? id : undefined;
     } else if (channel === "joko:setup-appearance:reply") host.reply(document, occurrence, id, reply);
@@ -94,7 +96,24 @@ export async function mountAppearanceRenderer(context: BrowserContext, origin: s
     });
     ${compiledPreloadSource()}
   })();` });
-  await page.goto(origin + "/#/tasks");
+  const startupErrors: string[] = [];
+  const observeStartupError = (error: Error) => {
+    if (startupErrors.length < 8) startupErrors.push(error.message.slice(0, 300));
+  };
+  page.on("pageerror", observeStartupError);
+  try {
+    await page.bringToFront();
+    const navigation = await page.goto(origin + "/#/tasks");
+    expect(navigation?.ok(), `Appearance renderer at ${origin} returned HTTP ${navigation?.status() ?? "none"}`).toBe(true);
+    await expect.poll(() => ({ registered: storeId !== undefined, startupErrors }), {
+      message: `Appearance renderer at ${origin} must register its IndexedDB identity`,
+      timeout: Math.max(20_000, nativeRunTimeoutMs)
+    }).toMatchObject({ registered: true });
+  } catch (error) {
+    host.retire();
+    await page.close().catch(() => undefined);
+    throw error;
+  } finally { page.off("pageerror", observeStartupError); }
   return { page, host, get storeId() { return storeId; }, async close() { host.retire(); await page.close(); } };
 }
 

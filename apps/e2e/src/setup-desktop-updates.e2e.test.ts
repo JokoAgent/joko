@@ -982,7 +982,6 @@ mounted("imports application preferences only from the reviewing managed documen
       name: "Receiving Desktop", origin: destination.baseUrl }, credentials: new Map([[to.owner.connectionId, to.owner.authKey]]) };
     const sourceRenderer = await mountAppearanceRenderer(sourceContext, source.baseUrl);
     let targetRenderer = await mountAppearanceRenderer(targetContext, destination.baseUrl, native);
-    await expect.poll(() => [sourceRenderer.storeId, targetRenderer.storeId].every(Boolean), { timeout: 20_000 }).toBe(true);
     const incoming = { theme: "light", locale: "en", sessionNotificationsEnabled: false, streamFadeEnabled: false, messageNavRailEnabled: false,
       composerSendShortcut: "modifier-enter", composerFollowUpBehavior: "steer", webLinkOpenPreference: "sidebar" } as const;
     await appearanceRow(sourceRenderer.page, { ...incoming, localLinkOpenPreference: "external", personalizationPrompts: { private: "source only" } });
@@ -1103,7 +1102,6 @@ mounted("copies approved appearance fields between real renderer databases and r
     const [sourceContext, targetContext, controlling] = await Promise.all([browser.newContext(), browser.newContext(), browser.newContext({ locale: "en-US" })]);
     const sourceRenderer = await mountAppearanceRenderer(sourceContext, source.baseUrl);
     let targetRenderer = await mountAppearanceRenderer(targetContext, destination.baseUrl);
-    await expect.poll(() => [sourceRenderer.storeId, targetRenderer.storeId].filter(Boolean).length, { timeout: 15_000 }).toBe(2);
     const databaseId = targetRenderer.storeId!;
     expect(databaseId).not.toEqual(sourceRenderer.storeId);
     const values = { uiFamily: "Inter", codeFamily: "Source mono", terminalFamily: "Courier Prime", uiSize: 17, codeSize: 16, terminalSize: 12, windowZoom: 1.2 };
