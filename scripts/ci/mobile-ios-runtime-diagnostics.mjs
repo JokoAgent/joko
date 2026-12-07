@@ -82,6 +82,84 @@ export function requireSimulatorApplicationContainer(value) {
   return value;
 }
 
+export function isSimulatorStartupTimeout(receipt, step, timeoutMs) {
+  return receipt?.step === step && receipt.result === "failed" && receipt.timeoutMs === timeoutMs
+    && receipt.elapsedMs >= timeoutMs && receipt.cancelled === false && receipt.killed === true
+    && receipt.signal === "SIGTERM" && receipt.exitCode === null && receipt.errorCode === null;
+}
+
+export const simulatorProcessLookupLabels = Object.freeze({
+  "launch-timeout-recovery": "locate-launched-application-process",
+  "pre-ui-build": "locate-pre-ui-build-application-process",
+  "post-ui-build": "locate-post-ui-build-application-process",
+  "post-ui-test": "locate-ui-tested-application-process"
+});
+
+class MissingSimulatorApplicationProcess extends Error {}
+
+export async function locateSimulatorApplicationProcess({ owner, phase, command, getReceipt, assertCurrent, verifyExecutable, onRetry, saveReceipt }) {
+  if (!Object.hasOwn(simulatorProcessLookupLabels, phase)) throw new Error("Unknown Simulator application process query.");
+  const label = simulatorProcessLookupLabels[phase];
+  const args = ["simctl", "spawn", owner.udid, "launchctl", "list"];
+  const timeoutMs = 30_000;
+  const maximumAttempts = 2;
+  let observedNoProcess = false;
+  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
+    if (attempt > 1) await onRetry();
+    assertCurrent();
+    let processes;
+    try { processes = await command("xcrun", args, { timeout: timeoutMs, startupLabel: label }); }
+    catch (error) {
+      if (attempt === maximumAttempts || !isSimulatorStartupTimeout(getReceipt(), label, timeoutMs)) throw error;
+      assertCurrent();
+      continue;
+    }
+    const receipt = getReceipt();
+    if (receipt?.step !== label || receipt.result !== "passed") throw new Error("The owned application process query has no successful command receipt.");
+    const lookup = { phase, attempt, category: "rejected", exactCandidateCount: 0, unique: false, safePid: false, installedExecutableMatches: false };
+    receipt.processLookup = lookup;
+    try {
+      assertCurrent();
+      const escaped = owner.bundleId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      const exactLabel = new RegExp(`^UIKitApplication:${escaped}(?:\\[[^\\[\\]\\s]+\\])+$`, "u");
+      const rows = processes.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
+        .filter(columns => columns.length === 3 && exactLabel.test(columns[2]));
+      lookup.exactCandidateCount = rows.length;
+      lookup.unique = rows.length === 1;
+      if (phase === "launch-timeout-recovery" && rows.length === 0) {
+        if (attempt < maximumAttempts) {
+          observedNoProcess = true;
+          lookup.category = "awaiting-existing-process";
+          continue;
+        }
+        if (observedNoProcess) {
+          lookup.category = "no-process-after-recovery";
+          throw new MissingSimulatorApplicationProcess("Two successful process queries found no occurrence of the owned application.");
+        }
+      }
+      if (!lookup.unique) throw new Error("The owned application process query did not return one exact application occurrence.");
+      const pid = Number(rows[0][0]);
+      lookup.safePid = /^[1-9][0-9]*$/u.test(rows[0][0]) && Number.isSafeInteger(pid) && pid > 1;
+      if (!lookup.safePid) throw new Error("The owned application process query returned no safe native PID.");
+      lookup.installedExecutableMatches = await verifyExecutable(pid);
+      assertCurrent();
+      if (!lookup.installedExecutableMatches) throw new Error("The queried native process does not own the verified installed Joko executable.");
+      lookup.category = phase === "launch-timeout-recovery" ? "recovered-existing-process" : "matched-ui-test-process";
+      return pid;
+    } finally { saveReceipt(); }
+  }
+}
+
+export async function recoverSimulatorApplicationLaunch({ locateProcess, assertCurrent, launchAgain }) {
+  assertCurrent();
+  try { return await locateProcess(); }
+  catch (error) {
+    if (!(error instanceof MissingSimulatorApplicationProcess)) throw error;
+  }
+  assertCurrent();
+  return launchAgain();
+}
+
 export async function locateInstalledSimulatorApplication({ owner, command, getReceipt, isCurrent, signal, onRetry, afterInstallTimeout = false }) {
   const assertOwner = () => {
     signal.throwIfAborted();
@@ -90,7 +168,8 @@ export async function locateInstalledSimulatorApplication({ owner, command, getR
     }
   };
   const args = ["simctl", "get_app_container", owner.simulatorUdid, owner.bundleId, "app"];
-  const query = label => command("xcrun", args, { timeout: 30_000, startupLabel: label });
+  const timeoutMs = 30_000;
+  const query = label => command("xcrun", args, { timeout: timeoutMs, startupLabel: label });
   const firstLabel = afterInstallTimeout ? "locate-application-after-install-timeout" : "locate-installed-application";
   let empty = false;
   try {
@@ -102,12 +181,10 @@ export async function locateInstalledSimulatorApplication({ owner, command, getR
   } catch (error) {
     const receipt = getReceipt();
     assertOwner();
-    const emptySuccess = empty && receipt?.result === "passed" && receipt.exitCode === 0
+    const emptySuccess = empty && receipt?.step === firstLabel && receipt.timeoutMs === timeoutMs
+      && receipt.cancelled === false && receipt.result === "passed" && receipt.exitCode === 0
       && receipt.signal === null && receipt.killed === false && receipt.stdoutBytes === 0;
-    const killedTimeout = receipt?.result === "failed" && receipt.killed === true && receipt.signal === "SIGTERM"
-      && receipt.exitCode === null && receipt.errorCode === null && receipt.elapsedMs >= receipt.timeoutMs;
-    if (receipt?.step !== firstLabel || receipt.timeoutMs !== 30_000
-      || receipt.cancelled !== false || !emptySuccess && !killedTimeout) throw error;
+    if (!emptySuccess && !isSimulatorStartupTimeout(receipt, firstLabel, timeoutMs)) throw error;
     // Repeat only this read of the same owned application. Neither an empty
     // successful host reply nor a killed query establishes its installed path.
     onRetry();

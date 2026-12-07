@@ -7,8 +7,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isUiRunnerAccessibilityStartupFailure,
-  locateInstalledSimulatorApplication, readUiTestSummary, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
+import { assertNoNotificationStartupError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
+  locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, readUiTestSummary, recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer,
+  simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
 const exec = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -44,11 +45,11 @@ const startupCommandReceipts = [];
 const hostResourceSnapshots = [];
 const startupCommandLabels = new Set(["list-ios-runtimes", "list-device-types", "list-available-devices",
   "create-owned-simulator", "boot-owned-simulator", "wait-owned-boot", "set-light-appearance",
-  "install-owned-application", "locate-installed-application", "retry-locate-installed-application", "launch-owned-application", "capture-simulator-springboard",
+  "install-owned-application", "locate-installed-application", "retry-locate-installed-application", "launch-owned-application",
+  "locate-application-before-launch-retry", "retry-launch-owned-application", "capture-simulator-springboard",
   "locate-application-after-install-timeout", "retry-locate-application-after-install-timeout",
   "capture-pre-appearance-framebuffer", "retry-pre-appearance-framebuffer", "read-initial-appearance", "read-final-appearance", "compile-screen-observer",
-  "locate-launched-application-process", "locate-ui-tested-application-process",
-  "locate-pre-ui-build-application-process", "locate-post-ui-build-application-process",
+  ...Object.values(simulatorProcessLookupLabels),
   "ocr-first-launch-frame", "ocr-reopened-frame"]);
 
 function save(name, value) { writeFileSync(join(evidence, name), JSON.stringify(value, null, 2) + "\n"); }
@@ -100,9 +101,7 @@ async function installOwnedApplication(app) {
     const receipt = startupCommandReceipts.at(-1);
     if (abort.signal.aborted || !owner.udid || !owner.bundleId || !owner.deviceName?.startsWith("joko-ci-")
       || udid !== owner.udid || bundleId !== owner.bundleId || deviceName !== owner.deviceName
-      || receipt?.step !== "install-owned-application" || receipt.result !== "failed"
-      || receipt.timeoutMs !== simulatorInstallTimeoutMs || receipt.elapsedMs < receipt.timeoutMs || receipt.cancelled !== false
-      || receipt.killed !== true || receipt.signal !== "SIGTERM" || receipt.exitCode !== null || receipt.errorCode !== null) throw error;
+      || !isSimulatorStartupTimeout(receipt, "install-owned-application", simulatorInstallTimeoutMs)) throw error;
     installation.installerTimedOut = true;
     save("installation-state.json", installation);
   }
@@ -283,81 +282,69 @@ async function observe(phase, pid, ocr) {
   }
   throw new Error(`${phase}: Joko's real connection page was not observed without a loader, error or permission overlay. See the screenshot and OCR; no GUI success is claimed.`);
 }
-async function launch(metroLocation) {
-  const ownedUdid = udid, application = bundleId, installed = installedExecutable;
+async function launch(metroLocation, expectedHash) {
+  const owner = { udid, bundleId, deviceName, installedExecutable };
+  const assertCurrent = () => {
+    abort.signal.throwIfAborted();
+    if (!owner.udid || !owner.bundleId || !owner.installedExecutable || !owner.deviceName?.startsWith("joko-ci-") || metroClosed
+      || udid !== owner.udid || bundleId !== owner.bundleId || deviceName !== owner.deviceName || installedExecutable !== owner.installedExecutable) {
+      throw new Error("The owned Simulator application changed during launch.");
+    }
+  };
+  const args = ["simctl", "launch", owner.udid, owner.bundleId, "-RCT_jsLocation", metroLocation, "-RCT_packager_scheme", "http",
+    "-AppleLanguages", "(en)", "-AppleLocale", "en_US"];
+  const launchCommand = startupLabel => command("xcrun", args, { timeout: simulatorLaunchTimeoutMs, startupLabel });
+  const verifyPid = async output => {
+    assertCurrent();
+    const escaped = owner.bundleId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    const matched = new RegExp(`^${escaped}:\\s+(\\d+)$`, "u").exec(output);
+    if (!matched) throw new Error("simctl did not return the selected app's actual launch PID.");
+    const pid = Number(matched[1]);
+    if (!Number.isSafeInteger(pid) || pid < 2 || !await alive(pid)) throw new Error("The launch PID does not own the installed Joko executable.");
+    assertCurrent();
+    return pid;
+  };
+  assertCurrent();
   let output;
   try {
-    output = await command("xcrun", ["simctl", "launch", udid, bundleId, "-RCT_jsLocation", metroLocation, "-RCT_packager_scheme", "http",
-      "-AppleLanguages", "(en)", "-AppleLocale", "en_US"],
-      { timeout: simulatorLaunchTimeoutMs, startupLabel: "launch-owned-application" });
+    output = await launchCommand("launch-owned-application");
   } catch (error) {
-    const receipt = startupCommandReceipts.at(-1);
-    if (abort.signal.aborted || !ownedUdid || !application || !installed || udid !== ownedUdid
-      || bundleId !== application || installedExecutable !== installed || !deviceName?.startsWith("joko-ci-")
-      || receipt?.step !== "launch-owned-application" || receipt.result !== "failed"
-      || receipt.timeoutMs !== simulatorLaunchTimeoutMs || receipt.elapsedMs < receipt.timeoutMs || receipt.cancelled !== false
-      || receipt.killed !== true || receipt.signal !== "SIGTERM" || receipt.exitCode !== null || receipt.errorCode !== null) throw error;
-    // A timed-out host launcher can leave a running Simulator application.
-    // Let launchd finish publishing the original occurrence within the recovery observation.
+    if (!isSimulatorStartupTimeout(startupCommandReceipts.at(-1), "launch-owned-application", simulatorLaunchTimeoutMs)) throw error;
     const launchStage = stage;
     stage = "launch timeout process identity lookup";
-    const pid = await findOwnedApplicationProcess("launch-timeout-recovery");
+    const pid = await recoverSimulatorApplicationLaunch({ assertCurrent, locateProcess: () => findOwnedApplicationProcess("launch-timeout-recovery"),
+      launchAgain: async () => {
+        stage = "same application launch retry";
+        const container = requireSimulatorApplicationContainer(await command("xcrun", ["simctl", "get_app_container", owner.udid, owner.bundleId, "app"],
+          { startupLabel: "locate-application-before-launch-retry" }));
+        const installed = realpathSync(join(container, executable));
+        if (installed !== owner.installedExecutable || await hashFile(installed) !== expectedHash) {
+          throw new Error("The installed application changed before retrying launch.");
+        }
+        assertCurrent();
+        return verifyPid(await launchCommand("retry-launch-owned-application"));
+      }
+    });
     stage = launchStage;
     return pid;
   }
-  const matched = new RegExp(`^${bundleId.replaceAll(".", "\\.")}:\\s+(\\d+)$`, "u").exec(output);
-  if (!matched) throw new Error("simctl did not return the selected app's actual launch PID.");
-  const pid = Number(matched[1]);
-  if (!Number.isSafeInteger(pid) || pid < 2 || !await alive(pid)) throw new Error("The launch PID does not own the installed Joko executable.");
-  return pid;
+  return verifyPid(output);
 }
 
 async function findOwnedApplicationProcess(phase) {
-  const label = phase === "launch-timeout-recovery" ? "locate-launched-application-process"
-    : phase === "post-ui-test" ? "locate-ui-tested-application-process"
-    : phase === "pre-ui-build" ? "locate-pre-ui-build-application-process"
-    : phase === "post-ui-build" ? "locate-post-ui-build-application-process" : undefined;
   const owner = { udid, bundleId, deviceName, installedExecutable };
   const assertOwner = () => {
     abort.signal.throwIfAborted();
-    if (!label || !owner.udid || !owner.bundleId || !owner.installedExecutable || !owner.deviceName?.startsWith("joko-ci-")
+    if (!owner.udid || !owner.bundleId || !owner.installedExecutable || !owner.deviceName?.startsWith("joko-ci-")
       || udid !== owner.udid || bundleId !== owner.bundleId || deviceName !== owner.deviceName
       || installedExecutable !== owner.installedExecutable || metroClosed) {
       throw new Error("No unchanged owned Simulator application is available for the process query.");
     }
   };
-  const maximumAttempts = phase === "launch-timeout-recovery" ? 2 : 1;
-  for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
-    if (attempt > 1) await delay(3_000, undefined, { signal: abort.signal });
-    assertOwner();
-    const processes = await command("xcrun", ["simctl", "spawn", owner.udid, "launchctl", "list"], { startupLabel: label });
-    const receipt = startupCommandReceipts.at(-1);
-    if (receipt?.step !== label || receipt.result !== "passed") throw new Error("The owned application process query has no successful command receipt.");
-    const lookup = { phase, attempt, category: "rejected", exactCandidateCount: 0, unique: false, safePid: false, installedExecutableMatches: false };
-    receipt.processLookup = lookup;
-    try {
-      assertOwner();
-      const escaped = owner.bundleId.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-      const exactLabel = new RegExp(`^UIKitApplication:${escaped}(?:\\[[^\\[\\]\\s]+\\])+$`, "u");
-      const rows = processes.split(/\r?\n/u).map(line => line.trim().split(/\s+/u))
-        .filter(columns => columns.length === 3 && exactLabel.test(columns[2]));
-      lookup.exactCandidateCount = rows.length;
-      lookup.unique = rows.length === 1;
-      if (rows.length === 0 && attempt < maximumAttempts) {
-        lookup.category = "awaiting-existing-process";
-        continue;
-      }
-      if (!lookup.unique) throw new Error("The owned application process query did not return one exact application occurrence.");
-      const pid = Number(rows[0][0]);
-      lookup.safePid = /^[1-9][0-9]*$/u.test(rows[0][0]) && Number.isSafeInteger(pid) && pid > 1;
-      if (!lookup.safePid) throw new Error("The owned application process query returned no safe native PID.");
-      lookup.installedExecutableMatches = await alive(pid);
-      assertOwner();
-      if (!lookup.installedExecutableMatches) throw new Error("The queried native process does not own the verified installed Joko executable.");
-      lookup.category = phase === "launch-timeout-recovery" ? "recovered-existing-process" : "matched-ui-test-process";
-      return pid;
-    } finally { save("startup-command-receipts.json", { commands: startupCommandReceipts }); }
-  }
+  return locateSimulatorApplicationProcess({ owner, phase, command, assertCurrent: assertOwner, verifyExecutable: alive,
+    getReceipt: () => startupCommandReceipts.at(-1),
+    onRetry: () => delay(3_000, undefined, { signal: abort.signal }),
+    saveReceipt: () => save("startup-command-receipts.json", { commands: startupCommandReceipts }) });
 }
 
 async function assertReopenedApplicationProcess(expectedPid, phase) {
@@ -969,7 +956,7 @@ async function main() {
     installation.installedExecutableVerified = true;
     save("installation-state.json", installation);
     stage = "first native launch";
-    const firstStartedAt = Date.now(), firstPid = await launch(metroLocation);
+    const firstStartedAt = Date.now(), firstPid = await launch(metroLocation, applicationIdentity.executableSha256);
     preInputApplication = { pid: firstPid, startedAt: firstStartedAt };
     const first = await observe("first-launch", firstPid, ocr);
     preInputApplication = undefined;
@@ -978,7 +965,7 @@ async function main() {
     for (let count = 0; count < 20 && await alive(firstPid); count++) await delay(250, undefined, { signal: abort.signal });
     if (await alive(firstPid)) throw new Error("The first app occurrence did not terminate.");
     stage = "native reopen";
-    const reopenedStartedAt = Date.now(), reopenedPid = await launch(metroLocation);
+    const reopenedStartedAt = Date.now(), reopenedPid = await launch(metroLocation, applicationIdentity.executableSha256);
     preInputApplication = { pid: reopenedPid, startedAt: reopenedStartedAt };
     const reopened = await observe("reopened", reopenedPid, ocr);
     preInputApplication = undefined;

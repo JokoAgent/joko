@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
-import { assertNoNotificationStartupError, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, parseCrashReport,
+import { assertNoNotificationStartupError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
-  requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+  recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
 
 test("repeats the same Simulator service read only once after its exact command timeout", async () => {
   const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT", status: null, signal: "SIGTERM" });
@@ -151,6 +151,96 @@ test("keeps the previous killed-query recovery bounded to one read and rejects o
     const rejected = containerLookup([{ error, receipt: { ...killed.receipt, ...changed } }]);
     await assert.rejects(locateInstalledSimulatorApplication(rejected.options), error);
     assert.equal(rejected.calls.length, 1);
+  }
+});
+
+test("recognizes the timed-out launch process read without admitting a different failure", () => {
+  const step = "locate-launched-application-process";
+  const timeoutMs = 30_000;
+  const receipt = { step, timeoutMs, elapsedMs: 30_057, result: "failed", exitCode: null,
+    errorCode: null, signal: "SIGTERM", killed: true, cancelled: false };
+  assert.equal(isSimulatorStartupTimeout(receipt, step, timeoutMs), true);
+  assert.equal(isSimulatorStartupTimeout(undefined, step, timeoutMs), false);
+  for (const change of [{ step: "launch-owned-application" }, { timeoutMs: 180_000 }, { elapsedMs: 29_999 },
+    { result: "passed" }, { exitCode: 1 }, { errorCode: "EACCES" }, { signal: "SIGKILL" }, { killed: false }, { cancelled: true }]) {
+    assert.equal(isSimulatorStartupTimeout({ ...receipt, ...change }, step, timeoutMs), false);
+  }
+});
+
+function simulatorProcessLookup(phase, responses) {
+  const owner = { udid: "original-simulator", bundleId: "app.joko.mobile" };
+  const calls = [], identities = [], observations = [];
+  let receipt, current = true, retries = 0;
+  const failure = new Error("Original process query failed.");
+  const options = { owner, phase,
+    command: async (binary, args, { timeout, startupLabel }) => {
+      calls.push({ binary, args, timeout, startupLabel });
+      const response = responses[calls.length - 1];
+      assert.notEqual(response, undefined, "Unexpected additional process query");
+      receipt = { step: startupLabel, timeoutMs: timeout, cancelled: false };
+      if (typeof response === "string") {
+        receipt.result = "passed";
+        return response;
+      }
+      Object.assign(receipt, { result: "failed", elapsedMs: 30_049, killed: true, signal: "SIGTERM", exitCode: null, errorCode: null }, response);
+      throw failure;
+    },
+    getReceipt: () => receipt,
+    assertCurrent: () => { if (!current) throw new Error("The owned Simulator changed."); },
+    verifyExecutable: async pid => { identities.push(pid); return true; },
+    onRetry: async () => { retries += 1; },
+    saveReceipt: () => observations.push(receipt.processLookup)
+  };
+  return { options, calls, identities, observations, failure, retries: () => retries, retire: () => { current = false; } };
+}
+
+const ownedProcessList = "PID Status Label\n1442 0 UIKitApplication:app.joko.mobile[origin]\n1660 0 UIKitApplication:app.joko.mobile.tests[sibling]";
+
+test("retries a timed-out pre-UI process query once on the same owned Simulator", async () => {
+  const lookup = simulatorProcessLookup("pre-ui-build", [{}, ownedProcessList]);
+  assert.equal(await locateSimulatorApplicationProcess(lookup.options), 1442);
+  assert.deepEqual(lookup.calls, Array.from({ length: 2 }, () => ({ binary: "xcrun",
+    args: ["simctl", "spawn", "original-simulator", "launchctl", "list"], timeout: 30_000,
+    startupLabel: "locate-pre-ui-build-application-process" })));
+  assert.equal(lookup.retries(), 1);
+  assert.deepEqual(lookup.identities, [1442]);
+  assert.deepEqual(lookup.observations, [{ phase: "pre-ui-build", attempt: 2, category: "matched-ui-test-process",
+    exactCandidateCount: 1, unique: true, safePid: true, installedExecutableMatches: true }]);
+});
+
+test("bounds the UI process retry and stops on an empty result, owner change or a different command failure", async () => {
+  for (const [responses, attempts] of [[[{ exitCode: 1 }], 1], [[{}, {}], 2]]) {
+    const lookup = simulatorProcessLookup("pre-ui-build", responses);
+    await assert.rejects(locateSimulatorApplicationProcess(lookup.options), lookup.failure);
+    assert.equal(lookup.calls.length, attempts);
+    assert.deepEqual(lookup.identities, []);
+  }
+  const empty = simulatorProcessLookup("pre-ui-build", ["PID Status Label"]);
+  await assert.rejects(locateSimulatorApplicationProcess(empty.options), /one exact application occurrence/u);
+  assert.equal(empty.calls.length, 1);
+  const retired = simulatorProcessLookup("pre-ui-build", [{}]);
+  retired.options.onRetry = async () => { retired.retire(); };
+  await assert.rejects(locateSimulatorApplicationProcess(retired.options), /owned Simulator changed/u);
+  assert.equal(retired.calls.length, 1);
+  const launch = simulatorProcessLookup("launch-timeout-recovery", ["PID Status Label", ownedProcessList]);
+  assert.equal(await locateSimulatorApplicationProcess(launch.options), 1442);
+  assert.equal(launch.retries(), 1);
+});
+
+test("retries launch only after two successful reads found no owned application process", async () => {
+  const emptyTable = "PID Status Label\n1660 0 UIKitApplication:app.joko.mobile.tests[sibling]";
+  for (const [responses, expectedPid, expectedLaunches] of [
+    [[emptyTable, emptyTable], 1661, 1], [[ownedProcessList], 1442, 0], [[{}, emptyTable], undefined, 0],
+    [[emptyTable, ownedProcessList + "\n1884 0 UIKitApplication:app.joko.mobile[other]"], undefined, 0]
+  ]) {
+    const lookup = simulatorProcessLookup("launch-timeout-recovery", responses);
+    let launches = 0;
+    const recovery = recoverSimulatorApplicationLaunch({ locateProcess: () => locateSimulatorApplicationProcess(lookup.options),
+      assertCurrent: lookup.options.assertCurrent, launchAgain: async () => { launches += 1; return 1661; } });
+    if (expectedPid === undefined) await assert.rejects(recovery, /one exact application occurrence/u);
+    else assert.equal(await recovery, expectedPid);
+    assert.equal(lookup.calls.length, responses.length);
+    assert.equal(launches, expectedLaunches);
   }
 });
 
