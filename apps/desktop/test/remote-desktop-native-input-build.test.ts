@@ -1,6 +1,8 @@
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
 import { resolveDesktopRemoteDesktopInputBinary } from "../src/remote-desktop-input.js";
 
@@ -83,6 +85,22 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
   } finally {
     vi.unstubAllGlobals();
     vi.mocked(fs.access).mockRestore();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "darwin")("compiles the real macOS development input helper", { timeout: 140_000 }, async () => {
+  const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  const root = await fs.mkdtemp(join(tmpdir(), "joko-input-helper-"));
+  development.appPath = fileURLToPath(new URL("../", import.meta.url));
+  development.userData = root;
+  development.compile.mockImplementation(promisify(execFile));
+  try {
+    const binary = await resolveDesktopRemoteDesktopInputBinary();
+    await expect(fs.access(binary, fs.constants.X_OK)).resolves.toBeUndefined();
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).resolves.toBe(binary);
+  } finally {
+    development.compile.mockReset();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -1575,6 +1575,12 @@ jobs:
         shell: bash
         run: node apps/desktop/scripts/mac-native-stack.mjs 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mac-native-stack-capabilities.jsonl"
 
+      - name: Verify the packaged and development macOS input helper builds
+        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'desktop-product' && runner.os == 'macOS' }}
+        timeout-minutes: 5
+        shell: bash
+        run: pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/remote-desktop-native-build.test.ts test/remote-desktop-native-input-build.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mac-input-builds.log"
+
       - name: Observe the fixed macOS engine after owned renderer retirement
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'desktop-product' && runner.os == 'macOS' }}
         timeout-minutes: 1
