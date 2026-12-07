@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { InputHandoffSnapshot } from '@joko/contracts';
-import { InputHandoffSession, type HandoffResult } from '../session.js';
+import { InputHandoffSession, type HandoffResult, type HandoffSessionOptions } from '../session.js';
 import type { HandoffDriver } from '../driver.js';
 import type { NativeAxNode, NativeAxSnapshot, PointerRequest } from '../types.js';
 
@@ -12,7 +12,7 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
 type Stage = 'canvas' | 'password' | 'form' | 'done';
 
 /** A self-drawn sign-in (canvas): nothing to read until the owner gets past it on the picture. */
-function canvasDesktop(options: { capture?: boolean; covered?: boolean } = {}) {
+function canvasDesktop(options: { capture?: boolean; covered?: boolean; agentPage?: string; submitError?: string } = {}) {
   let stage: Stage = 'canvas';
   const pointers: PointerRequest[] = [];
   const jpegs: Buffer[] = [];
@@ -23,7 +23,10 @@ function canvasDesktop(options: { capture?: boolean; covered?: boolean } = {}) {
     if (stage === 'form')
       return { ...base, nodes: [node('0', 'AXTextField', { title: 'Nickname' }), node('1', 'AXButton', { title: 'Play' })] };
     if (stage === 'done') return { ...base, nodes: [node('0', 'AXStaticText', { value: 'Welcome' })] };
-    return { ...base, nodes: [node('0', 'AXStaticText', { value: 'Sign in' })] };
+    return { ...base, nodes: [
+      ...(options.agentPage ? [node('web', 'AXWebArea', { url: options.agentPage })] : []),
+      node(options.agentPage ? 'web.0' : '0', 'AXStaticText', { value: 'Sign in' }),
+    ] };
   };
   const driver: HandoffDriver = {
     permission: async () => 'granted',
@@ -33,7 +36,7 @@ function canvasDesktop(options: { capture?: boolean; covered?: boolean } = {}) {
       apps: [{ ...app, windows: [{ index: 0, title: 'Game', frame, focused: true, minimized: false }] }],
     }),
     snapshot: async () => snapshot(),
-    commandLine: async () => '',
+    commandLine: async () => options.agentPage ? '--remote-debugging-port=9222' : '',
     act: async (request) => {
       if (stage === 'form' && request.kind === 'press') stage = 'done';
       return { ok: true };
@@ -53,14 +56,17 @@ function canvasDesktop(options: { capture?: boolean; covered?: boolean } = {}) {
       if (request.kind === 'tap') {
         if (options.covered) return { error: 'covered' };
         if (stage === 'canvas') stage = 'password';
-      } else if (stage === 'password' && request.submit) stage = 'form';
+      } else if (stage === 'password' && request.submit) {
+        if (options.submitError) return { error: options.submitError };
+        stage = 'form';
+      }
       return { ok: true };
     },
   };
   return { driver, pointers, jpegs, stage: () => stage };
 }
 
-function harness(driver: HandoffDriver) {
+function harness(driver: HandoffDriver, onSecretEntered?: HandoffSessionOptions['onSecretEntered']) {
   const published: InputHandoffSnapshot[] = [];
   const finished: HandoffResult[] = [];
   let clock = 0;
@@ -77,6 +83,7 @@ function harness(driver: HandoffDriver) {
     now: () => clock,
     sleep: async (ms) => { clock += ms; },
     finishingDelayMs: 5,
+    ...(onSecretEntered ? { onSecretEntered } : {}),
   });
   return { session, published, finished, latest: () => published[published.length - 1]!! };
 }
@@ -125,6 +132,20 @@ describe('代输入 screenshot steps', () => {
     // Typing with no focused field does nothing on the target.
     expect(desktop.pointers).toHaveLength(0);
     expect(latest().failure).toBe('action_failed');
+  });
+
+  it('retains the picture page read restriction when focus moves after typing a password', async () => {
+    const url = 'https://login.example.com/signin';
+    const desktop = canvasDesktop({ agentPage: url, submitError: 'focus_lost' });
+    const entered: unknown[] = [];
+    const { session, latest } = harness(desktop.driver, (target) => entered.push(target));
+    await session.start();
+    await session.submit({ expectedRevision: latest().revision, values: {}, action: { kind: 'tap', x: 0.1, y: 0.1 } });
+    await session.submit({ expectedRevision: latest().revision, values: { typed: 'fixture-password' }, action: { kind: 'submit' } });
+
+    expect(latest()).toMatchObject({ picture: true, failure: 'action_failed' });
+    expect(desktop.stage()).toBe('password');
+    expect(entered).toEqual([{ pid: 10, url }]);
   });
 
   it('lets the owner ask for the picture of a readable step and go back to the form', async () => {

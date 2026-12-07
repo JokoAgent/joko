@@ -36,5 +36,13 @@ struct MacOSInputWindowOwnershipFixture {
     let transparent = window(33, pid: 51, bounds: bounds, opacity: 0)
     precondition(handoffTopWindowMatches([transparent, selected], pid: pid, window: target, point: point))
     print("Accepted only the selected window at the input point through the front-to-back window list.")
+
+    var sentReturns = 0
+    precondition(!handoffSendReturn(windowTakesKeys: false, fieldIsFocused: true) { sentReturns += 1 })
+    precondition(!handoffSendReturn(windowTakesKeys: true, fieldIsFocused: false) { sentReturns += 1 })
+    precondition(sentReturns == 0)
+    precondition(handoffSendReturn(windowTakesKeys: true, fieldIsFocused: true) { sentReturns += 1 })
+    precondition(sentReturns == 1)
+    print("Sent Return only when the original window and field were still focused.")
   }
 }

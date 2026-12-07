@@ -578,6 +578,10 @@ func handoffWindowTakesKeys(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElem
     let focused = handoffElement(handoffAttr(app, kAXFocusedWindowAttribute)) else { return false }
   return CFEqual(focused, window)
 }
+func handoffReturnInField(_ pid: Int32, _ app: AXUIElement, _ window: AXUIElement, _ field: AXUIElement) -> Bool {
+  handoffSendReturn(windowTakesKeys: handoffWindowTakesKeys(pid, app, window),
+                    fieldIsFocused: handoffFocused(app, is: field)) { handoffKey(36) }
+}
 func handoffWaitFront(_ pid: Int32, _ seconds: Double) -> Bool {
   let deadline = Date().addingTimeInterval(seconds)
   while handoffFrontPid() != pid {
@@ -667,9 +671,14 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
   case "key":
     guard let name = request["value"] as? String, let code: CGKeyCode = ["return": 36, "escape": 53, "tab": 48][name]
     else { return ["error": "invalid"] }
-    if name == "return", !handoffFocused(app, is: element) { _ = handoffFocus(pid, app, window, element) }
-    guard front, handoffWindowTakesKeys(pid, app, window) else { return ["error": "focus_failed"] }
-    handoffKey(code)
+    guard front else { return ["error": "focus_failed"] }
+    if name == "return" {
+      if !handoffFocused(app, is: element), !handoffFocus(pid, app, window, element) { return ["error": "focus_failed"] }
+      guard handoffReturnInField(pid, app, window, element) else { return ["error": "focus_failed"] }
+    } else {
+      guard handoffWindowTakesKeys(pid, app, window) else { return ["error": "focus_failed"] }
+      handoffKey(code)
+    }
     return ["ok": true]
   default:
     return ["error": "invalid"]
@@ -765,8 +774,7 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
     guard front, handoffWindowTakesKeys(pid, app, window), handoffFocused(app, is: focused) else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
     if request["submit"] as? Bool == true {
-      guard handoffWindowTakesKeys(pid, app, window) else { return ["error": "focus_lost"] }
-      handoffKey(36)
+      guard handoffReturnInField(pid, app, window, focused) else { return ["error": "focus_lost"] }
     }
     return ["ok": true]
   default:

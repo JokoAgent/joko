@@ -32,3 +32,10 @@ func handoffTopWindowMatches(_ windows: [[String: Any]], pid: Int32, window: CGW
   }
   return false
 }
+
+func handoffSendReturn(windowTakesKeys: @autoclosure () -> Bool, fieldIsFocused: @autoclosure () -> Bool,
+                        sendReturn: () -> Void) -> Bool {
+  guard windowTakesKeys(), fieldIsFocused() else { return false }
+  sendReturn()
+  return true
+}

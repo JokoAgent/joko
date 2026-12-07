@@ -10,7 +10,7 @@ const node = (ref: string, role: string, extra: Partial<NativeAxNode> = {}): Nat
 });
 
 /** A sign-in page in a browser whose address can change under the card. */
-function loginPage(commandLine = '') {
+function loginPage(commandLine = '', passwordError?: string) {
   let url = 'https://login.example.com/signin';
   let form = true;
   const acts: Array<NativeActRequest & { humanActive: boolean }> = [];
@@ -38,6 +38,7 @@ function loginPage(commandLine = '') {
     commandLine: async () => commandLine,
     act: async (request) => {
       acts.push({ ...request, humanActive: isHumanDesktopInputActive() });
+      if (request.kind === 'text' && request.ref === '0.1' && passwordError) return { error: passwordError };
       return { ok: true };
     },
   };
@@ -113,5 +114,21 @@ describe('代输入 secrets', () => {
     await second.session.start();
     await second.session.submit(answer(second.latest()));
     expect(own).toEqual([]);
+  });
+
+  it.each([
+    { error: 'focus_lost', typed: true },
+    { error: 'verify_failed', typed: true },
+    { error: 'focus_failed', typed: false },
+  ])('tracks possible secret delivery after $error without submitting the form', async ({ error, typed }) => {
+    const entered: Array<{ pid: number; url?: string }> = [];
+    const page = loginPage('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=9222', error);
+    const { session, latest } = start(page.driver, (target) => entered.push(target));
+    await session.start();
+    await session.submit(answer(latest()));
+
+    expect(page.acts.map(act => act.kind)).toEqual(['text', 'text']);
+    expect(entered).toEqual(typed ? [{ pid: 20, url: 'https://login.example.com/signin' }] : []);
+    expect(latest()).toMatchObject({ phase: 'ready', failure: 'action_failed' });
   });
 });

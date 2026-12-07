@@ -56,6 +56,10 @@ const actionable = (step: ExtractedStep) =>
 /** The window's structure can be read (it has controls), whether or not any are for the owner. */
 const readable = (step: ExtractedStep) => step.controls.some((control) => control.kind !== 'note');
 
+function nativeTextMayHaveReachedField(result: NativeActResult): boolean {
+  return result.ok === true || result.error === 'focus_lost' || result.error === 'verify_failed';
+}
+
 export interface HandoffTargetSpec {
   app?: string;
   pid?: number;
@@ -857,7 +861,7 @@ export class InputHandoffSession {
       if (!picture.field || (action.kind === 'fill' && !value)) return false;
       const secure = picture.field === 'password';
       result = await driver.pointer({ kind: 'type', ...base, value, submit: action.kind === 'submit', secure });
-      if ('ok' in result && result.ok && secure && value && this.agentControlled) {
+      if (secure && value && this.agentControlled && nativeTextMayHaveReachedField(result)) {
         this.options.onSecretEntered?.({ pid: target.pid, ...(this.step?.url ? { url: this.step.url } : {}) });
       }
     }
@@ -929,26 +933,26 @@ export class InputHandoffSession {
     return extractStep(raw as NativeAxSnapshot);
   }
 
-  private async act(binding: ControlBinding, kind: NativeActKind, value?: string): Promise<boolean> {
+  private async act(binding: ControlBinding, kind: NativeActKind, value?: string): Promise<NativeActResult> {
     // Checked before every fill and press: an ended request never touches the window again.
-    if (this.ended || !this.target) return false;
+    if (this.ended || !this.target) return { error: 'target_gone' };
     const request = { pid: this.target.pid, window: this.target.window, ref: binding.ref, fp: binding.fp, kind, ...(value !== undefined ? { value } : {}) };
-    let result: NativeActResult = await this.options.driver.act(request);
-    if (!('ok' in result && result.ok) && 'error' in result && result.error === 'stale') {
+    const result = await this.options.driver.act(request);
+    if (result.ok !== true && result.error === 'stale') {
       // The screen re-rendered; find the same element by identity and retry once.
       const fresh = await this.options.driver.snapshot(this.target.pid, this.target.window);
-      if ('error' in fresh) return false;
+      if ('error' in fresh) return result;
       const matches = fresh.nodes.filter((node) => node.fp === binding.fp);
-      if (matches.length !== 1 || this.ended) return false;
-      result = await this.options.driver.act({ ...request, ref: matches[0]!.ref, window: { index: fresh.window.index, title: fresh.window.title } });
+      if (matches.length !== 1 || this.ended) return result;
+      return this.options.driver.act({ ...request, ref: matches[0]!.ref, window: { index: fresh.window.index, title: fresh.window.title } });
     }
-    return 'ok' in result && result.ok === true;
+    return result;
   }
 
   /** Some forms enable their button only after input events settle. */
   private async pressSettled(binding: ControlBinding & { kind: 'press' }): Promise<boolean> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      if (await this.act(binding, 'press')) return true;
+      if ((await this.act(binding, 'press')).ok === true) return true;
       await this.sleep(300);
     }
     return false;
@@ -978,13 +982,14 @@ export class InputHandoffSession {
       const value = submission.values[control.id];
       const binding = step.bindings.get(control.id);
       if (binding?.kind !== 'text' || typeof value !== 'string') return false;
-      if (!(await this.act(binding, 'text', value))) return false;
-      if (binding.secure && !secretEntered) {
+      const result = await this.act(binding, 'text', value);
+      if (binding.secure && !secretEntered && nativeTextMayHaveReachedField(result)) {
         secretEntered = true;
         if (this.agentControlled && this.target) {
           this.options.onSecretEntered?.({ pid: this.target.pid, ...(step.url ? { url: step.url } : {}) });
         }
       }
+      if (result.ok !== true) return false;
       lastText = binding;
       await this.sleep(60);
     }
@@ -993,7 +998,7 @@ export class InputHandoffSession {
     const button = primary && step.bindings.get(primary.id);
     if (button?.kind === 'press') return this.pressSettled(button);
     const field = lastText ?? [...step.bindings.values()].find((b): b is ControlBinding & { kind: 'text' } => b.kind === 'text');
-    return !!field && this.act(field, 'key', 'return');
+    return field !== undefined && (await this.act(field, 'key', 'return')).ok === true;
   }
 
   /**
