@@ -83,13 +83,11 @@ static void hid_report(
   CFIndex length
 ) {
   (void)context;
-  (void)result;
   (void)sender;
-  (void)type;
-  if (length <= 0) return;
+  if (result != kIOReturnSuccess || type != kIOHIDReportTypeInput || report == NULL || length <= 0) return;
   uint8_t packet[64];
   memset(packet, 0, sizeof(packet));
-  if (report_id != 0 && (length < 1 || report[0] != report_id)) {
+  if (report_id != 0 && report[0] != report_id) {
     packet[0] = (uint8_t)report_id;
     CFIndex copy = length;
     if (copy > 63) copy = 63;

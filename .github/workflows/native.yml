@@ -192,6 +192,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/joko-native-logs"
           node -e "const fs=require('node:fs'); const os=require('node:os'); const canonical=fs.realpathSync(os.tmpdir()); fs.appendFileSync(process.env.GITHUB_ENV,['TMPDIR='+canonical,'TMP='+canonical,'TEMP='+canonical,''].join('\n'));"
 
+      - name: Verify the Switch 2 USB HID report callback
+        id: switch2-hid
+        run: |
+          fixture="$RUNNER_TEMP/joko-macos-switch2-hid"
+          xcrun --sdk macosx clang scripts/ci/macos-switch2-hid-fixture.c \
+            -framework CoreFoundation -framework IOKit -o "$fixture"
+          "$fixture" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/switch2-hid.log"
+
       - name: Execute the existing macOS native signing transaction fixtures
         id: signing
         run: node --test --test-reporter=spec apps/desktop/scripts/sign-mac-native-credentials.test.mjs apps/desktop/scripts/seal-windows-native-hardware.test.mjs apps/desktop/scripts/seal-windows-native-remote-desktop.test.mjs 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/signing-transaction.log"
@@ -257,6 +265,7 @@ jobs:
           done
           printf '%s\n' \
             'macOS source checks on macos-15:' \
+            '- Switch 2 USB HID report completion and button transitions: ${{ steps.switch2-hid.outcome }}' \
             '- Native signing transaction fixtures: ${{ steps.signing.outcome }}' \
             '- Native credential state and quota: ${{ steps.credential-state.outcome }}' \
             '- Menu bar helper Swift compilation, x64 and arm64 at macOS 14.0: ${{ steps.menu-bar.outcome }}' \
