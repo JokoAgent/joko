@@ -11,7 +11,7 @@ import { FakeCodexAppServer } from "@joko/adapter-codex/testing";
 import { CreateTargetMutationSchema, EntityKind, GetOperationRequestSchema, GetSnapshotRequestSchema, GetSnapshotResponseSchema, MessageRole, NativeCatalogImportPresentationSchema, NativeSessionPlacement, NativeSessionStartSchema,
   ObjectiveStatus, OperationMutationSchema, OperationPreconditionSchema, OperationState, QueueDeliveryMode, QueueItemState, RetryState, RunState, ScheduleRecurrenceSchema,
   SetWorkspaceTrustMutationSchema, SubmitOperationRequestSchema, SubmitOperationResponseSchema, TargetWorkspaceInputSchema, ToolCallState, WorkspaceKind, type Event } from "@joko/contracts";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type Request } from "playwright-core";
 import { JokoError } from "@joko/core";
 import { expect, it, vi } from "vitest";
 
@@ -1549,7 +1549,10 @@ mountedIt("shows a Codex turn, restores it after reload, and isolates another ta
   }
 });
 
-mountedIt("retries the exact known pre-dispatch SSH Codex input after opening the original task cold", { timeout: 120_000 }, async () => {
+mountedIt.each([
+  { preflight: "normal transport", dropFirstRead: false },
+  { preflight: "a lost snapshot request", dropFirstRead: true }
+])("retries the exact known pre-dispatch SSH Codex input after opening the original task cold with $preflight", { timeout: 120_000 }, async ({ dropFirstRead }) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-ssh-codex-queue-retry-")));
   const backendId = "codex-ssh-queue-retry", targetId = "ssh-queue-retry-target", remoteRoot = "/srv/queue-retry";
   const native = new FakeCodexAppServer();
@@ -1640,30 +1643,62 @@ mountedIt("retries the exact known pre-dispatch SSH Codex input after opening th
     await row.getByText(pendingText, { exact: true }).waitFor({ state: "visible" });
     const retry = row.getByRole("button", { name: "Retry", exact: true });
     await retry.click({ trial: true, timeout: rpcTimeoutMs });
-    const refresh = page.waitForResponse(response => {
-      if (!response.url().endsWith("/joko.v1.EventService/GetSnapshot")) return false;
-      const bytes = response.request().postDataBuffer();
+    const snapshotUrl = `${fixture.baseUrl}/joko.v1.EventService/GetSnapshot`;
+    const submissionUrl = `${fixture.baseUrl}/joko.v1.OperationService/SubmitOperation`;
+    const isPreflight = (request: Request): boolean => {
+      if (request.url() !== snapshotUrl) return false;
+      const bytes = request.postDataBuffer();
       if (bytes === null) return false;
       const scope = fromBinary(GetSnapshotRequestSchema, bytes).scope?.kind;
       return scope?.case === "session" && scope.value.sessionId === sessionId && scope.value.recentTimelineItems === 0;
-    }, { timeout: rpcTimeoutMs }).then(async response => response.ok()
-      ? fromBinary(GetSnapshotResponseSchema, await response.body()).snapshot : undefined).catch(() => undefined);
-    const [response] = await Promise.all([page.waitForResponse(response => {
-      if (!response.url().endsWith("/joko.v1.OperationService/SubmitOperation")) return false;
-      const bytes = response.request().postDataBuffer();
+    };
+    const isRetrySubmission = (request: Request): boolean => {
+      if (request.url() !== submissionUrl) return false;
+      const bytes = request.postDataBuffer();
       if (bytes === null) return false;
       const payload = fromBinary(SubmitOperationRequestSchema, bytes).mutation?.payload;
       return payload?.case === "retryRun" && payload.value.runId === pendingRunId;
-    }, { timeout: rpcTimeoutMs }), retry.click({ timeout: rpcTimeoutMs })]).catch(async cause => {
+    };
+    let remainingDrops = Number(dropFirstRead);
+    if (dropFirstRead) await page.route(snapshotUrl, async route => {
+      if (!isPreflight(route.request()) || remainingDrops === 0) return route.continue();
+      remainingDrops -= 1;
+      await route.abort("connectionreset");
+    });
+    const reads: Request[] = [], submissions: Request[] = [];
+    const outcomes: string[] = [];
+    page.on("request", request => {
+      if (isPreflight(request)) reads.push(request);
+      else if (isRetrySubmission(request)) submissions.push(request);
+    });
+    page.on("requestfailed", request => {
+      if (reads.includes(request) || submissions.includes(request)) outcomes.push(`${request.url().split("/").at(-1)} ${request.failure()?.errorText}`);
+    });
+    page.on("response", response => {
+      const request = response.request();
+      if (reads.includes(request) || submissions.includes(request)) outcomes.push(`${request.url().split("/").at(-1)} ${response.status()}`);
+    });
+    const refresh = page.waitForResponse(response => response.ok() && isPreflight(response.request()), { timeout: rpcTimeoutMs })
+      .then(async response => fromBinary(GetSnapshotResponseSchema, await response.body()).snapshot).catch(() => undefined);
+    const [response] = await Promise.all([
+      page.waitForResponse(response => isRetrySubmission(response.request()), { timeout: rpcTimeoutMs }),
+      retry.click({ timeout: rpcTimeoutMs })
+    ]).catch(async cause => {
       const feedback = await page.locator(".app-banners").allTextContents();
       const checked = await refresh;
       const observed = checked?.queueItems.find(item => item.queueItemId === pendingId);
       const observedGeneration = checked?.sessions.find(item => item.sessionId === sessionId)?.nativeBinding?.runtimeGeneration;
       throw new Error(`The cold queue Retry did not submit its original Run. Browser feedback: ${feedback.join(" ")} `
         + `(original queue version ${original.version?.generation}, fetched queue version ${observed?.version?.generation}, `
-        + `fetched Session version ${observedGeneration}, retryable ${observed?.retryBeforeDispatch})`, { cause });
+        + `fetched Session version ${observedGeneration}, retryable ${observed?.retryBeforeDispatch}, `
+        + `snapshot requests ${reads.length}, retry submissions ${submissions.length}, outcomes ${outcomes.join(", ")})`, { cause });
     });
     expect(response.ok(), response.ok() ? undefined : await response.text()).toBe(true);
+    if (dropFirstRead) {
+      expect(remainingDrops).toBe(0);
+      expect(reads).toHaveLength(2);
+      expect(submissions).toHaveLength(1);
+    }
     const submitted = fromBinary(SubmitOperationRequestSchema, response.request().postDataBuffer()!);
     const checked = (await refresh)?.queueItems.find(item => item.queueItemId === pendingId);
     expect(checked?.retryBeforeDispatch).toBe(true);

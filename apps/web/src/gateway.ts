@@ -5,6 +5,7 @@ import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeM
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
+import { entryTransportUnavailable } from "@joko/connection-transport/entries";
 import { isModelVisible, modelPreferenceOwnerId, providerPreferenceKey, readModelPickerOwnerPreferences } from "./model-picker-preferences.js";
 import { providerModelInheritedField, protoProviderModelInheritedField } from "./provider-model-inheritance.js";
 import { extensionSettingsOperationReceipt, extensionSettingsProfileKey, pendingExtensionSettingsOperation,
@@ -2910,22 +2911,34 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     const before = this.#rawSnapshot;
     const item = before?.queueItems.find(item => item.queueItemId === queueItem.id);
+    const unavailable = () => new GatewayError("This failed queued input is no longer available to retry.");
     if (this.#taskSharing !== undefined || !before || !item?.retryBeforeDispatch || item.runId !== runId
       || item.sessionId !== queueItem.sessionId || item.version?.revision?.value !== queueItem.revision
       || item.version?.generation !== queueItem.generation) {
-      throw new GatewayError("This failed queued input is no longer available to retry.");
+      throw unavailable();
     }
     const scope = this.captureActionScope();
-    const { snapshot } = await createClient(EventService, scope.transport).getSnapshot({
+    const assertCurrent = () => {
+      scope.signal.throwIfAborted();
+      const latest = this.#rawSnapshot;
+      if (this.#taskSharing !== undefined || this.#transport !== scope.transport || !latest
+        || !currentQueueRetryInput(before, item, latest, { allowStaleQueueProjection: true })) throw unavailable();
+    };
+    const client = createClient(EventService, scope.transport);
+    const read = () => client.getSnapshot({
       scope: { kind: { case: "session", value: { sessionId: item.sessionId, recentTimelineItems: 0 } } }
-    }, { signal: scope.signal });
-    scope.signal.throwIfAborted();
-    const latest = this.#rawSnapshot;
+    }, { signal: scope.signal, timeoutMs: 12_000 });
+    const { snapshot } = await read().catch(async (error: unknown) => {
+      const fetchFailed = (!(error instanceof ConnectError) || error.code === Code.Unknown) && isBrowserFetchFailure(error);
+      if (!entryTransportUnavailable(error) && !fetchFailed) throw error;
+      assertCurrent();
+      await abortableDelay(500, scope.signal);
+      assertCurrent();
+      return read();
+    });
+    assertCurrent();
     const current = snapshot && currentQueueRetryInput(before, item, snapshot);
-    if (!current || this.#transport !== scope.transport || !latest
-      || !currentQueueRetryInput(before, item, latest, { allowStaleQueueProjection: true })) {
-      throw new GatewayError("This failed queued input is no longer available to retry.");
-    }
+    if (!current) throw unavailable();
     await this.submit(payload, true, [queueItemPrecondition(current)], scope.signal);
   }
 
