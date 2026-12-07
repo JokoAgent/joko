@@ -14,6 +14,7 @@ type Stage = 'canvas' | 'password' | 'form' | 'done';
 /** A self-drawn sign-in (canvas): nothing to read until the owner gets past it on the picture. */
 function canvasDesktop(options: { capture?: boolean; covered?: boolean; agentPage?: string; submitError?: string } = {}) {
   let stage: Stage = 'canvas';
+  let url = options.agentPage;
   const pointers: PointerRequest[] = [];
   const jpegs: Buffer[] = [];
   const app = { pid: 10, app: 'Game', bundleId: 'com.example.game' };
@@ -24,8 +25,8 @@ function canvasDesktop(options: { capture?: boolean; covered?: boolean; agentPag
       return { ...base, nodes: [node('0', 'AXTextField', { title: 'Nickname' }), node('1', 'AXButton', { title: 'Play' })] };
     if (stage === 'done') return { ...base, nodes: [node('0', 'AXStaticText', { value: 'Welcome' })] };
     return { ...base, nodes: [
-      ...(options.agentPage ? [node('web', 'AXWebArea', { url: options.agentPage })] : []),
-      node(options.agentPage ? 'web.0' : '0', 'AXStaticText', { value: 'Sign in' }),
+      ...(url ? [node('web', 'AXWebArea', { url })] : []),
+      node(url ? 'web.0' : '0', 'AXStaticText', { value: 'Sign in' }),
     ] };
   };
   const driver: HandoffDriver = {
@@ -63,7 +64,7 @@ function canvasDesktop(options: { capture?: boolean; covered?: boolean; agentPag
       return { ok: true };
     },
   };
-  return { driver, pointers, jpegs, stage: () => stage };
+  return { driver, pointers, jpegs, stage: () => stage, navigate: (next: string) => { url = next; } };
 }
 
 function harness(driver: HandoffDriver, onSecretEntered?: HandoffSessionOptions['onSecretEntered']) {
@@ -146,6 +147,19 @@ describe('代输入 screenshot steps', () => {
     expect(latest()).toMatchObject({ picture: true, failure: 'action_failed' });
     expect(desktop.stage()).toBe('password');
     expect(entered).toEqual([{ pid: 10, url }]);
+  });
+
+  it('refuses password input after the photographed browser page changes at the same origin', async () => {
+    const desktop = canvasDesktop({ agentPage: 'https://login.example.com/signin' });
+    const { session, latest } = harness(desktop.driver);
+    await session.start();
+    await session.submit({ expectedRevision: latest().revision, values: {}, action: { kind: 'tap', x: 0.1, y: 0.1 } });
+    const step = latest();
+    desktop.navigate('https://login.example.com/another-form');
+    await session.submit({ expectedRevision: step.revision, values: { typed: 'fixture-password' }, action: { kind: 'submit' } });
+
+    expect(desktop.pointers.map(({ kind }) => kind)).toEqual(['tap']);
+    expect(latest()).toMatchObject({ picture: true, failure: 'origin_changed' });
   });
 
   it('lets the owner ask for the picture of a readable step and go back to the form', async () => {

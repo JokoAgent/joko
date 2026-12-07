@@ -89,6 +89,27 @@ describe('代输入 secrets', () => {
     expect(latest()).toMatchObject({ phase: 'ready', failure: 'origin_changed', source: { origin: 'https://login.example.net' } });
   });
 
+  it.each([
+    { when: 'after entering the earlier field', ref: '0.0', stale: false, requestedFields: ['0.0'] },
+    { when: 'while refreshing a stale password control', ref: '0.1', stale: true, requestedFields: ['0.0', '0.1'] },
+    { when: 'after typing the password and before submitting', ref: '0.1', stale: false, requestedFields: ['0.0', '0.1'] },
+  ])('stops at a same-origin page replacement $when', async ({ ref, stale, requestedFields }) => {
+    const page = loginPage();
+    const act = page.driver.act;
+    page.driver.act = async request => {
+      const result = await act(request);
+      if (request.kind !== 'text' || request.ref !== ref) return result;
+      page.navigate('https://login.example.com/another-form');
+      return stale ? { error: 'stale' } : result;
+    };
+    const { session, latest } = start(page.driver);
+    await session.start();
+    await session.submit(answer(latest()));
+
+    expect(page.acts.map(({ kind, ref }) => [kind, ref])).toEqual(requestedFields.map(field => ['text', field]));
+    expect(latest()).toMatchObject({ phase: 'ready', failure: 'origin_changed', source: { origin: 'https://login.example.com' } });
+  });
+
   it('ends as a changed page, not as nothing to fill, when the new page asks for nothing', async () => {
     const page = loginPage();
     const { session, finished, latest } = start(page.driver);

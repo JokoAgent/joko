@@ -60,6 +60,12 @@ function nativeTextMayHaveReachedField(result: NativeActResult): boolean {
   return result.ok === true || result.error === 'focus_lost' || result.error === 'verify_failed';
 }
 
+function matchesApprovedSurface(step: ExtractedStep, target: HandoffTarget, raw: NativeAxSnapshot): boolean {
+  if (raw.pid !== target.pid || raw.window.title !== target.window.title) return false;
+  const current = extractStep(raw);
+  return current.source.origin === step.source.origin && current.url === step.url;
+}
+
 export interface HandoffTargetSpec {
   app?: string;
   pid?: number;
@@ -860,9 +866,11 @@ export class InputHandoffSession {
       const value = typeof typed === 'string' ? typed : '';
       if (!picture.field || (action.kind === 'fill' && !value)) return false;
       const secure = picture.field === 'password';
+      const step = this.step;
+      if (secure && step?.url && !(await this.sameSurface(step))) return 'origin_changed';
       result = await driver.pointer({ kind: 'type', ...base, value, submit: action.kind === 'submit', secure });
       if (secure && value && this.agentControlled && nativeTextMayHaveReachedField(result)) {
-        this.options.onSecretEntered?.({ pid: target.pid, ...(this.step?.url ? { url: this.step.url } : {}) });
+        this.options.onSecretEntered?.({ pid: target.pid, ...(step?.url ? { url: step.url } : {}) });
       }
     }
     if ('error' in result && result.error === 'moved') return 'origin_changed';
@@ -933,26 +941,31 @@ export class InputHandoffSession {
     return extractStep(raw as NativeAxSnapshot);
   }
 
-  private async act(binding: ControlBinding, kind: NativeActKind, value?: string): Promise<NativeActResult> {
+  private async act(binding: ControlBinding, kind: NativeActKind, value?: string, approvedSurface?: ExtractedStep): Promise<NativeActResult> {
     // Checked before every fill and press: an ended request never touches the window again.
-    if (this.ended || !this.target) return { error: 'target_gone' };
-    const request = { pid: this.target.pid, window: this.target.window, ref: binding.ref, fp: binding.fp, kind, ...(value !== undefined ? { value } : {}) };
+    const target = this.target;
+    if (this.ended || !target) return { error: 'target_gone' };
+    const request = { pid: target.pid, window: target.window, ref: binding.ref, fp: binding.fp, kind, ...(value !== undefined ? { value } : {}) };
     const result = await this.options.driver.act(request);
     if (result.ok !== true && result.error === 'stale') {
       // The screen re-rendered; find the same element by identity and retry once.
-      const fresh = await this.options.driver.snapshot(this.target.pid, this.target.window);
-      if ('error' in fresh) return result;
+      const fresh = await this.options.driver.snapshot(target.pid, target.window);
+      if ('error' in fresh || this.ended || this.target !== target) return result;
+      if (approvedSurface && !matchesApprovedSurface(approvedSurface, target, fresh)) return { error: 'origin_changed' };
       const matches = fresh.nodes.filter((node) => node.fp === binding.fp);
-      if (matches.length !== 1 || this.ended) return result;
+      if (matches.length !== 1) return result;
       return this.options.driver.act({ ...request, ref: matches[0]!.ref, window: { index: fresh.window.index, title: fresh.window.title } });
     }
     return result;
   }
 
   /** Some forms enable their button only after input events settle. */
-  private async pressSettled(binding: ControlBinding & { kind: 'press' }): Promise<boolean> {
+  private async pressSettled(binding: ControlBinding & { kind: 'press' }, approvedSurface?: ExtractedStep): Promise<boolean | 'origin_changed'> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      if ((await this.act(binding, 'press')).ok === true) return true;
+      if (approvedSurface && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
+      const result = await this.act(binding, 'press', undefined, approvedSurface);
+      if (result.ok === true) return true;
+      if (result.error === 'origin_changed') return 'origin_changed';
       await this.sleep(300);
     }
     return false;
@@ -960,10 +973,10 @@ export class InputHandoffSession {
 
   /** The page a secret is about to go into is still the one the owner was shown. */
   private async sameSurface(step: ExtractedStep): Promise<boolean> {
-    if (!this.target) return false;
-    const raw = await this.options.driver.snapshot(this.target.pid, this.target.window);
-    if ('error' in raw || raw.window.title !== this.target.window.title) return false;
-    return extractStep(raw).source.origin === step.source.origin;
+    const target = this.target;
+    if (this.ended || !target) return false;
+    const raw = await this.options.driver.snapshot(target.pid, target.window);
+    return !this.ended && this.target === target && !('error' in raw) && matchesApprovedSurface(step, target, raw);
   }
 
   private async perform(step: ExtractedStep, submission: InputHandoffSubmission): Promise<boolean | 'origin_changed'> {
@@ -976,29 +989,35 @@ export class InputHandoffSession {
       const binding = step.bindings.get(control.id);
       return binding?.kind === 'text' && binding.secure && typeof submission.values[control.id] === 'string';
     });
-    if (carriesSecret && !(await this.sameSurface(step))) return 'origin_changed';
+    const approvedSurface = carriesSecret ? step : undefined;
+    if (approvedSurface && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
     for (const control of step.shown) {
       if (!Object.hasOwn(submission.values, control.id)) continue;
       const value = submission.values[control.id];
       const binding = step.bindings.get(control.id);
       if (binding?.kind !== 'text' || typeof value !== 'string') return false;
-      const result = await this.act(binding, 'text', value);
+      if (approvedSurface && lastText !== undefined && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
+      const result = await this.act(binding, 'text', value, approvedSurface);
       if (binding.secure && !secretEntered && nativeTextMayHaveReachedField(result)) {
         secretEntered = true;
         if (this.agentControlled && this.target) {
           this.options.onSecretEntered?.({ pid: this.target.pid, ...(step.url ? { url: step.url } : {}) });
         }
       }
-      if (result.ok !== true) return false;
+      if (result.ok !== true) return result.error === 'origin_changed' ? 'origin_changed' : false;
       lastText = binding;
       await this.sleep(60);
     }
     // The owner only typed; confirm with the page's own main button, as they would, else Return.
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);
-    if (button?.kind === 'press') return this.pressSettled(button);
+    if (button?.kind === 'press') return this.pressSettled(button, approvedSurface);
     const field = lastText ?? [...step.bindings.values()].find((b): b is ControlBinding & { kind: 'text' } => b.kind === 'text');
-    return field !== undefined && (await this.act(field, 'key', 'return')).ok === true;
+    if (!field) return false;
+    if (approvedSurface && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
+    const result = await this.act(field, 'key', 'return', approvedSurface);
+    if (result.ok === true) return true;
+    return result.error === 'origin_changed' ? 'origin_changed' : false;
   }
 
   /**
