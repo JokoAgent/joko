@@ -137,7 +137,8 @@ jobs:
           src/MobileConversationSearchNative.ios.test.tsx src/MobileRemoteDesktopScreen.native.test.tsx
           src/mobile-composer-rich-input-html.test.ts src/mobile-widget-refresh.test.tsx src/remote-desktop-viewer-mouse.test.ts
           src/native-photo-library-boundary.test.mjs src/mobile-iroh-native.test.ts src/mobile-workspace-inputs.test.ts
-          src/mobile-pdf-viewer-runtime.test.ts src/mobile-partner-voice.test.ts src/mobile-voice-input.test.ts src/mobile-realtime-audio.test.ts
+          src/mobile-pdf-viewer-runtime.test.ts src/mobile-partner-voice.test.ts src/mobile-partner-audio.test.ts
+          src/mobile-voice-input.test.ts src/mobile-realtime-audio.test.ts
           src/composer-draft-store.test.ts src/interaction-draft-store.test.ts
           src/MobileAutomationsScreen.test.tsx src/MobileTaskSharingScreen.test.tsx src/MobilePartnerNetworkScreen.test.tsx src/MobileSharedConnectionScreen.test.tsx
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/mobile-release-artifact.test.mjs
