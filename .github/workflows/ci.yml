@@ -1186,14 +1186,37 @@ jobs:
         shell: bash
         run: node scripts/ci/configure-linux-browser-sandbox.mjs 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/linux-browser-sandbox.log"
 
-      - name: Verify the native Electron PDF renderer removes its temporary profiles
+      - name: Resolve Windows Electron for the PDF profile check
+        id: pdf_electron
         if: ${{ !cancelled() && runner.os == 'Windows' && (matrix.workload == 'product' || matrix.workload == 'browser-regressions') && steps.source_check.outcome == 'success' }}
         shell: bash
         run: |
-          export JOKO_PDF_ELECTRON_TEST_APP="$(node -p 'require("node:path").resolve("apps/desktop")')"
-          export JOKO_PDF_ELECTRON_TEST_EXECUTABLE="$(node -p 'require("node:module").createRequire(require("node:path").resolve("apps/desktop/package.json"))("electron")')"
-          node -e 'require("node:fs").accessSync(process.env.JOKO_PDF_ELECTRON_TEST_EXECUTABLE)'
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/document-electron-pdf-renderer.test.ts
+          node --input-type=module <<'NODE'
+          import { appendFileSync, realpathSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          import { join, resolve } from 'node:path';
+          const app = resolve('apps/desktop');
+          const executable = realpathSync(createRequire(join(app, 'package.json'))('electron'));
+          appendFileSync(process.env.GITHUB_OUTPUT, `app=${app}\nexecutable=${executable}\n`);
+          NODE
+
+      - name: Verify the native Electron PDF renderer removes its temporary profiles
+        id: pdf_profiles
+        if: ${{ !cancelled() && steps.pdf_electron.outcome == 'success' }}
+        env:
+          JOKO_PDF_ELECTRON_TEST_APP: ${{ steps.pdf_electron.outputs.app }}
+          JOKO_PDF_ELECTRON_TEST_EXECUTABLE: ${{ steps.pdf_electron.outputs.executable }}
+        shell: bash
+        run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/document-electron-pdf-renderer.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/electron-pdf-profiles.log"
+
+      - name: Upload the Electron PDF profile failure immediately
+        if: ${{ !cancelled() && steps.pdf_profiles.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-electron-pdf-profiles-${{ runner.os }}-${{ github.sha }}-${{ matrix.workload }}
+          path: ${{ runner.temp }}/joko-ci-logs/electron-pdf-profiles.log
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Upload an immediately available Chromium sandbox setup failure
         if: ${{ !cancelled() && steps.chromium_sandbox.outcome == 'failure' }}
