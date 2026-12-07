@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { createRequire } from "node:module";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -128,6 +129,35 @@ describe("canonical message Markdown resources", () => {
       reader.releaseAll();
     }
   });
+
+  it("recovers an inline file position after a transient read of its original directory", async () => {
+    const reader = new MobileMarkdownResourceReader();
+    const source = context();
+    const key = JSON.stringify(["code", "README.md:2:4"]);
+    const signal = new AbortController().signal;
+    vi.mocked(source.listDirectory).mockRejectedValueOnce(new ConnectError("The node is reconnecting", Code.Unavailable));
+    try {
+      const prepared = await reader.prepare("restored-file", "`README.md:2:4` and `missing.md`", source, signal);
+      expect(source.listDirectory).toHaveBeenCalledTimes(2);
+      expect([...prepared.references.keys()]).toEqual([key]);
+      expect(await reader.revalidate(prepared.leaseId, key, signal)).toMatchObject({
+        candidate: { relativePath: "README.md", line: 2, column: 4 }, entry: file
+      });
+      expect(source.revalidateSource).toHaveBeenCalledOnce();
+    } finally { reader.releaseAll(); }
+  });
+
+  it.each([[Code.Unavailable, 2], [Code.PermissionDenied, 1]] as const)(
+    "bounds failed directory probes across references when the node returns code %s", async (code, attempts) => {
+      const reader = new MobileMarkdownResourceReader();
+      const source = context();
+      vi.mocked(source.listDirectory).mockRejectedValue(new ConnectError("Directory not available", code));
+      const prepared = await reader.prepare("inaccessible-file", "`README.md:2:4` and `missing.md`", source, new AbortController().signal);
+      expect(source.listDirectory).toHaveBeenCalledTimes(attempts);
+      expect(prepared.references.size).toBe(0);
+      expect(source.readFile).not.toHaveBeenCalled();
+    }
+  );
 
   it("reserves two actual reads, removes a cancelled waiter and fences late bytes until the original read settles", async () => {
     const reader = new MobileMarkdownResourceReader();

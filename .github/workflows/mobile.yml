@@ -152,7 +152,8 @@ jobs:
       - name: Verify linked Workspace files reach the current preview
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/App.runtime-resource-command.test.tsx
-          -t 'opens the same explicit Markdown path|opens the linked Workspace preview'
+          src/mobile-markdown-resources.test.ts src/MobileMarkdownMessage.test.tsx
+          -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable'
 
       - name: Verify partner call safe areas and the bilingual directory header
         run: >-

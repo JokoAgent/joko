@@ -521,11 +521,14 @@ async function runNativeScenario(): Promise<void> {
   await tap("Connect", true);
   await openFixtureTask();
   await waitNode((node) => node.text === taskName, "restored native task title");
+  await waitNode((node) => node.enabled && node.clickable && (node.contentDescription === "Files" || node.text === "Files"),
+    "restored task Files action", 45_000);
   await scrollToNode((node) => node.text?.includes(prompt) === true, "persisted native task input", "earlier");
   await completeStep();
   await beginStep("restore-canonical-file");
   await tap("README.md:2:4", true, true);
-  await waitNode((node) => node.text === "Line 2" || node.contentDescription === "Line 2", "restored canonical file line focus");
+  // Allow the complete message, directory and preview handoff before checking the native focus marker.
+  await waitNode((node) => node.text === "Line 2" || node.contentDescription === "Line 2", "restored canonical file line focus", 50_000);
   await assertRestoredMarkdown();
   await screenshot("restored");
   expect(current.adapter(profile.id).sendCalls).toHaveLength(1);
@@ -1029,10 +1032,11 @@ async function captureTransportIdentityFailure(current: OrchestratorE2eFixture, 
   if (isPrePairing()) await screenshot('connection-identity-error');
 }
 
-async function waitNode(predicate: (node: AndroidUiNode) => boolean, label: string): Promise<AndroidUiNode> {
-  const found = await waitFor(async () => (await nodes()).find(predicate), (node) => node !== undefined, label, 25_000).catch(async (error) => {
+async function waitNode(predicate: (node: AndroidUiNode) => boolean, label: string, timeoutMs = 25_000): Promise<AndroidUiNode> {
+  const found = await waitFor(async () => (await nodes()).find(predicate), (node) => node !== undefined, label, timeoutMs).catch(async (error) => {
     if (label === "native gallery decode readiness" || label === "canonical file contents" || label === "canonical file line focus" || label === "native file source copy completion" || label === "restored canonical file contents"
-      || label === "restored native task title" || label === "persisted native task input") {
+      || label === "restored native task title" || label === "persisted native task input" || label === "restored task Files action"
+      || label === "restored canonical file line focus") {
       await screenshot(label === "native gallery decode readiness" ? "gallery-error" : label.startsWith("restored")
         || label === "persisted native task input" ? "restored-error" : "file-error");
       const observed = (await nodes()).map((node) => ({ text: node.text?.slice(0, 240),

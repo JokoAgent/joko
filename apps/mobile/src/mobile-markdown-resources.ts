@@ -1,3 +1,4 @@
+import { Code, ConnectError } from "@connectrpc/connect";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { FileKind, RichAnswerStream, richMarkdown, richMediaSource, splitRichAnswer, type BlobRef, type FilePreview, type WorkspaceEntry } from "@joko/contracts";
@@ -166,13 +167,14 @@ export class MobileMarkdownResourceReader {
     if (signal.aborted) abort();
     const deadline = setTimeout(abort, 15_000);
     try {
-      const directories = new Map<string, readonly WorkspaceEntry[]>();
+      const directories = new Map<string, Promise<readonly WorkspaceEntry[]>>();
       for (const candidate of lease.candidates) {
         this.#assert(lease);
         const parent = workspaceParentPath(candidate.relativePath);
         try {
-          if (!directories.has(parent)) directories.set(parent, await this.#directory(lease, parent));
-          const entries = directories.get(parent)!;
+          const directory = directories.get(parent) ?? this.#prepareDirectory(lease, parent);
+          directories.set(parent, directory);
+          const entries = await directory;
           const entry = entries.find((item) => pathKey(item.relativePath, context.workdir) === pathKey(candidate.relativePath, context.workdir));
           if (!entry || (entry.kind !== FileKind.REGULAR && entry.kind !== FileKind.DIRECTORY)) continue;
           if (entry.kind === FileKind.REGULAR && !entry.revision) continue;
@@ -243,6 +245,16 @@ export class MobileMarkdownResourceReader {
     signal?.throwIfAborted(); lease.controller.signal.throwIfAborted();
     if (this.#leases.get(lease.id) !== lease) throw new Error("The message resource changed.");
     lease.context.assertCurrent(signal);
+  }
+  async #prepareDirectory(lease: Lease, parent: string): Promise<readonly WorkspaceEntry[]> {
+    try { return await this.#directory(lease, parent); }
+    catch (error) {
+      const failure = ConnectError.from(error);
+      if (failure.code !== Code.Unavailable && failure.code !== Code.DeadlineExceeded
+        && !(failure.code === Code.Unknown && failure.cause instanceof TypeError)) throw error;
+      // Reuse the same lease and its deadline. No path is published until the directory is confirmed.
+      return this.#directory(lease, parent);
+    }
   }
   async #directory(lease: Lease, parent: string, signal?: AbortSignal): Promise<readonly WorkspaceEntry[]> {
     const result = await this.#read(lease, (current) => lease.context.listDirectory(parent, current), signal);
