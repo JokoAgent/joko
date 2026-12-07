@@ -1,13 +1,13 @@
 import { lstat, mkdir, readFile, readdir, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { mkdtemp } from "./test-paths.js";
+import { makeTestDirectory } from "./test-paths.js";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { operationBodyHash, OperationalStore } from "@joko/store";
 import { snapshotNativeSkills } from "@joko/core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { PiPackageAcquisition, PiPackageAcquisitionRequest } from "./resource-acquisition.js";
 import { inspectPiResourceCompatibility } from "./pi-package-compatibility.js";
@@ -77,8 +77,9 @@ class FakeAcquisition implements PiPackageAcquisition {
 }
 
 async function fixture(acquisition?: PiPackageAcquisition, backendVersion = "latest-installed") {
-  const root = await mkdtemp(join(tmpdir(), "joko-resource-manager-"));
+  const root = await makeTestDirectory(join(tmpdir(), "joko-resource-manager-"));
   const store = new OperationalStore(join(root, "orchestrator.db"));
+  onTestFinished(() => store.close());
   registerBackend(store, "pi", "Pi", backendVersion);
   const manager = new PiResourceManager({
     store,

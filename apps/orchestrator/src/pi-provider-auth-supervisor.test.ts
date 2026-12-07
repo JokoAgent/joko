@@ -1,10 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { mkdtemp } from "./test-paths.js";
+import { makeTestDirectory } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { OperationalStore } from "@joko/store";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   CredentialManager,
@@ -85,7 +85,7 @@ describe("supportsProviderAccountUsage", () => {
 });
 
 async function fixture(providerId = "openai-codex", seedManagedProvider = true, managedProviderEnabled = true, now = () => NOW) {
-  const root = await mkdtemp(join(tmpdir(), "joko-pi-provider-auth-"));
+  const root = await makeTestDirectory(join(tmpdir(), "joko-pi-provider-auth-"));
   const vault = await CredentialVault.open(join(root, "vault.key"));
   const credentials = new CredentialManager({
     vault,
@@ -94,6 +94,7 @@ async function fixture(providerId = "openai-codex", seedManagedProvider = true, 
   });
   await credentials.initialize();
   const store = new OperationalStore(join(root, "orchestrator.db"), { now });
+  onTestFinished(() => store.close());
   const providers = new ProviderCatalogManager({ store, credentials, nativeBackendId: "managed-runtime", now });
   providers.initialize();
   if (seedManagedProvider) await providers.upsert({

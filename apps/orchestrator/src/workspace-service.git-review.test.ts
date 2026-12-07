@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { mkdtemp } from "./test-paths.js";
+import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -19,7 +19,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 }
 
 async function initializedRepository(prefix: string): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), prefix));
+  const root = await makeTestDirectory(join(tmpdir(), prefix));
   await git(root, "init", "--quiet");
   await git(root, "config", "user.email", "review@example.test");
   await git(root, "config", "user.name", "Review Test");

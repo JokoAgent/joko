@@ -4,7 +4,7 @@ import type { PartnerLearningTurnSource } from "@joko/core";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp } from "./test-paths.js";
+import { makeTestDirectory, mkdtemp } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +17,7 @@ import {
   type AndroidToolDescriptor,
   type AndroidToolProvider
 } from "@joko/tool-android";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ANDROID_BRIDGE_PROVIDER_ID, AndroidToolBridgeProvider } from "./android-tool-bridge.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -120,8 +120,9 @@ interface FixtureOptions extends Partial<Pick<McpRouterOptions, "now" | "bridgeG
 }
 
 async function fixture(options: FixtureOptions = {}) {
-  const root = await mkdtemp(join(tmpdir(), "joko-mcp-router-"));
+  const root = await makeTestDirectory(join(tmpdir(), "joko-mcp-router-"));
   const store = new OperationalStore(join(root, "orchestrator.db"));
+  onTestFinished(() => store.close());
   const vault = await CredentialVault.open(join(root, "vault.key"));
   const credentials = new CredentialManager({ vault, storagePath: join(root, "credentials.json") });
   await credentials.initialize();
@@ -245,6 +246,7 @@ async function fixture(options: FixtureOptions = {}) {
     ...(options.capturePartnerLearningSave === undefined ? {} : { capturePartnerLearningSave: options.capturePartnerLearningSave }),
     ...(options.onAppToolCall === undefined ? {} : { onAppToolCall: options.onAppToolCall })
   });
+  onTestFinished(() => router.dispose());
   await router.initialize();
   return { root, store, credentials, factory, artifacts, router };
 }

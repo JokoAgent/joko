@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, rmdir } from "node:fs/promises";
-import { mkdtemp } from "./test-paths.js";
+import { makeTestDirectory } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,7 +8,7 @@ import { GEMINI_CHAT_ENDPOINT } from "@joko/contracts";
 import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import { OperationalStore } from "@joko/store";
 import { provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -20,7 +20,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 async function fixture(now = 1_800_000_000_000) {
-  const root = await mkdtemp(join(tmpdir(), "joko-credentials-"));
+  const root = await makeTestDirectory(join(tmpdir(), "joko-credentials-"));
   const vault = await CredentialVault.open(join(root, "vault.key"));
   const credentials = new CredentialManager({
     vault,
@@ -29,6 +29,7 @@ async function fixture(now = 1_800_000_000_000) {
   });
   await credentials.initialize();
   const store = new OperationalStore(join(root, "orchestrator.db"), { now: () => now });
+  onTestFinished(() => store.close());
   return { root, vault, credentials, store, now };
 }
 
@@ -301,7 +302,7 @@ describe("CredentialManager", () => {
 
   it("rejects expired and oversized tickets", async () => {
     let now = 1_800_000_000_000;
-    const root = await mkdtemp(join(tmpdir(), "joko-credential-expiry-"));
+    const root = await makeTestDirectory(join(tmpdir(), "joko-credential-expiry-"));
     const vault = await CredentialVault.open(join(root, "vault.key"));
     const credentials = new CredentialManager({
       vault,
