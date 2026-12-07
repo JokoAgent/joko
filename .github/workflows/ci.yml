@@ -645,6 +645,31 @@ jobs:
       - *regression_windows_ripgrep
       - *regression_linkspan
       - *regression_build
+      - name: Verify Worktree includes on Linux ext4 with casefold enabled
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.regression_inputs.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/include-files.test.ts -t 'follows Linux checkout casing|keeps root anchors'
+          fixture="$(mktemp -d "$RUNNER_TEMP/joko-worktree-casefold.XXXXXX")"
+          image="$fixture/checkout.img"
+          mount_dir="$fixture/mount"
+          mkdir "$mount_dir"
+          cleanup() {
+            if mountpoint -q "$mount_dir"; then
+              sudo umount "$mount_dir" || return
+            fi
+            rm -f -- "$image"
+            rmdir -- "$mount_dir" "$fixture"
+          }
+          trap cleanup EXIT
+          truncate -s 64M "$image"
+          mkfs.ext4 -q -F -E encoding=utf8 "$image"
+          sudo mount -o loop "$image" "$mount_dir"
+          sudo mkdir "$mount_dir/checkout"
+          sudo chattr +F "$mount_dir/checkout"
+          sudo chown "$(id -u):$(id -g)" "$mount_dir/checkout"
+          JOKO_WORKTREE_CASEFOLD_TEST_ROOT="$mount_dir/checkout" pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/include-files.test.ts -t 'follows Linux checkout casing|keeps root anchors'
       - name: Verify abandoned interactions at startup and the first Backend probe
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

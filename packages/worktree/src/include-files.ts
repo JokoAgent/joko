@@ -34,9 +34,8 @@ export async function readWorktreeIncludeMatcher(root: string): Promise<Matcher 
 }
 
 function safeRelativePath(path: string): boolean {
-  const foldCase = process.platform === "win32" || process.platform === "darwin";
   return path !== "" && !isAbsolute(path) && !path.includes("\\") && !path.includes("\0")
-    && !path.split("/").some(part => part === ".." || (foldCase ? part.toLowerCase() : part) === ".git" || part === "");
+    && !path.split("/").some(part => part === ".." || part.toLowerCase() === ".git" || part === "");
 }
 
 function gitignoreGlob(pattern: string): RegExp {
@@ -114,6 +113,39 @@ function firstPathInSet(path: string, paths: ReadonlySet<string>): string | unde
   return undefined;
 }
 
+async function checkoutFoldsCase(root: string): Promise<boolean> {
+  if (process.platform === "win32" || process.platform === "darwin") return true;
+  try {
+    // Worktrees have a .git entry. Compare its aliases without writing a probe or opening the file.
+    const alias = await lstat(join(root, ".GIT"), { bigint: true });
+    const entry = await lstat(join(root, ".git"), { bigint: true });
+    return alias.ino === entry.ino && alias.dev === entry.dev;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function includePathConflicts(candidates: ReadonlySet<string>, foldCase: boolean) {
+  const pathKey = foldCase ? (path: string) => path.normalize("NFC").toLowerCase() : (path: string) => path;
+  const candidateKeys = new Set([...candidates].map(pathKey));
+  const candidatesAndParents = new Set<string>();
+  for (const key of candidateKeys) {
+    for (const path of pathAndParents(key)) candidatesAndParents.add(path);
+  }
+  const protectedPaths = new Set<string>();
+  return {
+    selectTracked(tracked: string): boolean {
+      const key = pathKey(tracked);
+      const conflict = candidatesAndParents.has(key) ? key : firstPathInSet(key, candidateKeys);
+      if (conflict === undefined || protectedPaths.has(conflict)) return false;
+      protectedPaths.add(conflict);
+      return true;
+    },
+    hasConflict(path: string): boolean { return firstPathInSet(pathKey(path), protectedPaths) !== undefined; }
+  };
+}
+
 async function ordinaryParents(root: string, path: string, create: boolean): Promise<void> {
   let current = root;
   for (const segment of relative(root, dirname(path)).split(sep).filter(Boolean)) {
@@ -145,29 +177,15 @@ export async function copyWorktreeIncludeFiles(source: string, destination: stri
     for (const key of listing.stdout.split("\0")) if (key) candidates.add(key);
   }
   if (!candidates.size) return;
-  const pathKey = process.platform === "win32" || process.platform === "darwin"
-    ? (path: string) => path.normalize("NFC").toLowerCase()
-    : (path: string) => path;
-  const candidateKeys = new Set([...candidates].map(pathKey));
-  const candidatesAndParents = new Set<string>();
-  for (const key of candidateKeys) {
-    for (const path of pathAndParents(key)) candidatesAndParents.add(path);
-  }
-  const protectedPaths = new Set<string>();
-  // One existing index or HEAD entry suffices to protect a path, its parent or its descendants.
-  const selectConflict = (tracked: string): boolean => {
-    const key = pathKey(tracked);
-    const conflict = candidatesAndParents.has(key) ? key : firstPathInSet(key, candidateKeys);
-    if (conflict === undefined || protectedPaths.has(conflict)) return false;
-    protectedPaths.add(conflict);
-    return true;
-  };
-  await runGit(["ls-files", "-z"], source, control, { ...listingOptions, selectOutputPath: selectConflict });
-  await runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], destination, control, { ...listingOptions, selectOutputPath: selectConflict });
-  const sourceRoot = await realpath(source), destinationRoot = await realpath(destination);
+  const [sourceRoot, destinationRoot] = await Promise.all([realpath(source), realpath(destination)]);
+  const [sourceFoldsCase, destinationFoldsCase] = await Promise.all([checkoutFoldsCase(sourceRoot), checkoutFoldsCase(destinationRoot)]);
+  const sourcePaths = includePathConflicts(candidates, sourceFoldsCase);
+  const destinationPaths = sourceFoldsCase === destinationFoldsCase ? sourcePaths : includePathConflicts(candidates, destinationFoldsCase);
+  await runGit(["ls-files", "-z"], source, control, { ...listingOptions, selectOutputPath: sourcePaths.selectTracked });
+  await runGit(["ls-tree", "-r", "-z", "--name-only", "HEAD"], destination, control, { ...listingOptions, selectOutputPath: destinationPaths.selectTracked });
   for (const key of candidates) {
     control.check();
-    if (firstPathInSet(pathKey(key), protectedPaths) !== undefined) continue;
+    if (sourcePaths.hasConflict(key) || destinationPaths !== sourcePaths && destinationPaths.hasConflict(key)) continue;
     const from = resolve(sourceRoot, key), to = resolve(destinationRoot, key);
     if (!inside(sourceRoot, from) || !inside(destinationRoot, to)) throw new WorktreeServiceError("PATH_UNSAFE", "A worktree include path escaped its root.");
     await ordinaryParents(sourceRoot, from, false);

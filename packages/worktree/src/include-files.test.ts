@@ -13,8 +13,8 @@ const exec = promisify(execFile);
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
-async function fixture({ gitRepositories = true } = {}) {
-  const root = await mkdtemp(join(tmpdir(), "joko-includes-")); roots.push(root);
+async function fixture({ gitRepositories = true, filesystemRoot = tmpdir() } = {}) {
+  const root = await mkdtemp(join(filesystemRoot, "joko-includes-")); roots.push(root);
   const source = join(root, "source"), destination = join(root, "destination"), outside = join(root, "outside");
   for (const path of [source, destination, outside]) await mkdir(path);
   if (gitRepositories) {
@@ -30,11 +30,11 @@ describe("local worktree include boundaries", () => {
   it("keeps root anchors, directory-only rules, ordered negation and independent rule files", async () => {
     const { source } = await fixture({ gitRepositories: false });
     await writeFile(join(source, ".worktreeinclude"), "/.env\ncache/\n!cache/private/**\nconfig/**\n!extra.json\nsecret**.json\n");
-    await writeFile(join(source, ".jokoworktreeinclude"), "extra.json\noutput/**\n");
+    await writeFile(join(source, ".jokoworktreeinclude"), "extra.json\noutput/**\n.GIT/**\n");
     const matches = (await readWorktreeIncludeMatcher(source))!;
     expect([".env", "cache/item.bin", "sub/cache/item.bin", "config/deep/config.json", "extra.json", "output", "output/item", "secrets.json"].filter(matches))
       .toHaveLength(8);
-    for (const key of ["sub/.env", "cache", "cache/private/secret", "config", "sub/config/item", "secret/path.json", "../.env", ".git/config"]) expect(matches(key), key).toBe(false);
+    for (const key of ["sub/.env", "cache", "cache/private/secret", "config", "sub/config/item", "secret/path.json", "../.env", ".git/config", ".GIT/config"]) expect(matches(key), key).toBe(false);
   });
 
   it("skips the Git file inventory when the project has no effective include rules", async () => {
@@ -134,5 +134,29 @@ describe("local worktree include boundaries", () => {
     await exec("git", ["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "-m", "branch config"], { cwd: destination, windowsHide: true });
     await copyWorktreeIncludeFiles(source, destination, control);
     expect(await readFile(join(destination, "config.json"), "utf8")).toBe("selected branch config");
+  });
+
+  it.skipIf(process.platform !== "linux")("follows Linux checkout casing for tracked parents and ordinary includes", async () => {
+    const filesystemRoot = process.env.JOKO_WORKTREE_CASEFOLD_TEST_ROOT;
+    const { source, destination, control } = await fixture({ filesystemRoot });
+    await writeFile(join(source, ".worktreeinclude"), "settings/**\nnotes.txt\n");
+    await mkdir(join(source, "settings"));
+    await writeFile(join(source, "settings", "local.txt"), "local settings");
+    await writeFile(join(source, "notes.txt"), "ordinary include");
+    await writeFile(join(destination, "Settings"), "tracked settings");
+    await git.runGit(["add", "Settings"], destination, control);
+    await git.runGit(["-c", "user.name=Joko Test", "-c", "user.email=test@invalid.example", "commit", "-m", "tracked settings"], destination, control);
+
+    const parentAliasExists = await lstat(join(destination, "settings")).then(() => true, error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    });
+    if (filesystemRoot !== undefined) expect(parentAliasExists).toBe(true);
+    await copyWorktreeIncludeFiles(source, destination, control);
+    await expect(readFile(join(destination, "Settings"), "utf8")).resolves.toBe("tracked settings");
+    await expect(readFile(join(destination, "notes.txt"), "utf8")).resolves.toBe("ordinary include");
+    const localSettings = readFile(join(destination, "settings", "local.txt"), "utf8");
+    if (parentAliasExists) await expect(localSettings).rejects.toMatchObject({ code: "ENOTDIR" });
+    else await expect(localSettings).resolves.toBe("local settings");
   });
 });
