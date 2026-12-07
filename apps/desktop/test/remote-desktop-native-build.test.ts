@@ -28,19 +28,19 @@ describe("macOS input helper entry", () => {
     await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
   });
 
-  it.each(["x64", "arm64"])("compiles the unchanged authenticated entry as main.swift for %s", async architecture => {
+  it.each(["x64", "arm64"])("compiles the authenticated entry as main.swift with its window policy for %s", async architecture => {
     const output = await directory();
     let stagedEntry = "";
     runtime.spawnSync.mockImplementation((command: string, args: string[]) => {
       expect(command).toBe("xcrun");
       if (args.includes("swiftc")) {
         const sources = args.filter(argument => argument.endsWith(".swift"));
-        expect(sources).toHaveLength(2);
-        const caller = sources.find(path => basename(path) === "macos-caller.swift")!;
-        stagedEntry = sources.find(path => basename(path) === "main.swift") ?? "";
-        expect(stagedEntry).not.toBe("");
+        expect(sources.map(path => basename(path))).toEqual(["macos-caller.swift", "macos-window-ownership.swift", "main.swift"]);
+        const [caller, windowOwnership, entry] = sources;
+        stagedEntry = entry!;
         expect(readFileSync(stagedEntry)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-input.swift", import.meta.url)));
-        expect(readFileSync(caller)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-caller.swift", import.meta.url)));
+        expect(readFileSync(caller!)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-caller.swift", import.meta.url)));
+        expect(readFileSync(windowOwnership!)).toEqual(readFileSync(new URL("../native/remote-desktop/macos-window-ownership.swift", import.meta.url)));
         expect(args[args.indexOf("-target") + 1]).toBe(`${architecture === "x64" ? "x86_64" : "arm64"}-apple-macos11.0`);
         writeFileSync(args[args.indexOf("-o") + 1]!, machO(architecture));
         return { status: 0 };

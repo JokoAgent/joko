@@ -126,6 +126,7 @@ export function buildNativeRemoteDesktop({
       run("xcrun", [
         "--sdk", "macosx", "swiftc",
         join(source, "macos-caller.swift"),
+        join(source, "macos-window-ownership.swift"),
         inputEntry,
         "-O", "-target", target.triple,
         "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",

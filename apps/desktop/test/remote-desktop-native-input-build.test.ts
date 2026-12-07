@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { resolveDesktopRemoteDesktopInputBinary } from "../src/remote-desktop-input.js";
 
@@ -20,6 +20,7 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
   development.userData = join(root, "user-data");
   const sourceRoot = join(development.appPath, "native", "remote-desktop");
   const main = join(sourceRoot, "macos-input.swift"), caller = join(sourceRoot, "macos-caller.swift");
+  const windowOwnership = join(sourceRoot, "macos-window-ownership.swift");
   const firstExecutable = "/Applications/Joko Source.app/Contents/MacOS/Joko";
   const secondExecutable = "/Applications/Joko New.app/Contents/MacOS/Joko";
   let executable = firstExecutable;
@@ -30,39 +31,55 @@ it("keeps the macOS development helper cache tied to the source bytes and execut
   } }));
   const initialCaller = 'let caller = "REMOTE_DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE"';
   const updatedCaller = "// Updated caller\n" + initialCaller;
+  const originalPolicy = "// Original window ownership";
+  const updatedPolicy = "// Updated window ownership";
+  const latestPolicy = "// Latest window ownership";
   const programs: string[] = [];
+  const policies: string[] = [];
   development.compile.mockImplementation(async (command: string, args: string[]) => {
     expect(command).toBe("xcrun");
     const staged = args.find(arg => arg.endsWith("main.swift"))!;
+    const stagedPolicy = args.find(arg => arg.endsWith("macos-window-ownership.swift"));
+    expect(stagedPolicy).toBe(join(dirname(staged), "macos-window-ownership.swift"));
+    expect(args).toContain("REMOTE_DESKTOP_INPUT_DEVELOPMENT");
     programs.push(await fs.readFile(staged, "utf8"));
+    policies.push(await fs.readFile(stagedPolicy!, "utf8"));
     await fs.writeFile(args[args.indexOf("-o") + 1]!, "fixture helper");
   });
   try {
     await fs.mkdir(sourceRoot, { recursive: true });
     await fs.writeFile(main, "// Original input");
     await fs.writeFile(caller, initialCaller);
+    await fs.writeFile(windowOwnership, originalPolicy);
     vi.mocked(fs.access).mockImplementationOnce(async (path, mode) => {
       await fs.writeFile(main, "// Updated input");
       await fs.writeFile(caller, updatedCaller);
+      await fs.writeFile(windowOwnership, updatedPolicy);
       await actualFs.access(path, mode);
     });
 
     const original = await resolveDesktopRemoteDesktopInputBinary();
     const updated = await resolveDesktopRemoteDesktopInputBinary();
     expect(updated).not.toBe(original);
+    await fs.writeFile(windowOwnership, latestPolicy);
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).rejects.toThrow("REMOTE_DESKTOP_INPUT_NOT_PREPARED");
+    const changedPolicy = await resolveDesktopRemoteDesktopInputBinary();
+    expect(changedPolicy).not.toBe(updated);
     executable = secondExecutable;
     await expect(resolveDesktopRemoteDesktopInputBinary(false)).rejects.toThrow("REMOTE_DESKTOP_INPUT_NOT_PREPARED");
     const relocated = await resolveDesktopRemoteDesktopInputBinary();
-    expect(relocated).not.toBe(updated);
+    expect(relocated).not.toBe(changedPolicy);
     executable = firstExecutable;
-    await expect(resolveDesktopRemoteDesktopInputBinary(false)).resolves.toBe(updated);
+    await expect(resolveDesktopRemoteDesktopInputBinary(false)).resolves.toBe(changedPolicy);
     const firstIdentity = Buffer.from(firstExecutable).toString("base64");
     const secondIdentity = Buffer.from(secondExecutable).toString("base64");
     expect(programs).toEqual([
       `let caller = "${firstIdentity}"\n// Original input`,
       `// Updated caller\nlet caller = "${firstIdentity}"\n// Updated input`,
+      `// Updated caller\nlet caller = "${firstIdentity}"\n// Updated input`,
       `// Updated caller\nlet caller = "${secondIdentity}"\n// Updated input`
     ]);
+    expect(policies).toEqual([originalPolicy, updatedPolicy, latestPolicy, latestPolicy]);
   } finally {
     vi.unstubAllGlobals();
     vi.mocked(fs.access).mockRestore();

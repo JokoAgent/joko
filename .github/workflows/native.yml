@@ -212,8 +212,17 @@ jobs:
           cp apps/desktop/native/remote-desktop/macos-input.swift "$RUNNER_TEMP/joko-macos-input/main.swift"
           for arch in arm64 x86_64; do
             xcrun --sdk macosx swiftc -typecheck -target "$arch-apple-macos11.0" \
-              apps/desktop/native/remote-desktop/macos-caller.swift "$RUNNER_TEMP/joko-macos-input/main.swift" || exit 1
+              apps/desktop/native/remote-desktop/macos-caller.swift \
+              apps/desktop/native/remote-desktop/macos-window-ownership.swift "$RUNNER_TEMP/joko-macos-input/main.swift" || exit 1
           done 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/input-typecheck.log"
+
+      - name: Verify the selected macOS input window against the window stack
+        id: macos-input-window
+        run: |
+          fixture="$RUNNER_TEMP/joko-macos-input-window-ownership"
+          xcrun --sdk macosx swiftc apps/desktop/native/remote-desktop/macos-window-ownership.swift \
+            scripts/ci/macos-input-window-ownership-fixture.swift -o "$fixture"
+          "$fixture" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/input-window-ownership.log"
 
       - name: Verify the selected display requires its own approved privacy mask
         id: macos-privacy-mask
@@ -252,6 +261,7 @@ jobs:
             '- Native credential state and quota: ${{ steps.credential-state.outcome }}' \
             '- Menu bar helper Swift compilation, x64 and arm64 at macOS 14.0: ${{ steps.menu-bar.outcome }}' \
             '- Production input helper Swift typecheck, x64 and arm64 at macOS 11.0: ${{ steps.macos-input.outcome }}' \
+            '- Exact input window and ambiguous window ownership using synthetic native metadata: ${{ steps.macos-input-window.outcome }}' \
             '- Selected display coverage using synthetic native window metadata: ${{ steps.macos-privacy-mask.outcome }}' \
             '- Trackpad addon compilation and artifact audit, x64 and arm64: ${{ steps.trackpad.outcome }}' \
             '' \

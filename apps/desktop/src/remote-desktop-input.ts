@@ -870,11 +870,14 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
       ? join(sourceRoot, "macos-input.swift")
       : join(sourceRoot, "windows-input", "src", "main.rs");
     const sourceBytes = await readFile(source);
-    const callerBytes = platform === "darwin" ? await readFile(join(sourceRoot, "macos-caller.swift")) : undefined;
+    const macSources = platform === "darwin" ? {
+      caller: await readFile(join(sourceRoot, "macos-caller.swift")),
+      windowOwnership: await readFile(join(sourceRoot, "macos-window-ownership.swift"))
+    } : undefined;
     const executable = process.execPath;
     const digest = createHash("sha256").update(sourceBytes).update(process.arch).update("v1-O");
-    if (callerBytes !== undefined) {
-      digest.update(callerBytes).update("\0").update(executable);
+    if (macSources !== undefined) {
+      digest.update(macSources.caller).update("\0").update(macSources.windowOwnership).update("\0").update(executable);
     } else {
       for (const file of [
         join(sourceRoot, "windows-input", "src", "desktop.rs"),
@@ -896,17 +899,19 @@ export async function resolveDesktopRemoteDesktopInputBinary(prepare = true): Pr
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const temporary = `${binary}.${process.pid}.tmp`;
     try {
-      if (callerBytes !== undefined) {
+      if (macSources !== undefined) {
         const buildDirectory = await mkdtemp(join(directory, "compile-"));
         try {
           const main = join(buildDirectory, "main.swift");
-          const program = `${callerBytes.toString("utf8")}\n${sourceBytes.toString("utf8")}`.replace(
+          const windowOwnership = join(buildDirectory, "macos-window-ownership.swift");
+          const program = `${macSources.caller.toString("utf8")}\n${sourceBytes.toString("utf8")}`.replace(
             "REMOTE_DESKTOP_INPUT_DEVELOPMENT_EXECUTABLE",
             Buffer.from(executable).toString("base64")
           );
           await writeFile(main, program, { mode: 0o600 });
+          await writeFile(windowOwnership, macSources.windowOwnership, { mode: 0o600 });
           await exec("xcrun", ["--sdk", "macosx", "swiftc", "-D", "REMOTE_DESKTOP_INPUT_DEVELOPMENT",
-            main, "-O", "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
+            windowOwnership, main, "-O", "-framework", "ApplicationServices", "-framework", "AppKit", "-framework", "Security",
             "-framework", "IOKit",
             "-o", temporary], { timeout: 120_000, windowsHide: true });
         } finally {
