@@ -518,21 +518,29 @@ final class JokoConnectionUITests: XCTestCase {
         let roleRetry = app.buttons["task.header-role.retry"].firstMatch
         let partnerRetry = app.buttons["task.partner-read.retry"].firstMatch
         let retries = [roleRetry, partnerRetry]
+        let filesReady = { title.exists && files.exists && files.isEnabled && files.isHittable }
         let taskRead = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            let ready = title.exists && files.exists && files.isEnabled && files.isHittable
-            return ready || retries.contains(where: { $0.exists && $0.isHittable })
+            filesReady() || retries.contains(where: { $0.exists && $0.isHittable })
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [taskRead], timeout: 60), .completed,
                        "The paired app must make the task Files action available or show a read recovery action.")
-        if let retry = retries.first(where: { $0.exists && $0.isHittable }) {
+        if !filesReady() && retries.contains(where: { $0.exists && $0.isHittable }) {
             screenshot("11-pdf-task-read-retried")
-            tap(retry, atCenter: true)
-            if let other = retries.first(where: { $0 != retry && $0.exists && $0.isHittable }) {
-                tap(other, atCenter: true)
+            if roleRetry.exists && roleRetry.isHittable {
+                tap(roleRetry, atCenter: true)
+                reportCheckpoint("11-pdf-header-role-retry-tapped")
+            }
+            if partnerRetry.exists && partnerRetry.isHittable {
+                tap(partnerRetry, atCenter: true)
+                reportCheckpoint("11-pdf-partner-read-retry-tapped")
             }
         }
         XCTAssertTrue(title.waitForExistence(timeout: 35), "The paired app must open the original task.")
-        wait(files, "exists == true AND enabled == true AND hittable == true", timeout: 45)
+        let filesAvailable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in filesReady() }, object: nil)
+        if XCTWaiter.wait(for: [filesAvailable], timeout: 45) != .completed {
+            let exists = files.exists
+            XCTFail("Original task Files stayed unavailable. Title: \(title.exists), Files exists: \(exists), enabled: \(exists && files.isEnabled), hittable: \(exists && files.isHittable), header retry: \(roleRetry.exists), Partner retry: \(partnerRetry.exists).")
+        }
         reportCheckpoint("11-pdf-task-opened")
         // This reply contains only the Workspace link. Fabric can expose its
         // label on the native paragraph covering the full line.

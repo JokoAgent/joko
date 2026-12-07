@@ -155,6 +155,11 @@ jobs:
           src/mobile-markdown-resources.test.ts src/MobileMarkdownMessage.test.tsx
           -t 'opens the same explicit Markdown path|opens the linked Workspace preview|recovers an inline file position|bounds failed directory probes|keeps an explicit Workspace link clickable'
 
+      - name: Verify foreground task header ownership and transport recovery
+        run: >-
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose
+          src/MobileNavigationFrame.test.tsx src/network.task-header.test.ts
+
       - name: Verify partner call safe areas and the bilingual directory header
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/App.home-navigation.test.tsx src/MobilePartnerDirectoryScreen.test.tsx

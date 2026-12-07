@@ -2891,7 +2891,7 @@ export const mobileNetwork: MobileNetwork = {
     signal?.throwIfAborted();
     if (!sessionId) throw new Error("A current task is required for its header.");
     const response = await createClient(CollaborationService, credentialTransport(credential))
-      .listCollaborationGoals({ sessionId, includeArchived: true }, options(signal));
+      .listCollaborationGoals({ sessionId, includeArchived: true }, { ...options(signal), timeoutMs: 12_000 });
     signal?.throwIfAborted();
     return mobileTaskHeaderRole(sessionId, response.access);
   },

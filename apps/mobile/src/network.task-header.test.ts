@@ -33,6 +33,7 @@ it("reads exact authenticated generated task access, including archived worker m
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     expect(new URL(String(input)).pathname).toBe("/joko.v1.CollaborationService/ListCollaborationGoals");
     expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${credential.authKey}`);
+    expect(new Headers(init?.headers).get("connect-timeout-ms")).toBe("12000");
     expect(fromBinary(ListCollaborationGoalsRequestSchema, new Uint8Array(init!.body as Uint8Array)))
       .toMatchObject({ sessionId: "task", includeArchived: true });
     return new Response(toBinary(ListCollaborationGoalsResponseSchema, response), { headers: { "content-type": "application/proto" } });

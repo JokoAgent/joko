@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Code, ConnectError } from "@connectrpc/connect";
 import { act, createElement, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -109,6 +110,59 @@ it("uses one UIKit scene across native, inline, rail and share headers while ret
     expect(host.querySelector('[data-testid="composer"]')).toBe(composer);
   } finally { act(() => root.unmount()); environment.edge = "none"; }
   expect(environment.listeners.size).toBe(0);
+});
+
+it("recovers transient task header access for the current foreground source and stops on denial or retirement", async () => {
+  vi.useFakeTimers();
+  const host = document.createElement("div"), root = createRoot(host);
+  const unavailable = new ConnectError("Unreachable", Code.Unavailable);
+  const readTaskHeaderRole = vi.fn<(key: string, signal: AbortSignal) => Promise<MobileTaskHeaderRole>>()
+    .mockRejectedValueOnce(unavailable)
+    .mockRejectedValueOnce(new ConnectError("Timed out", Code.DeadlineExceeded))
+    .mockResolvedValueOnce("worker")
+    .mockRejectedValueOnce(new ConnectError("Access denied", Code.PermissionDenied))
+    .mockRejectedValue(unavailable);
+  const client = { readTaskHeaderRole };
+  function Read({ source }: { source: string }) {
+    const { role, failed } = useMobileTaskHeaderRole(client, source);
+    return createElement("output", {}, role ?? (failed ? "failed" : "loading"));
+  }
+  try {
+    await act(async () => root.render(createElement(Read, { source: "original" })));
+    expect(host.textContent).toBe("failed");
+    const originalSignal = readTaskHeaderRole.mock.calls[0]![1];
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(host.textContent).toBe("failed");
+    await act(async () => vi.advanceTimersByTimeAsync(2_500));
+    expect(host.textContent).toBe("worker");
+    expect(readTaskHeaderRole.mock.calls).toEqual(Array.from({ length: 3 }, () => ["original", originalSignal]));
+
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(host.textContent).toBe("failed");
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(readTaskHeaderRole).toHaveBeenCalledTimes(4);
+
+    await act(async () => root.render(createElement(Read, { source: "unavailable" })));
+    expect(originalSignal.aborted).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(readTaskHeaderRole).toHaveBeenCalledTimes(7);
+    expect(host.textContent).toBe("failed");
+
+    await act(async () => root.render(createElement(Read, { source: "next" })));
+    const nextSignal = readTaskHeaderRole.mock.calls[7]![1];
+    await act(async () => {
+      environment.state = "background";
+      for (const listener of environment.listeners) listener("background");
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(nextSignal.aborted).toBe(true);
+    expect(readTaskHeaderRole).toHaveBeenCalledTimes(8);
+    expect(host.textContent).toBe("loading");
+  } finally {
+    act(() => root.unmount());
+    environment.state = "active";
+    vi.useRealTimers();
+  }
 });
 
 it("clears old header membership on source and foreground retirement and supports explicit retry", async () => {
