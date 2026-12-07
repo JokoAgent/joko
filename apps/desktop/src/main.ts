@@ -385,6 +385,7 @@ import {
 } from "./managed-orchestrator.js";
 import { DESKTOP_OPERATIONAL_DATABASE_CORRUPTED_EXIT } from "@joko/contracts/desktop-bootstrap";
 import { capturePackagedSmokeProcessBirthIdentitySync } from "./packaged-smoke-process-identity.js";
+import { readPackagedSmokeTimeout } from "./packaged-smoke-timeout.js";
 import { DesktopDevicePeerAgentExecutor } from "./device-peer-agent.js";
 import { createDesktopSetupUpdatePort } from "./setup-update-settings-port.js";
 import { createDesktopWindowSetupPort } from "./setup-window-behavior-port.js";
@@ -569,14 +570,10 @@ if (packagedSmokeRequested && packagedSmokeScope !== "full" && packagedSmokeScop
   && packagedSmokeScope !== "draft" && packagedSmokeScope !== "external") {
   throw new Error(`Unsupported packaged smoke scope: ${packagedSmokeScope}`);
 }
-const packagedSmokeTimeoutCandidate = Number(process.env["JOKO_DESKTOP_SMOKE_TIMEOUT_MS"]);
-const extendedPackagedSmokeScope = packagedSmokeScope === "full" && (process.platform === "darwin" || process.platform === "win32");
-const packagedSmokeTimeoutMaximum = extendedPackagedSmokeScope ? 240_000 : 180_000;
-const packagedSmokeTimeoutMs = Number.isSafeInteger(packagedSmokeTimeoutCandidate)
-  && packagedSmokeTimeoutCandidate >= 60_000
-  && packagedSmokeTimeoutCandidate <= packagedSmokeTimeoutMaximum
-  ? packagedSmokeTimeoutCandidate
-  : 90_000;
+const packagedSmokeTimeoutMs = readPackagedSmokeTimeout(
+  process.env["JOKO_DESKTOP_SMOKE_TIMEOUT_MS"],
+  packagedSmokeScope
+) ?? 90_000;
 const packagedSmokeManagedReadyTimeoutMs = Math.min(
   60_000,
   Math.max(30_000, packagedSmokeTimeoutMs - 30_000)

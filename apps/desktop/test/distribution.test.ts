@@ -404,6 +404,8 @@ describe("Desktop distribution", () => {
   });
 
   it("bounds and cleans every smoke process while rejecting stale unpacked app code", () => {
+    expect(packagedSmoke).toContain("readPackagedSmokeTimeout(process.env.JOKO_DESKTOP_SMOKE_TIMEOUT_MS, smokeScope)");
+    expect(desktopMain).toContain("const packagedSmokeTimeoutMs = readPackagedSmokeTimeout(");
     expect(packagedSmoke).toContain("JOKO_DESKTOP_SMOKE_TIMEOUT_MS: String(timeoutMs)");
     expect(desktopMain).toContain('process.env["JOKO_DESKTOP_SMOKE_TIMEOUT_MS"]');
     expect(desktopMain).toContain("}, packagedSmokeTimeoutMs);");

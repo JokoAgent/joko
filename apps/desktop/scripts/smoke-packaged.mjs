@@ -30,6 +30,7 @@ import {
   capturePackagedSmokeProcessBirthIdentitySync,
   derivePortablePackagedSmokeProcessBirthIdentity
 } from "../dist/packaged-smoke-process-identity.js";
+import { readPackagedSmokeTimeout } from "../dist/packaged-smoke-timeout.js";
 import { buildNativeFrontmostSmokeTarget, nativeSystemFrontmostElectronSmokeSource }
   from "./native-system-frontmost-smoke.mjs";
 import {
@@ -45,6 +46,7 @@ import {
   hasStalledPackagedSmokeResourceRetirement,
   managedOrchestratorIdentityMatches,
   managedRuntimeCleanupDecision,
+  mayWaitForSmokeRetirement,
   observePrimaryChild,
   parseManagedConnectionMetadata,
   parseManagedRuntimeProcessMarker,
@@ -79,7 +81,8 @@ if (!smokeOptions.providerSmokeClassifierTest) {
   markerDirectory = mkdtempSync(resolve(tmpdir(), "joko-desktop-smoke-"));
   markerPath = resolve(markerDirectory, "result.txt");
   smokeUserDataPath = resolve(markerDirectory, "user-data");
-  timeoutMs = boundedTimeout(process.env.JOKO_DESKTOP_SMOKE_TIMEOUT_MS, smokeScope);
+  timeoutMs = readPackagedSmokeTimeout(process.env.JOKO_DESKTOP_SMOKE_TIMEOUT_MS, smokeScope)
+    ?? (smokeScope === "full" ? 180_000 : 120_000);
   smokeDeadline = Date.now() + timeoutMs;
 }
 const packagedSmokeClipboardNonce = randomUUID().replaceAll("-", "");
@@ -246,6 +249,9 @@ async function runSmokeJourney() {
     "system_handoff_tray_reopened",
     "task_windows_same_session_independent_documents",
     "task_sharing_management_guest_input_and_exit_passed",
+    "task_windows_closed_cleanly",
+    "new_task_draft_recovered_after_renderer_crash",
+    "inspector_lifecycle_verified",
     ...(process.platform === "win32" ? [
       "timeline_generation_completed",
       "timeline_code_system_clipboard_verified",
@@ -275,6 +281,14 @@ async function runSmokeJourney() {
   let stderr = "";
   const journeyAbort = new AbortController();
   const deadline = smokeDeadline;
+  const retirementTimeoutMs = 20_000;
+  const progressPath = `${markerPath}.progress`;
+  const readPrimaryEvidence = () => ({
+    marker: existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : "",
+    progress: existsSync(progressPath)
+      ? readFileSync(progressPath, "utf8").trim().split(/\r?\n/gu).filter(Boolean)
+      : []
+  });
   const managedConnectionPath = resolve(
     markerDirectory,
     "user-data",
@@ -330,13 +344,9 @@ async function runSmokeJourney() {
     };
     const inspectPrimaryOutcome = (outcome) => {
       result = outcome;
-      const progressPath = `${markerPath}.progress`;
       const decision = applyPrimaryChildExitFence({
         outcome,
-        marker: existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : "",
-        progress: existsSync(progressPath)
-          ? readFileSync(progressPath, "utf8").trim().split(/\r?\n/gu).filter(Boolean)
-          : [],
+        ...readPrimaryEvidence(),
         requiredProgress: requiredSmokeProgress,
         abortController: journeyAbort
       });
@@ -351,17 +361,20 @@ async function runSmokeJourney() {
       if (primaryFailureOwnsAbort) throw primaryFailure;
       return outcome;
     });
+    let secondInstanceCompletedAt;
     secondInstance = (smokeScope === "full"
       ? driveSecondInstance({
           executable,
           appRoot,
           useUnpackedArtifact,
           environment: childEnvironment,
-          progressPath: `${markerPath}.progress`,
+          progressPath,
           deadline,
           signal: journeyAbort.signal
         })
-      : Promise.resolve()).catch((error) => {
+      : Promise.resolve()).then(() => {
+        secondInstanceCompletedAt = Date.now();
+      }).catch((error) => {
         const decision = claimSmokeJourneyFailure({
           abortController: journeyAbort,
           failure: error,
@@ -370,8 +383,8 @@ async function runSmokeJourney() {
         if (decision.terminatePrimary) requestPrimaryTermination();
         throw decision.failure;
       });
-    timeout = setTimeout(() => {
-      const timeoutError = new Error(`Packaged desktop smoke exceeded its ${timeoutMs} ms journey timeout.`);
+    const expire = (phase, durationMs) => {
+      const timeoutError = new Error(`Packaged desktop smoke exceeded its ${durationMs} ms ${phase} timeout.`);
       const decision = claimSmokeJourneyFailure({
         abortController: journeyAbort,
         failure: timeoutError,
@@ -380,10 +393,35 @@ async function runSmokeJourney() {
       if (!decision.ownsAbort) return;
       timedOut = decision.timedOut;
       if (decision.terminatePrimary) requestPrimaryTermination();
+    };
+    const canWaitForRetirement = () => {
+      try {
+        const markerFile = lstatSync(markerPath);
+        return markerFile.isFile() && mayWaitForSmokeRetirement({
+          ...readPrimaryEvidence(),
+          requiredProgress: requiredSmokeProgress,
+          markerWrittenAt: markerFile.mtimeMs,
+          secondInstanceCompletedAt,
+          deadline
+        });
+      } catch {
+        return false;
+      }
+    };
+    timeout = setTimeout(() => {
+      if (journeyAbort.signal.aborted) return;
+      if (canWaitForRetirement()) {
+        // Managed stop can wait for pipe closure, SIGTERM and SIGKILL before the child drains its output.
+        timeout = setTimeout(() => expire("retirement", retirementTimeoutMs),
+          remainingTimeout(deadline + retirementTimeoutMs));
+        timeout.unref();
+        return;
+      }
+      expire("journey", timeoutMs);
     }, remainingTimeout(deadline));
     timeout.unref();
     nativeRetirementDiagnostics = startMacNativeRetirementDiagnostics({
-      child, progressPath: `${markerPath}.progress`,
+      child, progressPath,
       sampleReceiptPath: `${markerPath}.native-retirement-sample.json`, signal: journeyAbort.signal
     });
     try {
@@ -407,9 +445,9 @@ async function runSmokeJourney() {
     });
     orchestrationError = decision.failure;
   } finally {
-    // Diagnostics never join the primary lifetime or delay its hard termination.
-    await nativeRetirementDiagnostics?.stop();
     if (timeout !== undefined) clearTimeout(timeout);
+    // The diagnostic sampler must finish its own cleanup outside the primary deadline.
+    await nativeRetirementDiagnostics?.stop();
     if (secondInstance !== undefined) await Promise.allSettled([secondInstance]);
     try {
       managedConnection = readManagedConnectionMetadata(managedConnectionPath);
@@ -493,12 +531,9 @@ async function runSmokeJourney() {
     }
   }
 
-  const marker = existsSync(markerPath) ? readFileSync(markerPath, "utf8").trim() : "";
-  const progressPath = `${markerPath}.progress`;
-  const progress = existsSync(progressPath) ? readFileSync(progressPath, "utf8").trim().replace(/\r?\n/gu, " -> ") : "";
-  const missingSmokeProgress = requiredSmokeProgress.filter((step) =>
-    !progress.split(" -> ").includes(step)
-  );
+  const { marker, progress: progressSteps } = readPrimaryEvidence();
+  const progress = progressSteps.join(" -> ");
+  const missingSmokeProgress = requiredSmokeProgress.filter((step) => !progressSteps.includes(step));
   const managedOrchestratorStopped = managedConnection !== undefined &&
     await waitForManagedOrchestratorExit(managedConnection.origin, 5_000);
   const providerInferenceExpected = process.platform === "win32" && smokeScope === "full"
@@ -1658,15 +1693,6 @@ function closeSmokeServer(server) {
     server.close(finish);
     server.closeAllConnections?.();
   });
-}
-
-function boundedTimeout(value, scope) {
-  const parsed = value === undefined ? Number.NaN : Number(value);
-  const extendedFullScope = scope === "full" && (process.platform === "darwin" || process.platform === "win32");
-  const maximum = extendedFullScope ? 240_000 : 180_000;
-  return Number.isSafeInteger(parsed) && parsed >= 60_000 && parsed <= maximum
-    ? parsed
-    : scope === "full" ? 180_000 : 120_000;
 }
 
 function parseArguments(arguments_) {

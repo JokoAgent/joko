@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readPackagedSmokeTimeout } from "../src/packaged-smoke-timeout.js";
 import { observePackagedSmokeWindowRetirement } from "../src/packaged-smoke-window-retirement.js";
 
 interface SmokePackagedHelpers {
@@ -85,6 +86,14 @@ interface SmokePackagedHelpers {
     readonly progress: readonly string[];
     readonly requiredProgress: readonly string[];
   }) => Error | undefined;
+  readonly mayWaitForSmokeRetirement: (options: {
+    readonly marker: string;
+    readonly progress: readonly string[];
+    readonly requiredProgress: readonly string[];
+    readonly markerWrittenAt: number | undefined;
+    readonly secondInstanceCompletedAt: number | undefined;
+    readonly deadline: number;
+  }) => boolean;
   readonly runIdentityFencedProcessEffect: (options: {
     readonly pid: number;
     readonly expectedIdentity: string;
@@ -142,6 +151,20 @@ afterEach(() => {
 });
 
 describe("packaged Desktop smoke helpers", () => {
+  it("accepts the hosted macOS full-journey budget only for that runner and scope", () => {
+    expect(readPackagedSmokeTimeout("300000", "full", "darwin", true)).toBe(300_000);
+    expect(readPackagedSmokeTimeout("300001", "full", "darwin", true)).toBeUndefined();
+    expect(readPackagedSmokeTimeout("300000", "full", "darwin", false)).toBeUndefined();
+    expect(readPackagedSmokeTimeout("240000", "full", "darwin", false)).toBe(240_000);
+    expect(readPackagedSmokeTimeout("300000", "full", "win32", true)).toBeUndefined();
+    expect(readPackagedSmokeTimeout("240000", "full", "win32", true)).toBe(240_000);
+    expect(readPackagedSmokeTimeout("240000", "full", "linux", true)).toBeUndefined();
+    expect(readPackagedSmokeTimeout("240000", "draft", "darwin", true)).toBeUndefined();
+    expect(readPackagedSmokeTimeout("180000", "inspector", "darwin", true)).toBe(180_000);
+    expect(readPackagedSmokeTimeout("59999", "full", "darwin", true)).toBeUndefined();
+    expect(readPackagedSmokeTimeout(undefined, "full", "darwin", true)).toBeUndefined();
+  });
+
   it("emits final success only after temporary cleanup succeeds", async () => {
     const order: string[] = [];
     const result = await helpers.finalizeSmokeRun({
@@ -356,6 +379,30 @@ describe("packaged Desktop smoke helpers", () => {
     expect(helpers.managedRuntimeCleanupDecision("matchedLive", "absent")).toBe("identityFailure");
     expect(helpers.managedRuntimeCleanupDecision("mismatchedLive", "mismatched")).toBe("identityFailure");
     expect(helpers.managedRuntimeCleanupDecision("unreachable", "unavailable")).toBe("identityFailure");
+  });
+
+  it("allows extra retirement time only for a complete journey before its deadline", () => {
+    const requiredProgress = ["cold-ingress", "second-instance-ack"];
+    const evidence = {
+      marker: "JOKO_DESKTOP_SMOKE_OK",
+      progress: [...requiredProgress, "finish_started"],
+      requiredProgress,
+      markerWrittenAt: 900,
+      secondInstanceCompletedAt: 800,
+      deadline: 900
+    };
+    expect(helpers.mayWaitForSmokeRetirement(evidence)).toBe(true);
+    for (const incomplete of [
+      { marker: "JOKO_DESKTOP_SMOKE_FAILED" },
+      { progress: requiredProgress },
+      { progress: ["cold-ingress", "finish_started"] },
+      { markerWrittenAt: 901 },
+      { markerWrittenAt: undefined },
+      { secondInstanceCompletedAt: 901 },
+      { secondInstanceCompletedAt: undefined }
+    ]) {
+      expect(helpers.mayWaitForSmokeRetirement({ ...evidence, ...incomplete })).toBe(false);
+    }
   });
 
   it("fails a primary exit immediately unless its exact journey evidence is complete", () => {

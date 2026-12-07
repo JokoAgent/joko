@@ -261,6 +261,17 @@ function completeEndpointPublicKey(value) {
   return typeof value === "string" && /^ed25519:[a-f0-9]{64}$/u.test(value);
 }
 
+function completedSmokeJourney({ marker, progress, requiredProgress }) {
+  return marker === "JOKO_DESKTOP_SMOKE_OK" && requiredProgress.every((step) => progress.includes(step));
+}
+
+export function mayWaitForSmokeRetirement(options) {
+  return options.markerWrittenAt <= options.deadline &&
+    options.secondInstanceCompletedAt <= options.deadline &&
+    options.progress.includes("finish_started") &&
+    completedSmokeJourney(options);
+}
+
 export function primaryChildExitError(options) {
   const code = options.outcome?.code;
   const signal = options.outcome?.signal;
@@ -269,9 +280,7 @@ export function primaryChildExitError(options) {
       `Primary Desktop smoke exited before completion (code=${String(code)}, signal=${String(signal)}).`
     );
   }
-  const completed = options.marker === "JOKO_DESKTOP_SMOKE_OK" &&
-    options.requiredProgress.every((step) => options.progress.includes(step));
-  return completed
+  return completedSmokeJourney(options)
     ? undefined
     : new Error("Primary Desktop smoke exited before its required journey evidence was complete.");
 }
