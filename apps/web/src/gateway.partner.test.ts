@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { createHash, webcrypto } from "node:crypto";
-import type { Transport } from "@connectrpc/connect";
+import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
   PartnerDelegationStatus,
   PartnerInitializationState,
@@ -18,6 +18,69 @@ import { createOrchestratorGateway, mapSnapshot } from "./gateway.js";
 import * as contract from "@joko/contracts";
 
 describe("Partner gateway", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("retries the same Partner catalog request once after a browser fetch failure", async () => {
+    const requests: Array<{ readonly method: string; readonly input: unknown; readonly signal?: AbortSignal }> = [];
+    const read = vi.fn<() => Promise<object>>()
+      .mockRejectedValueOnce(ConnectError.from(new TypeError("Failed to fetch")))
+      .mockResolvedValue(partnerResponse("listPartners"));
+    const gateway = connectedGateway(partnerTransport(method => method === "listPartners" ? read() : partnerResponse(method), requests));
+    await gateway.connect({ snapshotOnly: true });
+    vi.useFakeTimers();
+    try {
+      const listing = gateway.listPartners("active", new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(listing).resolves.toMatchObject({ partners: [{ id: "partner-one" }], directory: { revision: 4n } });
+      const calls = requests.filter(request => request.method === "listPartners");
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.input).toMatchObject({ lifecycle: PartnerLifecycle.ACTIVE });
+      expect(calls[1]?.input).toEqual(calls[0]?.input);
+      expect(calls[1]?.signal).toBe(calls[0]?.signal);
+    } finally { gateway.disconnect(); }
+  });
+
+  it("reports a repeated Partner catalog transport failure and a denied read", async () => {
+    const failure = ConnectError.from(new TypeError("Failed to fetch"));
+    const read = vi.fn<() => Promise<object>>().mockRejectedValue(failure);
+    const gateway = connectedGateway(partnerTransport(method => method === "listPartners" ? read() : partnerResponse(method)));
+    await gateway.connect({ snapshotOnly: true });
+    vi.useFakeTimers();
+    try {
+      const failureResult = expect(gateway.listPartners()).rejects.toBe(failure);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await failureResult;
+      expect(read).toHaveBeenCalledTimes(2);
+
+      const denied = new ConnectError("Catalog access denied", Code.PermissionDenied);
+      read.mockClear().mockRejectedValue(denied);
+      const deniedResult = expect(gateway.listPartners()).rejects.toBe(denied);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await deniedResult;
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { gateway.disconnect(); }
+  });
+
+  it.each(["caller", "connection"])("cancels the Partner catalog retry when the %s retires", async (owner) => {
+    const read = vi.fn<() => Promise<object>>().mockRejectedValue(ConnectError.from(new TypeError("Failed to fetch")));
+    const gateway = connectedGateway(partnerTransport(method => method === "listPartners" ? read() : partnerResponse(method)));
+    await gateway.connect({ snapshotOnly: true });
+    const caller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const result = expect(gateway.listPartners(undefined, caller.signal)).rejects.toMatchObject({ name: "AbortError" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      if (owner === "caller") caller.abort();
+      else await gateway.connect({ snapshotOnly: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await result;
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { gateway.disconnect(); }
+  });
+
   it("verifies the original Partner image and constructs import actions over LAN HTTP", async () => {
     const bytes = Uint8Array.of(1, 2, 3, 4);
     const image = { sha256: createHash("sha256").update(bytes).digest("hex"), mimeType: "image/png" as const, byteLength: bytes.length };

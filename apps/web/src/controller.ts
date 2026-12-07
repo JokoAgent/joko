@@ -58,6 +58,7 @@ import { contactsDraftOwnerMatches, type ContactsDraftOwner } from "./contacts-d
 import {
   createOrchestratorGateway,
   discoverOrchestratorNodesAt,
+  isBrowserFetchFailure,
   isUnauthenticatedError,
   probeOrchestratorOrigin,
   probeOrchestratorRuntimeActivityAt,
@@ -5684,9 +5685,7 @@ function throwIfRemoteSearchAborted(signal: AbortSignal | undefined): void {
 }
 
 function offlineConnectionFailure(error: unknown): boolean {
-  if (entryTransportUnavailable(error) || error instanceof GatewayError && error.offline) return true;
-  const cause = error instanceof ConnectError ? error.cause : error;
-  return cause instanceof TypeError && /^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/iu.test(cause.message);
+  return entryTransportUnavailable(error) || error instanceof GatewayError && error.offline || isBrowserFetchFailure(error);
 }
 
 class MachineIdentityError extends Error {}

@@ -9928,9 +9928,17 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async listPartners(lifecycle?: PartnerLifecycleView, signal?: AbortSignal): Promise<PartnerListView> {
     const scope = this.captureActionScope(signal);
-    const response = await createClient(PartnerService, scope.transport).listPartners({
+    const client = createClient(PartnerService, scope.transport);
+    const request = {
       ...(lifecycle === undefined ? {} : { lifecycle: protoPartnerLifecycle(lifecycle) })
-    }, { signal: scope.signal });
+    };
+    const read = () => client.listPartners(request, { signal: scope.signal });
+    const response = await read().catch(async (error: unknown) => {
+      if (!isBrowserFetchFailure(error) || (error instanceof ConnectError && error.code !== Code.Unknown)) throw error;
+      await abortableDelay(500, scope.signal);
+      scope.signal.throwIfAborted();
+      return read();
+    });
     scope.signal.throwIfAborted();
     return {
       partners: response.partners.map(mapPartnerProfile),
@@ -23127,6 +23135,11 @@ export function isUnauthenticatedError(error: unknown): boolean {
   return false;
 }
 
+export function isBrowserFetchFailure(error: unknown): boolean {
+  const cause = error instanceof ConnectError ? error.cause : error;
+  return cause instanceof TypeError && /^(Failed to fetch|Load failed|NetworkError when attempting to fetch resource\.)$/iu.test(cause.message);
+}
+
 export function requiresEventSnapshotResync(error: unknown): boolean {
   let candidate: unknown = error;
   const seen = new Set<unknown>();
@@ -23141,11 +23154,13 @@ export function requiresEventSnapshotResync(error: unknown): boolean {
 function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolvePromise) => {
     if (signal.aborted) return resolvePromise();
-    const timer = window.setTimeout(resolvePromise, milliseconds);
-    signal.addEventListener("abort", () => {
-      window.clearTimeout(timer);
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
       resolvePromise();
-    }, { once: true });
+    };
+    const timer = setTimeout(finish, milliseconds);
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
