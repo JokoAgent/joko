@@ -302,43 +302,22 @@ func handoffChildren(_ element: AXUIElement) -> [AXUIElement] {
   guard let raw = handoffAttr(element, kAXChildrenAttribute), let children = raw as? [AXUIElement] else { return [] }
   return children
 }
-func handoffElement(_ raw: CFTypeRef?) -> AXUIElement? {
-  guard let raw = raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-  return (raw as! AXUIElement)
-}
-/** Some native and Web accessibility trees focus a child of a secure field. */
-func handoffSecureClassification(_ element: AXUIElement) -> Bool? {
-  var current = element
-  for depth in 0...2 {
-    AXUIElementSetMessagingTimeout(current, 0.3)
-    var subrole: CFTypeRef?
-    let result = AXUIElementCopyAttributeValue(current, kAXSubroleAttribute as CFString, &subrole)
-    if result == .success, subrole as? String == "AXSecureTextField" { return true }
-    guard result == .success || result == .attributeUnsupported || result == .noValue else { return nil }
-    if depth == 2 { return false }
-    var parent: CFTypeRef?
-    let parentResult = AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parent)
-    if parentResult == .attributeUnsupported || parentResult == .noValue { return false }
-    guard parentResult == .success, let next = handoffElement(parent), !CFEqual(current, next) else { return nil }
-    current = next
-  }
-  return nil
-}
 func handoffTitleLabel(_ element: AXUIElement) -> String? {
   if handoffSecureClassification(element) == false, let label = handoffString(element, kAXValueAttribute) { return label }
   return handoffString(element, kAXTitleAttribute)
 }
-/** Identity checked before acting: structure and labels only, never values. */
-func handoffFingerprint(_ element: AXUIElement) -> String {
+let handoffTextRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXDateTimeArea"]
+/** Identity checked before acting: structure, labels and text protection, never the entered value. */
+func handoffFingerprint(_ element: AXUIElement, role: String, subrole: String?, textField: Bool, secure: Bool?) -> String {
   let titleElement = handoffElement(handoffAttr(element, kAXTitleUIElementAttribute))
-  return [
-    handoffString(element, kAXRoleAttribute) ?? "",
-    handoffString(element, kAXSubroleAttribute) ?? "",
+  return handoffControlFingerprint([
+    role,
+    subrole ?? "",
     handoffString(element, kAXTitleAttribute) ?? "",
     handoffString(element, kAXDescriptionAttribute) ?? "",
     handoffString(element, kAXPlaceholderValueAttribute) ?? "",
     titleElement.flatMap(handoffTitleLabel) ?? "",
-  ].joined(separator: "|")
+  ], textField: textField, secure: secure)
 }
 func handoffPrepare(_ app: AXUIElement) {
   AXUIElementSetMessagingTimeout(app, 0.5)
@@ -381,7 +360,10 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   let subrole = handoffString(element, kAXSubroleAttribute)
   let alertGroup = subrole == "AXApplicationAlert" || subrole == "AXApplicationAlertDialog"
   guard handoffInteresting.contains(role) || alertGroup else { return nil }
-  var node: [String: Any] = ["ref": ref, "role": role, "depth": depth, "fp": handoffFingerprint(element)]
+  let textField = handoffTextRoles.contains(role)
+  let secure = textField ? handoffSecureClassification(element) : nil
+  var node: [String: Any] = ["ref": ref, "role": role, "depth": depth,
+    "fp": handoffFingerprint(element, role: role, subrole: subrole, textField: textField, secure: secure)]
   if let subrole = subrole { node["subrole"] = subrole }
   if let title = handoffString(element, kAXTitleAttribute) { node["title"] = title }
   if let description = handoffString(element, kAXDescriptionAttribute) { node["desc"] = description }
@@ -399,7 +381,7 @@ func handoffNode(_ element: AXUIElement, ref: String, depth: Int, inAlert: Bool)
   if inAlert || alertGroup { node["alert"] = true }
   switch role {
   case "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXDateTimeArea":
-    if handoffSecureClassification(element) != false {
+    if secure != false {
       node["secure"] = true
     } else if let raw = handoffAttr(element, kAXValueAttribute), let text = raw as? String {
       node["hasValue"] = !text.isEmpty
@@ -635,8 +617,13 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
   handoffPrepare(app)
   guard let window = handoffResolveWindow(app, request)?.0 else { return ["error": "target_gone"] }
   guard let ref = request["ref"] as? String, ref.count <= 512,
-    let element = handoffResolveRef(window, ref) else { return ["error": "stale"] }
-  if let expected = request["fp"] as? String, handoffFingerprint(element) != expected { return ["error": "stale"] }
+    let element = handoffResolveRef(window, ref), let role = handoffString(element, kAXRoleAttribute),
+    let expected = request["fp"] as? String else { return ["error": "stale"] }
+  let textField = handoffTextRoles.contains(role)
+  let originalSecurity = textField ? handoffSecureClassification(element) : nil
+  let subrole = handoffString(element, kAXSubroleAttribute)
+  guard handoffFingerprint(element, role: role, subrole: subrole, textField: textField, secure: originalSecurity) == expected
+  else { return ["error": "stale"] }
   if handoffBool(element, kAXEnabledAttribute) == false { return ["error": "disabled"] }
   let kind = request["kind"] as? String ?? ""
   let front = handoffActivate(pid, app, window)
@@ -648,18 +635,23 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
     return ["ok": true]
   case "text":
     guard let value = request["value"] as? String, value.utf16.count <= 4096 else { return ["error": "invalid"] }
-    guard let secure = handoffSecureClassification(element) else { return ["error": "focus_failed"] }
-    if !secure, AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success,
-      (handoffAttr(element, kAXValueAttribute) as? String) == value {
-      _ = handoffFocus(pid, app, window, element)
-      return ["ok": true, "method": "set"]
+    guard let secure = originalSecurity, handoffSecureClassification(element) == secure else { return ["error": "focus_failed"] }
+    if !secure, AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFString) == .success {
+      guard handoffSecureClassification(element) == false else { return ["error": "focus_lost"] }
+      if (handoffAttr(element, kAXValueAttribute) as? String) == value {
+        _ = handoffFocus(pid, app, window, element)
+        return ["ok": true, "method": "set"]
+      }
     }
-    guard front, handoffFocus(pid, app, window, element), handoffWindowTakesKeys(pid, app, window) else { return ["error": "focus_failed"] }
+    guard front, handoffFocus(pid, app, window, element), handoffSecureClassification(element) == secure,
+      handoffWindowTakesKeys(pid, app, window), handoffFocused(app, is: element) else { return ["error": "focus_failed"] }
     handoffKey(0, flags: .maskCommand) // select all
     handoffKey(51) // delete
-    guard handoffWindowTakesKeys(pid, app, window), handoffFocused(app, is: element) else { return ["error": "focus_failed"] }
+    guard handoffSecureClassification(element) == secure, handoffWindowTakesKeys(pid, app, window),
+      handoffFocused(app, is: element) else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
-    guard handoffFocused(app, is: element) else { return ["error": "focus_lost"] }
+    guard handoffSecureClassification(element) == secure, handoffWindowTakesKeys(pid, app, window),
+      handoffFocused(app, is: element) else { return ["error": "focus_lost"] }
     if secure {
       if let count = handoffAttr(element, kAXNumberOfCharactersAttribute) as? NSNumber {
         return count.intValue == value.count ? ["ok": true, "method": "typed"] : ["error": "verify_failed"]
@@ -674,6 +666,7 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
     guard front else { return ["error": "focus_failed"] }
     if name == "return" {
       if !handoffFocused(app, is: element), !handoffFocus(pid, app, window, element) { return ["error": "focus_failed"] }
+      if textField, originalSecurity == nil || handoffSecureClassification(element) != originalSecurity { return ["error": "focus_failed"] }
       guard handoffReturnInField(pid, app, window, element) else { return ["error": "focus_failed"] }
     } else {
       guard handoffWindowTakesKeys(pid, app, window) else { return ["error": "focus_failed"] }
@@ -770,11 +763,11 @@ func handoffPointer(_ request: [String: Any]) -> [String: Any] {
     let wantsSecure = request["secure"] as? Bool ?? false
     guard secure || handoffEditableRoles.contains(handoffString(focused, kAXRoleAttribute) ?? "") else { return ["error": "focus_failed"] }
     // A password typed for a password field never lands in a visible one, and the reverse.
-    guard secure == wantsSecure else { return ["error": "moved"] }
+    guard secure == wantsSecure, handoffSecureClassification(focused) == secure else { return ["error": "moved"] }
     guard front, handoffWindowTakesKeys(pid, app, window), handoffFocused(app, is: focused) else { return ["error": "focus_failed"] }
     handoffTypeAndSettle(value)
     if request["submit"] as? Bool == true {
-      guard handoffReturnInField(pid, app, window, focused) else { return ["error": "focus_lost"] }
+      guard handoffSecureClassification(focused) == secure, handoffReturnInField(pid, app, window, focused) else { return ["error": "focus_lost"] }
     }
     return ["ok": true]
   default:

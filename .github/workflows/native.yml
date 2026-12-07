@@ -242,7 +242,7 @@ jobs:
         run: |
           fixture="$RUNNER_TEMP/joko-macos-input-window-ownership"
           xcrun --sdk macosx swiftc apps/desktop/native/remote-desktop/macos-window-ownership.swift \
-            scripts/ci/macos-input-window-ownership-fixture.swift -o "$fixture"
+            scripts/ci/macos-input-window-ownership-fixture.swift -framework ApplicationServices -o "$fixture"
           "$fixture" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/input-window-ownership.log"
 
       - name: Verify the selected display requires its own approved privacy mask

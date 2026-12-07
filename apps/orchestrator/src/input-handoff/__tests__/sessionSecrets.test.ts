@@ -110,6 +110,34 @@ describe('代输入 secrets', () => {
     expect(latest()).toMatchObject({ phase: 'ready', failure: 'origin_changed', source: { origin: 'https://login.example.com' } });
   });
 
+  it.each([true, false])('checks the original field protection on a stale control retry (still protected: %s)', async (stillProtected) => {
+    const page = loginPage();
+    const snapshot = page.driver.snapshot;
+    const act = page.driver.act;
+    let replaced = false;
+    page.driver.snapshot = async (...args) => {
+      const current = await snapshot(...args);
+      if ('error' in current) return current;
+      return { ...current, nodes: current.nodes.map(node => node.ref === '0.1'
+        ? { ...node, subrole: 'AXStandardTextField', ref: replaced ? '0.4' : node.ref, secure: !replaced || stillProtected }
+        : node) };
+    };
+    page.driver.act = async request => {
+      const result = await act(request);
+      if (request.kind !== 'text' || request.ref !== '0.1' || replaced) return result;
+      replaced = true;
+      return { error: 'stale' };
+    };
+    const { session, latest } = start(page.driver);
+    await session.start();
+    await session.submit(answer(latest()));
+
+    const expected = ['text:0.0', 'text:0.1'];
+    if (stillProtected) expected.push('text:0.4', 'press:0.2');
+    expect(page.acts.map(({ kind, ref }) => `${kind}:${ref}`)).toEqual(expected);
+    if (!stillProtected) expect(latest()).toMatchObject({ phase: 'ready', failure: 'action_failed' });
+  });
+
   it('ends as a changed page, not as nothing to fill, when the new page asks for nothing', async () => {
     const page = loginPage();
     const { session, finished, latest } = start(page.driver);

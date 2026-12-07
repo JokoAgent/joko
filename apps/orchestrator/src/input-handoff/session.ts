@@ -952,9 +952,10 @@ export class InputHandoffSession {
       const fresh = await this.options.driver.snapshot(target.pid, target.window);
       if ('error' in fresh || this.ended || this.target !== target) return result;
       if (approvedSurface && !matchesApprovedSurface(approvedSurface, target, fresh)) return { error: 'origin_changed' };
-      const matches = fresh.nodes.filter((node) => node.fp === binding.fp);
-      if (matches.length !== 1) return result;
-      return this.options.driver.act({ ...request, ref: matches[0]!.ref, window: { index: fresh.window.index, title: fresh.window.title } });
+      const matches = fresh.nodes.filter(node => node.fp === binding.fp);
+      const targetField = matches.length === 1 ? matches[0] : undefined;
+      if (!targetField || binding.kind === 'text' && Boolean(targetField.secure) !== binding.secure) return result;
+      return this.options.driver.act({ ...request, ref: targetField.ref, window: { index: fresh.window.index, title: fresh.window.title } });
     }
     return result;
   }

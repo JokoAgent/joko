@@ -1,4 +1,6 @@
+import ApplicationServices
 import CoreGraphics
+import Dispatch
 import Foundation
 
 func handoffSameFrame(_ a: [Double]?, _ b: [Double]) -> Bool {
@@ -38,4 +40,54 @@ func handoffSendReturn(windowTakesKeys: @autoclosure () -> Bool, fieldIsFocused:
   guard windowTakesKeys(), fieldIsFocused() else { return false }
   sendReturn()
   return true
+}
+
+func handoffElement(_ raw: CFTypeRef?) -> AXUIElement? {
+  guard let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+  return (raw as! AXUIElement)
+}
+
+func handoffReadProtectionAttribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
+  AXUIElementSetMessagingTimeout(element, 0.3)
+  var value: CFTypeRef?
+  let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+  return (status, value)
+}
+
+/** A control is plain only after its accessibility chain reaches the application root. */
+func handoffSecureClassification(_ element: AXUIElement,
+  read: (AXUIElement, String) -> (AXError, CFTypeRef?) = handoffReadProtectionAttribute) -> Bool? {
+  var current = element
+  var visited: [AXUIElement] = []
+  let deadline = DispatchTime.now() + .milliseconds(750)
+  // Match the snapshot's 64 levels under the window, plus the window and application.
+  for _ in 0..<66 {
+    guard DispatchTime.now() < deadline, !visited.contains(where: { CFEqual($0, current) }) else { return nil }
+    visited.append(current)
+
+    let (subroleStatus, subrole) = read(current, kAXSubroleAttribute)
+    if subroleStatus == .success {
+      guard let subrole = subrole as? String else { return nil }
+      if subrole == kAXSecureTextFieldSubrole { return true }
+    } else if subroleStatus != .attributeUnsupported && subroleStatus != .noValue {
+      return nil
+    }
+
+    let (parentStatus, parent) = read(current, kAXParentAttribute)
+    if parentStatus == .attributeUnsupported || parentStatus == .noValue {
+      let (roleStatus, role) = read(current, kAXRoleAttribute)
+      guard roleStatus == .success, role as? String == kAXApplicationRole else { return nil }
+      return false
+    }
+    guard parentStatus == .success, let next = handoffElement(parent) else { return nil }
+    current = next
+  }
+  return nil
+}
+
+func handoffControlFingerprint(_ labels: [String], textField: Bool, secure: Bool?) -> String {
+  let identity = labels.joined(separator: "|")
+  guard textField else { return identity }
+  let protection = secure.map { $0 ? "secure" : "plain" } ?? "unknown"
+  return "\(protection)|\(identity)"
 }

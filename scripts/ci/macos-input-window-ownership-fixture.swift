@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -11,6 +12,26 @@ struct MacOSInputWindowOwnershipFixture {
       kCGWindowBounds as String: bounds.dictionaryRepresentation,
       kCGWindowAlpha as String: opacity,
     ]
+  }
+
+  static func protection(roles: [String], secure: Int? = nil, unreadableParent: Int? = nil,
+                         parentOverrides: [Int: Int] = [:]) -> Bool? {
+    let elements = roles.indices.map { AXUIElementCreateApplication(pid_t(10_000 + $0)) }
+    return handoffSecureClassification(elements[0]) { element, attribute in
+      guard let index = elements.firstIndex(where: { CFEqual(element, $0) }) else { return (.invalidUIElement, nil) }
+      switch attribute {
+      case kAXRoleAttribute:
+        return (.success, roles[index] as CFString)
+      case kAXSubroleAttribute:
+        return index == secure ? (.success, kAXSecureTextFieldSubrole as CFString) : (.attributeUnsupported, nil)
+      case kAXParentAttribute:
+        if index == unreadableParent { return (.cannotComplete, nil) }
+        let parent = parentOverrides[index] ?? index + 1
+        return elements.indices.contains(parent) ? (.success, elements[parent]) : (.noValue, nil)
+      default:
+        return (.attributeUnsupported, nil)
+      }
+    }
   }
 
   static func main() {
@@ -44,5 +65,23 @@ struct MacOSInputWindowOwnershipFixture {
     precondition(handoffSendReturn(windowTakesKeys: true, fieldIsFocused: true) { sentReturns += 1 })
     precondition(sentReturns == 1)
     print("Sent Return only when the original window and field were still focused.")
+
+    let fieldLabels = ["AXTextField", "", "Password"]
+    let protected = handoffControlFingerprint(fieldLabels, textField: true, secure: true)
+    let visible = handoffControlFingerprint(fieldLabels, textField: true, secure: false)
+    let unclassified = handoffControlFingerprint(fieldLabels, textField: true, secure: nil)
+    precondition(Set([protected, visible, unclassified]).count == 3)
+    precondition(handoffControlFingerprint(["AXButton", "", "Sign in"], textField: false, secure: nil) == "AXButton||Sign in")
+    print("Distinguished protected, visible and unclassified text controls with the same leaf labels.")
+
+    let nested = [kAXStaticTextRole, kAXGroupRole, kAXGroupRole, kAXTextFieldRole, kAXWindowRole, kAXApplicationRole]
+    precondition(protection(roles: nested, secure: 0) == true)
+    precondition(protection(roles: nested, secure: 3) == true)
+    precondition(protection(roles: nested) == false)
+    precondition(protection(roles: Array(nested.prefix(3))) == nil)
+    precondition(protection(roles: nested, unreadableParent: 2) == nil)
+    precondition(protection(roles: nested, parentOverrides: [2: 1]) == nil)
+    precondition(protection(roles: Array(repeating: kAXGroupRole, count: 66) + [kAXApplicationRole]) == nil)
+    print("Recognized the protected ancestor beyond two parents and required a readable application root for plain text.")
   }
 }
