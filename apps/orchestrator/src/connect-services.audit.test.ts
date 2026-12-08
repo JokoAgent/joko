@@ -2329,7 +2329,7 @@ describe("Connect security and protocol audit", () => {
     expect(reconnect.snapshot?.backgroundTasks).toEqual([]);
   });
 
-  it.each(["session", "terminal"])("re-samples content-free runtime activity including %s shell processes", async (owner) => {
+  it.each(["session", "terminal", "provider login"])("re-samples content-free runtime activity including %s", async (owner) => {
     const directory = mkdtempSync(join(tmpdir(), "joko-connect-runtime-activity-"));
     const store = new OperationalStore(join(directory, "orchestrator.db"));
     cleanups.push(() => {
@@ -2359,7 +2359,8 @@ describe("Connect security and protocol audit", () => {
       },
       scheduler: { hasInFlightActivity: () => false },
       reviewCoordinator: { hasInFlightActivity: () => false },
-      browserTransfers: { hasInFlightActivity: () => true },
+      providerAuth: { hasInFlightActivity: vi.fn().mockReturnValueOnce(false).mockReturnValue(owner === "provider login") },
+      browserTransfers: { hasInFlightActivity: () => owner !== "provider login" },
       terminals: { hasActiveTerminals: () => owner === "terminal" }
     }));
 
@@ -2370,7 +2371,7 @@ describe("Connect security and protocol audit", () => {
     expect(markBlockingActivity).toHaveBeenCalledOnce();
     expect(response.summary).toMatchObject({
       blocksShutdown: true,
-      blockingKinds: [
+      blockingKinds: owner === "provider login" ? [contract.RuntimeActivityKind.OPERATION] : [
         contract.RuntimeActivityKind.USER_SHELL,
         contract.RuntimeActivityKind.BROWSER_TRANSFER
       ]

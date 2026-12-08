@@ -2137,17 +2137,18 @@ export function createConnectServices(application: OrchestratorApplication, proj
     getRuntimeActivity: (_request, context) => {
       authenticate(context);
       const kinds = new Set<contract.RuntimeActivityKind>();
-      const sampleSessionHost = (): void => {
+      const sampleRuntime = (): void => {
         for (const kind of dependencies.sessionHost.inspectRuntimeActivity()) {
           kinds.add(toProtoRuntimeActivityKind(kind));
         }
+        if (dependencies.providerAuth?.hasInFlightActivity()) kinds.add(contract.RuntimeActivityKind.OPERATION);
       };
 
       // Sample volatile SessionHost state for the destructive-action probe:
       // state, inspect independent coordinators, then sample SessionHost again
       // to close the coordinator-read race. Any thrown probe rejects the RPC;
       // renderer callers deliberately treat that as busy (fail closed).
-      sampleSessionHost();
+      sampleRuntime();
       if (dependencies.scheduleCoordinator.hasInFlightActivity()) {
         kinds.add(contract.RuntimeActivityKind.SCHEDULE);
       }
@@ -2160,7 +2161,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       if (dependencies.terminals?.hasActiveTerminals() === true) {
         kinds.add(contract.RuntimeActivityKind.USER_SHELL);
       }
-      sampleSessionHost();
+      sampleRuntime();
 
       const observedAt = now();
       if (kinds.size > 0) dependencies.runtimeActivity?.markBlockingActivity();

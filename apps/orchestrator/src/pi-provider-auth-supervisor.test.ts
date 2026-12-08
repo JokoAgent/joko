@@ -551,9 +551,11 @@ describe("PiProviderAuthSupervisor", () => {
     const flow = await supervisor.beginLogin(providerId, "device_code");
     expect(flow.opaqueFlowId).toMatch(/^pflow_/u);
     expect(supervisor.getFlow(flow.opaqueFlowId)).toMatchObject({ state: "starting" });
+    expect(supervisor.hasInFlightActivity()).toBe(true);
     expect(stringify(store.listSettings())).toContain(flow.opaqueFlowId);
     expect(supervisor.cancel(flow.opaqueFlowId)).toMatchObject({ state: "cancelled" });
     await supervisor.close();
+    expect(supervisor.hasInFlightActivity()).toBe(false);
     store.close();
   });
 

@@ -505,6 +505,10 @@ export class PiProviderAuthSupervisor implements ProviderNativeAuthSupervisor {
     return result;
   }
 
+  hasInFlightActivity(): boolean {
+    return this.#active.size > 0 || this.#credentialTails.size > 0;
+  }
+
   getFlow(flowId: string): PiProviderAuthFlowRecord | undefined {
     const flow = this.#flows.get(flowId);
     return flow === undefined ? undefined : cloneFlow(flow);
