@@ -667,6 +667,149 @@ describe("ClaudeCodeAdapter", () => {
     } finally { await adapter.dispose(); }
   });
 
+  test("keeps managed Claude wire models bound to declared provider capacity and accepts [1m] init echo for 1M managed models", async () => {
+    const baseManaged = managedProviderFixture();
+    const models: ProviderModel[] = [
+      {
+        providerId: "configured-provider", modelId: "claude-sonnet-4-6", displayName: "Local Sonnet 64K", api: "anthropic-messages",
+        contextWindow: 64_000, maxOutputTokens: 4_096, supportsImages: true, supportsFastMode: false, thinkingLevels: [],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      },
+      {
+        providerId: "configured-provider", modelId: "claude-opus-5-5", displayName: "Managed Opus 1M", api: "anthropic-messages",
+        contextWindow: 1_000_000, maxOutputTokens: 128_000, supportsImages: true, supportsFastMode: false, thinkingLevels: [],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+      }
+    ];
+    const port: ManagedProviderRuntimePort = {
+      ...baseManaged.port,
+      listModels: () => models,
+      prepare: async (owner) => {
+        const selected = models.find((model) => model.modelId === owner.modelId)!;
+        return {
+          providerId: owner.providerId, model: selected, thinkingLevelMap: Object.freeze({}), protocol: "anthropic-messages",
+          revision: "rev-1", baseUrl: "http://127.0.0.1:31415/routes/fixture", apiKeyEnvironment: "JOKO_MODEL_PROXY_TOKEN",
+          assertCurrent: () => undefined,
+          activate: async () => ({ release: vi.fn() }),
+          dispose: () => undefined
+        };
+      }
+    };
+
+    // 64K managed model named claude-sonnet-4-6 must NOT receive Anthropic's 1M estimate or [1m] suffix.
+    const smallRuntime = new FakeSdkRuntime({ initialFrameOverrides: { model: "claude-sonnet-4-6" } });
+    const smallAdapter = adapterFor(smallRuntime, {
+      managedProviders: port,
+      resolveSubagentModel: () => "claude-sonnet-4-6"
+    });
+    try {
+      const binding = await smallAdapter.createSession(
+        createInput({ providerId: "configured-provider", modelId: "claude-sonnet-4-6" }),
+        contextFor().context
+      );
+      expect(smallRuntime.queries[0]!.params.options.model).toBe("claude-sonnet-4-6");
+      expect(smallRuntime.queries[0]!.params.options.env["CLAUDE_CODE_SUBAGENT_MODEL"]).toBe("claude-sonnet-4-6");
+      const source = contextFor(binding, { operationId: "managed-64k-turn" });
+      await smallAdapter.send(textPrompt("hello"), {
+        ...source.context,
+        modelSelection: { providerId: "configured-provider", modelId: "claude-sonnet-4-6" }
+      });
+      smallRuntime.queries[0]!.push(resultMessage(binding.nativeSessionId!, { result: "ok", totalCostUsd: 0 }));
+      await eventually(() => source.events.some((event) => event.type === "done"));
+    } finally { await smallAdapter.dispose(); }
+
+    // 1M managed model with 400K working context retains [1m] wire model, accepts [1m] init echo, and keeps product modelId.
+    let workingBudget = 400_000;
+    const largeRuntime = new FakeSdkRuntime({ initialFrameOverrides: { model: "claude-opus-5-5[1m]" } });
+    const largeAdapter = adapterFor(largeRuntime, { managedProviders: port });
+    const baseCtx = { ...contextFor().context, resolveModelWorkingContext: () => workingBudget };
+    try {
+      const binding = await largeAdapter.createSession(
+        createInput({ providerId: "configured-provider", modelId: "claude-opus-5-5" }),
+        baseCtx
+      );
+      expect(largeRuntime.queries[0]!.params.options.model).toBe("claude-opus-5-5[1m]");
+      expect(largeRuntime.queries[0]!.params.options.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]).toBe("400000");
+      const source = contextFor(binding, { operationId: "managed-1m-turn" });
+      const boundCtx = {
+        ...source.context,
+        resolveModelWorkingContext: () => workingBudget,
+        modelSelection: { providerId: "configured-provider", modelId: "claude-opus-5-5" }
+      };
+      await largeAdapter.send(textPrompt("hello 1m"), boundCtx);
+      largeRuntime.queries[0]!.push(resultMessage(binding.nativeSessionId!, { result: "ok", totalCostUsd: 0 }));
+      await eventually(() => source.events.some((event) => event.type === "done"));
+      expect((await largeAdapter.inspectSession(binding, boundCtx)).modelId).toBe("claude-opus-5-5");
+      workingBudget = 500_000;
+      await largeAdapter.refreshModelWorkingContext(boundCtx);
+      expect(largeRuntime.queries[1]!.params.options.model).toBe("claude-opus-5-5[1m]");
+      expect(largeRuntime.queries[1]!.params.options.env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]).toBe("500000");
+    } finally { await largeAdapter.dispose(); }
+  });
+
+  test("matches native [1m] wire models echoed in initialization and normalizes alias [1m] init frames", async () => {
+    // Non-alias native 1M model echoed with [1m] in initialization.models and system.init.
+    const sonnetRuntime = new FakeSdkRuntime({ initialFrameOverrides: { model: "claude-sonnet-4-6[1m]" } });
+    sonnetRuntime.queryInitialization = {
+      ...initialization(),
+      models: [
+        { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet", description: "" },
+        {
+          value: "claude-sonnet-4-6[1m]", resolvedModel: "claude-sonnet-4-6[1m]",
+          displayName: "Sonnet 4.6", description: "",
+          supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"]
+        }
+      ]
+    };
+    const sonnetAdapter = adapterFor(sonnetRuntime);
+    let budget = 400_000;
+    const sonnetBase = { ...contextFor().context, resolveModelWorkingContext: () => budget };
+    try {
+      const binding = await sonnetAdapter.createSession(
+        createInput({ providerId: "claude-code", modelId: "claude-sonnet-4-6" }),
+        sonnetBase
+      );
+      expect(sonnetRuntime.queries[0]!.params.options.model).toBe("claude-sonnet-4-6[1m]");
+      const source = contextFor(binding, { operationId: "native-sonnet-turn" });
+      const bound = { ...source.context, resolveModelWorkingContext: () => budget };
+      await sonnetAdapter.send(textPrompt("hello native sonnet"), bound);
+      sonnetRuntime.queries[0]!.push(resultMessage(binding.nativeSessionId!, { result: "ok", totalCostUsd: 0 }));
+      await eventually(() => source.events.some((event) => event.type === "done"));
+      expect((await sonnetAdapter.inspectSession(binding, bound)).modelId).toBe("claude-sonnet-4-6");
+      await expect(sonnetAdapter.setEffort("high", bound)).resolves.toBeUndefined();
+      budget = 500_000;
+      await sonnetAdapter.refreshModelWorkingContext(bound);
+      expect(sonnetRuntime.queries[1]!.params.options.model).toBe("claude-sonnet-4-6[1m]");
+    } finally { await sonnetAdapter.dispose(); }
+
+    // Alias opus -> opus[1m] whose system.init reports resolvedModel claude-opus-5-5[1m].
+    const opusRuntime = new FakeSdkRuntime({ initialFrameOverrides: { model: "claude-opus-5-5[1m]" } });
+    const opusModels: ClaudeSdkInitializationResult["models"] = [
+      {
+        value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", description: "",
+        supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], supportsFastMode: true
+      }
+    ];
+    opusRuntime.probeInitialization = { ...initialization(), models: opusModels };
+    opusRuntime.queryInitialization = { ...initialization(), models: opusModels };
+    const opusAdapter = adapterFor(opusRuntime);
+    try {
+      await opusAdapter.describe();
+      const binding = await opusAdapter.createSession(
+        createInput({ providerId: "claude-code", modelId: "opus" }),
+        contextFor().context
+      );
+      expect(opusRuntime.queries[0]!.params.options.model).toBe("opus[1m]");
+      const source = contextFor(binding, { operationId: "native-opus-turn" });
+      await opusAdapter.send(textPrompt("hello opus"), source.context);
+      opusRuntime.queries[0]!.push(resultMessage(binding.nativeSessionId!, { result: "ok", totalCostUsd: 0 }));
+      await eventually(() => source.events.some((event) => event.type === "done"));
+      expect((await opusAdapter.inspectSession(binding, source.context)).modelId).toBe("claude-opus-5-5");
+      await expect(opusAdapter.setFastMode(true, source.context)).resolves.toBeUndefined();
+      await expect(opusAdapter.setEffort("high", source.context)).resolves.toBeUndefined();
+    } finally { await opusAdapter.dispose(); }
+  });
+
   test.each(["refresh", "resume"])("fences unconfirmed working context Query exit and restores the committed budget on %s", async (retry) => {
     const runtime = new FakeSdkRuntime(), adapter = adapterFor(runtime); let budget = 12_000;
     const base = { ...contextFor().context, resolveModelWorkingContext: () => budget };

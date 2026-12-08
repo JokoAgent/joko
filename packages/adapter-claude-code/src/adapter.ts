@@ -688,6 +688,7 @@ interface NativeRuntime {
   activeTurn?: ActiveTurn;
   initialization?: ClaudeSdkInitializationResult;
   modelId?: string;
+  wireModelId?: string;
   effort?: string;
   fastMode: boolean;
   fastModeObservation?: FastModeObservation;
@@ -3344,6 +3345,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       await runtime.query.setModel(wireModel);
       acknowledge();
       runtime.modelId = model.value;
+      runtime.wireModelId = wireModel;
       clearFastModeObservation(runtime);
     });
     return projectedModel;
@@ -3359,7 +3361,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
   ): Promise<ProviderModel> {
     const managed = providerId !== PROVIDER_ID;
     const model = managed ? this.#managedProviders?.listModels().find((entry) => entry.providerId === providerId && entry.modelId === modelId)
-      : (() => { const native = findModel(runtime.initialization?.models ?? [], modelId); return native === undefined ? undefined : providerModel(native, this.#projection); })();
+      : (() => {
+        const native = findModel(runtime.initialization?.models ?? [], modelId, modelId === runtime.modelId ? runtime.wireModelId : undefined);
+        return native === undefined ? undefined : providerModel(native, this.#projection);
+      })();
     if (model === undefined) throw managedRouteUnavailable();
     if (managed) {
       managedModelLimitEnvironment(model);
@@ -4234,6 +4239,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         controlUncertain: false,
         freshSessionCanRestart: !launch.resume,
         modelId: launch.modelId,
+        wireModelId: startedQuery.wireModel,
         effort: launch.effort,
         fastMode: false,
         permissionMode: launch.permissionMode,
@@ -4282,13 +4288,14 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       if (runtime.runtimePolicy === "review_read_only") assertReviewInitialization(initialization);
       this.#observeInitialization(initialization);
       if (runtime.subagentModel !== undefined && (managedRoute === undefined
-        ? findModel(initialization.models, runtime.subagentModel) === undefined
+        ? findModel(initialization.models, runtime.subagentModel, startedQuery.wireSubagentModel) === undefined
         : !this.#managedProviders!.listModels().some((model) => model.providerId === managedRoute.providerId && model.modelId === runtime!.subagentModel))) {
         throw claudeCodeError("SUBAGENT_MODEL_UNAVAILABLE", "The configured subtask model is not in this native Provider catalog.", "session_start", {
           recovery: "Refresh the native model catalog or clear the subtask model default in Settings, then explicitly retry."
         });
       }
-      if (managedRoute === undefined && launch.modelId !== undefined && findModel(initialization.models, launch.modelId) === undefined) {
+      if (managedRoute === undefined && launch.modelId !== undefined
+        && findModel(initialization.models, launch.modelId, startedQuery.wireModel) === undefined) {
         throw claudeCodeError("MODEL_UNAVAILABLE", "The requested model is not in the native catalog.", "model", {
           recovery: "Refresh the native model catalog and select an available model."
         });
@@ -4361,6 +4368,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     nativeToolHooks: ClaudeSdkHooks
   ): Promise<{
     readonly query: ClaudeSdkQuery;
+    readonly wireModel: string | undefined;
+    readonly wireSubagentModel: string | undefined;
     readonly subagentModel: string | undefined;
     readonly nativeMemoryEnabled: boolean | undefined;
     readonly managedEffortSnapshot: ManagedQueryEffortSnapshot | undefined;
@@ -4446,10 +4455,15 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       const compactionPct = modelAutoCompactionThreshold(context, providerId, launch.modelId);
       const resolveWireModel = (candidateId: string | undefined): string | undefined => {
         if (candidateId === undefined) return undefined;
-        const nativeInfo = managedRoute === undefined ? this.#models.get(candidateId) : undefined;
-        const matched = managedRoute !== undefined
-          ? (candidateId === managedRoute.model.modelId ? managedRoute.model : this.#managedProviders?.listModels().find(item => item.providerId === providerId && item.modelId === candidateId))
-          : (nativeInfo === undefined ? undefined : providerModel(nativeInfo, this.#projection));
+        if (managedRoute !== undefined) {
+          const matched = candidateId === managedRoute.model.modelId
+            ? managedRoute.model
+            : this.#managedProviders?.listModels().find(item => item.providerId === providerId && item.modelId === candidateId);
+          const physicalCapacity = Math.max(matched?.contextWindow ?? 0, matched?.contextWindowMax ?? 0);
+          return claudeWireModelId(candidateId, physicalCapacity > 0 ? physicalCapacity : undefined);
+        }
+        const nativeInfo = findModel([...this.#models.values()], candidateId);
+        const matched = nativeInfo === undefined ? undefined : providerModel(nativeInfo, this.#projection);
         const estimatedWindow = claudeModelEstimate(candidateId.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0;
         const physicalCapacity = Math.max(matched?.contextWindow ?? 0, matched?.contextWindowMax ?? 0, estimatedWindow);
         return claudeWireModelId(candidateId, physicalCapacity > 0 ? physicalCapacity : undefined);
@@ -4616,6 +4630,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }
       return {
         query,
+        wireModel,
+        wireSubagentModel,
         subagentModel,
         nativeMemoryEnabled,
         managedEffortSnapshot,
@@ -4673,8 +4689,26 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       runtime.nativeTaskProjectionEnabled = runtime.runtimePolicy === "standard"
         && supportsNativeCliProfile(this.#lastCliVersion);
       runtime.steerEnabled = runtime.runtimePolicy === "standard" && supportsNativeCliProfile(this.#lastCliVersion);
-      if (runtime.managedRoute !== undefined && stringValue(envelope["model"]) !== runtime.managedRoute.model.modelId) throw managedRouteUnavailable(true);
-      runtime.modelId = stringValue(envelope["model"]) ?? runtime.modelId;
+      const observedModel = stringValue(envelope["model"]);
+      if (runtime.managedRoute !== undefined) {
+        const expectedManagedModel = observedModel === runtime.managedRoute.model.modelId
+          || (runtime.wireModelId !== undefined && observedModel === runtime.wireModelId);
+        if (!expectedManagedModel) throw managedRouteUnavailable(true);
+        runtime.modelId = runtime.managedRoute.model.modelId;
+      } else if (observedModel !== undefined) {
+        if (runtime.wireModelId !== undefined && observedModel === runtime.wireModelId && runtime.modelId !== undefined) {
+          // Retain the selected product model identity when the SDK echoes its [1m] wire spelling.
+        } else if (
+          runtime.wireModelId?.endsWith("[1m]")
+          && /\[1m\]$/iu.test(observedModel)
+          && findModel(runtime.initialization?.models ?? [], observedModel) === undefined
+          && findModel(runtime.initialization?.models ?? [], observedModel.replace(/\[1m\]$/iu, "")) !== undefined
+        ) {
+          runtime.modelId = observedModel.replace(/\[1m\]$/iu, "");
+        } else {
+          runtime.modelId = observedModel;
+        }
+      }
       if (runtime.managedRoute === undefined) runtime.effort = stringValue(envelope["effort"]) ?? runtime.effort;
       else if (runtime.effort !== undefined && envelope["effort"] !== undefined && runtime.pendingControl === undefined
         && envelope["effort"] !== managedNativeEffort(runtime.managedRoute.model, runtime.managedRoute.thinkingLevelMap, runtime.effort)) {
@@ -6073,8 +6107,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       const childPhysicalCapacity = Math.max(
         childCatalogModel?.contextWindow ?? 0,
         childCatalogModel?.contextWindowMax ?? 0,
-        child.grant.limits.contextWindow ?? 0,
-        claudeModelEstimate(child.grant.modelId.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0
+        child.grant.limits.contextWindow ?? 0
       );
       const childWireModel = claudeWireModelId(child.grant.modelId, childPhysicalCapacity > 0 ? childPhysicalCapacity : undefined);
       const childSubagentCatalog = runtime.subagentModel === undefined ? undefined
@@ -6083,8 +6116,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         runtime.subagentModel,
         Math.max(
           childSubagentCatalog?.contextWindow ?? 0,
-          childSubagentCatalog?.contextWindowMax ?? 0,
-          claudeModelEstimate(runtime.subagentModel.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0
+          childSubagentCatalog?.contextWindowMax ?? 0
         ) || undefined
       );
       void (
@@ -6186,7 +6218,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       child.query = query;
       await child.workspace?.verify(child.grant.cancellation.signal);
       await managedWorkspaceParent(runtime, child.parentRawTaskId)?.workspace?.verify(child.grant.cancellation.signal);
-      const consumption = this.#consumeManagedChild(runtime, child, cwd, permissionMode);
+      const consumption = this.#consumeManagedChild(runtime, child, cwd, permissionMode, childWireModel);
       await waitFor(gate.offer(prompt, () => undefined, child.grant.cancellation.signal, () => {
         if (!this.#isTurnCurrent(runtime, turn) || turn.managedAuthorityRevoked || child.stopping) {
           throw new Error("The delegated Query lost ownership before prompt consumption.");
@@ -6253,7 +6285,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     runtime: NativeRuntime,
     child: ManagedChildTask,
     expectedCwd: string,
-    expectedPermissionMode: ClaudeSdkPermissionMode
+    expectedPermissionMode: ClaudeSdkPermissionMode,
+    expectedWireModel: string
   ): Promise<ClaudeSdkManagedAgentResult> {
     const query = child.query;
     if (query === undefined) throw new Error("The delegated Query was not created.");
@@ -6286,7 +6319,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
           throw new Error("The delegated Query did not confirm its exact runtime identity.");
         }
         assertSessionTarget(stringValue(envelope["cwd"]), expectedCwd, runtime.remote);
-        if (stringValue(envelope["model"]) !== child.grant.modelId) {
+        const observedChildModel = stringValue(envelope["model"]);
+        if (observedChildModel !== child.grant.modelId && observedChildModel !== expectedWireModel) {
           throw new Error("The delegated Query initialized with a different model.");
         }
         const observedMode = stringValue(envelope["permissionMode"]);
@@ -9410,8 +9444,15 @@ function normalizeEffort(value: string | undefined): typeof EFFORT_LEVELS[number
     : undefined;
 }
 
-function findModel(models: readonly ClaudeSdkModelInfo[], modelId: string): ClaudeSdkModelInfo | undefined {
-  return models.find((model) => model.value === modelId || model.resolvedModel === modelId);
+function findModel(
+  models: readonly ClaudeSdkModelInfo[],
+  modelId: string,
+  wireModelId?: string
+): ClaudeSdkModelInfo | undefined {
+  return models.find((model) => model.value === modelId || model.resolvedModel === modelId)
+    ?? (wireModelId === undefined || wireModelId === modelId
+      ? undefined
+      : models.find((model) => model.value === wireModelId || model.resolvedModel === wireModelId));
 }
 
 function validateRemoteTarget(target: TargetDescriptor): asserts target is TargetDescriptor & {
@@ -9523,7 +9564,7 @@ function assertFastModeSupported(runtime: NativeRuntime): void {
   if (runtime.managedRoute !== undefined) throw managedRouteUnavailable();
   const model = runtime.modelId === undefined
     ? undefined
-    : findModel(runtime.initialization?.models ?? [], runtime.modelId);
+    : findModel(runtime.initialization?.models ?? [], runtime.modelId, runtime.wireModelId);
   if (model?.supportsFastMode === true) return;
   throw claudeCodeError("FAST_MODE_UNAVAILABLE", "The active model does not advertise Fast mode support.", "model", {
     recovery: "Select a model whose native catalog explicitly supports Fast mode."
@@ -9599,7 +9640,7 @@ function assertEffortSupported(runtime: NativeRuntime, effort: string): typeof E
   const nativeEffort = requiredNativeEffort(effort);
   const model = runtime.modelId === undefined
     ? undefined
-    : findModel(runtime.initialization?.models ?? [], runtime.modelId);
+    : findModel(runtime.initialization?.models ?? [], runtime.modelId, runtime.wireModelId);
   if (model?.supportsEffort === false
     || (model?.supportedEffortLevels !== undefined && !model.supportedEffortLevels.includes(nativeEffort))) {
     throw claudeCodeError("EFFORT_UNAVAILABLE", "The active model does not support the requested effort level.", "model", {
