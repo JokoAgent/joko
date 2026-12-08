@@ -4942,7 +4942,7 @@ export function useAppController(): AppController {
     archiveSession: (sessionId, archived, confirmation, projectId) => gateway().archiveSession(sessionId, archived, confirmation, projectId),
     openSideChat: (...args) => gateway().openSideChat(...args),
     readSideChatOperation: (...args) => gateway().readSideChatOperation!(...args),
-    getSessionWorktreeRemovalPreview: (sessionId, signal) => gateway().getSessionWorktreeRemovalPreview(sessionId, signal),
+    getSessionWorktreeRemovalPreview: async (sessionId, signal) => taskGateway().getSessionWorktreeRemovalPreview(sessionId, signal),
     moveSessionProject: (sessionId, projectId, catalogImport) => gateway().moveSessionProject(sessionId, projectId, catalogImport),
     acknowledgeSessionAttention: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionAttention(sessionId, throughCursor),
     acknowledgeSessionError: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionError(sessionId, throughCursor),

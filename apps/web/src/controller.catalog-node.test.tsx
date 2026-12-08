@@ -114,7 +114,9 @@ it("routes a saved automation link to its original node and fences actions from 
   await view.app()!.runSchedule("same-schedule", "original-operation");
   await expect(original.runSchedule("same-schedule", "stale-operation")).rejects.toThrow("original task connection");
   await expect(original.setScheduleEnabled("same-schedule", false)).rejects.toThrow("original task connection");
-  expect(view.actions).toEqual(["node-b:schedule:same-schedule:original-operation"]);
+  await view.app()!.getSessionWorktreeRemovalPreview("same-session");
+  await expect(original.getSessionWorktreeRemovalPreview("same-session")).rejects.toThrow("original task connection");
+  expect(view.actions).toEqual(["node-b:schedule:same-schedule:original-operation", "node-b:preview:same-session"]);
 
   const readsForLocal = () => view.auth.mock.calls.filter(([profile]) => profile.id === a.id).length;
   const priorReads = readsForLocal();
@@ -346,6 +348,7 @@ async function mount(connectFirst = true, showPrice = false, showEditor = false)
     setResourceEnabled: async (id: string) => { actions.push(`${value.serverId}:resource:${id}`); },
     setExtensionEnabled: async (id: string) => { actions.push(`${value.serverId}:extension:${id}`); },
     runSchedule: async (id: string, operationId: string) => { actions.push(`${value.serverId}:schedule:${id}:${operationId}`); },
+    getSessionWorktreeRemovalPreview: async (id: string) => { actions.push(`${value.serverId}:preview:${id}`); return { sessionId: id }; },
     listSkillMarketSources: async () => { actions.push(`${value.serverId}:market`); return { revision: 1n, sources: [] }; }
     } as unknown as OrchestratorGateway;
   });

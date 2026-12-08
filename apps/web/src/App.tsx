@@ -2348,21 +2348,18 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     archive = false
   ): Promise<WorktreeRemovalPreflightSummary | undefined> => {
     const ownerId = removalOwnerId;
-    if (ownerId === undefined) return undefined;
+    const current = (): boolean => authenticatedConnectionKey(controllerRef.current.state) === connectionOwner;
+    if (ownerId === undefined || !current()) return undefined;
     const requestGeneration = ++removalRequestGenerationRef.current;
     const preflight = archive ? await summarizeSessionArchivePreflights(
       sessions.map((session) => session.id),
-      (sessionId, signal) => controllerRef.current.getSessionWorktreeRemovalPreview(sessionId, signal)
+      controller.getSessionWorktreeRemovalPreview
     ) : await summarizeWorktreeRemovalPreflights(
       ownerId,
       sessions.map((session) => session.id),
-      (sessionId) => controllerRef.current.getSessionWorktreeRemovalPreview(sessionId)
+      controller.getSessionWorktreeRemovalPreview
     );
-    const currentState = controllerRef.current.state;
-    const currentOwnerId = !currentState.ready || currentState.connectionState !== "connected" || currentState.activeProfile === undefined
-      ? undefined
-      : JSON.stringify([currentState.activeProfile.serverId, currentState.activeProfile.id]);
-    if (removalRequestGenerationRef.current !== requestGeneration || currentOwnerId !== ownerId) return undefined;
+    if (removalRequestGenerationRef.current !== requestGeneration || !current()) return undefined;
     return preflight;
   };
   const prefetchRemoval = (session: SessionView): void => {
@@ -2371,7 +2368,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     prefetchWorktreeRemovalPreflight(
       ownerId,
       session.id,
-      (sessionId) => controllerRef.current.getSessionWorktreeRemovalPreview(sessionId)
+      controller.getSessionWorktreeRemovalPreview
     );
   };
   const archiveSessionsNow = async (
