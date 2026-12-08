@@ -189,6 +189,10 @@ export class MobilePartnerWatch {
     return this.#status;
   }
 
+  get #watchInstalled(): boolean {
+    return this.#status.supported && this.#status.paired && this.#status.watchAppInstalled;
+  }
+
   async mount(): Promise<void> {
     this.#subscriptions.push(
       this.native.addListener("reachability", status => this.#handleStatus(status)),
@@ -205,7 +209,7 @@ export class MobilePartnerWatch {
     });
     const initial = await this.native.activate().catch(() => this.#status);
     if (!this.#closed) {
-      this.#handleStatus(initial);
+      this.#status = initial;
       await this.refresh();
     }
   }
@@ -216,9 +220,18 @@ export class MobilePartnerWatch {
     const abort = new AbortController();
     this.#refreshAbort = abort;
 
+    const hasWatchState = this.#ownerKey !== undefined
+      || this.#watchOwnedCall
+      || this.#pendingStartRequestId !== undefined
+      || this.#partners.length > 0;
+    if (!this.#watchInstalled) {
+      if (hasWatchState) await this.#clearForDisconnect();
+      return;
+    }
+
     const port = this.resolvePort();
     if (!port) {
-      await this.#clearForDisconnect();
+      if (hasWatchState) await this.#clearForDisconnect();
       return;
     }
 
@@ -262,8 +275,19 @@ export class MobilePartnerWatch {
 
   #handleStatus(next: WatchVoiceStatus): void {
     if (this.#closed) return;
+    const wasInstalled = this.#watchInstalled;
     const wasReachable = this.#status.reachable;
     this.#status = next;
+    if (!this.#watchInstalled) {
+      if (wasInstalled || this.#watchOwnedCall || this.#ownerKey !== undefined || this.#partners.length > 0) {
+        void this.#clearForDisconnect();
+      }
+      return;
+    }
+    if (!wasInstalled) {
+      void this.refresh();
+      return;
+    }
     if (next.reachable) {
       this.#clearGraceTimer();
       if (!wasReachable) {

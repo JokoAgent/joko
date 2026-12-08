@@ -322,4 +322,47 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       vi.useRealTimers();
     }
   });
+
+  it("skips partner list RPCs when no Apple Watch app is paired and refreshes once paired", async () => {
+    const watchNative = createFakeWatchNative();
+    const unpaired: WatchVoiceStatus = {
+      supported: false,
+      paired: false,
+      watchAppInstalled: false,
+      reachable: false,
+      activationState: "notActivated",
+    };
+    vi.mocked(watchNative.binding.activate).mockResolvedValueOnce(unpaired);
+    const list = vi.fn(async () => [{ id: "p-1", name: "Nova", sessionId: "s-1", generation: 1n }] as VoicePartner[]);
+    const port: MobilePartnerVoiceTransport = {
+      ownerKey: "owner-unpaired",
+      profileId: "profile-1",
+      newId: () => "id-1",
+      assertCurrent: () => undefined,
+      list,
+      control: vi.fn(async () => create(ControlDesktopVoiceConversationResponseSchema, {})),
+    };
+    const voice = new MobilePartnerVoice(fakePhoneAudio());
+    const bridge = new MobilePartnerWatch(watchNative.binding, voice, () => port, () => true);
+    await bridge.mount();
+    await bridge.refresh();
+    expect(list).not.toHaveBeenCalled();
+    expect(watchNative.contexts).toEqual([]);
+
+    watchNative.emitStatus({
+      supported: true,
+      paired: true,
+      watchAppInstalled: true,
+      reachable: true,
+      activationState: "activated",
+    });
+    await vi.waitFor(() => {
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(watchNative.contexts.at(-1)).toMatchObject({
+        type: "roster_sync",
+        selectedPartnerId: "p-1",
+      });
+    });
+    bridge.dispose();
+  });
 });
