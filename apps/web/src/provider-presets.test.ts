@@ -25,6 +25,22 @@ it("offers Command Code through the selected Backend's native protocol with its 
   }
 });
 
+it("offers Step plans, regional M4 limits and the OpenRouter visual model on their declared Backends", () => {
+  const runtime = (id: string, backend = pi) => providerPresetRuntime(providerPresets.find(item => item.id === id)!, backend);
+  for (const [id, endpoint] of [["stepfun", "https://api.stepfun.com"], ["stepfun-plan-cn", "https://api.stepfun.com/step_plan"]] as const) {
+    expect(runtime(id, pi)).toMatchObject({ endpoint, compatibility: "anthropic",
+      models: [expect.objectContaining({ modelId: "step-5", contextWindowTokens: 1_000_000, maximumOutputTokens: 64_000 })] });
+    expect(runtime(id, claude)?.endpoint).toBe(endpoint);
+    expect(runtime(id, codex)).toBeUndefined();
+  }
+  const model = (id: string, modelId: string, backend = pi) => runtime(id, backend)?.models.find(row => row.modelId === modelId);
+  expect(model("minimax-cn", "MiniMax-M4")).toMatchObject({ defaultEffort: "max", maximumOutputTokens: 262_144, inputModalities: ["text", "image"] });
+  expect(model("minimax-global", "MiniMax-M4")?.maximumOutputTokens).not.toBe(262_144);
+  expect(model("minimax-cn", "MiniMax-M4", claude)?.maximumOutputTokens).not.toBe(262_144);
+  expect(model("openrouter", "z-ai/glm-5.4")).toMatchObject({ contextWindowTokens: 1_048_576, maximumOutputTokens: 131_072, inputModalities: ["text", "image"] });
+  expect(model("openrouter", "z-ai/glm-5.4", codex)).toBeUndefined();
+});
+
 it("offers published API-key directories with the selected protocol, explicit exclusions and native Pi values", () => {
   const runtime = (id: string, backend = pi) => providerPresetRuntime(providerPresets.find(item => item.id === id)!, backend);
   expect(runtime("meta")).toMatchObject({ endpoint: "https://api.meta.ai/v1", compatibility: "openaiResponses", keyless: false });

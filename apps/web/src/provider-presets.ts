@@ -8,6 +8,7 @@ type PresetBackend = "claude-code" | "codex" | "pi";
 
 interface PresetModelOptions {
   readonly supportsImageInput?: boolean;
+  readonly maxOutputTokens?: number;
   readonly reasoning?: boolean;
   readonly reasoningEfforts?: readonly string[];
   readonly piEffortAliases?: Readonly<Record<string, string>>;
@@ -22,7 +23,6 @@ interface PresetModel extends PresetModelOptions {
   readonly engines?: readonly string[];
   readonly defaultEnabled?: boolean;
   readonly contextWindow?: number;
-  readonly maxOutputTokens?: number;
   readonly maxOutput?: number;
   readonly engineOverrides?: Partial<Record<PresetBackend, PresetModelOptions>>;
 }
@@ -249,7 +249,7 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
   const preferred = kind === "pi" && declaration?.interfaces === undefined && api !== undefined
     ? interfaces.find(item => item.compatibility === api && (options.route === undefined || item.profile.baseUrl === options.route.baseUrl))?.profile
     : preferredPublicProviderInterface(interfaces.map(item => item.profile), endpoint, kind, model.id);
-  const maximumOutput = model.maxOutputTokens ?? model.maxOutput;
+  const maximumOutput = options.maxOutputTokens ?? model.maxOutput;
   const declared: PublicProviderModelDefaults = { ...declaration?.baseDefaults,
     ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
     ...(maximumOutput === undefined ? {} : { maxOutputTokens: maximumOutput }),

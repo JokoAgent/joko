@@ -13,6 +13,42 @@ import {
 import { mkdtemp } from "./test-paths.js";
 
 describe("managed Pi catalog", () => {
+  it("uses adaptive M4 effort on the selected official Messages route and caps only mainland output", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-m4-"));
+    const model = { id: "MiniMax-M4", maxTokens: 400_000, contextWindow: 1_000_000 };
+    const cn = { id: "cn", api: "anthropic-messages" as const, baseUrl: "https://api.minimaxi.com/anthropic/", keyless: true, models: [model] };
+    const global = { ...cn, id: "global", baseUrl: "https://api.minimax.io/anthropic", models: [{ ...model, reasoning: true,
+      thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: "high", xhigh: "xhigh", max: null } }] };
+    const result = await provisionManagedCatalog(home, [cn, global, { ...cn, id: "custom", requestPath: "/custom" },
+      { ...cn, id: "relay", baseUrl: "https://relay.example/anthropic" },
+      { ...cn, id: "override", models: [{ ...model, baseUrl: "https://api.minimaxi.com/other" }] },
+      { ...cn, id: "responses", api: "openai-responses" }]);
+    expect(result.models[0]).toMatchObject({ thinkingLevels: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "max", maxOutputTokens: 262_144 });
+    expect(result.models[1]).toMatchObject({ thinkingLevels: ["high", "xhigh"], defaultEffort: "high", maxOutputTokens: 400_000 });
+    const settings = JSON.parse(await readFile(join(home, "settings.json"), "utf8"));
+    expect(settings.modelThinkingLevels).toEqual({ "cn/MiniMax-M4": "max", "global/MiniMax-M4": "high" });
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    const { providers } = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
+    for (const id of ["custom", "relay", "override", "responses"]) {
+      expect(runtime.getModel(id, model.id)).toMatchObject({ maxTokens: 400_000 });
+      expect(providers[id].models[0].compat ?? {}).not.toHaveProperty("forceAdaptiveThinking");
+    }
+    for (const [provider, effort] of [["cn", "max"], ["global", "xhigh"]] as const) {
+      const requests: unknown[] = [];
+      await runtime.completeSimple(runtime.getModel(provider, model.id)!, { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { env: result.keylessEnvironment, reasoning: effort, fetch: async (input, init) => {
+          const request = new Request(input, init);
+          requests.push({ path: new URL(request.url).pathname, body: await request.json() });
+          return Response.json({ error: { message: "Captured request" } }, { status: 400 });
+        } });
+      expect(requests).toEqual([{ path: "/anthropic/v1/messages", body: expect.objectContaining({
+        thinking: expect.objectContaining({ type: "adaptive" }), output_config: { effort }
+      }) }]);
+    }
+  });
+
   it("provisions Responses chat and applies adaptive effort only on official StepFun Messages routes", async () => {
     const home = await mkdtemp(join(tmpdir(), "joko-pi-route-effort-"));
     const step = { id: "step-5", reasoning: true, thinkingLevelMap: { minimal: "minimal", low: "low", high: "high", xhigh: "xhigh" },

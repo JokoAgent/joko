@@ -340,6 +340,8 @@ export async function provisionManagedCatalog(
     defaultProjectTrust: "never",
     enableInstallTelemetry: false,
     enableAnalytics: false,
+    modelThinkingLevels: Object.fromEntries(coreModels.filter(model => model.defaultEffort !== undefined)
+      .map(model => [`${model.providerId}/${model.modelId}`, model.defaultEffort])),
     // Pi exposes only an absolute reserveTokens setting and does not provide an
     // RPC setter for it. A single absolute reserve cannot represent the same
     // percentage across model switches, so leave native threshold compaction at
@@ -634,6 +636,7 @@ function isLoopbackHostname(hostname: string): boolean {
 }
 
 export function piProviderModel(provider: PiManagedProvider, model: PiManagedModel, clientProtocol?: PiSupportedApi): ProviderModel {
+  if (clientProtocol === undefined) model = piMessagesModel(provider, model);
   const api = model.api ?? provider.api ?? "openai-completions";
   const pricing = model.cost !== undefined ? {
     source: "upstream" as const, currencyCode: "USD", cacheReadAvailable: true, cacheWriteAvailable: true
@@ -688,6 +691,7 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
 
 /** Keep Joko-only capability metadata out of Pi's models.json schema. */
 function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManagedModel): Record<string, unknown> {
+  model = piMessagesModel(provider, model);
   const {
     mode: _mode,
     supportsFastMode: _supportsFastMode,
@@ -732,6 +736,25 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
     contextWindow,
     maxTokens: piModelOutputTokenLimit(model.maxTokens, contextWindow)
   });
+}
+
+function piMessagesModel(provider: PiManagedProvider, model: PiManagedModel): PiManagedModel {
+  if (model.id !== "MiniMax-M4" || (model.api ?? provider.api) !== "anthropic-messages" || provider.requestPath !== undefined) return model;
+  const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
+  const mainland = endpoint === "https://api.minimaxi.com/anthropic";
+  if (!mainland && endpoint !== "https://api.minimax.io/anthropic") return model;
+  const levels = ["low", "medium", "high", "xhigh", "max"];
+  const selected = model.thinkingLevelMap === undefined ? levels
+    : supportedPiThinkingLevels(true, model.thinkingLevelMap).filter(level => levels.includes(level));
+  const available = selected.length ? selected : levels;
+  const preferred = model.defaultEffort ?? "max";
+  return {
+    ...model, reasoning: true,
+    defaultEffort: available.includes(preferred) ? preferred : available[0]!,
+    thinkingLevelMap: Object.fromEntries(PI_CANONICAL_THINKING_LEVELS.map(level => [level, available.includes(level) ? level : null])),
+    compat: { ...provider.compat, ...model.compat, forceAdaptiveThinking: true },
+    ...(mainland && model.maxTokens !== undefined ? { maxTokens: Math.min(model.maxTokens, 262_144) } : {})
+  };
 }
 
 function validateModelDiscoveryMetadata(model: PiManagedModel): void {

@@ -5092,7 +5092,9 @@ export class PiBackendAdapter implements
       || model["baseUrl"].replace(/\/+$/u, "") !== (configured.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "")
       || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projected;
     const declared = piProviderModel(provider, configured);
-    return declared.pricing === undefined ? projected : { ...projected, cost: declared.cost, pricing: declared.pricing };
+    return { ...projected,
+      ...(declared.defaultEffort !== undefined && projected.thinkingLevels.includes(declared.defaultEffort) ? { defaultEffort: declared.defaultEffort } : {}),
+      ...(declared.pricing === undefined ? {} : { cost: declared.cost, pricing: declared.pricing }) };
   }
 
   async #initializeSessionStore(): Promise<void> {
