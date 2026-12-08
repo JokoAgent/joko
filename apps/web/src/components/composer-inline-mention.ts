@@ -522,10 +522,10 @@ function flattenWorkspaceCatalog(
       result.push({
         id: `directory:${workspaceId ?? ""}:${path}`,
         kind: "directory",
-        name: entry.name.replace(/[\\/]+$/u, ""),
+        name: trimTrailingSeparators(entry.name),
         path: withDirectorySlash(path),
         meta: withDirectorySlash(path),
-        mention: directoryMention(path, entry.name.replace(/[\\/]+$/u, ""), workspaceId)
+        mention: directoryMention(path, trimTrailingSeparators(entry.name), workspaceId)
       });
       result.push(...flattenWorkspaceCatalog(entry.children ?? [], workspaceId, path));
       continue;
@@ -550,6 +550,12 @@ function flattenWorkspaceCatalog(
   return result;
 }
 
+function trimTrailingSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value.charCodeAt(end - 1) === 47 || value.charCodeAt(end - 1) === 92)) end -= 1;
+  return value.slice(0, end);
+}
+
 function scopedMentionCandidates(
   items: readonly ComposerMentionCatalogItem[],
   query: string
@@ -559,7 +565,7 @@ function scopedMentionCandidates(
   if (separator < 0) return items;
   const scope = normalized.slice(0, separator + 1).toLocaleLowerCase();
   return items.filter((item) => {
-    const path = normalizedPath(item.path).replace(/\/+$/u, "");
+    const path = trimTrailingSeparators(normalizedPath(item.path));
     if (!path.toLocaleLowerCase().startsWith(scope)) return false;
     const remainder = path.slice(scope.length);
     return remainder !== "" && !remainder.includes("/");

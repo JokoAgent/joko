@@ -379,7 +379,9 @@ function serviceBase(value: string, label: string): URL {
   if (url.protocol !== "https:" && !isLoopback(url.hostname)) {
     throw invalidInput(`DingTalk ${label} endpoint must use HTTPS.`);
   }
-  url.pathname = url.pathname.replace(/\/+$/u, "") || "/";
+  let pathEnd = url.pathname.length;
+  while (pathEnd > 0 && url.pathname.charCodeAt(pathEnd - 1) === 47) pathEnd -= 1;
+  url.pathname = url.pathname.slice(0, pathEnd) || "/";
   return url;
 }
 

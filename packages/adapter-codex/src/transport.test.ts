@@ -753,6 +753,30 @@ describe("StdioJsonRpcTransport", () => {
     }
   });
 
+  it("skips non-object JSON lines from app-server stdout without breaking subsequent requests", async () => {
+    let handlers!: JsonRpcRecordChannelHandlers, running = false;
+    const onNotification = vi.fn(), onRequest = vi.fn(), onExit = vi.fn();
+    const transport = new StdioJsonRpcTransport({ channelFactory: () => ({
+      get running() { return running; },
+      async start(value) { handlers = value; running = true; },
+      async write(bytes, admission) {
+        if (admission?.beforeWrite && !await admission.beforeWrite()) return;
+        if (admission?.finalBeforeWrite?.() === false) return;
+        const value = JSON.parse(bytes.toString("utf8")) as { id: number };
+        handlers.onData("null\n123\n[]\n\"status\"\n");
+        handlers.onData(`${JSON.stringify({ id: value.id, result: { ok: true } })}\n`);
+      },
+      async close() { running = false; }
+    }) });
+    try {
+      await transport.start({ onNotification, onRequest, onExit });
+      await expect(transport.request("echo", {})).resolves.toEqual({ ok: true });
+      expect(onNotification).not.toHaveBeenCalled();
+      expect(onRequest).not.toHaveBeenCalled();
+      expect(onExit).not.toHaveBeenCalled();
+    } finally { await transport.close(); }
+  });
+
   it("rejects invalid transport bounds before spawning a process", () => {
     expect(() => new StdioJsonRpcTransport({ tombstoneTtlMs: 0 })).toThrow(TypeError);
     expect(() => new StdioJsonRpcTransport({ shutdownTimeoutMs: Number.NaN })).toThrow(TypeError);

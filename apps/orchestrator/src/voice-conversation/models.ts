@@ -44,12 +44,18 @@ function apiBase(raw: string): URL {
   return url;
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(0, end);
+}
+
 /** Only the official API roots define the OpenAI speech endpoint. */
 export function openRouterSpeechBaseUrl(value: string): string | undefined {
   try {
     const url = new URL(value);
     if (url.origin === 'https://openrouter.ai' && !url.username && !url.password && !url.search && !url.hash
-      && ['/api', '/api/v1'].includes(url.pathname.replace(/\/+$/, ''))) return `${url.origin}/api/v1`;
+      && ['/api', '/api/v1'].includes(trimTrailingSlashes(url.pathname))) return `${url.origin}/api/v1`;
   } catch { /* An invalid or custom root does not establish a speech protocol. */ }
   return undefined;
 }
@@ -88,7 +94,7 @@ export class SpeechModelCatalog {
     const authorization = route.authorization ?? (route.headers['x-api-key'] ? 'Bearer ' + route.headers['x-api-key'] : undefined);
     if (!authorization) throw new Error('model_unavailable');
     const headers = realtimeHeaders(route.headers, authorization);
-    url.pathname = fixed === 'qwen-audio-realtime' ? '/api-ws/v1/realtime' : (url.pathname.replace(/\/+$/, '') || '/v1') + '/realtime';
+    url.pathname = fixed === 'qwen-audio-realtime' ? '/api-ws/v1/realtime' : (trimTrailingSlashes(url.pathname) || '/v1') + '/realtime';
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     if (fixed !== 'glm-realtime') url.searchParams.set('model', selection.modelId);
     return { connection: { url: url.href, headers, protocol: selection.protocol,
@@ -133,7 +139,7 @@ export class SpeechModelCatalog {
       if (this.routes.resolve({ backendId: route.backendId, providerId: route.providerId, modelId: route.modelId }, { purpose: 'audio_speech' })?.generationId !== route.generationId) throw new Error('connection_changed');
     };
     assertCurrent();
-    return { connection: { baseUrl: base.toString().replace(/\/+$/, ''), headers, protocol,
+    return { connection: { baseUrl: trimTrailingSlashes(base.toString()), headers, protocol,
       ...(speedRange === undefined ? {} : { speedRange }) }, generationId: route.generationId, assertCurrent };
   }
 }

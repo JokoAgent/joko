@@ -1951,7 +1951,10 @@ function nativeImportProjectKey(projectDirectory: string): string {
 }
 
 function nativeImportNormalizedPath(path: string): string {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const slashes = path.replaceAll("\\", "/");
+  let end = slashes.length;
+  while (end > 0 && slashes.charCodeAt(end - 1) === 47) end -= 1;
+  const normalized = slashes.slice(0, end);
   const comparable = /^[a-z]:\//iu.test(normalized) || normalized.startsWith("//")
     ? normalized.toLocaleLowerCase("en-US")
     : normalized;
@@ -1959,7 +1962,9 @@ function nativeImportNormalizedPath(path: string): string {
 }
 
 function nativeImportWorkspaceName(workspaceRoot: string): string {
-  const normalized = workspaceRoot.replace(/[\\/]+$/u, "");
+  let end = workspaceRoot.length;
+  while (end > 0 && (workspaceRoot.charCodeAt(end - 1) === 47 || workspaceRoot.charCodeAt(end - 1) === 92)) end -= 1;
+  const normalized = workspaceRoot.slice(0, end);
   return normalized.split(/[\\/]/u).at(-1) || workspaceRoot;
 }
 

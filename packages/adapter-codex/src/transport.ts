@@ -658,10 +658,7 @@ export class StdioJsonRpcTransport implements RpcTransport {
   }
 
   #acceptMessage(value: unknown, byteLength: number): boolean {
-    if (!isJsonObject(value)) {
-      this.#fail(new TransportFault("protocol_violation", "The Codex app-server emitted an invalid JSON-RPC envelope."));
-      return false;
-    }
+    if (!isJsonObject(value)) return true;
     const method = value["method"];
     const id = value["id"];
     if (typeof method === "string") {

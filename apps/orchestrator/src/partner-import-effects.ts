@@ -132,7 +132,12 @@ export async function createPartnerImportEffects(options: {
     ...(item.documents ?? []),
   ];
   const skillSlug = (item: ImportItem): string => {
-    const name = redact(item.view.name).toLowerCase().normalize("NFKC").replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 35);
+    const collapsed = redact(item.view.name).toLowerCase().normalize("NFKC").replace(/[^a-z0-9_-]+/g, "-");
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+    while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+    const name = collapsed.slice(start, end).slice(0, 35);
     return `${name || "import"}-${fingerprint(item.view.id).slice(0, 16)}`;
   };
   const publicRoutine = (input: Parameters<typeof parseRoutineInput>[0]) => {

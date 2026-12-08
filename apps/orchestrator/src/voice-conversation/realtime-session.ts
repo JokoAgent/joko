@@ -7,6 +7,8 @@ import type { RealtimeConnection } from "./models.js";
 import { GLM_REALTIME_MODEL, glmSessionUpdate } from "./realtime-protocol.js";
 import { handoffTaskFunction, RealtimeTaskHandoffs, type RealtimeHandoffEvent } from "./realtime-handoff.js";
 
+const NORMAL_CLOSE_TIMEOUT_MS = 1_000;
+
 export type RealtimeDial = (binding: RealtimeConnection, signal: AbortSignal, assertCurrent: () => void, handshakeStatus?: (status: number) => void) => Promise<WebSocket>;
 export function realtimeDial(resolveProxy?: (url: string, signal: AbortSignal) => Promise<string | undefined | null>): RealtimeDial {
   return async (binding, signal, assertCurrent, handshakeStatus) => {
@@ -55,6 +57,7 @@ function recoverableProviderError(error?: { type?: string; code?: string }): boo
 /** The authenticated call owns one current socket and two monotonic PCM streams. */
 export class RealtimeVoiceSession {
   readonly #lifetime = new AbortController();
+  #closed = false;
   #wire?: AbortController;
   #reconnecting = false;
   #standby = false;
@@ -114,7 +117,7 @@ export class RealtimeVoiceSession {
   }
 
   async open(mode: "conversation" | "preview" = "conversation"): Promise<void> {
-    if (this.#wire || this.#lifetime.signal.aborted || mode === "preview" && (this.#handoffs || this.recovery)) throw new Error("realtime_unavailable");
+    if (this.#closed || this.#wire || this.#lifetime.signal.aborted || mode === "preview" && (this.#handoffs || this.recovery)) throw new Error("realtime_unavailable");
     this.#preview = mode === "preview";
     try { await this.#connect(false); } catch (error) { this.close(); throw error; }
   }
@@ -128,12 +131,16 @@ export class RealtimeVoiceSession {
       const socket = await this.dial(this.binding, signal, this.assertCurrent, status => { httpStatus = status; });
       if (signal.aborted) { socket.close(); throw new Error("realtime_unavailable"); }
       this.#socket = socket;
-      signal.addEventListener("abort", () => { try { socket.close(); } catch { /* The connection already closed. */ } }, { once: true });
+      signal.addEventListener("abort", () => {
+        try {
+          if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+        } catch { /* The connection already closed. */ }
+      }, { once: true });
       await new Promise<void>((resolve, reject) => {
         const aborted = () => reject(new Error("realtime_unavailable"));
         signal.addEventListener("abort", aborted, { once: true });
         const disconnected = (recoverable: boolean) => {
-          if (signal.aborted || this.#wire !== wire) return;
+          if (this.#closed || signal.aborted || this.#wire !== wire) return;
           if (this.#previewDone && recoverable) { this.#socket = undefined; wire.abort(); return; }
           const wasReady = this.#ready;
           this.#ready = false; this.#socket = undefined; wire.abort();
@@ -147,7 +154,7 @@ export class RealtimeVoiceSession {
         let speed = this.binding.protocol === "openai-realtime" ? this.binding.speed ?? OPENAI_REALTIME_SPEED.default : undefined;
         const instructions = resume && this.recovery ? `${this.instructions}\n${this.recovery.context()}` : this.instructions;
         const configure = () => {
-          if (signal.aborted || this.#wire !== wire) return;
+          if (this.#closed || signal.aborted || this.#wire !== wire) return;
           try {
             if (this.binding.protocol === "glm-realtime") {
               this.#send(glmSessionUpdate(this.selectedVoice, this.#preview ? undefined : instructions, this.#handoffs !== undefined));
@@ -265,7 +272,7 @@ export class RealtimeVoiceSession {
   #send(message: Record<string, unknown>): void {
     this.assertCurrent();
     const socket = this.#socket;
-    if (this.#lifetime.signal.aborted || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
+    if (this.#closed || this.#lifetime.signal.aborted || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
     socket.send(JSON.stringify(this.binding.protocol === "glm-realtime" ? { ...message, client_timestamp: Date.now() } : message));
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
@@ -562,13 +569,41 @@ export class RealtimeVoiceSession {
         interruptThroughResponse: Math.max(through, this.#interruptThrough ?? 0) };
     }
   }
-  check(): void { this.assertCurrent(); if ((!this.#ready && !this.reconnecting && !this.#standby) || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
+  check(): void { this.assertCurrent(); if ((!this.#ready && !this.reconnecting && !this.#standby) || this.#closed || this.#lifetime.signal.aborted) throw new Error("realtime_unavailable"); }
   close(): void {
-    if (this.#lifetime.signal.aborted) return;
+    if (this.#closed || this.#lifetime.signal.aborted) return;
+    this.#closed = true;
+    const socket = this.#socket;
+    const wire = this.#wire;
+    this.#socket = undefined;
+    this.#wire = undefined;
+    this.#ready = false;
     this.#drafts.clear(); this.#captionInput = undefined;
-    this.#lifetime.abort(); this.#wire?.abort(); this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
+    this.#reconnecting = this.#standby = false; this.#pendingResults.clear();
     this.#wake?.(); this.#chunks = []; this.#bytes = 0; this.#lastRead = undefined;
     this.#handoffs?.clear(); this.#outputs.clear(); this.#deletedItems.clear(); this.#inputs.clear(); this.#responses.clear();
-    this.#cancelEvents.clear(); this.#socket?.close(); this.#socket = undefined;
+    this.#cancelEvents.clear();
+    const abortTransports = () => {
+      this.#lifetime.abort();
+      wire?.abort();
+    };
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      abortTransports();
+      try { socket?.close(); } catch { /* The connection already closed. */ }
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      socket.removeEventListener("close", finish);
+      abortTransports();
+    };
+    const timer = setTimeout(finish, NORMAL_CLOSE_TIMEOUT_MS);
+    timer.unref();
+    socket.addEventListener("close", finish, { once: true });
+    try {
+      socket.close(1000);
+    } catch {
+      finish();
+    }
   }
 }

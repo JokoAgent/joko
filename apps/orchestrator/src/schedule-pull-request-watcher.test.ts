@@ -1,0 +1,160 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { CodeHostProvider, CodeHostProviderResult } from "@joko/code-host";
+import { OperationalStore } from "@joko/store";
+import { SchedulePullRequestAuthorization, SchedulePullRequestWatcher } from "./schedule-pull-request-watcher.js";
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+function createFixture(responses: CodeHostProviderResult[]) {
+  const dir = mkdtempSync(join(tmpdir(), "joko-pr-watch-"));
+  const store = new OperationalStore(join(dir, "store.db"));
+  cleanups.push(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  store.upsertBackend({
+    id: "b1", adapterKind: "fixture", displayName: "B1", version: "1", instanceGeneration: 0,
+    health: "healthy", installationState: "installed", authenticationState: "not_required",
+    capabilities: new Map(), models: [], tools: [], diagnostics: []
+  });
+  store.upsertTarget({
+    id: "t1", backendId: "b1", displayName: "T1", workspaceRoot: dir, managed: false, trusted: true
+  });
+  store.createSession({
+    id: "s1", targetId: "t1", backendId: "b1",
+    binding: { opaqueRef: "ref", nativeSessionId: "nat", generation: 1 },
+    title: "PR task", state: "idle", fastMode: false, permissionMode: "ask", planMode: false,
+    archived: false, createdAt: 1, updatedAt: 1
+  });
+  const prUrl = "https://github.com/acme/repo/pull/42";
+  store.upsertSchedule({
+    id: "sched-pr",
+    name: "Watch PR",
+    kind: "manual",
+    timezone: "UTC",
+    enabled: true,
+    sessionMode: "bound",
+    sessionId: "s1",
+    targetId: "t1",
+    backendId: "b1",
+    prompt: { text: "Check PR" },
+    overlapPolicy: "skip",
+    misfirePolicy: "skip",
+    executionSnapshot: {
+      scheduler: {
+        format: 1,
+        silentWhenIdle: false,
+        notify: { desktop: false },
+        executionMode: "agent",
+        followPullRequest: { url: prUrl, change: "any" }
+      }
+    }
+  });
+
+  let index = 0;
+  let clock = 1_000_000;
+  const provider: CodeHostProvider = {
+    id: "github-fixture",
+    minimumTimeToLiveMs: 60_000,
+    supports: () => true,
+    getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)
+  };
+  const dispatch = vi.fn(async () => true);
+  const authority = new SchedulePullRequestAuthorization(
+    store,
+    { canFollowPullRequestInTask: () => true },
+    () => clock
+  );
+  const watcher = new SchedulePullRequestWatcher({
+    store,
+    authority,
+    providers: [provider],
+    now: () => clock,
+    ownsScheduler: () => true,
+    dispatch
+  });
+  return {
+    watcher,
+    provider,
+    dispatch,
+    async pollOnce() {
+      watcher.tick();
+      await vi.waitFor(() => {
+        expect((watcher as unknown as { running: boolean }).running).toBe(false);
+      });
+    },
+    advance(ms: number) { clock += ms; }
+  };
+}
+
+function prResult(overrides: Partial<CodeHostProviderResult>): CodeHostProviderResult {
+  return {
+    state: "open",
+    draft: false,
+    title: "PR 42",
+    headBranch: "feat/x",
+    checks: { total: 4, passed: 1, failed: 0, pending: 3, skipped: 0 },
+    activity: {
+      headSha: "abc123",
+      checks: ["a:pass", "b:pending", "c:pending", "d:pending"],
+      mergeState: "CLEAN"
+    },
+    ...overrides
+  };
+}
+
+describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
+  it("suppresses mid-flight pending CI ticks and triggers when CI completes or fails", async () => {
+    const f = createFixture([
+      // Baseline
+      prResult({ checks: { total: 4, passed: 1, failed: 0, pending: 3, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pass", "b:pending", "c:pending", "d:pending"] } }),
+      // Mid-flight tick: another check passed, still pending > 0 and failed unchanged -> suppress
+      prResult({ checks: { total: 4, passed: 2, failed: 0, pending: 2, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pass", "b:pass", "c:pending", "d:pending"] } }),
+      // Mid-flight failure: failed count increases -> trigger
+      prResult({ checks: { total: 4, passed: 2, failed: 1, pending: 1, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pass", "b:pass", "c:fail", "d:pending"] } }),
+      // Final completion: pending reaches 0 -> trigger
+      prResult({ checks: { total: 4, passed: 3, failed: 1, pending: 0, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pass", "b:pass", "c:fail", "d:pass"] } })
+    ]);
+
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(0);
+
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(0);
+
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it("suppresses checks and mergeability churn while a PR stays draft, then fires when marked ready", async () => {
+    const f = createFixture([
+      prResult({ draft: true, checks: { total: 2, passed: 0, failed: 0, pending: 2, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pending", "b:pending"], mergeState: "CLEAN" } }),
+      prResult({ draft: true, checks: { total: 2, passed: 0, failed: 2, pending: 0, skipped: 0 }, activity: { headSha: "abc", checks: ["a:fail", "b:fail"], mergeState: "DIRTY" } }),
+      prResult({ draft: false, checks: { total: 2, passed: 0, failed: 2, pending: 0, skipped: 0 }, activity: { headSha: "abc", checks: ["a:fail", "b:fail"], mergeState: "DIRTY" } })
+    ]);
+
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(0);
+
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(0);
+
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+  });
+});

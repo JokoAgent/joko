@@ -272,6 +272,97 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
     return native;
   }
 
+  function isGrok47ResponsesModel(
+    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string } | undefined
+  ): boolean {
+    if (!model || model.api !== "openai-responses") return false;
+    if (model.id !== "grok-4.7" && model.id !== "xai/grok-4.7" && model.id !== "grok-4.7-build-fast") return false;
+    return model.provider === "xai" || exactBaseUrl(model.baseUrl) === routes.xai.baseUrl;
+  }
+
+  function grokSmallPngNotice(base64Data: string): string | undefined {
+    const header = Buffer.from(base64Data.slice(0, 32), "base64");
+    if (header.length !== 24 || header.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452") return undefined;
+    const width = header.readUInt32BE(16);
+    const height = header.readUInt32BE(20);
+    if (!width || !height || width * height >= 512) return undefined;
+    return `[PNG omitted: ${width} × ${height} pixels, below the 512-pixel minimum for Grok 4.7.]`;
+  }
+
+  function sanitizeGrokImageContext<T>(
+    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string } | undefined,
+    context: T
+  ): T {
+    if (!isGrok47ResponsesModel(model) || context === null || typeof context !== "object" || Array.isArray(context)) return context;
+    const record = context as { readonly messages?: unknown };
+    if (!Array.isArray(record.messages)) return context;
+    let changed = false;
+    const messages = record.messages.map((message: unknown) => {
+      if (message === null || typeof message !== "object" || Array.isArray(message)) return message;
+      const item = message as { readonly role?: unknown; readonly content?: unknown };
+      if ((item.role !== "user" && item.role !== "toolResult") || !Array.isArray(item.content)) return message;
+      let replaced = false;
+      const content = item.content.map((block: unknown) => {
+        if (block === null || typeof block !== "object" || Array.isArray(block)) return block;
+        const part = block as { readonly type?: unknown; readonly mimeType?: unknown; readonly data?: unknown };
+        if (part.type !== "image" || part.mimeType !== "image/png" || typeof part.data !== "string") return block;
+        const notice = grokSmallPngNotice(part.data);
+        if (notice === undefined) return block;
+        replaced = true;
+        changed = true;
+        return { type: "text", text: notice };
+      });
+      return replaced ? { ...item, content } : message;
+    });
+    return changed ? ({ ...record, messages } as T) : context;
+  }
+
+  function sanitizeGrokResponsesInput(value: unknown): unknown {
+    if (!Array.isArray(value)) return value;
+    const prefix = "data:image/png;base64,";
+    const sanitizeBlock = (block: unknown): { readonly value: unknown; readonly replaced: boolean } => {
+      if (block === null || typeof block !== "object" || Array.isArray(block)) return { value: block, replaced: false };
+      const part = block as { readonly type?: unknown; readonly image_url?: unknown };
+      if (part.type !== "input_image" || typeof part.image_url !== "string"
+        || !part.image_url.toLowerCase().startsWith(prefix)) {
+        return { value: block, replaced: false };
+      }
+      const notice = grokSmallPngNotice(part.image_url.slice(prefix.length));
+      if (notice === undefined) return { value: block, replaced: false };
+      return { value: { type: "input_text", text: notice }, replaced: true };
+    };
+    let changed = false;
+    const next = value.map((item: unknown) => {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) return item;
+      const record = item as { readonly content?: unknown; readonly output?: unknown };
+      let itemChanged = false;
+      let nextContent = record.content;
+      if (Array.isArray(record.content)) {
+        const mapped = record.content.map(sanitizeBlock);
+        if (mapped.some((entry) => entry.replaced)) {
+          itemChanged = true;
+          nextContent = mapped.map((entry) => entry.value);
+        }
+      }
+      let nextOutput = record.output;
+      if (Array.isArray(record.output)) {
+        const mapped = record.output.map(sanitizeBlock);
+        if (mapped.some((entry) => entry.replaced)) {
+          itemChanged = true;
+          nextOutput = mapped.map((entry) => entry.value);
+        }
+      }
+      if (!itemChanged) return item;
+      changed = true;
+      return {
+        ...record,
+        ...(nextContent === record.content ? {} : { content: nextContent }),
+        ...(nextOutput === record.output ? {} : { output: nextOutput })
+      };
+    });
+    return changed ? next : value;
+  }
+
   function extendProvider(provider: NativeProvider, fastMode?: (model: NativeModel) => boolean): NativeProvider {
     if (routeFor(provider) === undefined) return provider;
     const extended = {
@@ -280,6 +371,17 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
         return projectModels(provider);
       }
     } as NativeProvider;
+    if (provider.id === "xai") {
+      return {
+        ...extended,
+        stream(model, context, options) {
+          return provider.stream(model, sanitizeGrokImageContext(model, context), options);
+        },
+        streamSimple(model, context, options) {
+          return provider.streamSimple(model, sanitizeGrokImageContext(model, context), options);
+        }
+      };
+    }
     if (provider.id !== "openai" && provider.id !== "openai-codex") return extended;
     return {
       ...extended,
@@ -452,6 +554,9 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
     } else {
       delete payload.service_tier;
     }
+    if (isGrok47ResponsesModel(model) && Array.isArray(payload.input)) {
+      payload.input = sanitizeGrokResponsesInput(payload.input);
+    }
     return normalizeResponsesPayload(model, payload);
   }
 
@@ -477,6 +582,7 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
     legacyAzureResponsesProvider,
     referenceCatalogMetadata,
     normalizeResponsesPayload,
-    prepareProviderPayload
+    prepareProviderPayload,
+    sanitizeGrokImageContext
   };
 }

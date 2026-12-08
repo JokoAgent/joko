@@ -21,7 +21,9 @@ export async function loadDashscopeVoices(
     return { voices: [], source: 'manual' };
   const voices = new Map(system.map((voice) => [voice.id, voice]));
   const seen = new Set<string>();
-  const url = new URL(`${baseUrl.replace(/\/+$/, '')}/services/audio/tts/customization`);
+  let baseEnd = baseUrl.length;
+  while (baseEnd > 0 && baseUrl.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  const url = new URL(`${baseUrl.slice(0, baseEnd)}/services/audio/tts/customization`);
   let truncated = false;
   let customVoicesUnavailable = false;
   let details = 0;

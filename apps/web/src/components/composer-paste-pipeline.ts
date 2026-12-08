@@ -69,7 +69,7 @@ export function segmentComposerPaste(
   const linked = segmentRouteLinks(text);
   let segments: readonly ComposerPasteSegment[] = linked ?? [{ kind: "text", text }];
   let transformed = linked !== null;
-  const workingDirectory = options.workingDirectory?.trim().replace(/[\\/]+$/u, "") ?? "";
+  const workingDirectory = trimTrailingPathSeparators(options.workingDirectory?.trim() ?? "");
   if (workingDirectory !== "" && textMayContainWorkingDirectory(text, workingDirectory)) {
     const expanded: ComposerPasteSegment[] = [];
     for (const segment of segments) {
@@ -111,24 +111,30 @@ export function parseComposerRouteReference(href: string): ComposerRouteReferenc
 export function trimComposerPathCandidate(raw: string): string {
   let value = raw;
   for (;;) {
-    const next = value
+    const stripped = value
       .replace(TRAILING_LINK_PUNCTUATION, "")
       .replace(/[)\]}]+$/u, "")
-      .replace(/(?::\d+){1,2}$/u, "")
-      .replace(/[\\/]+$/u, "");
+      .replace(/(?::\d+){1,2}$/u, "");
+    const next = trimTrailingPathSeparators(stripped);
     if (next === value) return value;
     value = next;
   }
 }
 
+function trimTrailingPathSeparators(value: string): string {
+  let end = value.length;
+  while (end > 0 && (value.charCodeAt(end - 1) === 47 || value.charCodeAt(end - 1) === 92)) end -= 1;
+  return value.slice(0, end);
+}
+
 export function composerPathRelativeToWorkingDirectory(candidate: string, workingDirectory: string): string {
-  const base = workingDirectory.replace(/[\\/]+$/u, "");
+  const base = trimTrailingPathSeparators(workingDirectory);
   return candidate.slice(base.length + 1).replace(/\\/gu, "/");
 }
 
 export function standaloneComposerWorkspacePath(text: string, workingDirectory: string): string | undefined {
-  const base = workingDirectory.trim().replace(/[\\/]+$/u, "");
-  const candidate = text.replace(/[\\/]+$/u, "");
+  const base = trimTrailingPathSeparators(workingDirectory.trim());
+  const candidate = trimTrailingPathSeparators(text);
   if (base === "" || !pathWithinWorkingDirectory(candidate, base)) return undefined;
   return composerPathRelativeToWorkingDirectory(candidate, base);
 }
@@ -270,7 +276,7 @@ function textMayContainWorkingDirectory(text: string, workingDirectory: string):
 function pathWithinWorkingDirectory(candidate: string, workingDirectory: string): boolean {
   const windows = /^[A-Za-z]:[\\/]/u.test(workingDirectory);
   const value = windows ? normalizeWindowsPath(candidate) : candidate;
-  const base = (windows ? normalizeWindowsPath(workingDirectory) : workingDirectory).replace(/[\\/]+$/u, "");
+  const base = trimTrailingPathSeparators(windows ? normalizeWindowsPath(workingDirectory) : workingDirectory);
   if (!value.startsWith(base)) return false;
   const separator = value[base.length];
   return separator === "/" || separator === "\\";

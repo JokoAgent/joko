@@ -77,10 +77,13 @@ export async function deliverShareMessageImage(
 }
 
 export function shareMessageImageFilename(sessionName: string, createdAt: number): string {
-  const slug = redactShareMessageText(singleLine(sessionName)).toLocaleLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 48) || "task";
+  const collapsed = redactShareMessageText(singleLine(sessionName)).toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "-");
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+  const slug = collapsed.slice(start, end).slice(0, 48) || "task";
   return `joko-${slug}-${safeIsoTimestamp(createdAt)}.png`;
 }
 

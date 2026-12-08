@@ -366,7 +366,12 @@ function publicationTone(job: SkillPublicationJobView): "success" | "warning" | 
 }
 
 function suggestedSlug(value: string): string {
-  return value.trim().toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/gu, "-").replace(/^-+|-+$/gu, "") || "skill";
+  const collapsed = value.trim().toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/gu, "-");
+  let start = 0;
+  let end = collapsed.length;
+  while (start < end && collapsed.charCodeAt(start) === 45) start += 1;
+  while (end > start && collapsed.charCodeAt(end - 1) === 45) end -= 1;
+  return collapsed.slice(start, end) || "skill";
 }
 
 function messageOf(cause: unknown, t: Translator): string {

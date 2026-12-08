@@ -33,6 +33,7 @@ interface Observation {
   readonly draft: boolean;
   readonly headSha?: string;
   readonly checks?: string;
+  readonly checkCounts?: string;
   readonly pipelineId?: string;
   readonly pipelineFinishedAt?: number;
   readonly pipelineStatus?: string;
@@ -234,10 +235,12 @@ export class SchedulePullRequestWatcher {
 
 function observe(result: CodeHostProviderResult): Observation {
   const activity = result.activity;
+  const counts = result.checks;
   return {
     state: result.state, draft: result.draft,
     ...(activity?.headSha === undefined ? {} : { headSha: activity.headSha }),
     ...(activity?.checks === undefined ? {} : { checks: JSON.stringify([...activity.checks].sort()) }),
+    ...(counts === undefined ? {} : { checkCounts: `${counts.total},${counts.failed},${counts.passed},${counts.pending},${counts.skipped}` }),
     ...(activity?.pipelineId === undefined ? {} : { pipelineId: activity.pipelineId }),
     ...(activity?.pipelineFinishedAt === undefined ? {} : { pipelineFinishedAt: activity.pipelineFinishedAt }),
     ...(activity?.pipelineStatus === undefined ? {} : { pipelineStatus: activity.pipelineStatus }),
@@ -249,12 +252,43 @@ function observe(result: CodeHostProviderResult): Observation {
   };
 }
 
+function parseCheckCounts(value: string | undefined): readonly [number, number, number, number, number] | undefined {
+  if (!value) return undefined;
+  const parts = value.split(",").map(Number);
+  if (parts.length !== 5 || parts.some((entry) => !Number.isFinite(entry))) return undefined;
+  return parts as unknown as readonly [number, number, number, number, number];
+}
+
+function isNonActionableCiProgress(previousCounts: string | undefined, currentCounts: string | undefined): boolean {
+  const prev = parseCheckCounts(previousCounts);
+  const next = parseCheckCounts(currentCounts);
+  if (prev === undefined || next === undefined) return false;
+  const [, oldFailed, , oldPending] = prev;
+  const [, failed, , pending] = next;
+  return failed === oldFailed && oldPending >= 0 && pending > 0;
+}
+
 function matchesChange(rule: SchedulePullRequestRule, previous: Observation, current: Observation): boolean {
   const changed = (key: keyof Observation) => previous[key] !== undefined && current[key] !== undefined && previous[key] !== current[key];
-  const checksChanged = (["checks", "pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
+  const pipelineChanged = (["pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
     .some(key => current[key] !== undefined && previous[key] !== current[key]);
+  const rawChecksChanged = current.checks !== undefined && previous.checks !== current.checks;
+  const checksChanged = rawChecksChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
   const review = reviewDecisionChanged || changed("threads") || changed("comments") || changed("reviewComments");
+  const onlyChecksOrMergeabilityChanged =
+    !changed("state")
+    && !changed("draft")
+    && !changed("headSha")
+    && !review
+    && !pipelineChanged;
+  if (previous.draft && current.draft && onlyChecksOrMergeabilityChanged) return false;
+  if (onlyChecksOrMergeabilityChanged
+    && !changed("mergeState")
+    && rawChecksChanged
+    && isNonActionableCiProgress(previous.checkCounts, current.checkCounts)) {
+    return false;
+  }
   switch (rule.change) {
     case "merged": return previous.state !== "merged" && current.state === "merged";
     case "review": return review;

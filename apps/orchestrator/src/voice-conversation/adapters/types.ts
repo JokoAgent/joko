@@ -13,6 +13,7 @@ export type SpeechRequest = { url: URL; body: string; headers?: Record<string, s
  * A request can instead name a complete encoded speech response. */
 export type SpeechAdapter = {
   contentTypes: readonly string[];
+  declaredSampleRate?(contentType: string): number | undefined;
   request(prefix: string, input: SpeechInput): SpeechRequest;
   pcm(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array>;
 };

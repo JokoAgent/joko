@@ -172,6 +172,20 @@ describe('speech transport', () => {
     await expect(speech.read('one')).rejects.toThrow('owner changed');
     speech.cancel();
   });
+
+  it.each([
+    ['audio/pcm; rate=16000', 16_000],
+    ['audio/pcm; sample_rate=32000', 32_000],
+    ['audio/x-pcm; sample-rate="8000"', 8_000],
+    ['audio/pcm; rate=999999', 24_000],
+  ])('propagates the declared OpenAI-compatible PCM sample rate for %s', async (contentType, expectedRate) => {
+    const { speech } = make(
+      vi.fn(async () => new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': contentType } })),
+    );
+    expect(await speech.start(input)).toEqual({ sampleRate: expectedRate });
+    expect(speech.pcmSampleRate).toBe(expectedRate);
+    speech.cancel();
+  });
 });
 
 function nativeSession(

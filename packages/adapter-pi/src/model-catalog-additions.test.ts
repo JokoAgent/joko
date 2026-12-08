@@ -373,6 +373,49 @@ describe("Pi model catalog additions", () => {
     expect(errors[1]).toBe(errors[0]);
     expect(requests).toHaveLength(2);
   });
+
+  it("replaces sub-512-pixel PNG images with a text notice for Grok 4.7 while keeping larger PNGs and other models intact", () => {
+    const additions = createPiModelCatalogAdditions();
+    const makePngBase64 = (width: number, height: number): string => {
+      const buf = Buffer.alloc(24);
+      Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").copy(buf, 0);
+      buf.writeUInt32BE(width, 16);
+      buf.writeUInt32BE(height, 20);
+      return buf.toString("base64");
+    };
+    const tinyPng = makePngBase64(16, 16);
+    const okPng = makePngBase64(32, 32);
+    const grok = { id: "grok-4.7", api: "openai-responses", provider: "xai", baseUrl: "https://api.x.ai/v1" };
+    const other = { id: "gpt-5.4", api: "openai-responses", provider: "openai", baseUrl: "https://api.openai.com/v1" };
+    const context = {
+      messages: [
+        { role: "user", content: [{ type: "image", mimeType: "image/png", data: tinyPng }, { type: "image", mimeType: "image/png", data: okPng }] },
+        { role: "toolResult", content: [{ type: "image", mimeType: "image/png", data: tinyPng }] }
+      ]
+    };
+    const sanitized = additions.sanitizeGrokImageContext(grok, context) as { messages: Array<{ content: unknown[] }> };
+    expect(sanitized.messages[0]!.content[0]).toEqual({
+      type: "text",
+      text: "[PNG omitted: 16 × 16 pixels, below the 512-pixel minimum for Grok 4.7.]"
+    });
+    expect(sanitized.messages[0]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: okPng });
+    expect(sanitized.messages[1]!.content[0]).toEqual({
+      type: "text",
+      text: "[PNG omitted: 16 × 16 pixels, below the 512-pixel minimum for Grok 4.7.]"
+    });
+    expect(additions.sanitizeGrokImageContext(other, context)).toBe(context);
+
+    const payload = additions.prepareProviderPayload(grok, {
+      input: [
+        { role: "user", content: [{ type: "input_image", image_url: `data:image/png;base64,${tinyPng}` }, { type: "input_image", image_url: `data:image/png;base64,${okPng}` }] }
+      ]
+    }, false) as { input: Array<{ content: unknown[] }> };
+    expect(payload.input[0]!.content[0]).toEqual({
+      type: "input_text",
+      text: "[PNG omitted: 16 × 16 pixels, below the 512-pixel minimum for Grok 4.7.]"
+    });
+    expect(payload.input[0]!.content[1]).toEqual({ type: "input_image", image_url: `data:image/png;base64,${okPng}` });
+  });
 });
 
 function testSubscriptionToken(): string {

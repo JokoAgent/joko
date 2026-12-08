@@ -5088,8 +5088,14 @@ export class PiBackendAdapter implements
     const maximum = configured?.contextWindowMax
       ?? options.nativeModels?.find(candidate => candidate.providerId === model.provider && candidate.modelId === model.id)?.contextWindowMax;
     const projected = modelFromRpc(model, levels, supportsFastMode, maximum, configured === undefined);
+    const stripTrailingSlash = (value: string | undefined): string | undefined => {
+      if (value === undefined) return undefined;
+      let end = value.length;
+      while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+      return value.slice(0, end);
+    };
     if (provider === undefined || configured === undefined || typeof model["baseUrl"] !== "string"
-      || model["baseUrl"].replace(/\/+$/u, "") !== (configured.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "")
+      || stripTrailingSlash(model["baseUrl"]) !== stripTrailingSlash(configured.baseUrl ?? provider.baseUrl)
       || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projected;
     const declared = piProviderModel(provider, configured);
     return { ...projected,

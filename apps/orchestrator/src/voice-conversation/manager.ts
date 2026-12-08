@@ -313,7 +313,7 @@ export class DesktopVoiceConversationManager {
           const result = await call.speech.read(speechId); call.assertCurrent();
           if (call.speechId !== speechId) throw unavailable();
           const response = create(contract.ControlDesktopVoiceConversationResponseSchema, { speechDone: result.done,
-            ...(result.encodedSpeech === undefined ? { pcm: new Uint8Array(result.pcm), sampleRate: 24_000 } : {
+            ...(result.encodedSpeech === undefined ? { pcm: new Uint8Array(result.pcm), sampleRate: call.speech.pcmSampleRate } : {
               speechEncoding: contract.DesktopSpeechEncoding.MP3, encodedSpeech: new Uint8Array(result.encodedSpeech)
             }) });
           // Only the latest reply is retained for an exact read retry.

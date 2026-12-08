@@ -15,8 +15,13 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
   if (catalog === undefined) return model;
   const declaration = publicProviderModel(catalog, model.id);
   if (declaration === undefined || declaration.status === "retired") return model;
+  const stripTrailingSlash = (value: string): string => {
+    let end = value.length;
+    while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
+    return value.slice(0, end);
+  };
   const profile = publicProviderInterfaces(catalog, endpoint, model.id).find(item => item.api === api
-    && item.baseUrl.replace(/\/+$/u, "") === endpoint.replace(/\/+$/u, ""));
+    && stripTrailingSlash(item.baseUrl) === stripTrailingSlash(endpoint));
   const defaults = { ...declaration.baseDefaults, ...declaration.defaults, ...declaration.perBackend?.[backend], ...profile?.defaults };
   const nativeApi = publicModelNativeApi(catalog, model.id, live.mode ?? defaults.mode);
   const efforts = live.efforts ?? defaults.efforts;

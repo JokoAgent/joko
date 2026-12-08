@@ -166,6 +166,32 @@ describe("Orchestrator Web content security policy", () => {
     } finally { controller.abort(); await server.close(); }
   });
 
+  it("normalizes JSON null arguments to an empty object on the internal MCP bridge", async () => {
+    const executeBridgeCall = vi.fn(async () => ({ content: [{ type: "text", text: "ok" }], isError: false }));
+    const application = { mcpRouter: { executeBridgeCall } } as unknown as OrchestratorApplication;
+    const server = await createInternalServer(application);
+    try {
+      const response = await server.inject({
+        method: "POST",
+        url: "/internal/mcp",
+        headers: { "content-type": "application/json", "x-joko-pi-generation": "1" },
+        payload: { requestId: "null-args", generation: 1, sessionId: "session", targetId: "target", serverId: "server", toolName: "list", arguments: null }
+      });
+      expect(response.statusCode).toBe(200);
+      expect(executeBridgeCall).toHaveBeenCalledWith(expect.objectContaining({
+        requestId: "null-args",
+        arguments: {}
+      }));
+      const invalid = await server.inject({
+        method: "POST",
+        url: "/internal/mcp",
+        headers: { "content-type": "application/json", "x-joko-pi-generation": "1" },
+        payload: { requestId: "array-args", generation: 1, sessionId: "session", targetId: "target", serverId: "server", toolName: "list", arguments: [] }
+      });
+      expect(invalid.statusCode).toBe(400);
+    } finally { await server.close(); }
+  });
+
   it("permits the bundled fonts, authenticated media URLs, and self-hosted diagram runtime", () => {
     expect(ORCHESTRATOR_WEB_CONTENT_SECURITY_POLICY).toContain("font-src 'self' data:");
     expect(ORCHESTRATOR_WEB_CONTENT_SECURITY_POLICY).toContain("media-src 'self' blob: data:");

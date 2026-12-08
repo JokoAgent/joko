@@ -32,6 +32,7 @@ export class SpeechSynthesisSession {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private requestId: string | null = null;
   private totalBytes = 0;
+  private sampleRate = 24_000;
   private reading = false;
   private encoded = false;
   private encodedRemainder: Uint8Array | undefined;
@@ -39,6 +40,10 @@ export class SpeechSynthesisSession {
     stage: SpeechDiagnostic['stage'],
     details?: Pick<SpeechDiagnostic, 'httpStatus' | 'code'>,
   ) => void;
+
+  get pcmSampleRate(): number {
+    return this.sampleRate;
+  }
 
   constructor(
     private readonly deps: {
@@ -64,6 +69,7 @@ export class SpeechSynthesisSession {
     const requests = texts.map((text) => speechRequest(connection, { ...input, text }));
     const encoded = requests[0]?.encoding === 'mp3';
     this.encoded = encoded;
+    this.sampleRate = 24_000;
     const adapter = speechAdapter(connection.protocol);
     const controller = new AbortController();
     this.controller = controller;
@@ -102,13 +108,18 @@ export class SpeechSynthesisSession {
         if (epoch !== this.epoch || controller.signal.aborted) throw new SpeechError('cancelled');
         this.diagnostic?.('headers', { httpStatus: response.status });
         if (!response.ok || !response.body) throw new SpeechError('request');
-        const contentType = response.headers
-          .get('content-type')
-          ?.split(';')[0]
+        const rawContentType = response.headers.get('content-type') ?? '';
+        const contentType = rawContentType
+          .split(';')[0]
           ?.trim()
           .toLowerCase();
         if (encoded ? contentType !== 'audio/mpeg' : !contentType || !adapter.contentTypes.includes(contentType))
           throw new SpeechError('format');
+        if (!encoded) {
+          const declaredRate = adapter.declaredSampleRate?.(rawContentType) ?? 24_000;
+          if (index === 0) this.sampleRate = declaredRate;
+          else if (declaredRate !== this.sampleRate) throw new SpeechError('format');
+        }
         if (encoded && Number(response.headers.get('content-length')) > MAXIMUM_ENCODED_SPEECH_BYTES) {
           throw new SpeechError('format');
         }
@@ -138,7 +149,7 @@ export class SpeechSynthesisSession {
       this.reader = sequentialSpeech(first, requests.length, open, encoded, () => {
         if (epoch === this.epoch) this.diagnostic?.('error', { code: 'read_timeout' });
       }).getReader();
-      return encoded ? { encoding: 'mp3' } : { sampleRate: 24_000 };
+      return encoded ? { encoding: 'mp3' } : { sampleRate: this.sampleRate };
     } catch (error) {
       if (epoch === this.epoch) {
         // Timeouts already identify their phase in diagnostics.
@@ -173,7 +184,7 @@ export class SpeechSynthesisSession {
       const first = this.totalBytes === 0 && value.byteLength > 0;
       this.totalBytes += value.byteLength;
       const tooLarge = this.encoded ? this.totalBytes > MAXIMUM_ENCODED_SPEECH_BYTES
-        : value.byteLength > MAXIMUM_SPEECH_CHUNK_BYTES || this.totalBytes > 24_000 * 2 * 600;
+        : value.byteLength > MAXIMUM_SPEECH_CHUNK_BYTES || this.totalBytes > this.sampleRate * 2 * 600;
       if (tooLarge) {
         throw new SpeechError('format');
       }

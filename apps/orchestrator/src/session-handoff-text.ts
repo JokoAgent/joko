@@ -234,12 +234,21 @@ function toolResultText(content: unknown): string {
   } catch { return '(result could not be summarized)'; }
 }
 
-function splitTurns(messages: HandoffSourceMessage[], includeToolResults = false): Turn[] {
+function formatHistoricalImageMentions(text: string, opts: BuildHandoffOptions): string {
+  if (!opts.toLabel.toLowerCase().includes('claude')
+    || !/(^|\s)@(?="[^"\r\n]+\.(?:png|jpe?g|gif|webp)"|[^\s"]+\.(?:png|jpe?g|gif|webp)(?=\s|$))/iu.test(text)) {
+    return text;
+  }
+  return 'Original text (JSON string): ' + JSON.stringify(text).replace(/@/gu, '\\u0040');
+}
+
+function splitTurns(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): Turn[] {
+  const includeToolResults = opts.includeToolResults === true;
   const turns: Turn[] = [];
   let current: Turn | null = null;
   for (const msg of messages) {
     if (msg.role === 'user') {
-      const text = extractPlainText(msg.content);
+      const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
       current = { userText: text, detailLines: [], lastAssistantText: '' };
       turns.push(current);
       continue;
@@ -250,7 +259,7 @@ function splitTurns(messages: HandoffSourceMessage[], includeToolResults = false
     }
     switch (msg.role) {
       case 'assistant': {
-        const text = extractPlainText(msg.content);
+        const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
         if (text) {
           current.detailLines.push(`[Assistant]\n${truncate(text, RECENT_TEXT_CAP)}`);
           current.lastAssistantText = text;
@@ -262,7 +271,7 @@ function splitTurns(messages: HandoffSourceMessage[], includeToolResults = false
         const name = typeof c.toolName === 'string' ? c.toolName : '(unknown)';
         let inputDigest = '';
         try {
-          inputDigest = c.input === undefined ? '' : JSON.stringify(c.input);
+          inputDigest = c.input === undefined ? '' : formatHistoricalImageMentions(JSON.stringify(c.input), opts);
         } catch {
           inputDigest = '';
         }
@@ -275,8 +284,11 @@ function splitTurns(messages: HandoffSourceMessage[], includeToolResults = false
         const c = msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)
           ? msg.content as Record<string, unknown> : undefined;
         const id = toolUseIdOf(msg, c);
-        const text = toolResultText(c?.fullText ?? c?.output ?? c?.content ?? msg.content)
-          .replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, '[image omitted]');
+        const text = formatHistoricalImageMentions(
+          toolResultText(c?.fullText ?? c?.output ?? c?.content ?? msg.content)
+            .replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, '[image omitted]'),
+          opts
+        );
         const status = c?.isError === true ? 'failed' : 'recorded; verify outcome from result';
         current.detailLines.push(`[Tool result${id ? ` id=${id}` : ''}; ${status}]\n${truncate(text || '(no text result retained)', 1000)}`);
         break;
@@ -320,7 +332,7 @@ export function buildSessionHandoffText(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
 ): string {
-  const turns = splitTurns(messages, opts.includeToolResults);
+  const turns = splitTurns(messages, opts);
   for (let recentCount = RECENT_TURNS; recentCount >= 1; recentCount--) {
     const text = assembleHandoffText(turns, messages, opts, recentCount);
     if (text.length <= HANDOFF_HARD_CAP || recentCount === 1) {
@@ -381,17 +393,18 @@ function assembleHandoffText(
     const lines: string[] = [];
     if (work.changedFiles.length > 0) {
       lines.push('Files changed:');
-      for (const f of work.changedFiles) lines.push(`- ${f}`);
+      for (const f of work.changedFiles) lines.push(`- ${formatHistoricalImageMentions(f, opts)}`);
     }
     if (work.commands.length > 0) {
       lines.push('Commands (most recent):');
       for (const cmd of work.commands) {
-        lines.push(cmd.outcome ? `- ${cmd.command} → ${cmd.outcome}` : `- ${cmd.command}`);
+        const command = formatHistoricalImageMentions(cmd.command, opts);
+        lines.push(cmd.outcome ? `- ${command} → ${cmd.outcome}` : `- ${command}`);
       }
     }
     if (work.failedPaths.length > 0) {
       lines.push('Failed attempts:');
-      for (const path of work.failedPaths) lines.push(`- ${path}`);
+      for (const path of work.failedPaths) lines.push(`- ${formatHistoricalImageMentions(path, opts)}`);
     }
     sections.push(`== Work ledger (auto-extracted) ==\n${lines.join('\n')}`);
   }

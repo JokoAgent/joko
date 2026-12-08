@@ -41,7 +41,9 @@ export function speechRequest(connection: SpeechConnection, input: SpeechInput):
     throw new SpeechError('unavailable');
   if (!isSpeechSpeedSupported(input.modelId, connection.protocol, input.speed, connection.speedRange))
     throw new SpeechError('unavailable');
-  return speechAdapter(connection.protocol).request(connection.baseUrl.replace(/\/+$/, ''), input);
+  let baseEnd = connection.baseUrl.length;
+  while (baseEnd > 0 && connection.baseUrl.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+  return speechAdapter(connection.protocol).request(connection.baseUrl.slice(0, baseEnd), input);
 }
 
 /** Preserve every character, prefer a sentence/word boundary, and never cut a

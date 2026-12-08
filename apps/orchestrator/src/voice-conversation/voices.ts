@@ -88,7 +88,9 @@ export async function loadSpeechVoices(
     return json;
   };
   try {
-    const base = connection.baseUrl.replace(/\/+$/, '');
+    let baseEnd = connection.baseUrl.length;
+    while (baseEnd > 0 && connection.baseUrl.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+    const base = connection.baseUrl.slice(0, baseEnd);
     if (connection.protocol === 'dashscope-tts')
       return await loadDashscopeVoices(modelId, base, request, assertCurrent);
     if (connection.protocol === 'minimax') {

@@ -466,7 +466,7 @@ export async function createInternalServer(application: OrchestratorApplication,
         typeof targetId !== "string" || targetId === "" ||
         typeof serverId !== "string" || serverId === "" ||
         typeof toolName !== "string" || toolName === "" ||
-        (argumentsValue !== undefined && !isRecord(argumentsValue)) ||
+        (argumentsValue !== undefined && argumentsValue !== null && !isRecord(argumentsValue)) ||
         (partnerLearningProof !== undefined && (typeof partnerLearningProof !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(partnerLearningProof))) ||
         (nativeRootProof !== undefined && (typeof nativeRootProof !== "string" || !/^[A-Za-z0-9_-]{43}$/u.test(nativeRootProof))) ||
         typeof headerGeneration !== "string" || Number(headerGeneration) !== generation
@@ -489,7 +489,7 @@ export async function createInternalServer(application: OrchestratorApplication,
           signal: cancellation.signal,
           ...(partnerLearningProof === undefined ? {} : { partnerLearningProof: partnerLearningProof as string }),
           ...(nativeRootProof === undefined ? {} : { nativeRootProof: nativeRootProof as string }),
-          ...(argumentsValue === undefined ? {} : { arguments: argumentsValue })
+          ...(argumentsValue === undefined ? {} : { arguments: isRecord(argumentsValue) ? argumentsValue : {} })
         });
         return result;
       } catch {
