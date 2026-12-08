@@ -12494,7 +12494,7 @@ describe("SessionHost", () => {
     });
   });
 
-  it("runs a monthly script in a short month and keeps the next configured date after coordinator restart", async () => {
+  it("runs the persisted monthly occurrence once after a short restart gap and keeps the next configured date", async () => {
     const fixture = await createFixture();
     let now = Date.UTC(2027, 0, 31, 9);
     const schedule = seedScriptSchedule(fixture, "monthly-script", {
@@ -12508,7 +12508,8 @@ describe("SessionHost", () => {
       expect(fixture.store.listScheduleRuns(schedule.id)).toMatchObject([{ status: "success", firedAt: now }]);
       expect(fixture.store.getSchedule(schedule.id).nextRunAt).toBe(Date.UTC(2027, 1, 28, 9));
     } finally { first.stop(); }
-    now = Date.UTC(2027, 1, 28, 9);
+    const februarySlot = Date.UTC(2027, 1, 28, 9);
+    now = februarySlot + 2 * 60_000;
     const restarted = new ScheduleCoordinator(fixture.store, fixture.host, { now: () => now, executeScript });
     try {
       await restarted.tick();
@@ -12516,8 +12517,9 @@ describe("SessionHost", () => {
       expect(executeScript).toHaveBeenCalledTimes(2);
       expect(fixture.store.listScheduleRuns(schedule.id)).toHaveLength(2);
       expect(fixture.store.listScheduleRuns(schedule.id).every(run => run.status === "success")).toBe(true);
+      expect(fixture.store.listScheduleRuns(schedule.id).filter(run => run.firedAt === februarySlot)).toHaveLength(1);
       expect(fixture.store.getSchedule(schedule.id)).toMatchObject({
-        expression: "0 9 31 * *", lastRunAt: now, nextRunAt: Date.UTC(2027, 2, 31, 9)
+        expression: "0 9 31 * *", lastRunAt: februarySlot, nextRunAt: Date.UTC(2027, 2, 31, 9)
       });
     } finally { restarted.stop(); }
   });
