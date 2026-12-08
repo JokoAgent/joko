@@ -103,6 +103,7 @@ it("discovers Token Rhythm models on the selected Backend and limits coding-plan
   }
   const gemini = providerPresetRuntime(providerPresets.find(preset => preset.id === "google-gemini-api")!, pi)!;
   expect(gemini.models.find(model => model.modelId === "gemini-4-neon")).toMatchObject({ contextWindowTokens: 1_048_576, maximumOutputTokens: 65_536 });
+  expect(gemini.models.find(model => model.modelId === "gemini-4-argon")?.defaultVisible).toBe(false);
   expect(gemini.models.find(model => model.modelId === "gemini-3.5-flash")?.defaultVisible).toBe(false);
 });
 
