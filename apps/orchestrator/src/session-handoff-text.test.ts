@@ -4,9 +4,10 @@ import { buildSessionHandoffText } from "./session-handoff-text.js";
 describe("buildSessionHandoffText historical image mentions", () => {
   it("escapes historical @image mentions in replay and work ledger when handing off to Claude Code", () => {
     const messages = [
-      { role: "user" as const, content: "Inspect @mockup.png and @\"screens/hero shot.webp\"" },
+      { role: "user" as const, createdAt: 1, content: "Inspect @mockup.png and @\"screens/hero shot.webp\"" },
       {
         role: "tool_use" as const,
+        createdAt: 2,
         content: {
           toolName: "Bash",
           input: { command: "cp @mockup.png out.png" }
@@ -14,6 +15,7 @@ describe("buildSessionHandoffText historical image mentions", () => {
       },
       {
         role: "tool_use" as const,
+        createdAt: 3,
         content: {
           toolName: "Edit",
           input: { file_path: "@banner.jpg" }
@@ -21,6 +23,7 @@ describe("buildSessionHandoffText historical image mentions", () => {
       },
       {
         role: "tool_use" as const,
+        createdAt: 4,
         content: {
           toolName: "Read",
           input: { file_path: "@missing.gif" }
@@ -28,6 +31,7 @@ describe("buildSessionHandoffText historical image mentions", () => {
       },
       {
         role: "tool_result" as const,
+        createdAt: 5,
         content: { isError: true, output: "ENOENT @missing.gif" }
       }
     ];

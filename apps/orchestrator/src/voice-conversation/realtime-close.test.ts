@@ -43,7 +43,7 @@ describe("RealtimeVoiceSession graceful WebSocket close", () => {
 
     let dialSignal: AbortSignal | undefined;
     const session = new RealtimeVoiceSession(
-      { url: "wss://realtime.example/v1/realtime", headers: {}, protocol: "openai-realtime", modelId: "gpt-realtime" },
+      { url: "wss://realtime.example/v1/realtime", headers: {}, protocol: "openai-realtime" },
       "alloy",
       "Be concise.",
       () => undefined,

@@ -23,7 +23,8 @@ export function SessionRunningStatusBar({
   t,
   onStopBackgroundTasks,
   onCancelBackgroundTask,
-  onOpenBackgroundTasks
+  onOpenBackgroundTasks,
+  onLoadBackgroundTasks
 }: {
   readonly session: SessionView;
   readonly items: readonly TimelineItemView[];
@@ -37,6 +38,7 @@ export function SessionRunningStatusBar({
   readonly onStopBackgroundTasks: () => void;
   readonly onCancelBackgroundTask?: (taskId: string) => void;
   readonly onOpenBackgroundTasks?: () => void;
+  readonly onLoadBackgroundTasks?: (signal?: AbortSignal) => Promise<readonly BackgroundTaskHistoryView[]>;
 }): JSX.Element | null {
   const foregroundRunning = ["running", "waiting", "retrying"].includes(session.state) && session.activeRunId !== undefined;
   const backgroundMode = !foregroundRunning && backgroundTaskIds.length > 0;
@@ -46,15 +48,27 @@ export function SessionRunningStatusBar({
   const [elapsed, setElapsed] = useState(0);
   const [shimmerCycle, setShimmerCycle] = useState(0);
   const [popoverOpen, setPopoverOpen] = useState(false);
+  const [loadedHistory, setLoadedHistory] = useState<readonly BackgroundTaskHistoryView[]>([]);
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
   const reducedMotion = useReducedMotionPreference();
+  useEffect(() => {
+    setLoadedHistory([]);
+  }, [session.id]);
+  useEffect(() => {
+    if (!popoverOpen || onLoadBackgroundTasks === undefined || backgroundTaskHistory !== undefined) return;
+    const abort = new AbortController();
+    void onLoadBackgroundTasks(abort.signal).then((rows) => {
+      if (!abort.signal.aborted) setLoadedHistory(rows);
+    }).catch(() => undefined);
+    return () => abort.abort();
+  }, [backgroundTaskHistory, onLoadBackgroundTasks, popoverOpen, session.id]);
   const activeBackgroundTasks = useMemo(() => {
     if (backgroundTaskIds.length === 0) return [];
-    const projected = projectBackgroundTaskGroups(items, backgroundTaskHistory ?? []).running;
+    const projected = projectBackgroundTaskGroups(items, backgroundTaskHistory ?? loadedHistory).running;
     const byId = new Map(projected.map((task) => [task.id, task] as const));
     return backgroundTaskIds.map((id) => byId.get(id) ?? { id, title: id, detail: undefined });
-  }, [backgroundTaskHistory, backgroundTaskIds, items]);
+  }, [backgroundTaskHistory, backgroundTaskIds, items, loadedHistory]);
   useEffect(() => {
     if (backgroundTaskIds.length === 0) setPopoverOpen(false);
   }, [backgroundTaskIds.length]);

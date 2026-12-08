@@ -6264,10 +6264,12 @@ export class SessionHost {
     if (this.#store.listArtifacts({ sessionId, limit: 1 }).length > 0) return false;
     const events = this.#store.listEvents({ sessionId, limit: 200 });
     return !events.some((event) =>
-      event.payload.type === "user_message"
-      || event.payload.type === "assistant_message"
-      || event.payload.type === "tool_call"
+      event.payload.type === "message_complete"
+      || event.payload.type === "tool_start"
+      || event.payload.type === "tool_update"
       || event.payload.type === "tool_result"
+      || event.payload.type === "user_shell_start"
+      || event.payload.type === "user_shell_result"
     );
   }
 

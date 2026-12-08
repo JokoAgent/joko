@@ -48,7 +48,7 @@ describe("ScheduleCoordinator concurrency gate diagnostic throttling", () => {
         kind: "manual",
         timezone: "UTC",
         enabled: true,
-        prompt: { text: `Run ${id}` },
+        prompt: { text: `Run ${id}`, images: [], files: [], mentions: [], disposition: "prompt" },
         executionSnapshot: {
           permissionMode: "ask",
           planMode: false,
@@ -81,15 +81,10 @@ describe("ScheduleCoordinator concurrency gate diagnostic throttling", () => {
       onConcurrencyGateHolding: (entry) => diagnostics.push(entry),
       executeScript: () => new Promise((resolve) => {
         blockers.push(() => resolve({
-          status: "passed",
-          exitCode: 0,
+          resultText: "ok",
           durationMs: 10,
-          stdout: "ok",
           stderr: "",
-          stdoutTruncated: false,
-          stderrTruncated: false,
-          timedOut: false,
-          aborted: false
+          stderrTruncated: false
         }));
       })
     });

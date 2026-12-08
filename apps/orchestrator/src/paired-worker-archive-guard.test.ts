@@ -51,7 +51,7 @@ describe("HostedAgentHost provider restart archive recovery", () => {
       modelId: "claude-sonnet-4-6",
       permissionMode: "ask",
       fastMode: false,
-      workspace: { platform: "linux", shell: "bash", isGitRepository: false, virtualRoot: "/workspace" }
+      workspace: { platform: "linux", shell: "bash", isGitRepository: false }
     };
     const fakeRun = {
       id: openInput.runId,
@@ -116,7 +116,6 @@ describe("PairedWorkerLeadTools queue truthfulness and release retention notice"
     const workerProto = create(contract.PairedWorkerSchema, {
       workerId: "w-1",
       sessionId: "ws-1",
-      goalId: "g-1",
       deviceId: "dev-exec",
       deviceName: "Build Box",
       label: "Builder",

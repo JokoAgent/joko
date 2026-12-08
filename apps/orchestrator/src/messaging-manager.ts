@@ -1739,7 +1739,7 @@ export class MessagingManager {
         if (status === "failed") {
           const failedRun = store.findRun(input.runId)?.descriptor;
           const session = store.findSession(input.sessionId)?.descriptor;
-          const backend = session ? store.findBackend(session.backendId)?.descriptor : undefined;
+          const backend = session ? store.listBackends().find((entry) => entry.descriptor.id === session.backendId)?.descriptor : undefined;
           const notice = remoteDeviceFailureNotice(failedRun?.error, {
             channel,
             deviceName: backend?.adapterKind === "hosted" ? remoteDeviceNameFromBackendDisplay(backend.displayName) : undefined,
@@ -6786,7 +6786,7 @@ function remoteDeviceNameFromBackendDisplay(displayName: string): string | undef
 }
 
 export function remoteDeviceFailureNotice(
-  error: PublicError | undefined,
+  error: { readonly code: string; readonly message?: string } | undefined,
   options: { readonly channel: SupportedMessagingChannel; readonly deviceName?: string; readonly modelId?: string }
 ): string | undefined {
   if (!error) return undefined;

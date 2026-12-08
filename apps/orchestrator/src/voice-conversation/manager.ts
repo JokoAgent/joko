@@ -26,7 +26,7 @@ export interface DesktopVoiceAuthority {
 interface Call {
   readonly id: string; readonly operationId: string; readonly owner: string; readonly sessionId: string; readonly generation: number;
   readonly kind: SavedCall['kind']; readonly context: VoiceCallContext; readonly selection: SpeechSelection;
-  readonly authority: DesktopVoiceAuthority; readonly speech?: Pick<SpeechSynthesisSession, 'start' | 'read' | 'cancel'>;
+  readonly authority: DesktopVoiceAuthority; readonly speech?: Pick<SpeechSynthesisSession, 'start' | 'read' | 'cancel' | 'pcmSampleRate'>;
   realtime?: RealtimeVoiceSession;
   opening?: Promise<void>;
   readonly assertCurrent: () => void; readonly speechIds: Map<string, string>;

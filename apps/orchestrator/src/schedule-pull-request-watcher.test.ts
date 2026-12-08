@@ -30,7 +30,7 @@ function createFixture(responses: CodeHostProviderResult[]) {
   store.createSession({
     id: "s1", targetId: "t1", backendId: "b1",
     binding: { opaqueRef: "ref", nativeSessionId: "nat", generation: 1 },
-    title: "PR task", state: "idle", fastMode: false, permissionMode: "ask", planMode: false,
+    title: "PR task", fastMode: false, permissionMode: "ask", planMode: false,
     archived: false, createdAt: 1, updatedAt: 1
   });
   const prUrl = "https://github.com/acme/repo/pull/42";
@@ -44,7 +44,7 @@ function createFixture(responses: CodeHostProviderResult[]) {
     sessionId: "s1",
     targetId: "t1",
     backendId: "b1",
-    prompt: { text: "Check PR" },
+    prompt: { text: "Check PR", images: [], files: [], mentions: [], disposition: "prompt" },
     overlapPolicy: "skip",
     misfirePolicy: "skip",
     executionSnapshot: {
@@ -61,7 +61,7 @@ function createFixture(responses: CodeHostProviderResult[]) {
   let index = 0;
   let clock = 1_000_000;
   const provider: CodeHostProvider = {
-    id: "github-fixture",
+    capability: "code_host.pull_request",
     minimumTimeToLiveMs: 60_000,
     supports: () => true,
     getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)

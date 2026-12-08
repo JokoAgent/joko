@@ -89,7 +89,7 @@ describe("session running status background popover", () => {
         session={runningSession()}
         items={[]}
         backgroundTaskIds={["task-1"]}
-        backgroundTaskHistory={[{ id: "task-1", sessionId: "session-1", state: "running", title: "npm run dev", detail: "watching files", createdAt: 1, updatedAt: 2 }]}
+        backgroundTaskHistory={[{ id: "task-1", backendId: "pi", targetId: "target-1", sessionId: "session-1", state: "running", title: "npm run dev", detail: "watching files", createdAt: 1, updatedAt: 2, revision: 1n }]}
         canStopBackgroundTasks
         backgroundStopping={false}
         t={t}

@@ -11,7 +11,8 @@ interface PreviewStream {
 }
 
 /** Playback-only uses the selected realtime endpoint and voice without opening a microphone or task tools. */
-export class RealtimeVoicePreview implements Pick<SpeechSynthesisSession, "start" | "read" | "cancel"> {
+export class RealtimeVoicePreview implements Pick<SpeechSynthesisSession, "start" | "read" | "cancel" | "pcmSampleRate"> {
+  readonly pcmSampleRate = 24_000;
   #stream?: PreviewStream;
   constructor(readonly binding: RealtimeConnection, readonly dial: RealtimeDial, readonly assertCurrent: () => void) {}
   async start(input: Parameters<SpeechSynthesisSession["start"]>[0]) {

@@ -367,11 +367,12 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
     });
   }, [onlineBuckets, t]);
 
-  const scopedDeleteController = useCallback((bucket: DeviceScheduleBucket): Pick<AppController, "deleteSchedule" | "listScheduleRunHistory"> => {
+  const scopedDeleteController = useCallback((bucket: DeviceScheduleBucket): Pick<AppController, "deleteSchedule" | "listScheduleRunHistory" | "getSchedulerRuntime"> => {
     if (bucket.isActive) return controller;
     const api = controller.multiDeviceSchedules!;
     return {
       listScheduleRunHistory: (scheduleId, pageToken, pageSize) => api.listScheduleRunHistory(bucket.profile.id, scheduleId, pageToken, pageSize),
+      getSchedulerRuntime: (signal) => api.getSchedulerRuntime(bucket.profile.id, signal),
       deleteSchedule: (scheduleId, disposition) => api.deleteSchedule(bucket.profile.id, scheduleId, disposition)
     };
   }, [controller]);

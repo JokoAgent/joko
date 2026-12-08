@@ -865,7 +865,7 @@ describe("PartnerManager", () => {
       sessionId: historySessionId,
       generation: historySession.binding.generation,
       traceId: "user-msg-1",
-      payload: { type: "user_message", text: "Hello partner" }
+      payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Hello partner" }] }
     });
 
     const deletedHistory = await fixture.manager.deletePartner({
