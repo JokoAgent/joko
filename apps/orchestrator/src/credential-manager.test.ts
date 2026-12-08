@@ -7,7 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { GEMINI_CHAT_ENDPOINT } from "@joko/contracts";
 import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
 import { OperationalStore } from "@joko/store";
-import { provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
+import { piProviderModel, provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
@@ -792,19 +792,22 @@ describe("ProviderCatalogManager", () => {
       expect(endpoint.pathname).toBe("/api/v1/models");
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer owned-openrouter-fixture-key");
       return Response.json({ data: endpoint.search === "" ? [
-        { id: "kept", architecture, pricing }, { id: "priced", architecture, pricing },
+        { id: "kept", architecture, pricing }, { id: "priced", architecture, pricing }, { id: "withdrawn-price", architecture, pricing },
         { id: "free", architecture, pricing: { ...pricing, prompt: "0", completion: "0" } }
       ] : [] });
     });
     try {
-      expect(await providers.discoverProviderModels(backendId, providerId, fetcher)).toMatchObject({ addedModelIds: ["priced", "free"], modelCount: 3 });
+      expect(await providers.discoverProviderModels(backendId, providerId, fetcher)).toMatchObject({ addedModelIds: ["priced", "withdrawn-price", "free"], modelCount: 4 });
       const partialSpeech = async (request: string | URL | Request) => new URL(String(request)).search
         ? new Response("unavailable", { status: 503 }) : Response.json({ data: [{ id: "priced", architecture }, { id: "kept", architecture }] });
       const refresh = await providers.discoverProviderModels(backendId, providerId, partialSpeech, () => undefined, "openrouter-reviewer");
       expect(refresh.withdrawalReview).toBeUndefined();
-      expect(providers.get(backendId, providerId).provider.models.map(model => model.id)).toEqual(["priced", "free", "kept"]);
+      const partial = providers.get(backendId, providerId).provider;
+      expect(partial.models.find(model => model.id === "priced")?.discoveredMetadata?.tokenQuote?.prices.input).toBe(10);
       const completeSpeech = async (request: string | URL | Request) => new URL(String(request)).search
-        ? Response.json({ data: [] }) : Response.json({ data: [{ id: "priced", architecture }, { id: "kept", architecture }] });
+        ? Response.json({ data: [] }) : Response.json({ data: [
+          { id: "priced", architecture, pricing: { prompt: "0.000003", completion: "0.00002", input_cache_read: "0" } },
+          { id: "withdrawn-price", architecture }, { id: "kept", architecture }] });
       const complete = await providers.discoverProviderModels(backendId, providerId, completeSpeech, () => undefined, "openrouter-reviewer");
       expect(complete.withdrawalReview).toMatchObject({ providerId, backendId, models: [{ modelId: "free" }] });
       store.close();
@@ -812,11 +815,17 @@ describe("ProviderCatalogManager", () => {
       try {
         const catalog = new ProviderCatalogManager({ store: reopened, credentials, nativeBackendId: "pi" });
         catalog.initialize();
-        expect(catalog.get(backendId, providerId).provider.models.map(({ id, cost }) => ({ id, cost }))).toEqual([
-          { id: "priced", cost: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 } },
-          { id: "free", cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
-          { id: "kept", cost: kept }
-        ]);
+        const account = catalog.get(backendId, providerId).provider;
+        const model = account.models.find(item => item.id === "priced")!;
+        const project = (id: string) => piProviderModel(account, account.models.find(item => item.id === id)!, "openai-responses");
+        expect(project("priced")).toMatchObject({ cost: { input: 3, output: 20, cacheRead: 0 }, pricing: { source: "upstream", cacheWriteAvailable: false } });
+        expect(project("priced").cost.cacheWrite).toBeUndefined();
+        expect(project("free")).toMatchObject({ cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, pricing: { source: "upstream" } });
+        expect(project("kept").cost).toEqual(kept);
+        expect(project("withdrawn-price").pricing).toBeUndefined();
+        expect(piProviderModel({ ...account, requestPath: "/other/responses" }, model, "openai-responses").pricing).toBeUndefined();
+        expect(piProviderModel(account, { ...model, baseUrl: "https://openrouter.ai/other" }, "openai-responses").pricing).toBeUndefined();
+        expect(piProviderModel(account, model).pricing).toBeUndefined();
       } finally { reopened.close(); }
     } finally { store.close(); }
   });

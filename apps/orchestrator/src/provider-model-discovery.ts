@@ -1,4 +1,4 @@
-import { copilotClientHeaders, copilotModelsUrl, type PiManagedModel } from "@joko/adapter-pi";
+import { copilotClientHeaders, copilotModelsUrl, type PiModelDiscoveryMetadata } from "@joko/adapter-pi";
 import { resolveProviderCatalogEndpoint } from "@joko/contracts";
 import { GLM_API_BASE, GLM_REALTIME_MODEL } from "./voice-conversation/realtime-protocol.js";
 
@@ -7,7 +7,7 @@ export interface DiscoveredProviderModel {
   readonly name: string;
   readonly contextWindow?: number;
   readonly metadata?: DiscoveredProviderModelMetadata;
-  readonly cost?: NonNullable<PiManagedModel["cost"]>;
+  readonly tokenQuote?: PiModelDiscoveryMetadata["tokenQuote"];
 }
 
 export interface DiscoveredProviderModelMetadata {
@@ -88,10 +88,13 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
   const result: DiscoveredProviderModel[] = [];
   const seen = new Set<string>();
   const openRouter = officialModelsEndpoint(sourceUrl, "https://openrouter.ai/api/v1/models");
+  const nous = officialModelsEndpoint(sourceUrl, "https://inference-api.nousresearch.com/v1/models");
   const glmCatalog = officialModelsEndpoint(sourceUrl, GLM_API_BASE + "/models");
   const vercel = officialModelsEndpoint(sourceUrl, "https://ai-gateway.vercel.sh/v1/models");
   const openCode = openCodeDirectory(sourceUrl);
   const copilot = copilotModelsUrl(sourceUrl) !== undefined;
+  const priceDirectory = sourceUrl && (openRouter || nous || vercel || openCode) ? new URL(sourceUrl) : undefined;
+  const priceBase = priceDirectory && priceDirectory.origin + priceDirectory.pathname.replace(/\/models\/*$/u, "/");
   for (const item of list) {
     const record = isRecord(item) ? item : undefined;
     const google = typeof record?.["name"] === "string" && record["name"].startsWith("models/")
@@ -103,8 +106,9 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
     const architecture = isRecord(record?.["architecture"]) ? record["architecture"] : {};
     const elevenLabsMode = record?.["model_id"] === id && typeof record?.["can_do_text_to_speech"] === "boolean"
       ? record["can_do_text_to_speech"] ? "audio_speech" : "other" : undefined;
-    const openRouterSpeech = openRouter
+    const catalogSpeech = (openRouter || nous)
       && Array.isArray(architecture["output_modalities"]) && architecture["output_modalities"].includes("speech");
+    const openRouterSpeech = openRouter && catalogSpeech;
     const glm = glmCatalog && id === GLM_REALTIME_MODEL;
     const mode = record?.["mode"] ?? info["mode"] ?? (glm ? "realtime" : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined);
     // Importing a media/embedding model as a chat route would make it appear usable in the task picker.
@@ -132,13 +136,15 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
       ...(speechModalities === undefined ? {} : { outputModalities: speechModalities.map(value => value === "speech" ? "audio" : value) }),
       ...(name === undefined ? {} : { name })
     };
-    const cost = openRouter && !openRouterSpeech && (mode === undefined || mode === "chat" || mode === "responses") && metadata.outputModalities?.includes("text")
-      ? parseOpenRouterTokenQuote(record?.["pricing"]) : undefined;
+    const textPricing = (mode === undefined || mode === "chat" || mode === "responses")
+      && !catalogSpeech && (metadata.outputModalities?.includes("text") ?? !openRouter);
+    const prices = priceBase && textPricing && record
+      ? catalogTokenPrices(record, openCode !== undefined, vercel) : undefined;
     result.push({
       id,
       name: name ?? id,
       ...(workingWindow === undefined ? {} : { contextWindow: workingWindow }),
-      ...(cost === undefined ? {} : { cost }),
+      ...(priceBase && prices ? { tokenQuote: { baseUrl: priceBase, prices } } : {}),
       ...(Object.keys(metadata).length ? { metadata } : {})
     });
   }
@@ -163,22 +169,38 @@ function modelIdentity(item: unknown, google: boolean): string | undefined {
   return google && typeof name === "string" && name.startsWith("models/") ? name.slice("models/".length) : undefined;
 }
 
-function parseOpenRouterTokenQuote(value: unknown): DiscoveredProviderModel["cost"] {
-  if (!isRecord(value)) return undefined;
-  const input = openRouterPerMillion(value["prompt"]);
-  const output = openRouterPerMillion(value["completion"]);
-  const cacheRead = openRouterPerMillion(value["input_cache_read"]);
-  const cacheWrite = openRouterPerMillion(value["input_cache_write"]);
-  if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined) return undefined;
-  return { input, output, cacheRead, cacheWrite };
+function catalogTokenPrices(record: Record<string, unknown>, openCode: boolean, vercel: boolean) {
+  let rates: Record<string, unknown>;
+  if (openCode) {
+    if (record["type"] !== undefined && record["type"] !== "chat" && record["type"] !== "decision") return undefined;
+    const cost = record["cost"];
+    if (!isRecord(cost) || !isRecord(cost["text"])) return undefined;
+    const input = cost["text"]["input"], output = cost["text"]["output"];
+    const inputRate = isRecord(input) && (input["unit"] === undefined || input["unit"] === "mtok") ? input : undefined;
+    const outputRate = isRecord(output) && (output["unit"] === undefined || output["unit"] === "mtok") ? output : undefined;
+    const cache = inputRate?.["cache"];
+    rates = { input: inputRate?.["price"], output: outputRate?.["price"],
+      cacheRead: isRecord(cache) ? cache["read"] : undefined, cacheWrite: isRecord(cache) ? cache["write"] : undefined };
+  } else {
+    const pricing = record["pricing"];
+    if (!isRecord(pricing) || vercel && record["type"] !== "language") return undefined;
+    rates = { input: pricing[vercel ? "input" : "prompt"], output: pricing[vercel ? "output" : "completion"],
+      cacheRead: pricing["input_cache_read"], cacheWrite: pricing["input_cache_write"] };
+  }
+  const prices = Object.fromEntries(Object.entries(rates).flatMap(([key, raw]) => {
+    const price = pricePerMillion(raw, openCode ? 1 : 1_000_000);
+    return price === undefined ? [] : [[key, price]];
+  }));
+  return Object.keys(prices).length ? prices : undefined;
 }
 
-function openRouterPerMillion(value: unknown): number | undefined {
+function pricePerMillion(value: unknown, scale: number): number | undefined {
   const unitPrice = typeof value === "number" ? value : typeof value === "string" && value.length <= 64
     && /^[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$/iu.test(value) ? Number(value) : NaN;
-  const price = unitPrice * 1_000_000;
+  const price = unitPrice * scale;
   if (price === 0 && typeof value === "string" && /[1-9]/u.test(value.split(/[eE]/u, 1)[0]!)) return undefined;
-  return price >= 0 && Number.isSafeInteger(Math.round(price * 1_000_000)) ? price : undefined;
+  const micros = Math.round(price * 1_000_000);
+  return price >= 0 && Number.isSafeInteger(micros) && (price === 0 || micros > 0) ? price : undefined;
 }
 
 function discoveredMetadata(record: Readonly<Record<string, unknown>>, info: Readonly<Record<string, unknown>>,
@@ -276,7 +298,7 @@ function stringList(value: unknown): readonly string[] | undefined {
     && new Set(value).size === value.length ? [...value] : undefined;
 }
 function officialModelsEndpoint(value: string | undefined, endpoint: string): boolean {
-  try { const url = new URL(value ?? ""), expected = new URL(endpoint); return url.origin === expected.origin && url.pathname.replace(/\/+$/u, "") === expected.pathname; } catch { return false; }
+  try { const url = new URL(value ?? ""), expected = new URL(endpoint); return !url.username && !url.password && url.origin === expected.origin && url.pathname.replace(/\/+$/u, "") === expected.pathname; } catch { return false; }
 }
 
 export async function fetchProviderModels(
@@ -355,6 +377,8 @@ export async function fetchProviderModelCatalog(
       const previous = models.get(model.id);
       models.set(model.id, previous === undefined ? model : {
         ...previous, ...model, name: model.metadata?.name ?? previous.name,
+        ...(previous.tokenQuote && model.tokenQuote ? { tokenQuote: { baseUrl: model.tokenQuote.baseUrl,
+          prices: { ...previous.tokenQuote.prices, ...model.tokenQuote.prices } } } : {}),
         ...(previous.metadata === undefined && model.metadata === undefined ? {} : { metadata: { ...previous.metadata, ...model.metadata } })
       });
     }
@@ -384,7 +408,7 @@ export async function fetchProviderModelCatalog(
       for (const model of speech.filter(model => model.metadata?.mode === "audio_speech")) {
         const previous = models.get(model.id);
         if (previous === undefined && models.size >= MAXIMUM_DISCOVERED_MODELS) { complete = false; break; }
-        models.set(model.id, { ...previous, ...model,
+        models.set(model.id, { ...previous, ...model, tokenQuote: undefined,
           name: model.metadata?.name ?? previous?.metadata?.name ?? model.name,
           metadata: { ...previous?.metadata, ...model.metadata } });
       }

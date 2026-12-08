@@ -2112,19 +2112,19 @@ export class ProviderCatalogManager {
           : undefined;
         const updates = new Map(discovered.map(model => [model.id, model]));
         const known = new Set(current.provider.models.map(model => model.id));
-        const codexApiKeyResponses = current.kind === "api_key" && current.provider.api === "openai-responses"
+        const codexTokenPrices = current.kind === "api_key" && (current.provider.api === "openai-responses" || current.provider.api === "openai-completions")
           && current.nativeCredentialReferenceId === undefined && Object.keys(current.credentialBindings).length > 0
           && this.#store.listBackends().some(({ descriptor }) => descriptor.id === current.backendId && descriptor.adapterKind === "codex");
-        const additions = discovered.filter(model => !known.has(model.id)).map(model => {
-          const managed = discoveredManagedModel(model, customPiApi);
-          return codexApiKeyResponses && model.cost !== undefined && isManagedChatModel(managed) ? { ...managed, cost: model.cost } : managed;
-        }).filter(model => isManagedChatModel(model) || isManagedSpeechModel(model) || realtimeModelAllowed(model, spec.baseUrl, current.credentialOrigin,
+        const additions = discovered.filter(model => !known.has(model.id))
+          .map(model => discoveredManagedModel(model, customPiApi, codexTokenPrices ? model.tokenQuote : undefined))
+          .filter(model => isManagedChatModel(model) || isManagedSpeechModel(model) || realtimeModelAllowed(model, spec.baseUrl, current.credentialOrigin,
           { preset: current.provider.catalogPresetId, verified: glmAccess === "available" }));
         const updatedModelIds: string[] = [];
         const retained = current.provider.models.map(model => {
           const update = updates.get(model.id);
           if (update === undefined) return model;
           const next = refreshDiscoveredModel(model, { ...update.metadata,
+            ...(codexTokenPrices && (complete || update.tokenQuote) ? { tokenQuote: update.tokenQuote } : {}),
             ...(update.contextWindow === undefined ? {} : { contextWindow: update.contextWindow }) });
           if (JSON.stringify(next) !== JSON.stringify(model)) updatedModelIds.push(model.id);
           return next;
@@ -3297,7 +3297,8 @@ function assertLeasedNativeCredentialAccount(current: NativePiCredential, next: 
   }
 }
 
-export function discoveredManagedModel(model: DiscoveredProviderModel, customPiApi: PiManagedProvider["api"]): PiManagedModel {
+export function discoveredManagedModel(model: DiscoveredProviderModel, customPiApi: PiManagedProvider["api"],
+  tokenQuote?: DiscoveredProviderModel["tokenQuote"]): PiManagedModel {
   const metadata = model.metadata;
   const defaultVisible = customPiApi !== undefined
     && isManagedChatModel({ id: model.id, discoveredMetadata: metadata })
@@ -3305,7 +3306,7 @@ export function discoveredManagedModel(model: DiscoveredProviderModel, customPiA
     && (metadata?.inputModalities?.includes("text") ?? true)
     && (metadata?.outputModalities?.includes("text") ?? true);
   return materializeDiscoveredModel({ id: model.id, defaultVisible, metadataOverrides: [], discoveredMetadata: {
-    ...metadata, ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow })
+    ...metadata, ...(tokenQuote && { tokenQuote }), ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow })
   } });
 }
 

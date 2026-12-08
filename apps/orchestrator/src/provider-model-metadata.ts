@@ -46,6 +46,7 @@ export function publicDiscoveryDefaults(model: PiManagedModel, endpoint: string 
 /** Keep facts separate from the values explicitly declared by the owner. */
 export function refreshDiscoveredModel(model: PiManagedModel, update: PiModelDiscoveryMetadata): PiManagedModel {
   const discoveredMetadata = { ...model.discoveredMetadata, ...update };
+  if (Object.hasOwn(update, "tokenQuote") && !update.tokenQuote) delete discoveredMetadata.tokenQuote;
   if (update.efforts !== undefined && update.reasoningOffEffort === undefined) delete discoveredMetadata.reasoningOffEffort;
   if (update.supportsImages === false && update.inputModalities === undefined && discoveredMetadata.inputModalities !== undefined) {
     discoveredMetadata.inputModalities = discoveredMetadata.inputModalities.filter(value => value !== "image");

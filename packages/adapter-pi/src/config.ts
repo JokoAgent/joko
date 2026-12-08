@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { PermissionMode, PolicySubjectKind, ProviderModel } from "@joko/core";
+import type { ModelTokenPrices, PermissionMode, PolicySubjectKind, ProviderModel } from "@joko/core";
 import { isSameOriginModelEndpoint, providerRouteReferencePricing } from "@joko/core";
 import { piError } from "./errors.js";
 import { openAiDefaultWorkingContext } from "./model-catalog-additions.js";
@@ -16,6 +16,7 @@ export type PiSupportedApi =
 
 /** Host-owned discovery facts. Undefined inherits; false, null and [] replace. */
 export interface PiModelDiscoveryMetadata {
+  readonly tokenQuote?: { readonly baseUrl: string; readonly prices: ModelTokenPrices };
   readonly mode?: string;
   readonly name?: string;
   readonly contextWindow?: number;
@@ -638,13 +639,23 @@ function isLoopbackHostname(hostname: string): boolean {
 export function piProviderModel(provider: PiManagedProvider, model: PiManagedModel, clientProtocol?: PiSupportedApi): ProviderModel {
   if (clientProtocol === undefined) model = piMessagesModel(provider, model);
   const api = model.api ?? provider.api ?? "openai-completions";
-  const pricing = model.cost !== undefined ? {
+  const referencePricing = model.cost !== undefined ? {
     source: "upstream" as const, currencyCode: "USD", cacheReadAvailable: true, cacheWriteAvailable: true
   } : provider.apiKeyEnv === undefined || provider.keyless === true ? undefined : providerRouteReferencePricing({
     baseUrl: model.baseUrl ?? provider.baseUrl, api, requestPath: provider.requestPath, modelId: model.id, catalogPresetId: provider.catalogPresetId,
     backend: clientProtocol === "anthropic-messages" ? "claude-code" : clientProtocol === "openai-responses" ? "codex" : "pi",
     selectedModelRoute: model.api !== undefined || model.baseUrl !== undefined
   });
+  const quote = model.discoveredMetadata?.tokenQuote;
+  const base = (model.baseUrl ?? provider.baseUrl)?.replace(/\/*$/u, "/");
+  const wirePath = api === "openai-responses" ? "responses" : api === "openai-completions" ? "chat/completions" : undefined;
+  const selectedOverride = provider.modelOverrides?.[model.id];
+  const discovered = referencePricing === undefined && quote && isManagedChatModel(model) && clientProtocol === "openai-responses" && wirePath
+    && quote.baseUrl === base && selectedOverride?.["baseUrl"] === undefined && selectedOverride?.["api"] === undefined
+    && (provider.requestPath === undefined || provider.requestPath === new URL(wirePath, base).pathname)
+    && quote.prices.input !== undefined && quote.prices.output !== undefined ? quote.prices : undefined;
+  const pricing = referencePricing ?? (discovered && { source: "upstream" as const, currencyCode: "USD",
+    cacheReadAvailable: discovered.cacheRead !== undefined, cacheWriteAvailable: discovered.cacheWrite !== undefined });
   const thinkingLevels = supportedPiThinkingLevels(model.reasoning, model.thinkingLevelMap);
   const contextWindow = model.contextWindow ?? 128_000;
   const explicitWindow = model.contextWindow !== undefined
@@ -684,7 +695,7 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
     defaultVisible: model.defaultVisible ?? isManagedChatModel(model),
     supportsFastMode: model.supportsFastMode === true,
     thinkingLevels,
-    cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    cost: model.cost ?? discovered ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(pricing === undefined ? {} : { pricing })
   };
 }
@@ -766,8 +777,17 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (metadata === undefined) return;
   if (!hasPlainObjectPrototype(metadata) || model.metadataOverrides === undefined) invalid();
   const keys = ["mode", "name", "contextWindow", "contextWindowMax", "maxOutputTokens", "description", "nativeApi", "inputModalities",
-    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode"];
+    "outputModalities", "efforts", "reasoningOffEffort", "defaultEffort", "supportsImages", "supportsTools", "supportsFastMode", "tokenQuote"];
   if (Object.keys(metadata).some(key => !keys.includes(key))) invalid();
+  const quote = metadata.tokenQuote;
+  if (quote !== undefined) {
+    if (!hasPlainObjectPrototype(quote) || typeof quote.baseUrl !== "string" || !URL.canParse(quote.baseUrl)) invalid();
+    const url = new URL(quote.baseUrl);
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
+      || !url.pathname.endsWith("/") || !hasPlainObjectPrototype(quote.prices) || !Object.keys(quote.prices).length
+      || Object.entries(quote.prices).some(([field, amount]) => !["input", "output", "cacheRead", "cacheWrite"].includes(field)
+        || typeof amount !== "number" || amount < 0 || !Number.isSafeInteger(Math.round(amount * 1_000_000)))) invalid();
+  }
   if (metadata.mode !== undefined && (typeof metadata.mode !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(metadata.mode))) invalid();
   for (const value of [metadata.contextWindow, metadata.contextWindowMax, metadata.maxOutputTokens]) if (value !== undefined && !isPositiveSafeInteger(value)) invalid();
   for (const value of [metadata.name, metadata.description]) if (value !== undefined && (typeof value !== "string" || value.length > 16_384 || /[\0-\x1f\x7f]/u.test(value))) invalid();

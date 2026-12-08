@@ -110,7 +110,7 @@ describe("Provider model discovery", () => {
     expect(await fetchProviderModels({ baseUrl: "https://api.elevenlabs.io/v1", apiKey: "chosen", api: "anthropic-messages", includeNonChat: true }, request))
       .toMatchObject([{ id: "voice", metadata: { mode: "audio_speech" } }]);
   });
-  it("accepts complete OpenRouter text token prices, including explicit zeros, from its official model catalogue", () => {
+  it("retains known OpenRouter text token prices, including explicit zeros, from its official model catalogue", () => {
     const architecture = { input_modalities: ["text"], output_modalities: ["text"] };
     const pricing = { prompt: "0.00001", completion: "2e-5", input_cache_read: "0", input_cache_write: "0" };
     const payload = { data: [
@@ -121,11 +121,34 @@ describe("Provider model discovery", () => {
       { id: "speech", architecture: { ...architecture, output_modalities: ["speech"] }, pricing }
     ] };
     const rows = parseProviderModels(payload, "https://openrouter.ai/api/v1/models", true);
-    expect(rows.map(row => row.cost)).toEqual([
+    expect(rows.map(row => row.tokenQuote?.prices)).toEqual([
       { input: 10, output: 20, cacheRead: 0, cacheWrite: 0 },
-      { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, undefined, undefined, undefined
+      { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, { output: 20, cacheRead: 0, cacheWrite: 0 },
+      { input: 0, output: 0 }, undefined
     ]);
-    expect(parseProviderModels(payload, "https://relay.example/api/v1/models", true).every(row => row.cost === undefined)).toBe(true);
+    expect(parseProviderModels(payload, "https://relay.example/api/v1/models", true).every(row => row.tokenQuote === undefined)).toBe(true);
+  });
+
+  it("binds Nous, Vercel and OpenCode text rates to the declared directory and unit", () => {
+    const read = (url: string, fields: Record<string, unknown>) =>
+      parseProviderModels([{ id: "sku", ...fields }], url, true)[0]?.tokenQuote;
+    const nous = "https://inference-api.nousresearch.com/v1/models/";
+    const vercel = "https://ai-gateway.vercel.sh/v1/models";
+    const pricing = { prompt: "0.000002", completion: "0.000008", input_cache_read: "0" };
+    expect(read(nous, { pricing })).toEqual({ baseUrl: "https://inference-api.nousresearch.com/v1/", prices: { input: 2, output: 8, cacheRead: 0 } });
+    expect(read(nous, { pricing, architecture: { output_modalities: ["text", "speech"] } })).toBeUndefined();
+    expect(read(vercel, { type: "language", pricing: { input: "2e-6", output: "8e-6" } })?.prices).toEqual({ input: 2, output: 8 });
+    expect(read(vercel, { type: "embedding", pricing })).toBeUndefined();
+    const text = { input: { price: 2, unit: "mtok", cache: { read: 0, write: 3 } }, output: { price: "8" } };
+    for (const product of ["zen", "zen/go", "inference", "inference/go"]) {
+      const base = "https://opencode.ai/" + product + "/v1/";
+      expect(read(base + "models", { type: "decision", cost: { text } })).toEqual({ baseUrl: base, prices: { input: 2, output: 8, cacheRead: 0, cacheWrite: 3 } });
+      expect(read(base + "models", { cost: { text: { ...text, input: { ...text.input, unit: "seconds" } } } })?.prices).toEqual({ output: 8 });
+      expect(read(base + "models", { type: "image", cost: { text } })).toBeUndefined();
+    }
+    for (const url of ["https://user@inference-api.nousresearch.com/v1/models", "https://opencode.ai/other/v1/models", "https://relay.test/v1/models"]) {
+      expect(read(url, { pricing, cost: { text } })).toBeUndefined();
+    }
   });
 
   it("retains speech purpose, explicit withdrawals and source-specific modalities without guessing from generic audio or names", () => {
@@ -359,7 +382,7 @@ describe("Provider model discovery", () => {
     const catalog = await fetchProviderModelCatalog({ baseUrl, apiKey: "catalog-key" }, request);
     expect(catalog.complete).toBe(true);
     expect(catalog.models).toEqual([expect.objectContaining({
-      id: "priced", name: "Named model", cost: { input: 10, output: 20, cacheRead: 3, cacheWrite: 4 }
+      id: "priced", name: "Named model", tokenQuote: { baseUrl: "https://openrouter.ai/api/v1/", prices: { input: 10, output: 20, cacheRead: 3, cacheWrite: 4 } }
     })]);
   });
 
