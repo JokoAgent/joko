@@ -121,6 +121,13 @@ it("finds published Groq and Nous presets without borrowing a different origin o
   expect(providerPresetRuntime({ ...groq, runtimes: { pi: { baseUrl: "https://relay.example/v1", wireProtocol: "openai-chat" } } }, pi)?.models).toEqual([]);
 });
 
+it("displays and searches the Traditional Chinese supplier labels", () => {
+  const silicon = providerPresets.find(preset => preset.id === "siliconflow-cn")!;
+  expect(providerPresetName(silicon, "zh-TW")).toBe("矽基流動（中國大陸）");
+  expect(providerPresetName(silicon, "zh-CN")).toBe("硅基流动（中国大陆）");
+  expect(providerPresetMatches(silicon, "矽基流動")).toBe(true);
+});
+
 it("offers portable presets through the protocols and credentials supported by the selected Claude Backend", () => {
   const enabled: BackendView = { ...claude, providerRuntimeSupport: { protocols: ["anthropic", "openaiResponses", "openaiCompletions"],
     fields: ["keyless", "modelEndpoint", "modelLimits", "modelsEndpoint"] } };

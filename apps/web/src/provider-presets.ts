@@ -38,6 +38,7 @@ export interface ProviderPreset {
   readonly id: string;
   readonly name: string;
   readonly nameEn?: string;
+  readonly nameZhTW?: string;
   readonly regionHint?: string;
   readonly docsUrl?: string;
   readonly authMethod?: string;
@@ -162,6 +163,7 @@ export function discoveredProviderModelInterface(modelId: string, backend: Backe
 }
 
 export function providerPresetName(preset: ProviderPreset, locale: string): string {
+  if ((locale === "zh-TW" || locale === "zh-Hant") && preset.nameZhTW) return preset.nameZhTW;
   const chinese = locale.startsWith("zh");
   const brand = chinese ? "小米 MiMo" : "Xiaomi MiMo";
   switch (preset.id) {
@@ -174,7 +176,8 @@ export function providerPresetName(preset: ProviderPreset, locale: string): stri
 }
 
 export function providerPresetMatches(preset: ProviderPreset, query: string): boolean {
-  return [preset.id, preset.name, preset.nameEn, providerPresetName(preset, "en"), providerPresetName(preset, "zh-CN")].some(value => value?.toLocaleLowerCase().includes(query));
+  return [preset.id, preset.name, preset.nameZhTW, preset.nameEn, providerPresetName(preset, "en"), providerPresetName(preset, "zh-CN")]
+    .some(value => value?.toLocaleLowerCase().includes(query));
 }
 
 function supportedPresetRuntime(preset: ProviderPreset, backend: BackendView) {

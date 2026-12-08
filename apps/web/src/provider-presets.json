@@ -57,6 +57,7 @@
   },
   {
     "id": "zhipu-glm-cn",
+    "nameZhTW": "智譜 GLM（中國大陸）",
     "regionHint": "cn",
     "name": "智谱 GLM（中国大陆）",
     "nameEn": "Zhipu GLM (China)",
@@ -92,6 +93,7 @@
   },
   {
     "id": "moonshot-kimi-cn",
+    "nameZhTW": "Kimi (Moonshot 中國大陸)",
     "regionHint": "cn",
     "name": "Kimi (Moonshot 中国大陆)",
     "nameEn": "Kimi (Moonshot China)",
@@ -131,6 +133,7 @@
   },
   {
     "id": "moonshot-kimi-code",
+    "nameZhTW": "Kimi Code（程式設計計劃包月）",
     "name": "Kimi Code（编程计划包月）",
     "nameEn": "Kimi Code (coding plan)",
     "docsUrl": "https://www.kimi.com/zh-cn/help/kimi-code/third-party-agents",
@@ -178,6 +181,7 @@
   },
   {
     "id": "minimax-cn",
+    "nameZhTW": "MiniMax（中國大陸）",
     "regionHint": "cn",
     "name": "MiniMax（中国大陆）",
     "nameEn": "MiniMax (China)",
@@ -225,6 +229,7 @@
   },
   {
     "id": "aliyun-bailian-coding",
+    "nameZhTW": "阿里雲百鍊 Coding Plan（包月）",
     "regionHint": "cn",
     "name": "阿里云百炼 Coding Plan（包月）",
     "nameEn": "Alibaba Cloud Bailian Coding Plan",
@@ -246,6 +251,7 @@
   },
   {
     "id": "aliyun-bailian-token-plan-cn",
+    "nameZhTW": "阿里雲百鍊 Token Plan（個人版）",
     "regionHint": "cn",
     "name": "阿里云百炼 Token Plan（个人版）",
     "nameEn": "Alibaba Cloud Bailian Token Plan (Personal)",
@@ -269,6 +275,7 @@
   },
   {
     "id": "aliyun-bailian-token-plan-team-cn",
+    "nameZhTW": "阿里雲百鍊 Token Plan（團隊版）",
     "regionHint": "cn",
     "name": "阿里云百炼 Token Plan（团队版）",
     "nameEn": "Alibaba Cloud Bailian Token Plan (Team)",
@@ -378,6 +385,7 @@
   },
   {
     "id": "zhipu-coding-plan-cn",
+    "nameZhTW": "智譜 GLM Coding Plan（中國大陸）",
     "regionHint": "cn",
     "name": "智谱 GLM Coding Plan（中国大陆）",
     "nameEn": "Zhipu GLM Coding Plan (China)",
@@ -463,6 +471,7 @@
   },
   {
     "id": "siliconflow-cn",
+    "nameZhTW": "矽基流動（中國大陸）",
     "regionHint": "cn",
     "name": "硅基流动（中国大陆）",
     "nameEn": "SiliconFlow (China Mainland)",
@@ -476,6 +485,7 @@
   },
   {
     "id": "siliconflow-global",
+    "nameZhTW": "矽基流動",
     "regionHint": "global",
     "name": "硅基流动",
     "nameEn": "SiliconFlow",
@@ -519,6 +529,7 @@
   },
   {
     "id": "tencentcloud-coding-plan",
+    "nameZhTW": "騰訊雲 Coding Plan",
     "regionHint": "cn",
     "name": "腾讯云 Coding Plan",
     "nameEn": "Tencent Cloud Coding Plan",
