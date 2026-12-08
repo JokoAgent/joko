@@ -27,6 +27,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify the Windows function key modifier checks
+        shell: pwsh
+        run: |
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $fixture = Join-Path $env:RUNNER_TEMP 'joko-windows-function-key-fixture.exe'
+          $fixtureSources = @(
+            (Join-Path $env:GITHUB_WORKSPACE 'apps\desktop\native\voice-shortcut\windows-function-key-listener.cs')
+            (Join-Path $env:GITHUB_WORKSPACE 'scripts\ci\windows-function-key-fixture.cs')
+          )
+          & $compiler /nologo /target:exe /main:WindowsFunctionKeyFixture "/out:$fixture" $fixtureSources
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $fixture
+          exit $LASTEXITCODE
       - name: Check staged identity, bounded source reads, reparse refusal and bootstrap quoting
         run: cargo test --locked --manifest-path apps/desktop/native/remote-desktop/windows-host/Cargo.toml --bin joko-windows-remote-desktop-host
       - name: Check the wired Micro transport and protocol

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 internal static class JokoFunctionKeyListener
@@ -11,22 +10,13 @@ internal static class JokoFunctionKeyListener
     private const int WmSysKeyDown = 0x0104;
     private const int WmSysKeyUp = 0x0105;
     private const int VkF1 = 0x70;
-
-    private static readonly int[] PhysicalModifierKeys =
-    {
-        0xA0, // VK_LSHIFT
-        0xA1, // VK_RSHIFT
-        0xA2, // VK_LCONTROL
-        0xA3, // VK_RCONTROL
-        0xA4, // VK_LMENU
-        0xA5, // VK_RMENU
-        0x5B, // VK_LWIN
-        0x5C  // VK_RWIN
-    };
+    private const int VkBack = 0x08;
+    private const int LastVirtualKey = 0xFE;
+    private const int VkGamepadA = 0xC3;
+    private const int VkGamepadRightThumbstickLeft = 0xDA;
+    private const uint LlkhfAltDown = 0x20;
 
     private static readonly LowLevelKeyboardProc HookCallback = HandleKeyboardEvent;
-    private static readonly HashSet<int> ModifiersDown = new HashSet<int>();
-    private static readonly HashSet<int> OtherKeysDown = new HashSet<int>();
     private static TargetPress targetPress = TargetPress.Idle;
     private static int targetVirtualKey;
 
@@ -48,7 +38,6 @@ internal static class JokoFunctionKeyListener
         }
 
         targetVirtualKey = VkF1 + functionNumber - 1;
-        SeedPhysicalState();
         targetPress = IsKeyDown(targetVirtualKey) ? TargetPress.Rejected : TargetPress.Idle;
 
         IntPtr module = GetModuleHandle(null);
@@ -83,7 +72,6 @@ internal static class JokoFunctionKeyListener
 
         if (virtualKey != targetVirtualKey)
         {
-            TrackForeignKey(virtualKey, keyDown, keyUp);
             if (keyDown && targetPress == TargetPress.Active)
             {
                 targetPress = TargetPress.Canceled;
@@ -96,9 +84,7 @@ internal static class JokoFunctionKeyListener
         {
             if (targetPress == TargetPress.Idle)
             {
-                ModifiersDown.RemoveWhere(key => !IsKeyDown(key));
-                OtherKeysDown.RemoveWhere(key => !IsKeyDown(key));
-                if (ModifiersDown.Count == 0 && OtherKeysDown.Count == 0)
+                if (!HasShortcutConflict(keyboardEvent.Flags, targetVirtualKey, IsKeyDown))
                 {
                     targetPress = TargetPress.Active;
                     EmitPressed(true);
@@ -130,42 +116,26 @@ internal static class JokoFunctionKeyListener
         return CallNextHookEx(IntPtr.Zero, code, parameter, data);
     }
 
-    private static void SeedPhysicalState()
+    internal static bool HasShortcutConflict(uint flags, int shortcut, Func<int, bool> isKeyDown)
     {
-        ModifiersDown.Clear();
-        OtherKeysDown.Clear();
-        foreach (int virtualKey in PhysicalModifierKeys)
+        if ((flags & LlkhfAltDown) != 0)
         {
-            if (IsKeyDown(virtualKey))
-            {
-                ModifiersDown.Add(virtualKey);
-            }
+            return true;
         }
-        for (int virtualKey = 0; virtualKey < 256; virtualKey += 1)
+        // A desktop or privilege transition can hide either edge of another key.
+        // Sample the other keyboard keys once when a new shortcut press can start.
+        for (int virtualKey = VkBack; virtualKey <= LastVirtualKey; virtualKey += 1)
         {
-            if (!IsKeyDown(virtualKey) || IsMouseButton(virtualKey) || IsModifier(virtualKey) || virtualKey == targetVirtualKey)
+            if (virtualKey == shortcut || (virtualKey >= VkGamepadA && virtualKey <= VkGamepadRightThumbstickLeft))
             {
                 continue;
             }
-            OtherKeysDown.Add(virtualKey);
+            if (isKeyDown(virtualKey))
+            {
+                return true;
+            }
         }
-    }
-
-    private static void TrackForeignKey(int virtualKey, bool keyDown, bool keyUp)
-    {
-        if (IsMouseButton(virtualKey))
-        {
-            return;
-        }
-        HashSet<int> set = IsModifier(virtualKey) ? ModifiersDown : OtherKeysDown;
-        if (keyDown)
-        {
-            set.Add(virtualKey);
-        }
-        else if (keyUp)
-        {
-            set.Remove(virtualKey);
-        }
+        return false;
     }
 
     private static bool TryParseFunctionKey(string value, out int number)
@@ -176,18 +146,6 @@ internal static class JokoFunctionKeyListener
             && Int32.TryParse(value.Substring(1), out number)
             && number >= 1
             && number <= 24;
-    }
-
-    private static bool IsModifier(int virtualKey)
-    {
-        return virtualKey == 0x10 || virtualKey == 0x11 || virtualKey == 0x12
-            || (virtualKey >= 0xA0 && virtualKey <= 0xA5)
-            || virtualKey == 0x5B || virtualKey == 0x5C;
-    }
-
-    private static bool IsMouseButton(int virtualKey)
-    {
-        return virtualKey >= 0x01 && virtualKey <= 0x06;
     }
 
     private static bool IsKeyDown(int virtualKey)
