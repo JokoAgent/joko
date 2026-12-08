@@ -12,6 +12,7 @@ interface ActivityContext {
   readonly view?: (sessionId: string) => () => void;
   readonly preferenceKey: string;
   readonly devices: readonly TaskActivityDevice[];
+  readonly activeCollaborationLeadSessionIds: ReadonlySet<string>;
   readonly inlineCount: number;
   readonly inline: (delta: number) => void;
   readonly locale: string;
@@ -21,6 +22,7 @@ interface ActivityContext {
 const Activity = createContext<ActivityContext | undefined>(undefined);
 const collapsed = new Map<string, boolean>();
 const empty: readonly TaskActivityDevice[] = Object.freeze([]);
+const noActiveCollaborationLeads: ReadonlySet<string> = new Set();
 
 export function TaskActivityProvider({ controller, t, children }: PropsWithChildren<{ readonly controller: AppController; readonly t: Translator }>) {
   const { state } = controller, profile = state.activeProfile;
@@ -81,6 +83,8 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
   useEffect(() => { setConfirmation(undefined); setBusy(false); setError(false); flight.current = undefined; }, [owner]);
   useEffect(() => { ownerRef.current = owner; return () => { ownerRef.current = undefined; }; }, [owner]);
   const devices = port && projection?.owner === owner ? projection?.value?.activeDevices.filter(device => device.deviceId !== profile?.deviceId) ?? empty : empty;
+  const activeCollaborationLeadSessionIds = useMemo(() => port && projection?.owner === owner && projection?.value
+    ? new Set(projection.value.activeCollaborationLeadSessionIds) : noActiveCollaborationLeads, [owner, port, projection]);
   const m = taskActivityMessages(state.effectiveLocale);
   const currentConfirmation = confirmation?.owner === owner ? confirmation : undefined;
   const revoke = async () => {
@@ -93,7 +97,7 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
     } catch { if (ownerRef.current === target.owner && flight.current === token) setError(true); }
     finally { if (ownerRef.current === target.owner && flight.current === token) { flight.current = undefined; setBusy(false); } }
   };
-  return <Activity.Provider value={{ view, preferenceKey, devices, inlineCount, inline,
+  return <Activity.Provider value={{ view, preferenceKey, devices, activeCollaborationLeadSessionIds, inlineCount, inline,
     locale: state.effectiveLocale, manage: () => controller.navigate({ kind: "settings" }, { exactHash: "#/settings/connections" }),
     confirm: device => { if (port && owner) { setConfirmation({ owner, port, device: { ...device } }); setError(false); } } }}>
     {children}
@@ -104,6 +108,10 @@ export function TaskActivityProvider({ controller, t, children }: PropsWithChild
         <Button tone="danger" disabled={busy} onClick={() => { void revoke(); }}>{m.revoke}</Button></div>
     </Modal>
   </Activity.Provider>;
+}
+
+export function useActiveCollaborationLeads(): ReadonlySet<string> {
+  return useContext(Activity)?.activeCollaborationLeadSessionIds ?? noActiveCollaborationLeads;
 }
 
 /** Split panes independently contribute to their own Document's activity scope. */

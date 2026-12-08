@@ -21,6 +21,16 @@ const assignmentPrefix = "paired-assignment:";
 const recoveredProfileKey = "paired-worker-opened-profile-v1";
 const reportKey = (workerId: string, operationId: string) => pairedWorkerId("paired-auto-report", workerId, operationId);
 const capabilities = ["collaboration_workers", "native_agents", "files", "process"] as const;
+const MAX_CONCURRENT_WORKER_ACTIVITY_QUERIES = 6;
+
+interface PairedWorkerTurnObservation {
+  readonly workerId: string;
+  readonly leadSessionId: string;
+  readonly sessionId: string;
+  readonly running: boolean;
+  current(): boolean;
+}
+
 export interface OutgoingPairedWorker {
   source?: WorkerSourceLabels;
   workerId: string; goalId: string; leadSessionId: string; controllerDeviceId: string; deviceId: string; deviceName: string;
@@ -170,46 +180,76 @@ export class PairedWorkerController {
     const read = () => this.goals.getTreeForSession(goalId, viewerSessionId, worker => this.reachable(actor.deviceId, worker));
     const initial = read();
     if (!initial.pairedWorkers?.some(row => row.executionDeviceReachable)) return initial;
-    const groups = new Map<string, { route: ReturnType<DevicePeerOwner["captureBinding"]>; query: PairedWorkerActivityQuery }>();
-    for (const { worker } of pairedWorkers(this.store, goalId)) {
-      if (!worker.sessionId || !acceptsWorkerTools(worker) || worker.controllerDeviceId !== actor.deviceId || worker.leadSessionId !== viewerSessionId) continue;
+    const workers = pairedWorkers(this.store, goalId).map(row => row.worker)
+      .filter(worker => worker.controllerDeviceId === actor.deviceId && worker.leadSessionId === viewerSessionId);
+    const activity = await this.#observeWorkerTurns(workers, signal);
+    const tree = read();
+    for (const row of tree.pairedWorkers ?? []) {
+      const observed = activity.get(row.workerId);
+      if (observed && observed.sessionId === row.sessionId && row.executionDeviceReachable && observed.current()) {
+        row.executionTurnRunning = observed.running;
+      }
+    }
+    return tree;
+  }
+
+  /** An owner task-list observation uses the original controller of each Worker. */
+  async observeLeadActivity(signal: AbortSignal): Promise<readonly PairedWorkerTurnObservation[]> {
+    const workers = pairedWorkers(this.store).map(row => row.worker);
+    return [...(await this.#observeWorkerTurns(workers, signal)).values()].filter(observation => observation.running);
+  }
+
+  async #observeWorkerTurns(workers: readonly OutgoingPairedWorker[], signal: AbortSignal) {
+    type Route = ReturnType<DevicePeerOwner["captureBinding"]>;
+    const groups = new Map<string, { route: Route; query: PairedWorkerActivityQuery;
+      members: Map<string, () => boolean> }>();
+    for (const worker of workers) {
+      if (!worker.sessionId || !acceptsWorkerTools(worker)) continue;
       try {
-        this.goals.captureLeadForPairedReceipt(worker);
-        const route = this.peers.captureBinding(actor.deviceId, worker.deviceId, capabilities, worker);
-        const key = JSON.stringify([worker.deviceId, worker.project.serverId]);
+        const assertLead = this.goals.captureLeadForPairedReceipt(worker);
+        const route = this.peers.captureBinding(worker.controllerDeviceId, worker.deviceId, capabilities, worker);
+        const key = JSON.stringify([worker.goalId, worker.leadSessionId, worker.controllerDeviceId, worker.deviceId,
+          worker.relationId, worker.relationRevision, worker.project.serverId]);
         let group = groups.get(key);
         if (!group) {
-          group = { route, query: { kind: "turn_activity", executionServerId: worker.project.serverId, goalId, leadSessionId: viewerSessionId, workers: [] } };
+          group = { route, query: { kind: "turn_activity", executionServerId: worker.project.serverId, goalId: worker.goalId,
+            leadSessionId: worker.leadSessionId, workers: [] }, members: new Map() };
           groups.set(key, group);
         }
         group.query.workers.push({ workerId: worker.workerId, sessionId: worker.sessionId });
+        group.members.set(worker.workerId, () => {
+          if (this.#lifetime.signal.aborted) return false;
+          const current = this.store.findSetting<OutgoingPairedWorker>("service", roster, worker.workerId)?.value;
+          if (!current || !acceptsWorkerTools(current) || current.sessionId !== worker.sessionId || current.goalId !== worker.goalId
+            || current.leadSessionId !== worker.leadSessionId || current.deviceId !== worker.deviceId
+            || current.controllerDeviceId !== worker.controllerDeviceId || current.relationId !== worker.relationId
+            || current.relationRevision !== worker.relationRevision || current.project.serverId !== worker.project.serverId) return false;
+          try { route.assertCurrent(capabilities); assertLead(); return true; }
+          catch { return false; }
+        });
       } catch { /* Only the original live relation may observe an executing turn. */ }
     }
-    if (!groups.size) return initial;
-    const deadline = AbortSignal.any([signal, this.#lifetime.signal, AbortSignal.timeout(2_000)]);
-    const observations = new Map<string, { sessionId: string; running: boolean; route: ReturnType<DevicePeerOwner["captureBinding"]> }>();
-    await Promise.all([...groups.values()].map(async ({ route, query }) => {
-      try {
-        const result = pairedWorkerActivityObservation.parse(await this.#invokeWorker(route, contract.HostedAgentPeerMethod.WORKER_SETTLEMENT, query, deadline, 32_000));
-        if (deadline.aborted || new Set(result.workers.map(row => row.workerId)).size !== result.workers.length) return;
-        for (const row of result.workers) {
-          if (query.workers.some(input => input.workerId === row.workerId && input.sessionId === row.sessionId)) observations.set(row.workerId, { ...row, route });
-        }
-      } catch { /* Older or disconnected execution hosts do not supply a current reading. */ }
+    const lifetime = AbortSignal.any([signal, this.#lifetime.signal]);
+    const observations = new Map<string, PairedWorkerTurnObservation>();
+    const pending = groups.values();
+    await Promise.all(Array.from({ length: Math.min(groups.size, MAX_CONCURRENT_WORKER_ACTIVITY_QUERIES) }, async () => {
+      for (let next = pending.next(); !next.done && !lifetime.aborted; next = pending.next()) {
+        const { route, query, members } = next.value;
+        const deadline = AbortSignal.any([lifetime, AbortSignal.timeout(2_000)]);
+        try {
+          const result = pairedWorkerActivityObservation.parse(await this.#invokeWorker(route, contract.HostedAgentPeerMethod.WORKER_SETTLEMENT, query, deadline, 32_000));
+          if (deadline.aborted || new Set(result.workers.map(row => row.workerId)).size !== result.workers.length) continue;
+          for (const row of result.workers) {
+            const current = members.get(row.workerId);
+            if (current && query.workers.some(input => input.workerId === row.workerId && input.sessionId === row.sessionId) && current()) {
+              observations.set(row.workerId, { ...row, leadSessionId: query.leadSessionId, current });
+            }
+          }
+        } catch { /* Older or disconnected execution hosts do not supply a current reading. */ }
+      }
     }));
-    signal.throwIfAborted(); this.#lifetime.signal.throwIfAborted();
-    const tree = read();
-    for (const row of tree.pairedWorkers ?? []) {
-      const observed = observations.get(row.workerId);
-      if (!observed || observed.sessionId !== row.sessionId || !row.executionDeviceReachable) continue;
-      const worker = this.store.getSetting<OutgoingPairedWorker>("service", roster, row.workerId).value;
-      if (!acceptsWorkerTools(worker)) continue;
-      try {
-        observed.route.assertCurrent(capabilities); this.goals.captureLeadForPairedReceipt(worker);
-        row.executionTurnRunning = observed.running;
-      } catch { /* The grant or original Lead changed while another device was answering. */ }
-    }
-    return tree;
+    lifetime.throwIfAborted();
+    return observations;
   }
 
   async manage(actor: ConnectionRecord, request: contract.ManagePairedWorkerRequest, signal: AbortSignal, assertContext?: () => void) {

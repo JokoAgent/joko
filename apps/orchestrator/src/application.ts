@@ -277,6 +277,7 @@ import { CollaborationManager } from "./collaboration-manager.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
 import { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { PairedWorkerController } from "./paired-worker-controller.js";
+import { observeCollaborationLeadActivity } from "./collaboration-lead-activity.js";
 import { PairedWorkerExecution } from "./paired-worker-execution.js";
 import { PairedWorkerLeadTools } from "./paired-worker-lead-tools.js";
 import { ExtensionTargets } from "./extension-targets.js";
@@ -2690,6 +2691,7 @@ export async function createOrchestratorApplication(
     readSettings: () => runtimeGovernance.collaboration()
   });
   const pairedWorkers = new PairedWorkerController(store, devicePeers, collaborationGoals, () => runtimeGovernance.collaboration(), serverId, sessionHost);
+  connections.taskActivity.setCollaborationObserver(publish => observeCollaborationLeadActivity(store, pairedWorkers, publish));
   const pairedWorkerExecution = new PairedWorkerExecution(serverId, hostedAgents.settings, sessionHost, (controllerDeviceId, desktopDeviceId) => {
     const route = pairedWorkers.captureDesktop(controllerDeviceId, desktopDeviceId);
     return async (request, signal) => {

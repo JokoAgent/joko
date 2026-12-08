@@ -39,6 +39,7 @@ import {
   ToolService,
   VoiceInputService,
   WorktreeService,
+  TaskActivityService,
   WorkspaceService as WorkspaceContractService
 } from "@joko/contracts";
 
@@ -83,6 +84,7 @@ export interface E2eClients {
   readonly pi: Client<typeof PiService>;
   readonly terminal: Client<typeof TerminalService>;
   readonly worktree: Client<typeof WorktreeService>;
+  readonly taskActivity: Client<typeof TaskActivityService>;
 }
 
 export interface PairedClient {
@@ -146,6 +148,7 @@ export function createE2eClients(baseUrl: string, authKey?: string, timeoutMs = 
     browser: createClient(BrowserService, transport),
     pi: createClient(PiService, transport),
     terminal: createClient(TerminalService, transport),
-    worktree: createClient(WorktreeService, transport)
+    worktree: createClient(WorktreeService, transport),
+    taskActivity: createClient(TaskActivityService, transport)
   };
 }

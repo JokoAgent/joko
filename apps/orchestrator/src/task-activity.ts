@@ -7,6 +7,7 @@ export class TaskActivityRequestError extends Error {
 export interface TaskActivitySnapshot {
   readonly revision: bigint;
   readonly activeDevices: readonly { readonly deviceId: string; readonly displayName: string }[];
+  readonly activeCollaborationLeadSessionIds: readonly string[];
 }
 type Authority = Pick<ConnectionRecord, "id" | "authKeyDigest">;
 interface TaskActivityAuthority {
@@ -31,11 +32,17 @@ export class TaskActivityRegistry {
   readonly #sessionViews = new Map<string, Set<symbol>>();
   readonly #listeners = new Set<() => void>();
   #detachStore?: () => void;
-  #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]) });
-  #projection = "[]";
+  #observeCollaboration?: (changed: (leadSessionIds: readonly string[]) => void) => () => void;
+  #stopObservingCollaboration?: () => void;
+  #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]), activeCollaborationLeadSessionIds: Object.freeze([]) });
+  #projection = "[[],[]]";
 
   constructor(store: OperationalStore, authority: TaskActivityAuthority) {
     this.#store = store; this.#authority = authority;
+  }
+
+  setCollaborationObserver(observe: (changed: (leadSessionIds: readonly string[]) => void) => () => void): void {
+    this.#observeCollaboration = observe;
   }
   open(connection: Authority, sessionIds: readonly string[]): () => void {
     const current = this.#authority.current(connection);
@@ -94,7 +101,17 @@ export class TaskActivityRegistry {
   }
   subscribe(listener: () => void): () => void {
     this.#listeners.add(listener);
-    return () => { this.#listeners.delete(listener); };
+    if (this.#listeners.size === 1) {
+      this.#stopObservingCollaboration = this.#observeCollaboration?.(ids => this.#publish(this.#snapshot.activeDevices, ids));
+    }
+    return () => {
+      this.#listeners.delete(listener);
+      if (!this.#listeners.size) {
+        this.#stopObservingCollaboration?.();
+        this.#stopObservingCollaboration = undefined;
+        this.#publish(this.#snapshot.activeDevices, []);
+      }
+    };
   }
   #live(sessionId: string): boolean {
     const session = this.#store.findSession(sessionId);
@@ -140,10 +157,15 @@ export class TaskActivityRegistry {
       if (!valid.get(id)) this.#remove(token);
     }
     const activeDevices = [...devices.values()].sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
-    const projection = JSON.stringify(activeDevices);
+    this.#publish(activeDevices, this.#snapshot.activeCollaborationLeadSessionIds);
+  }
+
+  #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[]): void {
+    const projection = JSON.stringify([activeDevices, activeCollaborationLeadSessionIds]);
     if (projection === this.#projection) return;
     this.#projection = projection;
-    this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, activeDevices: Object.freeze(activeDevices) });
+    this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, activeDevices: Object.freeze(activeDevices),
+      activeCollaborationLeadSessionIds: Object.freeze(activeCollaborationLeadSessionIds) });
     for (const listener of this.#listeners) {
       try { listener(); } catch { /* One observer must not block other streams. */ }
     }

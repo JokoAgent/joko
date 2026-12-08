@@ -47,6 +47,7 @@ export type SidebarOwnerLayoutUpdate = Partial<SidebarOwnerLayout> |
 export type SidebarLayout = SidebarDisplayPreferences & SidebarOwnerLayout;
 
 export interface SidebarPriorityContext {
+  readonly activeCollaborationLeadSessionIds?: ReadonlySet<string>;
   readonly heldPriorityRanks?: ReadonlyMap<string, number>;
   readonly recentlyViewedAtMs?: ReadonlyMap<string, number>;
   /** The active task consumes normal done/awaiting attention immediately.
@@ -679,21 +680,22 @@ export function visibleSidebarAttention(
 
 export function sidebarSessionIndicatorState(
   session: SessionView,
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds"> = {}
 ): SidebarRightStatus | undefined {
   const attention = visibleSidebarAttention(session, context);
   if (attention?.kind === "error") return "error";
   if (attention?.kind === "awaiting") return "awaiting";
   // Right-slot status is intentionally independent from sort rank: a live
   // run outranks a delayed/stale completion on the same transient projection.
-  if (session.state === "running" || session.state === "retrying") return "running";
+  if (session.state === "running" || session.state === "retrying"
+    || !session.archived && context.activeCollaborationLeadSessionIds?.has(session.id)) return "running";
   if (attention?.kind === "done") return "done";
   return undefined;
 }
 
 export function sidebarGroupIndicatorState(
   sessions: readonly SessionView[],
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds"> = {}
 ): SidebarRightStatus | undefined {
   const rank: Readonly<Record<SidebarRightStatus, number>> = {
     error: 0,

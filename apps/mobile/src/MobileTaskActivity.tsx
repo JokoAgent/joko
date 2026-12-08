@@ -11,6 +11,7 @@ interface ActivityContext {
   readonly generation: bigint;
   readonly preferenceKey: string;
   readonly devices: readonly TaskActivityDevice[];
+  readonly activeCollaborationLeadSessionIds: ReadonlySet<string>;
   readonly inlineCount: number;
   readonly inline: (delta: number) => void;
   readonly locale: string;
@@ -22,6 +23,7 @@ interface ActivityContext {
 const Activity = createContext<ActivityContext | undefined>(undefined);
 const collapsed = new Map<string, boolean>();
 const empty: readonly TaskActivityDevice[] = Object.freeze([]);
+const noActiveCollaborationLeads: ReadonlySet<string> = new Set();
 
 export function MobileTaskActivityProvider({ client, state, foreground, locale, colors, onManage, children }: PropsWithChildren<{
   readonly client: Partial<Pick<MobileClient, "taskActivity" | "taskActivityOwnerKey">>;
@@ -49,6 +51,8 @@ export function MobileTaskActivityProvider({ client, state, foreground, locale, 
   useEffect(() => { flight.current = undefined; setBusy(false); }, [owner]);
   useEffect(() => { ownerRef.current = owner; return () => { ownerRef.current = undefined; }; }, [owner]);
   const devices = projection !== undefined && projection.owner === owner ? projection.value?.activeDevices.filter(device => device.deviceId !== profile?.deviceId) ?? empty : empty;
+  const activeCollaborationLeadSessionIds = useMemo(() => projection?.owner === owner && projection?.value
+    ? new Set(projection.value.activeCollaborationLeadSessionIds) : noActiveCollaborationLeads, [owner, projection]);
   const m = taskActivityMessages(locale);
   const confirm = (device: TaskActivityDevice) => {
     if (!port || !owner || flight.current) return;
@@ -67,9 +71,13 @@ export function MobileTaskActivityProvider({ client, state, foreground, locale, 
       } }
     ]);
   };
-  return <Activity.Provider value={{ port, generation, preferenceKey, devices, inlineCount, inline, locale, colors, busy, manage: onManage, confirm }}>
+  return <Activity.Provider value={{ port, generation, preferenceKey, devices, activeCollaborationLeadSessionIds, inlineCount, inline, locale, colors, busy, manage: onManage, confirm }}>
     {children}
   </Activity.Provider>;
+}
+
+export function useMobileActiveCollaborationLeads(): ReadonlySet<string> {
+  return useContext(Activity)?.activeCollaborationLeadSessionIds ?? noActiveCollaborationLeads;
 }
 
 export function useMobileTaskActivityView(sessionId: string | undefined): void {

@@ -401,6 +401,16 @@ describe("sidebar task sorting", () => {
     expect(retry.begin("new-cursor")).toBe(true);
   });
 
+  it("shows a Lead's running Worker in the right slot and clears it when the observation is gone", () => {
+    const lead = session("lead", "idle", 1_000);
+    const active = { activeCollaborationLeadSessionIds: new Set([lead.id]) };
+    expect(sidebarSessionIndicatorState(lead, active)).toBe("running");
+    expect(sidebarGroupIndicatorState([lead], active)).toBe("running");
+    expect(sidebarSessionIndicatorState({ ...lead, archived: true }, active)).toBeUndefined();
+    expect(sidebarSessionIndicatorState(lead)).toBeUndefined();
+    expect(lead.state).toBe("idle");
+  });
+
   it("shares the 500ms done visibility gate across priority and indicators", () => {
     const done = { ...session("done", "idle", 10), attention: { ...attention("done", true, 60n), updatedAt: -9_999_999_999 } };
     const running = session("running", "running", 20);

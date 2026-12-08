@@ -714,6 +714,7 @@ it("recovers the original paired Worker's final reply after definite report refu
     { callId: "rolled-back-native-report", message: "The explicit report rolled back during admission." }] as const;
   let nextReport = 0;
   const executing = holdReceipt(), release = holdReceipt(), loseOpenReceipt = holdReceipt();
+  const taskActivityLifetime = new AbortController();
   let lead = await RealPiSystemFixture.start({ enableInternalServer: true });
   let execution: RealPiSystemFixture | undefined, agent: Awaited<ReturnType<typeof startServiceDevicePeerAgent>> | undefined;
   try {
@@ -748,6 +749,19 @@ it("recovers the original paired Worker's final reply after definite report refu
     const api = owner.clients.collaboration;
     const goal = (await api.createCollaborationGoal({ operationId: "settlement-goal", leadSessionId: sessionId, expectedSessionGeneration: generation,
       title: "Offline result", objective: task })).tree!.goal!;
+    const phone = await lead.pair("Lead task list", contract.DeviceKind.MOBILE);
+    const activityStream = phone.clients.taskActivity.watchTaskActivity({}, {
+      signal: taskActivityLifetime.signal, timeoutMs: 60_000
+    })[Symbol.asyncIterator]();
+    const waitForLeadActivity = async (active: boolean) => {
+      for (;;) {
+        const next = await activityStream.next();
+        if (next.done) throw new Error("The Lead activity subscription ended.");
+        const state = next.value.state;
+        if (state && state.activeCollaborationLeadSessionIds.includes(sessionId) === active) return state;
+      }
+    };
+    expect((await waitForLeadActivity(false)).activeCollaborationLeadSessionIds).toEqual([]);
     const paused = await submit(owner.clients.operation, owner.connectionId, pauseQueueMutation((await owner.clients.queue.getQueueControl({ sessionId })).queueControl!));
     expect(paused.state).toBe(contract.OperationState.SUCCEEDED);
     const scope = { goalId: goal.goalId, callerLeadSessionId: sessionId };
@@ -798,11 +812,15 @@ it("recovers the original paired Worker's final reply after definite report refu
     const readActivity = async () => (await api.getCollaborationGoal({ goalId: goal.goalId, viewerSessionId: sessionId })).tree?.pairedWorkers[0];
     const working = await waitFor(readActivity, row => row?.executionTurnRunning === true, "the native Pi turn waiting for its provider");
     expect(working).toMatchObject({ state: "opening", revision: worker.revision, executionDeviceReachable: true, lastQueueItemId: "" });
+    expect((await waitForLeadActivity(true)).activeCollaborationLeadSessionIds).toEqual([sessionId]);
+    expect((await owner.clients.session.getSession({ sessionId })).session?.state).not.toBe(contract.SessionState.RUNNING);
     const closed = agent.close();
     await waitFor(() => api.listCollaborationExecutionTargets(scope), list => !list.devices.some(row => row.route?.targetDeviceId === peer.deviceId), "the offline route", 15_000);
     const offline = await readActivity();
     expect(offline).toMatchObject({ state: "opening", revision: worker.revision, executionDeviceReachable: false });
     expect(offline?.executionTurnRunning).toBeUndefined();
+    expect((await waitForLeadActivity(false)).activeCollaborationLeadSessionIds).toEqual([]);
+    taskActivityLifetime.abort();
     loseOpenReceipt.resolve(); await closed; await opening.catch(() => {}); agent = undefined; release.resolve();
     const before = execution.application.store;
     const [assigned] = before.listQueueItems({ sessionId: worker.sessionId });
@@ -869,6 +887,7 @@ it("recovers the original paired Worker's final reply after definite report refu
     expect((await execution.clients(operator.authKey).session.getSession({ sessionId: worker.sessionId })).session?.pairedWorkerOrigin)
       .toMatchObject({ released: true, source });
   } finally {
+    taskActivityLifetime.abort();
     release.resolve(); loseOpenReceipt.resolve();
     try { await agent?.close(); } finally { try { await execution?.close({ removeRoot: true }); } finally { await lead.close({ removeRoot: true }); } }
   }

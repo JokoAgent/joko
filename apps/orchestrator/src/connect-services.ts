@@ -2272,7 +2272,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
           if (observed !== snapshot.revision) {
             observed = snapshot.revision;
             yield { state: create(contract.TaskActivityStateSchema, { generation, revision: snapshot.revision,
-              activeDevices: snapshot.activeDevices.map(device => create(contract.TaskActivityDeviceSchema, device)) }) };
+              activeDevices: snapshot.activeDevices.map(device => create(contract.TaskActivityDeviceSchema, device)),
+              activeCollaborationLeadSessionIds: [...snapshot.activeCollaborationLeadSessionIds] }) };
           }
           if (await queue.next() === undefined) return;
         }

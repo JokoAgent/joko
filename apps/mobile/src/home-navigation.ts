@@ -48,6 +48,7 @@ export interface MobileHomeSessionItem {
   readonly groupKey: string;
   readonly groupTitle: string;
   readonly unreadRunAt?: number;
+  readonly workerRunning?: true;
 }
 
 export interface MobileHomeSection {
@@ -66,6 +67,7 @@ export interface BuildMobileHomeSectionsOptions {
   readonly projectId?: string;
   readonly now?: number;
   readonly messageSessionIds?: ReadonlySet<string>;
+  readonly activeCollaborationLeadSessionIds?: ReadonlySet<string>;
   readonly inboxLabels?: Readonly<Record<TaskInboxSection, string>>;
   readonly labels: {
     readonly dialogue: string;
@@ -109,7 +111,8 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       navigationName,
       groupKind: project ? "project" : "dialogue",
       groupKey,
-      groupTitle: project ? navigationName : options.labels.dialogue
+      groupTitle: project ? navigationName : options.labels.dialogue,
+      ...(!session.archived && options.activeCollaborationLeadSessionIds?.has(session.sessionId) ? { workerRunning: true as const } : {})
     }];
   });
   if (normalizedQuery) {
@@ -143,7 +146,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       const unreadRunAt = unreadRunTimes.get(session.sessionId);
       const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, snooze: mobileTaskSnooze(session),
         awaiting: awaiting.has(session.sessionId) || session.state === SessionState.WAITING || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
-        running: session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
+        running: item.workerRunning === true || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
         unread: session.attention?.unread === true || unreadRunAt !== undefined, subscribed: subscribedSessions.has(session.sessionId)
           || (session.automationOrigin !== undefined && activeScheduleIds.has(session.automationOrigin.scheduleId)),
         teammate: session.inboxSnoozeAllowed === false || session.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE

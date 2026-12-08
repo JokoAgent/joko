@@ -12,7 +12,7 @@ import { mobilePartnerVoiceCopy } from "./mobile-partner-voice-copy";
 import { MobileTaskHeaderButtons } from "./MobileTaskHeaderChrome";
 import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
-import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileTaskActivityView } from "./MobileTaskActivity";
+import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import { mobileTaskHeaderNotice } from "./mobile-task-header-notice";
 import { archiveMobileSession } from "./mobile-session-archive";
@@ -1416,6 +1416,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   newTaskInSystemBar?: boolean;
   onPartners?: (entry: MobileHomePartnerEntry) => void;
 }) {
+  const activeCollaborationLeadSessionIds = useMobileActiveCollaborationLeads();
   const [localViewState, setLocalViewState] = useState<MobileHomeViewState>({ search: "", statusFilter: "active" });
   const currentView = viewState ?? localViewState;
   const { search, statusFilter, searchSort = "relevance" } = currentView;
@@ -1502,12 +1503,13 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     projectId: projectView?.projectId,
     now: filterNow,
     messageSessionIds: new Set(currentMessageMatches.keys()),
+    activeCollaborationLeadSessionIds,
     inboxLabels: taskInboxShown ? {
       inbox: mobileMessage(locale, "taskInbox.inbox"), working: mobileMessage(locale, "taskInbox.working"),
       snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
-  }), [client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
+  }), [activeCollaborationLeadSessionIds, client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
   const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
@@ -1957,7 +1959,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{item.navigationName} · {
                   !item.session.archived && snooze > filterNow
                     ? Number.isFinite(snooze) ? new Date(snooze).toLocaleString(locale) : mobileMessage(locale, "taskInbox.indefinitely")
-                    : sessionState(item.session.state, locale)}</Text></View>
+                    : sessionState(item.workerRunning && item.session.state === SessionState.IDLE ? SessionState.RUNNING : item.session.state, locale)}</Text></View>
             </Pressable>
             {pendingInbox.filter(row => row.sessionId === item.session.sessionId && row.generation === item.session.nativeBinding?.runtimeGeneration.toString()).map(row =>
               <View key={row.operationId}><Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "taskInbox.pending")}</Text>

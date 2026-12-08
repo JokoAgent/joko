@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/task_activity.proto.
  */
 export const file_joko_v1_task_activity: GenFile = /*@__PURE__*/
-  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkibgoRVGFza0FjdGl2aXR5U3RhdGUSEgoKZ2VuZXJhdGlvbhgBIAEoBBIQCghyZXZpc2lvbhgCIAEoBBIzCg5hY3RpdmVfZGV2aWNlcxgDIAMoCzIbLmpva28udjEuVGFza0FjdGl2aXR5RGV2aWNlIjYKGFdhdGNoVGFza0FjdGl2aXR5UmVxdWVzdBIaChJ2aWV3ZWRfc2Vzc2lvbl9pZHMYASADKAkiRgoZV2F0Y2hUYXNrQWN0aXZpdHlSZXNwb25zZRIpCgVzdGF0ZRgBIAEoCzIaLmpva28udjEuVGFza0FjdGl2aXR5U3RhdGUycwoTVGFza0FjdGl2aXR5U2VydmljZRJcChFXYXRjaFRhc2tBY3Rpdml0eRIhLmpva28udjEuV2F0Y2hUYXNrQWN0aXZpdHlSZXF1ZXN0GiIuam9rby52MS5XYXRjaFRhc2tBY3Rpdml0eVJlc3BvbnNlMAFiBnByb3RvMw");
+  fileDesc("Chtqb2tvL3YxL3Rhc2tfYWN0aXZpdHkucHJvdG8SB2pva28udjEiPQoSVGFza0FjdGl2aXR5RGV2aWNlEhEKCWRldmljZV9pZBgBIAEoCRIUCgxkaXNwbGF5X25hbWUYAiABKAkinQEKEVRhc2tBY3Rpdml0eVN0YXRlEhIKCmdlbmVyYXRpb24YASABKAQSEAoIcmV2aXNpb24YAiABKAQSMwoOYWN0aXZlX2RldmljZXMYAyADKAsyGy5qb2tvLnYxLlRhc2tBY3Rpdml0eURldmljZRItCiVhY3RpdmVfY29sbGFib3JhdGlvbl9sZWFkX3Nlc3Npb25faWRzGAQgAygJIjYKGFdhdGNoVGFza0FjdGl2aXR5UmVxdWVzdBIaChJ2aWV3ZWRfc2Vzc2lvbl9pZHMYASADKAkiRgoZV2F0Y2hUYXNrQWN0aXZpdHlSZXNwb25zZRIpCgVzdGF0ZRgBIAEoCzIaLmpva28udjEuVGFza0FjdGl2aXR5U3RhdGUycwoTVGFza0FjdGl2aXR5U2VydmljZRJcChFXYXRjaFRhc2tBY3Rpdml0eRIhLmpva28udjEuV2F0Y2hUYXNrQWN0aXZpdHlSZXF1ZXN0GiIuam9rby52MS5XYXRjaFRhc2tBY3Rpdml0eVJlc3BvbnNlMAFiBnByb3RvMw");
 
 /**
  * An authenticated remote Device with at least one specific task view open.
@@ -58,6 +58,13 @@ export type TaskActivityState = Message<"joko.v1.TaskActivityState"> & {
    * @generated from field: repeated joko.v1.TaskActivityDevice active_devices = 3;
    */
   activeDevices: TaskActivityDevice[];
+
+  /**
+   * Owner task rows with a live local or paired Worker. Independent of the Lead's own Run.
+   *
+   * @generated from field: repeated string active_collaboration_lead_session_ids = 4;
+   */
+  activeCollaborationLeadSessionIds: string[];
 };
 
 /**

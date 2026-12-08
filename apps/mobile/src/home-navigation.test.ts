@@ -43,6 +43,17 @@ const snapshot = create(SnapshotSchema, {
 const labels = { dialogue: "Dialogue", project: "Project", pinned: "Pinned" } as const;
 
 describe("mobile Home presentation", () => {
+  it("shows a Lead with a running Worker in Working and keeps its own Session idle", () => {
+    const options = { snapshot, statusFilter: "active" as const, query: "", labels,
+      inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Snoozed", archived: "Archived" } };
+    const working = buildMobileHomeSections({ ...options, activeCollaborationLeadSessionIds: new Set(["project-new", "archived"]) });
+    expect(working.find(section => section.key === "working")?.items).toMatchObject([
+      { session: { sessionId: "project-new", state: SessionState.IDLE }, workerRunning: true }
+    ]);
+    expect(working.find(section => section.key === "archived")?.items[0]?.workerRunning).toBeUndefined();
+    expect(buildMobileHomeSections(options).find(section => section.key === "working")?.items ?? []).toEqual([]);
+  });
+
   it("places snoozes before activity and keeps a subscribed task working after its result has been read", () => {
     const indefinite = create(SessionSnoozeSchema, { setAt: { seconds: 1n } });
     const sessions = snapshot.sessions.map(session => {

@@ -6,6 +6,7 @@ import type { OrchestratorApplication } from "./application.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createConnectServices } from "./connect-services.js";
 import { TaskActivityRegistry } from "./task-activity.js";
+import { observeCollaborationLeadActivity } from "./collaboration-lead-activity.js";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -41,6 +42,33 @@ function fixture() {
 }
 
 describe("authenticated task-page activity", () => {
+  it("observes only the original active Lead while a local Worker is running", async () => {
+    const f = fixture();
+    const goal = f.store.createCollaborationGoal({ leadSessionId: "task-a", expectedSessionGeneration: 1,
+      title: "Review", objective: "Check the package." });
+    const operationId = "reserve-reviewer";
+    f.store.claimDeferredEffectOperation({ id: operationId, kind: "collaboration_test", body: { goalId: goal.id } });
+    const worker = f.store.reserveCollaborationWorker({ goalId: goal.id, callerLeadSessionId: "task-a", expectedGoalRevision: goal.revision,
+      createOperationId: operationId, backendId: "backend", targetId: "target", fastMode: false, permissionMode: "ask", planMode: false,
+      label: "Reader", role: "review", assignment: "Check the original files.", softLimit: 4, hardLimit: 8 });
+    f.store.bindCollaborationWorkerSession({ workerId: worker.id, callerLeadSessionId: "task-a", expectedRevision: worker.revision,
+      sessionId: "task-b", expectedSessionGeneration: 1, expectedBackendInstanceGeneration: 1 });
+    const paired = { observeLeadActivity: vi.fn(async () => []) };
+    f.connections.taskActivity.setCollaborationObserver(publish => observeCollaborationLeadActivity(f.store, paired, publish));
+    const observer = f.watch(f.pair("phone", "mobile"), []);
+    await vi.waitFor(() => expect(observer.last?.activeCollaborationLeadSessionIds).toEqual([]));
+
+    f.store.createRun({ id: "worker-turn", sessionId: "task-b", source: "user", state: "running", createdAt: 1_000 });
+    await vi.waitFor(() => expect(observer.last?.activeCollaborationLeadSessionIds).toEqual(["task-a"]));
+    expect(f.store.listRuns({ sessionId: "task-a", activeOnly: true })).toEqual([]);
+    expect(observer.last?.activeDevices).toEqual([]);
+
+    f.store.updateRunState({ runId: "worker-turn", state: "completed", endedAt: 1_000, traceId: "finished-worker" });
+    await vi.waitFor(() => expect(observer.last?.activeCollaborationLeadSessionIds).toEqual([]));
+    await observer.close();
+    expect(paired.observeLeadActivity).toHaveBeenCalled();
+  });
+
   it("separates list observers from actual task pages and deduplicates independently releasable panes and connections", async () => {
     const f = fixture(), owner = f.pair("owner"), remote = f.pair("phone", "mobile"), sameDevice = f.pair("phone", "mobile");
     const observer = f.watch(owner, []); await vi.waitFor(() => expect(observer.last?.activeDevices).toEqual([]));

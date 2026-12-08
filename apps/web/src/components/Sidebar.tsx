@@ -113,6 +113,7 @@ import {
   SIDEBAR_DIALOGUE_FILTER_ID
 } from "../sidebar-layout.js";
 import { workspaceSelectedFileStore } from "../workspace-selected-file.js";
+import { useActiveCollaborationLeads } from "./TaskActivity.js";
 import { PinnedCardMasonry } from "./PinnedCardMasonry.js";
 import { type FuzzyTextMatch, type SidebarFuzzyMatch } from "./coding-ui-behavior.js";
 import {
@@ -394,6 +395,7 @@ interface DeleteScheduleRequest {
 
 export function Sidebar(props: SidebarProps): JSX.Element {
   const { snapshot, route, activeSessionId, t } = props;
+  const activeCollaborationLeadSessionIds = useActiveCollaborationLeads();
   const visibleTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
   const sidebarExtensions = useMemo(() => snapshot.extensions.filter((extension) => extension.installed
     && extension.enabled
@@ -580,6 +582,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const priorityContext: SidebarPriorityContext = {
     viewedSessionId: activeSession?.id,
     visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys,
+    activeCollaborationLeadSessionIds,
     heldPriorityRanks: priorityStateRef.current.heldPriorityRanks,
     recentlyViewedAtMs: priorityStateRef.current.recentlyViewedAtMs
   };
