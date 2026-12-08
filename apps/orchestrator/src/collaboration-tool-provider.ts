@@ -620,8 +620,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         message: requiredText(input, "message", 32_000, true)
       }, assertCaller);
       return {
-        tree: publicTree(result.tree),
-        dispatch: publicDispatch(result.dispatch, result.tree),
+        ...workerDispatchReceipt(result, worker),
         stop_outcome: result.stopOutcome
       };
     }
@@ -773,7 +772,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       callerLeadSessionId: lead.session.id, expectedSessionGeneration: requiredWorkerGeneration(worker), message, delivery, assertCurrent,
       ...(images && { images }) });
     assertCurrent();
-    return { tree: publicTree(result.tree), dispatch: publicDispatch(result.dispatch, result.tree),
+    return { ...workerDispatchReceipt(result, worker),
       ...(delivery && { delivery: await this.#manager.assignmentDelivery(result.dispatch, assertCurrent) }) };
   }
 
@@ -1129,6 +1128,21 @@ function publicWorker(worker: CollaborationWorkerProjection): Readonly<Record<st
       permission_mode: worker.permissionMode,
       plan_mode: worker.planMode
     }
+  };
+}
+
+function workerDispatchReceipt(
+  result: { readonly tree: CollaborationGoalTreeView; readonly dispatch: CollaborationDispatchRecord },
+  worker: CollaborationWorkerRecord
+) {
+  return {
+    worker_id: worker.id,
+    worker_session_id: worker.sessionId,
+    worker_label: worker.label,
+    worker_role: worker.role,
+    ...(result.dispatch.queueItemId && { queued_message_id: result.dispatch.queueItemId }),
+    tree: publicTree(result.tree),
+    dispatch: publicDispatch(result.dispatch, result.tree)
   };
 }
 

@@ -86,6 +86,25 @@ describe("CollaborationToolBridgeProvider", () => {
     }))).toMatchObject({ errorCode: "STALE_SCOPE" });
   });
 
+  it("identifies the addressed Worker and its original queue item on send, interrupt and replay", async () => {
+    const { store, provider, leadSessionId } = await createFixture();
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("a"), "start_goal", { title: "Assignments", objective: "Send each review to its owner." });
+    await nestedCall(provider, lead("b"), "create_worker", { label: "Writer", role: "draft" });
+    const { worker } = await nestedCall(provider, lead("c"), "create_worker", { label: "Reader", role: "review" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!;
+    store.setQueuePaused({ sessionId, paused: true, traceId: "hold-assignments" });
+    for (const [tool, message, seed] of [["send_to_worker", "First review", "d"], ["interrupt_worker", "Replace review", "e"]] as const) {
+      const call = () => nestedCall(provider, lead(seed), tool, { worker_id: worker.id, message });
+      const receipt = await call();
+      const queued = store.listQueueItems({ sessionId }).find(item => item.body.text === message)!;
+      const expected = { worker_id: worker.id, worker_session_id: sessionId, worker_label: "Reader", worker_role: "review",
+        queued_message_id: queued.id, dispatch: { worker_id: worker.id, queue_item_id: queued.id } };
+      expect(receipt).toMatchObject(expected);
+      expect(await call()).toMatchObject(expected);
+    }
+  });
+
   it("moves only the original collaboration input within the selected queue and replays its original position", async () => {
     const { store, host, provider, leadSessionId } = await createFixture();
     const lead = (seed: string) => context(store, leadSessionId, seed);
