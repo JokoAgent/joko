@@ -289,18 +289,24 @@ export function filterWorkspaceFileNames(
   artifacts: readonly Artifact[],
   query: string,
   caseSensitive: boolean
-): MobileFileSearchResult[] {
-  const needle = caseSensitive ? query.trim() : query.trim().toLocaleLowerCase();
-  if (!needle) return [];
-  const includes = (value: string): boolean => (caseSensitive ? value : value.toLocaleLowerCase()).includes(needle);
-  const files: MobileFileSearchResult[] = paths
-    .filter((path) => includes(workspaceBasename(path)))
-    .sort(compareDisplay)
-    .map((relativePath) => ({ kind: "workspace-name" as const, relativePath }));
+): { results: MobileFileSearchResult[]; totalMatches: number } {
+  const searchText = (value: string) => (caseSensitive ? value : value.toLowerCase()).normalize("NFC");
+  const needle = searchText(query.trim());
+  if (!needle) return { results: [], totalMatches: 0 };
+  const ranked: { relativePath: string; rank: number }[] = [];
+  for (const relativePath of paths) {
+    const name = searchText(workspaceBasename(relativePath));
+    if (name.startsWith(needle)) ranked.push({ relativePath, rank: 0 });
+    else if (name.includes(needle)) ranked.push({ relativePath, rank: 1 });
+    else if (searchText(relativePath).includes(needle)) ranked.push({ relativePath, rank: 2 });
+  }
+  ranked.sort((left, right) => left.rank - right.rank || left.relativePath.length - right.relativePath.length
+    || compareDisplay(left.relativePath, right.relativePath));
+  const files = ranked.slice(0, 50).map(({ relativePath }) => ({ kind: "workspace-name" as const, relativePath }));
   const generated: MobileFileSearchResult[] = sortArtifacts(artifacts)
-    .filter((artifact) => includes(artifactTitle(artifact)))
+    .filter((artifact) => searchText(artifactTitle(artifact)).includes(needle))
     .map((artifact) => ({ kind: "artifact" as const, artifact }));
-  return [...files, ...generated];
+  return { results: [...files, ...generated], totalMatches: ranked.length + generated.length };
 }
 
 export function artifactTitle(artifact: Artifact): string {

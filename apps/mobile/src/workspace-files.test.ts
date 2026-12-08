@@ -121,11 +121,24 @@ describe("mobile Workspace file ownership and presentation", () => {
     ];
 
     expect(sortArtifacts(artifacts).map((artifact) => artifact.artifactId)).toEqual(["a", "b"]);
-    expect(filterWorkspaceFileNames(["src/A+B.ts", "docs/report.md"], artifacts, "a+b", false))
+    expect(filterWorkspaceFileNames(["src/A+B.ts", "docs/report.md"], artifacts, "a+b", false).results)
       .toEqual([{ kind: "workspace-name", relativePath: "src/A+B.ts" }]);
-    expect(filterWorkspaceFileNames(["src/A+B.ts"], artifacts, "a+b", true)).toEqual([]);
-    expect(filterWorkspaceFileNames(["docs/report.md"], artifacts, "report", false).map((result) => result.kind))
+    expect(filterWorkspaceFileNames(["src/A+B.ts"], artifacts, "a+b", true).results).toEqual([]);
+    expect(filterWorkspaceFileNames(["docs/report.md"], artifacts, "report", false).results.map((result) => result.kind))
       .toEqual(["workspace-name", "artifact", "artifact"]);
+  });
+
+  it("ranks canonically equivalent names and paths before limiting the list, retaining the original file identities", () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `Cafe\u0301/${i}.txt`);
+    const prefix = "dir/Cafe\u0301.md", substring = "xCafe\u0301.md";
+    const artifact = create(ArtifactSchema, { artifactId: "note", title: "Cafe\u0301" });
+    const match = filterWorkspaceFileNames([...paths, substring, prefix], [artifact], "CAFÉ", false);
+    expect(match.totalMatches).toBe(63);
+    expect(match.results).toHaveLength(51);
+    expect(match.results.slice(0, 3)).toEqual([prefix, substring, paths[0]].map(relativePath => ({ kind: "workspace-name", relativePath })));
+    expect(match.results.at(-1)).toEqual({ kind: "artifact", artifact });
+    expect(filterWorkspaceFileNames([prefix], [], "café", true).results).toEqual([]);
+    expect(filterWorkspaceFileNames(["dir/Café.md"], [], "Cafe\u0301", true).results).toEqual([{ kind: "workspace-name", relativePath: "dir/Café.md" }]);
   });
 
   it("keys the full observed file revision, including size, digest, timestamp and opaque fence", () => {

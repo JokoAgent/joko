@@ -8153,7 +8153,7 @@ export class MobileClient {
       return;
     }
     if (mode === "name") {
-      const results = filterWorkspaceFileNames(
+      const { results, totalMatches } = filterWorkspaceFileNames(
         this.#state.files.fileIndex,
         this.#state.files.artifacts,
         normalized,
@@ -8162,7 +8162,7 @@ export class MobileClient {
       this.#set({ files: { ...this.#state.files, searchQuery: normalized, searchMode: mode,
         searchCaseSensitive: caseSensitive, searchStatus: "ready", searchResults: results,
         searchTruncated: this.#state.files.fileIndexTruncated,
-        searchTotalFiles: results.length, searchError: undefined } });
+        searchTotalFiles: totalMatches, searchError: undefined } });
       return;
     }
     const controller = new AbortController();

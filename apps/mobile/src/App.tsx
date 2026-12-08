@@ -8609,6 +8609,7 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
     && isTextFilePreviewMetadata(currentPreviewPage.mediaType, currentPreviewPage.title) ? files.preview : undefined;
   const initialPagerSource = useRef<MobileFilesComposerSource | undefined>(undefined);
   const searching = query.trim().length > 0;
+  const currentSearch = searching && files.searchQuery === query.trim() && files.searchMode === mode && files.searchCaseSensitive === caseSensitive;
   const imageGallery = useMobileImageGallery(locale, () => {
     client.closeFiles();
     onAdded();
@@ -8836,28 +8837,32 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
       }}
       onQueryChange={setQuery} onModeChange={setMode}
       onToggleCaseSensitive={() => setCaseSensitive((value) => !value)} />
-    {files.searchError && searching && <Banner text={files.searchError} colors={colors} />}
-    {files.searchTruncated && searching && <Text accessibilityRole="alert" style={[styles.warning, { color: colors.negative }]}>
-      {mobileMessage(locale, "files.resultsTruncated")}
+    {currentSearch && files.searchError && <Banner text={files.searchError} colors={colors} />}
+    {currentSearch && files.searchTruncated && <Text accessibilityRole="alert" style={[styles.warning, { color: colors.negative }]}>
+      {mode === "name" ? mobileMessage(locale, "files.partialIndex", { count: files.fileIndex.length })
+        : mobileMessage(locale, "files.resultsTruncated")}
     </Text>}
 
     {files.status === "loading" && files.entries.length === 0 && files.artifacts.length === 0
       ? <Centered label={mobileMessage(locale, "files.loading")} colors={colors} />
       : searching ? <ScrollView style={styles.fill} contentContainerStyle={styles.filesList} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale, "files.searchResults")}</Text>
-          {files.searchStatus === "ready" && files.searchResults.length === 0
+          <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale,
+            mode === "name" ? "files.nameScope" : "files.contentScope", { workspace: files.workspace?.displayName || mobileMessage(locale, "files.workspaceRoot") })}</Text>
+          {currentSearch && files.searchStatus === "ready" && files.searchResults.length === 0
             && <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "files.noMatches")}</Text>}
-          {files.searchResults.map((result, index) => <FileSearchResultRow key={fileSearchResultKey(result, index)}
+          {currentSearch && files.searchResults.map((result, index) => <FileSearchResultRow key={fileSearchResultKey(result, index)}
             result={result} colors={colors} locale={locale} disabled={!connected || filesBusy} onPress={() => openResult(result)}
             shareDisabled={!shareableFileSearchResult(result)}
             onShare={() => shareFile({ kind: "search-result", result })}
             onAdd={() => addToComposer({ kind: "search-result", result })} />)}
-          {files.searchStatus === "ready" && <Text style={[styles.caption, { color: colors.muted }]}>
+          {currentSearch && files.searchStatus === "ready" && <Text style={[styles.caption, { color: colors.muted }]}>
             {mode === "content"
               ? mobileMessage(locale, files.searchTotalFiles === 1 ? "files.resultAcrossOne" : "files.resultAcrossMany", {
                 results: files.searchResults.length,
                 files: files.searchTotalFiles
               })
+              : files.searchResults.length < files.searchTotalFiles
+              ? mobileMessage(locale, "files.shownMatches", { shown: files.searchResults.length, total: files.searchTotalFiles })
               : mobileMessage(locale, files.searchResults.length === 1 ? "files.resultOne" : "files.resultMany", {
                 count: files.searchResults.length
               })}
