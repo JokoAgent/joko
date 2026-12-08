@@ -414,7 +414,7 @@ DispatchQueue.global(qos: .utility).async {
   while let line = readLine() {
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed == "stop" {
-      exit(0)
+      break
     }
     if trimmed == "probe" {
       DispatchQueue.main.async {
@@ -432,7 +432,11 @@ DispatchQueue.global(qos: .utility).async {
       }
     }
   }
-  exit(0)
+  // Run after any USB mode changes queued by this reader and retire the device before exiting.
+  DispatchQueue.main.async {
+    reporter.setSwitch2UsbWanted(false)
+    exit(0)
+  }
 }
 
 RunLoop.main.run()

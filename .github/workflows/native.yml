@@ -209,6 +209,7 @@ jobs:
         id: switch2-hid
         run: |
           fixture="$RUNNER_TEMP/joko-macos-switch2-hid"
+          xcrun --sdk macosx clang -fsyntax-only apps/desktop/native/gamepad/switch2_usb.c
           xcrun --sdk macosx clang scripts/ci/macos-switch2-hid-fixture.c \
             -framework CoreFoundation -framework IOKit -o "$fixture"
           "$fixture" 2>&1 | tee "$RUNNER_TEMP/joko-native-logs/switch2-hid.log"

@@ -2,6 +2,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
+#include <IOKit/IOKitKeys.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDLib.h>
 #include <IOKit/usb/IOUSBLib.h>
@@ -15,6 +16,8 @@
 #define NINTENDO_VID 0x057E
 #define SWITCH2_PRO_PID 0x2069
 #define SWITCH2_IFACE 1
+#define SWITCH2_INIT_WRITE_TIMEOUT_MS 500
+#define SWITCH2_INIT_READ_TIMEOUT_MS 200
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_thread;
@@ -22,11 +25,15 @@ static bool g_thread_started = false;
 static atomic_bool g_stop = ATOMIC_VAR_INIT(false);
 static Switch2UsbState g_state;
 
-static IOUSBInterfaceInterface **g_iface = NULL;
+static IOUSBInterfaceInterface182 **g_iface = NULL;
 static UInt8 g_pipe_out = 0;
 static UInt8 g_pipe_in = 0;
 static IOHIDManagerRef g_hid_manager = NULL;
 static uint8_t g_hid_buffer[128];
+
+static bool stop_requested(void) {
+  return atomic_load_explicit(&g_stop, memory_order_acquire);
+}
 
 static double clamp_axis(double value) {
   if (value > -0.15 && value < 0.15) return 0;
@@ -101,9 +108,41 @@ static void hid_report(
   }
 }
 
-static void pick_first_hid(const void *value, void *context) {
-  IOHIDDeviceRef *out = (IOHIDDeviceRef *)context;
-  if (*out == NULL) *out = (IOHIDDeviceRef)value;
+typedef struct {
+  uint64_t usb_registry_id;
+  IOHIDDeviceRef device;
+} HidDeviceMatch;
+
+static bool registry_entry_matches(io_registry_entry_t entry, uint64_t registry_id) {
+  uint64_t actual_id = 0;
+  return IORegistryEntryGetRegistryEntryID(entry, &actual_id) == KERN_SUCCESS && actual_id == registry_id;
+}
+
+static bool hid_service_matches_usb(io_service_t hid_service, uint64_t usb_registry_id) {
+  if (hid_service == IO_OBJECT_NULL || usb_registry_id == 0) return false;
+  if (registry_entry_matches(hid_service, usb_registry_id)) return true;
+
+  // The HID collection may be attached to a different interface of the same USB device.
+  io_iterator_t ancestors = IO_OBJECT_NULL;
+  if (IORegistryEntryCreateIterator(hid_service, kIOServicePlane,
+      kIORegistryIterateParents | kIORegistryIterateRecursively, &ancestors) != KERN_SUCCESS) return false;
+  bool matched = false;
+  io_registry_entry_t ancestor;
+  while ((ancestor = IOIteratorNext(ancestors)) != IO_OBJECT_NULL) {
+    matched = registry_entry_matches(ancestor, usb_registry_id);
+    IOObjectRelease(ancestor);
+    if (matched) break;
+  }
+  matched = matched && IOIteratorIsValid(ancestors);
+  IOObjectRelease(ancestors);
+  return matched;
+}
+
+static void pick_hid_for_usb(const void *value, void *context) {
+  HidDeviceMatch *match = context;
+  if (match->device != NULL) return;
+  IOHIDDeviceRef device = (IOHIDDeviceRef)value;
+  if (hid_service_matches_usb(IOHIDDeviceGetService(device), match->usb_registry_id)) match->device = device;
 }
 
 static void close_hid(void) {
@@ -115,8 +154,9 @@ static void close_hid(void) {
   }
 }
 
-static bool open_hid(void) {
+static bool open_hid(uint64_t usb_registry_id) {
   close_hid();
+  if (usb_registry_id == 0) return false;
   IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDOptionsTypeNone);
   if (!manager) return false;
   int vid = NINTENDO_VID;
@@ -146,15 +186,15 @@ static bool open_hid(void) {
     CFRelease(manager);
     return false;
   }
-  IOHIDDeviceRef device = NULL;
-  CFSetApplyFunction(devices, pick_first_hid, &device);
-  if (!device) {
+  HidDeviceMatch match = { .usb_registry_id = usb_registry_id };
+  CFSetApplyFunction(devices, pick_hid_for_usb, &match);
+  if (!match.device) {
     CFRelease(devices);
     IOHIDManagerClose(manager, kIOHIDOptionsTypeNone);
     CFRelease(manager);
     return false;
   }
-  IOHIDDeviceRegisterInputReportCallback(device, g_hid_buffer, sizeof(g_hid_buffer), hid_report, NULL);
+  IOHIDDeviceRegisterInputReportCallback(match.device, g_hid_buffer, sizeof(g_hid_buffer), hid_report, NULL);
   CFRelease(devices);
   IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
   g_hid_manager = manager;
@@ -172,10 +212,9 @@ static void close_iface(void) {
   g_pipe_out = 0;
 }
 
-static int send_bulk(const uint8_t *data, UInt32 size) {
-  if (!g_iface || !g_pipe_out) return -1;
-  IOReturn kr = (*g_iface)->WritePipe(g_iface, g_pipe_out, (void *)data, size);
-  return kr == kIOReturnSuccess ? (int)size : -1;
+static bool send_bulk(const uint8_t *data, UInt32 size, UInt32 timeout_ms) {
+  if (!g_iface || !g_pipe_out) return false;
+  return (*g_iface)->WritePipeTO(g_iface, g_pipe_out, (void *)data, size, timeout_ms, timeout_ms) == kIOReturnSuccess;
 }
 
 static int recv_bulk(uint8_t *data, UInt32 size, UInt32 timeout_ms) {
@@ -199,10 +238,11 @@ static bool open_interface(io_service_t service) {
   );
   if (kr != kIOReturnSuccess || !plugin) return false;
 
-  IOUSBInterfaceInterface **iface = NULL;
+  // The timed read and write methods require interface ABI 182 or later.
+  IOUSBInterfaceInterface182 **iface = NULL;
   HRESULT hr = (*plugin)->QueryInterface(
     plugin,
-    CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID),
+    CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID182),
     (LPVOID *)&iface
   );
   (*plugin)->Release(plugin);
@@ -249,8 +289,9 @@ static bool open_interface(io_service_t service) {
   return true;
 }
 
-static bool open_device(void) {
+static bool open_device(uint64_t *usb_registry_id) {
   close_iface();
+  *usb_registry_id = 0;
   CFMutableDictionaryRef matching = IOServiceMatching("IOUSBHostDevice");
   if (!matching) matching = IOServiceMatching(kIOUSBDeviceClassName);
   if (!matching) return false;
@@ -274,6 +315,8 @@ static bool open_device(void) {
   int seen = 0;
   while ((device = IOIteratorNext(iterator))) {
     seen += 1;
+    uint64_t candidate_registry_id = 0;
+    if (IORegistryEntryGetRegistryEntryID(device, &candidate_registry_id) != KERN_SUCCESS) candidate_registry_id = 0;
     IOCFPlugInInterface **plugin = NULL;
     SInt32 score = 0;
     kr = IOCreatePlugInInterfaceForService(
@@ -325,7 +368,10 @@ static bool open_device(void) {
       if (opened) break;
     }
     IOObjectRelease(ifaces);
-    if (opened) break;
+    if (opened) {
+      *usb_registry_id = candidate_registry_id;
+      break;
+    }
   }
   IOObjectRelease(iterator);
   return opened;
@@ -357,10 +403,11 @@ static bool send_init(void) {
   };
   uint8_t reply[64];
   for (size_t i = 0; i < sizeof(packets) / sizeof(packets[0]); i++) {
-    if (send_bulk(packets[i], (UInt32)sizes[i]) < 0) return false;
-    (void)recv_bulk(reply, sizeof(reply), 200);
+    if (stop_requested() || !send_bulk(packets[i], (UInt32)sizes[i], SWITCH2_INIT_WRITE_TIMEOUT_MS)) return false;
+    if (stop_requested()) return false;
+    (void)recv_bulk(reply, sizeof(reply), SWITCH2_INIT_READ_TIMEOUT_MS);
   }
-  return true;
+  return !stop_requested();
 }
 
 static void mark_absent(void) {
@@ -371,18 +418,22 @@ static void mark_absent(void) {
 
 static void *poll_thread(void *arg) {
   (void)arg;
-  while (!atomic_load_explicit(&g_stop, memory_order_acquire)) {
+  while (!stop_requested()) {
     if (!g_iface) {
-      if (!open_device() || !send_init()) {
+      uint64_t usb_registry_id;
+      if (!open_device(&usb_registry_id) || !send_init()) {
         close_iface();
         mark_absent();
+        if (stop_requested()) break;
         usleep(500 * 1000);
         continue;
       }
-      (void)open_hid();
+      if (stop_requested()) break;
+      (void)open_hid(usb_registry_id);
     }
     uint8_t packet[64];
     int n = recv_bulk(packet, sizeof(packet), 20);
+    if (stop_requested()) break;
     if (n < 0) {
       close_iface();
       mark_absent();
