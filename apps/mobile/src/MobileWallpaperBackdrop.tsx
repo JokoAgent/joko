@@ -1,20 +1,64 @@
 import { lazy, Suspense, type ComponentType } from "react";
 import { Image, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useReducedMotion } from "./MobileDrawer";
-import type { CustomWallpaper } from "./mobile-wallpaper";
+import {
+  defaultWallpaperAppearance,
+  wallpaperReadingFill,
+  wallpaperScrimOpacity,
+  type CustomWallpaper,
+  type WallpaperAppearance,
+} from "./mobile-wallpaper";
 
 const Motion = lazy<ComponentType<{ uri: string }>>(() =>
   import("./MobileWallpaperMotion").catch(() => ({ default: () => null })));
 
-export function MobileWallpaperBackdrop({ file, dynamic, fill, dark }: {
-  file: CustomWallpaper; dynamic: boolean; fill: string; dark: boolean;
+export function MobileWallpaperBackdrop({
+  file,
+  dynamic,
+  fill,
+  dark,
+  appearance = defaultWallpaperAppearance,
+}: {
+  file: CustomWallpaper;
+  dynamic: boolean;
+  fill: string;
+  dark: boolean;
+  appearance?: WallpaperAppearance;
 }) {
   const reduced = useReducedMotion(true);
-  return <View pointerEvents="none" accessible={false} accessibilityElementsHidden style={StyleSheet.absoluteFill}>
-    <Image source={{ uri: file.imageUri }} resizeMode="cover" style={StyleSheet.absoluteFill} />
-    {dynamic && !reduced && file.videoUri && <Suspense fallback={null}>
-      <Motion key={file.videoUri} uri={file.videoUri} />
-    </Suspense>}
-    <View style={[StyleSheet.absoluteFill, { backgroundColor: fill, opacity: dark ? 0.84 : 0.78 }]} />
-  </View>;
+  const { top } = useSafeAreaInsets();
+  const scrimOpacity = wallpaperScrimOpacity(appearance, dark);
+  const statusBarFill = wallpaperReadingFill(fill, dark, appearance);
+  return (
+    <View
+      pointerEvents="none"
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={StyleSheet.absoluteFill}
+    >
+      <Image
+        source={{ uri: file.imageUri }}
+        resizeMode="cover"
+        blurRadius={appearance.blur > 0 ? appearance.blur : undefined}
+        style={StyleSheet.absoluteFill}
+      />
+      {dynamic && !reduced && file.videoUri && (
+        <Suspense fallback={null}>
+          <Motion key={file.videoUri} uri={file.videoUri} />
+        </Suspense>
+      )}
+      <View
+        testID="wallpaper.scrim"
+        style={[StyleSheet.absoluteFill, { backgroundColor: fill, opacity: scrimOpacity }]}
+      />
+      {top > 0 && (
+        <View
+          testID="wallpaper.statusBar"
+          style={{ position: "absolute", top: 0, left: 0, right: 0, height: top, backgroundColor: statusBarFill }}
+        />
+      )}
+    </View>
+  );
 }

@@ -16,6 +16,6 @@ export default function MobileWallpaperMotion({ uri }: { uri: string }) {
     const listener = player.addListener("statusChange", ({ status }) => { if (status === "error") setReady(false); });
     return () => listener.remove();
   }, [player]);
-  return <VideoView player={player} contentFit="cover" allowsVideoFrameAnalysis={false} nativeControls={false}
+  return <VideoView player={player} surfaceType="textureView" contentFit="cover" allowsVideoFrameAnalysis={false} nativeControls={false}
     onFirstFrameRender={() => setReady(true)} style={[StyleSheet.absoluteFill, { opacity: ready ? 1 : 0 }]} />;
 }

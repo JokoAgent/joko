@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Alert,
   BackHandler,
@@ -40,7 +40,11 @@ import type { MobileUpdateControllerState } from "./mobile-update-controller";
 import type { MobilePushControllerState } from "./mobile-push-controller";
 import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import type { MobileVoiceServiceDraft } from "./MobileVoiceServiceSettings";
-import type { MobileWallpaperStore } from "./mobile-wallpaper";
+import {
+  defaultWallpaperAppearance,
+  wallpaperVisibility,
+  type MobileWallpaperStore,
+} from "./mobile-wallpaper";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
 export interface MobileSettingsColors {
@@ -53,6 +57,7 @@ export interface MobileSettingsColors {
   readonly accent: string;
   readonly negative: string;
   readonly brandBackground: string;
+  readonly dark?: boolean;
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
@@ -136,6 +141,18 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const [savingName, setSavingName] = useState(false);
   const [savingWallpaper, setSavingWallpaper] = useState(false);
   const wallpaperInFlight = useRef(false);
+  const wallpaperSnapshot = useSyncExternalStore(
+    listener => props.wallpaper ? props.wallpaper.subscribe(listener) : () => {},
+    () => props.wallpaper?.snapshot,
+  );
+  const wallpaperDark = colors.dark === true;
+  const effectiveVisibility = wallpaperVisibility(
+    wallpaperSnapshot?.appearance.visibility ?? null,
+    wallpaperDark,
+  );
+  const effectiveBlur = wallpaperSnapshot?.appearance.blur ?? defaultWallpaperAppearance.blur;
+  const appearanceCustomized = (wallpaperSnapshot?.appearance.visibility ?? null) !== null
+    || effectiveBlur !== defaultWallpaperAppearance.blur;
   const changeWallpaper = async (operation: () => Promise<void>) => {
     if (wallpaperInFlight.current) return;
     wallpaperInFlight.current = true;
@@ -397,14 +414,67 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
           const result = await picker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], quality: 1 });
           if (!result.canceled && result.assets[0]) await props.wallpaper!.importAsset(result.assets[0]);
         })} />
-        {props.wallpaper.snapshot.file && <>
-          {(["off", "static", "dynamic"] as const).filter(mode => mode !== "dynamic" || props.wallpaper!.snapshot.file?.videoUri).map(mode =>
-            <Button key={mode} colors={colors} disabled={savingWallpaper || props.wallpaper!.snapshot.mode === mode}
+        {wallpaperSnapshot?.file && <>
+          {(["off", "static", "dynamic"] as const).filter(mode => mode !== "dynamic" || wallpaperSnapshot.file?.videoUri).map(mode =>
+            <Button key={mode} colors={colors} disabled={savingWallpaper || wallpaperSnapshot.mode === mode}
               label={t(mode === "off" ? "common.off" : mode === "static" ? "settings.wallpaperStatic" : "settings.wallpaperDynamic")}
               onPress={() => void changeWallpaper(() => props.wallpaper!.select(mode))} />)}
           <Button label={t("common.remove")} colors={colors} disabled={savingWallpaper} onPress={() => void changeWallpaper(() => props.wallpaper!.remove())} />
         </>}
       </View>
+      {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <>
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: colors.muted }]}>
+            {t("settings.wallpaperVisibility")} · {effectiveVisibility}%
+          </Text>
+          <View style={styles.actionRow}>
+            <Button
+              label="−"
+              accessibilityLabel={`${t("settings.wallpaperVisibility")} -10%`}
+              colors={colors}
+              disabled={savingWallpaper || effectiveVisibility <= 0}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: Math.max(0, effectiveVisibility - 10) }))}
+            />
+            <Button
+              label="+"
+              accessibilityLabel={`${t("settings.wallpaperVisibility")} +10%`}
+              colors={colors}
+              disabled={savingWallpaper || effectiveVisibility >= 100}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: Math.min(100, effectiveVisibility + 10) }))}
+            />
+          </View>
+        </View>
+        <View style={styles.infoRow}>
+          <Text style={[styles.infoLabel, { color: colors.muted }]}>
+            {t("settings.wallpaperBlur")} · {effectiveBlur}
+          </Text>
+          <View style={styles.actionRow}>
+            <Button
+              label="−"
+              accessibilityLabel={`${t("settings.wallpaperBlur")} -2`}
+              colors={colors}
+              disabled={savingWallpaper || effectiveBlur <= 0}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: Math.max(0, effectiveBlur - 2) }))}
+            />
+            <Button
+              label="+"
+              accessibilityLabel={`${t("settings.wallpaperBlur")} +2`}
+              colors={colors}
+              disabled={savingWallpaper || effectiveBlur >= 20}
+              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: Math.min(20, effectiveBlur + 2) }))}
+            />
+          </View>
+        </View>
+        <View style={styles.actionRow}>
+          <Button
+            label={t("settings.wallpaperReset")}
+            accessibilityLabel={t("settings.wallpaperResetLabel")}
+            colors={colors}
+            disabled={savingWallpaper || !appearanceCustomized}
+            onPress={() => void changeWallpaper(() => props.wallpaper!.resetAppearance())}
+          />
+        </View>
+      </>}
     </View>}
 
     <Text style={[styles.section, { color: colors.muted }]}>{t("settings.language")}</Text>
@@ -716,13 +786,14 @@ function BackButton({ label, language, disabled, onPress, colors }: {
   </Pressable>;
 }
 
-function Button({ label, disabled, onPress, colors }: {
+function Button({ label, accessibilityLabel, disabled, onPress, colors }: {
   readonly label: string;
+  readonly accessibilityLabel?: string;
   readonly disabled?: boolean;
   readonly onPress: () => void;
   readonly colors: MobileSettingsColors;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled }}
+  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={[styles.button, { backgroundColor: disabled ? colors.border : colors.accent }]}>
     <Text style={[styles.buttonText, { color: disabled ? colors.muted : mobileAccentInk }]}>{label}</Text>
