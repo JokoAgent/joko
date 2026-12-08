@@ -335,6 +335,13 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-credentials.test.ts -t 'keeps quoted documentation input|permits a scoped documentation history read' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scoped-reads.log"
+      - name: Verify file search, model requests and task-owned receipts
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/workspace-files.test.ts
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/config.test.ts -t 'uses adaptive M4 effort'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-code-host-context.test.ts src/extension-cards/sanitizer.test.ts src/collaboration-tool-provider.test.ts src/pi-provider-auth-supervisor.test.ts src/connect-services.audit.test.ts -t 'declared review slots|valid review declarations|identifies the addressed Worker|returns a durable starting flow|re-samples content-free runtime activity'
       - name: Verify Mobile draft retirement and joined attachment reads
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { createGitLabCodeHostProvider, type CodeHostProvider, type CodeHostSessionAuthorizationPort } from "@joko/code-host";
 import { OperationalStore } from "@joko/store";
+import { sanitizeExtensionCardHtml } from "./extension-cards/sanitizer.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -47,6 +48,29 @@ describe("Session code-host context", () => {
       reference: { webUrl: url }, projection: { state: "merged", hasConflicts: false }
     }]);
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("follows only declared review slots on the visible card and withdraws replaced declarations", async () => {
+    const { store } = createFixture("Ordinary task");
+    const sessionId = "session-1";
+    const runtime = new SessionCodeHostContextRuntime({ store });
+    runtime.install();
+    const publish = (id: string, eventId: string, raw: string) => {
+      const clean = sanitizeExtensionCardHtml(raw);
+      if (!clean.ok) throw new Error(clean.reason);
+      store.appendEvent({ id: eventId, backendId: "backend-1", targetId: "target-1", sessionId, generation: 0,
+        traceId: "extension-card:" + id, payload: { type: "extension_card_changed", card: { id, sessionId,
+          extensionId: "review", extensionName: "Review", toolUseId: "", html: clean.html, text: "https://github.com/acme/private/pull/90",
+          height: 180, updatedAt: 100 } } });
+    };
+    const refs = () => readSessionCodeHostProjection(store, sessionId)?.references.map(item => item.reference.webUrl);
+    publish("visible", "extension-card-created:original", '<div data-joko-pr-status="Acme/App#4">https://github.com/acme/unrelated/pull/9</div>');
+    await vi.waitFor(() => expect(refs()).toEqual(["https://github.com/acme/app/pull/4"]));
+    publish("visible", "extension-card-update:changed", '<button data-joko-task-archive="https://gitlab.com/group/app/-/merge_requests/8">Review</button>');
+    publish("no-anchor", "extension-card-update:orphan", '<div data-joko-pr-status="acme/unbound#2"></div>');
+    await vi.waitFor(() => expect(refs()).toEqual(["https://gitlab.com/group/app/-/merge_requests/8"]));
+    publish("visible", "extension-card-update:cleared", '<div data-joko-link="https://github.com/acme/link/pull/12">Done</div>');
+    await vi.waitFor(() => expect(refs()).toEqual([]));
   });
 
   it("reads each committed history batch once and publishes the final references", async () => {

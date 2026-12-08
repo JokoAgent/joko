@@ -14,6 +14,7 @@
  */
 
 import { parseExtensionCardForm, readExtensionCardModelClear, readExtensionCardModelValue } from '@joko/contracts';
+import { cardPullRequestUrl } from './pull-requests.js';
 import {
   EXTENSION_CARD_ACTION_ID_RE,
   EXTENSION_CARD_HTML_MAX_BYTES,
@@ -291,6 +292,10 @@ function sanitizeAttrs(tag: string, attrs: ParsedAttrs, opts: CssOpts): string |
   // 保留,只是点不动),不牵连整个元素。点击由宿主受信桥委托回传,卡内零脚本。
   const action = audioSlot ? '' : (attrs['data-joko-action'] ?? '').trim();
   const actionValid = EXTENSION_CARD_ACTION_ID_RE.test(action);
+  for (const [field, value] of Object.entries(attrs)) {
+    if (field === 'data-joko-pr-merge-ready' && !actionValid || field === 'data-joko-task-archive' && (actionValid || attrs['data-joko-link'])) continue;
+    if (cardPullRequestUrl(tag, field, value)) parts.push(' ' + field + '="' + escapeAttr(value.trim()) + '"');
+  }
   if (actionValid) {
     parts.push(` data-joko-action="${escapeAttr(action)}"`);
     const modelPicker = tag === 'button' && 'data-joko-model-select' in attrs;

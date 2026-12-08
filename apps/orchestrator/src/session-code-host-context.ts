@@ -16,6 +16,7 @@ import {
   type CodeHostSessionReferenceProjection
 } from "@joko/code-host";
 import type { OperationalStore, PersistedEvent, StoredSession } from "@joko/store";
+import { cardPullRequestUrls } from "./extension-cards/pull-requests.js";
 
 export const SESSION_CODE_HOST_PROJECTION_SETTING_KEY = "codeHost.pullRequests.v1";
 const ASSOCIATIONS_KEY = "codeHost.pullRequestAssociations.v1";
@@ -422,17 +423,34 @@ function* sessionCodeHostContext(
   session: StoredSession
 ): Generator<string> {
   const activeNativeTimeline = usesPiTimeline(store, session.descriptor.backendId);
+  const latestCardRefs = new Map<string, readonly string[]>();
   let beforeCursor: bigint | undefined;
   for (;;) {
     const page = store.listEvents({
       sessionId: session.descriptor.id,
       activeNativeTimeline,
       messageHttpsOnly: true,
+      includeExtensionCards: true,
       order: "desc",
       limit: CONTEXT_EVENT_PAGE_SIZE,
       ...(beforeCursor === undefined ? {} : { beforeCursor })
     });
     for (const event of page) {
+      if (event.payload.type === "extension_card_changed") {
+        const { card } = event.payload;
+        if (card.sessionId !== session.descriptor.id || event.targetId !== session.descriptor.targetId
+          || event.backendId !== session.descriptor.backendId || event.traceId !== "extension-card:" + card.id) continue;
+        const key = JSON.stringify([card.extensionId, card.id]);
+        const refs = latestCardRefs.get(key) ?? cardPullRequestUrls(card.html);
+        if (event.id.startsWith("extension-card-created:")) {
+          latestCardRefs.delete(key);
+          if (refs.length && (activeNativeTimeline || store.listEvents({ sessionId: card.sessionId, activeNativeTimeline: true,
+            afterCursor: event.globalCursor - 1n, limit: 1 })[0]?.id === event.id)) yield* refs;
+        } else if (event.id.startsWith("extension-card-update:")) {
+          latestCardRefs.set(key, refs);
+        }
+        continue;
+      }
       if (event.payload.type !== "message_complete" || isInternalContinuation(event.payload)
         || event.payload.partnerPrivateOrigin !== undefined) continue;
       for (const block of event.payload.blocks) {
@@ -450,6 +468,7 @@ function* sessionCodeHostContext(
 
 function eventCanChangeCodeHostContext(event: PersistedEvent, store: Pick<OperationalStore, "getBackend">): boolean {
   return event.payload.type === "message_complete"
+    || event.payload.type === "extension_card_changed"
     || event.payload.type === "message_deleted"
     || (event.payload.type === "native_session_changed" && usesPiTimeline(store, event.backendId))
     || event.payload.type === "session_reset"

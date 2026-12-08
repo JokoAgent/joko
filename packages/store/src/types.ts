@@ -1508,6 +1508,8 @@ export interface EventQuery {
   readonly messageCompleteOnly?: boolean;
   /** Select candidate HTTPS references in complete message text before paging. */
   readonly messageHttpsOnly?: boolean;
+  /** Include card replacements in the same cursor scan used for task PR discovery. */
+  readonly includeExtensionCards?: boolean;
 }
 
 export interface StoredSubagentRunProjection {

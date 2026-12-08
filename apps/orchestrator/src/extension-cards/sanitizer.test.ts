@@ -14,6 +14,17 @@ import { readExtensionCardForm, readExtensionCardModelPickers } from '@joko/cont
 const HASH = 'a'.repeat(64);
 const GOOD_IMG = `joko-media://blobs/${HASH}.png`;
 
+it("preserves valid review declarations on their supported elements", () => {
+  const html = ok('<div data-joko-pr-status="acme/app#12"></div><span data-joko-pr-open-only="acme/app#13"></span>' +
+    '<button data-joko-action="review" data-joko-pr-merge-ready="acme/app#14">Review</button>' +
+    '<p data-joko-pr-status="acme/app#15">Skipped</p><div data-joko-pr-status="acme/app#0"></div>' +
+    '<button data-joko-task-archive="https://user@gitlab.com/acme/app/-/merge_requests/3">Skipped</button>');
+  expect(html).toContain('data-joko-pr-status="acme/app#12"');
+  expect(html).toContain('data-joko-pr-open-only="acme/app#13"');
+  expect(html).toContain('data-joko-pr-merge-ready="acme/app#14"');
+  expect(html).not.toMatch(/acme\/app#(?:15|0)|data-joko-task-archive/u);
+});
+
 function ok(html: string): string {
   const r = sanitizeExtensionCardHtml(html);
   expect(r.ok).toBe(true);
