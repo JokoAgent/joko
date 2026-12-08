@@ -1089,6 +1089,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [state.snapshot.sessions]);
   const placementOwnerId = state.activeProfile?.serverId;
   const placementOwnerIdRef = useRef<string | undefined>(placementOwnerId);
+  const executeMoveTaskToProjectRef = useRef<((
+    authoritative: SessionView,
+    placement: SessionProjectNavigationPlacement,
+    destinationName?: string
+  ) => void) | undefined>(undefined);
   useEffect(() => {
     if (placementOwnerIdRef.current === placementOwnerId) return;
     placementOwnerIdRef.current = placementOwnerId;
@@ -1098,6 +1103,34 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     setPendingRunningMoves(new Map());
     runningMoveRequestSeqRef.current += 1;
   }, [placementOwnerId]);
+  useEffect(() => {
+    if (pendingRunningMoves.size === 0) return;
+    const toRemove: string[] = [];
+    const toDispatch: Array<{ readonly session: SessionView; readonly pending: PendingRunningTaskMove }> = [];
+    for (const pending of pendingRunningMoves.values()) {
+      if (pending.owner !== placementOwnerId) {
+        toRemove.push(pending.sessionId);
+        continue;
+      }
+      const outcome = resolvePendingRunningTaskMove(pending, state.snapshot.sessions);
+      if (outcome === "cancel") {
+        toRemove.push(pending.sessionId);
+      } else if (outcome === "dispatch") {
+        const targetSession = state.snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
+        toRemove.push(pending.sessionId);
+        if (targetSession !== undefined) toDispatch.push({ session: targetSession, pending });
+      }
+    }
+    if (toRemove.length === 0) return;
+    setPendingRunningMoves((current) => {
+      const next = new Map(current);
+      for (const id of toRemove) next.delete(id);
+      return next;
+    });
+    for (const { session: targetSession, pending } of toDispatch) {
+      executeMoveTaskToProjectRef.current?.(targetSession, pending.placement, pending.destinationName);
+    }
+  }, [pendingRunningMoves, placementOwnerId, state.snapshot.sessions]);
   const splitOwnerId = state.activeProfile?.serverId;
   const splitOwnerRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -2595,6 +2628,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       setMovingSessionProjectIds(next);
     });
   };
+  executeMoveTaskToProjectRef.current = executeMoveTaskToProject;
   const moveTaskToProject = (session: SessionView, placement: SessionProjectNavigationPlacement): void => {
     const authoritative = state.snapshot.sessions.find((candidate) => candidate.id === session.id);
     if (authoritative === undefined) {
@@ -2672,34 +2706,6 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       }
     }
   };
-  useEffect(() => {
-    if (pendingRunningMoves.size === 0) return;
-    const toRemove: string[] = [];
-    const toDispatch: Array<{ readonly session: SessionView; readonly pending: PendingRunningTaskMove }> = [];
-    for (const pending of pendingRunningMoves.values()) {
-      if (pending.owner !== placementOwnerId) {
-        toRemove.push(pending.sessionId);
-        continue;
-      }
-      const outcome = resolvePendingRunningTaskMove(pending, state.snapshot.sessions);
-      if (outcome === "cancel") {
-        toRemove.push(pending.sessionId);
-      } else if (outcome === "dispatch") {
-        const targetSession = state.snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
-        toRemove.push(pending.sessionId);
-        if (targetSession !== undefined) toDispatch.push({ session: targetSession, pending });
-      }
-    }
-    if (toRemove.length === 0) return;
-    setPendingRunningMoves((current) => {
-      const next = new Map(current);
-      for (const id of toRemove) next.delete(id);
-      return next;
-    });
-    for (const { session: targetSession, pending } of toDispatch) {
-      executeMoveTaskToProject(targetSession, pending.placement, pending.destinationName);
-    }
-  }, [pendingRunningMoves, placementOwnerId, state.snapshot.sessions]);
   const renderSessionSplitPane = (sessionId: string): JSX.Element | null => {
     if (activeSession?.id === sessionId) return renderActiveSessionPane(false);
     const paneKey = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId

@@ -37,6 +37,58 @@ const MODEL_ESTIMATES: Readonly<Record<string, ClaudeModelEstimate>> = Object.fr
     thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
     defaultEffort: "medium"
   },
+  "claude-fable-5-2": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-fable-5-1": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-mythos-5": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-sonnet-5": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-opus-4-7": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    defaultVisible: false,
+    thinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-opus-4-6": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    defaultVisible: false,
+    thinkingLevels: ["low", "medium", "high", "max"],
+    defaultEffort: "medium"
+  },
+  "claude-sonnet-4-6": {
+    contextWindow: 1_000_000,
+    maximumOutputTokens: 128_000,
+    supportsImages: true,
+    defaultVisible: false,
+    thinkingLevels: ["low", "medium", "high", "max"],
+    defaultEffort: "medium"
+  },
   "claude-fable-5": { defaultVisible: false },
   "claude-opus-5": { defaultVisible: false },
   "claude-opus-4-8": { defaultVisible: false }

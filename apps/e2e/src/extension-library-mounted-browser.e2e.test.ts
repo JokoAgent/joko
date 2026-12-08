@@ -128,7 +128,7 @@ describe("mounted Extension Library main-view bridge", () => {
     await writeLibraryVideo(manager, extension);
 
     browser = await chromium.launch({ executablePath, headless: true });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
     const browserErrors = observeBrowserErrors(page);
     const libraryCallUrl = `${fixture.baseUrl}/joko.v1.ExtensionService/CallExtensionLibrary`;
     const rejectedLibraryCalls: Array<{ status: number; kind: string | undefined; count: number | undefined; lastParameter: string | undefined }> = [];

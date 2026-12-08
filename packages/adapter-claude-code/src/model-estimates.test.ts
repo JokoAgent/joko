@@ -92,4 +92,17 @@ describe("Claude model estimates", () => {
     expect(providerModel({ value: `private/${modelId}`, displayName: modelId, description: "" }, new SafeProjection([])).pricing)
       .toBeUndefined();
   });
+
+  it.each(["claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-7", "claude-sonnet-5"])(
+    "defaults 1M Claude model %s to 400K working context with 1M physical capacity",
+    (modelId) => {
+      const projected = providerModel({ value: modelId, displayName: modelId, description: "" }, new SafeProjection([]));
+      expect(projected).toMatchObject({
+        modelId,
+        contextWindow: 1_000_000,
+        defaultWorkingContextTokens: 400_000,
+        maxOutputTokens: 128_000
+      });
+    }
+  );
 });

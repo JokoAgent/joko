@@ -23,7 +23,8 @@
 .connection-onboarding__heading h2:focus { outline: none; }
 .connection-onboarding__heading p { color: var(--text-soft); font-size: var(--text-14); }
 .connection-methods { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
-.connection-method { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) 18px; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); text-align: start; cursor: pointer; }
+.connection-method { width: 100%; display: grid; grid-template-columns: 40px minmax(0, 1fr) 18px; align-items: center; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-raised); color: var(--text); text-align: start; cursor: pointer; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.device-authorization__manual > summary, .connection-card button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .connection-method--recommended { border-color: var(--accent-edge); }
 @media (any-hover: hover) {
   .connection-method:hover:not(:disabled), .device-authorization__manual:not([open]) > summary:hover { background: var(--surface-hover); }
@@ -673,11 +674,11 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 .local-connection-card__actions { min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .local-connection-card__actions .button { min-width: 0; }
 .connection-tabs { width: min(100%, 520px); align-self: center; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 4px; border-radius: var(--radius-sm); background: var(--surface-sunken); border: 1px solid var(--line); }
-.connection-tabs button { min-height: 32px; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: var(--radius-none); background: transparent; color: var(--text-soft); font-size: var(--text-14); font-weight: 650; }
+.connection-tabs button { min-height: 32px; display: flex; align-items: center; justify-content: center; gap: 6px; border-radius: var(--radius-none); background: transparent; color: var(--text-soft); font-size: var(--text-14); font-weight: 650; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .connection-tabs button svg { width: 18px; height: 18px; }
 .connection-tabs button.is-active { background: var(--surface-raised); box-shadow: none; color: var(--text); }
 .connection-transport-choice { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: var(--radius-sm); background: var(--surface-sunken); border: 1px solid var(--line); }
-.connection-transport-choice button { min-height: 36px; border-radius: var(--radius-none); background: transparent; color: var(--text-soft); font-size: var(--text-14); font-weight: 650; }
+.connection-transport-choice button { min-height: 36px; border-radius: var(--radius-none); background: transparent; color: var(--text-soft); font-size: var(--text-14); font-weight: 650; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .connection-transport-choice button.is-active { background: var(--surface-raised); color: var(--text); }
 .connection-card .error-banner { margin: 10px 4px 0; border: 1px solid color-mix(in srgb, var(--red) 30%, var(--line)); border-radius: var(--radius-sm); }
 .profile-list { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 20px 6px 6px; }

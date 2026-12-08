@@ -161,4 +161,45 @@ describe("ModelAdvancedDrawer Claude 400K context presets", () => {
     expect(document.body.querySelector("[data-context-limit-presets]")).toBeNull();
     expect(document.body.textContent).not.toContain("400K working context");
   });
+
+  it("omits Claude 400K hint when a 1M Claude route has an explicit 1M working default", async () => {
+    const controller = {
+      state: { connectionState: "connected", effectiveLocale: "en", snapshot: emptySnapshot() },
+      getModelWorkingContext: vi.fn(async () => ({
+        target: { backendId: "claude-code", providerId: "claude-code", modelId: "claude-opus-5-5" },
+        defaultContextWindowTokens: 1_000_000,
+        effectiveContextWindowTokens: 1_000_000,
+        customized: false,
+        mixed: false,
+        revision: 1n,
+        sourceRevision: "src-3",
+        canConfigure: true
+      })),
+      setModelWorkingContext: vi.fn(),
+      resetModelWorkingContext: vi.fn(),
+      getModelImageInputOverride: vi.fn(async () => ({ canConfigure: false, mixed: false, mixedDefaults: false })),
+      getModelPriceOverride: vi.fn(async () => undefined)
+    } as unknown as AppController;
+
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => root.render(
+      <ModelAdvancedDrawer
+        controller={controller}
+        snapshot={emptySnapshot()}
+        routes={[claude1MModel()]}
+        ownerKey="owner-3"
+        priceRevision={0}
+        onClose={vi.fn()}
+        onEditPrice={vi.fn()}
+        onSetEnabled={vi.fn(async () => undefined)}
+        t={t}
+      />
+    ));
+
+    await act(async () => vi.waitFor(() => expect(document.body.querySelector("[data-context-limit-presets]")).not.toBeNull()));
+    expect(document.body.textContent).not.toContain("400K working context");
+    expect(document.body.textContent).toContain("Controls runtime context");
+  });
 });

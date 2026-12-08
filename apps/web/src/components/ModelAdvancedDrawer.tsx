@@ -26,6 +26,7 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   const [error, setError] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [workingSettingsRevision, setWorkingSettingsRevision] = useState(0);
+  const [workingDefaultTokens, setWorkingDefaultTokens] = useState<number>();
   const heading = useRef<HTMLDivElement>(null);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const [foreground, setForeground] = useState(() => document.visibilityState !== "hidden");
@@ -33,6 +34,7 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   useEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
     pendingRef.current = false; setPending(false); setError(false); setDeleteConfirm(false);
+    setWorkingDefaultTokens(undefined);
     const retire = (): void => { lifetime.current?.abort(); setForeground(false); };
     const visible = (): void => { if (document.visibilityState === "hidden") retire(); else { lifetime.current = new AbortController(); pendingRef.current = false; setPending(false); setForeground(true); } };
     document.addEventListener("visibilitychange", visible); window.addEventListener("pagehide", retire);
@@ -144,13 +146,13 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             hint={(() => {
               const capacity = Math.max(primary.metadata?.contextWindowMax ?? 0, primary.contextWindow);
               const isClaude = primaryCatalog === "anthropic" || /^(?:anthropic\/)?claude-/iu.test(primary.modelId);
-              return isClaude && capacity > 400_000
+              return isClaude && workingDefaultTokens !== undefined && workingDefaultTokens > 0 && capacity > workingDefaultTokens
                 ? t("settings.modelAdvanced.contextHintClaude")
                 : t("settings.modelAdvanced.contextHint");
             })()}
           >
             {runtime?.capabilities.supportsRepositoryModels && installed?.repositoryModel !== undefined ? <ManagedModelContextSettings controller={controller} runtime={runtime} modelId={installed.name} repositoryModel={installed.repositoryModel} disabled={!connected || pending || runtime.capabilities.canConfigure !== true} locale={controller.state.effectiveLocale} /> : <WorkingContextSettings controller={controller} target={target} routes={chatRoutes} ownerKey={ownerKey} disabled={!connected || pending} t={t}
-              refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} />}
+              refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} onDefaultContextChange={setWorkingDefaultTokens} />}
           </Section>}
           {compactionTarget !== undefined && <ModelCompactionSettings key={JSON.stringify([ownerKey, compactionTarget])}
             controller={controller} target={compactionTarget} disabled={!connected || pending} t={t}
@@ -190,10 +192,11 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   </Modal>;
 }
 
-function WorkingContextSettings({ controller, target, routes, ownerKey, disabled, t, refreshRevision, onCommitted }: {
+function WorkingContextSettings({ controller, target, routes, ownerKey, disabled, t, refreshRevision, onCommitted, onDefaultContextChange }: {
   readonly controller: AppController; readonly target: ModelWorkingContextTarget; readonly routes: readonly ModelView[];
   readonly ownerKey: string; readonly disabled: boolean; readonly t: Translator;
   readonly refreshRevision: number; readonly onCommitted: (() => void) | undefined;
+  readonly onDefaultContextChange?: (tokens: number | undefined) => void;
 }): JSX.Element {
   const targetKey = JSON.stringify(target);
   const [context, setContext] = useState<ModelWorkingContextView>();
@@ -206,14 +209,14 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   const [revision, setRevision] = useState(0);
   const lifetime = useRef<AbortController | undefined>(undefined);
   const observedTarget = useRef(`${ownerKey}:${targetKey}`);
-  const current = useRef({ controller, target });
-  current.current = { controller, target };
-  const display = (value: ModelWorkingContextView, preserveDraft = false): void => { setContext(value); if (preserveDraft && dirty.current) return; setDraft(value.limitTokens === undefined ? value.defaultContextWindowTokens === undefined ? "" : String(Math.max(1, Math.floor(value.defaultContextWindowTokens / 1_000))) : String(Math.max(1, Math.floor(value.limitTokens / 1_000)))); dirty.current = false; };
+  const current = useRef({ controller, target, onDefaultContextChange });
+  current.current = { controller, target, onDefaultContextChange };
+  const display = (value: ModelWorkingContextView, preserveDraft = false): void => { setContext(value); current.current.onDefaultContextChange?.(value.defaultContextWindowTokens); if (preserveDraft && dirty.current) return; setDraft(value.limitTokens === undefined ? value.defaultContextWindowTokens === undefined ? "" : String(Math.max(1, Math.floor(value.defaultContextWindowTokens / 1_000))) : String(Math.max(1, Math.floor(value.limitTokens / 1_000)))); dirty.current = false; };
   useLayoutEffect(() => {
     const abort = new AbortController(); lifetime.current = abort;
     flight.current = false; setWriting(false); setLoading(true); setError(false);
     const nextTarget = `${ownerKey}:${targetKey}`;
-    if (observedTarget.current !== nextTarget) { observedTarget.current = nextTarget; setContext(undefined); dirty.current = false; setDraft(""); }
+    if (observedTarget.current !== nextTarget) { observedTarget.current = nextTarget; setContext(undefined); current.current.onDefaultContextChange?.(undefined); dirty.current = false; setDraft(""); }
     if (disabled) { setLoading(false); return () => abort.abort(); }
     void current.current.controller.getModelWorkingContext(current.current.target, abort.signal).then(value => { if (!abort.signal.aborted) { display(value, true); setLoading(false); } }, () => { if (!abort.signal.aborted) { setLoading(false); setError(true); } });
     const retire = (): void => abort.abort();
