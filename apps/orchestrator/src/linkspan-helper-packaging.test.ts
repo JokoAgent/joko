@@ -23,7 +23,7 @@ async function fixture() {
   // The package fixture produces only explicitly requested local target files;
   // no download, helper execution or supplier account is part of this check.
   await writeFile(join(stub, "index.js"), `
-import { mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 export function cloudflaredArtifact(target) {
   if (!['win32-x64', 'linux-x64'].includes(target)) throw Object.assign(new Error('missing'), { code: 'unsupported_platform' });
@@ -31,6 +31,15 @@ export function cloudflaredArtifact(target) {
 }
 export async function prepareCloudflared({ directory, target }) {
   const artifact = cloudflaredArtifact(target);
+  const failure = process.env.JOKO_FIXTURE_CLOUDFLARED_FAILURE;
+  if (failure) {
+    const attempts = join(directory, '..', 'source-download-attempts');
+    await appendFile(attempts, '1');
+    if (failure === 'integrity') throw new Error('fixture integrity failure');
+    if (failure === 'always-timeout' || (await readFile(attempts)).length === 1) {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('connection timed out'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+    }
+  }
   const destination = join(directory, artifact.version, target);
   await mkdir(destination, { recursive: true });
   const executable = join(destination, target.startsWith('win32-') ? 'cloudflared.exe' : 'cloudflared');
@@ -40,8 +49,9 @@ export async function prepareCloudflared({ directory, target }) {
 }
 `);
   const output = join(root, "apps", "orchestrator", "dist", "linkspan-helper");
-  return { root, output, run: (target: string, backends = "cloudflare") => execute(process.execPath, [hostedScript], {
-    cwd: root, env: { ...process.env, JOKO_LINKSPAN_BUILD_TARGET: target, JOKO_LINKSPAN_BUILD_BACKENDS: backends }, windowsHide: true
+  return { root, output, run: (target: string, backends = "cloudflare", failure = "") => execute(process.execPath, [hostedScript], {
+    cwd: root, env: { ...process.env, JOKO_LINKSPAN_BUILD_TARGET: target, JOKO_LINKSPAN_BUILD_BACKENDS: backends,
+      JOKO_FIXTURE_CLOUDFLARED_FAILURE: failure }, windowsHide: true
   }), close: () => rm(root, { recursive: true, force: true }) };
 }
 
@@ -94,5 +104,28 @@ it("excludes a previously built Cloudflare helper when another backend alone is 
     await f.run("linux-x64", "iroh");
     expect(await readdir(f.output)).toEqual(["manifest.json"]);
     expect(JSON.parse(await readFile(join(f.output, "manifest.json"), "utf8"))).toEqual({ target: "linux-x64", supported: false, reason: "not_selected" });
+  } finally { await f.close(); }
+});
+
+it("publishes the same target after retrying a single source connection timeout", async () => {
+  const f = await fixture();
+  try {
+    await f.run("linux-x64", "cloudflare", "first-timeout");
+    expect(await readFile(join(dirname(f.output), "source-download-attempts"), "utf8")).toBe("11");
+    expect(JSON.parse(await readFile(join(f.output, "manifest.json"), "utf8"))).toMatchObject({
+      target: "linux-x64", supported: true, binarySha256: "fixture-target-digest"
+    });
+  } finally { await f.close(); }
+});
+
+it.each([
+  ["always-timeout", "fetch failed", "11"],
+  ["integrity", "fixture integrity failure", "1"]
+])("fails closed when the pinned source reports %s", async (failure, message, attempts) => {
+  const f = await fixture();
+  try {
+    await expect(f.run("linux-x64", "cloudflare", failure)).rejects.toThrow(message);
+    expect(await readFile(join(dirname(f.output), "source-download-attempts"), "utf8")).toBe(attempts);
+    await expect(readFile(join(f.output, "manifest.json"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   } finally { await f.close(); }
 });

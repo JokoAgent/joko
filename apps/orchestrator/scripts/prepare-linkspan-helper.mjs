@@ -1,5 +1,6 @@
 import { copyFile, lstat, mkdir, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { cloudflaredArtifact, prepareCloudflared } from '@jokoagent/linkspan-cloudflare';
 
@@ -49,7 +50,17 @@ await pruneChildren(targetDirectory, new Set([
   target.startsWith('win32-') ? 'cloudflared.exe' : 'cloudflared',
   'restricted-helper.build.json',
 ]));
-const helper = await prepareCloudflared({ directory, target });
+const options = { directory, target };
+let helper;
+try {
+  helper = await prepareCloudflared(options);
+} catch (error) {
+  // The pinned source fetch can fail to connect before any helper is built.
+  if (!(error instanceof TypeError) || error.cause?.code !== 'UND_ERR_CONNECT_TIMEOUT') throw error;
+  console.warn('The pinned cloudflared source connection timed out. Retrying once.');
+  await delay(1_000);
+  helper = await prepareCloudflared(options);
+}
 await writeFile(join(directory, 'manifest.json'), JSON.stringify({ target, supported: true, version: artifact.version,
   executable: `${artifact.version}/${target}/${target.startsWith('win32-') ? 'cloudflared.exe' : 'cloudflared'}`,
   binaryBytes: artifact.binaryBytes, binarySha256: artifact.binarySha256 }, null, 2) + '\n');
