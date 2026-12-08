@@ -20053,6 +20053,7 @@ async function dispatchMutation(
             host.assertArchivedSessionSendRestorable(payload.value.sessionId);
             if (dependencies.sessionWorktrees === undefined) throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
             await dependencies.sessionWorktrees.restore(payload.value.sessionId, {
+              startFreshWhenMerged: true,
               assertCurrent: () => { dependencies.connections.fence(connection); }
             });
           }

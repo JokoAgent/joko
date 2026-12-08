@@ -37,6 +37,7 @@ import {
 } from "./state.js";
 import {
   MAXIMUM_WORKTREE_SESSION_ID_CHARACTERS,
+  type WorktreeAcquireOptions,
   type WorktreeAcquireRequest,
   type WorktreeAcquisition,
   type WorktreeCallOptions,
@@ -64,6 +65,7 @@ import {
 const MANAGED_BRANCH_PREFIX = "joko/ephemeral";
 const SNAPSHOT_REF_PREFIX = "refs/joko/worktree-snapshots";
 const ENTRY_ID_PATTERN = /^[a-f0-9]{24}$/u;
+const MERGED_ARCHIVE_REFRESH_TIMEOUT_MS = 8_000;
 
 export interface EphemeralWorktreeServiceOptions {
   readonly storageRoot: string;
@@ -224,7 +226,7 @@ export class EphemeralWorktreeService {
 
   acquire(
     request: WorktreeAcquireRequest,
-    options?: WorktreeCallOptions
+    options?: WorktreeAcquireOptions
   ): Promise<WorktreeResult<WorktreeAcquisition>> {
     return this.#serialize(options, true, async (control) => {
       const accepted = validateAcquireRequest(request);
@@ -239,7 +241,7 @@ export class EphemeralWorktreeService {
             { sessionId: accepted.sessionId }
           );
         }
-        const active = await this.#restoreEntry(existing, control);
+        const active = await this.#restoreEntry(existing, control, options?.mayRefreshMergedArchive);
         return Object.freeze({ lease: leaseFromEntry(active), existing: true });
       }
 
@@ -999,14 +1001,16 @@ export class EphemeralWorktreeService {
 
   async #restoreEntry(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    mayRefreshMergedArchive?: () => boolean
   ): Promise<ManagedWorktreeEntry> {
-    return withWorktreeSourceLock(entry.path, () => this.#restoreLockedEntry(entry, control), control.signal);
+    return withWorktreeSourceLock(entry.path, () => this.#restoreLockedEntry(entry, control, mayRefreshMergedArchive), control.signal);
   }
 
   async #restoreLockedEntry(
     entry: ManagedWorktreeEntry,
-    control: WorktreeOperationControl
+    control: WorktreeOperationControl,
+    mayRefreshMergedArchive: (() => boolean) | undefined
   ): Promise<ManagedWorktreeEntry> {
     control.check();
     const store = this.#requireStore();
@@ -1109,6 +1113,7 @@ export class EphemeralWorktreeService {
     }
 
     let recoveryRecord = current;
+    let active: ManagedWorktreeEntry;
     try {
       await this.#validateManagedPath(current, true);
       const attached = await attachedWorktreeBranch(current.path, control);
@@ -1155,7 +1160,7 @@ export class EphemeralWorktreeService {
         await this.#deleteSnapshotRef(current, snapshotSha, control);
       }
       await copyWorktreeIncludeFiles(current.repositoryRoot, current.path, control);
-      const active = {
+      active = {
         ...current,
         status: "active" as const,
         archiveSnapshot: undefined,
@@ -1166,11 +1171,45 @@ export class EphemeralWorktreeService {
         updatedAt: this.#now()
       };
       await store.set(active, control);
-      return active;
     } catch (error) {
       await store.set(preservedEntry(recoveryRecord, this.#now()), control)
         .catch(() => undefined);
       throw error;
+    }
+    // The archive is consumed before moving its branch, so recovery never expects the old tip after a restart.
+    if (this.#recycle && !pathAvailable && current.archiveSnapshot?.kind === "clean" && mayRefreshMergedArchive?.()) {
+      await this.#refreshMergedArchive(active, current.archiveSnapshot.branchHeadSha, mayRefreshMergedArchive, control);
+    }
+    return active;
+  }
+
+  async #refreshMergedArchive(
+    entry: ManagedWorktreeEntry,
+    archivedHead: string,
+    mayRefresh: () => boolean,
+    restoreControl: WorktreeOperationControl
+  ): Promise<void> {
+    const control = new WorktreeOperationControl({
+      ...(restoreControl.signal === undefined ? {} : { signal: restoreControl.signal }),
+      timeoutMs: restoreControl.remaining(MERGED_ARCHIVE_REFRESH_TIMEOUT_MS),
+      assertCurrent: () => restoreControl.check()
+    }, MERGED_ARCHIVE_REFRESH_TIMEOUT_MS, this.#now);
+    try {
+      if (!(await isWorktreeCompletelyClean(entry.path, control))) return;
+      const source = await resolveWorktreeSource(await probeWorktreeCwd(entry.repositoryRoot, control), undefined, true, control);
+      if ((source.strategy !== "remote_default_refreshed" && source.strategy !== "remote_default_local")
+        || source.commit === archivedHead
+        || !(await defaultIncludesArchivedContent(entry.repositoryRoot, archivedHead, source.commit, control))) return;
+      await this.#validateManagedPath(entry, true);
+      if (!(await isWorktreeCompletelyClean(entry.path, control))
+        || await attachedWorktreeBranch(entry.path, control) !== entry.branch
+        || await worktreeHeadCommit(entry.path, control) !== archivedHead
+        || !mayRefresh()) return;
+      await runGit(["reset", "--keep", source.commit], entry.path, control);
+      await runGit(["branch", "--unset-upstream", entry.branch], entry.path, control, { expectedExitCodes: [128] });
+    } catch {
+      // The refresh is optional. Still honor a cancelled restore or a lost owner fence.
+      restoreControl.check();
     }
   }
 
@@ -2115,6 +2154,28 @@ function validateRetainedSessionIds(value: readonly string[] | undefined): Reado
   const accepted = new Set<string>();
   for (const sessionId of value) accepted.add(validateSessionId(sessionId));
   return accepted;
+}
+
+async function defaultIncludesArchivedContent(
+  repositoryRoot: string,
+  archivedHead: string,
+  defaultHead: string,
+  control: WorktreeOperationControl
+): Promise<boolean> {
+  const environment = { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" };
+  const ancestor = await runGit(["merge-base", "--is-ancestor", archivedHead, defaultHead], repositoryRoot, control,
+    { environment, expectedExitCodes: [1] });
+  if (ancestor.exitCode === 0) return true;
+
+  // Squash merges have no ancestry link. Prove the result with Git's built-in merge drivers.
+  const drivers = await runGit(["config", "--name-only", "--get-regexp", "^merge\\..*\\.driver$"], repositoryRoot, control,
+    { expectedExitCodes: [1] });
+  if (drivers.exitCode === 0) return false;
+  const merged = await runGit(["-c", "merge.renormalize=false", "merge-tree", "--write-tree", "--no-messages", archivedHead, defaultHead],
+    repositoryRoot, control, { environment, expectedExitCodes: [1] });
+  if (merged.exitCode !== 0) return false;
+  const defaultTree = await runGit(["rev-parse", `${defaultHead}^{tree}`], repositoryRoot, control, { environment });
+  return merged.stdout.trim() === defaultTree.stdout.trim();
 }
 
 function validateAcquireRequest(value: unknown): WorktreeAcquireRequest {

@@ -11,6 +11,11 @@ export interface WorktreeCallOptions {
   readonly timeoutMs?: number;
 }
 
+export interface WorktreeAcquireOptions extends WorktreeCallOptions {
+  /** Check that the caller still owns an automatic restore before advancing a rebuilt branch. */
+  readonly mayRefreshMergedArchive?: () => boolean;
+}
+
 export interface WorktreeInitializeOptions extends WorktreeCallOptions {
   /** Product recovery resumes pending release intents after native owners are ready. */
   readonly deferRecycle?: boolean;

@@ -96,6 +96,7 @@ export class SessionWorktreeCoordinator {
   readonly #service: EphemeralWorktreeService;
   readonly #remoteOwner: RemoteWorktreeOwnerPort | undefined;
   readonly #activeBindings = new Map<string, SessionWorktreeBinding>();
+  readonly #sendRestores = new Map<string, { manualRestoreRequested: boolean }>();
   #initialized = false;
   #recycleSafetyCheck: SessionWorktreeRecycleSafetyCheck | undefined;
   #recycleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1050,7 +1051,23 @@ export class SessionWorktreeCoordinator {
     if (binding.state !== "preserved") this.#store.updateSessionWorktreeState(sessionId, "preserved");
   }
 
-  async restore(sessionId: string, options?: WorktreeCallOptions): Promise<void> {
+  async restore(sessionId: string, options?: WorktreeCallOptions & { readonly startFreshWhenMerged?: boolean }): Promise<void> {
+    const pending = this.#sendRestores.get(sessionId);
+    if (pending !== undefined && options?.startFreshWhenMerged !== true) pending.manualRestoreRequested = true;
+    if (pending !== undefined || options?.startFreshWhenMerged !== true) {
+      await this.#restore(sessionId, options);
+      return;
+    }
+    const restore = { manualRestoreRequested: false };
+    this.#sendRestores.set(sessionId, restore);
+    try {
+      await this.#restore(sessionId, options, () => !restore.manualRestoreRequested);
+    } finally {
+      this.#sendRestores.delete(sessionId);
+    }
+  }
+
+  async #restore(sessionId: string, options: WorktreeCallOptions | undefined, mayRefresh?: () => boolean): Promise<void> {
     this.#requireInitialized();
     const session = this.#store.getSession(sessionId);
     const binding = session.descriptor.worktree;
@@ -1083,7 +1100,14 @@ export class SessionWorktreeCoordinator {
       const result = await this.#service.acquire({
         sessionId,
         cwd: binding.repositoryRoot
-      }, { ...options, assertCurrent });
+      }, {
+        ...options,
+        assertCurrent,
+        ...(mayRefresh !== undefined && session.descriptor.archived && binding.state === "preserved"
+          && target.descriptor.trusted && target.descriptor.remoteWorkspace === undefined
+          ? { mayRefreshMergedArchive: () => mayRefresh() && readWorkerWorkspaceBinding(this.#store, sessionId) === undefined }
+          : {})
+      });
       if (!result.ok) {
         assertCurrent();
         throw new SessionWorktreeCoordinatorError(result.error.code);

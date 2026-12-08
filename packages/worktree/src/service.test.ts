@@ -1040,6 +1040,65 @@ describe("EphemeralWorktreeService", () => {
     expect((await persistedEntries(fixture.storageRoot))[0]?.["archiveSnapshot"]).toBeUndefined();
   });
 
+  test("advances only an opted-in clean rebuild when the remote default includes the archived changes", { timeout: 45_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const remote = join(fixture.root, "remote.git");
+    await git(fixture.root, ["init", "--bare", "--initial-branch=main", remote]);
+    await git(fixture.repositoryRoot, ["remote", "add", "origin", remote]);
+    await git(fixture.repositoryRoot, ["push", "origin", "main"]);
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    unwrap(await service.initialize());
+
+    const automatic = { sessionId: "automatic-clean", cwd: fixture.repositoryRoot };
+    const { lease } = unwrap(await service.acquire(automatic));
+    await writeFile(join(lease.path, "task.txt"), "archived task change\n");
+    await git(lease.path, ["add", "task.txt"]);
+    await git(lease.path, ["commit", "-m", "task branch change"]);
+    const archivedHead = (await git(lease.path, ["rev-parse", "HEAD"])).trim();
+    expect(unwrap(await service.release(automatic.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+
+    const manual = { sessionId: "manual-clean", cwd: fixture.repositoryRoot, sourceRef: archivedHead };
+    const dirty = { ...manual, sessionId: "automatic-dirty" };
+    const unmerged = { ...manual, sessionId: "automatic-unmerged" };
+    const open = { ...manual, sessionId: "automatic-already-open" };
+    const manualLease = unwrap(await service.acquire(manual)).lease;
+    const dirtyLease = unwrap(await service.acquire(dirty)).lease;
+    const unmergedLease = unwrap(await service.acquire(unmerged)).lease;
+    const openLease = unwrap(await service.acquire(open)).lease;
+    await writeFile(join(dirtyLease.path, "task.txt"), "dirty task change\n");
+    await writeFile(join(unmergedLease.path, "unmerged.txt"), "only on the task branch\n");
+    await git(unmergedLease.path, ["add", "unmerged.txt"]);
+    await git(unmergedLease.path, ["commit", "-m", "unmerged task change"]);
+    const unmergedHead = (await git(unmergedLease.path, ["rev-parse", "HEAD"])).trim();
+    for (const request of [manual, dirty, unmerged]) {
+      expect(unwrap(await service.release(request.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+    }
+
+    await git(fixture.repositoryRoot, ["cherry-pick", "--no-commit", archivedHead]);
+    await writeFile(join(fixture.repositoryRoot, "remote.txt"), "new default branch file\n");
+    await git(fixture.repositoryRoot, ["add", "remote.txt"]);
+    await git(fixture.repositoryRoot, ["commit", "-m", "squash task change with other work"]);
+    const expectedHead = (await git(fixture.repositoryRoot, ["rev-parse", "HEAD"])).trim();
+    await git(fixture.repositoryRoot, ["push", "origin", "main"]);
+
+    const automaticOptions = { mayRefreshMergedArchive: () => true };
+    const restored = unwrap(await service.acquire(automatic, automaticOptions));
+    expect(restored).toEqual({ lease, existing: true });
+    expect((await git(lease.path, ["symbolic-ref", "--short", "HEAD"])).trim()).toBe(lease.branch);
+    expect((await git(lease.path, ["rev-parse", "HEAD"])).trim()).toBe(expectedHead);
+    expect(await readFile(join(lease.path, "remote.txt"), "utf8")).toMatch(/new default branch file/u);
+
+    unwrap(await service.acquire(manual));
+    unwrap(await service.acquire(dirty, automaticOptions));
+    unwrap(await service.acquire(unmerged, automaticOptions));
+    unwrap(await service.acquire(open, automaticOptions));
+    for (const path of [manualLease.path, dirtyLease.path, openLease.path]) {
+      expect((await git(path, ["rev-parse", "HEAD"])).trim()).toBe(archivedHead);
+    }
+    expect((await git(unmergedLease.path, ["rev-parse", "HEAD"])).trim()).toBe(unmergedHead);
+    expect(await readFile(join(dirtyLease.path, "task.txt"), "utf8")).toMatch(/dirty task change/u);
+  });
+
   test("recovers exact tracked, index, and untracked state from the post-reset crash boundary", { timeout: 30_000 }, async () => {
     const fixture = await createRepositoryFixture();
     await writeFile(join(fixture.repositoryRoot, ".git", "info", "attributes"), "*.txt text eol=crlf\n");
