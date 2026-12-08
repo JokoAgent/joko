@@ -134,6 +134,9 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   onConnections, onDevices, updates, updateActions, push,
   appVersion } = props;
   const current = resolveMobileSettingsCurrentDevice(state);
+  const readingLabelStyle = colors.canvas
+    ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4, alignSelf: "flex-start" as const }
+    : undefined;
   const t = (key: MobileMessageKey, variables?: Readonly<Record<string, string | number>>): string =>
     mobileMessage(locale.effectiveLocale, key, variables);
   const resolvedAppVersion = appVersion || Constants.expoConfig?.version || t("common.unknown");
@@ -361,7 +364,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       keyboardShouldPersistTaps="handled">
       <BackButton label={t("settings.title")} language={locale.effectiveLocale}
         disabled={savingName} onPress={requestCloseEditor} colors={colors} />
-      <Text style={[styles.title, { color: colors.ink }]}>{t("settings.rename.title")}</Text>
+      <Text style={[styles.title, readingLabelStyle, { color: colors.ink }]}>{t("settings.rename.title")}</Text>
       <Text style={[styles.description, { color: colors.muted }]}>
         {t("settings.rename.description")}
       </Text>
@@ -396,9 +399,9 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
     <BackButton label={developerOpen ? t("settings.title") : "Joko"} language={locale.effectiveLocale}
       onPress={developerOpen ? () => setDeveloperOpen(false) : onBack} colors={colors} />
-    <Text style={[styles.title, { color: colors.ink }]}>{t(developerOpen ? "settings.developer.title" : "settings.title")}</Text>
+    <Text style={[styles.title, readingLabelStyle, { color: colors.ink }]}>{t(developerOpen ? "settings.developer.title" : "settings.title")}</Text>
     {!developerOpen && <>
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.appearance")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.appearance")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       {(["system", "light", "dark"] as const).map((preference) => <ThemeChoice key={preference}
         preference={preference} selected={theme.preference === preference} colors={colors} language={locale.effectiveLocale}
@@ -477,7 +480,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       </>}
     </View>}
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.language")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.language")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       {(["system", ...MOBILE_UI_LOCALES] as const).map((preference) => <LanguageChoice key={preference}
         preference={preference} selected={locale.preference === preference} effective={locale.effectiveLocale}
@@ -486,7 +489,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     </View>
     {locale.error && <ErrorNotice colors={colors} text={t("settings.language.error")} />}
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.voice.title")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.voice.title")}</Text>
     <NavigationRow label={t("settings.voice.title")} description={t("settings.voice.navigation")}
       colors={colors} onPress={() => { setLocalError(""); setNotice(""); setVoiceOpen(true); }} />
     <NavigationRow label={t("settings.voiceReadonly.title")} description={t("settings.voiceReadonly.navigation")}
@@ -497,12 +500,12 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     <MobileHandheldSettingsSection colors={colors} locale={locale.effectiveLocale} foreground={foreground} />
 
     {props.onTaskSharing && <>
-      <Text style={[styles.section, { color: colors.muted }]}>{t("settings.sharing.title")}</Text>
+      <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.sharing.title")}</Text>
       <NavigationRow label={t("settings.sharing.title")} description={t("settings.sharing.description")}
         colors={colors} onPress={props.onTaskSharing} />
     </>}
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.currentNode")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.currentNode")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <InformationRow label={t("common.name")} value={state.node?.displayName || t("common.unavailable")} colors={colors} />
       <InformationRow label={t("common.address")} value={state.origin || t("common.unavailable")} colors={colors} selectable />
@@ -513,7 +516,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     <NavigationRow label={t("settings.connectionSettings")} description={t("settings.connectionSettingsDescription")}
       colors={colors} onPress={onConnections} />
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.thisPhone")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.thisPhone")}</Text>
     {current ? <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <InformationRow label={t("common.name")} value={current.device.displayName} colors={colors} />
       <InformationRow label={t("common.platform")} value={current.device.platform || platformLabel()} colors={colors} />
@@ -547,7 +550,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     <NavigationRow label={t("settings.allDevices")} description={t("settings.allDevicesDescription")}
       colors={colors} onPress={onDevices} />
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.notifications.title")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.notifications.title")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.description, { color: colors.ink }]}>{t("settings.notifications.description")}</Text>
       <View style={styles.toggleRow}>
@@ -608,7 +611,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     <MobileUpdateSettingsSection colors={colors} locale={locale.effectiveLocale}
       state={updates} actions={updateActions} />
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("common.about")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("common.about")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <InformationRow label={t("settings.jokoApp")} value={resolvedAppVersion} colors={colors} />
       <InformationRow label={t("common.platform")} value={platformLabel()} colors={colors} />
@@ -619,8 +622,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       colors={colors} onPress={() => { setLocalError(""); setNotice(""); setDeveloperOpen(true); }} />
     </>}
     {developerOpen && <>
-    <Text style={[styles.caption, { color: colors.muted }]}>{t("settings.developer.description")}</Text>
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.diagnostics")}</Text>
+    <Text style={[styles.caption, readingLabelStyle, { color: colors.muted }]}>{t("settings.developer.description")}</Text>
+    <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.diagnostics")}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={t("settings.diagnostics.local")}
       accessibilityState={{ expanded: diagnosticsExpanded }}
       onPress={() => setDiagnosticsExpanded((value) => !value)}
@@ -781,7 +784,7 @@ function BackButton({ label, language, disabled, onPress, colors }: {
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(language, "common.backTo", { label })}
     accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
-    style={[styles.back, disabled && styles.disabled]}>
+    style={[styles.back, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }, disabled && styles.disabled]}>
     <Text style={[styles.backText, { color: colors.accent }]}>‹  {label}</Text>
   </Pressable>;
 }

@@ -306,4 +306,120 @@ describe("Joko system shortcuts foreground and background execution", () => {
       topTaskTitle: "Review PR #42",
     });
   });
+
+  it("stages shortcut task attachments via stageShortcutAttachments and dispatches Partner messages", async () => {
+    const { sendShortcutPartnerMessage, stageShortcutAttachments } = await import("./shortcut-execution");
+    type PickedCandidate = import("../mobile-attachments").MobilePickedAttachmentCandidate;
+    const fakeAttachmentFiles = {
+      stageCandidates: vi.fn(async (
+        _profileId: string,
+        _current: readonly import("../mobile-attachments").MobileComposerAttachment[],
+        _policy: import("../mobile-attachments").MobileAttachmentPolicy,
+        candidates: readonly PickedCandidate[],
+      ) => candidates.map((candidate, index) => ({
+        state: "local" as const,
+        attachmentId: `staged-${index + 1}`,
+        kind: candidate.mediaType.startsWith("image/") ? "image" as const : "file" as const,
+        fileName: candidate.fileName,
+        mediaType: candidate.mediaType,
+        byteSize: candidate.byteSize,
+        sha256Hex: "a".repeat(64),
+        capturedAtUnixMs: 1_000,
+      }))),
+    };
+    const policy = {
+      images: true,
+      files: true,
+      maximumItems: 5,
+      maximumBytes: 1024 * 1024,
+      imageMediaTypes: [],
+      fileMediaTypes: [],
+    };
+    const staged = await stageShortcutAttachments({
+      profileId: "profile-1",
+      policy,
+      attachmentFiles: fakeAttachmentFiles,
+      newId: () => "att-1",
+      attachments: [{ uri: "file:///tmp/photo.png", name: "photo.png", mimeType: "image/png", size: 512, kind: "image" }],
+    });
+    expect(staged).toHaveLength(1);
+    expect(fakeAttachmentFiles.stageCandidates).toHaveBeenCalledWith(
+      "profile-1",
+      [],
+      policy,
+      [{ uri: "file:///tmp/photo.png", fileName: "photo.png", mediaType: "image/png", byteSize: 512 }],
+      expect.any(Function),
+    );
+
+    const state = sampleState({
+      selectedId: undefined,
+      owner: {
+        ...sampleState().owner!,
+        sessions: [
+          ...sampleState().owner!.sessions,
+          { sessionId: "partner-sess-1", targetId: "target-1", displayName: "Architect", state: 1, archived: false } as never,
+        ],
+      },
+    });
+    const mutableState = { ...state };
+    const select = vi.fn(async (sessionId: string) => {
+      mutableState.selectedId = sessionId;
+      mutableState.detail = { sessions: [{ sessionId, targetId: "target-1", displayName: "Architect" }] } as never;
+    });
+    const send = vi.fn(async () => true);
+    const cleanup = vi.fn();
+
+    const result = await executeShortcutBackgroundRequest({
+      id: "req-partner",
+      kind: "message_partner",
+      partnerId: "partner-1",
+      message: "Check deployment",
+      attachments: [{ uri: "file:///tmp/log.txt", name: "log.txt", mimeType: "text/plain", size: 120, kind: "file" }],
+    }, {
+      snapshot: () => mutableState,
+      isProtectedDataAvailable: async () => true,
+      connectProfile: async () => undefined,
+      createTask: vi.fn(async () => ({ ok: false })),
+      sendPartnerMessage: (partnerId, message, attachments) => sendShortcutPartnerMessage({
+        client: {
+          state: mutableState,
+          select,
+          send,
+          partnerDirectoryTransport: () => ({
+            ownerKey: "owner-1",
+            list: async () => ({
+              partners: [{
+                partnerId: "partner-1",
+                displayName: "Architect",
+                canonicalSessionId: "partner-sess-1",
+                lifecycle: "active",
+                initializationState: "ready",
+                pauseCleanupPending: false,
+              }],
+            } as never),
+          }) as never,
+          taskAttachmentControls: () => ({ surfaceOwnerKey: "s-owner", policy } as never),
+        },
+        attachmentFiles: fakeAttachmentFiles,
+        newId: () => "att-partner-1",
+        partnerId,
+        message,
+        attachments,
+      }),
+      cleanupAttachments: cleanup,
+      locale: () => "en",
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      sessionId: "partner-sess-1",
+      partnerName: "Architect",
+    });
+    expect(select).toHaveBeenCalledWith("partner-sess-1");
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Check deployment",
+      attachments: [expect.objectContaining({ fileName: "log.txt" })],
+    }), {});
+    expect(cleanup).toHaveBeenCalledWith("req-partner");
+  });
 });

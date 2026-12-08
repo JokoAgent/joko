@@ -1115,6 +1115,8 @@ export function App() {
         state={state}
         locale={locale.effectiveLocale}
         enabled={!updates.forced}
+        attachmentFiles={mobileAttachmentFiles}
+        generateId={randomUUID}
         pendingDeepLinkAction={pendingShortcutAction}
         onDeepLinkActionConsumed={consumePendingShortcutAction}
         onOpenPage={next => setPage(next)}
@@ -1381,7 +1383,7 @@ export function App() {
   );
 }
 
-type Colors = { background: string; surface: string; ink: string; muted: string; border: string; accent: string; negative: string; brandBackground: string; dark: boolean };
+type Colors = { canvas?: string; background: string; surface: string; ink: string; muted: string; border: string; accent: string; negative: string; brandBackground: string; dark: boolean };
 type ScreenProps = { colors: Colors; state: MobileClient["state"]; locale: MobileSupportedLocale };
 export type TaskHomeNavigationPort = (intent: MobileHomeNavigationIntent, deferred?: boolean) => (() => void) | undefined;
 export interface TaskHomeNavigationProps {
@@ -1848,7 +1850,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
         <Text style={[styles.headerIcon, { color: colors.ink }]}>☰</Text>
       </Pressable>
-      <View style={styles.homeTitle}>
+      <View style={[styles.homeTitle, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 4 }]}>
         <Text style={[styles.homeTitleText, { color: colors.ink }]} numberOfLines={1}>{state.node?.displayName || "Joko"}</Text>
         <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "common.tasks")}</Text>
       </View>
@@ -1892,7 +1894,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     </View>}
     {state.status === "connected" && state.error && <Banner text={state.error} colors={colors} />}
     {client.offlineInboxRejected?.() && <Banner text={mobileMessage(locale, "taskInbox.rejected")} colors={colors} />}
-    {projectWorkspace !== undefined ? <View style={styles.searchRow}>
+    {projectWorkspace !== undefined ? <View style={[styles.searchRow, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4 }]}>
       <Back colors={colors} label={mobileMessage(locale, "common.tasks")}
         accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })} onPress={closeProjectView} />
       <Text accessibilityRole="header" style={[styles.title, styles.fill, { color: colors.ink }]} numberOfLines={1}>{
@@ -1954,13 +1956,13 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         canCreate={!!client.partnerCreationTransport()} onOpen={entry => navigate({ kind: "page", action: () => onPartners(entry) })} /> : undefined}
       renderSectionHeader={({ section }) => {
         if (section.kind === "search" || (section.kind === "project" && projectView !== undefined)) return null;
-        if (section.kind !== "project") return <Text style={[styles.listSectionTitle, { color: colors.muted }]}>{section.title}</Text>;
+        if (section.kind !== "project") return <Text style={[styles.listSectionTitle, { color: colors.muted }, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>{section.title}</Text>;
         return <MobileHomeProjectHeading section={section} expanded={foldedProjectKeys?.has(section.key) !== true} locale={locale} colors={colors}
           reorderable={reorderEnabled} reorder={reorderProjects} onToggle={() => toggleProjectFold(section.key)}
           onStartDrag={() => swipeRegistry.closeOpenRow()} />;
       }}
       renderSectionFooter={({ section }) => projectView === undefined && section.kind === "project" && section.data.length > 0
-        && section.data.length < section.items.length ? <Pressable accessibilityRole="button" onPress={() => openProjectView(section)} style={styles.homeProjectFooter}>
+        && section.data.length < section.items.length ? <Pressable accessibilityRole="button" onPress={() => openProjectView(section)} style={[styles.homeProjectFooter, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, alignSelf: "flex-start" }]}>
           <Text style={[styles.label, { color: colors.accent }]}>{mobileMessage(locale, "home.projectViewAll", { count: section.items.length })}</Text>
         </Pressable> : null}
       ListEmptyComponent={searchPending || inboxClear && pendingInboxIds.length === 0 ? undefined : <Centered label={mobileMessage(locale, state.offlineSnapshotAt !== undefined
@@ -2150,7 +2152,7 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   const registerHeading = useCallback((view: View | null) => register(key, view), [key, register]);
   const drop = marker?.drop?.key === key ? marker.drop : undefined;
   return <View ref={reorderable ? registerHeading : undefined} collapsable={false} testID={`home-project-heading:${key}`}
-    style={[styles.homeProjectHeading, { borderTopColor: drop?.after === false ? colors.accent : "transparent",
+    style={[styles.homeProjectHeading, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8 }, { borderTopColor: drop?.after === false ? colors.accent : "transparent",
       borderBottomColor: drop?.after === true ? colors.accent : "transparent", opacity: marker?.sourceKey === key ? 0.65 : 1 }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded }} disabled={marker !== undefined}
       onPress={onToggle} style={[styles.homeProjectHeader, styles.fill]}>
@@ -2806,22 +2808,45 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     requestId: randomUUID
   });
   useMobileVoicePermissionSettings(voice.error, locale);
-  const consumedShortcutNonceRef = useRef<string | undefined>(undefined);
+  const consumedTextNonceRef = useRef<string | undefined>(undefined);
+  const consumedVoiceNonceRef = useRef<string | undefined>(undefined);
+  const sawVoiceCheckingRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!shortcutLaunch || !ownerReady || consumedShortcutNonceRef.current === shortcutLaunch.nonce) return;
-    consumedShortcutNonceRef.current = shortcutLaunch.nonce;
-    if (shortcutLaunch.initialText) {
-      const currentInput = draftRef.current.input;
-      const mergedText = currentInput.text.trim()
-        ? `${currentInput.text.trimEnd()}\n${shortcutLaunch.initialText}`
-        : shortcutLaunch.initialText;
-      replaceInput({ ...currentInput, text: mergedText }, { start: mergedText.length, end: mergedText.length });
+    if (!shortcutLaunch || !ownerReady) return;
+    if (consumedTextNonceRef.current !== shortcutLaunch.nonce) {
+      consumedTextNonceRef.current = shortcutLaunch.nonce;
+      if (shortcutLaunch.initialText) {
+        const currentInput = draftRef.current.input;
+        const mergedText = currentInput.text.trim()
+          ? `${currentInput.text.trimEnd()}\n${shortcutLaunch.initialText}`
+          : shortcutLaunch.initialText;
+        replaceInput({ ...currentInput, text: mergedText }, { start: mergedText.length, end: mergedText.length });
+      }
+      if (!shortcutLaunch.autoStartVoice) {
+        consumedVoiceNonceRef.current = shortcutLaunch.nonce;
+        onShortcutLaunchConsumed?.(shortcutLaunch.nonce);
+        return;
+      }
     }
-    if (shortcutLaunch.autoStartVoice && voice.available && !voice.busy && !partnerCallActive) {
+    if (!shortcutLaunch.autoStartVoice || consumedVoiceNonceRef.current === shortcutLaunch.nonce) return;
+    if (voice.checking) {
+      sawVoiceCheckingRef.current = shortcutLaunch.nonce;
+      return;
+    }
+    if (voice.available && !voice.busy && !partnerCallActive) {
+      consumedVoiceNonceRef.current = shortcutLaunch.nonce;
       void voice.start().catch(() => undefined);
+      onShortcutLaunchConsumed?.(shortcutLaunch.nonce);
+      return;
     }
-    onShortcutLaunchConsumed?.(shortcutLaunch.nonce);
-  }, [onShortcutLaunchConsumed, ownerReady, partnerCallActive, shortcutLaunch, voice]);
+    const voiceImpossible = !voiceTransport || !voiceSurfaceActive
+      || state.status === "offline" || state.status === "revoked" || state.status === "unpaired"
+      || sawVoiceCheckingRef.current === shortcutLaunch.nonce;
+    if (voiceImpossible) {
+      consumedVoiceNonceRef.current = shortcutLaunch.nonce;
+      onShortcutLaunchConsumed?.(shortcutLaunch.nonce);
+    }
+  }, [onShortcutLaunchConsumed, ownerReady, partnerCallActive, shortcutLaunch, state.status, voice, voiceSurfaceActive, voiceTransport]);
   useEffect(() => {
     if (!voice.busy) return;
     setSessionMentionsVisible(false);
@@ -7472,7 +7497,11 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             linked && !hasInlineCard && styles.messageFocused,
             { backgroundColor: linked ? colors.brandBackground : colors.surface,
               borderColor: linked ? colors.accent : colors.border },
-            partnerIdentity.partner && item.kind === "assistant" && !linked && { backgroundColor: "transparent" },
+            partnerIdentity.partner && item.kind === "assistant" && !linked && (
+              colors.canvas
+                ? { backgroundColor: colors.surface, padding: 12, borderRadius: mobileRadius.control }
+                : { backgroundColor: "transparent" }
+            ),
             hasInlineCard && styles.inlineCardMessage]}>
         {linked && <Text style={[styles.caption, { color: colors.accent }]}>
           {mobileMessage(locale, "intent.linkedMessage", { label: item.label })}

@@ -127,4 +127,12 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
       expect(wallpaperVisibility(null, theme.dark)).toBe(theme.dark ? 16 : 22);
     }
   });
+
+  it("short-circuits wallpaper artwork decode when visibility is 0%", () => {
+    expect(wallpaperScrimOpacity({ visibility: 0, blur: 10 }, false)).toBe(1);
+    expect(wallpaperScrimOpacity({ visibility: 0, blur: 10 }, true)).toBe(1);
+    // Non-zero visibility keeps partial wallpaper transparency while reading fill preserves AA/AAA contrast
+    const reading100 = wallpaperReadingFill("#ffffff", false, { visibility: 100, blur: 0 });
+    expect(contrastRatio("#242a2d", compositeFill(reading100, "#000000"))).toBeGreaterThanOrEqual(7);
+  });
 });

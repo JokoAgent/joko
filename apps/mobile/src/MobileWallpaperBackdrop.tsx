@@ -30,6 +30,18 @@ export function MobileWallpaperBackdrop({
   const { top } = useSafeAreaInsets();
   const scrimOpacity = wallpaperScrimOpacity(appearance, dark);
   const statusBarFill = wallpaperReadingFill(fill, dark, appearance);
+  if (scrimOpacity >= 1) {
+    return (
+      <View
+        testID="wallpaper.scrim"
+        pointerEvents="none"
+        accessible={false}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={[StyleSheet.absoluteFill, { backgroundColor: fill }]}
+      />
+    );
+  }
   return (
     <View
       pointerEvents="none"

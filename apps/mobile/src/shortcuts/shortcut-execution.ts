@@ -1,7 +1,12 @@
 import { CapabilitySupport, TargetState, capabilityNames } from "@joko/contracts";
+import type { MobileAttachmentFiles } from "../mobile-attachment-files";
 import { emptyMobileComposerDraft, type MobileComposerDraft } from "../mobile-composer-document";
-import type { MobileComposerAttachment } from "../mobile-attachments";
-import type { MobileState } from "../mobile-client";
+import type {
+  MobileAttachmentPolicy,
+  MobileComposerAttachment,
+  MobilePickedAttachmentCandidate,
+} from "../mobile-attachments";
+import type { MobileClient, MobileState } from "../mobile-client";
 import { homeSurfaceOwner, readHomeSurfaceUsage, type HomeSurfaceUsageSource } from "../mobile-home-surfaces";
 import type {
   ShortcutBackgroundRequest,
@@ -32,7 +37,10 @@ export interface ShortcutBackgroundRuntime {
   isProtectedDataAvailable(): Promise<boolean>;
   connectProfile(profileId: string): Promise<void>;
   createTask(targetId: string, draft: MobileComposerDraft): Promise<{ readonly sessionId?: string; readonly ok: boolean }>;
-  stageAttachments?(attachments: readonly ShortcutStagedAttachment[]): Promise<readonly MobileComposerAttachment[]>;
+  stageAttachments?(
+    attachments: readonly ShortcutStagedAttachment[],
+    targetId?: string,
+  ): Promise<readonly MobileComposerAttachment[]>;
   sendPartnerMessage?(partnerId: string | undefined, message: string, attachments: readonly ShortcutStagedAttachment[]): Promise<{
     readonly ok: boolean;
     readonly sessionId?: string;
@@ -101,6 +109,16 @@ export async function executeShortcutForegroundAction(
     if (saved && (state.activeProfileId !== saved.profileId || state.status !== "connected")) {
       try { await runtime.connectProfile(saved.profileId); }
       catch { /* Keep best-effort navigation into the app so user can inspect status. */ }
+    }
+  } else if (action.kind === "voice_call" || action.kind === "open_session"
+    || (action.kind === "open_destination" && action.destination === "pending-tasks")) {
+    const state = runtime.snapshot();
+    if (state.status !== "connected") {
+      const targetId = state.activeProfileId ?? state.automaticProfileId ?? state.saved[0]?.profileId;
+      if (targetId) {
+        try { await runtime.connectProfile(targetId); }
+        catch { /* Keep best-effort navigation into the app so user can inspect status. */ }
+      }
     }
   }
 
@@ -186,6 +204,124 @@ function formatCompactTokens(total: number): string {
   return String(Math.round(total));
 }
 
+export async function stageShortcutAttachments(input: {
+  readonly profileId?: string;
+  readonly policy?: MobileAttachmentPolicy;
+  readonly attachmentFiles?: Pick<MobileAttachmentFiles, "stageCandidates">;
+  readonly newId: () => string;
+  readonly attachments: readonly ShortcutStagedAttachment[];
+}): Promise<readonly MobileComposerAttachment[]> {
+  if (input.attachments.length === 0) return [];
+  if (!input.profileId || !input.policy || !input.attachmentFiles) {
+    throw new Error("Attachments cannot be staged for this shortcut destination.");
+  }
+  const candidates: readonly MobilePickedAttachmentCandidate[] = input.attachments.map(item => ({
+    uri: item.uri,
+    fileName: item.name,
+    mediaType: item.mimeType || (item.kind === "image" ? "image/jpeg" : "application/octet-stream"),
+    byteSize: item.size,
+  }));
+  return input.attachmentFiles.stageCandidates(
+    input.profileId,
+    [],
+    input.policy,
+    candidates,
+    input.newId,
+  );
+}
+
+export async function sendShortcutPartnerMessage(input: {
+  readonly client: Pick<MobileClient, "state" | "select" | "send">
+    & Partial<Pick<MobileClient, "partnerDirectoryTransport" | "partnerVoiceTransport" | "taskAttachmentControls">>;
+  readonly attachmentFiles?: Pick<MobileAttachmentFiles, "stageCandidates">;
+  readonly newId: () => string;
+  readonly partnerId?: string;
+  readonly message: string;
+  readonly attachments: readonly ShortcutStagedAttachment[];
+}): Promise<{
+  readonly ok: boolean;
+  readonly sessionId?: string;
+  readonly partnerName?: string;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+}> {
+  const signal = AbortSignal.timeout(8_000);
+  const directory = input.client.partnerDirectoryTransport?.();
+  let chosen: { readonly partnerId: string; readonly displayName: string; readonly sessionId: string } | undefined;
+  if (directory) {
+    try {
+      const catalog = await directory.list(signal);
+      const ready = catalog.partners.filter(
+        partner => partner.lifecycle === "active"
+          && partner.initializationState === "ready"
+          && Boolean(partner.canonicalSessionId)
+          && !partner.pauseCleanupPending,
+      );
+      const match = input.partnerId
+        ? ready.find(partner => partner.partnerId === input.partnerId)
+        : ready[0];
+      if (match?.canonicalSessionId) {
+        chosen = { partnerId: match.partnerId, displayName: match.displayName, sessionId: match.canonicalSessionId };
+      }
+    } catch {
+      return { ok: false, errorCode: "partner_unavailable" };
+    }
+  } else {
+    const voiceTransport = input.client.partnerVoiceTransport?.(() => false);
+    if (voiceTransport) {
+      try {
+        const rows = await voiceTransport.list(signal);
+        const match = input.partnerId
+          ? rows.find(row => row.id === input.partnerId) ?? rows[0]
+          : rows[0];
+        if (match) {
+          chosen = { partnerId: match.id, displayName: match.name, sessionId: match.sessionId };
+        }
+      } catch {
+        return { ok: false, errorCode: "partner_unavailable" };
+      }
+    }
+  }
+
+  if (!chosen) {
+    return { ok: false, errorCode: "partner_unavailable" };
+  }
+  const ownerSession = input.client.state.owner?.sessions.find(
+    session => session.sessionId === chosen.sessionId && !session.archived,
+  );
+  if (!ownerSession) {
+    return { ok: false, errorCode: "partner_unavailable" };
+  }
+  await input.client.select(chosen.sessionId);
+  const loadedSession = input.client.state.detail?.sessions.find(session => session.sessionId === chosen.sessionId);
+  if (input.client.state.selectedId !== chosen.sessionId || !loadedSession) {
+    return { ok: false, errorCode: "partner_unavailable", errorMessage: "Partner task could not be opened." };
+  }
+
+  const staged = await stageShortcutAttachments({
+    profileId: input.client.state.activeProfileId,
+    policy: input.client.taskAttachmentControls?.()?.policy,
+    attachmentFiles: input.attachmentFiles,
+    newId: input.newId,
+    attachments: input.attachments,
+  });
+  const base = emptyMobileComposerDraft();
+  const draft: MobileComposerDraft = {
+    ...base,
+    text: input.message,
+    attachments: staged,
+  };
+  const ok = await input.client.send(draft, staged.length === 0 ? { keepComposerDraft: true } : {});
+  if (!ok) {
+    return { ok: false, errorCode: "failed", errorMessage: "Could not send message to Partner." };
+  }
+  return {
+    ok: true,
+    sessionId: chosen.sessionId,
+    partnerName: chosen.displayName,
+  };
+}
+
 export async function executeShortcutBackgroundRequest(
   request: ShortcutBackgroundRequest,
   runtime: ShortcutBackgroundRuntime,
@@ -197,7 +333,12 @@ export async function executeShortcutBackgroundRequest(
     }
 
     const initialState = runtime.snapshot();
-    if (!homeSurfaceOwner(initialState)) {
+    const hasRequestedSavedNode = typeof request.profileId === "string"
+      && initialState.saved.some(
+        item => item.profileId === request.profileId
+          && !["missing", "unreadable", "identity-conflict"].includes(item.credentialState),
+      );
+    if (!homeSurfaceOwner(initialState) && !hasRequestedSavedNode) {
       return { ok: false, errorCode: "not_connected" };
     }
 
@@ -223,7 +364,7 @@ export async function executeShortcutBackgroundRequest(
         }
         const base = emptyMobileComposerDraft();
         const stagedAttachments = attachments.length > 0 && runtime.stageAttachments
-          ? await runtime.stageAttachments(attachments)
+          ? await runtime.stageAttachments(attachments, targetId)
           : [];
         const draft: MobileComposerDraft = {
           ...base,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import type { MobileAttachmentFiles } from "../mobile-attachment-files";
 import type { MobileClient, MobileState } from "../mobile-client";
 import { useMobilePartnerVoice } from "../MobilePartnerVoiceSurface";
 import {
@@ -14,6 +15,8 @@ import {
 import {
   executeShortcutBackgroundRequest,
   executeShortcutForegroundAction,
+  sendShortcutPartnerMessage,
+  stageShortcutAttachments,
   type ShortcutLaunchComposerRequest,
 } from "./shortcut-execution";
 import {
@@ -27,6 +30,8 @@ export interface ShortcutsBridgeProps {
   readonly state: MobileState;
   readonly locale: string;
   readonly enabled: boolean;
+  readonly attachmentFiles?: Pick<MobileAttachmentFiles, "stageCandidates">;
+  readonly generateId?: () => string;
   readonly pendingDeepLinkAction?: ShortcutForegroundAction;
   readonly onDeepLinkActionConsumed?: (id: string) => void;
   readonly onOpenPage: (page: "home" | "new" | "task" | "settings" | "automations" | "partner-directory") => void;
@@ -34,11 +39,18 @@ export interface ShortcutsBridgeProps {
   readonly onOpenNewTaskShortcut: (launch: ShortcutLaunchComposerRequest) => void;
 }
 
+const fallbackId = (): string =>
+  typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+
 export function ShortcutsBridge({
   client,
   state,
   locale,
   enabled,
+  attachmentFiles,
+  generateId = fallbackId,
   pendingDeepLinkAction,
   onDeepLinkActionConsumed,
   onOpenPage,
@@ -56,6 +68,8 @@ export function ShortcutsBridge({
     state,
     locale,
     enabled,
+    attachmentFiles,
+    generateId,
     partnerVoice,
     onOpenPage,
     onOpenRemoteDesktop,
@@ -66,6 +80,8 @@ export function ShortcutsBridge({
     state,
     locale,
     enabled,
+    attachmentFiles,
+    generateId,
     partnerVoice,
     onOpenPage,
     onOpenRemoteDesktop,
@@ -162,9 +178,9 @@ export function ShortcutsBridge({
     }).catch(() => undefined);
   };
 
-  // Deliver Android shortcut deep links routed from App.tsx.
+  // Deliver Android shortcut deep links routed from App.tsx after startup connection settles.
   useEffect(() => {
-    if (!pendingDeepLinkAction || !enabled || state.status === "starting") return;
+    if (!pendingDeepLinkAction || !enabled || state.status === "starting" || state.status === "connecting") return;
     runForegroundAction.current(pendingDeepLinkAction);
     onDeepLinkActionConsumed?.(pendingDeepLinkAction.id);
   }, [enabled, onDeepLinkActionConsumed, pendingDeepLinkAction, state.status]);
@@ -180,6 +196,13 @@ export function ShortcutsBridge({
         snapshot: () => live.client.state,
         isProtectedDataAvailable: () => native.isProtectedDataAvailable().catch(() => false),
         connectProfile: profileId => live.client.connectSaved(profileId),
+        stageAttachments: (attachments, targetId) => stageShortcutAttachments({
+          profileId: live.client.state.activeProfileId,
+          policy: targetId ? live.client.newTaskAttachmentControls(targetId)?.policy : undefined,
+          attachmentFiles: live.attachmentFiles,
+          newId: live.generateId,
+          attachments,
+        }),
         createTask: async (targetId, draft) => {
           const result = await live.client.create(targetId, "", draft);
           return {
@@ -187,6 +210,14 @@ export function ShortcutsBridge({
             ...(result.sessionId ? { sessionId: result.sessionId } : {}),
           };
         },
+        sendPartnerMessage: (partnerId, message, attachments) => sendShortcutPartnerMessage({
+          client: live.client,
+          attachmentFiles: live.attachmentFiles,
+          newId: live.generateId,
+          ...(partnerId ? { partnerId } : {}),
+          message,
+          attachments,
+        }),
         readQuotaSource: () => live.client.homeSurfaceUsage?.(),
         cleanupAttachments: requestId => native.cleanupAttachments(requestId),
         locale: () => live.locale,
