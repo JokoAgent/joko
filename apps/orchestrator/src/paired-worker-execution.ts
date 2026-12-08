@@ -142,6 +142,14 @@ export function incomingPairedWorker(store: OperationalStore, sessionId: string)
   if (expected !== sessionId) throw new Error("The executing Worker binding has changed.");
   return owner;
 }
+export function isActiveIncomingPairedWorker(store: OperationalStore, sessionId: string): boolean {
+  try {
+    const owner = incomingPairedWorker(store, sessionId);
+    return owner !== undefined && (owner.state === "opening" || owner.state === "ready");
+  } catch {
+    return true;
+  }
+}
 
 /** One durable execution owner for all authenticated Device routes on this service. */
 export class PairedWorkerExecution {
@@ -626,13 +634,19 @@ export class PairedWorkerExecution {
       if (binding?.state === "archived") return { ...base, state: "archived" };
       if (input.kind === "archive") {
         const opening = store.findOperation(pairedWorkerId("paired-open", controllerServerId, controllerDeviceId, input.workerId));
-        if (opening?.status === "started") throw new Error("The original native creation outcome is unconfirmed.");
+        if (opening?.status === "started") throw new Error("[REMOTE_AGENT_WORKER_UNCLOSED] The original native creation outcome is unconfirmed.");
         if (store.findSession(sessionId)) {
-          if (!binding?.sessionId) throw new Error("Native Worker ownership is unconfirmed.");
-          this.#assertAuthority(binding, false, this.host.isSessionActive?.(sessionId) === false);
-          this.host.assertSessionLifecycleIdle(sessionId);
-          await this.host.closeIfActive(sessionId); assertRoute();
-          this.#assertAuthority(binding, false, this.host.isSessionActive?.(sessionId) === false); this.host.assertSessionLifecycleIdle(sessionId);
+          if (!binding?.sessionId) throw new Error("[REMOTE_AGENT_WORKER_UNCLOSED] Native Worker ownership is unconfirmed.");
+          try {
+            this.#assertAuthority(binding, false, this.host.isSessionActive?.(sessionId) === false);
+            this.host.assertSessionLifecycleIdle(sessionId);
+            await this.host.closeIfActive(sessionId); assertRoute();
+            this.#assertAuthority(binding, false, this.host.isSessionActive?.(sessionId) === false); this.host.assertSessionLifecycleIdle(sessionId);
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            if (detail.includes("[REMOTE_AGENT_WORKER_UNCLOSED]")) throw error;
+            throw new Error(`[REMOTE_AGENT_WORKER_UNCLOSED] ${detail}`);
+          }
         }
       }
       const state = input.kind === "archive" ? "archived" : "released";

@@ -26,6 +26,7 @@ import type { SessionHost } from "./session-host.js";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { COLLABORATION_POLICY_LOCALIZATIONS } from "./i18n/orchestration-language.js";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
+import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 
 export const SESSION_HELPER_TOOL_PROVIDER_ID = "joko_session_helper";
 export const COLLABORATION_TOOL_POLICY_ID = "joko-collaboration-tools";
@@ -1071,6 +1072,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
         throw new SessionHelperError("PRECONDITION_FAILED", `Task ${sessionId} is deleted.`);
       }
       this.#assertOwnerControlledTarget(sessionId);
+      if (archived && isActiveIncomingPairedWorker(this.#store, sessionId)) {
+        throw new SessionHelperError("PRECONDITION_FAILED", "Archive this cross-computer Worker from its collaboration team so its remote runtime stop can be confirmed.");
+      }
+      if (archived) {
+        const worker = this.#store.findCollaborationWorkerBySession(sessionId);
+        if (worker !== undefined && worker.status !== "archived" && !worker.runtimeReleased) {
+          throw new SessionHelperError("PRECONDITION_FAILED", "Use the collaboration Worker archive flow to confirm stop before archiving this Worker.");
+        }
+      }
       if (archived && this.#isPartnerCanonicalTask(sessionId)) {
         throw new SessionHelperError("PRECONDITION_FAILED", "Use Partner settings to archive this Partner.");
       }

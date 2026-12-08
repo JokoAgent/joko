@@ -1,10 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { HostedAgentRun, HostedAgentCleanupError, type HostedAgentCall, type HostedAgentRunOptions } from "./hosted-agent-run.js";
 import { HostedAgentLimitError } from "./hosted-agent-limits.js";
 import { HOSTED_AGENT_UNREAD_LIMIT, type HostedAgentFrame } from "./hosted-agent-exchange.js";
 import type { HostedEngineAccountState, HostedNativeOpen, HostedNativeInferenceRequest } from "@joko/adapter-hosted";
 import { decodeHostedAgentInference } from "./hosted-agent-wire.js";
-import type { HostedNativeProviderGrantOwner } from "@joko/store";
+import type { HostedNativeProviderGrantOwner, OperationalStore } from "@joko/store";
 import type { HostedWorkflowProgressCommand, HostedWorkflowProgressResult } from "./hosted-agent-workflow-progress.js";
 
 /** Captured by the authenticated service, never deserialized from a caller's
@@ -44,6 +44,8 @@ export interface HostedAgentHostOptions {
   readonly authorizeInference?: (principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest) => () => void;
   readonly infer?: (principal: HostedAgentPrincipal, request: HostedNativeInferenceRequest, signal: AbortSignal) => Promise<string>;
   readonly authorize: (principal: HostedAgentPrincipal, input: HostedAgentOpen) => AuthorizedRun | Promise<AuthorizedRun>;
+  readonly store?: OperationalStore;
+  readonly processEpoch?: string;
   readonly now?: () => number;
   readonly providerIdleMinutes?: () => number;
   readonly createRun?: (options: HostedAgentRunOptions) => Promise<HostedAgentRun>;
@@ -71,6 +73,14 @@ interface CloseReceipt {
 }
 const retainedOpenLimit = 65_536;
 const retainedOpensPerPrincipal = 8_192;
+const RUN_EPOCH_SCOPE = "hosted-agent-run-epochs.v1";
+interface StoredRunEpochMarker {
+  readonly format: 1;
+  readonly epoch: string;
+  readonly deviceId: string;
+  readonly trust: HostedAgentPrincipal["trust"];
+  readonly openedAt: number;
+}
 export class HostedAgentHostError extends Error {
   constructor(readonly code: "INVALID_REQUEST" | "ACCESS_DENIED" | "CONFLICT" | "UNAVAILABLE" | "RESOURCE_EXHAUSTED") {
     super("The hosted Agent request could not be completed.");
@@ -91,11 +101,13 @@ export class HostedAgentHost {
   readonly #polling = new Set<string>();
   readonly #wake = new Set<() => void>();
   readonly #options: HostedAgentHostOptions;
+  readonly #epoch: string;
   readonly #timer: ReturnType<typeof setInterval>;
   #disposed = false;
 
   constructor(options: HostedAgentHostOptions) {
     this.#options = options;
+    this.#epoch = options.processEpoch?.trim() || randomUUID();
     this.#timer = setInterval(() => { void this.sweep().catch(() => {}); }, 5_000); this.#timer.unref();
   }
   async infer(principal: HostedAgentPrincipal, value: HostedNativeInferenceRequest, signal: AbortSignal): Promise<string> {
@@ -174,6 +186,7 @@ export class HostedAgentHost {
         // member. It never held a native slot, and may reauthorize the same ID.
         if (!entry.assertAccess || (!entry.run && error instanceof HostedAgentLimitError)) {
           this.#entries.delete(key); this.#releaseIdentity(principal.id);
+          this.#deleteRunEpochMarker(principal.id, entry.runId);
           this.#rememberDecline(principal, entry.runId);
         }
         else entry.closedAt ??= this.#now();
@@ -182,6 +195,7 @@ export class HostedAgentHost {
       this.#notify(); throw error;
     }) };
     this.#declined.get(principal.id)?.delete(input.runId);
+    this.#recordRunEpochMarker(principal, input.runId);
     this.#entries.set(key, entry); this.#retainedByPrincipal.set(principal.id, retained + 1);
     this.#nativeOwners.set(nativeKey, entry); void entry.opening.catch(() => {}); return entry.opening;
   }
@@ -349,6 +363,7 @@ export class HostedAgentHost {
     if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge();
     else { await run.close(); if (entry.purgeRequested || entry.principal.providerGrant?.purgeRequested?.()) await run.purge(); }
     entry.nativeCloseConfirmed = true;
+    this.#deleteRunEpochMarker(entry.principal.id, entry.runId);
   }
   #entry(principal: HostedAgentPrincipal, runId: string): Entry {
     this.#assertPrincipal(principal); const entry = this.#entries.get(this.#key(principal, runId));
@@ -372,8 +387,65 @@ export class HostedAgentHost {
     const entry = requireNativeReceipt ? this.#entries.get(key) : undefined;
     const receipt = expired && expired.expiresAt > this.#now() && (!requireNativeReceipt || expired.nativeCloseConfirmed) ? expired : undefined;
     const owner = entry?.nativeCloseConfirmed ? entry.principal : receipt;
-    if (!owner) return false;
-    if (owner.deviceId !== principal.deviceId || owner.trust !== principal.trust) throw new HostedAgentHostError("ACCESS_DENIED");
+    if (owner) {
+      if (owner.deviceId !== principal.deviceId || owner.trust !== principal.trust) throw new HostedAgentHostError("ACCESS_DENIED");
+      return true;
+    }
+    if (this.#entries.has(key)) return false;
+    return this.#recoverClosedAfterRestart(principal, runId, key);
+  }
+  #runEpochMarkerKey(principalId: string, runId: string): string {
+    return createHash("sha256").update(JSON.stringify([principalId, runId])).digest("hex");
+  }
+  #recordRunEpochMarker(principal: HostedAgentPrincipal, runId: string): void {
+    if (!this.#options.store || principal.trust !== "owner") return;
+    try {
+      this.#options.store.setSetting("service", RUN_EPOCH_SCOPE, this.#runEpochMarkerKey(principal.id, runId), {
+        format: 1,
+        epoch: this.#epoch,
+        deviceId: principal.deviceId,
+        trust: principal.trust,
+        openedAt: this.#now()
+      } satisfies StoredRunEpochMarker);
+    } catch { /* Fail closed if durable marker storage is unavailable. */ }
+  }
+  #deleteRunEpochMarker(principalId: string, runId: string): void {
+    if (!this.#options.store) return;
+    try {
+      this.#options.store.deleteSetting("service", RUN_EPOCH_SCOPE, this.#runEpochMarkerKey(principalId, runId));
+    } catch { /* Ignore cleanup failure on closed store. */ }
+  }
+  #recoverClosedAfterRestart(principal: HostedAgentPrincipal, runId: string, key: string): boolean {
+    if (!this.#options.store || principal.trust !== "owner") return false;
+    let stored: StoredRunEpochMarker | undefined;
+    try {
+      const raw = this.#options.store.findSetting<StoredRunEpochMarker>("service", RUN_EPOCH_SCOPE, this.#runEpochMarkerKey(principal.id, runId))?.value;
+      if (raw && raw.format === 1 && typeof raw.epoch === "string" && typeof raw.deviceId === "string"
+        && (raw.trust === "owner" || raw.trust === "guest")) {
+        stored = raw;
+      }
+    } catch {
+      return false;
+    }
+    if (!stored) return false;
+    if (stored.deviceId !== principal.deviceId || stored.trust !== principal.trust) {
+      throw new HostedAgentHostError("ACCESS_DENIED");
+    }
+    // Only a run opened in a previous provider host process incarnation can be confirmed dead by restart.
+    if (stored.epoch === this.#epoch) return false;
+    this.#deleteRunEpochMarker(principal.id, runId);
+    const retained = this.#retainedByPrincipal.get(principal.id) ?? 0;
+    const limit = retainedOpenLimit;
+    if (retained < retainedOpensPerPrincipal && this.#entries.size + this.#expired.size < limit) {
+      this.#expired.set(key, {
+        principalId: principal.id,
+        deviceId: principal.deviceId,
+        trust: principal.trust,
+        expiresAt: this.#now() + 180_000,
+        nativeCloseConfirmed: true
+      });
+      this.#retainedByPrincipal.set(principal.id, retained + 1);
+    }
     return true;
   }
   #retireInferenceReceipts(now: number): void {

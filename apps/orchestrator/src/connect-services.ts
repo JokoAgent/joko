@@ -267,6 +267,7 @@ import {
   clearProviderRateLimit,
   providerRateLimitSettingKey
 } from "./provider-rate-limit.js";
+import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import {
   PROVIDER_ACCOUNT_USAGE_CAPABILITY,
   type ProviderAccountUsageProvider,
@@ -9488,6 +9489,11 @@ function projectArchiveBlocker(dependencies: ConnectServiceDependencies, stored:
   const session = stored.descriptor;
   if (session.pinned) return contract.ProjectArchiveBlocker.PINNED;
   if (dependencies.store.findMessagingConversationBySessionId(session.id) !== undefined) return contract.ProjectArchiveBlocker.ATTACHED;
+  if (isActiveIncomingPairedWorker(dependencies.store, session.id)) return contract.ProjectArchiveBlocker.ATTACHED;
+  const activeWorker = dependencies.store.findCollaborationWorkerBySession(session.id);
+  if (activeWorker !== undefined && activeWorker.status !== "archived" && !activeWorker.runtimeReleased) {
+    return contract.ProjectArchiveBlocker.ATTACHED;
+  }
   if (dependencies.store.findPendingSessionLifecycleCleanup(session.id) !== undefined) return contract.ProjectArchiveBlocker.RUNNING;
   try {
     dependencies.sessionHost.assertSessionLifecycleIdle(session.id);
@@ -19391,6 +19397,13 @@ async function dispatchMutation(
             }
             if (dependencies.isPartnerCanonicalTask?.(payload.value.sessionId)) {
               throw new ConnectError("Use Partner settings to archive this Partner.", Code.FailedPrecondition);
+            }
+            if (isActiveIncomingPairedWorker(store, payload.value.sessionId)) {
+              throw new ConnectError("Archive this cross-computer Worker from its collaboration team so its remote runtime shutdown can be confirmed.", Code.FailedPrecondition);
+            }
+            const boundWorker = store.findCollaborationWorkerBySession(payload.value.sessionId);
+            if (boundWorker !== undefined && boundWorker.status !== "archived" && !boundWorker.runtimeReleased) {
+              throw new ConnectError("Archive this Worker from its collaboration team so its runtime shutdown can be confirmed.", Code.FailedPrecondition);
             }
             const schedules = store.readSessionArchiveSchedules(payload.value.sessionId);
             if ((schedules.count > 0 || payload.value.archiveConfirmation !== "")

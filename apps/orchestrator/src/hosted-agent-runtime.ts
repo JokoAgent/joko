@@ -124,7 +124,7 @@ export class HostedAgentRuntime {
         };
         assertCurrent(); return { read: factory.readWorkflowProgress.bind(factory), assertCurrent };
       } });
-    this.host = new HostedAgentHost({ authorize: this.#authorize, infer: this.#infer, authorizeInference: this.#inferenceAccess,
+    this.host = new HostedAgentHost({ store: options.store, authorize: this.#authorize, infer: this.#infer, authorizeInference: this.#inferenceAccess,
       providerIdleMinutes: () => this.settings.providerIdleMinutes(),
       readWorkflowProgress: (principal, command, signal) => workflow.read(principal, command, signal),
       readEngineAccount: (principal, command, signal) => this.#readEngineAccount(principal, command, signal),

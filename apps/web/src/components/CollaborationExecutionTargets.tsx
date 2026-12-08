@@ -117,9 +117,10 @@ export function PairedWorkerRow({ worker, run, disabled, t }: { worker: PairedWo
         onClick={() => void run({ kind: "interrupt", worker, message: message.trim() })
           .then(ok => { if (ok) setMessage(current => current === message ? "" : current); })}>{t("collaboration.interrupt")}</Button>}
     </form>}
+    {worker.state === "released" && <p className="muted">{t("collaboration.pairedReleaseNotice")}</p>}
     {!terminal && <div>
       {worker.state !== "ready" && <Button disabled={disabled} onClick={() => void run({ kind: "retry", worker })}>{t("common.retry")}</Button>}
-      <Button disabled={disabled || worker.state === "archiving" || worker.state === "releasing"} onClick={() => void run({ kind: "release", worker })}>{t("collaboration.releaseBinding")}</Button>
+      <Button disabled={disabled || worker.state === "archiving" || worker.state === "releasing"} title={t("collaboration.pairedReleaseNotice")} onClick={() => void run({ kind: "release", worker })}>{t("collaboration.releaseBinding")}</Button>
       <Button disabled={disabled || worker.state === "archiving" || worker.state === "releasing"} onClick={() => void run({ kind: "archive", worker })}>{t("collaboration.archiveWorker")}</Button>
     </div>}
   </section>;

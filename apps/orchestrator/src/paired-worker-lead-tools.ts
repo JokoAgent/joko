@@ -27,9 +27,9 @@ export function pairedLeadTools(serverId: string): readonly McpToolDescriptor[] 
   });
   return [
     tool("list_execution_targets", catalog, "List computers authorized by the device that sent the current Lead input, including its bound Workers' reachability and live turns when available. Pass a returned device to read its trusted projects and permitted native models.", false),
-    tool("get_paired_worker_queue_status", queueStatus, "Read an original paired Worker's reachability and native turn. Pass the worker ID returned by list_execution_targets.", false),
+    tool("get_paired_worker_queue_status", queueStatus, "Read an original paired Worker's reachability and live turn state. Queue depth fields are null when the remote queue snapshot is unavailable rather than reported as empty.", false),
     tool("create_paired_worker", open, "Create a Worker on the selected computer. Use the exact device and project from list_execution_targets and the current Goal revision.", true),
-    tool("manage_paired_worker", update, "Send an assignment, interrupt the original assigned turn with a replacement message, retry the original operation, release the binding, or archive an idle Worker. Use its last reported revision. The interrupt receipt identifies the replacement queue item and the stop outcome.", true)
+    tool("manage_paired_worker", update, "Send an assignment, interrupt the original assigned turn with a replacement message, retry the original operation, release the binding (detaches the Lead without stopping the remote runtime), or archive an idle Worker after confirming runtime shutdown. Use its last reported revision.", true)
   ];
 }
 
@@ -64,7 +64,8 @@ export class PairedWorkerLeadTools {
       if (!worker || worker.executionDeviceReachable === undefined) throw new AuthorizationError("The original execution device is unavailable.");
       return { worker_id: worker.workerId, worker_session_id: worker.sessionId, status: worker.state,
         ...(worker.executionTurnRunning !== undefined && { is_working: worker.executionTurnRunning, will_queue: worker.executionTurnRunning }),
-        reachable: worker.executionDeviceReachable, queued_count: 0, queue_paused: false, queue: [], next_position: null };
+        reachable: worker.executionDeviceReachable, queue_available: false, queued_count: null, queue_paused: null, queue: null, next_position: null,
+        queue_notice: "Remote execution queue snapshot is unavailable; check is_working and reachable instead of assuming the queue is empty." };
     }
     if (name === "list_execution_targets") {
       const choice = catalog.parse(args);
@@ -93,6 +94,7 @@ export class PairedWorkerLeadTools {
     }
     if (!/^[a-f0-9]{64}$/u.test(context.effectIdentity ?? "")) throw new AuthorizationError("The original native operation identity is required.");
     const request = create(contract.ManagePairedWorkerRequestSchema, { ...scope, operationId: `collaboration-tool:${name}:${context.effectIdentity}` });
+    let managedAction: string | undefined;
     if (name === "create_paired_worker") {
       const selection = open.parse(args), project = selection.project;
       request.command = contract.pairedWorkerOpenCommand({
@@ -103,6 +105,7 @@ export class PairedWorkerLeadTools {
       }, selection.working_directory);
     } else if (name === "manage_paired_worker") {
       const selection = update.parse(args);
+      managedAction = selection.action;
       const assigns = selection.action === "send" || selection.action === "interrupt";
       if (assigns !== (selection.message !== undefined)) throw new Error("Provide a message when sending or replacing an assignment.");
       request.command = { case: "update", value: create(contract.PairedWorkerActionSchema, { workerId: selection.worker_id,
@@ -112,6 +115,10 @@ export class PairedWorkerLeadTools {
     const result = await this.controller.manage(owner.connection, request, signal, assertCurrent);
     assertCurrent();
     return { worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }),
+      ...(managedAction === "release" ? {
+        remote_runtime_retained: true,
+        notice: "Only the Lead binding was released; the remote Worker session and runtime on the execution computer were not stopped or archived."
+      } : {}),
       ...(result.interruptReceipt && { interrupt_receipt: toJson(contract.PairedWorkerInterruptReceiptSchema, result.interruptReceipt) }) };
   }
 }
