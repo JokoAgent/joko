@@ -198,7 +198,7 @@ export type AppRoute =
   | { readonly kind: "projects"; readonly projectId?: string }
   | { readonly kind: "taskInbox" }
   | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string }
-  | { readonly kind: "schedules"; readonly scheduleId?: string }
+  | { readonly kind: "schedules"; readonly scheduleId?: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "tools"; readonly profileId?: string; readonly tab?: ToolsTab; readonly extensionId?: string; readonly recommendationNonce?: string }
   | { readonly kind: "extensionMainView"; readonly extensionId: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "settings" };
@@ -344,6 +344,7 @@ export interface AppController extends OperationApi {
   switchMachine(profileId: string): Promise<void>;
   isMachineRouteHandoffPending?(): boolean;
   openMachineCatalog(profileId: string, tab: "extensions" | "skills", signal?: AbortSignal): Promise<boolean>;
+  openMachineSchedules(profileId: string, scheduleId?: string, serverId?: string): Promise<void>;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly setupMigration?: SetupMigrationApi;
@@ -2645,6 +2646,46 @@ export function useAppController(): AppController {
     }
   }, [beginMachineRouteHandoff, connectProfile, loadMachineSnapshot]);
 
+  const openMachineSchedules = useCallback(async (profileId: string, scheduleId?: string, serverId?: string): Promise<void> => {
+    const handoff = beginMachineRouteHandoff(true);
+    try {
+      const profile = profilesRef.current.find(candidate => candidate.id === profileId);
+      if (profile === undefined || (serverId !== undefined && profile.serverId !== serverId)) {
+        throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "connection.rememberedTargetUnavailable"));
+      }
+      const profileKey = remoteMachineProfileKey(profile);
+      const current = (): boolean => handoff.isCurrent()
+        && profilesRef.current.some(candidate => remoteMachineProfileKey(candidate) === profileKey);
+      const connected = (): boolean => activeProfileRef.current !== undefined
+        && remoteMachineProfileKey(activeProfileRef.current) === profileKey && connectionStateRef.current === "connected";
+      if (!connected()) {
+        await loadMachineSnapshot(profile);
+        if (!current() || !await connectProfile(profile, undefined, current)) return;
+      }
+      if (!current() || !connected()) return;
+      const destination: AppRoute = { kind: "schedules", profileId, serverId: profile.serverId,
+        ...(scheduleId === undefined ? {} : { scheduleId }) };
+      if (appRouteHash(routeRef.current) !== appRouteHash(destination)) handoff.open(destination, connected);
+    } finally {
+      handoff.release();
+    }
+  }, [beginMachineRouteHandoff, connectProfile, loadMachineSnapshot, systemLocale]);
+
+  useEffect(() => {
+    const route = state.route;
+    if (!state.ready || route.kind !== "schedules" || route.profileId === undefined || explicitDisconnectRef.current) return;
+    if (activeProfileRef.current?.id === route.profileId
+      && (route.serverId === undefined || activeProfileRef.current.serverId === route.serverId)
+      && (connectionStateRef.current === "connecting" || connectionStateRef.current === "connected")) return;
+    if (machineRouteHandoffRef.current?.isCurrent()) return;
+    const revision = navigationRevisionRef.current;
+    void openMachineSchedules(route.profileId, route.scheduleId, route.serverId).catch(error => {
+      if (navigationRevisionRef.current === revision && routeRef.current === route) {
+        setState(current => ({ ...current, error: messageOf(error) }));
+      }
+    });
+  }, [openMachineSchedules, state.ready, state.route]);
+
   const openMachineSession = useCallback(async (
     profileId: string,
     sessionId: string,
@@ -4715,6 +4756,7 @@ export function useAppController(): AppController {
     switchMachine,
     isMachineRouteHandoffPending: () => machineRouteHandoffRef.current?.isCurrent() === true,
     openMachineCatalog,
+    openMachineSchedules,
     openMachineSession,
     taskCopy,
     setupMigration,
@@ -4902,8 +4944,8 @@ export function useAppController(): AppController {
     readSideChatOperation: (...args) => gateway().readSideChatOperation!(...args),
     getSessionWorktreeRemovalPreview: (sessionId, signal) => gateway().getSessionWorktreeRemovalPreview(sessionId, signal),
     moveSessionProject: (sessionId, projectId, catalogImport) => gateway().moveSessionProject(sessionId, projectId, catalogImport),
-    acknowledgeSessionAttention: (sessionId, throughCursor) => gateway().acknowledgeSessionAttention(sessionId, throughCursor),
-    acknowledgeSessionError: (sessionId, throughCursor) => gateway().acknowledgeSessionError(sessionId, throughCursor),
+    acknowledgeSessionAttention: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionAttention(sessionId, throughCursor),
+    acknowledgeSessionError: async (sessionId, throughCursor) => taskGateway().acknowledgeSessionError(sessionId, throughCursor),
     ...taskDeletion,
     askHelp: (messages, locale, signal) => gateway().askHelp(messages, locale, signal),
     createHelpFeedbackDraft: (draft, signal) => gateway().createHelpFeedbackDraft(draft, signal),
@@ -4961,24 +5003,24 @@ export function useAppController(): AppController {
     cloneSession: (sessionId, name, sourceMessage) => gateway().cloneSession(sessionId, name, sourceMessage),
     resolveInteraction: (interaction, value) => gateway().resolveInteraction(interaction, value),
     dismissInteraction: (interaction) => gateway().dismissInteraction(interaction),
-    runSchedule: (scheduleId, operationId) => gateway().runSchedule(scheduleId, operationId),
-    setScheduleEnabled: (scheduleId, enabled) => gateway().setScheduleEnabled(scheduleId, enabled),
-    markScheduleRunRead: (scheduleId, triggerId) => gateway().markScheduleRunRead(scheduleId, triggerId),
-    markScheduleRunsRead: (scheduleId) => gateway().markScheduleRunsRead(scheduleId),
-    markAllScheduleRunsRead: () => gateway().markAllScheduleRunsRead(),
-    deleteScheduleRun: (scheduleId, triggerId) => gateway().deleteScheduleRun(scheduleId, triggerId),
-    restartScheduleRun: (scheduleId, triggerId) => gateway().restartScheduleRun(scheduleId, triggerId),
-    reconcileProjectAutomations: (targetId) => gateway().reconcileProjectAutomations(targetId),
-    promoteScheduleToProject: (scheduleId) => gateway().promoteScheduleToProject(scheduleId),
-    cloneProjectScheduleToUser: (scheduleId, displayName) => gateway().cloneProjectScheduleToUser(scheduleId, displayName),
-    removeProjectSchedule: (scheduleId, keepPersonalCopy) => gateway().removeProjectSchedule(scheduleId, keepPersonalCopy),
-    saveSchedule: (scheduleId, draft) => gateway().saveSchedule(scheduleId, draft),
-    prepareScheduleHook: (scheduleId, draft, source, signal, operationId) => gateway().prepareScheduleHook(scheduleId, draft, source, signal, operationId),
-    testScheduleHook: (scheduleId, draft, signal, operationId) => gateway().testScheduleHook(scheduleId, draft, signal, operationId),
-    getScheduleHookOperation: (operationId, signal) => gateway().getScheduleHookOperation(operationId, signal),
-    listScheduleRunHistory: (scheduleId, pageToken, pageSize) => gateway().listScheduleRunHistory(scheduleId, pageToken, pageSize),
-    listScheduleEventSources: (signal) => gateway().listScheduleEventSources(signal),
-    getSchedulerRuntime: (signal) => gateway().getSchedulerRuntime(signal),
+    runSchedule: async (scheduleId, operationId) => taskGateway().runSchedule(scheduleId, operationId),
+    setScheduleEnabled: async (scheduleId, enabled) => taskGateway().setScheduleEnabled(scheduleId, enabled),
+    markScheduleRunRead: async (scheduleId, triggerId) => taskGateway().markScheduleRunRead(scheduleId, triggerId),
+    markScheduleRunsRead: async (scheduleId) => taskGateway().markScheduleRunsRead(scheduleId),
+    markAllScheduleRunsRead: async () => taskGateway().markAllScheduleRunsRead(),
+    deleteScheduleRun: async (scheduleId, triggerId) => taskGateway().deleteScheduleRun(scheduleId, triggerId),
+    restartScheduleRun: async (scheduleId, triggerId) => taskGateway().restartScheduleRun(scheduleId, triggerId),
+    reconcileProjectAutomations: async (targetId) => taskGateway().reconcileProjectAutomations(targetId),
+    promoteScheduleToProject: async (scheduleId) => taskGateway().promoteScheduleToProject(scheduleId),
+    cloneProjectScheduleToUser: async (scheduleId, displayName) => taskGateway().cloneProjectScheduleToUser(scheduleId, displayName),
+    removeProjectSchedule: async (scheduleId, keepPersonalCopy) => taskGateway().removeProjectSchedule(scheduleId, keepPersonalCopy),
+    saveSchedule: async (scheduleId, draft) => taskGateway().saveSchedule(scheduleId, draft),
+    prepareScheduleHook: async (scheduleId, draft, source, signal, operationId) => taskGateway().prepareScheduleHook(scheduleId, draft, source, signal, operationId),
+    testScheduleHook: async (scheduleId, draft, signal, operationId) => taskGateway().testScheduleHook(scheduleId, draft, signal, operationId),
+    getScheduleHookOperation: async (operationId, signal) => taskGateway().getScheduleHookOperation(operationId, signal),
+    listScheduleRunHistory: async (scheduleId, pageToken, pageSize) => taskGateway().listScheduleRunHistory(scheduleId, pageToken, pageSize),
+    listScheduleEventSources: async (signal) => taskGateway().listScheduleEventSources(signal),
+    getSchedulerRuntime: async (signal) => taskGateway().getSchedulerRuntime(signal),
     ...queueApi,
     restartBrowser: (browserId) => gateway().restartBrowser(browserId),
     openBrowserPage: (browserId, sessionId, url, recoveryPageId, workspaceHtml) => gateway().openBrowserPage(
@@ -5595,7 +5637,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {
@@ -6252,10 +6294,15 @@ export function routeFromHash(hash: string): AppRoute {
   }
   if (parts[0] === "schedules") {
     const scheduleId = query.get("focus")?.trim();
-    return {
-      kind: "schedules",
-      ...(scheduleId === undefined || scheduleId === "" ? {} : { scheduleId })
-    };
+    const profileId = query.get("profile"), serverId = query.get("server");
+    const focus = scheduleId ? { scheduleId } : {};
+    if (profileId === null && serverId === null) return { kind: "schedules", ...focus };
+    if ([profileId, serverId].every(value => value !== null && value.length > 0 && value.length <= 256
+      && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value))
+      && query.getAll("profile").length === 1 && query.getAll("server").length === 1) {
+      return { kind: "schedules", ...focus, profileId: profileId!, serverId: serverId! };
+    }
+    return { kind: "session" };
   }
   if (parts[0] === "projects") return { kind: "projects", ...(parts[1] === undefined ? {} : { projectId: parts[1] }) };
   if (parts[0] === "partners" && parts[1] === "groups" && parts[2]) return { kind: "partners", groupId: parts[2] };
@@ -6387,6 +6434,8 @@ export function appRouteHash(route: AppRoute): string {
   if (route.kind === "schedules") {
     const query = new URLSearchParams();
     if (route.scheduleId !== undefined) query.set("focus", route.scheduleId);
+    if (route.profileId !== undefined) query.set("profile", route.profileId);
+    if (route.serverId !== undefined) query.set("server", route.serverId);
     return `#/schedules${query.size === 0 ? "" : `?${query.toString()}`}`;
   }
   if (route.kind === "tools") {

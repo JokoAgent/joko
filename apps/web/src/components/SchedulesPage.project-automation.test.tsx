@@ -6,8 +6,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
-import { emptySnapshot, type BackendView, type ScheduleView, type TargetView, type WorkspaceView } from "../model.js";
-import { SchedulesPage } from "./SchedulesPage.js";
+import { emptySnapshot, type BackendView, type ConnectionProfile, type ScheduleView, type TargetView, type WorkspaceView } from "../model.js";
+import { SchedulesPage, SchedulesRoute } from "./SchedulesPage.js";
 import type { RunAction, Translator } from "./types.js";
 
 const roots: Root[] = [];
@@ -22,6 +22,35 @@ afterEach(async () => {
 });
 
 describe("project automation schedule controls", () => {
+  it("loads plans only for the selected connection and keeps the device on schedule focus", async () => {
+    const local: ConnectionProfile = { id: "local", serverId: "node-a", deviceId: "device-a", name: "Local", origin: "https://a.example" };
+    const remote: ConnectionProfile = { id: "remote", serverId: "node-b", deviceId: "device-b", name: "Remote", origin: "https://b.example" };
+    const route = { kind: "schedules" as const, profileId: remote.id, serverId: remote.serverId, scheduleId: "personal" };
+    const fixture = controllerFixture();
+    const openMachineSchedules = vi.fn(async () => undefined);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const render = async (activeProfile: ConnectionProfile, scope: typeof route = route): Promise<void> => {
+      const controller = { ...fixture, openMachineSchedules, state: { ...fixture.state, activeProfile, route: scope,
+        profiles: [local, remote], connectionState: "connected", connectionGeneration: 1, effectiveLocale: "en" } } as unknown as AppController;
+      await act(async () => root.render(<SchedulesRoute controller={controller} route={scope} t={t}
+        runAction={(_key, action) => { void action(); }} onOpenNavigation={vi.fn()} prepareSessionRemoval={async () => ({ clean: 0, dirty: 0, unknown: 0 })} />));
+    };
+
+    await render(local);
+    expect(container.querySelector("#schedule-row-personal")).toBeNull();
+    expect(fixture.getSchedulerRuntime).not.toHaveBeenCalled();
+    await act(async () => required(container.querySelector<HTMLButtonElement>('[aria-label="machine.title"]')).click());
+    await act(async () => required([...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent === "Local") ?? null).click());
+    expect(openMachineSchedules).toHaveBeenCalledWith(local.id, undefined, local.serverId);
+
+    await render(remote);
+    expect(container.querySelector("#schedule-row-personal")).not.toBeNull();
+    await act(async () => required(container.querySelector<HTMLButtonElement>("#schedule-row-project button")).click());
+    expect(fixture.navigate).toHaveBeenCalledWith({ ...route, scheduleId: "project" }, { replace: true });
+  });
+
   it("shows source-specific menu actions and exposes reconcile only for a project-owned group", async () => {
     const rendered = await renderSchedules();
 

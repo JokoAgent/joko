@@ -382,6 +382,12 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run src/scheduler-worktree.test.ts src/scheduler-tool-provider.test.ts src/schedule-hook-connect-service.test.ts src/schedule-pre-run-hook.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'runs the persisted monthly occurrence once after a short restart gap'
           pnpm --filter @joko/e2e exec vitest run src/real-pi-system.e2e.test.ts -t 'preserves omitted, explicit and null Schedule patches'
+      - name: Verify the original device for plan links and actions
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/route-contract.test.ts src/components/SchedulesPage.project-automation.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.catalog-node.test.tsx -t 'routes a saved automation link'
       - name: Verify group navigation, acknowledged reactions and mobile inbox dispositions
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

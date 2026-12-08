@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
-import type { JSX, KeyboardEvent } from "react";
+import type { JSX, KeyboardEvent, ReactNode } from "react";
 import { schedulePullRequestChanges, schedulePullRequestUrl } from "@joko/contracts";
 import { ArrowUpToLine, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePlus, Clock3, Copy, FolderGit2, FolderMinus, GitBranch, History, Menu, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
-import type { AppController } from "../controller.js";
+import type { AppController, AppRoute } from "../controller.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
-import type { BackendView, ExtraDirectoryView, ModelView, SchedulerRuntimeView, ScheduleDraft, ScheduleView, SessionView, TargetView, TargetWorktreeProbeView, WorktreeEligibilityView, WorktreeSourceView } from "../model.js";
+import type { BackendView, ConnectionProfile, ExtraDirectoryView, ModelView, SchedulerRuntimeView, ScheduleDraft, ScheduleView, SessionView, TargetView, TargetWorktreeProbeView, WorktreeEligibilityView, WorktreeSourceView } from "../model.js";
 import { clampScheduleListWidth, countActiveSchedules, filterSchedules, groupSchedulesByProject, normalizeScheduleStatusFilter, reconcileScheduleHistory, scheduleDisplayStatus, scheduleRuntimeStatus, selectVisibleScheduleId } from "./scheduler-list.js";
 import type { ScheduleRuntimeStatus, ScheduleStatusFilter } from "./scheduler-list.js";
 import { resolveNewSessionExecutionOptions } from "./new-session-options.js";
@@ -49,7 +49,69 @@ interface ProjectAutomationNotice {
   readonly tone: "success" | "warning";
 }
 
-export function SchedulesPage({ controller, schedules, sessions, targets, models, backends, extraDirectories, focusScheduleId, locale, t, runAction, onOpenNavigation, prepareSessionRemoval }: {
+export function SchedulesRoute({ controller, route, t, runAction, onOpenNavigation, prepareSessionRemoval }: {
+  readonly controller: AppController;
+  readonly route: Extract<AppRoute, { kind: "schedules" }>;
+  readonly t: Translator;
+  readonly runAction: RunAction;
+  readonly onOpenNavigation: () => void;
+  readonly prepareSessionRemoval: SessionRemovalPreparer;
+}): JSX.Element {
+  const { activeProfile, connectionState, effectiveLocale, machineRouteHandoffPending, preferences, profiles, snapshot } = controller.state;
+  const selectedProfile = profiles.find(profile => profile.id === (route.profileId ?? activeProfile?.id)
+    && (route.serverId === undefined || profile.serverId === route.serverId));
+  const openProfile = (profile: ConnectionProfile, scheduleId?: string): void => {
+    runAction(`schedule-machine:${profile.id}`, () => controller.openMachineSchedules(profile.id, scheduleId, profile.serverId));
+  };
+  const machineSelector = (profiles.length > 1 || (selectedProfile === undefined && profiles.length > 0)) && <SelectControl
+    aria-label={t("machine.title")}
+    value={selectedProfile?.id ?? ""}
+    disabled={machineRouteHandoffPending === true}
+    onChange={event => {
+      const profile = profiles.find(candidate => candidate.id === event.target.value);
+      if (profile !== undefined) openProfile(profile);
+    }}
+  >
+    {selectedProfile === undefined && <option value="" disabled>{t("connection.savedNodes")}</option>}
+    {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+  </SelectControl>;
+  const connected = connectionState === "connected" && activeProfile !== undefined
+    && (route.profileId === undefined || activeProfile.id === route.profileId)
+    && (route.serverId === undefined || activeProfile.serverId === route.serverId);
+  if (!connected || machineRouteHandoffPending) {
+    const loading = connectionState === "connecting" || connectionState === "reconnecting" || machineRouteHandoffPending;
+    return <main className="route-page scheduler-page">
+      <SchedulePageHeader t={t} navigationOpen={preferences.navigationOpen} onOpenNavigation={onOpenNavigation}>
+        {machineSelector}
+      </SchedulePageHeader>
+      <div className="schedule-detail schedule-detail--empty schedule-onboarding-empty">
+        <EmptyState icon={<CalendarClock />} title={t(loading ? "connection.connecting" : "connection.failed")}
+          body={loading ? selectedProfile?.name ?? "" : controller.state.error ?? t("connection.rememberedTargetUnavailable")}
+          action={loading || selectedProfile === undefined ? undefined
+            : <Button onClick={() => openProfile(selectedProfile, route.scheduleId)}>{t("connection.reconnect")}</Button>} />
+      </div>
+    </main>;
+  }
+  return <SchedulesPage key={authenticatedConnectionKey(controller.state)} controller={controller} schedules={snapshot.schedules}
+    sessions={snapshot.sessions} targets={snapshot.targets} models={snapshot.models} backends={snapshot.backends}
+    extraDirectories={snapshot.extraDirectories} focusScheduleId={route.scheduleId} locale={effectiveLocale} t={t}
+    runAction={runAction} onOpenNavigation={onOpenNavigation} prepareSessionRemoval={prepareSessionRemoval} machineSelector={machineSelector} />;
+}
+
+function SchedulePageHeader({ t, navigationOpen, onOpenNavigation, children }: {
+  readonly t: Translator;
+  readonly navigationOpen: boolean;
+  readonly onOpenNavigation: () => void;
+  readonly children: ReactNode;
+}): JSX.Element {
+  return <header className="route-header schedule-page-header">
+    {!navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
+    <div className="schedule-page-header__copy"><p className="eyebrow">{t("scheduler.eyebrow")}</p><h1>{t("scheduler.title")}</h1><p>{t("scheduler.subtitle")}</p></div>
+    <div className="route-header__actions schedule-page-header__actions">{children}</div>
+  </header>;
+}
+
+export function SchedulesPage({ controller, schedules, sessions, targets, models, backends, extraDirectories, focusScheduleId, locale, t, runAction, onOpenNavigation, prepareSessionRemoval, machineSelector }: {
   readonly controller: AppController;
   readonly schedules: readonly ScheduleView[];
   readonly sessions: readonly SessionView[];
@@ -63,6 +125,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   readonly runAction: RunAction;
   readonly onOpenNavigation: () => void;
   readonly prepareSessionRemoval: SessionRemovalPreparer;
+  readonly machineSelector?: ReactNode;
 }): JSX.Element {
   const [deleteSchedule, setDeleteSchedule] = useState<ScheduleView>();
   const [deleteScheduleDisposition, setDeleteScheduleDisposition] = useState<GeneratedSessionDisposition>("keep");
@@ -214,7 +277,9 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
 
   const selectSchedule = useCallback((schedule: ScheduleView): void => {
     setSelectedId(schedule.id);
-    controller.navigate({ kind: "schedules", scheduleId: schedule.id }, { replace: true });
+    const profile = controller.state.activeProfile;
+    controller.navigate({ kind: "schedules", scheduleId: schedule.id,
+      ...(profile === undefined ? {} : { profileId: profile.id, serverId: profile.serverId }) }, { replace: true });
   }, [controller]);
 
   const showProjectNotice = useCallback((message: string, tone: ProjectAutomationNotice["tone"] = "success"): void => {
@@ -353,11 +418,13 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
         {projectNotice.tone === "success" ? <CheckCircle2 aria-hidden="true" /> : <TriangleAlert aria-hidden="true" />}
         <span>{projectNotice.message}</span>
       </div>}
-      <header className="route-header schedule-page-header">
-        {!controller.state.preferences.navigationOpen && <IconButton className="mobile-panel-toggle" label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
-        <div className="schedule-page-header__copy"><p className="eyebrow">{t("scheduler.eyebrow")}</p><h1>{t("scheduler.title")}</h1><p>{t("scheduler.subtitle")}</p></div>
-        <div className="route-header__actions schedule-page-header__actions">{runtime !== undefined && <Pill tone={runtime.waiting.length > 0 ? "warning" : runtime.inFlight > 0 ? "success" : "neutral"}>{t("scheduler.capacity", { used: runtime.slotsInUse, max: runtime.maxConcurrentRuns })}</Pill>}<Pill tone={countActiveSchedules(schedules) > 0 ? "success" : "neutral"}>{t("scheduler.activeCount", { count: countActiveSchedules(schedules) })}</Pill>{schedules.some((schedule) => schedule.unreadRunCount > 0) && <Button onClick={markAllScheduleHistoryRead}><Check aria-hidden="true" />{t("scheduler.markAllRunsRead")}</Button>}{!allSchedulesEmpty && <Button tone="primary" onClick={openNewSchedule}><CirclePlus aria-hidden="true" />{t("scheduler.new")}</Button>}</div>
-      </header>
+      <SchedulePageHeader t={t} navigationOpen={controller.state.preferences.navigationOpen} onOpenNavigation={onOpenNavigation}>
+        {machineSelector}
+        {runtime !== undefined && <Pill tone={runtime.waiting.length > 0 ? "warning" : runtime.inFlight > 0 ? "success" : "neutral"}>{t("scheduler.capacity", { used: runtime.slotsInUse, max: runtime.maxConcurrentRuns })}</Pill>}
+        <Pill tone={countActiveSchedules(schedules) > 0 ? "success" : "neutral"}>{t("scheduler.activeCount", { count: countActiveSchedules(schedules) })}</Pill>
+        {schedules.some((schedule) => schedule.unreadRunCount > 0) && <Button onClick={markAllScheduleHistoryRead}><Check aria-hidden="true" />{t("scheduler.markAllRunsRead")}</Button>}
+        {!allSchedulesEmpty && <Button tone="primary" onClick={openNewSchedule}><CirclePlus aria-hidden="true" />{t("scheduler.new")}</Button>}
+      </SchedulePageHeader>
       {allSchedulesEmpty ? <div className="schedule-detail schedule-detail--empty schedule-onboarding-empty"><EmptyState icon={<CalendarClock />} title={t("scheduler.empty")} body={t("scheduler.emptyBody")} action={<Button tone="primary" onClick={openNewSchedule}><CirclePlus aria-hidden="true" />{t("scheduler.new")}</Button>} /></div> : <div className="schedule-workbench">
         <aside className="schedule-master" style={{ width: listWidth }} aria-label={t("scheduler.taskList")}>
           <div className="schedule-master__toolbar">

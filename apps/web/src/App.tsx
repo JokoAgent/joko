@@ -181,7 +181,7 @@ type PendingDesktopDeepLinkDelivery =
     readonly rendererOccurrence: object;
   };
 const Inspector = lazy(async () => ({ default: (await import("./components/InspectorWorkspace.js")).InspectorWorkspace }));
-const SchedulesPage = lazy(async () => ({ default: (await import("./components/SchedulesPage.js")).SchedulesPage }));
+const SchedulesRoute = lazy(async () => ({ default: (await import("./components/SchedulesPage.js")).SchedulesRoute }));
 const ProjectsPage = lazy(async () => ({ default: (await import("./components/ProjectsPage.js")).ProjectsPage }));
 const TaskInboxPage = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).TaskInboxPage }));
 const ColdTaskInboxPage = lazy(async () => ({ default: (await import("./components/TaskInboxPage.js")).ColdTaskInboxPage }));
@@ -2940,7 +2940,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
             onDropSession={(sessionId, anchorId, side) => { if (!directedBackgroundTask) addSessionToSplit(sessionId, anchorId, side); }}
           />)}
           {state.route.kind === "files" && <main className="empty-session-page"><EmptyState icon={<AlertTriangle />} title={t("workspace.filesLoadFailed")} body={t("workspace.noWorkspace")} action={<Button onClick={() => { const sessionId = activeSession?.id; controller.navigate(sessionId === undefined ? { kind: "session" } : { kind: "session", sessionId }); }}>{t("workspace.filesBack")}</Button>} /></main>}
-          {state.route.kind === "schedules" && <SchedulesPage controller={controller} schedules={state.snapshot.schedules} sessions={state.snapshot.sessions} targets={state.snapshot.targets} models={state.snapshot.models} backends={state.snapshot.backends} extraDirectories={state.snapshot.extraDirectories} focusScheduleId={state.route.scheduleId} locale={state.effectiveLocale} t={t} runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
+          {state.route.kind === "schedules" && <SchedulesRoute controller={controller} route={state.route} t={t}
+            runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
           {state.route.kind === "projects" && <ProjectsPage controller={controller} snapshot={state.snapshot} focusProjectId={state.route.projectId} t={t} runAction={runAction} onOpenNavigation={() => setWindowNavigationOpen(true)} prepareSessionRemoval={prepareWorktreeRemoval} />}
           {state.route.kind === "taskInbox" && <TaskInboxPage key={state.activeProfile?.id}
             snapshot={offlineInbox.offline ? { ...state.snapshot, sessions: state.snapshot.sessions.map(offlineInbox.project) } : state.snapshot}

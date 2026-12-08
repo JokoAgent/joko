@@ -407,6 +407,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     props.onNavigate(nextRoute);
     props.onClose();
   };
+  const openScheduleAndClose = (schedule: ScheduleView): void => {
+    const profile = props.machineControl?.activeProfile;
+    navigateAndClose({ kind: "schedules", scheduleId: schedule.id,
+      ...(profile === undefined ? {} : { profileId: profile.id, serverId: profile.serverId }) });
+  };
   const createTaskAndClose = (): void => {
     props.onNewTask();
     props.onClose();
@@ -1657,7 +1662,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       projectNameFor={projectNameFor}
       environmentNameFor={environmentNameFor}
       sessionProfileId={props.machineControl?.activeProfile.id}
-      onOpenSchedule={(schedule) => navigateAndClose({ kind: "schedules", scheduleId: schedule.id })}
+      onOpenSchedule={openScheduleAndClose}
       onRunSchedule={props.onRunSchedule}
       onToggleSchedule={props.onToggleSchedule}
       onDeleteSchedule={requestDeleteSchedule}
@@ -1910,7 +1915,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               scheduleGroupOwnerId={props.sidebarOwnerId}
               scheduleGroupFoldIntent={scheduleGroupFoldIntent}
               onScheduleGroupExpansionChange={() => setScheduleGroupExpansionRevision((revision) => revision + 1)}
-              onOpenSchedule={(schedule) => navigateAndClose({ kind: "schedules", scheduleId: schedule.id })}
+              onOpenSchedule={openScheduleAndClose}
               onRunSchedule={props.onRunSchedule}
               onToggleSchedule={props.onToggleSchedule}
               onDeleteSchedule={requestDeleteSchedule}
@@ -2159,7 +2164,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             scheduleGroupOwnerId={`${props.sidebarOwnerId}:rail-dialogues`}
             scheduleGroupFoldIntent={scheduleGroupFoldIntent}
             onScheduleGroupExpansionChange={() => setScheduleGroupExpansionRevision((revision) => revision + 1)}
-            onOpenSchedule={(schedule) => navigateAndClose({ kind: "schedules", scheduleId: schedule.id })}
+            onOpenSchedule={openScheduleAndClose}
             onRunSchedule={props.onRunSchedule}
             onToggleSchedule={props.onToggleSchedule}
             onDeleteSchedule={requestDeleteSchedule}
@@ -2226,7 +2231,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           scheduleGroupOwnerId={`${props.sidebarOwnerId}:rail-project:${openRailProjectEntry.id}`}
           scheduleGroupFoldIntent={scheduleGroupFoldIntent}
           onScheduleGroupExpansionChange={() => setScheduleGroupExpansionRevision((revision) => revision + 1)}
-          onOpenSchedule={(schedule) => navigateAndClose({ kind: "schedules", scheduleId: schedule.id })}
+          onOpenSchedule={openScheduleAndClose}
           onRunSchedule={props.onRunSchedule}
           onToggleSchedule={props.onToggleSchedule}
           onDeleteSchedule={requestDeleteSchedule}

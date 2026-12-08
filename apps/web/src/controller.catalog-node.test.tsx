@@ -104,6 +104,25 @@ it("adopts a verified catalog node and keeps identical plugin, resource and mark
   expect(view.actions).toHaveLength(3);
 });
 
+it("routes a saved automation link to its original node and fences actions from the previous connection", async () => {
+  const view = await mount();
+  const original = view.app()!;
+  const route = { kind: "schedules" as const, scheduleId: "same-schedule", profileId: b.id, serverId: b.serverId };
+  await act(async () => original.navigate(route));
+  await vi.waitFor(() => expect(view.app()!.state.activeProfile?.serverId).toBe(b.serverId));
+  expect(view.app()!.state.route).toEqual(route);
+  await view.app()!.runSchedule("same-schedule", "original-operation");
+  await expect(original.runSchedule("same-schedule", "stale-operation")).rejects.toThrow("original task connection");
+  await expect(original.setScheduleEnabled("same-schedule", false)).rejects.toThrow("original task connection");
+  expect(view.actions).toEqual(["node-b:schedule:same-schedule:original-operation"]);
+
+  const readsForLocal = () => view.auth.mock.calls.filter(([profile]) => profile.id === a.id).length;
+  const priorReads = readsForLocal();
+  await act(async () => { await expect(view.app()!.openMachineSchedules(a.id, "same-schedule", c.serverId)).rejects.toThrow(); });
+  expect(view.app()!.state.activeProfile?.serverId).toBe(b.serverId);
+  expect(readsForLocal()).toBe(priorReads);
+});
+
 it("keeps an explicitly opened hidden task outside the Owner directory and retires a late read on navigation", async () => {
   const view = await mount();
   const backgroundExtensionId = `extension_${"1".repeat(32)}`;
@@ -326,6 +345,7 @@ async function mount(connectFirst = true, showPrice = false, showEditor = false)
     listPartners: async () => ({ partners: [], directory: { revision: 1n, templates: [], avatarPresets: [], activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
     setResourceEnabled: async (id: string) => { actions.push(`${value.serverId}:resource:${id}`); },
     setExtensionEnabled: async (id: string) => { actions.push(`${value.serverId}:extension:${id}`); },
+    runSchedule: async (id: string, operationId: string) => { actions.push(`${value.serverId}:schedule:${id}:${operationId}`); },
     listSkillMarketSources: async () => { actions.push(`${value.serverId}:market`); return { revision: 1n, sources: [] }; }
     } as unknown as OrchestratorGateway;
   });
