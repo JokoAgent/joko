@@ -189,7 +189,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const builtinSkillIntentRef = useRef<ComposerDraft["builtinSkillIntent"]>(undefined);
   const [attachmentError, setAttachmentError] = useState<string>();
   const [draftDeliveryMode, setDeliveryMode] = useState<DeliveryMode>();
-  const [hydratedSession, setHydratedSession] = useState<string>();
+  const [settledDraftRead, setSettledDraftRead] = useState<object>();
   const [saved, setSaved] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [palette, setPalette] = useState<"add" | "mention" | "commands">();
@@ -496,6 +496,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
   const voiceDictionaryOwnerKey = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     sourceKey, session.id, String(session.generation)]);
+  // A read can be replaced while the same task is still on screen.
+  const draftRead = useMemo(() => ({}), [controller.readDraftSnapshot, operationGuard, voiceDictionaryOwnerKey]);
+  const hydratedSession = settledDraftRead === draftRead ? session.id : undefined;
   const currentDraftOwnerRef = useRef({ key: voiceDictionaryOwnerKey, serverId: controller.state.activeProfile?.serverId, sessionId: session.id });
   currentDraftOwnerRef.current = { key: voiceDictionaryOwnerKey, serverId: controller.state.activeProfile?.serverId, sessionId: session.id };
   const queuePendingDraftSave = (pending: PendingComposerDraftSave): void => {
@@ -572,8 +575,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => { window.clearTimeout(timer); request.abort(); };
   }, [readOnly, effectiveBashMode, hydratedSession, session.id, session.generation, session.provisionalDraftId, submissionKind, turnRunning,
     controller.state.connectionState, controller.prewarmSession, backend?.capabilities, prewarmInputOwner, draftPrewarmOwner, text, attachments.length, browserComments.length, voiceActive]);
-  const composerLocked = readOnly || partnerConversation !== undefined && !partnerConversation.confirmed || submissionKind !== undefined || voiceActive;
-  const composerEditorLocked = readOnly || (submissionKind !== undefined && submissionKind !== "send") || voiceActive;
+  const composerLocked = readOnly || hydratedSession === undefined || partnerConversation !== undefined && !partnerConversation.confirmed || submissionKind !== undefined || voiceActive;
+  const composerEditorLocked = readOnly || hydratedSession === undefined || (submissionKind !== undefined && submissionKind !== "send") || voiceActive;
   const cancelVoiceInput = voice.cancel;
   const stopVoiceInput = (): void => { void voice.finish(); };
   const retryVoiceInput = (): void => { voice.start(); };
@@ -652,10 +655,11 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   useLayoutEffect(() => {
     let cancelled = false;
     focusAnchorRef.current = composerStackRef.current?.ownerDocument.activeElement ?? null;
-    const owner = operationGuardRef.current.capture(session.id);
+    const guard = operationGuardRef.current;
+    const owner = guard.capture(session.id);
+    const ownsDraftRead = () => !cancelled && operationGuardRef.current === guard && guard.ownsActivation(owner);
     editorRevisionRef.current += 1;
     clearVoiceDictionaryEdit();
-    setHydratedSession(undefined);
     hydratedDraftOwnerRef.current = undefined;
     hydratedDraftRevisionRef.current = 0;
     textRef.current = "";
@@ -666,7 +670,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     replaceInlineMentionRanges([]);
     setExtraDirectoryIds(undefined);
     setBashMode(false);
-    setSubmissionKind(operationGuardRef.current.activeSubmission(session.id));
+    setSubmissionKind(guard.activeSubmission(session.id));
     setAttachmentError(undefined);
     setSaved(false);
     setPalette(undefined);
@@ -696,9 +700,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           return { draft: failed.draft, revision: 0, failure: error };
         }
       }).then(({ draft, revision, failure }) => {
-      if (cancelled || !operationGuardRef.current.ownsActivation(owner)) return;
+      if (!ownsDraftRead()) return;
       hydratedDraftRevisionRef.current = revision;
-      if (operationGuardRef.current.draftUnchanged(owner)) {
+      if (guard.draftUnchanged(owner)) {
         const restoredDocument = normalizeComposerDocument(draft?.editorDocument, draft?.text ?? "");
         const restoredText = composerDocumentPlainText(restoredDocument);
         const restoredMentions = draft?.mentions ?? [];
@@ -717,15 +721,15 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       }
       if (failure !== undefined) setAttachmentError(messageOf(failure));
       hydratedDraftOwnerRef.current = voiceDictionaryOwnerKey;
-      setHydratedSession(session.id);
+      setSettledDraftRead(draftRead);
     }).catch((error: unknown) => {
-      if (!cancelled && operationGuardRef.current.ownsActivation(owner)) {
-        setHydratedSession(session.id);
+      if (ownsDraftRead()) {
+        setSettledDraftRead(draftRead);
         setAttachmentError(messageOf(error));
       }
     });
     return () => { cancelled = true; };
-  }, [controller.readDraftSnapshot, session.id, session.generation, voiceDictionaryOwnerKey]); // Delivery capability updates are reconciled without re-reading storage.
+  }, [draftRead, session.id]); // Delivery capability updates are reconciled without re-reading storage.
 
   useEffect(() => {
     const container = composerStackRef.current;
@@ -842,6 +846,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   useEffect(() => {
     if (
       readOnly ||
+      hydratedSession !== session.id ||
       editorTextUpdate === undefined ||
       editorTextUpdate.sessionId !== session.id ||
       appliedEditorEffectRef.current === editorTextUpdate.eventId
@@ -860,11 +865,12 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     replaceInlineMentionRanges(nextRanges);
     setMentions((current) => composerMentionsFromRanges(current, nextRanges));
     requestComposerFrame(() => richEditorRef.current?.focus());
-  }, [editorTextUpdate, readOnly, session.id]);
+  }, [editorTextUpdate, hydratedSession, readOnly, session.id]);
 
   useEffect(() => {
     if (
       readOnly ||
+      hydratedSession !== session.id ||
       messageMentionInsertion === undefined ||
       messageMentionInsertion.sessionId !== session.id ||
       appliedMessageMentionInsertionRef.current === messageMentionInsertion.id
@@ -884,7 +890,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     setBashMode(false);
     setMentions((current) => upsertComposerMention(current, messageMentionInsertion.mention));
     requestComposerFrame(() => richEditorRef.current?.focus());
-  }, [messageMentionInsertion, readOnly, session.id]);
+  }, [hydratedSession, messageMentionInsertion, readOnly, session.id]);
 
   useEffect(() => {
     if (
@@ -1005,7 +1011,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         savedDraftTimerRef.current = undefined;
       }
     };
-  }, [controller.saveDraft, session.id, session.generation, voiceDictionaryOwnerKey, voiceRoot?.ownerDocument]);
+  }, [controller.saveDraft, draftRead, voiceRoot?.ownerDocument]);
 
   useLayoutEffect(() => {
     if (readOnly || hydratedSession !== session.id || hydratedDraftOwnerRef.current !== voiceDictionaryOwnerKey || (submissionKind !== undefined && submissionKind !== "send")) return;
@@ -1211,6 +1217,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   }, []);
 
   const updateDocument = (nextDocument: JSONContent, isComposing: boolean, mapRanges?: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]): void => {
+    if (hydratedSession !== session.id) return;
     composerIsComposingRef.current = isComposing;
     markDraftEdited(session.id);
     editorRevisionRef.current += 1;
@@ -1431,6 +1438,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   useEffect(() => {
     if (
       readOnly
+      || hydratedSession !== session.id
       || attachmentInsertion === undefined
       || attachmentInsertion.sessionId !== session.id
       || appliedAttachmentInsertionRef.current === attachmentInsertion.id
@@ -1438,7 +1446,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     appliedAttachmentInsertionRef.current = attachmentInsertion.id;
     addFiles([attachmentInsertion.file]);
     requestComposerFrame(() => richEditorRef.current?.focus("end"));
-  }, [attachmentInsertion, readOnly, session.id]);
+  }, [attachmentInsertion, hydratedSession, readOnly, session.id]);
 
   const finishSubmission = (sessionId: string, kind: ComposerSubmissionKind, guard = operationGuardRef.current): void => {
     guard.finishSubmission(sessionId, kind);
@@ -3006,6 +3014,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             placeholder={partnerConversation?.partner?.lifecycle === "paused" ? partnerResumeMessages(controller.state.effectiveLocale).paused : effectiveBashMode ? t("composer.shellPlaceholder") : supportedModes.length === 0 ? t("composer.inputUnavailable") : partnerConversation?.partner === undefined ? t("composer.placeholder") : t("partners.messagePlaceholder", { name: partnerConversation.partner.displayName })}
             onDocumentChange={updateDocument}
             onKeyDown={(event, activeDocument) => {
+              if (hydratedSession !== session.id) return false;
               if (captureTypedCommandKey(event)) return true;
               if (captureInlineMentionKey(event)) return true;
               if (

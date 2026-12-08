@@ -33,7 +33,10 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     });
     const connected = page.waitForResponse(resp => resp.url() === fixture.baseUrl + "/joko.v1.ConnectionService/CompletePairing" && resp.request().method() === "POST");
     await page.goto(fixture.baseUrl + "/#/tasks"); await pairMountedNode(page, fixture, "Delivery settings browser");
-    const sender = fixture.clients(fromBinary(CompletePairingResponseSchema, await (await connected).body()).result!.authKey);
+    const pairing = fromBinary(CompletePairingResponseSchema, await (await connected).body()).result!;
+    const sender = fixture.clients(pairing.authKey);
+    const draftKey = JSON.stringify([fixture.application.serverId, pairing.connection!.connectionId, sessionId, "application"]);
+    const draftText = "Keep this draft's explicit mode";
     const changeRoute = (hash: string) => page.evaluate(next => { location.hash = next; }, hash);
     const sendModifier = process.platform === "darwin" ? "Meta" : "Control";
     await changeRoute("#/settings/general");
@@ -50,7 +53,7 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await editor.fill("Queue after the held run");
     await steer.waitFor(); await editor.press(`${sendModifier}+Enter`);
     await expect.poll(() => requests.map(row => row.mode)).toEqual([QueueDeliveryMode.PROMPT, QueueDeliveryMode.FOLLOW_UP]);
-    await editor.fill("Keep this draft's explicit mode");
+    await editor.fill(draftText);
     const details = page.locator(".inspector-dock-group[data-edge]");
     await details.getByRole("button", { name: "Close details", exact: true }).click();
     await details.waitFor({ state: "hidden" });
@@ -68,26 +71,26 @@ mountedIt("uses the saved running-message preference with published Pi and prese
     await modePicker.click();
     await page.getByRole("option", { name: "Follow up after completion", exact: true }).click();
     await page.setViewportSize({ width: 1760, height: 1000 });
-    const savedMode = () => page.evaluate(async () => {
+    const savedDraft = () => page.evaluate(async key => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open("joko-ui"); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
       });
       try {
-        const rows = await new Promise<unknown[]>((resolve, reject) => {
-          const r = db.transaction("drafts").objectStore("drafts").getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error);
-        });
-        return rows.flatMap(row => {
-          const draft = (row as { draft?: { text?: string; deliveryMode?: string } } | undefined)?.draft;
-          return draft?.text === "Keep this draft's explicit mode" ? [draft.deliveryMode] : [];
+        return await new Promise<unknown>((resolve, reject) => {
+          const request = db.transaction("drafts").objectStore("drafts").get(key);
+          request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
         });
       } finally { db.close(); }
-    });
-    await expect.poll(savedMode).toEqual(["followUp"]);
+    }, draftKey);
+    const expectedDraft = { draft: { text: draftText, deliveryMode: "followUp", editorDocument: {
+      type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: draftText }] }]
+    } } };
+    await expect.poll(savedDraft).toMatchObject(expectedDraft);
     await expect.poll(() => page.locator(".composer__send").ariaSnapshot()).toContain('button "Follow up after completion"');
     await page.reload();
-    await expect.poll(savedMode).toEqual(["followUp"]);
+    await expect.poll(savedDraft).toMatchObject(expectedDraft);
     await page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl }).getByRole("button", { name: "Connect", exact: true }).click();
-    await expect.poll(() => editor.innerText()).toBe("Keep this draft's explicit mode");
+    await expect.poll(() => editor.innerText()).toBe(draftText);
     const queue = page.locator(".composer__send .send-button").and(page.getByRole("button", { name: "Follow up after completion", exact: true }));
     await expect.poll(() => page.locator(".composer__send").ariaSnapshot(), { timeout: 10_000 }).toContain('button "Follow up after completion"');
     await queue.hover();

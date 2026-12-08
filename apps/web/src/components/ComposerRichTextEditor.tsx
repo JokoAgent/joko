@@ -339,12 +339,6 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
 
   useEffect(() => {
     if (editor === null || editor.isDestroyed) return;
-    editor.setEditable(editable && !disabled);
-    if (!editable || disabled) clearComposerInternalDropCaret(editor.view);
-  }, [disabled, editable, editor]);
-
-  useEffect(() => {
-    if (editor === null || editor.isDestroyed) return;
     const normalized = normalizeComposerDocument(document);
     // Compare canonical documents because TipTap eagerly materializes nullable
     // schema defaults (for example sourceEventId: null). Comparing raw JSON
@@ -354,6 +348,12 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     editor.commands.setContent(normalized, { emitUpdate: false });
     setEditorEmptyAttribute(editor.view.dom, normalized);
   }, [document, editor]);
+
+  useEffect(() => {
+    if (editor === null || editor.isDestroyed) return;
+    editor.setEditable(editable && !disabled);
+    if (!editable || disabled) clearComposerInternalDropCaret(editor.view);
+  }, [disabled, editable, editor]);
 
   return (
     <EditorContent

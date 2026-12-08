@@ -42,6 +42,7 @@ vi.mock("./composer-inline-mention.js", async (importOriginal) => {
 vi.mock("./ComposerRichTextEditor.js", () => ({
   ComposerRichTextEditor: forwardRef(function MockComposerRichTextEditor(props: {
     readonly document: JSONContent;
+    readonly editable: boolean;
     readonly onDocumentChange: (
       document: JSONContent,
       isComposing: boolean,
@@ -75,6 +76,7 @@ vi.mock("./ComposerRichTextEditor.js", () => ({
       data-mock-composer-editor="true"
       className="composer-rich-editor__content"
       aria-label="Draft"
+      readOnly={!props.editable}
       value={composerDocumentPlainText(props.document)}
       onInput={(event) => {
         const nextText = event.currentTarget.value;
@@ -193,6 +195,30 @@ it("acknowledges the edited draft after an existing task resumes in the same con
   expect(view.editor().value).toBe(text);
   expect(prewarmSession).toHaveBeenCalledOnce();
   expect(view.api.send).not.toHaveBeenCalled();
+});
+
+it("keeps editor transactions from replacing a draft while its owner is still reading it", async () => {
+  vi.useFakeTimers();
+  const view = await mount(draft("Previous task draft"));
+  const outgoingEdit = "Unsaved edit";
+  await input(view.editor(), outgoingEdit, outgoingEdit.length);
+  expect(view.api.saveDraft).not.toHaveBeenCalled();
+  const read = Promise.withResolvers<Awaited<ReturnType<AppController["readDraftSnapshot"]>>>();
+  const readDraftSnapshot = vi.fn(() => read.promise);
+  await view.render(baseSession, { ...view.api, readDraftSnapshot });
+  expect(view.api.saveDraft).toHaveBeenLastCalledWith(baseSession.id, expect.objectContaining({ text: outgoingEdit }));
+  expect(readDraftSnapshot).toHaveBeenCalledExactlyOnceWith(baseSession.id);
+  expect(view.editor().readOnly).toBe(true);
+  expect(view.editor().value).toBe("");
+
+  await input(view.editor(), "", 0);
+  await act(async () => read.resolve({ revision: 2, draft: draft("Saved task draft") }));
+  expect(view.editor().readOnly).toBe(false);
+  expect(view.editor().value).toBe("Saved task draft");
+
+  const edited = "Saved task draft, edited";
+  await input(view.editor(), edited, edited.length);
+  expect(view.editor().value).toBe(edited);
 });
 
 it("restores an empty composer with one conditional save and no delayed autosave or Send", async () => {
