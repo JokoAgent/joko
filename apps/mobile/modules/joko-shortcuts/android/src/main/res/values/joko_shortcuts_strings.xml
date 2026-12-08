@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="joko_shortcuts_scheme" translatable="false">joko</string>
+  <string name="joko_shortcut_create_label">Joko Shortcut</string>
+  <string name="joko_shortcut_create_title">Choose Joko Shortcut</string>
+  <string name="joko_shortcut_pick_node">Choose Node</string>
+  <string name="joko_shortcut_pick_partner">Choose Partner</string>
+  <string name="joko_shortcut_node_auto">Automatic (Active Node)</string>
+  <string name="joko_shortcut_partner_default">Default Partner</string>
+  <string name="joko_shortcut_voice_new_task_short">Voice Task</string>
+  <string name="joko_shortcut_voice_new_task_long">Voice New Task</string>
+  <string name="joko_shortcut_voice_new_task_named">Voice · %1$s</string>
+  <string name="joko_shortcut_voice_call_short">Voice Call</string>
+  <string name="joko_shortcut_voice_call_long">Partner Voice Call</string>
+  <string name="joko_shortcut_call_named">Call %1$s</string>
+  <string name="joko_shortcut_new_task_short">New Task</string>
+  <string name="joko_shortcut_new_task_long">New Task</string>
+  <string name="joko_shortcut_new_task_named">Task · %1$s</string>
+  <string name="joko_shortcut_pending_tasks_short">Pending Tasks</string>
+  <string name="joko_shortcut_pending_tasks_long">Open Pending Tasks</string>
+  <string name="joko_shortcut_remote_desktop_short">Remote Desktop</string>
+  <string name="joko_shortcut_remote_desktop_long">Open Remote Desktop</string>
+  <string name="joko_shortcut_remote_desktop_named">Desktop · %1$s</string>
+  <string name="joko_shortcut_usage_short">Usage &amp; Quota</string>
+  <string name="joko_shortcut_usage_long">Usage &amp; Quota</string>
+  <string name="joko_shortcut_automations_short">Automations</string>
+  <string name="joko_shortcut_automations_long">Open Automations</string>
+  <string name="joko_tile_voice_new_task_label">Joko Voice</string>
+  <string name="joko_tile_voice_new_task_subtitle">New Task</string>
+  <string name="joko_tile_voice_call_label">Joko Call</string>
+  <string name="joko_tile_voice_call_subtitle">Voice Call</string>
+  <string name="joko_tile_pending_tasks_label">Joko Tasks</string>
+  <string name="joko_tile_pending_tasks_subtitle">Pending</string>
+  <string name="joko_tile_status_waiting">%1$d waiting</string>
+  <string name="joko_tile_status_unread">%1$d unread</string>
+  <string name="joko_tile_status_running">%1$d running</string>
+  <string name="joko_tile_status_all_clear">All clear</string>
+</resources>

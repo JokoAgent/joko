@@ -9,7 +9,12 @@ const plistModule = configRequire("@expo/plist");
 const plist = plistModule.default ?? plistModule;
 const targetName = "JokoHomeWidgets";
 const appGroups = "com.apple.security.application-groups";
-const sourceFiles = ["JokoHomeWidgets.swift", "JokoHomeSurfaceProjection.swift"];
+const sourceFiles = [
+  "JokoHomeWidgets.swift",
+  "JokoHomeSurfaceProjection.swift",
+  "JokoControlWidgets.swift",
+  "JokoControlLaunchIntent.swift"
+];
 
 function withJokoHomeWidgets(config) {
   const bundle = config.ios?.bundleIdentifier;
@@ -42,6 +47,8 @@ function withJokoHomeWidgets(config) {
     fs.mkdirSync(destination, { recursive: true });
     fs.copyFileSync(path.join(projectRoot, "native", "ios", sourceFiles[0]), path.join(destination, sourceFiles[0]));
     fs.copyFileSync(path.join(projectRoot, "modules", "joko-home-surfaces", "ios", sourceFiles[1]), path.join(destination, sourceFiles[1]));
+    fs.copyFileSync(path.join(projectRoot, "native", "ios", sourceFiles[2]), path.join(destination, sourceFiles[2]));
+    fs.copyFileSync(path.join(projectRoot, "plugins", "shortcuts", sourceFiles[3]), path.join(destination, sourceFiles[3]));
     fs.writeFileSync(path.join(destination, "Info.plist"), plist.build({
       CFBundleDisplayName: "Joko",
       CFBundleName: "$(PRODUCT_NAME)",
@@ -76,6 +83,7 @@ function withJokoHomeWidgets(config) {
         INFOPLIST_FILE: `"${targetName}/Info.plist"`,
         CODE_SIGN_ENTITLEMENTS: `"${targetName}/HomeWidgets.entitlements"`,
         SWIFT_VERSION: "5.0",
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: '"$(inherited) JOKO_WIDGET_EXTENSION"',
         IPHONEOS_DEPLOYMENT_TARGET: "17.0",
         TARGETED_DEVICE_FAMILY: '"1,2"',
         APPLICATION_EXTENSION_API_ONLY: "YES",

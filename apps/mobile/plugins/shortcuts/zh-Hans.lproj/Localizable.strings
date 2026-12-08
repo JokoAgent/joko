@@ -1,0 +1,13 @@
+"Node" = "节点";
+"Partner" = "伙伴";
+"Could not complete the request." = "无法完成请求。";
+"Task sent to %@." = "任务已发送至 %@。";
+"Message sent to %@." = "消息已发送至 %@。";
+"No active or pending Joko tasks right now." = "当前没有运行中或待处理的 Joko 任务。";
+"No quota data available yet. Open Joko while your node is online to sync." = "暂无额度数据，请在节点在线时打开 Joko 同步。";
+"status.waiting %lld" = "%lld 个等待处理";
+"status.unread %lld" = "%lld 个未读";
+"status.running %lld" = "%lld 个运行中";
+"status.topTask %@" = "优先任务：%@";
+"status.topTaskWithNode %@ %@" = "优先任务：%@（%@）";
+"quota.todayTokens %@" = "今日用量：%@ tokens";

@@ -103,6 +103,7 @@ function build() {
     // material is still in scope; a later standalone Gradle pass must not try
     // to read the removed signer or introduce a second signing authority.
     run("./gradlew", [":joko-plugin-oauth:testReleaseUnitTest", ":joko-mobile-partner-audio:testReleaseUnitTest",
+      ":joko-shortcuts:testReleaseUnitTest",
       "--no-daemon", "--max-workers=2"], {
       cwd: join(root, "apps/mobile/android"), env: environment
     });

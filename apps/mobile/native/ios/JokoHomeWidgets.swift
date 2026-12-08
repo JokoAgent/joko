@@ -148,11 +148,35 @@ private struct TaskActivityWidget: Widget {
   }
 }
 
-@main
-struct JokoHomeWidgets: WidgetBundle {
+struct JokoHomeWidgetsLegacyBundle: WidgetBundle {
   var body: some Widget {
     QuotaWidget()
     UsageWidget()
     TaskActivityWidget()
+  }
+}
+
+@available(iOS 18.0, *)
+struct JokoHomeWidgetsControlsBundle: WidgetBundle {
+  var body: some Widget {
+    QuotaWidget()
+    UsageWidget()
+    TaskActivityWidget()
+    JokoVoiceTaskControl()
+    JokoVoiceCallControl()
+    JokoNewTaskControl()
+    JokoQuickOpenControl()
+  }
+}
+
+@main
+enum JokoHomeWidgetsEntry {
+  @MainActor
+  static func main() {
+    if #available(iOS 18.0, *) {
+      JokoHomeWidgetsControlsBundle.main()
+    } else {
+      JokoHomeWidgetsLegacyBundle.main()
+    }
   }
 }

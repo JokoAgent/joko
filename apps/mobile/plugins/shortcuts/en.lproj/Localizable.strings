@@ -1,0 +1,13 @@
+"Node" = "Node";
+"Partner" = "Partner";
+"Could not complete the request." = "Could not complete the request.";
+"Task sent to %@." = "Task sent to %@.";
+"Message sent to %@." = "Message sent to %@.";
+"No active or pending Joko tasks right now." = "No active or pending Joko tasks right now.";
+"No quota data available yet. Open Joko while your node is online to sync." = "No quota data available yet. Open Joko while your node is online to sync.";
+"status.waiting %lld" = "%lld waiting";
+"status.unread %lld" = "%lld unread";
+"status.running %lld" = "%lld running";
+"status.topTask %@" = "Top task: %@";
+"status.topTaskWithNode %@ %@" = "Top task: %@ on %@";
+"quota.todayTokens %@" = "Today: %@ tokens";

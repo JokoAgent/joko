@@ -1,0 +1,6 @@
+-keep class app.joko.shortcuts.JokoShortcutsModule { *; }
+-keep class app.joko.shortcuts.ShortcutLaunchActivity { *; }
+-keep class app.joko.shortcuts.ShortcutConfigureActivity { *; }
+-keep class app.joko.shortcuts.JokoVoiceNewTaskTileService { *; }
+-keep class app.joko.shortcuts.JokoVoiceCallTileService { *; }
+-keep class app.joko.shortcuts.JokoPendingTasksTileService { *; }

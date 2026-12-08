@@ -19,6 +19,10 @@ import { archiveMobileSession } from "./mobile-session-archive";
 import { mobileSideChatCopy } from "./mobile-side-chat";
 import { mobileTaskControlsRegion } from "./mobile-task-controls-region";
 import { useMobileHomeSurfaces } from "./mobile-home-surfaces";
+import { ShortcutsBridge } from "./shortcuts/ShortcutsBridge";
+import type { ShortcutForegroundAction } from "./shortcuts/native";
+import type { ShortcutLaunchComposerRequest } from "./shortcuts/shortcut-execution";
+import { isJokoShortcutUrl, parseShortcutDeepLink } from "./shortcuts/shortcut-intent";
 import { SvgXml } from "react-native-svg";
 import { StatusBar } from "expo-status-bar";
 import Constants from "expo-constants";
@@ -699,6 +703,14 @@ export function App() {
     setHomeReadingPosition(current => current === position ? undefined : current);
   }, []);
   const [nativeIntentGroupSelection, setNativeIntentGroupSelection] = useState<MobilePartnerGroupSelection>();
+  const [pendingShortcutAction, setPendingShortcutAction] = useState<ShortcutForegroundAction>();
+  const [shortcutNewTaskLaunch, setShortcutNewTaskLaunch] = useState<ShortcutLaunchComposerRequest>();
+  const consumePendingShortcutAction = useCallback((id: string) => {
+    setPendingShortcutAction(current => current?.id === id ? undefined : current);
+  }, []);
+  const consumeShortcutNewTaskLaunch = useCallback((nonce: string) => {
+    setShortcutNewTaskLaunch(current => current?.nonce === nonce ? undefined : current);
+  }, []);
   const [deviceId, setDeviceId] = useState<string>();
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
   const [foreground, setForeground] = useState(AppState.currentState === "active");
@@ -753,6 +765,19 @@ export function App() {
       setIncomingShareRequestRevision((value) => value + 1);
       void mobileIncomingShare.refresh().catch(() => undefined);
       return true;
+    }
+    if (isJokoShortcutUrl(url)) {
+      const shortcutAction = parseShortcutDeepLink(url);
+      if (shortcutAction) {
+        setDeviceReview(undefined);
+        externalNavigationRevisionRef.current++;
+        nativeIntentDeliveryRef.current!.invalidate();
+        retireNativeIntentHistory();
+        if (nativeIntentConnectingRef.current) client.cancel();
+        setPendingShortcutAction(shortcutAction);
+        return true;
+      }
+      return false;
     }
     const intent = parseMobileNativeIntent(url);
     if (intent !== undefined && nativeIntentDeliveryRef.current!.offer(url)) {
@@ -1080,6 +1105,20 @@ export function App() {
       }}>
       <MobilePartnerAvatarProvider transport={client.partnerAvatarTransport()}>
       <MobilePartnerVoiceSurface client={client} colors={colors} locale={locale.effectiveLocale} enabled={!updates.forced}>
+      <ShortcutsBridge
+        client={client}
+        state={state}
+        locale={locale.effectiveLocale}
+        enabled={!updates.forced}
+        pendingDeepLinkAction={pendingShortcutAction}
+        onDeepLinkActionConsumed={consumePendingShortcutAction}
+        onOpenPage={next => setPage(next)}
+        onOpenRemoteDesktop={targetDeviceId => openRemoteDesktop("task", targetDeviceId)}
+        onOpenNewTaskShortcut={launch => {
+          setShortcutNewTaskLaunch(launch);
+          setPage("new");
+        }}
+      />
       <MobileTaskActivityProvider client={client} state={state} foreground={foreground && !updates.forced} locale={locale.effectiveLocale} colors={colors} onManage={() => setPage("devices")}>
       <MobileMcpAppViewsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status])} bind={sessionId => client.mcpAppApi(sessionId)}>
       <MobileExtensionMailReaderProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId, page, foreground])}
@@ -1111,6 +1150,8 @@ export function App() {
             <SafeAreaView style={styles.fill} edges={["top", "left", "right", "bottom"]}>
               {page === "new" ? <NewTaskScreen {...common} showIncomingShareEmpty={incomingShareRequestRevision > 0}
                 voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
+                shortcutLaunch={shortcutNewTaskLaunch}
+                onShortcutLaunchConsumed={consumeShortcutNewTaskLaunch}
                 onBack={() => {
                   openedIncomingShareRef.current = mobileIncomingShare.snapshot.batch
                     ? `${mobileIncomingShare.snapshot.batch.batchId}\u001f0` : undefined;
@@ -2439,10 +2480,12 @@ function SavedPendingOperations({ profile, colors, locale }: {
 }
 
 export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImportedExistingTask,
-  showIncomingShareEmpty, voiceSurfaceActive = true }: ScreenProps & {
+  showIncomingShareEmpty, voiceSurfaceActive = true, shortcutLaunch, onShortcutLaunchConsumed }: ScreenProps & {
   onBack: () => void; onCreated: () => void; onImportedExistingTask: () => void;
   showIncomingShareEmpty: boolean;
   voiceSurfaceActive?: boolean;
+  shortcutLaunch?: ShortcutLaunchComposerRequest;
+  onShortcutLaunchConsumed?: (nonce: string) => void;
 }) {
   const incomingShareState = useSyncExternalStore(
     (listener) => mobileIncomingShare.subscribe(listener),
@@ -2758,6 +2801,22 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     requestId: randomUUID
   });
   useMobileVoicePermissionSettings(voice.error, locale);
+  const consumedShortcutNonceRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shortcutLaunch || !ownerReady || consumedShortcutNonceRef.current === shortcutLaunch.nonce) return;
+    consumedShortcutNonceRef.current = shortcutLaunch.nonce;
+    if (shortcutLaunch.initialText) {
+      const currentInput = draftRef.current.input;
+      const mergedText = currentInput.text.trim()
+        ? `${currentInput.text.trimEnd()}\n${shortcutLaunch.initialText}`
+        : shortcutLaunch.initialText;
+      replaceInput({ ...currentInput, text: mergedText }, { start: mergedText.length, end: mergedText.length });
+    }
+    if (shortcutLaunch.autoStartVoice && voice.available && !voice.busy && !partnerCallActive) {
+      void voice.start().catch(() => undefined);
+    }
+    onShortcutLaunchConsumed?.(shortcutLaunch.nonce);
+  }, [onShortcutLaunchConsumed, ownerReady, partnerCallActive, shortcutLaunch, voice]);
   useEffect(() => {
     if (!voice.busy) return;
     setSessionMentionsVisible(false);

@@ -10,13 +10,14 @@ const expoStart = `    window = UIWindow(frame: UIScreen.main.bounds)
 const sceneStart = `    JokoCarPlayBootstrap.setWindow = { [weak self] window in self?.window = window }
     JokoCarPlayBootstrap.start = { window in
       factory.startReactNative(withModuleName: "main", in: window, launchOptions: launchOptions)
-    }`;
+    }
+    JokoShortcutsBootstrap.ensureHeadlessStart = { JokoCarPlayBootstrap.ensureStarted() }`;
 
 function patchAppDelegate(input) {
   const source = input.replace(/\r\n/g, '\n');
   if (source.includes(sceneStart)) return source;
   if (!source.includes(expoStart)) throw new Error('Review the shared CarPlay root against the current Expo AppDelegate.');
-  return 'internal import JokoCarPlay\n' + source.replace(expoStart, sceneStart);
+  return 'internal import JokoCarPlay\ninternal import JokoShortcuts\n' + source.replace(expoStart, sceneStart);
 }
 
 function sceneManifest(plist) {
