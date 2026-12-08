@@ -2,7 +2,7 @@ import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { Interaction } from "@joko/contracts";
 import { containsRecognizedCredential } from "@joko/core/errors";
 import { MAXIMUM_EDITABLE_PLAN_LENGTH } from "@joko/core/events";
-import { mobileQuestionAnswerContainsCredential, type MobileInteractionDraft, type MobileQuestionAnswerDraft } from "./mobile-interactions";
+import { mobileQuestionAnswerContainsCredential, type MobileInteractionDraft, type MobileQuestionAnswerDraft, type MobileQuestionProgress } from "./mobile-interactions";
 
 export interface MobileInteractionDraftIdentity {
   readonly profileId: string;
@@ -274,14 +274,16 @@ function storableDraft(draft: MobileInteractionDraft): MobileInteractionDraft {
       ? { kind: "plan", feedback: draft.feedback } : draft;
   }
   const answers = { ...draft.answers };
+  const progress = draft.progress && { ...draft.progress };
   let changed = false;
   for (const [fieldId, answer] of Object.entries(draft.answers)) {
     if (!mobileQuestionAnswerContainsCredential(answer)) continue;
     if (answer.kind === "multiple") answers[fieldId] = { kind: "multiple", choiceIds: answer.choiceIds };
     else delete answers[fieldId];
+    if (progress) delete progress[fieldId];
     changed = true;
   }
-  return changed ? { ...draft, answers } : draft;
+  return changed ? { ...draft, answers, ...(progress && { progress }) } : draft;
 }
 
 function readRecord(serialized: string, identity: MobileInteractionDraftIdentity): MobileInteractionDraft {
@@ -308,9 +310,10 @@ function normalizeDraft(value: unknown, kind: MobileInteractionDraftIdentity["ki
     boundedText(value["feedback"]);
     return { kind: "plan", feedback: value["feedback"], ...(editedPlan === undefined ? {} : { editedPlan }) };
   }
-  if (Reflect.ownKeys(value).some((key) => key !== "kind" && key !== "fieldIndex" && key !== "answers")
+  const progress = value["progress"];
+  if (Reflect.ownKeys(value).some((key) => key !== "kind" && key !== "fieldIndex" && key !== "answers" && key !== "progress")
     || !Number.isSafeInteger(value["fieldIndex"]) || (value["fieldIndex"] as number) < 0
-    || !isRecord(value["answers"])) {
+    || !isRecord(value["answers"]) || (progress !== undefined && !isRecord(progress))) {
     throw new Error("The local Joko question draft is invalid.");
   }
   const entries = Object.entries(value["answers"]);
@@ -320,7 +323,13 @@ function normalizeDraft(value: unknown, kind: MobileInteractionDraftIdentity["ki
     assertIdentity(fieldId, "question field");
     answers[fieldId] = normalizeAnswer(answer);
   }
-  return { kind: "question", fieldIndex: value["fieldIndex"] as number, answers };
+  const states = progress === undefined ? undefined : Object.entries(progress);
+  if (states && (states.length > 256 || states.some(([fieldId, state]) => {
+    assertIdentity(fieldId, "question field");
+    return state !== "confirmed" && state !== "skipped";
+  }))) throw new Error("The local Joko question progress is invalid.");
+  return { kind: "question", fieldIndex: value["fieldIndex"] as number, answers,
+    ...(states && { progress: Object.fromEntries(states) as MobileQuestionProgress }) };
 }
 
 function normalizeAnswer(value: unknown): MobileQuestionAnswerDraft {
@@ -367,6 +376,7 @@ function cloneDraft(draft: MobileInteractionDraft): MobileInteractionDraft {
   if (draft.kind === "plan") return { ...draft };
   return {
     ...draft,
+    ...(draft.progress && { progress: { ...draft.progress } }),
     answers: Object.fromEntries(Object.entries(draft.answers).map(([fieldId, answer]) => [fieldId, cloneAnswer(answer)]))
   };
 }

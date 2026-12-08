@@ -8,10 +8,13 @@ import { expect, it, vi } from "vitest";
 import { mobileMessage } from "./mobile-messages";
 import { createMobileInteractionResolution } from "./mobile-interactions";
 import type { MobileQuestionTextInput } from "./MobileQuestionTextInput";
+import { MobileInteractionDraftStore, type MobileInteractionDraftIdentity } from "./interaction-draft-store";
+import type { MobileInteractionDraft } from "./mobile-interactions";
 
 const native = vi.hoisted(() => ({
   alert: vi.fn(), textInputs: new Map<string, (text: string) => void>(),
-  questionInput: vi.fn<(props: ComponentProps<typeof MobileQuestionTextInput>) => null>(() => null)
+  questionInput: vi.fn<(props: ComponentProps<typeof MobileQuestionTextInput>) => null>(() => null),
+  drafts: undefined as MobileInteractionDraftStore | undefined
 }));
 
 vi.mock("react-native", () => {
@@ -48,12 +51,75 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
   useMobileKeyboardState: () => ({ height: 0, visible: false })
 }));
 vi.mock("./MobileQuestionTextInput", () => ({ MobileQuestionTextInput: native.questionInput }));
-vi.mock("./storage", () => ({ mobileInteractionDrafts: { subscribeErrors: () => () => undefined } }));
+vi.mock("./storage", () => ({ mobileInteractionDrafts: {
+  subscribeErrors: () => () => undefined,
+  readSync: (identity: MobileInteractionDraftIdentity) => native.drafts?.readSync(identity) ?? null,
+  read: async (identity: MobileInteractionDraftIdentity) => native.drafts?.read(identity),
+  save: (identity: MobileInteractionDraftIdentity, value: MobileInteractionDraft) => native.drafts?.save(identity, value),
+  flush: async (identity: MobileInteractionDraftIdentity) => native.drafts?.flush(identity)
+} }));
 
 import { MobileInteractionSheet } from "./MobileInteractionSheet";
 
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90",
   negative: "#b00", brandBackground: "#eee" };
+
+it("preserves confirmed and skipped questions across a cold draft reload after going back", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.body.appendChild(document.createElement("div"));
+  const values = new Map<string, string>();
+  const driver = { async getItem(key: string) { return values.get(key) ?? null; },
+    async setItem(key: string, value: string) { values.set(key, value); },
+    async removeItem(key: string) { values.delete(key); } };
+  native.drafts = new MobileInteractionDraftStore(driver);
+  let root = createRoot(host);
+  const field = (fieldId: string, label: string, required: boolean) => ({
+    fieldId, label, required, input: { case: "text" as const, value: create(QuestionTextInputSchema) }
+  });
+  const question = create(InteractionSchema, {
+    interactionId: "review", sessionId: "task", generation: 1n, kind: InteractionKind.QUESTION, state: InteractionState.PENDING,
+    version: { revision: { value: 3n } }, request: { case: "question", value: { fields: [
+      field("first", "First", true), field("optional", "Optional", false), field("last", "Last", true)
+    ] } }
+  });
+  const resolve = vi.fn(async () => false);
+  const error = vi.fn();
+  const render = () => act(async () => root.render(<MobileInteractionSheet visible profileId="profile" interactions={[question]} busy={false}
+    colors={colors} locale="en" onSelect={() => undefined} onMinimize={() => undefined} onError={error} onResolve={resolve}
+    onDismiss={async () => false} />));
+  const press = async (label: string) => act(async () => {
+    host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!.click();
+  });
+  const answer = async (value: string) => act(async () => native.questionInput.mock.lastCall![0].onChange(value));
+  try {
+    await render();
+    await answer("first answer");
+    await press("Continue");
+    await press("Skip");
+    expect(native.questionInput.mock.lastCall![0].label).toBe("Last");
+    await answer("last answer");
+    await press("Back");
+    await press("Back");
+    await native.drafts.flush();
+    await act(async () => root.unmount());
+    native.drafts = new MobileInteractionDraftStore(driver);
+    root = createRoot(host);
+    await render();
+    expect(native.questionInput.mock.lastCall![0]).toMatchObject({ label: "First", value: "first answer" });
+    await press("Continue");
+    expect(native.questionInput.mock.lastCall![0]).toMatchObject({ label: "Last", value: "last answer" });
+    expect(resolve).not.toHaveBeenCalled();
+    await press("Submit answers");
+    expect(resolve).toHaveBeenCalledWith(question, { kind: "question", answers: {
+      first: { kind: "text", value: "first answer" }, last: { kind: "text", value: "last answer" }
+    } });
+    expect(error).toHaveBeenCalledExactlyOnceWith("");
+  } finally {
+    await act(async () => root.unmount());
+    native.drafts = undefined;
+    host.remove();
+  }
+});
 
 it.each(["text", "singleChoice", "multipleChoice"] as const)("passes the task voice filter to an allowed %s answer", async kind => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

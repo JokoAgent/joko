@@ -39,6 +39,7 @@ import {
   mobilePlanStepStateLabel,
   mobileQuestionCanSubmit,
   mobileQuestionFieldError,
+  mobileQuestionProgress,
   setMobileQuestionOther,
   toggleMobileQuestionChoice,
   type MobileInteractionDraft,
@@ -406,13 +407,26 @@ function QuestionRequest({ interaction, draft, disabled, colors, locale, ownerKe
   const answer = draft.answers[field.fieldId];
   const fieldError = mobileQuestionFieldError(field, answer, locale);
   const canSubmit = mobileQuestionCanSubmit(interaction, draft.answers);
+  const progress = mobileQuestionProgress(request.fields, draft);
+  const pending = (other: QuestionField, position: number) => position !== index && !Object.hasOwn(progress, other.fieldId);
+  const later = request.fields.findIndex((other, position) => position > index && pending(other, position));
+  const nextIndex = later >= 0 ? later : request.fields.findIndex(pending);
   const updateAnswer = (next: MobileQuestionAnswerDraft | undefined): void => {
     const answers = { ...draft.answers };
     if (next === undefined) delete answers[field.fieldId];
     else answers[field.fieldId] = next;
-    onDraft({ ...draft, fieldIndex: index, answers });
+    const updatedProgress = { ...progress };
+    delete updatedProgress[field.fieldId];
+    onDraft({ ...draft, fieldIndex: index, answers, progress: updatedProgress });
   };
-  const go = (fieldIndex: number): void => onDraft({ ...draft, fieldIndex: clampMobileQuestionIndex(fieldIndex, request.fields.length) });
+  const go = (fieldIndex: number): void => onDraft({ ...draft, progress, fieldIndex: clampMobileQuestionIndex(fieldIndex, request.fields.length) });
+  const advance = (skip: boolean): void => {
+    const answers = { ...draft.answers };
+    if (skip) delete answers[field.fieldId];
+    onDraft({ ...draft, answers, fieldIndex: nextIndex < 0 ? index : nextIndex,
+      progress: { ...progress, [field.fieldId]: answers[field.fieldId] === undefined ? "skipped" : "confirmed" } });
+    if (!skip && nextIndex < 0 && canSubmit) onResolve(answers);
+  };
   return <View style={sheetStyles.sectionStack}>
     {request.prompt.trim() !== "" && <QuestionReferenceText text={request.prompt} color={colors.ink} accent={colors.accent} onOpen={onOpenReference && (href => onOpenReference(interaction.interactionId, href))} />}
     <Text style={[sheetStyles.eyebrow, { color: colors.muted }]}>{mobileMessage(locale, "interaction.questionPosition", {
@@ -429,15 +443,9 @@ function QuestionRequest({ interaction, draft, disabled, colors, locale, ownerKe
     </View>
     <View style={sheetStyles.requestNavigation}>
       <SheetButton label={mobileMessage(locale, "common.back")} colors={colors} quiet disabled={disabled || index === 0} onPress={() => go(index - 1)} />
-      {!field.required && <SheetButton label={mobileMessage(locale, "common.skip")} colors={colors} quiet disabled={disabled} onPress={() => {
-        const answers = { ...draft.answers };
-        delete answers[field.fieldId];
-        onDraft({ ...draft, answers,
-          fieldIndex: index < request.fields.length - 1 ? index + 1 : index });
-      }} />}
-      {index < request.fields.length - 1
-        ? <SheetButton label={mobileMessage(locale, "common.continue")} colors={colors} disabled={disabled || fieldError !== undefined} onPress={() => go(index + 1)} />
-        : <SheetButton label={mobileMessage(locale, "interaction.submitAnswers")} colors={colors} disabled={disabled || !canSubmit} onPress={() => onResolve(draft.answers)} />}
+      {!field.required && <SheetButton label={mobileMessage(locale, "common.skip")} colors={colors} quiet disabled={disabled} onPress={() => advance(true)} />}
+      <SheetButton label={mobileMessage(locale, nextIndex < 0 ? "interaction.submitAnswers" : "common.continue")} colors={colors}
+        disabled={disabled || fieldError !== undefined || nextIndex < 0 && !canSubmit} onPress={() => advance(false)} />
     </View>
   </View>;
 }

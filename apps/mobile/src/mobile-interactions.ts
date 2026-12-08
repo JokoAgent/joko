@@ -36,6 +36,7 @@ export type MobileQuestionAnswerDraft =
   | { readonly kind: "boolean"; readonly value: boolean };
 
 export type MobileQuestionAnswers = Readonly<Record<string, MobileQuestionAnswerDraft>>;
+export type MobileQuestionProgress = Readonly<Record<string, "confirmed" | "skipped">>;
 
 export function mobileQuestionAnswerContainsCredential(answer: MobileQuestionAnswerDraft): boolean {
   switch (answer.kind) {
@@ -47,7 +48,8 @@ export function mobileQuestionAnswerContainsCredential(answer: MobileQuestionAns
 }
 
 export type MobileInteractionDraft =
-  | { readonly kind: "question"; readonly fieldIndex: number; readonly answers: MobileQuestionAnswers }
+  | { readonly kind: "question"; readonly fieldIndex: number; readonly answers: MobileQuestionAnswers;
+      readonly progress?: MobileQuestionProgress }
   | { readonly kind: "plan"; readonly feedback: string; readonly editedPlan?: string };
 
 export type MobileInteractionSubmission =
@@ -190,6 +192,19 @@ export function mobileQuestionCanSubmit(interaction: Interaction, answers: Mobil
   } catch {
     return false;
   }
+}
+
+export function mobileQuestionProgress(fields: readonly QuestionField[], draft: Extract<MobileInteractionDraft, { kind: "question" }>): MobileQuestionProgress {
+  const entries = fields.flatMap<readonly [string, "confirmed" | "skipped"]>((field, index) => {
+    const id = field.fieldId, answer = draft.answers[id];
+    const status = draft.progress?.[id] ?? (draft.progress === undefined && index < draft.fieldIndex
+      ? answer === undefined ? "skipped" : "confirmed"
+      : undefined);
+    if (status === "skipped" && !field.required && answer === undefined) return [[id, status] as const];
+    if (status === "confirmed" && answer !== undefined && mobileQuestionFieldError(field, answer, "en") === undefined) return [[id, status] as const];
+    return [];
+  });
+  return Object.fromEntries(entries);
 }
 
 export function clampMobileQuestionIndex(index: number, fieldCount: number): number {
