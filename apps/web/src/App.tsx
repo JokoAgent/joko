@@ -105,7 +105,14 @@ import {
   portableSessionTargetOptions,
   portableSessionWorktreeProbeTargetIds
 } from "./portable-session-ui.js";
-import { Button, EmptyState, ErrorBanner, IconButton, Spinner, cx } from "./components/ui.js";
+import { Button, EmptyState, ErrorBanner, IconButton, Modal, Spinner, cx } from "./components/ui.js";
+import {
+  busyTeamSessionsForMove,
+  discoverActiveCollaborationWorkerSessionIds,
+  resolvePendingRunningTaskMove,
+  type PendingRunningTaskMove,
+  type RunningTaskMoveMode
+} from "./running-task-move.js";
 import {
   MAXIMUM_SESSION_SPLIT_PANES,
   addSessionSplit,
@@ -385,6 +392,15 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const [movingSessionProjectIds, setMovingSessionProjectIds] = useState<ReadonlySet<string>>(() => new Set());
   const movingSessionProjectIdsRef = useRef<ReadonlySet<string>>(movingSessionProjectIds);
   movingSessionProjectIdsRef.current = movingSessionProjectIds;
+  const [runningMoveDialog, setRunningMoveDialog] = useState<{
+    readonly owner: string | undefined;
+    readonly session: SessionView;
+    readonly placement: SessionProjectNavigationPlacement;
+    readonly destinationName: string;
+    readonly teamSessionIds: readonly string[];
+  }>();
+  const [pendingRunningMoves, setPendingRunningMoves] = useState<ReadonlyMap<string, PendingRunningTaskMove>>(() => new Map());
+  const runningMoveRequestSeqRef = useRef(0);
   const [sessionSplitLayout, setSessionSplitLayout] = useState<SessionSplitLayout>({});
   const [focusedSplitSessionId, setFocusedSplitSessionId] = useState<string>();
   const [splitMessageForks, setSplitMessageForks] = useState<readonly SplitMessageFork[]>([]);
@@ -1078,6 +1094,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     placementOwnerIdRef.current = placementOwnerId;
     setSessionProjectOverrides(new Map());
     setMovingSessionProjectIds(new Set());
+    setRunningMoveDialog(undefined);
+    setPendingRunningMoves(new Map());
+    runningMoveRequestSeqRef.current += 1;
   }, [placementOwnerId]);
   const splitOwnerId = state.activeProfile?.serverId;
   const splitOwnerRef = useRef<string | undefined>(undefined);
@@ -2528,30 +2547,16 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     }
     if (openSessionWindowFallback(window.location, session.id, profileId) === null) setLayoutNotice(t("split.openFailed"));
   };
-  const moveTaskToProject = (session: SessionView, placement: SessionProjectNavigationPlacement): void => {
-    const authoritative = state.snapshot.sessions.find((candidate) => candidate.id === session.id);
-    if (authoritative === undefined) {
-      setLayoutNotice(t("session.moveProjectUnavailable"));
-      return;
-    }
-    const block = sessionProjectMoveBlock(authoritative);
-    if (block !== undefined) {
-      setLayoutNotice(t(block === "archived"
-        ? "session.moveProjectBlockedArchived"
-        : block === "remote"
-          ? "session.moveProjectBlockedRemote"
-          : block === "busy"
-            ? "session.moveProjectBlockedBusy"
-            : block === "attached"
-              ? "session.moveProjectBlockedAttached"
-              : "session.moveProjectBlockedClosed"));
-      return;
-    }
-    if (sameSessionProjectPlacement(authoritative, placement) || movingSessionProjectIdsRef.current.has(session.id)) return;
-    const destination = placement.kind === "project"
+  const executeMoveTaskToProject = (
+    authoritative: SessionView,
+    placement: SessionProjectNavigationPlacement,
+    destinationName?: string
+  ): void => {
+    if (sameSessionProjectPlacement(authoritative, placement) || movingSessionProjectIdsRef.current.has(authoritative.id)) return;
+    const resolvedDestination = placement.kind === "project"
       ? state.snapshot.targets.find((target) => target.id === placement.projectId && !target.archived && target.remoteWorkspace === undefined)
       : undefined;
-    if (placement.kind === "project" && destination === undefined) {
+    if (placement.kind === "project" && resolvedDestination === undefined) {
       setLayoutNotice(t("session.moveProjectUnavailable"));
       return;
     }
@@ -2563,33 +2568,138 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     );
     setActionError(undefined);
     setLayoutNotice(undefined);
-    setSessionProjectOverrides((current) => new Map(current).set(session.id, placement));
+    setSessionProjectOverrides((current) => new Map(current).set(authoritative.id, placement));
     const nextMoving = new Set(movingSessionProjectIdsRef.current);
-    nextMoving.add(session.id);
+    nextMoving.add(authoritative.id);
     movingSessionProjectIdsRef.current = nextMoving;
     setMovingSessionProjectIds(nextMoving);
     if (destinationWasCollapsed) void setDestinationCollapsed(false).catch(() => undefined);
     void controller.moveSessionProject(
-      session.id,
+      authoritative.id,
       placement.kind === "project" ? placement.projectId : undefined
     ).then(() => {
       setLayoutNotice(placement.kind === "project"
-        ? t("session.moveProjectSuccess", { project: destination!.name })
+        ? t("session.moveProjectSuccess", { project: destinationName ?? resolvedDestination!.name })
         : t("session.moveDialogueSuccess"));
     }).catch((error: unknown) => {
       setSessionProjectOverrides((current) => {
-        return rollbackSessionProjectOverride(current, session.id, placement);
+        return rollbackSessionProjectOverride(current, authoritative.id, placement);
       });
       if (destinationWasCollapsed) void setDestinationCollapsed(true).catch(() => undefined);
       setLayoutNotice(t("session.moveProjectFailed"));
       setActionError(messageOf(error, t("error.unexpected")));
     }).finally(() => {
       const next = new Set(movingSessionProjectIdsRef.current);
-      next.delete(session.id);
+      next.delete(authoritative.id);
       movingSessionProjectIdsRef.current = next;
       setMovingSessionProjectIds(next);
     });
   };
+  const moveTaskToProject = (session: SessionView, placement: SessionProjectNavigationPlacement): void => {
+    const authoritative = state.snapshot.sessions.find((candidate) => candidate.id === session.id);
+    if (authoritative === undefined) {
+      setLayoutNotice(t("session.moveProjectUnavailable"));
+      return;
+    }
+    if (sameSessionProjectPlacement(authoritative, placement) || movingSessionProjectIdsRef.current.has(session.id)) return;
+    const destination = placement.kind === "project"
+      ? state.snapshot.targets.find((target) => target.id === placement.projectId && !target.archived && target.remoteWorkspace === undefined)
+      : undefined;
+    if (placement.kind === "project" && destination === undefined) {
+      setLayoutNotice(t("session.moveProjectUnavailable"));
+      return;
+    }
+    const destinationName = placement.kind === "project" ? destination!.name : t("newTask.dialogue");
+    const block = sessionProjectMoveBlock(authoritative);
+    if (block !== undefined && block !== "busy") {
+      setLayoutNotice(t(block === "archived"
+        ? "session.moveProjectBlockedArchived"
+        : block === "remote"
+          ? "session.moveProjectBlockedRemote"
+          : block === "attached"
+            ? "session.moveProjectBlockedAttached"
+            : "session.moveProjectBlockedClosed"));
+      return;
+    }
+    const requestSeq = ++runningMoveRequestSeqRef.current;
+    const owner = placementOwnerId;
+    if (block === "busy") {
+      setRunningMoveDialog({ owner, session: authoritative, placement, destinationName, teamSessionIds: [] });
+      void discoverActiveCollaborationWorkerSessionIds(authoritative.id, controller).then((teamSessionIds) => {
+        if (runningMoveRequestSeqRef.current !== requestSeq || teamSessionIds.length === 0) return;
+        setRunningMoveDialog((current) => current?.session.id === authoritative.id ? { ...current, teamSessionIds } : current);
+      });
+      return;
+    }
+    void discoverActiveCollaborationWorkerSessionIds(authoritative.id, controller).then((teamSessionIds) => {
+      if (placementOwnerIdRef.current !== owner || runningMoveRequestSeqRef.current !== requestSeq) return;
+      const latest = state.snapshot.sessions.find((candidate) => candidate.id === authoritative.id);
+      if (latest === undefined) return;
+      if (busyTeamSessionsForMove(latest, teamSessionIds, state.snapshot.sessions).length > 0) {
+        setRunningMoveDialog({ owner, session: latest, placement, destinationName, teamSessionIds });
+        return;
+      }
+      executeMoveTaskToProject(latest, placement, destinationName);
+    });
+  };
+  const confirmRunningTaskMove = (mode: RunningTaskMoveMode): void => {
+    const request = runningMoveDialog;
+    setRunningMoveDialog(undefined);
+    if (request === undefined || request.owner !== placementOwnerId) return;
+    const latest = state.snapshot.sessions.find((candidate) => candidate.id === request.session.id);
+    if (latest === undefined) return;
+    const busyMembers = busyTeamSessionsForMove(latest, request.teamSessionIds, state.snapshot.sessions);
+    if (busyMembers.length === 0) {
+      executeMoveTaskToProject(latest, request.placement, request.destinationName);
+      return;
+    }
+    const pending: PendingRunningTaskMove = {
+      owner: request.owner,
+      sessionId: latest.id,
+      sessionName: latest.name,
+      placement: request.placement,
+      destinationName: request.destinationName,
+      mode,
+      teamSessionIds: request.teamSessionIds
+    };
+    setPendingRunningMoves((current) => new Map(current).set(latest.id, pending));
+    if (mode === "stopNow") {
+      for (const member of busyMembers) {
+        void controller.pauseQueue(member.id, "moving task").catch(() => undefined);
+        if (member.activeRunId !== undefined) {
+          void controller.abort(member.activeRunId).catch(() => undefined);
+        }
+      }
+    }
+  };
+  useEffect(() => {
+    if (pendingRunningMoves.size === 0) return;
+    const toRemove: string[] = [];
+    const toDispatch: Array<{ readonly session: SessionView; readonly pending: PendingRunningTaskMove }> = [];
+    for (const pending of pendingRunningMoves.values()) {
+      if (pending.owner !== placementOwnerId) {
+        toRemove.push(pending.sessionId);
+        continue;
+      }
+      const outcome = resolvePendingRunningTaskMove(pending, state.snapshot.sessions);
+      if (outcome === "cancel") {
+        toRemove.push(pending.sessionId);
+      } else if (outcome === "dispatch") {
+        const targetSession = state.snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
+        toRemove.push(pending.sessionId);
+        if (targetSession !== undefined) toDispatch.push({ session: targetSession, pending });
+      }
+    }
+    if (toRemove.length === 0) return;
+    setPendingRunningMoves((current) => {
+      const next = new Map(current);
+      for (const id of toRemove) next.delete(id);
+      return next;
+    });
+    for (const { session: targetSession, pending } of toDispatch) {
+      executeMoveTaskToProject(targetSession, pending.placement, pending.destinationName);
+    }
+  }, [pendingRunningMoves, placementOwnerId, state.snapshot.sessions]);
   const renderSessionSplitPane = (sessionId: string): JSX.Element | null => {
     if (activeSession?.id === sessionId) return renderActiveSessionPane(false);
     const paneKey = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId
@@ -2779,6 +2889,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         onOpenSessionWindow={openTaskWindow}
         movingSessionProjectIds={movingSessionProjectIds}
         onMoveSessionProject={moveTaskToProject}
+        onCopyToAnotherNode={controller.taskCopy ? (session) => {
+          if (taskCopySourceSupported(session, state.snapshot)) {
+            setTaskCopyRequest({ owner: controller.taskCopy!.owner, session });
+          }
+        } : undefined}
+        onOpenProjectSettings={(projectId) => controller.navigate({ kind: "projects", projectId })}
         onSearchMessages={(query, semanticMode, filters, signal) => collectNavigationMessageMatches(controller, query, { scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal })}
         onSearchRemoteMessages={(query, semanticMode, filters, signal, projects) => controller.searchRemoteSessionMessages(query, {
           scope: { kind: "owner" }, filters, pageSize: 100, semanticMode, signal, ...(projects === undefined ? {} : { projects })
@@ -3120,6 +3236,37 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         onClose={() => setTaskCopyRequest(undefined)}
         openTask={controller.openMachineSession}
       />}
+      {pendingRunningMoves.size > 0 && <div className="running-move-banners" role="status" aria-live="polite">
+        {[...pendingRunningMoves.values()].map((pending) => (
+          <div key={pending.sessionId} className="running-move-banner">
+            <span>{t(pending.mode === "stopNow" ? "session.moveRunningStopping" : "session.moveRunningWaiting", {
+              name: pending.sessionName,
+              destination: pending.destinationName
+            })}</span>
+            <Button tone="ghost" onClick={() => setPendingRunningMoves((current) => {
+              const next = new Map(current);
+              next.delete(pending.sessionId);
+              return next;
+            })}>{t("session.moveRunningCancel")}</Button>
+          </div>
+        ))}
+      </div>}
+      <Modal
+        open={runningMoveDialog !== undefined}
+        title={t("session.moveRunningTitle")}
+        description={runningMoveDialog === undefined ? undefined : t(
+          runningMoveDialog.teamSessionIds.length > 0 ? "session.moveRunningTeamBody" : "session.moveRunningBody",
+          { name: runningMoveDialog.session.name, destination: runningMoveDialog.destinationName }
+        )}
+        size="small"
+        onClose={() => setRunningMoveDialog(undefined)}
+      >
+        <div className="modal__actions">
+          <Button onClick={() => setRunningMoveDialog(undefined)}>{t("common.cancel")}</Button>
+          <Button onClick={() => confirmRunningTaskMove("afterTurn")}>{t("session.moveRunningAfterTurn")}</Button>
+          <Button tone="primary" onClick={() => confirmRunningTaskMove("stopNow")}>{t("session.moveRunningStopNow")}</Button>
+        </div>
+      </Modal>
       {!auxiliaryApplicationWindow && <TaskSharingInvitationDialog controller={controller} t={t} />}
       {portableImportTargets.length > 0 && <PortableSessionDropTarget
         label={t("portable.importEntryBody")}

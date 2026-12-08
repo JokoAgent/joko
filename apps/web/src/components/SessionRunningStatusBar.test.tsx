@@ -77,6 +77,43 @@ describe("session running status bar", () => {
   });
 });
 
+describe("session running status background popover", () => {
+  it("opens the background commands popover with individual stop and inspect actions", () => {
+    const onCancel = vi.fn();
+    const onInspect = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    act(() => root.render(
+      <SessionRunningStatusBar
+        session={runningSession()}
+        items={[]}
+        backgroundTaskIds={["task-1"]}
+        backgroundTaskHistory={[{ id: "task-1", sessionId: "session-1", state: "running", title: "npm run dev", detail: "watching files", createdAt: 1, updatedAt: 2 }]}
+        canStopBackgroundTasks
+        backgroundStopping={false}
+        t={t}
+        onStopBackgroundTasks={vi.fn()}
+        onCancelBackgroundTask={onCancel}
+        onOpenBackgroundTasks={onInspect}
+      />
+    ));
+    const toggle = host.querySelector<HTMLButtonElement>(".session-running-status__bg-toggle")!;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    const popover = host.querySelector(".session-running-status__bg-popover")!;
+    expect(popover).not.toBeNull();
+    expect(popover.textContent).toContain("npm run dev");
+    const stopBtn = popover.querySelector<HTMLButtonElement>(".session-running-status__bg-item button")!;
+    act(() => stopBtn.click());
+    expect(onCancel).toHaveBeenCalledWith("task-1");
+    const inspectBtn = [...popover.querySelectorAll<HTMLButtonElement>(".session-running-status__bg-footer button")]
+      .find((btn) => btn.textContent?.includes("runningStatus.inspectBackground"))!;
+    act(() => inspectBtn.click());
+    expect(onInspect).toHaveBeenCalledTimes(1);
+  });
+});
+
 function mount(input: Partial<Parameters<typeof node>[0]> = {}): { readonly host: HTMLDivElement; readonly root: Root } {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);

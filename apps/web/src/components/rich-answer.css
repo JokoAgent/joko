@@ -16,6 +16,7 @@
   font-size: var(--rich-fontSize, var(--text-18));
   font-weight: var(--rich-fontWeight, 500);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 .rich-answer-layout {
   display: flex;
@@ -32,6 +33,32 @@
 .rich-answer-row > * {
   flex: 1;
   min-width: 0;
+}
+.rich-answer-send > button {
+  margin-top: auto;
+}
+.rich-answer-send-preview {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.rich-answer-choices.rich-answer-row > * {
+  flex: 1 1 min(220px, 100%);
+}
+.rich-answer .rich-answer-button {
+  height: auto;
+  min-height: 32px;
+  min-width: 0;
+  max-width: 100%;
+  flex-shrink: 1;
+  padding-block: 6px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.rich-answer-choice-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .rich-answer-grid {
   display: grid;
@@ -51,6 +78,7 @@
   color: var(--text-soft);
   font-size: var(--text-12);
   font-weight: 400;
+  overflow-wrap: anywhere;
 }
 .rich-answer-stat {
   border-top: 1px solid var(--line);
@@ -87,6 +115,8 @@
   background: var(--surface);
   color: var(--text);
   min-height: 36px;
+  min-width: 0;
+  max-width: 100%;
 }
 .rich-answer-select:focus-visible,
 .rich-answer-check input:focus-visible {

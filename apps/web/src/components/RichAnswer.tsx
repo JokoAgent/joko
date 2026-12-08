@@ -15,9 +15,11 @@ import {
 import {
   Fragment,
   cloneElement,
+  createContext,
   createElement,
   isValidElement,
   type ReactElement,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -91,19 +93,35 @@ const memory = new RichInteractionMemory({
 });
 const submissions = new RichSubmissionController(memory);
 
+const SendChoiceGroup = createContext(false);
+
+function ChoiceLabel({ text }: { readonly text: string }) {
+  // Break long identifiers at camelCase/PascalCase boundaries before splitting mid-word.
+  const words = text.split(/(?<=[a-z0-9])(?=[A-Z])/);
+  return <span className="rich-answer-choice-label">{words.map((word, index) => (
+    <Fragment key={index}>{index > 0 && <wbr />}{word}</Fragment>
+  ))}</span>;
+}
+
 function RichSendAction({ node, text, receiptKey, ready, locale, onSend }: {
   readonly node: RichNode; readonly text?: string; readonly receiptKey: string; readonly ready: boolean;
   readonly locale: string; readonly onSend?: (text: string, receiptKey: string) => Promise<boolean>;
 }) {
+  const choice = useContext(SendChoiceGroup);
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !onSend || !text || status === 'sending' || status === 'sent';
   const language = locale === 'en-XA' ? locale : locale.startsWith('zh') ? 'zh-CN' : 'en';
-  return <div className="rich-answer-layout rich-answer-stack">
-    {text && <p className="rich-answer-caption" style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
-    <Button type="button" tone="ghost" disabled={disabled} onClick={() => {
+  const label = richString(node, 'label', richString(node, 'text')) || translate(language, 'richAnswer.send');
+  const buttonText = status === 'sending'
+    ? translate(language, 'richAnswer.sending')
+    : status === 'sent'
+      ? translate(language, 'richAnswer.sent')
+      : label;
+  return <div className={`rich-answer-layout rich-answer-stack rich-answer-send${choice ? ' rich-answer-send--choice' : ''}`}>
+    {text && <p className="rich-answer-caption rich-answer-send-preview" style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
+    <Button type="button" tone="ghost" className="rich-answer-button" disabled={disabled} onClick={() => {
       if (!disabled) void submissions.submit(receiptKey, text, value => onSend(value, receiptKey));
-    }}>{status === 'sending' ? translate(language, 'richAnswer.sending') : status === 'sent' ? translate(language, 'richAnswer.sent')
-      : richString(node, 'label', richString(node, 'text')) || translate(language, 'richAnswer.send')}</Button>
+    }}>{choice ? <ChoiceLabel text={buttonText} /> : buttonText}</Button>
     {status === 'failed' && <p className="rich-answer-caption" role="alert">{translate(language, 'richAnswer.sendUnconfirmed')}</p>}
   </div>;
 }
@@ -244,11 +262,17 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
       case 'stack':
       case 'row':
       case 'grid':
-      case 'group':
-        return (
+      case 'group': {
+        const isChoiceGroup = (node.kind === 'row' || node.kind === 'grid')
+          && node.children.length > 0
+          && node.children.every((childId) => {
+            const child = doc.nodes.get(childId);
+            return child?.kind === 'button' && child.props.send !== undefined;
+          });
+        const container = (
           <div
             data-rich-node={id}
-            className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}`}
+            className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}${isChoiceGroup ? ' rich-answer-choices' : ''}`}
             style={
               {
                 '--rich-mobile-columns': richNumber(node, 'mobileColumns', 1),
@@ -265,6 +289,8 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
             {children}
           </div>
         );
+        return isChoiceGroup ? <SendChoiceGroup.Provider value={true}>{container}</SendChoiceGroup.Provider> : container;
+      }
       case 'stat':
         return (
           <div className="rich-answer-stat">
@@ -337,7 +363,7 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
         if (node.props.send !== undefined) return <RichSendAction node={node} text={richSendText(node, values)}
           receiptKey={`${stateKey}:sent:${id}`} ready={complete && !doc.issues} locale={locale} onSend={onSend} />;
         return (
-          <Button type="button" tone="ghost" onClick={() => apply(node)}>
+          <Button type="button" tone="ghost" className="rich-answer-button" onClick={() => apply(node)}>
             {label || richString(node, 'text')}
           </Button>
         );
@@ -355,7 +381,7 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
           >
             {children}
             {label && (
-              <Button type="submit" >
+              <Button type="submit" className="rich-answer-button">
                 {label}
               </Button>
             )}
@@ -387,6 +413,7 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
                   role="tab"
                   aria-selected={selected === child}
                   tone="ghost"
+                  className="rich-answer-button"
                   onClick={() => change(bind, child)}
                 >
                   {richString(doc.nodes.get(child)!, 'label', child)}

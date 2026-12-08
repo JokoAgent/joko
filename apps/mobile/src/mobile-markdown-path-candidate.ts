@@ -27,6 +27,8 @@ const BARE_FILE_REF_RE = /^[^\s:<>()[\]{}"'`]+?\.[a-z0-9]{1,10}$/i;
 const HAS_EXT_RE = /\.[a-z0-9]{1,10}(\?.*)?$/i;
 const POSITIVE_LINE_NUMBER_RE = /^[1-9]\d{0,6}$/;
 const LINE_RANGE_SUFFIX_RE = /^([1-9]\d{0,6})-([1-9]\d{0,6})$/;
+const LINE_ANCHOR_SUFFIX_RE =
+  /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/;
 
 export interface ChatPathLineSuffix {
   href: string;
@@ -34,12 +36,32 @@ export interface ChatPathLineSuffix {
   column?: number;
 }
 
-/** 拆 `path:line[:column]` / `path:start-end` 后缀(与桌面 splitLocalLineSuffix 同语义)。 */
-export function splitChatPathLineSuffix(raw: string): ChatPathLineSuffix {
+/** 拆 `path:line[:column]` / `path:start-end` / `path#Lstart[Ccol][-L?end[Ccol]]` 后缀。 */
+export function splitChatPathLineSuffix(raw: string, allowFragment = true): ChatPathLineSuffix {
   const href = raw.trim();
   if (!href) return { href };
   if (URL_SCHEME_RE.test(href) && !href.toLowerCase().startsWith('file://')) {
     return { href };
+  }
+
+  const anchor = allowFragment ? LINE_ANCHOR_SUFFIX_RE.exec(href) : null;
+  if (anchor && anchor.index > 0) {
+    const line = Number(anchor[1]);
+    const column = anchor[2] !== undefined ? Number(anchor[2]) : undefined;
+    const endLine = anchor[3] !== undefined ? Number(anchor[3]) : undefined;
+    const endColumn = anchor[4] !== undefined ? Number(anchor[4]) : undefined;
+    if (
+      endLine !== undefined &&
+      (endLine < line ||
+        (endLine === line && column !== undefined && endColumn !== undefined && endColumn < column))
+    ) {
+      return { href };
+    }
+    return {
+      href: href.slice(0, anchor.index),
+      line,
+      ...(column !== undefined ? { column } : {}),
+    };
   }
 
   const lastColon = href.lastIndexOf(':');
@@ -271,7 +293,13 @@ export function resolveChatAbsPath(href: string, workdir: string): string {
     } catch {
       p = href.slice(7);
     }
-    if (/^\/[A-Za-z]:[\\/]/.test(p)) p = p.slice(1);
+    const isWinWorkdir = WIN_ABS_RE.test(workdir) || workdir.includes('\\');
+    if (isWinWorkdir) {
+      const extraSlashes = /^\/+([A-Za-z]:(?:[\\/]|$))/.exec(p);
+      if (extraSlashes) p = p.slice(p.indexOf(extraSlashes[1]!));
+    } else if (/^\/[A-Za-z]:[\\/]/.test(p)) {
+      p = p.slice(1);
+    }
     return p;
   }
   if (href.startsWith('/')) return href;

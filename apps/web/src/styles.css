@@ -2031,6 +2031,15 @@ details[open] > summary .details-chevron { transform: rotate(180deg); }
 .session-running-status__meta button:disabled { cursor: default; opacity: .5; }
 .session-running-status__meta svg { width: 12px; height: 12px; flex: 0 0 auto; }
 .session-running-status__tokens { display: inline-flex; align-items: center; gap: 3px; }
+.session-running-status__bg-popover-wrap { position: relative; display: inline-flex; align-items: center; }
+.session-running-status__bg-popover { position: absolute; z-index: 40; bottom: calc(100% + 6px); right: 0; width: min(320px, calc(100vw - 24px)); display: grid; gap: 6px; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; background: var(--surface-raised); box-shadow: var(--shadow-float); }
+.session-running-status__bg-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; max-height: 220px; overflow: auto; }
+.session-running-status__bg-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-radius: var(--radius-sm); padding: 5px 6px; background: var(--surface); }
+.session-running-status__bg-item > span { min-width: 0; display: grid; flex: 1; gap: 2px; }
+.session-running-status__bg-item strong, .session-running-status__bg-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-running-status__bg-item strong { color: var(--text); font-size: var(--text-11); font-weight: 600; }
+.session-running-status__bg-item small { color: var(--text-faint); font-size: var(--text-10); }
+.session-running-status__bg-footer { display: flex; align-items: center; justify-content: flex-end; gap: 6px; border-top: 1px solid var(--line); padding-top: 6px; }
 .session-running-status__tokens svg { width: 13px; height: 13px; }
 .session-running-status__error { grid-column: 1 / -1; overflow: hidden; color: var(--red); font-size: var(--text-10); text-overflow: ellipsis; white-space: nowrap; }
 @keyframes running-status-shimmer { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
@@ -2919,6 +2928,9 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .schedule-row-menu > div button:focus-visible { background: var(--surface-hover); }
 .schedule-row-menu > div button:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -2px; }.schedule-row-menu > div svg { width: 13px; height: 13px; }.schedule-row-menu > div hr { width: 100%; height: 1px; border: 0; margin: 2px 0; background: var(--line); }
 .schedule-project-notice { position: fixed; z-index: 10100; top: 20px; left: 50%; max-width: min(512px, calc(100vw - 24px)); display: inline-flex; align-items: center; gap: 8px; transform: translateX(-50%); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 10px 16px; background: var(--surface-raised); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--text-12); font-weight: 500; }.schedule-project-notice > svg { width: 16px; height: 16px; flex: 0 0 auto; color: var(--green); }.schedule-project-notice.is-warning > svg { color: var(--amber); }.schedule-project-remove-actions { flex-wrap: wrap; }
+.running-move-banners { position: fixed; z-index: 10090; bottom: 18px; right: 18px; display: grid; gap: 8px; max-width: min(440px, calc(100vw - 24px)); }
+.running-move-banner { display: flex; align-items: center; gap: 10px; border: 1px solid var(--line-strong); border-radius: var(--radius); padding: 9px 12px; background: var(--surface-raised); box-shadow: var(--shadow-float); color: var(--text); font-size: var(--text-11); }
+.running-move-banner > span { min-width: 0; flex: 1; }
 .schedule-master__resize { width: 5px; position: absolute; z-index: 10; inset: 0 -3px 0 auto; cursor: col-resize; touch-action: none; }.schedule-master__resize::after { width: 1px; position: absolute; inset: 0 2px; content: ""; background: transparent; }@media (any-hover: hover) { .schedule-master__resize:hover::after { background: var(--accent-edge); } }
 .schedule-master__resize:focus-visible::after { background: var(--accent-edge); }.schedule-master__resize:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -2px; }
 .schedule-detail { min-width: 0; min-height: 0; max-width: 1020px; display: flex; flex: 1; flex-direction: column; overflow: auto; padding: 24px clamp(20px, 3vw, 38px) 42px; }.schedule-detail--empty { max-width: none; align-items: center; justify-content: center; }.schedule-detail--empty .empty-state { margin: auto; }

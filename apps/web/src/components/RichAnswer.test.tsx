@@ -82,3 +82,16 @@ it("disables sends without a host and when the document contains invalid operati
   expect(host.querySelector('button')?.disabled).toBe(true);
   expect(send).not.toHaveBeenCalled();
 });
+
+it("applies rich-answer-button wrapping and choice-group word breaks to long send choice rows", async () => {
+  const source = line(1, { op: "create", id: "choices", kind: "row", props: {} })
+    + line(2, { op: "create", id: "opt1", kind: "button", parent: "choices", props: { label: "EnableStrictValidationPipelineMode", send: "Option 1" } })
+    + line(3, { op: "create", id: "opt2", kind: "button", parent: "choices", props: { label: "KeepDefaultCompatibility", send: "Option 2" } });
+  const send = vi.fn(async () => true);
+  await act(async () => root.render(<RichAnswer source={source} complete stateKey="send/choices" locale="en" renderMarkdown={text => text} onSend={send} />));
+  const row = host.querySelector('[data-rich-node="choices"]');
+  expect(row?.classList.contains("rich-answer-choices")).toBe(true);
+  const buttons = host.querySelectorAll("button.rich-answer-button");
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0]?.querySelectorAll("wbr").length).toBeGreaterThan(0);
+});

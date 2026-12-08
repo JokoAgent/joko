@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
-import { Activity, ArrowDown, Check, Layers, Sparkles, Square } from "lucide-react";
-import type { SessionView, TimelineItemView } from "../model.js";
+import { Activity, ArrowDown, Check, ChevronDown, Layers, Sparkles, Square } from "lucide-react";
+import type { BackgroundTaskHistoryView, SessionView, TimelineItemView } from "../model.js";
+import { projectBackgroundTaskGroups } from "./background-task-panel.js";
 import { formatCompactUsageTokens } from "./message-usage.js";
 import { activeRunUsageSummary, formatRunningElapsed, latestRunningActivityLabel, resolveRunningUsageMeta } from "./running-status.js";
 import type { Translator } from "./types.js";
@@ -14,22 +15,28 @@ export function SessionRunningStatusBar({
   session,
   items,
   backgroundTaskIds,
+  backgroundTaskHistory,
   canStopBackgroundTasks,
   backgroundStopping,
   backgroundStopError,
   suppressed = false,
   t,
-  onStopBackgroundTasks
+  onStopBackgroundTasks,
+  onCancelBackgroundTask,
+  onOpenBackgroundTasks
 }: {
   readonly session: SessionView;
   readonly items: readonly TimelineItemView[];
   readonly backgroundTaskIds: readonly string[];
+  readonly backgroundTaskHistory?: readonly BackgroundTaskHistoryView[];
   readonly canStopBackgroundTasks: boolean;
   readonly backgroundStopping: boolean;
   readonly backgroundStopError?: string;
   readonly suppressed?: boolean;
   readonly t: Translator;
   readonly onStopBackgroundTasks: () => void;
+  readonly onCancelBackgroundTask?: (taskId: string) => void;
+  readonly onOpenBackgroundTasks?: () => void;
 }): JSX.Element | null {
   const foregroundRunning = ["running", "waiting", "retrying"].includes(session.state) && session.activeRunId !== undefined;
   const backgroundMode = !foregroundRunning && backgroundTaskIds.length > 0;
@@ -38,7 +45,40 @@ export function SessionRunningStatusBar({
   const [fading, setFading] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [shimmerCycle, setShimmerCycle] = useState(0);
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
   const reducedMotion = useReducedMotionPreference();
+  const activeBackgroundTasks = useMemo(() => {
+    if (backgroundTaskIds.length === 0) return [];
+    const projected = projectBackgroundTaskGroups(items, backgroundTaskHistory ?? []).running;
+    const byId = new Map(projected.map((task) => [task.id, task] as const));
+    return backgroundTaskIds.map((id) => byId.get(id) ?? { id, title: id, detail: undefined });
+  }, [backgroundTaskHistory, backgroundTaskIds, items]);
+  useEffect(() => {
+    if (backgroundTaskIds.length === 0) setPopoverOpen(false);
+  }, [backgroundTaskIds.length]);
+  useEffect(() => {
+    if (!popoverOpen) return;
+    const ownerDocument = popoverRef.current?.ownerDocument ?? document;
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target;
+      if (target instanceof Node && popoverRef.current?.contains(target)) return;
+      setPopoverOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPopoverOpen(false);
+      }
+    };
+    ownerDocument.addEventListener("pointerdown", onPointerDown, true);
+    ownerDocument.addEventListener("keydown", onKeyDown);
+    return () => {
+      ownerDocument.removeEventListener("pointerdown", onPointerDown, true);
+      ownerDocument.removeEventListener("keydown", onKeyDown);
+    };
+  }, [popoverOpen]);
   const lastRunIdRef = useRef<string | undefined>(session.activeRunId);
   const lastStartedAtRef = useRef<number | undefined>(activeRunStartedAt(session));
   const shimmerPlayingRef = useRef(false);
@@ -127,7 +167,55 @@ export function SessionRunningStatusBar({
       <span>{status}</span>
     </div>
     <div className="session-running-status__meta">
-      {backgroundMode ? canStopBackgroundTasks && <button type="button" disabled={backgroundStopping} title={t("runningStatus.stopAllTitle")} onClick={onStopBackgroundTasks}><Square aria-hidden="true" />{backgroundStopping ? t("runningStatus.stopping") : t("runningStatus.stopAll")}</button> : <>
+      {backgroundMode ? <>
+        {canStopBackgroundTasks && <button type="button" disabled={backgroundStopping} title={t("runningStatus.stopAllTitle")} onClick={onStopBackgroundTasks}><Square aria-hidden="true" />{backgroundStopping ? t("runningStatus.stopping") : t("runningStatus.stopAll")}</button>}
+        <div ref={popoverRef} className="session-running-status__bg-popover-wrap">
+          <button
+            type="button"
+            className="session-running-status__bg-toggle"
+            aria-expanded={popoverOpen}
+            aria-controls={popoverOpen ? popoverId : undefined}
+            aria-label={t("runningStatus.backgroundPopover", { count: backgroundTaskIds.length })}
+            onClick={() => setPopoverOpen((current) => !current)}
+          ><ChevronDown aria-hidden="true" /></button>
+          {popoverOpen && <div id={popoverId} className="session-running-status__bg-popover" role="region" aria-label={t("runningStatus.backgroundPopover", { count: backgroundTaskIds.length })}>
+            <ul className="session-running-status__bg-list">
+              {activeBackgroundTasks.map((task) => (
+                <li key={task.id} className="session-running-status__bg-item">
+                  <span><strong>{task.title}</strong>{task.detail !== undefined && <small>{task.detail}</small>}</span>
+                  {canStopBackgroundTasks && onCancelBackgroundTask !== undefined && <button type="button" disabled={backgroundStopping} onClick={() => onCancelBackgroundTask(task.id)}><Square aria-hidden="true" />{t("common.stop")}</button>}
+                </li>
+              ))}
+            </ul>
+            {onOpenBackgroundTasks !== undefined && <div className="session-running-status__bg-footer">
+              <button type="button" onClick={() => { setPopoverOpen(false); onOpenBackgroundTasks(); }}>{t("runningStatus.inspectBackground")}</button>
+            </div>}
+          </div>}
+        </div>
+      </> : <>
+        {backgroundTaskIds.length > 0 && <div ref={popoverRef} className="session-running-status__bg-popover-wrap">
+          <button
+            type="button"
+            className="session-running-status__bg-toggle"
+            aria-expanded={popoverOpen}
+            aria-controls={popoverOpen ? popoverId : undefined}
+            onClick={() => setPopoverOpen((current) => !current)}
+          ><Activity aria-hidden="true" /><span>{backgroundTaskIds.length}</span><ChevronDown aria-hidden="true" /></button>
+          {popoverOpen && <div id={popoverId} className="session-running-status__bg-popover" role="region" aria-label={t("runningStatus.backgroundPopover", { count: backgroundTaskIds.length })}>
+            <ul className="session-running-status__bg-list">
+              {activeBackgroundTasks.map((task) => (
+                <li key={task.id} className="session-running-status__bg-item">
+                  <span><strong>{task.title}</strong>{task.detail !== undefined && <small>{task.detail}</small>}</span>
+                  {canStopBackgroundTasks && onCancelBackgroundTask !== undefined && <button type="button" disabled={backgroundStopping} onClick={() => onCancelBackgroundTask(task.id)}><Square aria-hidden="true" />{t("common.stop")}</button>}
+                </li>
+              ))}
+            </ul>
+            <div className="session-running-status__bg-footer">
+              {canStopBackgroundTasks && <button type="button" disabled={backgroundStopping} onClick={onStopBackgroundTasks}><Square aria-hidden="true" />{backgroundStopping ? t("runningStatus.stopping") : t("runningStatus.stopAll")}</button>}
+              {onOpenBackgroundTasks !== undefined && <button type="button" onClick={() => { setPopoverOpen(false); onOpenBackgroundTasks(); }}>{t("runningStatus.inspectBackground")}</button>}
+            </div>
+          </div>}
+        </div>}
         {lastStartedAtRef.current !== undefined && <span>{formatRunningElapsed(elapsed)}</span>}
         {usageMeta.kind !== "none" && <span aria-hidden="true">·</span>}
         {usageMeta.kind === "rate" ? <span title={tokenText}>{t("runningStatus.rate", { rate: usageMeta.rate })}</span> : usageMeta.kind === "tokens" ? <span className="session-running-status__tokens" title={tokenText}><ArrowDown aria-hidden="true" />{tokenText}</span> : null}

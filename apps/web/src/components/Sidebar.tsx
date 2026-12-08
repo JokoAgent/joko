@@ -349,6 +349,8 @@ export interface SidebarProps {
   readonly onOpenSessionWindow?: (session: SessionView) => void;
   readonly movingSessionProjectIds?: ReadonlySet<string>;
   readonly onMoveSessionProject?: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: (session: SessionView) => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly onSearchMessages: (
     query: string,
     semanticMode: "keyword" | "hybrid",
@@ -2899,7 +2901,9 @@ function sessionCallbacks(
     selectedSessionIds,
     projectMenuTargets: props.snapshot.targets.filter((target) => !target.archived && target.remoteWorkspace === undefined),
     movingSessionProjectIds: props.movingSessionProjectIds ?? EMPTY_SESSION_ID_SET,
-    onMoveSessionProject: props.onMoveSessionProject ?? (() => undefined)
+    onMoveSessionProject: props.onMoveSessionProject ?? (() => undefined),
+    onCopyToAnotherNode: props.onCopyToAnotherNode,
+    onOpenProjectSettings: props.onOpenProjectSettings
   };
 }
 
@@ -2927,6 +2931,8 @@ interface SessionSectionCallbacks {
   readonly projectMenuTargets: readonly TargetView[];
   readonly movingSessionProjectIds: ReadonlySet<string>;
   readonly onMoveSessionProject: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: (session: SessionView) => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
 }
 
 interface SessionSelectionModifiers {
@@ -4556,7 +4562,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
+function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
   const indicator = sidebarSessionIndicatorState(session, priorityContext);
@@ -4895,6 +4901,8 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         projectMenuTargets={projectMenuTargets}
         moving={movingSessionProjectIds.has(session.id)}
         onMoveSessionProject={onMoveSessionProject}
+        onCopyToAnotherNode={onCopyToAnotherNode}
+        onOpenProjectSettings={onOpenProjectSettings}
         contextMenuRequest={contextMenuRequest}
         onContextMenuRequestHandled={() => setContextMenuRequest(undefined)}
       />
@@ -4916,7 +4924,7 @@ interface SessionMenuContextRequest {
   readonly sequence: number;
 }
 
-function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, contextMenuRequest, onContextMenuRequestHandled }: {
+function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
   readonly session: SessionView;
   readonly t: Translator;
   readonly onStartRename: () => void;
@@ -4935,6 +4943,8 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
   readonly projectMenuTargets: readonly TargetView[];
   readonly moving: boolean;
   readonly onMoveSessionProject: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: (session: SessionView) => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly contextMenuRequest?: SessionMenuContextRequest;
   readonly onContextMenuRequestHandled: () => void;
 }): JSX.Element {
@@ -5219,6 +5229,10 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
         {onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
           <Clock aria-hidden="true" />{t(taskSnoozeDeadline(session.snooze) > Date.now() ? "inbox.wake" : "inbox.snooze")}
         </button>}
+        {!session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>
+          <button type="button" role="menuitem" onClick={() => { close(false); onOpenProjectSettings(session.projectId!); }}><Settings aria-hidden="true" />{t("session.projectSettings")}</button>
+          <div className="menu-separator" role="separator" />
+        </>}
         <button type="button" role="menuitem" onClick={() => run(onArchive)}>{session.archived ? t("session.unarchive") : t("session.archive")}</button>
         <button type="button" role="menuitem" className="danger-text" onClick={() => run(onDelete)}>{t("session.delete")}</button>
       </div>
@@ -5251,6 +5265,10 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
           aria-current={session.projectId === undefined ? "true" : undefined}
           onClick={() => move({ kind: "dialogue" })}
         ><MessageSquare aria-hidden="true" /><span>{t("session.moveToDialogue")}</span>{session.projectId === undefined && <Check aria-hidden="true" />}</button>
+        {onCopyToAnotherNode !== undefined && <>
+          <div className="menu-separator" role="separator" />
+          <button type="button" role="menuitem" onClick={() => run(onCopyToAnotherNode)}><Copy aria-hidden="true" /><span>{t("session.moveToAnotherNode")}</span></button>
+        </>}
       </div>}
     </>, ownerDocument.body)}
   </div>;

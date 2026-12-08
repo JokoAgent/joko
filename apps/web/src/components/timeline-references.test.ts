@@ -99,4 +99,14 @@ describe("timeline references", () => {
     }
     expect(resolveSentWorkspaceMention({ ...mentions[0], directory: true, lineRange: { startLine: 1, endLine: 1 } } as Extract<TimelineInputMentionView, { kind: "workspace" }>, "task", "w")).toBeUndefined();
   });
+
+  it("parses #L line, column, and range anchors while rejecting reversed ranges", () => {
+    expect(resolveTimelineReference("src/app.ts#L12C5", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts", line: 12, column: 5 });
+    expect(resolveTimelineReference("src/app.ts#L12:5", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts", line: 12, column: 5 });
+    expect(resolveTimelineReference("src/app.ts#L12-L20", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts", line: 12 });
+    expect(resolveTimelineReference("src/app.ts#L12-20", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts", line: 12 });
+    expect(resolveTimelineReference("src/app.ts#L12C5-L20C10", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts", line: 12, column: 5 });
+    expect(resolveTimelineReference("src/app.ts#L20-L12", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts#L20-L12" });
+    expect(resolveTimelineReference("src/app.ts#L12C10-L12C5", "task")).toMatchObject({ kind: "workspace", path: "src/app.ts#L12C10-L12C5" });
+  });
 });

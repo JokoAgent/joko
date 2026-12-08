@@ -397,3 +397,15 @@
 }
 .workspace-file-body--unsupported strong { font-size: var(--text-16); font-weight: 600; }
 .workspace-file-body--unsupported p { margin: 0; color: var(--text-faint); font-size: var(--text-13); }
+
+.workspace-markdown-outline { position: absolute; z-index: 20; top: 10px; right: 14px; }
+.workspace-markdown-outline__toggle { width: 28px; height: 28px; min-height: 28px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-soft); box-shadow: var(--shadow-float); }
+.workspace-markdown-outline__panel { position: absolute; top: 34px; right: 0; width: min(260px, calc(100vw - 32px)); max-height: min(420px, 60vh); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-raised); box-shadow: var(--shadow-float); overflow: hidden; }
+.workspace-markdown-outline__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 6px 8px 6px 10px; font-size: var(--text-11); color: var(--text-soft); }
+.workspace-markdown-outline__header > .icon-button { width: 24px; height: 24px; min-height: 24px; border: 0; background: transparent; }
+.workspace-markdown-outline__list { margin: 0; padding: 6px; list-style: none; overflow: auto; display: grid; gap: 2px; }
+.workspace-markdown-outline__list button { width: 100%; border: 0; border-radius: var(--radius-sm); padding: 5px 8px; background: transparent; color: var(--text-soft); font: inherit; font-size: var(--text-11); text-align: left; cursor: pointer; display: flex; }
+@media (any-hover: hover) { .workspace-markdown-outline__list button:hover { background: var(--surface-hover); color: var(--text); } }
+.workspace-markdown-outline__list button.is-active { background: var(--surface-hover); color: var(--text); font-weight: 600; }
+.workspace-markdown-outline__list button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-outline-toggle="true"] .cm-editor .cm-content { padding-top: 44px; }

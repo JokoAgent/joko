@@ -190,6 +190,8 @@ export function safeExternalUrl(value: string | undefined): string | undefined {
   }
 }
 
+const LINE_ANCHOR_SUFFIX_RE = /#L([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?(?:-L?([1-9]\d{0,6})(?:[C:]([1-9]\d{0,6}))?)?$/u;
+
 function normalizeWorkspaceReference(value: string): { readonly path: string; readonly directory: boolean; readonly line?: number; readonly column?: number } | undefined {
   if (value === "" || value.startsWith("#")) return undefined;
   if (/^[A-Za-z][A-Za-z\d+.-]*:/u.test(value) && !/^[^/\\:]+\.[A-Za-z\d_-]+:[1-9]\d*(?::[1-9]\d*)?$/u.test(value)) return undefined;
@@ -199,17 +201,35 @@ function normalizeWorkspaceReference(value: string): { readonly path: string; re
   } catch {
     return undefined;
   }
-  const anchor = /#L([1-9]\d*)$/u.exec(decoded);
-  if (anchor !== null) decoded = decoded.slice(0, anchor.index);
-  const lineSuffix = anchor === null ? /:([1-9]\d*)(?::([1-9]\d*))?$/u.exec(decoded) : null;
+  const anchor = LINE_ANCHOR_SUFFIX_RE.exec(decoded);
+  let anchorLine: number | undefined;
+  let anchorColumn: number | undefined;
+  if (anchor !== null && anchor.index > 0) {
+    const startLine = Number(anchor[1]);
+    const startColumn = anchor[2] === undefined ? undefined : Number(anchor[2]);
+    const endLine = anchor[3] === undefined ? undefined : Number(anchor[3]);
+    const endColumn = anchor[4] === undefined ? undefined : Number(anchor[4]);
+    const reversedRange = endLine !== undefined && (
+      endLine < startLine
+      || (endLine === startLine && startColumn !== undefined && endColumn !== undefined && endColumn < startColumn)
+    );
+    if (!reversedRange) {
+      decoded = decoded.slice(0, anchor.index);
+      anchorLine = startLine;
+      anchorColumn = startColumn;
+    }
+  }
+  // anchor handled above
+  const lineSuffix = anchorLine === undefined ? /:([1-9]\d*)(?::([1-9]\d*))?$/u.exec(decoded) : null;
   if (lineSuffix !== null) decoded = decoded.slice(0, lineSuffix.index);
   const directory = /\/$/u.test(decoded);
   const candidate = decoded.replace(/^\.\//u, "").replace(/\/$/u, "");
   try {
     const path = canonicalWorkspaceRelativePath(candidate);
-    const rawLine = anchor?.[1] ?? lineSuffix?.[1];
-    const line = rawLine === undefined ? undefined : Number(rawLine);
-    const column = lineSuffix?.[2] === undefined ? undefined : Number(lineSuffix[2]);
+    const rawLine = anchorLine ?? (lineSuffix?.[1] === undefined ? undefined : Number(lineSuffix[1]));
+    const line = rawLine;
+    // line already numeric
+    const column = anchorColumn ?? (lineSuffix?.[2] === undefined ? undefined : Number(lineSuffix[2]));
     if ((line !== undefined && !Number.isSafeInteger(line)) || (column !== undefined && !Number.isSafeInteger(column))) return undefined;
     return {
       path,

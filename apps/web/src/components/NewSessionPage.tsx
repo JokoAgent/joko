@@ -2795,6 +2795,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     return true;
   };
 
+  const draftSelectionHydrating = (!hydrated || hydratedProfileScope !== profileScope) && requestedSelection === undefined;
+  const draftModelHydrating = (!hydrated || hydratedProfileScope !== profileScope) && initialModel === undefined;
+
   return <main ref={pageRef} className="new-task-page" onPasteCapture={() => setPrewarmInputIntent(true)} onDropCapture={() => setPrewarmInputIntent(true)}>
     <header className="new-task-page__header">
       {!navigationOpen && <IconButton label={t("a11y.openNavigation")} onClick={onOpenNavigation}><Menu aria-hidden="true" /></IconButton>}
@@ -2811,8 +2814,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             <option value="" disabled>{t("contacts.organizeChooseBackend")}</option>
             {eligibleDialogueBackends.map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
           </SelectControl>
-        </div> : <NewTaskProjectPicker value={selectionKey}
-          selectedName={selected?.name ?? (selection?.kind === "dialogue" ? `${t("newTask.dialogue")} · ${backend?.name ?? ""}` : t("session.noProjects"))}
+        </div> : <NewTaskProjectPicker value={draftSelectionHydrating ? "" : selectionKey}
+          selectedName={draftSelectionHydrating ? t("common.loading") : (selected?.name ?? (selection?.kind === "dialogue" ? `${t("newTask.dialogue")} · ${backend?.name ?? ""}` : t("session.noProjects")))}
           projects={projectPickerOptions} dialogues={dialoguePickerOptions} recent={recentOptions}
           ownerKey={`${profileScope}\u0000${snapshot.generation}`}
           requestId={hydrated && hydratedProfileScope === profileScope ? openPickerRequestId : undefined}
@@ -3190,16 +3193,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   favoriteSettings={snapshot.settings.modelFavorites}
                   providerOrder={snapshot.settings.providerOrder?.keys}
                   onMutateFavorite={controller.updateModelFavorites}
-                  value={modelSelection === undefined ? undefined : {
+                  value={draftModelHydrating || modelSelection === undefined ? undefined : {
                     ...modelSelection,
                     ...(effort.length === 0 ? {} : { effort }),
                     fastMode
                   }}
                   allowDefault
-                  defaultLabel={t("settings.backendNativeDefault")}
-                  seedDefault={pickerDefaultSelection}
-                  disabled={submitting}
-                  disabledReason={submitting ? t("common.working") : undefined}
+                  defaultLabel={draftModelHydrating ? t("common.loading") : t("settings.backendNativeDefault")}
+                  seedDefault={draftModelHydrating ? undefined : pickerDefaultSelection}
+                  disabled={submitting || draftModelHydrating}
+                  disabledReason={submitting ? t("common.working") : draftModelHydrating ? t("common.loading") : undefined}
                   useMorphPopover
                   onSelectionFocus={() => richEditorRef.current?.focus("end")}
                   effortEnabled
