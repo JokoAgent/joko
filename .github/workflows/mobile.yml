@@ -142,7 +142,7 @@ jobs:
           src/composer-draft-store.test.ts src/interaction-draft-store.test.ts
           src/MobileAutomationsScreen.test.tsx src/MobileTaskSharingScreen.test.tsx src/MobilePartnerNetworkScreen.test.tsx src/MobileSharedConnectionScreen.test.tsx
           src/MobileImageLightbox.test.tsx src/MobileSettingsScreen.test.tsx src/mobile-release-artifact.test.mjs
-          src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts
+          src/native-remote-desktop-presentation-boundary.test.mjs src/shortcuts/shortcuts.test.ts src/mobile-wallpaper.test.ts src/watch-voice/watch-voice.test.ts
 
       - name: Verify saved connection removal and rich-answer task ownership
         run: >-
@@ -168,10 +168,11 @@ jobs:
       - name: Audit actual Hermes module and selected resource delivery
         run: node apps/mobile/scripts/check-http-connect-export.mjs
 
-      - name: Verify the CarPlay and Shortcuts configurations preserve phone scenes and app groups
+      - name: Verify the CarPlay, Shortcuts and Watch configurations preserve phone scenes and app groups
         run: |
           node --test apps/mobile/scripts/partner-carplay-config.test.cjs
           node --test apps/mobile/scripts/shortcuts-config.test.cjs
+          node --test apps/mobile/scripts/watch-voice-config.test.cjs
 
       - name: Check only the selected native CONNECT assets and bindings
         if: inputs.sdk_runtime == 'http-connect-native'
@@ -533,6 +534,9 @@ jobs:
             apps/mobile/modules/joko-carplay/ios/JokoCarPlayCredentialAccess.swift \
             apps/mobile/scripts/fixtures/partner-credential-access.swift -o "$RUNNER_TEMP/partner-credential-access"
           "$RUNNER_TEMP/partner-credential-access"
+
+      - name: Verify Apple Watch binary codec and session state machine in Swift
+        run: swift test --package-path apps/mobile/modules/joko-watch-voice
 
       - name: Check the exact phone OAuth callback receiver and cancellation
         run: |

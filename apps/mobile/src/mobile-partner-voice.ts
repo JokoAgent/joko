@@ -50,6 +50,7 @@ export interface MobilePartnerVoiceState {
 const empty: MobilePartnerVoiceState = { phase: "idle", models: [], history: [], muted: false, playbackActive: false };
 interface VoiceOwner {
   port: MobilePartnerVoiceTransport; partner: VoicePartner; abort: AbortController; car: boolean;
+  audio: PartnerAudio;
   callId: string; startId: string; preferenceRevision: bigint; started: boolean; prompted?: boolean; sentStart?: boolean;
   discardInput?: () => void;
   playbackUntil?: number;
@@ -93,7 +94,7 @@ export class MobilePartnerVoice {
   async prepare(port: MobilePartnerVoiceTransport, partner: VoicePartner, car = false) {
     if (this.active) throw new Error("A Partner call is already active.");
     this.#owner?.abort.abort();
-    const owner: VoiceOwner = { port, partner, abort: new AbortController(), car, callId: port.newId(),
+    const owner: VoiceOwner = { port, partner, abort: new AbortController(), car, audio: this.audio, callId: port.newId(),
       startId: port.newId(), started: false, preferenceRevision: 0n };
     this.#owner = owner; this.#set({ ...empty, phase: "connecting", partner });
     try {
@@ -134,21 +135,22 @@ export class MobilePartnerVoice {
       || call.sessionGeneration !== entry.sessionGeneration) throw new Error("The original call record is unavailable.");
     this.#set({ ...this.#state, historyDetail: call });
   }
-  async start(car?: boolean) {
+  async start(car?: boolean, audioOverride?: PartnerAudio) {
     const owner = this.#owner, selection = this.#state.selection;
     if (!owner || owner.started || !selection || this.#state.phase !== "ready") throw new Error("Choose a realtime model on the phone.");
     owner.started = true;
     if (car !== undefined) owner.car = car;
+    if (audioOverride !== undefined) owner.audio = audioOverride;
     this.#set({ ...this.#state, phase: "connecting", historyDetail: undefined });
     try {
-      if (!await this.audio.permission(owner.car, owner.abort.signal, () => { owner.prompted = true; })) throw new Error("Microphone permission is required.");
+      if (!await owner.audio.permission(owner.car, owner.abort.signal, () => { owner.prompted = true; })) throw new Error("Microphone permission is required.");
       if (owner.prompted) await owner.port.waitForForeground?.(owner.abort.signal);
       this.#current(owner);
       owner.sentStart = true;
       const state = await this.#command(owner, Action.START, { operationId: owner.startId,
         selection: { $typeName: "joko.v1.DesktopSpeechSelection", ...selection } });
       this.#current(owner);
-      await this.audio.start(owner.callId, owner.car, this.#uplink(owner),
+      await owner.audio.start(owner.callId, owner.car, this.#uplink(owner),
         () => this.#fail(owner, new Error("Partner audio was interrupted.")), owner.port.profileId, owner.abort.signal,
         notice => { if (this.#owner === owner && this.#state.speakerNotice !== notice) this.#set({ ...this.#state, speakerNotice: notice }); });
       this.#current(owner);
@@ -203,7 +205,7 @@ export class MobilePartnerVoice {
       this.#current(owner);
       if (result.pcm.length) {
         const playbackEpoch = owner.playbackEpoch;
-        const playback = await this.audio.play(result.pcm, result.realtimePlayback);
+        const playback = await owner.audio.play(result.pcm, result.realtimePlayback);
         if (owner.playbackEpoch === playbackEpoch) {
           if (playback === "dropped") owner.playbackUntil = undefined;
           else {
@@ -253,14 +255,14 @@ export class MobilePartnerVoice {
     const owner = this.#owner; if (!owner?.started) return;
     const muted = !this.#state.muted;
     owner.discardInput?.();
-    await this.audio.mute(muted); this.#current(owner); this.#set({ ...this.#state, muted });
+    await owner.audio.mute(muted); this.#current(owner); this.#set({ ...this.#state, muted });
   }
   async interrupt(through?: number) {
     const owner = this.#owner; if (!owner?.started) return;
     owner.playbackEpoch = (owner.playbackEpoch ?? 0) + 1;
     owner.playbackUntil = undefined;
     if (this.#state.playbackActive) this.#set({ ...this.#state, playbackActive: false, phase: this.#state.phase === "speaking" ? "listening" : this.#state.phase });
-    const played = await this.audio.interrupt(); this.#current(owner);
+    const played = await owner.audio.interrupt(); this.#current(owner);
     await this.#command(owner, Action.INTERRUPT, { ...(played ? { realtimePlayback: { $typeName: "joko.v1.DesktopRealtimePlaybackPosition", ...played } } : {}),
       interruptThroughResponse: through });
   }
@@ -274,7 +276,7 @@ export class MobilePartnerVoice {
     if (!owner?.started) return;
     if (this.awaitingPermission) return;
     if (!phoneActive && !carConnected || owner.car && !carConnected) { await this.end(); return; }
-    await this.audio.background(carConnected);
+    await owner.audio.background(carConnected);
   }
   #fail(owner: VoiceOwner, error: unknown) {
     if (this.#owner !== owner) return;
@@ -290,7 +292,7 @@ export class MobilePartnerVoice {
     if (!owner.sentStart) return;
     const end = create(ControlDesktopVoiceConversationRequestSchema, { action: Action.END, sessionId: owner.partner.sessionId,
       sessionGeneration: owner.partner.generation, callId: owner.callId, operationId: owner.startId });
-    await Promise.allSettled([this.audio.stop(owner.callId), Promise.resolve().then(() => owner.port.control(owner.partner, end))]);
+    await Promise.allSettled([owner.audio.stop(owner.callId), Promise.resolve().then(() => owner.port.control(owner.partner, end))]);
   }
   clear() { void this.end(); this.#set(empty); }
 }

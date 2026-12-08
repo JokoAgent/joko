@@ -12,6 +12,8 @@ import { MobilePartnerVoice, type MobilePartnerVoiceTransport } from "./mobile-p
 import { mobilePartnerVoiceCopy } from "./mobile-partner-voice-copy";
 import { mobilePlainStorage } from "./storage";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
+import { mobileWatchVoice } from "./watch-voice/native";
+import { MobilePartnerWatch } from "./watch-voice/watch-partner-bridge";
 
 const Context = createContext<{ open(id: string): void; active: boolean } | undefined>(undefined);
 export const useMobilePartnerVoice = () => useContext(Context);
@@ -28,8 +30,9 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
   const [voiceName, setVoiceName] = useState("");
   const request = useRef<AbortController | undefined>(undefined), port = useRef<MobilePartnerVoiceTransport | undefined>(undefined);
   const car = useRef<MobilePartnerCarPlay | undefined>(undefined), scope = useId();
+  const watch = useRef<MobilePartnerWatch | undefined>(undefined);
   const labels = mobilePartnerVoiceCopy(locale), title = state.partner?.name ?? labels.title;
-  const connected = useCallback(() => Boolean(car.current?.connected), []);
+  const connected = useCallback(() => Boolean(car.current?.connected || watch.current?.connected), []);
   const close = () => { setVisible(false); setError(""); };
   useEffect(() => { setVoiceName(state.selection?.voice ?? ""); }, [state.selection]);
   useEffect(() => {
@@ -42,6 +45,19 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
       });
     car.current = bridge;
     if (bridge) void bridge.mount().catch(() => {});
+    const watchBinding = mobileWatchVoice();
+    const watchBridge = watchBinding && new MobilePartnerWatch(
+      watchBinding,
+      voice,
+      () => client.partnerVoiceTransport?.(connected),
+      () => AppState.currentState === "active",
+      {
+        read: key => mobilePlainStorage.getItem("joko.mobile.watch.partner.v1." + encodeURIComponent(key)),
+        save: (key, partner) => mobilePlainStorage.setItem("joko.mobile.watch.partner.v1." + encodeURIComponent(key), partner)
+      }
+    );
+    watch.current = watchBridge ?? undefined;
+    if (watchBridge) void watchBridge.mount().catch(() => {});
     let lastScope = "";
     const release = client.subscribe(() => {
       try { if (voice.awaitingPermission) port.current?.assertPaired?.(); else port.current?.assertCurrent(); voice.assertAuthority(); }
@@ -50,7 +66,10 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
       }
       const owner = client.partnerVoiceTransport?.(connected)?.ownerKey;
       const nextScope = JSON.stringify([owner, client.state.activeProfileId, client.state.automaticProfileId, client.state.status]);
-      if (nextScope !== lastScope && bridge?.connected) void bridge.refresh();
+      if (nextScope !== lastScope) {
+        if (bridge?.connected) void bridge.refresh();
+        if (watchBridge) void watchBridge.refresh();
+      }
       lastScope = nextScope;
     });
     const lifecycle = AppState.addEventListener("change", value => {
@@ -59,6 +78,7 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
     });
     return () => {
       lifecycle.remove(); release(); bridge?.dispose(); car.current = undefined;
+      watchBridge?.dispose(); watch.current = undefined;
       request.current?.abort(); port.current = undefined; voice.clear(); setVisible(false); setError(""); setWorking(false);
     };
   }, [client, connected, enabled, scope, voice]);

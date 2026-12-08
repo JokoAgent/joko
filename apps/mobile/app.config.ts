@@ -33,11 +33,15 @@ export default function mobileExpoConfig({ config }: ConfigContext): ExpoConfig 
   const googleServicesFile = process.env[JOKO_ANDROID_GOOGLE_SERVICES_FILE_ENV]?.trim() || config.android?.googleServicesFile;
   const name = config.name ?? "Joko";
   const slug = config.slug ?? "joko";
+  const optionalPlugins: NonNullable<ExpoConfig["plugins"]> = [
+    ...(process.env.JOKO_MOBILE_CARPLAY === "1" ? [["./plugins/with-carplay.cjs", { enabled: true }] as [string, { enabled: boolean }]] : []),
+    ...(process.env.JOKO_MOBILE_WATCH === "1" ? [["./plugins/with-watch-voice.cjs", { enabled: true }] as [string, { enabled: boolean }]] : []),
+  ];
   return {
     ...config,
     name,
     slug,
-    ...(process.env.JOKO_MOBILE_CARPLAY === "1" ? { plugins: [...(config.plugins ?? []), ["./plugins/with-carplay.cjs", { enabled: true }]] as ExpoConfig["plugins"] } : {}),
+    ...(optionalPlugins.length > 0 ? { plugins: [...(config.plugins ?? []), ...optionalPlugins] as ExpoConfig["plugins"] } : {}),
     android: {
       ...config.android,
       ...(googleServicesFile === undefined ? {} : { googleServicesFile }),
