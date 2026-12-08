@@ -6268,8 +6268,9 @@ export class SessionHost {
       || event.payload.type === "tool_start"
       || event.payload.type === "tool_update"
       || event.payload.type === "tool_result"
-      || event.payload.type === "user_shell_start"
-      || event.payload.type === "user_shell_result"
+      || event.payload.type === "artifact"
+      || event.payload.type === "background_task"
+      || event.payload.type === "subagent_run"
     );
   }
 
