@@ -125,6 +125,7 @@ import { readVoiceInputPreferences } from "../voice-input-preferences.js";
 import { SettingsSearchBox } from "./SettingsSearchBox.js";
 import { HelpAssistant } from "./HelpAssistant.js";
 import { WorktreeRecycleSettings } from "./WorktreeRecycleSettings.js";
+import { StorageCompositionBar } from "./StorageCompositionBar.js";
 import { PersonalDevelopmentSettings } from "./PersonalDevelopmentSettings.js";
 import { buildSettingsSearchDocuments, settingsSearchEntryFromHash, settingsSearchHash, type SettingsSearchEntry } from "./settings-search.js";
 import { useSettingsSearchTarget } from "./use-settings-search-target.js";
@@ -2224,6 +2225,7 @@ function TaskHistoryMaintenanceForConnection({ controller, t }: TaskHistoryMaint
           />
         </div>
       </div>
+      <p className="storage-scan-notice">{t("settings.taskHistoryScanNotice")}</p>
       {cleanup?.outcome === "completed" && <div className="artifact-storage-report is-healthy task-history-result" role="status">
         <strong>{t("settings.taskHistoryComplete")}</strong>
         <span>{t("settings.taskHistoryCompleteSummary", {
@@ -2504,12 +2506,30 @@ function ArtifactStorageMaintenance({ controller, snapshot, t, storageKey }: Art
               bytes: formatArtifactBytes(stats.totalBytes),
               references: stats.referenceCount
             })}</span></div>
-        <Pill tone={supported ? "success" : "neutral"}>{supported ? t("common.available") : t("common.unavailable")}</Pill>
+        <div className="artifact-storage-header-actions">
+          <IconButton label={t("common.refresh")} disabled={busy === "stats" || cleanup?.status === "running"} onClick={() => { void loadStats(); }}>
+            <RefreshCw aria-hidden="true" />
+          </IconButton>
+          <Pill tone={supported ? "success" : "neutral"}>{supported ? t("common.available") : t("common.unavailable")}</Pill>
+        </div>
       </div>
-      {stats !== undefined && <div className="artifact-storage-metrics">
-        <span><strong>{formatArtifactBytes(stats.cacheBytes)}</strong>{t("settings.artifactStorageCache")}</span>
-        <span><strong>{formatArtifactBytes(stats.temporaryBytes)}</strong>{t("settings.artifactStorageTemporary")}</span>
-      </div>}
+      {stats !== undefined && (() => {
+        const retainedBytes = Math.max(0, stats.totalBytes - stats.cacheBytes);
+        const compositionTotal = retainedBytes + stats.cacheBytes + stats.temporaryBytes;
+        return <div className="artifact-storage-metrics">
+          <StorageCompositionBar
+            ariaLabel={t("settings.artifactStorageUsage")}
+            emptyLabel={t("settings.artifactStorageCompositionEmpty")}
+            totalBytes={compositionTotal}
+            formattedTotal={formatArtifactBytes(compositionTotal)}
+            segments={[
+              { id: "retained", label: t("settings.artifactStorageRetained"), bytes: retainedBytes, formattedBytes: formatArtifactBytes(retainedBytes), tone: "retained" },
+              { id: "cache", label: t("settings.artifactStorageCache"), bytes: stats.cacheBytes, formattedBytes: formatArtifactBytes(stats.cacheBytes), tone: "cache" },
+              { id: "temporary", label: t("settings.artifactStorageTemporary"), bytes: stats.temporaryBytes, formattedBytes: formatArtifactBytes(stats.temporaryBytes), tone: "temporary" }
+            ]}
+          />
+        </div>;
+      })()}
       {reconcile !== undefined && <div className={cx("artifact-storage-report", reconcile.healthy ? "is-healthy" : "has-issues")} role="status">
         <strong>{reconcile.healthy ? t("settings.artifactStorageHealthy") : t("settings.artifactStorageIssues")}</strong>
         {!reconcile.healthy && <span>{t("settings.artifactStorageIssueSummary", {

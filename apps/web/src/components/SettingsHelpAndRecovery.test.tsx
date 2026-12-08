@@ -249,6 +249,8 @@ describe("Settings help and local worktree recovery", () => {
     const control = vi.fn().mockResolvedValueOnce(kept).mockRejectedValueOnce(new Error("stale")); controller.controlWorktreeRecycle = control;
     const element = () => <WorktreeRecycleSettings controller={controller} t={t} />;
     const view = await mount(element());
+    expect(view.host.querySelector(".worktree-recycle-list")).toBeNull();
+    await click(view.host, "Show details");
     await click(view.host, "Keep worktree");
     expect(control.mock.calls[0]!.slice(0, 2)).toEqual([{ id: "lease", generation: "generation-1" }, "keep"]);
     expect(button(view.host, "Keep worktree").disabled).toBe(true);
@@ -261,6 +263,22 @@ describe("Settings help and local worktree recovery", () => {
     await act(async () => old.resolve([row]));
     expect(view.host.textContent).not.toContain("D:/private/tree");
     expect(view.host.textContent).toContain("No worktrees");
+  });
+
+  it("filters passive in-use waits from actionable worktree counts and retries all actionable items", async () => {
+    const controller = fixture();
+    const passive: WorktreeRecycleRecordView = { id: "lease-passive", generation: "g1", sessionId: "s-active", displayName: "Active Task", pathDisplay: "D:/trees/active", state: "waiting", reason: "inUse", failures: 0, nextAttemptAt: 0 };
+    const failed: WorktreeRecycleRecordView = { id: "lease-failed", generation: "g2", sessionId: "s-failed", displayName: "Failed Task", pathDisplay: "D:/trees/failed", state: "paused", reason: "failed", failures: 2, nextAttemptAt: 0 };
+    const kept: WorktreeRecycleRecordView = { id: "lease-kept", generation: "g3", sessionId: "s-kept", displayName: "Kept Task", pathDisplay: "D:/trees/kept", state: "kept", reason: "kept", failures: 0, nextAttemptAt: 0 };
+    controller.listWorktreeRecycleStatus = vi.fn(async () => [passive, failed, kept]);
+    const control = vi.fn(async () => undefined);
+    controller.controlWorktreeRecycle = control;
+    const view = await mount(<WorktreeRecycleSettings controller={controller} t={t} />);
+    expect(view.host.textContent).toContain("2 pending");
+    expect(view.host.textContent).toContain("1 additional worktree(s) are still in use.");
+    await click(view.host, "Retry all");
+    expect(control).toHaveBeenCalledTimes(1);
+    expect(control.mock.calls[0]!.slice(0, 2)).toEqual([{ id: "lease-failed", generation: "g2" }, "retry"]);
   });
 });
 
