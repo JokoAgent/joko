@@ -296,15 +296,61 @@ export async function isWorktreeCompletelyClean(
   path: string,
   control: WorktreeOperationControl
 ): Promise<boolean> {
+  if (!(await isWorktreeCleanIgnoringIgnored(path, control))) return false;
+  const ignoredAndUntracked = await runGit(["clean", "-ndx"], path, control);
+  return ignoredAndUntracked.stdout.trim() === "";
+}
+
+export async function isWorktreeCleanIgnoringIgnored(
+  path: string,
+  control: WorktreeOperationControl
+): Promise<boolean> {
   if (await hasUnsafeTrackedIndexFlags(path, control)) return false;
   const status = await runGit(
-    ["status", "--porcelain=v1", "--untracked-files=all"],
+    ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     path,
     control
   );
-  if (status.stdout.trim() !== "") return false;
-  const ignoredAndUntracked = await runGit(["clean", "-ndx"], path, control);
-  return ignoredAndUntracked.stdout.trim() === "" && !(await hasGitOperation(path, control));
+  return status.stdout.length === 0 && !(await hasGitOperation(path, control));
+}
+
+export async function wouldOverwriteIgnoredFiles(
+  worktreePath: string,
+  archivedHead: string,
+  targetCommit: string,
+  control: WorktreeOperationControl
+): Promise<boolean> {
+  const ignoredOutput = await runGit(
+    ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+    worktreePath,
+    control
+  );
+  const normalize = (file: string): string => {
+    let end = file.length;
+    while (end > 0 && file.charCodeAt(end - 1) === 47) end -= 1;
+    return file.slice(0, end).normalize("NFC").toLowerCase();
+  };
+  const ignored = new Set(ignoredOutput.stdout.split("\0").filter(Boolean).map(normalize));
+  if (ignored.size === 0) return false;
+  const changedOutput = await runGit(
+    ["-c", "diff.external=", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", archivedHead, targetCommit, "--"],
+    worktreePath,
+    control
+  );
+  const changed = new Set(changedOutput.stdout.split("\0").filter(Boolean).map(normalize));
+  const hasAncestorIn = (file: string, paths: ReadonlySet<string>): boolean => {
+    for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
+      if (paths.has(file.slice(0, end))) return true;
+    }
+    return false;
+  };
+  for (const file of ignored) {
+    if (changed.has(file) || hasAncestorIn(file, changed)) return true;
+  }
+  for (const file of changed) {
+    if (hasAncestorIn(file, ignored)) return true;
+  }
+  return false;
 }
 
 /** Git intentionally hides worktree changes behind skip-worktree and

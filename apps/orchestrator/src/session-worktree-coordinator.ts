@@ -15,6 +15,7 @@ import {
   type WorktreeCallOptions,
   type WorktreeErrorCode,
   type WorktreeLease,
+  type WorktreeMergedRefreshNotice,
   type WorktreeRecycleControl,
   type WorktreeRecycleRecord,
   type WorktreeSourceOption
@@ -32,6 +33,108 @@ import {
  * creation effect. Keeping the key here lets startup retain an otherwise
  * pre-Session lease until SessionHost can reconcile it safely. */
 export const SCHEDULED_WORKTREE_OWNER_SETTING_KEY = "scheduler.ephemeral-worktree-owner";
+export const WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY = "worktree.merged_refresh_notice.v1";
+
+export interface StoredWorktreeMergedRefreshNotice extends WorktreeMergedRefreshNotice {
+  readonly version: 1;
+  readonly leaseId: string;
+  readonly generation: number;
+  readonly queueItemId?: string;
+}
+
+export function formatWorktreeMergedRefreshNotice(notice: WorktreeMergedRefreshNotice): string {
+  return [
+    "[Task worktree started fresh]",
+    `This task's worktree at ${JSON.stringify(notice.worktreePath)} had been cleaned up. Everything on its branch ${JSON.stringify(notice.branch)} was already included in ${notice.baseLabel} and there were no uncommitted changes, so Joko recreated the worktree and moved the branch to ${notice.baseLabel} (${notice.head.slice(0, 12)}).`,
+    `Earlier work on the task branch is already in ${notice.baseLabel}; treat new work on that branch as starting from this base and check the state of any earlier pull request before pushing to it. The previous branch tip was ${notice.previousHead.slice(0, 12)} and remains in the branch reflog.`
+  ].join("\n");
+}
+
+export function readWorktreeMergedRefreshNotice(
+  store: OperationalStore,
+  sessionId: string
+): StoredWorktreeMergedRefreshNotice | undefined {
+  const value = store.findSetting("session", sessionId, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY)?.value;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record["version"] !== 1
+    || typeof record["leaseId"] !== "string" || record["leaseId"].length === 0
+    || typeof record["generation"] !== "number" || !Number.isSafeInteger(record["generation"]) || record["generation"] < 0
+    || typeof record["worktreePath"] !== "string" || record["worktreePath"].length === 0
+    || typeof record["branch"] !== "string" || record["branch"].length === 0
+    || typeof record["baseRef"] !== "string" || record["baseRef"].length === 0
+    || typeof record["baseLabel"] !== "string" || record["baseLabel"].length === 0
+    || typeof record["head"] !== "string" || record["head"].length === 0
+    || typeof record["previousHead"] !== "string" || record["previousHead"].length === 0
+    || (record["queueItemId"] !== undefined && (typeof record["queueItemId"] !== "string" || record["queueItemId"].length === 0))) {
+    return undefined;
+  }
+  return {
+    version: 1,
+    leaseId: record["leaseId"],
+    generation: record["generation"],
+    worktreePath: record["worktreePath"],
+    branch: record["branch"],
+    baseRef: record["baseRef"],
+    baseLabel: record["baseLabel"],
+    head: record["head"],
+    previousHead: record["previousHead"],
+    ...(record["queueItemId"] === undefined ? {} : { queueItemId: record["queueItemId"] })
+  };
+}
+
+export function clearWorktreeMergedRefreshNotice(store: OperationalStore, sessionId: string): void {
+  store.deleteSetting("session", sessionId, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY);
+}
+
+export function claimWorktreeMergedRefreshNotice(
+  store: OperationalStore,
+  session: StoredSession["descriptor"],
+  queueItemId: string
+): string | undefined {
+  return store.transaction((tx) => {
+    const notice = readWorktreeMergedRefreshNotice(tx, session.id);
+    if (notice === undefined) return undefined;
+    if (session.binding.generation < notice.generation
+      || session.worktree === undefined
+      || session.worktree.remote !== undefined
+      || session.worktree.state !== "active"
+      || session.worktree.leaseId !== notice.leaseId
+      || resolve(session.worktree.path) !== resolve(notice.worktreePath)) {
+      clearWorktreeMergedRefreshNotice(tx, session.id);
+      return undefined;
+    }
+    if (notice.queueItemId !== undefined && notice.queueItemId !== queueItemId) return undefined;
+    if (notice.queueItemId !== queueItemId) {
+      tx.setSetting("session", session.id, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY, {
+        ...notice,
+        queueItemId
+      });
+    }
+    return formatWorktreeMergedRefreshNotice(notice);
+  });
+}
+
+export function consumeWorktreeMergedRefreshNotice(
+  store: OperationalStore,
+  sessionId: string,
+  queueItemId: string
+): void {
+  const notice = readWorktreeMergedRefreshNotice(store, sessionId);
+  if (notice?.queueItemId !== queueItemId) return;
+  clearWorktreeMergedRefreshNotice(store, sessionId);
+}
+
+export function releaseUndispatchedWorktreeMergedRefreshNotice(
+  store: OperationalStore,
+  sessionId: string,
+  queueItemId: string
+): void {
+  const notice = readWorktreeMergedRefreshNotice(store, sessionId);
+  if (notice?.queueItemId !== queueItemId) return;
+  const { queueItemId: _released, ...remaining } = notice;
+  store.setSetting("session", sessionId, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY, remaining);
+}
 
 export type TargetWorktreeEligibility =
   | "eligible"
@@ -945,6 +1048,7 @@ export class SessionWorktreeCoordinator {
       && persistedBinding.state !== "preserved") {
       this.#store.updateSessionWorktreeState(sessionId, "preserved");
     }
+    clearWorktreeMergedRefreshNotice(this.#store, sessionId);
   }
 
   /** A deleted portable source retains its exact lease until native deletion is confirmed. */
@@ -982,6 +1086,7 @@ export class SessionWorktreeCoordinator {
     if (binding.state !== "preserved") {
       this.#store.updateSessionWorktreeState(receipt.replacedSessionId, "preserved");
     }
+    clearWorktreeMergedRefreshNotice(this.#store, receipt.replacedSessionId);
   }
 
   async archive(sessionId: string): Promise<void> {
@@ -1049,29 +1154,36 @@ export class SessionWorktreeCoordinator {
     this.#activeBindings.delete(sessionId);
     this.#workspaces.unregister(binding.workspaceId);
     if (binding.state !== "preserved") this.#store.updateSessionWorktreeState(sessionId, "preserved");
+    clearWorktreeMergedRefreshNotice(this.#store, sessionId);
   }
 
-  async restore(sessionId: string, options?: WorktreeCallOptions & { readonly startFreshWhenMerged?: boolean }): Promise<void> {
+  async restore(
+    sessionId: string,
+    options?: WorktreeCallOptions & { readonly startFreshWhenMerged?: boolean }
+  ): Promise<WorktreeMergedRefreshNotice | undefined> {
     const pending = this.#sendRestores.get(sessionId);
     if (pending !== undefined && options?.startFreshWhenMerged !== true) pending.manualRestoreRequested = true;
     if (pending !== undefined || options?.startFreshWhenMerged !== true) {
-      await this.#restore(sessionId, options);
-      return;
+      return this.#restore(sessionId, options);
     }
     const restore = { manualRestoreRequested: false };
     this.#sendRestores.set(sessionId, restore);
     try {
-      await this.#restore(sessionId, options, () => !restore.manualRestoreRequested);
+      return await this.#restore(sessionId, options, () => !restore.manualRestoreRequested);
     } finally {
       this.#sendRestores.delete(sessionId);
     }
   }
 
-  async #restore(sessionId: string, options: WorktreeCallOptions | undefined, mayRefresh?: () => boolean): Promise<void> {
+  async #restore(
+    sessionId: string,
+    options: WorktreeCallOptions | undefined,
+    mayRefresh?: () => boolean
+  ): Promise<WorktreeMergedRefreshNotice | undefined> {
     this.#requireInitialized();
     const session = this.#store.getSession(sessionId);
     const binding = session.descriptor.worktree;
-    if (binding === undefined) return;
+    if (binding === undefined) return undefined;
     const target = this.#store.getTarget(session.descriptor.targetId);
     const assertCurrent = (): void => {
       options?.assertCurrent?.();
@@ -1089,6 +1201,7 @@ export class SessionWorktreeCoordinator {
         }
       }
     };
+    let mergedRefresh: WorktreeMergedRefreshNotice | undefined;
     if (binding.remote !== undefined) {
       if (binding.remote.binding.kind !== "ssh" || !session.descriptor.archived
         || session.descriptor.deletedAt !== undefined || binding.state !== "preserved") {
@@ -1116,14 +1229,25 @@ export class SessionWorktreeCoordinator {
         await this.#service.release(sessionId, { retainForRestore: true }).catch(() => undefined);
         throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
       }
+      mergedRefresh = result.value.mergedRefresh;
     }
     try {
       assertCurrent();
       await this.#registerWorkspace(session, { ...binding, state: "active" });
       assertCurrent();
       if (binding.state !== "active") this.#store.updateSessionWorktreeState(sessionId, "active");
+      if (mergedRefresh !== undefined) {
+        this.#store.setSetting("session", sessionId, WORKTREE_MERGED_REFRESH_NOTICE_SETTING_KEY, {
+          version: 1,
+          leaseId: binding.leaseId,
+          generation: session.descriptor.binding.generation,
+          ...mergedRefresh
+        } satisfies StoredWorktreeMergedRefreshNotice);
+      }
       this.#activeBindings.set(sessionId, this.#store.getSession(sessionId).descriptor.worktree!);
+      return mergedRefresh;
     } catch (error) {
+      clearWorktreeMergedRefreshNotice(this.#store, sessionId);
       this.#workspaces.unregister(binding.workspaceId);
       if (binding.remote === undefined) {
         await this.#service.release(sessionId, { retainForRestore: true }).catch(() => undefined);

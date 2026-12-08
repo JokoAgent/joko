@@ -114,7 +114,17 @@ export interface WorktreeRemovalPreview {
   readonly dirty: boolean;
 }
 
+export interface WorktreeMergedRefreshNotice {
+  readonly worktreePath: string;
+  readonly branch: string;
+  readonly baseRef: string;
+  readonly baseLabel: string;
+  readonly head: string;
+  readonly previousHead: string;
+}
+
 export interface WorktreeAcquisition {
+  readonly mergedRefresh?: WorktreeMergedRefreshNotice;
   readonly lease: WorktreeLease;
   readonly existing: boolean;
 }

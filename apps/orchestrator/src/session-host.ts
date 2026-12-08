@@ -186,6 +186,9 @@ import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { isSilentTaskRun } from "./session-task-activity.js";
 import {
+  claimWorktreeMergedRefreshNotice,
+  consumeWorktreeMergedRefreshNotice,
+  releaseUndispatchedWorktreeMergedRefreshNotice,
   SCHEDULED_WORKTREE_OWNER_SETTING_KEY,
   type SessionWorktreeCoordinator
 } from "./session-worktree-coordinator.js";
@@ -5716,6 +5719,7 @@ export class SessionHost {
       store.cancelQueueItem({ queueItemId: item.id, traceId: `stop:${run.id}` });
       store.finishAttempt(attemptId);
       this.#runtimeHandoffs.releaseUndispatchedInjection(session.id, item.id);
+      releaseUndispatchedWorktreeMergedRefreshNotice(store, session.id, item.id);
       removeNativeDispatchRecoveryEntry(store, session.id, run.id);
     });
     preparation.cancellation.abort();
@@ -17395,6 +17399,20 @@ export class SessionHost {
               ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
               ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
           }
+          const worktreeRefreshText = !reviewReadOnly && !protectedInput
+            && !originalPrompt.text.trimStart().startsWith("/")
+            && item.body.automaticContinuation === undefined
+            && item.body.objectiveContinuation === undefined
+            && item.body.backgroundCommandContinuation !== true
+            && item.body.inputHandoffContinuation === undefined
+            ? claimWorktreeMergedRefreshNotice(this.#store, stored.descriptor, item.id)
+            : undefined;
+          if (worktreeRefreshText !== undefined) {
+            const prefix = `${worktreeRefreshText}\n\n`;
+            dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
+              ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
+              ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
+          }
           assertPromptInlineTextRanges(dispatchBody);
           await appContext?.assertCurrent();
           await this.#assertApplicationQueueCurrent(item);
@@ -17541,6 +17559,7 @@ export class SessionHost {
             });
             markNativeDispatchRecoveryAccepted(store, sessionId, item.id);
             this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
+            consumeWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (!reviewReadOnly) {
               appendAcceptedResourceUsageEvidence(store, {
                 backendId: stored.descriptor.backendId,
@@ -17650,6 +17669,7 @@ export class SessionHost {
               store.cancelQueueItem({ queueItemId: item.id, traceId: `stop:${run.descriptor.id}` });
               store.finishAttempt(attemptId!);
               this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+              releaseUndispatchedWorktreeMergedRefreshNotice(store, sessionId, item.id);
               removeNativeDispatchRecoveryEntry(store, sessionId, run.descriptor.id);
             });
             this.#providerGroups?.service.turnSettled(sessionId, false);
@@ -17708,6 +17728,7 @@ export class SessionHost {
               ...(groupRecovery ? { holdTerminalAttention: true } : {})
             });
             if (attemptId !== undefined) store.finishAttempt(attemptId, failure);
+            if (!uncertain) releaseUndispatchedWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (recoveryTrigger !== undefined) {
               store.armPendingContextRebuild({
                 sessionId,

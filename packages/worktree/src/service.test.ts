@@ -1054,6 +1054,7 @@ describe("EphemeralWorktreeService", () => {
     await writeFile(join(lease.path, "task.txt"), "archived task change\n");
     await git(lease.path, ["add", "task.txt"]);
     await git(lease.path, ["commit", "-m", "task branch change"]);
+    await git(lease.path, ["push", "-u", "origin", lease.branch]);
     const archivedHead = (await git(lease.path, ["rev-parse", "HEAD"])).trim();
     expect(unwrap(await service.release(automatic.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
 
@@ -1065,6 +1066,7 @@ describe("EphemeralWorktreeService", () => {
     const dirtyLease = unwrap(await service.acquire(dirty)).lease;
     const unmergedLease = unwrap(await service.acquire(unmerged)).lease;
     const openLease = unwrap(await service.acquire(open)).lease;
+    await git(manualLease.path, ["push", "-u", "origin", manualLease.branch]);
     await writeFile(join(dirtyLease.path, "task.txt"), "dirty task change\n");
     await writeFile(join(unmergedLease.path, "unmerged.txt"), "only on the task branch\n");
     await git(unmergedLease.path, ["add", "unmerged.txt"]);
@@ -1083,20 +1085,95 @@ describe("EphemeralWorktreeService", () => {
 
     const automaticOptions = { mayRefreshMergedArchive: () => true };
     const restored = unwrap(await service.acquire(automatic, automaticOptions));
-    expect(restored).toEqual({ lease, existing: true });
+    expect(restored).toEqual({
+      lease,
+      existing: true,
+      mergedRefresh: {
+        worktreePath: lease.path,
+        branch: lease.branch,
+        baseRef: "refs/remotes/origin/main",
+        baseLabel: "origin/main",
+        head: expectedHead,
+        previousHead: archivedHead
+      }
+    });
     expect((await git(lease.path, ["symbolic-ref", "--short", "HEAD"])).trim()).toBe(lease.branch);
     expect((await git(lease.path, ["rev-parse", "HEAD"])).trim()).toBe(expectedHead);
     expect(await readFile(join(lease.path, "remote.txt"), "utf8")).toMatch(/new default branch file/u);
+    await expect(git(lease.path, ["config", "--get", `branch.${lease.branch}.remote`])).rejects.toThrow();
 
-    unwrap(await service.acquire(manual));
-    unwrap(await service.acquire(dirty, automaticOptions));
-    unwrap(await service.acquire(unmerged, automaticOptions));
-    unwrap(await service.acquire(open, automaticOptions));
+    const manualRestored = unwrap(await service.acquire(manual));
+    expect(manualRestored.mergedRefresh).toBeUndefined();
+    expect((await git(manualLease.path, ["config", "--get", `branch.${manualLease.branch}.remote`])).trim()).toBe("origin");
+    expect(unwrap(await service.acquire(dirty, automaticOptions)).mergedRefresh).toBeUndefined();
+    expect(unwrap(await service.acquire(unmerged, automaticOptions)).mergedRefresh).toBeUndefined();
+    expect(unwrap(await service.acquire(open, automaticOptions)).mergedRefresh).toBeUndefined();
     for (const path of [manualLease.path, dirtyLease.path, openLease.path]) {
       expect((await git(path, ["rev-parse", "HEAD"])).trim()).toBe(archivedHead);
     }
     expect((await git(unmergedLease.path, ["rev-parse", "HEAD"])).trim()).toBe(unmergedHead);
     expect(await readFile(join(dirtyLease.path, "task.txt"), "utf8")).toMatch(/dirty task change/u);
+  });
+
+  test("refreshes a merged archive across non-colliding ignored files and skips exact or ancestor collisions", { timeout: 45_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    await writeFile(join(fixture.repositoryRoot, ".gitignore"), ".env.local\nbuild/\nremote.txt\n");
+    await writeFile(join(fixture.repositoryRoot, ".worktreeinclude"), ".env.local\nbuild/\n");
+    await writeFile(join(fixture.repositoryRoot, ".env.local"), "SECRET=keep\n");
+    await mkdir(join(fixture.repositoryRoot, "build"), { recursive: true });
+    await writeFile(join(fixture.repositoryRoot, "build", "cache.txt"), "cached output\n");
+    await git(fixture.repositoryRoot, ["add", ".gitignore", ".worktreeinclude"]);
+    await git(fixture.repositoryRoot, ["commit", "-m", "configure ignored include files"]);
+    const remote = join(fixture.root, "remote.git");
+    await git(fixture.root, ["init", "--bare", "--initial-branch=main", remote]);
+    await git(fixture.repositoryRoot, ["remote", "add", "origin", remote]);
+    await git(fixture.repositoryRoot, ["push", "origin", "main"]);
+
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    unwrap(await service.initialize());
+
+    const safeReq = { sessionId: "ignored-non-colliding", cwd: fixture.repositoryRoot };
+    const safeLease = unwrap(await service.acquire(safeReq)).lease;
+    await writeFile(join(safeLease.path, "feature.txt"), "feature work\n");
+    await git(safeLease.path, ["add", "feature.txt"]);
+    await git(safeLease.path, ["commit", "-m", "feature commit"]);
+    const archivedHead = (await git(safeLease.path, ["rev-parse", "HEAD"])).trim();
+    expect(unwrap(await service.release(safeReq.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+
+    const collideReq = { sessionId: "ignored-colliding", cwd: fixture.repositoryRoot, sourceRef: archivedHead };
+    const collideLease = unwrap(await service.acquire(collideReq)).lease;
+    expect(unwrap(await service.release(collideReq.sessionId, { retainForRestore: true })).pathRemoved).toBe(true);
+
+    await git(fixture.repositoryRoot, ["cherry-pick", "--no-commit", archivedHead]);
+    await writeFile(join(fixture.repositoryRoot, "added-on-main.txt"), "from main\n");
+    await git(fixture.repositoryRoot, ["add", "added-on-main.txt"]);
+    await git(fixture.repositoryRoot, ["commit", "-m", "merge feature cleanly"]);
+    const safeMainHead = (await git(fixture.repositoryRoot, ["rev-parse", "HEAD"])).trim();
+    await git(fixture.repositoryRoot, ["push", "origin", "main"]);
+
+    const safeRestored = unwrap(await service.acquire(safeReq, { mayRefreshMergedArchive: () => true }));
+    expect(safeRestored.mergedRefresh).toMatchObject({
+      worktreePath: safeLease.path,
+      branch: safeLease.branch,
+      baseLabel: "origin/main",
+      head: safeMainHead,
+      previousHead: archivedHead
+    });
+    expect((await git(safeLease.path, ["rev-parse", "HEAD"])).trim()).toBe(safeMainHead);
+    expect((await readFile(join(safeLease.path, ".env.local"), "utf8")).replaceAll("\r\n", "\n")).toBe("SECRET=keep\n");
+    expect((await readFile(join(safeLease.path, "build", "cache.txt"), "utf8")).replaceAll("\r\n", "\n")).toBe("cached output\n");
+
+    // Force-track a file inside the ignored `build/` directory on origin/main so restoring `collideReq`
+    // (which copies `build/cache.txt` via `.worktreeinclude`) detects the ancestor collision and preserves HEAD.
+    await writeFile(join(fixture.repositoryRoot, "build", "tracked-in-main.txt"), "upstream file\n");
+    await git(fixture.repositoryRoot, ["add", "-f", "build/tracked-in-main.txt"]);
+    await git(fixture.repositoryRoot, ["commit", "-m", "track file under build"]);
+    await git(fixture.repositoryRoot, ["push", "origin", "main"]);
+
+    const collideRestored = unwrap(await service.acquire(collideReq, { mayRefreshMergedArchive: () => true }));
+    expect(collideRestored.mergedRefresh).toBeUndefined();
+    expect((await git(collideLease.path, ["rev-parse", "HEAD"])).trim()).toBe(archivedHead);
+    expect((await readFile(join(collideLease.path, "build", "cache.txt"), "utf8")).replaceAll("\r\n", "\n")).toBe("cached output\n");
   });
 
   test("recovers exact tracked, index, and untracked state from the post-reset crash boundary", { timeout: 30_000 }, async () => {

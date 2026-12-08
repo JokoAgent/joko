@@ -25,7 +25,10 @@ import { remoteBindingFromLease } from "./remote-claude-worktree-owner.js";
 import { ReviewCoordinator } from "./review-coordinator.js";
 import { DurableReviewEvidenceProvider } from "./review-evidence-provider.js";
 import { SessionHost } from "./session-host.js";
-import { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import {
+  readWorktreeMergedRefreshNotice,
+  SessionWorktreeCoordinator
+} from "./session-worktree-coordinator.js";
 import type { WorkspaceChangeSetService } from "./workspace-change-set.js";
 import { WorkspaceService, type RemoteWorkspaceDelegate, type WorkspaceRegistration } from "./workspace-service.js";
 
@@ -97,6 +100,107 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
     expect(closeNative).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ sessionId: result.reviewerSessionId,
       target: expect.objectContaining({ workspaceRoot: checkout.path }) }));
     expect(store.getSession(sourceSessionId).descriptor.worktree).toEqual(checkout);
+  });
+
+  test("delivers a one-shot fresh-start notice to the next model turn after refreshing a merged archive", { timeout: 45_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-worktree-refresh-notice-"));
+    const repositoryRoot = await createRepository(join(root, "project"));
+    const remote = join(root, "remote.git");
+    await git(root, ["init", "--bare", "--initial-branch=main", remote]);
+    await git(repositoryRoot, ["remote", "add", "origin", remote]);
+    await git(repositoryRoot, ["push", "origin", "main"]);
+    const store = new OperationalStore(join(root, "store.db"));
+    const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] });
+    const workspaces = new WorkspaceService();
+    const worktrees = new SessionWorktreeCoordinator({ store, workspaces, storageRoot: join(root, "isolated") });
+    const adapter = new TargetCaptureAdapter();
+    const host = new SessionHost(store, artifacts, [adapter], { worktrees });
+    cleanups.push(async () => {
+      await host.dispose().catch(() => undefined);
+      worktrees.dispose();
+      await workspaces.close();
+      store.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    });
+    await artifacts.initialize();
+    await worktrees.initialize();
+    await host.initialize();
+    await host.registerTarget({ id: "target", backendId: adapter.id, displayName: "Project", workspaceRoot: repositoryRoot, managed: false, trusted: true });
+    await workspaces.register({ id: "target", root: repositoryRoot, displayName: "Project", trusted: true });
+    const connection = store.createConnection({ id: "owner", name: "Owner", authKeyDigest: "digest" });
+    const sessionId = (await host.createSession({
+      operationId: "create-merged-refresh-task",
+      connection,
+      targetId: "target",
+      title: "Merged task",
+      fastMode: false,
+      permissionMode: "ask",
+      planMode: false,
+      worktree: { sourceRef: "refs/heads/main", refreshRemote: false }
+    })).value.sessionId;
+    const checkout = store.getSession(sessionId).descriptor.worktree!;
+    await writeFile(join(checkout.path, "task.txt"), "task branch work\n", "utf8");
+    await git(checkout.path, ["add", "task.txt"]);
+    await git(checkout.path, ["commit", "-m", "task branch work"]);
+    const archivedHead = (await git(checkout.path, ["rev-parse", "HEAD"])).trim();
+
+    await host.closeIfActive(sessionId);
+    await worktrees.archive(sessionId);
+    store.updateSession(sessionId, { archived: true });
+
+    await git(repositoryRoot, ["cherry-pick", "--no-commit", archivedHead]);
+    await writeFile(join(repositoryRoot, "tracked.txt"), "merged default content\n", "utf8");
+    await git(repositoryRoot, ["add", "tracked.txt"]);
+    await git(repositoryRoot, ["commit", "-m", "merge task work"]);
+    const expectedHead = (await git(repositoryRoot, ["rev-parse", "HEAD"])).trim();
+    await git(repositoryRoot, ["push", "origin", "main"]);
+
+    const notice = await worktrees.restore(sessionId, { startFreshWhenMerged: true });
+    expect(notice).toMatchObject({
+      worktreePath: checkout.path,
+      branch: checkout.branch,
+      baseRef: "refs/remotes/origin/main",
+      baseLabel: "origin/main",
+      head: expectedHead,
+      previousHead: archivedHead
+    });
+    expect(readWorktreeMergedRefreshNotice(store, sessionId)).toMatchObject({
+      head: expectedHead,
+      previousHead: archivedHead
+    });
+
+    const deliveredPrompts: string[] = [];
+    const sendNative = adapter.send.bind(adapter);
+    vi.spyOn(adapter, "send").mockImplementation(async (input, context) => {
+      deliveredPrompts.push(input.text);
+      await sendNative(input, context);
+    });
+
+    const first = host.enqueueInput({
+      operationId: "send-after-refresh-1",
+      connection,
+      sessionId,
+      prompt: { text: "Continue from latest main", images: [], files: [], mentions: [], disposition: "prompt" }
+    });
+    await eventually(() => store.getRun(first.value.runId).descriptor.state === "completed");
+    expect(deliveredPrompts).toHaveLength(1);
+    expect(deliveredPrompts[0]).toContain("[Task worktree started fresh]");
+    expect(deliveredPrompts[0]).toContain("origin/main");
+    expect(deliveredPrompts[0]).toContain(expectedHead.slice(0, 12));
+    expect(deliveredPrompts[0]).toContain(archivedHead.slice(0, 12));
+    expect(deliveredPrompts[0]).toContain("Continue from latest main");
+    expect(store.getQueueItem(first.value.queueItemId).body.text).toBe("Continue from latest main");
+    expect(readWorktreeMergedRefreshNotice(store, sessionId)).toBeUndefined();
+
+    const second = host.enqueueInput({
+      operationId: "send-after-refresh-2",
+      connection,
+      sessionId,
+      prompt: { text: "Follow-up prompt", images: [], files: [], mentions: [], disposition: "prompt" }
+    });
+    await eventually(() => store.getRun(second.value.runId).descriptor.state === "completed");
+    expect(deliveredPrompts).toHaveLength(2);
+    expect(deliveredPrompts[1]).toBe("Follow-up prompt");
   });
 
   test("adopts a removed checkout when the original archive resumes after restart", { timeout: 40_000 }, async () => {
