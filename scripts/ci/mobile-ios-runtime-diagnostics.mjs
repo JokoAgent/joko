@@ -150,12 +150,23 @@ export async function locateSimulatorApplicationProcess({ owner, phase, command,
   }
 }
 
-export async function recoverSimulatorApplicationLaunch({ locateProcess, assertCurrent, launchAgain }) {
+export async function recoverSimulatorApplicationLaunch({ locateProcess, assertCurrent, verifyBeforeRetry, launchAgain }) {
+  const findRunningProcess = async () => {
+    try { return await locateProcess(); }
+    catch (error) {
+      if (!(error instanceof MissingSimulatorApplicationProcess)) throw error;
+      return undefined;
+    }
+  };
   assertCurrent();
-  try { return await locateProcess(); }
-  catch (error) {
-    if (!(error instanceof MissingSimulatorApplicationProcess)) throw error;
-  }
+  const existing = await findRunningProcess();
+  if (existing !== undefined) return existing;
+  assertCurrent();
+  await verifyBeforeRetry();
+  assertCurrent();
+  // The original launch may finish while the simulator verifies the install.
+  const late = await findRunningProcess();
+  if (late !== undefined) return late;
   assertCurrent();
   return launchAgain();
 }
@@ -175,13 +186,13 @@ export async function locateInstalledSimulatorApplication({ owner, command, getR
   };
   const args = ["simctl", "get_app_container", owner.simulatorUdid, owner.bundleId, "app"];
   const timeoutMs = 30_000;
-  const query = label => command("xcrun", args, { timeout: timeoutMs, startupLabel: label });
+  const query = (label, timeout) => command("xcrun", args, { timeout, startupLabel: label });
   if (!Object.hasOwn(simulatorApplicationLookupLabels, phase)) throw new Error("Unknown Simulator application lookup phase.");
   const firstLabel = simulatorApplicationLookupLabels[phase];
   let empty = false;
   try {
     assertOwner();
-    const container = await query(firstLabel);
+    const container = await query(firstLabel, timeoutMs);
     assertOwner();
     empty = container === "";
     return requireSimulatorApplicationContainer(container);
@@ -196,7 +207,8 @@ export async function locateInstalledSimulatorApplication({ owner, command, getR
     // successful host reply nor a killed query establishes its installed path.
     onRetry();
     assertOwner();
-    const container = await query(`retry-${firstLabel}`);
+    const retryTimeout = phase === "before-launch-retry" ? 90_000 : timeoutMs;
+    const container = await query(`retry-${firstLabel}`, retryTimeout);
     assertOwner();
     return requireSimulatorApplicationContainer(container);
   }

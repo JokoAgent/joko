@@ -31,7 +31,7 @@ async function observePdfTask(): Promise<void> {
     { key: capabilityNames.workspaceFiles, supported: true as const }
   ] };
   let openedForSimulator = false;
-  const fixture = await OrchestratorE2eFixture.start({ profiles: [profile], serverId: "ios-workspace-pdf", webRtc: true,
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [profile], serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     createAdapter: entry => new PdfTaskAdapter(entry),
     observeIdentityTransport: (effect, status) => {
       if (openedForSimulator && process.connected) process.send?.({ kind: "simulatorIdentityTransport", effect, status });
@@ -74,8 +74,11 @@ async function observePdfTask(): Promise<void> {
         && (await manager.clients.run.getRun({ runId: runs[0]!.descriptor.id })).run?.state === RunState.SUCCEEDED;
     }, (succeeded) => succeeded, "the original PDF task's completed message");
 
+    const headerAccess = await manager.clients.collaboration.listCollaborationGoals({ sessionId, includeArchived: true });
+    if (headerAccess.access.length !== 0) throw new Error("The original PDF task must have ordinary task header access.");
     if (!process.connected) return;
     setupStep("original-task-completed");
+    setupStep("original-task-header-access-ready");
     removePairingListener = application.connections.onPairingIssued(({ code }) => {
       if (process.connected) process.send?.({ kind: "pairingCode", code });
     });

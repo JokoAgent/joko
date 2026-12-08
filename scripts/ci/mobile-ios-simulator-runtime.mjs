@@ -314,8 +314,8 @@ async function launch(metroLocation, expectedHash) {
     const launchStage = stage;
     stage = "launch timeout process identity lookup";
     const pid = await recoverSimulatorApplicationLaunch({ assertCurrent, locateProcess: () => findOwnedApplicationProcess("launch-timeout-recovery"),
-      launchAgain: async () => {
-        stage = "same application launch retry";
+      verifyBeforeRetry: async () => {
+        stage = "application identity lookup before relaunch";
         const container = await locateInstalledSimulatorApplication({ owner, command, signal: abort.signal, isCurrent,
           phase: "before-launch-retry", getReceipt: () => startupCommandReceipts.at(-1),
           onRetry: () => { stage = "retry application identity lookup before relaunch"; } });
@@ -323,7 +323,10 @@ async function launch(metroLocation, expectedHash) {
         if (installed !== owner.installedExecutable || await hashFile(installed) !== expectedHash) {
           throw new Error("The installed application changed before retrying launch.");
         }
-        assertCurrent();
+        stage = "process identity lookup before relaunch";
+      },
+      launchAgain: async () => {
+        stage = "same application launch retry";
         return verifyPid(await launchCommand("retry-launch-owned-application"));
       }
     });
@@ -490,7 +493,8 @@ function startWorkspacePdfFixture() {
   const issuedCodes = [], steps = [];
   let linkspanUpgrades = 0;
   const serverInfoResponses = [];
-  const setupSteps = new Set(["child-started", "node-started", "manager-paired", "workspace-index-ready", "original-task-completed"]);
+  const setupSteps = new Set(["child-started", "node-started", "manager-paired", "workspace-index-ready", "original-task-completed",
+    "original-task-header-access-ready"]);
   const started = Date.now();
   child.once("error", (error) => { childError = error; });
   child.once("exit", (code, signal) => { exit = { code, signal }; });

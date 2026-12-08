@@ -227,34 +227,51 @@ test("bounds the UI process retry and stops on an empty result, owner change or 
   assert.equal(launch.retries(), 1);
 });
 
-test("retries launch only after two successful reads found no owned application process", async () => {
+test("rechecks for a late application process after verifying the installation before relaunch", async () => {
   const emptyTable = "PID Status Label\n1660 0 UIKitApplication:app.joko.mobile.tests[sibling]";
-  for (const [responses, expectedPid, expectedLaunches] of [
-    [[emptyTable, emptyTable], 1661, 1], [[ownedProcessList], 1442, 0], [[{}, emptyTable], undefined, 0],
-    [[emptyTable, ownedProcessList + "\n1884 0 UIKitApplication:app.joko.mobile[other]"], undefined, 0]
+  const ambiguous = ownedProcessList + "\n1884 0 UIKitApplication:app.joko.mobile[other]";
+  for (const [responses, expectedPid, expectedVerifications, expectedLaunches] of [
+    [[emptyTable, emptyTable, emptyTable, emptyTable], 1661, 1, 1],
+    [[emptyTable, emptyTable, ownedProcessList], 1442, 1, 0],
+    [[emptyTable, emptyTable, ambiguous], undefined, 1, 0],
+    [[ownedProcessList], 1442, 0, 0],
+    [[{}, emptyTable], undefined, 0, 0],
+    [[emptyTable, ambiguous], undefined, 0, 0]
   ]) {
     const lookup = simulatorProcessLookup("launch-timeout-recovery", responses);
-    let launches = 0;
+    let verifications = 0, launches = 0;
     const recovery = recoverSimulatorApplicationLaunch({ locateProcess: () => locateSimulatorApplicationProcess(lookup.options),
-      assertCurrent: lookup.options.assertCurrent, launchAgain: async () => { launches += 1; return 1661; } });
+      assertCurrent: lookup.options.assertCurrent,
+      verifyBeforeRetry: async () => { assert.equal(lookup.calls.length, 2); verifications += 1; },
+      launchAgain: async () => { launches += 1; return 1661; } });
     if (expectedPid === undefined) await assert.rejects(recovery, /one exact application occurrence/u);
     else assert.equal(await recovery, expectedPid);
     assert.equal(lookup.calls.length, responses.length);
+    assert.equal(verifications, expectedVerifications);
     assert.equal(launches, expectedLaunches);
   }
+
+  const lookup = simulatorProcessLookup("launch-timeout-recovery", [emptyTable, emptyTable]);
+  const verificationFailure = new Error("The installed application changed.");
+  await assert.rejects(recoverSimulatorApplicationLaunch({ locateProcess: () => locateSimulatorApplicationProcess(lookup.options),
+    assertCurrent: lookup.options.assertCurrent, verifyBeforeRetry: async () => { throw verificationFailure; },
+    launchAgain: async () => assert.fail("A failed installation check must end launch recovery.") }), verificationFailure);
+  assert.equal(lookup.calls.length, 2);
 });
 
-test("uses the same bounded read after installation and before a launch retry", async () => {
+test("leaves extra time only for the last read of the installed app before relaunch", async () => {
   const error = new Error("The host query timed out.");
   const killed = { error, receipt: { result: "failed", exitCode: null, errorCode: null, signal: "SIGTERM", killed: true, elapsedMs: 30_001 } };
   const container = "/Users/runner/Devices/owned/Joko.app";
-  for (const [phase, label] of [["after-install-timeout", "locate-application-after-install-timeout"],
-    ["before-launch-retry", "locate-application-before-launch-retry"]]) {
+  for (const [phase, label, retryTimeout] of [["after-install-timeout", "locate-application-after-install-timeout", 30_000],
+    ["before-launch-retry", "locate-application-before-launch-retry", 90_000]]) {
     const lookup = containerLookup([killed, container]);
     assert.equal(await locateInstalledSimulatorApplication({ ...lookup.options, phase }), container);
     const args = ["simctl", "get_app_container", lookup.options.owner.simulatorUdid, lookup.options.owner.bundleId, "app"];
-    assert.deepEqual(lookup.calls, [label, `retry-${label}`]
-      .map(startupLabel => ({ binary: "xcrun", args, timeout: 30_000, startupLabel })));
+    assert.deepEqual(lookup.calls, [
+      { binary: "xcrun", args, timeout: 30_000, startupLabel: label },
+      { binary: "xcrun", args, timeout: retryTimeout, startupLabel: `retry-${label}` }
+    ]);
     const unresponsive = containerLookup([killed, killed]);
     await assert.rejects(locateInstalledSimulatorApplication({ ...unresponsive.options, phase }), error);
     assert.equal(unresponsive.calls.length, 2);
