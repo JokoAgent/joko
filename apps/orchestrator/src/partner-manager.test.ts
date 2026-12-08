@@ -842,12 +842,53 @@ describe("PartnerManager", () => {
     expect(fixture.operationalStore.getSession(sessionId).descriptor).toEqual({
       ...sessionBeforeLifecycle,
       archived: true,
+      deletedAt: expect.any(Number),
       providerId: "vision",
       modelId: "multimodal",
       effort: "high",
       permissionMode: "auto",
       planMode: true,
       updatedAt: expect.any(Number)
+    });
+  });
+
+  it("archives non-blank partner sessions on deletion while soft-deleting blank sessions", async () => {
+    const fixture = await createFixture();
+    const withHistory = await fixture.manager.createPartner(createInput(fixture.partnerStore, "HistoryPartner"));
+    const blank = await fixture.manager.createPartner(createInput(fixture.partnerStore, "BlankPartner"));
+    const historySessionId = withHistory.canonicalSessionId!;
+    const blankSessionId = blank.canonicalSessionId!;
+    const historySession = fixture.operationalStore.getSession(historySessionId).descriptor;
+    fixture.operationalStore.appendEvent({
+      backendId: historySession.backendId,
+      targetId: historySession.targetId,
+      sessionId: historySessionId,
+      generation: historySession.binding.generation,
+      traceId: "user-msg-1",
+      payload: { type: "user_message", text: "Hello partner" }
+    });
+
+    const deletedHistory = await fixture.manager.deletePartner({
+      requestId: "delete-history-partner",
+      partnerId: withHistory.id,
+      expectedRevision: withHistory.revision,
+      confirmName: withHistory.displayName
+    });
+    expect(deletedHistory.phase).toBe("completed");
+    const retiredHistory = fixture.operationalStore.getSession(historySessionId).descriptor;
+    expect(retiredHistory.archived).toBe(true);
+    expect(retiredHistory.deletedAt).toBeUndefined();
+
+    const deletedBlank = await fixture.manager.deletePartner({
+      requestId: "delete-blank-partner",
+      partnerId: blank.id,
+      expectedRevision: blank.revision,
+      confirmName: blank.displayName
+    });
+    expect(deletedBlank.phase).toBe("completed");
+    expect(fixture.operationalStore.getSession(blankSessionId).descriptor).toMatchObject({
+      archived: true,
+      deletedAt: expect.any(Number)
     });
   });
 

@@ -359,9 +359,6 @@ export class FeishuTransport {
       throw invalidInput("Feishu address does not belong to this connection.");
     }
     if (address.conversationKind === "channel") throw invalidInput("Feishu address has an unsupported conversation shape.");
-    if (address.conversationKind === "direct" && address.providerThreadId !== null) {
-      throw invalidInput("Feishu direct messages cannot carry a topic identity.");
-    }
     requiredFeishuIdentifier(address.providerConversationId, "conversation");
     if (address.providerThreadId !== null) requiredFeishuIdentifier(address.providerThreadId, "thread");
   }

@@ -6237,10 +6237,13 @@ export class SessionHost {
 
   /** Retains native history, artifacts and independent worktrees. The Partner
    * manifest owns recovery; no client Session lifecycle operation is created. */
-  async retirePartnerSession(sessionId: string, operationId: string): Promise<void> {
+  async retirePartnerSession(sessionId: string, operationId: string, options?: { readonly deleteIfBlank?: boolean }): Promise<void> {
     this.#assertOpen();
     if (!this.isPartnerSessionRetiring(sessionId)) throw new StoreError("Partner retirement requires a durable owner.");
-    let cleanup = this.#store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition: "archive" });
+    const existing = this.#store.findSessionLifecycleCleanup(operationId);
+    const disposition = existing?.disposition
+      ?? (options?.deleteIfBlank === true && this.#isPartnerSessionBlank(sessionId) ? "delete" : "archive");
+    let cleanup = this.#store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition });
     if (cleanup.state === "completed") return;
     try {
       if (!cleanup.closeCompleted) {
@@ -6253,6 +6256,19 @@ export class SessionHost {
       this.#store.recordSessionLifecycleCleanupFailure({ operationId, message: "Partner task shutdown is pending." });
       throw error;
     }
+  }
+
+  #isPartnerSessionBlank(sessionId: string): boolean {
+    if (this.#store.listRuns({ sessionId, limit: 1 }).length > 0) return false;
+    if (this.#store.listQueueItems({ sessionId, limit: 1 }).length > 0) return false;
+    if (this.#store.listArtifacts({ sessionId, limit: 1 }).length > 0) return false;
+    const events = this.#store.listEvents({ sessionId, limit: 200 });
+    return !events.some((event) =>
+      event.payload.type === "user_message"
+      || event.payload.type === "assistant_message"
+      || event.payload.type === "tool_call"
+      || event.payload.type === "tool_result"
+    );
   }
 
   /**

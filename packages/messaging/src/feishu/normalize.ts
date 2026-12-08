@@ -98,7 +98,7 @@ export function normalizeFeishuUpdates(
       service: options.service,
       connectionId: options.connectionId,
       providerConversationId: group ? message.chatId : message.senderOpenId,
-      providerThreadId: group ? message.threadId : null,
+      providerThreadId: message.threadId,
       group
     });
     const displayName = message.senderName || message.senderOpenId;

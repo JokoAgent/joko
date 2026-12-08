@@ -171,6 +171,28 @@ describe("feishuHistoryObservation", () => {
     });
     expect(JSON.stringify(observation)).not.toContain("private-resource-key");
   });
+
+  it("retains Feishu thread identity on direct P2P topic messages", () => {
+    const result = normalizeFeishuUpdates([
+      update(message({
+        messageId: "m-dm-topic",
+        chatType: "p2p",
+        senderOpenId: "ou_owner",
+        threadId: "omt_dm_topic",
+        text: "follow up inside DM topic"
+      }))
+    ], options({ ownerUserId: "ou_owner" }));
+    expect(result.events).toEqual([
+      expect.objectContaining({
+        messageId: "m-dm-topic",
+        address: expect.objectContaining({
+          conversationKind: "direct",
+          providerConversationId: "ou_owner",
+          providerThreadId: "omt_dm_topic"
+        })
+      })
+    ]);
+  });
 });
 
 function options(overrides: Partial<FeishuNormalizationOptions> = {}): FeishuNormalizationOptions {

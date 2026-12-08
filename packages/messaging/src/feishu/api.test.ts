@@ -228,4 +228,20 @@ describe("FeishuApi", () => {
       options: { retryable: true, effect: "unknown" }
     });
   });
+
+  it("rejects topic replies whose returned thread_id mismatches the requested topic", async () => {
+    const api = new FeishuApi({
+      appId: "cli_app",
+      appSecret: APP_SECRET,
+      service: "feishu",
+      client: {
+        im: { v1: { message: {
+          reply: vi.fn(async () => ({ code: 0, data: { message_id: "om_wrong", thread_id: "omt_other_topic", chat_id: "oc_group" } }))
+        } } }
+      } as unknown as Lark.Client
+    });
+    await expect(api.sendText(topicAddress, "topic reply", "om_anchor")).rejects.toMatchObject({
+      code: "provider_rejected"
+    });
+  });
 });

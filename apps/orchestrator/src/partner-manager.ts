@@ -1189,7 +1189,7 @@ export class PartnerManager {
           try { this.#operationalStore.getSession(sessionId); }
           catch (error) { if (error instanceof NotFoundError) continue; throw error; }
           const operationId = `partner-retirement:${createHash("sha256").update(`${deletion.requestId}\n${sessionId}`).digest("hex")}`;
-          await this.#sessionHost.retirePartnerSession(sessionId, operationId);
+          await this.#sessionHost.retirePartnerSession(sessionId, operationId, { deleteIfBlank: true });
         }
         deletion = this.#store.advancePartnerDeletion(deletion.requestId);
       }

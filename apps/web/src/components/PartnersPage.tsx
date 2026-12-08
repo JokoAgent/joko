@@ -415,11 +415,13 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
   readonly onResume: () => void;
 }): JSX.Element {
   const primary = partner.capabilities.modelChain[0];
+  const missingModel = partner.capabilities.modelChain.length === 0
+    || (partner.initializationState === "error" && partner.initializationErrorCode === "modelUnavailable");
   const statusTone = partner.initializationState === "ready" ? "success" : partner.initializationState === "error" ? "danger" : "warning";
   const working = workingOwner === undefined || !partner.activity.workingStatus ? undefined : currentPartnerWorkingStatus(partner, snapshot);
   return <article className={cx("partner-card", partner.lifecycle === "archived" && "is-archived")} data-partner-id={partner.id}
     data-preparation-target={preparationTarget ? "true" : undefined} tabIndex={preparationTarget ? -1 : undefined}>
-    <header><PartnerAvatar preset={partner.avatar} partner={partner} /><div><h2>{partner.displayName}</h2><p>{primary ? `${primary.providerId} · ${primary.modelId}` : t("partners.primaryModel")}</p></div><Pill tone={partner.lifecycle === "paused" ? "warning" : statusTone}>{partner.lifecycle === "paused" ? partnerResumeMessages(controller.state.effectiveLocale).paused : t(`partners.state.${partner.initializationState}`)}</Pill></header>
+    <header><PartnerAvatar preset={partner.avatar} partner={partner} /><div><h2>{partner.displayName}</h2><p>{primary ? `${primary.providerId} · ${primary.modelId}` : t("partners.missingModelTitle")}</p></div><Pill tone={partner.lifecycle === "paused" ? "warning" : statusTone}>{partner.lifecycle === "paused" ? partnerResumeMessages(controller.state.effectiveLocale).paused : t(`partners.state.${partner.initializationState}`)}</Pill></header>
     {working && workingOwner ? <p className="partner-card__working" role="status" aria-live="polite">
       <PartnerWorkingLabel controller={controller} partner={partner} status={working} ownerKey={workingOwner} t={t} />
     </p> : <p className="partner-card__identity">{firstIdentityLine(partner.activity.latestReplyPreview || partner.description || partner.identitySource)}</p>}
@@ -429,13 +431,14 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
       <span>{t("partners.activeDelegationCount", { count: partner.activity.activeDelegationCount })}</span>
     </div>
     <dl><div><dt>{t("partners.profileVersion")}</dt><dd>{partner.profileVersion.toString()}</dd></div><div><dt>{t("partners.modelRoutes")}</dt><dd>{partner.capabilities.modelChain.length}</dd></div><div><dt>{t("partners.settingsSource")}</dt><dd>{t(partner.usesDirectoryDefaults ? "partners.sharedDefaults" : "partners.customSettings")}</dd></div></dl>
-    {partner.initializationState === "error" && <div className="partner-card__error" role="alert"><CircleAlert aria-hidden="true" /><span><strong>{t("partners.preparationFailed")}</strong><small>{t(`partners.error.${partner.initializationErrorCode ?? "stateChanged"}`)}</small></span></div>}
+    {(partner.initializationState === "error" || partner.capabilities.modelChain.length === 0) && <div className="partner-card__error" role="alert"><CircleAlert aria-hidden="true" /><span><strong>{missingModel ? t("partners.missingModelTitle") : t("partners.preparationFailed")}</strong><small>{missingModel ? t("partners.missingModelBody") : t(`partners.error.${partner.initializationErrorCode ?? "stateChanged"}`)}</small></span></div>}
     <footer>
       {partner.lifecycle === "active" && partner.initializationState === "ready" && <Button onClick={onOpen}
         {...partnerConversationDragProps(workingOwner && partner.canonicalSessionId ? controller.state.activeProfile : undefined,
           "private", partner.id, partner.displayName, t("session.openNewWindow"))}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}
-      {partner.initializationState === "error" && <Button onClick={onRetry} disabled={pending}><RotateCcw aria-hidden="true" />{pending ? t("common.working") : t("common.retry")}</Button>}
-      <Button onClick={onEdit} disabled={preparationTarget && partner.capabilities.modelChain.length > 0}><Pencil aria-hidden="true" />{t("common.edit")}</Button>
+      {missingModel && <Button tone="primary" onClick={onEdit}><Pencil aria-hidden="true" />{t("partners.configureModel")}</Button>}
+      {partner.initializationState === "error" && !missingModel && <Button onClick={onRetry} disabled={pending}><RotateCcw aria-hidden="true" />{pending ? t("common.working") : t("common.retry")}</Button>}
+      {!missingModel && <Button onClick={onEdit} disabled={preparationTarget && partner.capabilities.modelChain.length > 0}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}
       {partner.lifecycle === "active" && partner.canonicalSessionId !== undefined && <Button onClick={onRestart} disabled={pending}><RefreshCcw aria-hidden="true" />{t("partners.restartAction")}</Button>}
       {partner.lifecycle === "paused" && <Button onClick={onResume} disabled={pending || !workingOwner}><RotateCcw aria-hidden="true" />{partnerResumeMessages(controller.state.effectiveLocale).action}</Button>}
       {partner.lifecycle !== "paused" && <Button onClick={onArchive} disabled={pending}><Archive aria-hidden="true" />{partner.lifecycle === "archived" ? t("partners.restore") : t("session.archive")}</Button>}

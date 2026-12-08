@@ -311,6 +311,14 @@ export class FeishuApi implements FeishuApiPort {
       assertBusinessSuccess(response, "message delivery");
       const messageId = response.data?.message_id;
       if (messageId === undefined || messageId === "") throw providerRejected("Feishu delivery returned no message identity.");
+      const returnedThreadId = response.data?.thread_id?.trim();
+      if (address.providerThreadId !== null && returnedThreadId && returnedThreadId !== address.providerThreadId) {
+        throw providerRejected("Feishu topic delivery landed in a different topic.");
+      }
+      const returnedChatId = response.data?.chat_id?.trim();
+      if (address.conversationKind === "group" && returnedChatId && returnedChatId !== address.providerConversationId) {
+        throw providerRejected("Feishu delivery landed in a different conversation.");
+      }
       return requiredFeishuIdentifier(messageId, "message");
     }, signal);
   }
