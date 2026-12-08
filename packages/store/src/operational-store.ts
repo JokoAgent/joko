@@ -3214,6 +3214,12 @@ export class OperationalStore {
     return targetFromRow(row);
   }
 
+  findTarget(id: string): StoredTarget | undefined {
+    this.assertOpen();
+    const row = this.database.prepare("SELECT * FROM targets WHERE id = ?").get(id) as Row | undefined;
+    return row === undefined ? undefined : targetFromRow(row);
+  }
+
   listTargets(backendId?: string): StoredTarget[] {
     this.assertOpen();
     const rows = backendId === undefined
@@ -9384,6 +9390,158 @@ export class OperationalStore {
       this.appendSessionProjectionEvent(
         updated,
         `session-project:${input.sessionId}:${updated.revision.toString(10)}`
+      );
+      return updated;
+    });
+  }
+
+  /**
+   * Returns a human-readable reason if the Session has durable state coupled to
+   * its current execution Target (active work, worktrees, schedules, review,
+   * collaboration, messaging, or pending maintenance), or undefined if safe to
+   * rebind `target_id`.
+   */
+  sessionTargetRelocationBlocker(sessionId: string): string | undefined {
+    this.assertOpen();
+    if (this.listRuns({ sessionId, activeOnly: true, limit: 1 }).length > 0) return "active_run";
+    if (this.listQueueItems({ sessionId, states: ["accepted", "dispatching", "dispatch_unknown", "backend_accepted"], limit: 1 }).length > 0) return "active_queue";
+    if (this.listInteractions({ sessionId, status: "open", limit: 1 }).length > 0) return "open_interaction";
+    if (this.hasActiveSessionBackgroundTasks(sessionId)) return "active_background_task";
+    if (this.findSessionWorktree(sessionId) !== undefined) return "session_worktree";
+    if (this.findSessionRuntimePolicy(sessionId) !== undefined) return "runtime_policy";
+    if (this.findCollaborationWorkerBySession(sessionId) !== undefined) return "collaboration_worker";
+    if (this.listCollaborationGoals({ leadSessionId: sessionId }).length > 0) return "collaboration_goal";
+    if (this.findPendingSessionLifecycleCleanup(sessionId) !== undefined) return "lifecycle_cleanup";
+    if (this.findPendingContextRebuild(sessionId) !== undefined) return "context_rebuild";
+    if (this.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) return "schedule_cleanup";
+    const bound = this.database.prepare(`
+      SELECT 'messaging' AS kind FROM messaging_conversations WHERE session_id = ? AND status = 'active'
+      UNION ALL
+      SELECT 'schedule' AS kind FROM schedules WHERE session_id = ?
+      UNION ALL
+      SELECT 'review_run' AS kind FROM review_runs WHERE source_session_id = ? AND state = 'running'
+      UNION ALL
+      SELECT 'review_lease' AS kind FROM review_source_leases WHERE source_session_id = ? AND state = 'active'
+      UNION ALL
+      SELECT 'derivation' AS kind FROM native_session_derivations WHERE source_session_id = ? AND state IN ('pending', 'recorded', 'product_adopted')
+      LIMIT 1
+    `).get(sessionId, sessionId, sessionId, sessionId, sessionId) as Row | undefined;
+    return bound === undefined ? undefined : stringValue(bound["kind"]);
+  }
+
+  /**
+   * Atomically rebinds an idle ordinary local Session's execution `target_id`
+   * and native binding to a trusted local Target on the same Backend, preserving
+   * native timeline continuity and revoking stale generation leases.
+   */
+  relocateSessionTarget(input: {
+    readonly sessionId: string;
+    readonly expectedRevision: bigint;
+    readonly expectedGeneration: number;
+    readonly targetId: string;
+    readonly projectId: string;
+    readonly binding: NativeSessionBinding;
+    readonly movedAt?: number;
+  }): StoredSession {
+    return this.write(() => {
+      const current = this.getSession(input.sessionId);
+      const descriptor = current.descriptor;
+      if (current.revision !== input.expectedRevision) {
+        throw new RevisionConflictError("Session", input.sessionId, input.expectedRevision, current.revision);
+      }
+      if (descriptor.binding.generation !== input.expectedGeneration) {
+        throw new StoreError("Session generation changed before execution directory relocation could commit.");
+      }
+      if (input.binding.generation <= descriptor.binding.generation) {
+        throw new StoreError("Relocating a Session execution directory requires a higher binding generation.");
+      }
+      if (descriptor.archived || descriptor.deletedAt !== undefined || descriptor.hidden || descriptor.remoteWorkspace !== undefined) {
+        throw new StoreError("Only active local tasks can relocate their execution directory.");
+      }
+      const blocker = this.sessionTargetRelocationBlocker(input.sessionId);
+      if (blocker !== undefined) {
+        throw new StoreError(`Task cannot relocate its execution directory while bound to ${blocker}.`);
+      }
+      if (input.targetId === descriptor.targetId) {
+        throw new StoreError("Destination execution Target matches the current Target.");
+      }
+      const destination = this.getTarget(input.targetId);
+      const destinationMeta = destination.metadata as Record<string, unknown> | undefined;
+      const destinationActive = (destinationMeta?.["state"] === undefined || destinationMeta?.["state"] === "active")
+        && destinationMeta?.["deletedAt"] === undefined;
+      if (!destinationActive || destination.descriptor.remoteWorkspace !== undefined
+        || !destination.descriptor.trusted || destination.descriptor.backendId !== descriptor.backendId) {
+        throw new StoreError("Execution directory relocation requires an active, trusted local Target on the same Backend.");
+      }
+      const movedAt = input.movedAt ?? this.now();
+      const oldFingerprint = nativeBindingFingerprint(descriptor.binding.opaqueRef);
+      const newFingerprint = nativeBindingFingerprint(input.binding.opaqueRef);
+      const nextRevision = asSqlInteger(this.requireActiveRevision());
+      const result = this.database.prepare(`
+        UPDATE product_sessions
+        SET target_id = ?, project_id = ?, native_opaque_ref = ?, native_binding_fingerprint = ?,
+            native_session_id = ?, generation = ?, task_summary = NULL, summary_source_cursor = NULL,
+            summary_updated_at = NULL, updated_at = ?, revision = ?
+        WHERE id = ? AND revision = ?
+      `).run(
+        input.targetId,
+        input.projectId,
+        input.binding.opaqueRef,
+        newFingerprint,
+        input.binding.nativeSessionId ?? null,
+        input.binding.generation,
+        movedAt,
+        nextRevision,
+        input.sessionId,
+        asSqlInteger(current.revision)
+      );
+      if (result.changes !== 1) {
+        throw new RevisionConflictError(
+          "Session",
+          input.sessionId,
+          input.expectedRevision,
+          this.getSession(input.sessionId).revision
+        );
+      }
+      this.database.prepare(`
+        UPDATE tool_leases
+        SET state = 'revoked', released_at = ?, updated_at = ?, revision = ?
+        WHERE session_id = ? AND state = 'active' AND generation <> ?
+      `).run(movedAt, movedAt, nextRevision, input.sessionId, input.binding.generation);
+      if (oldFingerprint !== newFingerprint) {
+        this.database.prepare(`
+          UPDATE native_history_event_identities
+          SET binding_fingerprint = ?
+          WHERE session_id = ? AND binding_fingerprint = ?
+        `).run(newFingerprint, input.sessionId, oldFingerprint);
+        this.database.prepare(`
+          UPDATE native_history_canonical_identities
+          SET binding_fingerprint = ?
+          WHERE session_id = ? AND binding_fingerprint = ?
+        `).run(newFingerprint, input.sessionId, oldFingerprint);
+        this.database.prepare(`
+          UPDATE native_history_current_markers
+          SET native_opaque_ref = ?, binding_fingerprint = ?
+          WHERE session_id = ? AND binding_fingerprint = ?
+        `).run(input.binding.opaqueRef, newFingerprint, input.sessionId, oldFingerprint);
+        this.database.prepare(`
+          UPDATE native_history_active_entries
+          SET binding_fingerprint = ?
+          WHERE session_id = ? AND binding_fingerprint = ?
+        `).run(newFingerprint, input.sessionId, oldFingerprint);
+        const bindingPath = `$.${NATIVE_HISTORY_BINDING_FINGERPRINT_FIELD}`;
+        this.database.prepare(`
+          UPDATE events
+          SET metadata_json = json_set(metadata_json, ?, ?)
+          WHERE session_id = ? AND metadata_json IS NOT NULL AND json_extract(metadata_json, ?) = ?
+        `).run(bindingPath, newFingerprint, input.sessionId, bindingPath, oldFingerprint);
+      }
+      this.deleteSetting("session", input.sessionId, "session_native_state_observation");
+      this.recordNativeBindingAdoption(input.sessionId, descriptor.backendId, input.binding, movedAt);
+      const updated = this.getSession(input.sessionId);
+      this.appendSessionProjectionEvent(
+        updated,
+        `session-relocate:${input.sessionId}:${updated.revision.toString(10)}`
       );
       return updated;
     });

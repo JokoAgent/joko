@@ -12897,6 +12897,196 @@ export class SessionHost {
       && readPersonalDevelopmentPurpose(this.#store, session.id) === undefined;
   }
 
+  /**
+   * True when an idle ordinary local task can rebind its execution directory
+   * (`Session.target_id`) and migrate native persistence to `destinationTargetId`.
+   */
+  canRelocateSessionTarget(
+    sessionId: string,
+    destinationTargetId: string,
+    options?: { readonly allowHeldLifecycleFence?: boolean }
+  ): boolean {
+    const stored = this.#store.findSession(sessionId);
+    if (stored === undefined) return false;
+    const session = stored.descriptor;
+    if (session.targetId === destinationTargetId) return false;
+    if (!this.isOrdinaryLocalSession(stored, false)) return false;
+    if (readProvisionalSession(this.#store, sessionId) !== undefined
+      || readPersonalDevelopmentPurpose(this.#store, sessionId) !== undefined
+      || readWorkerWorkspaceBinding(this.#store, sessionId) !== undefined
+      || this.#store.findObjective(sessionId) !== undefined
+      || (!options?.allowHeldLifecycleFence && this.#sessionLifecycleFences.has(sessionId))
+      || !this.canEnterSessionArchive(sessionId)) {
+      return false;
+    }
+    if (new TaskShareStore(this.#store).list().some(share => share.sessionId === sessionId && share.status === "active")) {
+      return false;
+    }
+    if (this.#store.sessionTargetRelocationBlocker(sessionId) !== undefined) return false;
+    const destination = this.#store.findTarget(destinationTargetId);
+    if (destination === undefined) return false;
+    const destinationMeta = destination.metadata as Record<string, unknown> | undefined;
+    const destinationActive = (destinationMeta?.["state"] === undefined || destinationMeta?.["state"] === "active")
+      && destinationMeta?.["deletedAt"] === undefined;
+    if (!destinationActive || destination.descriptor.remoteWorkspace !== undefined
+      || !destination.descriptor.trusted || destination.descriptor.backendId !== session.backendId
+      || this.#partnerTargetRetired(destinationTargetId)) {
+      return false;
+    }
+    const adapter = this.#adapters.get(session.backendId);
+    return adapter !== undefined
+      && typeof adapter.readStoredPortableNativeSession === "function"
+      && typeof adapter.importPortableNativeSession === "function";
+  }
+
+  /**
+   * Closes any live idle native handle and stages native persistence (Pi JSONL,
+   * Codex rollout, or Claude Code transcript) under the destination Target's
+   * canonical workspace before SQLite commits `relocateSessionTarget`.
+   */
+  async prepareRelocateSessionTarget(input: {
+    readonly sessionId: string;
+    readonly destinationTargetId: string;
+    readonly operationId: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{
+    readonly expectedRevision: bigint;
+    readonly expectedGeneration: number;
+    readonly targetId: string;
+    readonly binding: NativeSessionBinding;
+    rollback(): Promise<void>;
+    cleanupSource(): Promise<void>;
+  }> {
+    this.#assertOpen();
+    if (!this.canRelocateSessionTarget(input.sessionId, input.destinationTargetId, { allowHeldLifecycleFence: true })) {
+      throw new StoreError("Task is not eligible for local execution-directory relocation.");
+    }
+    const initial = this.#store.getSession(input.sessionId);
+    const sourceTargetStored = this.#store.getTarget(initial.descriptor.targetId);
+    const destTargetStored = this.#store.getTarget(input.destinationTargetId);
+    const adapter = this.#adapters.get(initial.descriptor.backendId);
+    if (adapter === undefined || adapter.readStoredPortableNativeSession === undefined || adapter.importPortableNativeSession === undefined) {
+      throw new StoreError("The task Backend does not support native session relocation.");
+    }
+    const expectedRevision = initial.revision;
+    const expectedGeneration = initial.descriptor.binding.generation;
+    const nextGeneration = expectedGeneration + 1;
+    const abortController = new AbortController();
+    const signal = input.signal ? AbortSignal.any([input.signal, abortController.signal]) : abortController.signal;
+    const assertCurrent = (): void => {
+      this.#assertOpen();
+      signal.throwIfAborted();
+      const live = this.#store.findSession(input.sessionId);
+      if (live === undefined || live.revision !== expectedRevision
+        || live.descriptor.binding.generation !== expectedGeneration
+        || live.descriptor.targetId !== sourceTargetStored.descriptor.id
+        || this.#store.sessionTargetRelocationBlocker(input.sessionId) !== undefined) {
+        throw new StoreError("Task state changed while preparing execution-directory relocation.");
+      }
+      const liveSource = this.#store.findTarget(sourceTargetStored.descriptor.id);
+      const liveDest = this.#store.findTarget(destTargetStored.descriptor.id);
+      if (liveSource === undefined || liveSource.revision !== sourceTargetStored.revision
+        || liveDest === undefined || liveDest.revision !== destTargetStored.revision
+        || !liveDest.descriptor.trusted) {
+        throw new StoreError("Project Target changed while preparing execution-directory relocation.");
+      }
+    };
+
+    await adapter.validateTarget(destTargetStored.descriptor);
+    assertCurrent();
+    await this.quiesceSessionForExplicitClose(
+      input.sessionId,
+      "The task is moving to another local project directory.",
+      assertCurrent
+    );
+    await this.#closeSessionTerminals?.(input.sessionId);
+    assertCurrent();
+
+    const portable = await adapter.readStoredPortableNativeSession({
+      target: sourceTargetStored.descriptor,
+      binding: initial.descriptor.binding,
+      assertCurrent
+    });
+    assertCurrent();
+
+    const makeTargetContext = (target: TargetDescriptor, binding: NativeSessionBinding): AdapterContext => {
+      const base = this.makeContext(
+        input.sessionId,
+        target,
+        binding.generation,
+        binding,
+        undefined,
+        undefined,
+        input.operationId
+      );
+      const { providerId, modelId } = initial.descriptor;
+      return providerId === undefined || modelId === undefined ? base : { ...base, modelSelection: { providerId, modelId } };
+    };
+
+    let newBinding: NativeSessionBinding;
+    if (portable !== undefined) {
+      const modelSelection = initial.descriptor.providerId !== undefined && initial.descriptor.modelId !== undefined
+        ? { providerId: initial.descriptor.providerId, modelId: initial.descriptor.modelId }
+        : undefined;
+      const imported = await adapter.importPortableNativeSession({
+        target: destTargetStored.descriptor,
+        bytes: portable.bytes,
+        generation: nextGeneration,
+        ...(modelSelection === undefined ? {} : { modelSelection }),
+        nativeSessionId: input.operationId
+      }, signal);
+      newBinding = {
+        opaqueRef: imported.opaqueRef,
+        generation: nextGeneration,
+        ...(imported.nativeSessionId === undefined ? {} : { nativeSessionId: imported.nativeSessionId })
+      };
+    } else {
+      const createContext = this.makeContext(
+        input.sessionId,
+        destTargetStored.descriptor,
+        nextGeneration,
+        undefined,
+        undefined,
+        undefined,
+        input.operationId
+      );
+      const created = await adapter.createSession({
+        target: destTargetStored.descriptor,
+        name: initial.descriptor.title,
+        permissionMode: initial.descriptor.permissionMode,
+        ...(initial.descriptor.providerId === undefined ? {} : { providerId: initial.descriptor.providerId }),
+        ...(initial.descriptor.modelId === undefined ? {} : { modelId: initial.descriptor.modelId }),
+        ...(initial.descriptor.effort === undefined ? {} : { effort: initial.descriptor.effort }),
+        fastMode: initial.descriptor.fastMode,
+        nativeStart: { kind: "new" },
+        assertNativeCreationCurrent: assertCurrent
+      }, createContext);
+      newBinding = {
+        opaqueRef: created.opaqueRef,
+        generation: nextGeneration,
+        ...(created.nativeSessionId === undefined ? {} : { nativeSessionId: created.nativeSessionId })
+      };
+      if (initial.descriptor.planMode) {
+        await adapter.setPlanMode(true, makeTargetContext(destTargetStored.descriptor, newBinding));
+      }
+      await adapter.closeSession(newBinding, makeTargetContext(destTargetStored.descriptor, newBinding)).catch(() => undefined);
+    }
+
+    assertCurrent();
+    return {
+      expectedRevision,
+      expectedGeneration,
+      targetId: destTargetStored.descriptor.id,
+      binding: newBinding,
+      rollback: async () => {
+        await adapter.deleteSession(newBinding, makeTargetContext(destTargetStored.descriptor, newBinding)).catch(() => undefined);
+      },
+      cleanupSource: async () => {
+        await adapter.deleteSession(initial.descriptor.binding, makeTargetContext(sourceTargetStored.descriptor, initial.descriptor.binding)).catch(() => undefined);
+      }
+    };
+  }
+
   canFollowPullRequestInTask(stored: StoredSession): boolean {
     const sessionId = stored.descriptor.id;
     return this.isOrdinarySession(stored, true)

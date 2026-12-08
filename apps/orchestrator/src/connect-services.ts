@@ -19931,63 +19931,105 @@ async function dispatchMutation(
         readonly archived: boolean;
         readonly modifiedAt: number;
       } | undefined;
-      const execution = await host.mutate({
-        operationId,
-        connection,
-        kind: payload.case,
-        body: mutation,
-        ...(catalogImport === undefined ? {} : {
-          effect: async () => {
-            validatedCatalogImport = await (host as ExtendedSessionHost).validateCatalogSessionReclassification({
-              sessionId,
-              ...(projectId === undefined ? {} : { projectId }),
-              archived: catalogImport.archived,
-              modifiedAt: catalogImport.modifiedAt,
-              snapshotToken: catalogImport.snapshotToken
-            });
-          }
-        }),
-        commit: (store) => {
-          validatePreconditions(store, mutation);
-          if (catalogImport !== undefined && validatedCatalogImport === undefined) {
-            throw new Error("Catalog reclassification completed without an authoritative presentation.");
-          }
-          const presentation = validatedCatalogImport;
-          const plan = placementPlanOrThrow({
-            store,
-            sessionId,
-            ...(projectId === undefined ? {} : { projectId })
-          });
-          const session = plan.kind === "unchanged"
-            ? store.getSession(sessionId)
-            : store.moveSessionProject({
-                sessionId: plan.sessionId,
-                expectedRevision: plan.expectedRevision,
-                ...(plan.projectId === undefined ? {} : { projectId: plan.projectId }),
-                ...(presentation === undefined ? {} : { movedAt: presentation.modifiedAt })
+      let stagedRelocation: Awaited<ReturnType<SessionHost["prepareRelocateSessionTarget"]>> | undefined;
+      const shouldRelocateTarget = catalogImport === undefined
+        && projectId !== undefined
+        && dependencies.partnerGroupRuntime?.isGroupTarget(projectId) !== true
+        && typeof host.canRelocateSessionTarget === "function"
+        && host.canRelocateSessionTarget(sessionId, projectId);
+      let committedRelocation = false;
+      try {
+        const execution = await host.mutate({
+          operationId,
+          connection,
+          kind: payload.case,
+          body: mutation,
+          ...(shouldRelocateTarget ? { sessionLifecycleFenceId: sessionId } : {}),
+          ...(catalogImport !== undefined ? {
+            effect: async () => {
+              validatedCatalogImport = await (host as ExtendedSessionHost).validateCatalogSessionReclassification({
+                sessionId,
+                ...(projectId === undefined ? {} : { projectId }),
+                archived: catalogImport.archived,
+                modifiedAt: catalogImport.modifiedAt,
+                snapshotToken: catalogImport.snapshotToken
               });
-          const presentationPatch = presentation === undefined
-            ? {}
-            : {
-                ...(session.descriptor.title === presentation.title ? {} : { title: presentation.title }),
-                ...(session.descriptor.archived === presentation.archived ? {} : { archived: presentation.archived })
-              };
-          const presentedSession = Object.keys(presentationPatch).length === 0
-            ? session
-            : store.updateSession(
-                session.descriptor.id,
-                presentationPatch,
-                session.revision,
-                presentation?.modifiedAt ?? session.descriptor.updatedAt
-              );
-          return {
-            accepted: true,
-            resultCase: "session",
-            entityId: presentedSession.descriptor.id
-          } satisfies OperationOutcome;
+            }
+          } : shouldRelocateTarget ? {
+            effect: async () => {
+              stagedRelocation = await host.prepareRelocateSessionTarget({
+                sessionId,
+                destinationTargetId: projectId!,
+                operationId
+              });
+            }
+          } : {}),
+          commit: (store) => {
+            validatePreconditions(store, mutation);
+            if (catalogImport !== undefined && validatedCatalogImport === undefined) {
+              throw new Error("Catalog reclassification completed without an authoritative presentation.");
+            }
+            const presentation = validatedCatalogImport;
+            const plan = placementPlanOrThrow({
+              store,
+              sessionId,
+              ...(projectId === undefined ? {} : { projectId })
+            });
+            const session = stagedRelocation !== undefined
+              && ((plan.kind === "ready" && plan.projectId === stagedRelocation.targetId)
+                || (plan.kind === "unchanged" && projectId === stagedRelocation.targetId))
+              ? (() => {
+                  const relocated = store.relocateSessionTarget({
+                    sessionId: sessionId,
+                    expectedRevision: stagedRelocation.expectedRevision,
+                    expectedGeneration: stagedRelocation.expectedGeneration,
+                    targetId: stagedRelocation.targetId,
+                    projectId: stagedRelocation.targetId,
+                    binding: stagedRelocation.binding
+                  });
+                  committedRelocation = true;
+                  return relocated;
+                })()
+              : plan.kind === "unchanged"
+                ? store.getSession(sessionId)
+                : store.moveSessionProject({
+                    sessionId: plan.sessionId,
+                    expectedRevision: plan.expectedRevision,
+                    ...(plan.projectId === undefined ? {} : { projectId: plan.projectId }),
+                    ...(presentation === undefined ? {} : { movedAt: presentation.modifiedAt })
+                  });
+            const presentationPatch = presentation === undefined
+              ? {}
+              : {
+                  ...(session.descriptor.title === presentation.title ? {} : { title: presentation.title }),
+                  ...(session.descriptor.archived === presentation.archived ? {} : { archived: presentation.archived })
+                };
+            const presentedSession = Object.keys(presentationPatch).length === 0
+              ? session
+              : store.updateSession(
+                  session.descriptor.id,
+                  presentationPatch,
+                  session.revision,
+                  presentation?.modifiedAt ?? session.descriptor.updatedAt
+                );
+            return {
+              accepted: true,
+              resultCase: "session",
+              entityId: presentedSession.descriptor.id
+            } satisfies OperationOutcome;
+          }
+        });
+        if (stagedRelocation !== undefined && !execution.replayed) {
+          if (committedRelocation) await stagedRelocation.cleanupSource();
+          else await stagedRelocation.rollback();
         }
-      });
-      return presented(execution);
+        return presented(execution);
+      } catch (error) {
+        if (stagedRelocation !== undefined && !committedRelocation) {
+          await stagedRelocation.rollback().catch(() => undefined);
+        }
+        throw error;
+      }
     }
     case "sendInput": {
       const assertPersonalOwner = () => assertPersonalDevelopmentSessionAccess(dependencies, () => connection, payload.value.sessionId, true);
