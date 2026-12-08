@@ -77,8 +77,9 @@ it("preserves confirmed and skipped questions across a cold draft reload after g
     fieldId, label, required, input: { case: "text" as const, value: create(QuestionTextInputSchema) }
   });
   const question = create(InteractionSchema, {
-    interactionId: "review", sessionId: "task", generation: 1n, kind: InteractionKind.QUESTION, state: InteractionState.PENDING,
-    version: { revision: { value: 3n } }, request: { case: "question", value: { fields: [
+    interactionId: "review", backendId: "codex", targetId: "target", sessionId: "task", generation: 1n,
+    kind: InteractionKind.QUESTION, state: InteractionState.PENDING,
+    version: { revision: { value: 3n }, generation: 1n }, request: { case: "question", value: { fields: [
       field("first", "First", true), field("optional", "Optional", false), field("last", "Last", true)
     ] } }
   });
