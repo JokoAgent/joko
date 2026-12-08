@@ -161,7 +161,11 @@ export function createDesktopRemoteDesktopMainHost(
   }) : undefined;
   const clipboard = process.platform === "darwin" || process.platform === "win32"
     || process.platform === "linux" && supportsDesktopRemoteDesktopLinuxCapture() && supportsDesktopRemoteDesktopLinuxClipboard()
-    ? new DesktopRemoteDesktopClipboard((events, handoff) => handoff ? input.sendToHandoffWindow(events) : input.send(events))
+    ? new DesktopRemoteDesktopClipboard((events, handoff) => {
+      if (!handoff) return input.send(events);
+      if (!(input instanceof DesktopRemoteDesktopInput)) throw new Error("REMOTE_DESKTOP_INPUT_UNAVAILABLE");
+      return input.sendToHandoffWindow(events);
+    })
     : undefined;
   let linuxLayout: string | undefined;
   let linuxInputLayout: string | undefined;
