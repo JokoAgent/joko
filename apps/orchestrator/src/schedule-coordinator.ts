@@ -67,6 +67,7 @@ export interface ScheduleCoordinatorOptions {
   readonly schedulerInstanceId?: string;
   readonly processId?: number;
   readonly onRuntimeStateChange?: (snapshot: SchedulerRuntimeSnapshot) => void;
+  readonly onConcurrencyGateHolding?: (diagnostic: ScheduleConcurrencyGateDiagnostic) => void;
   readonly heartbeatIntervalMs?: number;
   readonly heartbeatLeaseMs?: number;
   readonly runStallMs?: number;
@@ -84,6 +85,30 @@ export interface ScheduleDispatchResult {
 
 type LinkedScheduleOccurrence = { readonly runId: string; readonly sessionId?: string };
 
+export interface ScheduleConcurrencyGateDiagnostic {
+  readonly schedulerInstanceId: string;
+  readonly processId?: number;
+  readonly inFlight: number;
+  readonly slotsInUse: number;
+  readonly maxConcurrentRuns: number;
+  readonly inFlightRuns: readonly {
+    readonly runId: string;
+    readonly scheduleId: string;
+    readonly scheduleName?: string;
+    readonly phase: string;
+    readonly durationMs: number;
+  }[];
+  readonly gatedSchedules: readonly {
+    readonly scheduleId: string;
+    readonly scheduleName: string;
+    readonly waitingMs: number;
+  }[];
+  readonly suppressedCount?: number;
+}
+
+export const SCHEDULE_GATE_LOG_THROTTLE_MS = 30_000;
+export const SCHEDULE_GATE_LOG_HEARTBEAT_MS = 5 * 60_000;
+
 const SCHEDULE_BUSY_WAIT_MS = 30 * 60_000;
 
 /** Durable peer caller for SessionHost. The deterministic operation ID is the distributed claim. */
@@ -100,6 +125,7 @@ export class ScheduleCoordinator {
   readonly #executeScript: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly #scriptBroker: ScheduleScriptCapabilityBroker;
   readonly #runtime: SchedulerRuntimeState;
+  readonly #onConcurrencyGateHolding: ((diagnostic: ScheduleConcurrencyGateDiagnostic) => void) | undefined;
   readonly #recovery: SchedulerOccurrenceRecovery;
   readonly #pullRequests: SchedulePullRequestWatcher | undefined;
   readonly pluginEvents: SchedulePluginEventQueue;
@@ -119,6 +145,10 @@ export class ScheduleCoordinator {
   #timer: NodeJS.Timeout | undefined;
   #ticking = false;
   #inFlightDispatches = 0;
+  #lastGateLogAt: number | null = null;
+  #lastGateLogSignature: string | null = null;
+  #gateLogSuppressedCount = 0;
+  #lastGateLogSuppressedAt: number | null = null;
 
   constructor(store: OperationalStore, host: SessionHost, options: ScheduleCoordinatorOptions = {}) {
     this.#store = store;
@@ -132,6 +162,7 @@ export class ScheduleCoordinator {
     this.#validatePreRunHookBinding = options.validatePreRunHookBinding ?? validateScheduleHookScriptBinding;
     this.#executeScript = options.executeScript ?? executeScheduleScript;
     this.#scriptBroker = options.scriptBroker ?? new HostScheduleScriptCapabilityBroker(store, host);
+    this.#onConcurrencyGateHolding = options.onConcurrencyGateHolding;
     this.#runtime = new SchedulerRuntimeState({
       ...(options.maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns: options.maxConcurrentRuns }),
       ...(options.schedulerInstanceId === undefined ? {} : { instanceId: options.schedulerInstanceId }),
@@ -210,6 +241,7 @@ export class ScheduleCoordinator {
     }
     this.#runtime.clear();
     this.#admittedRuns.clear();
+    this.#resetGateLogState({ resetThrottle: true });
   }
 
   private connectRunLifecycle(): void {
@@ -463,6 +495,8 @@ export class ScheduleCoordinator {
           .catch((error: unknown) => this.recordFailure(schedule, error)));
       }
       this.#runtime.syncWaiting(waiting);
+      if (waiting.length > 0) this.#logConcurrencyGateHolding(waiting);
+      else this.#resetGateLogState();
       this.#pullRequests?.tick();
       this.pluginEvents.tick();
     } finally {
@@ -475,6 +509,78 @@ export class ScheduleCoordinator {
 
   async runNow(scheduleId: string, operationId: string = randomUUID()): Promise<void> {
     await this.runNowWithResult(scheduleId, operationId);
+  }
+
+  #resetGateLogState(options?: { readonly resetThrottle?: boolean }): void {
+    this.#lastGateLogSignature = null;
+    this.#gateLogSuppressedCount = 0;
+    this.#lastGateLogSuppressedAt = null;
+    if (options?.resetThrottle) this.#lastGateLogAt = null;
+  }
+
+  #buildGateLogSignature(
+    snapshot: SchedulerRuntimeSnapshot,
+    waiting: readonly { readonly scheduleId: string }[]
+  ): string {
+    const inFlight = snapshot.inFlightRuns
+      .map((run) => [run.runId, run.phase] as const)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    const gated = waiting.map((schedule) => schedule.scheduleId).sort();
+    return JSON.stringify([inFlight, gated]);
+  }
+
+  #logConcurrencyGateHolding(
+    waiting: readonly { readonly scheduleId: string; readonly scheduleName: string; readonly waitingSince: number }[]
+  ): void {
+    if (this.#onConcurrencyGateHolding === undefined) return;
+    const now = this.#now();
+    const clockSteppedBack = this.#lastGateLogAt !== null && now < this.#lastGateLogAt;
+    const elapsedMs = this.#lastGateLogAt === null || clockSteppedBack
+      ? Number.POSITIVE_INFINITY
+      : now - this.#lastGateLogAt;
+    if (elapsedMs < SCHEDULE_GATE_LOG_THROTTLE_MS) return;
+
+    const snapshot = this.#runtime.snapshot();
+    const signature = this.#buildGateLogSignature(snapshot, waiting);
+    const unchanged = !clockSteppedBack && this.#lastGateLogSignature === signature;
+    if (unchanged && elapsedMs < SCHEDULE_GATE_LOG_HEARTBEAT_MS) {
+      if (this.#lastGateLogSuppressedAt !== null && now < this.#lastGateLogSuppressedAt) {
+        this.#lastGateLogSuppressedAt = now;
+      } else if (
+        this.#lastGateLogSuppressedAt === null
+        || now - this.#lastGateLogSuppressedAt >= SCHEDULE_GATE_LOG_THROTTLE_MS
+      ) {
+        this.#gateLogSuppressedCount += 1;
+        this.#lastGateLogSuppressedAt = now;
+      }
+      return;
+    }
+
+    const suppressedCount = this.#gateLogSuppressedCount;
+    this.#lastGateLogAt = now;
+    this.#lastGateLogSignature = signature;
+    this.#gateLogSuppressedCount = 0;
+    this.#lastGateLogSuppressedAt = now;
+    this.#onConcurrencyGateHolding({
+      schedulerInstanceId: snapshot.schedulerInstanceId,
+      ...(snapshot.processId === undefined ? {} : { processId: snapshot.processId }),
+      inFlight: snapshot.inFlight,
+      slotsInUse: snapshot.slotsInUse,
+      maxConcurrentRuns: snapshot.maxConcurrentRuns,
+      inFlightRuns: snapshot.inFlightRuns.map((run) => ({
+        runId: run.runId,
+        scheduleId: run.scheduleId,
+        ...(run.scheduleName === undefined ? {} : { scheduleName: run.scheduleName }),
+        phase: run.phase,
+        durationMs: Math.max(0, now - run.startedAt)
+      })),
+      gatedSchedules: waiting.map((schedule) => ({
+        scheduleId: schedule.scheduleId,
+        scheduleName: schedule.scheduleName,
+        waitingMs: Math.max(0, now - schedule.waitingSince)
+      })),
+      ...(suppressedCount > 0 ? { suppressedCount } : {})
+    });
   }
 
   async runNowWithResult(

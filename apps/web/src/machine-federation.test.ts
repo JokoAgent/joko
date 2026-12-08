@@ -178,6 +178,31 @@ describe("machine federation cache", () => {
     });
   });
 
+  it("caches bounded schedule summaries and validates them on normalization", () => {
+    const snapshot: AppSnapshot = {
+      ...emptySnapshot(),
+      targets: [{ id: "target-1", name: "Repo", workspaceName: "Repo Workspace" } as AppSnapshot["targets"][number]],
+      schedules: [{
+        id: "sched-1", name: "Nightly", source: "user", backendId: "backend-1", targetId: "target-1",
+        sessionMode: "fresh", enabled: true, kind: "cron", expression: "0 2 * * *", timezone: "UTC",
+        inputText: "Run tests", executionMode: "agent", permissionMode: "ask", planMode: false,
+        useWorktree: false, refreshWorktreeRemote: false, extraDirectoryIds: [], silentWhenIdle: false,
+        notifyDesktop: true, overlapPolicy: "queue", misfirePolicy: "runOnce", unreadRunCount: 2,
+        lastRun: { state: "completed", at: 1_234 }, history: []
+      }]
+    };
+    const cache = machineCacheFromSnapshot(profiles[1]!, snapshot, 50);
+    expect(cache.schedules).toEqual([expect.objectContaining({
+      id: "sched-1",
+      name: "Nightly",
+      targetName: "Repo Workspace",
+      unreadRunCount: 2,
+      lastRun: { state: "completed", at: 1_234 }
+    })]);
+    expect(normalizeMachineCache(cache)).toEqual(cache);
+    expect(normalizeMachineCache({ ...cache, schedules: [{ ...cache.schedules![0]!, id: "bad\nid" }] })).toBeUndefined();
+  });
+
   it("accepts only complete current cache records", () => {
     const rawSessions = Array.from({ length: 500 }, (_, index) => ({
         id: `cached-${index}`,

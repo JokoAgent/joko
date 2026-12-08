@@ -1,13 +1,17 @@
-import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineSessionCacheView, SessionMessageSearchCollectionOptions, SessionMessageSearchMatchView, SessionMessageSearchResultView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
+import type { AppSnapshot, ConnectionProfile, MachineCacheView, MachinePresenceView, MachineScheduleCacheView, MachineSessionCacheView, PermissionMode, ScheduleRunHistoryView, ScheduleView, SessionMessageSearchCollectionOptions, SessionMessageSearchMatchView, SessionMessageSearchResultView, TaskTagColorView, TaskTagDisplayView } from "./model.js";
 import { liveInboxSources } from "./task-inbox-sources.js";
 
 export type MachineSelection = "all" | readonly string[];
 
 const MAX_SELECTED_MACHINES = 64;
 const MAX_CACHED_SESSIONS = 500;
+const MAX_CACHED_SCHEDULES = 250;
 const MAX_ID_LENGTH = 256;
 const MAX_NAME_LENGTH = 512;
+const MAX_SCHEDULE_TEXT_LENGTH = 4_096;
 const SESSION_STATES = new Set<MachineSessionCacheView["state"]>(["idle", "running", "waiting", "retrying", "error", "closed"]);
+const SCHEDULE_RUN_STATES = new Set<ScheduleRunHistoryView["state"]>(["completed", "failed", "skipped", "aborted", "interrupted", "running"]);
+const PERMISSION_MODES = new Set<PermissionMode>(["ask", "acceptEdits", "auto", "bypassPermissions"]);
 const TASK_TAG_COLORS = new Set<TaskTagColorView>([
   "red", "orange", "yellow", "green", "blue", "purple",
   "gray", "pink", "coral", "teal", "indigo", "white"
@@ -111,6 +115,42 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
     : undefined;
   const deviceId = cursor && snapshot.revision > 0n && safeIdentifier(profile.deviceId) ? profile.deviceId : undefined;
   const inboxSources = new Map((deviceId ? liveInboxSources(snapshot) : []).map(source => [source.session.id, source]));
+  const schedules = [...snapshot.schedules]
+    .filter((schedule) => safeIdentifier(schedule.id) && safeIdentifier(schedule.targetId) && safeIdentifier(schedule.backendId))
+    .sort((left, right) => (right.lastRun?.at ?? 0) - (left.lastRun?.at ?? 0) || left.id.localeCompare(right.id))
+    .slice(0, MAX_CACHED_SCHEDULES)
+    .map((schedule): MachineScheduleCacheView => {
+      const target = targets.get(schedule.targetId);
+      const targetName = boundedText(target?.workspaceName || target?.name, MAX_NAME_LENGTH);
+      const scriptCommand = schedule.script?.command === undefined ? undefined : schedule.script.command.slice(0, 2_048);
+      return {
+        id: schedule.id,
+        name: boundedText(schedule.name, MAX_NAME_LENGTH) || schedule.id,
+        targetId: schedule.targetId,
+        ...(targetName === "" ? {} : { targetName }),
+        source: schedule.source,
+        backendId: schedule.backendId,
+        sessionMode: schedule.sessionMode,
+        ...(schedule.sessionId !== undefined && safeIdentifier(schedule.sessionId) ? { sessionId: schedule.sessionId } : {}),
+        enabled: schedule.enabled,
+        kind: schedule.kind,
+        expression: schedule.expression.slice(0, MAX_ID_LENGTH),
+        timezone: schedule.timezone.slice(0, 128) || "UTC",
+        inputText: schedule.inputText.slice(0, MAX_SCHEDULE_TEXT_LENGTH),
+        executionMode: schedule.executionMode,
+        ...(scriptCommand === undefined ? {} : { scriptCommand }),
+        permissionMode: schedule.permissionMode,
+        planMode: schedule.planMode,
+        silentWhenIdle: schedule.silentWhenIdle,
+        notifyDesktop: schedule.notifyDesktop,
+        overlapPolicy: schedule.overlapPolicy,
+        misfirePolicy: schedule.misfirePolicy,
+        ...(schedule.expireAt !== undefined && Number.isSafeInteger(schedule.expireAt) && schedule.expireAt >= 0 ? { expireAt: schedule.expireAt } : {}),
+        ...(schedule.nextRunAt !== undefined && Number.isSafeInteger(schedule.nextRunAt) && schedule.nextRunAt >= 0 ? { nextRunAt: schedule.nextRunAt } : {}),
+        ...(schedule.lastRun !== undefined && Number.isSafeInteger(schedule.lastRun.at) && schedule.lastRun.at >= 0 ? { lastRun: { state: schedule.lastRun.state, at: schedule.lastRun.at } } : {}),
+        unreadRunCount: Math.max(0, Math.trunc(schedule.unreadRunCount))
+      };
+    });
   return {
     profileId: profile.id,
     serverId: profile.serverId,
@@ -119,6 +159,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
     origin: profile.origin,
     updatedAt: now,
     ...(cursor === undefined ? {} : { cursor }),
+    ...(schedules.length === 0 ? {} : { schedules }),
     sessions: [...snapshot.sessions]
       .filter((session) => !session.hidden && !session.derivationOrigin?.sideChat && safeIdentifier(session.id))
       .sort((left, right) => right.updatedAt - left.updatedAt || left.id.localeCompare(right.id))
@@ -168,7 +209,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
 export function normalizeMachineCache(value: unknown): MachineCacheView | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).some(key => !["name", "origin", "profileId", "serverId", "deviceId", "sessions", "updatedAt", "cursor"].includes(key)) ||
+  if (Object.keys(record).some(key => !["name", "origin", "profileId", "serverId", "deviceId", "sessions", "schedules", "updatedAt", "cursor"].includes(key)) ||
     (record["deviceId"] !== undefined && !safeIdentifier(record["deviceId"])) ||
     !safeIdentifier(record["profileId"]) || !safeIdentifier(record["serverId"]) ||
     typeof record["origin"] !== "string" || record["origin"].length > 2_048 || !Array.isArray(record["sessions"])) return undefined;
@@ -185,6 +226,16 @@ export function normalizeMachineCache(value: unknown): MachineCacheView | undefi
     if (session === undefined || sessions.some((candidate) => candidate.id === session.id)) return undefined;
     sessions.push(session);
   }
+  let schedules: MachineScheduleCacheView[] | undefined;
+  if (record["schedules"] !== undefined) {
+    if (!Array.isArray(record["schedules"]) || record["schedules"].length > MAX_CACHED_SCHEDULES) return undefined;
+    schedules = [];
+    for (const raw of record["schedules"]) {
+      const schedule = normalizeCachedSchedule(raw);
+      if (schedule === undefined || schedules.some((candidate) => candidate.id === schedule.id)) return undefined;
+      schedules.push(schedule);
+    }
+  }
   return {
     profileId: record["profileId"],
     serverId: record["serverId"],
@@ -193,6 +244,7 @@ export function normalizeMachineCache(value: unknown): MachineCacheView | undefi
     origin: record["origin"],
     updatedAt: record["updatedAt"],
     ...(cursor === undefined ? {} : { cursor }),
+    ...(schedules === undefined ? {} : { schedules }),
     sessions
   };
 }
@@ -359,6 +411,85 @@ function normalizeCachedTaskTag(value: unknown): TaskTagDisplayView | undefined 
     color: record["color"] as TaskTagColorView,
     ...(presetKey === undefined ? {} : { presetKey }),
     nameCustomized: record["nameCustomized"]
+  };
+}
+
+function normalizeCachedSchedule(value: unknown): MachineScheduleCacheView | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  const required = [
+    "id", "name", "targetId", "source", "backendId", "sessionMode", "enabled",
+    "kind", "expression", "timezone", "inputText", "executionMode", "permissionMode",
+    "planMode", "silentWhenIdle", "notifyDesktop", "overlapPolicy", "misfirePolicy", "unreadRunCount"
+  ];
+  const allowed = new Set([...required, "targetName", "sessionId", "scriptCommand", "expireAt", "nextRunAt", "lastRun"]);
+  if (required.some((key) => !Object.hasOwn(record, key)) || Object.keys(record).some((key) => !allowed.has(key))) return undefined;
+  if (
+    !safeIdentifier(record["id"])
+    || !safeIdentifier(record["targetId"])
+    || !safeIdentifier(record["backendId"])
+    || boundedText(record["name"], MAX_NAME_LENGTH) === ""
+    || boundedText(record["name"], MAX_NAME_LENGTH) !== record["name"]
+    || (record["source"] !== "user" && record["source"] !== "project")
+    || (record["sessionMode"] !== "fresh" && record["sessionMode"] !== "persistent" && record["sessionMode"] !== "bound")
+    || typeof record["enabled"] !== "boolean"
+    || (record["kind"] !== "once" && record["kind"] !== "cron" && record["kind"] !== "interval" && record["kind"] !== "manual")
+    || typeof record["expression"] !== "string" || record["expression"].length > MAX_ID_LENGTH
+    || typeof record["timezone"] !== "string" || record["timezone"].length === 0 || record["timezone"].length > 128
+    || typeof record["inputText"] !== "string" || record["inputText"].length > MAX_SCHEDULE_TEXT_LENGTH
+    || (record["executionMode"] !== "agent" && record["executionMode"] !== "script")
+    || !PERMISSION_MODES.has(record["permissionMode"] as PermissionMode)
+    || typeof record["planMode"] !== "boolean"
+    || typeof record["silentWhenIdle"] !== "boolean"
+    || typeof record["notifyDesktop"] !== "boolean"
+    || (record["overlapPolicy"] !== "queue" && record["overlapPolicy"] !== "skip")
+    || (record["misfirePolicy"] !== "runOnce" && record["misfirePolicy"] !== "skip")
+    || typeof record["unreadRunCount"] !== "number" || !Number.isSafeInteger(record["unreadRunCount"]) || record["unreadRunCount"] < 0
+  ) return undefined;
+  const hasTargetName = Object.hasOwn(record, "targetName");
+  const targetName = boundedText(record["targetName"], MAX_NAME_LENGTH);
+  if (hasTargetName && (targetName === "" || targetName !== record["targetName"])) return undefined;
+  if (Object.hasOwn(record, "sessionId") && !safeIdentifier(record["sessionId"])) return undefined;
+  if (Object.hasOwn(record, "scriptCommand") && (typeof record["scriptCommand"] !== "string" || record["scriptCommand"].length > 2_048)) return undefined;
+  for (const field of ["expireAt", "nextRunAt"] as const) {
+    if (Object.hasOwn(record, field) && (typeof record[field] !== "number" || !Number.isSafeInteger(record[field]) || (record[field] as number) < 0)) return undefined;
+  }
+  let lastRun: MachineScheduleCacheView["lastRun"];
+  if (Object.hasOwn(record, "lastRun")) {
+    const rawLastRun = record["lastRun"];
+    if (rawLastRun === null || typeof rawLastRun !== "object" || Array.isArray(rawLastRun)) return undefined;
+    const lr = rawLastRun as Record<string, unknown>;
+    if (Object.keys(lr).sort().join(",") !== "at,state"
+      || !SCHEDULE_RUN_STATES.has(lr["state"] as ScheduleRunHistoryView["state"])
+      || typeof lr["at"] !== "number" || !Number.isSafeInteger(lr["at"]) || lr["at"] < 0) return undefined;
+    lastRun = { state: lr["state"] as ScheduleRunHistoryView["state"], at: lr["at"] };
+  }
+  return {
+    id: record["id"],
+    name: record["name"] as string,
+    targetId: record["targetId"],
+    ...(hasTargetName ? { targetName } : {}),
+    source: record["source"] as ScheduleView["source"],
+    backendId: record["backendId"],
+    sessionMode: record["sessionMode"] as ScheduleView["sessionMode"],
+    ...(Object.hasOwn(record, "sessionId") ? { sessionId: record["sessionId"] as string } : {}),
+    enabled: record["enabled"],
+    kind: record["kind"] as ScheduleView["kind"],
+    expression: record["expression"],
+    timezone: record["timezone"],
+    inputText: record["inputText"],
+    executionMode: record["executionMode"] as ScheduleView["executionMode"],
+    ...(Object.hasOwn(record, "scriptCommand") ? { scriptCommand: record["scriptCommand"] as string } : {}),
+    permissionMode: record["permissionMode"] as PermissionMode,
+    planMode: record["planMode"],
+    silentWhenIdle: record["silentWhenIdle"],
+    notifyDesktop: record["notifyDesktop"],
+    overlapPolicy: record["overlapPolicy"] as ScheduleView["overlapPolicy"],
+    misfirePolicy: record["misfirePolicy"] as ScheduleView["misfirePolicy"],
+    ...(Object.hasOwn(record, "expireAt") ? { expireAt: record["expireAt"] as number } : {}),
+    ...(Object.hasOwn(record, "nextRunAt") ? { nextRunAt: record["nextRunAt"] as number } : {}),
+    ...(lastRun === undefined ? {} : { lastRun }),
+    unreadRunCount: record["unreadRunCount"]
   };
 }
 

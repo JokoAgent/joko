@@ -67,6 +67,34 @@ export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly teammate: boolean;
 }
 
+export interface MachineScheduleCacheView {
+  readonly id: string;
+  readonly name: string;
+  readonly targetId: string;
+  readonly targetName?: string;
+  readonly source: ScheduleView["source"];
+  readonly backendId: string;
+  readonly sessionMode: ScheduleView["sessionMode"];
+  readonly sessionId?: string;
+  readonly enabled: boolean;
+  readonly kind: ScheduleView["kind"];
+  readonly expression: string;
+  readonly timezone: string;
+  readonly inputText: string;
+  readonly executionMode: ScheduleView["executionMode"];
+  readonly scriptCommand?: string;
+  readonly permissionMode: PermissionMode;
+  readonly planMode: boolean;
+  readonly silentWhenIdle: boolean;
+  readonly notifyDesktop: boolean;
+  readonly overlapPolicy: ScheduleView["overlapPolicy"];
+  readonly misfirePolicy: ScheduleView["misfirePolicy"];
+  readonly expireAt?: number;
+  readonly nextRunAt?: number;
+  readonly lastRun?: { readonly state: ScheduleRunHistoryView["state"]; readonly at: number };
+  readonly unreadRunCount: number;
+}
+
 /** Content-light navigation and host-validated offline inbox anchors for a saved machine. */
 export interface MachineCacheView {
   readonly profileId: string;
@@ -78,6 +106,7 @@ export interface MachineCacheView {
   /** Durable owner stream position within one Orchestrator runtime. */
   readonly cursor?: { readonly generation: string; readonly sequence: string };
   readonly sessions: readonly MachineSessionCacheView[];
+  readonly schedules?: readonly MachineScheduleCacheView[];
 }
 
 export interface DiscoveredOrchestratorView {

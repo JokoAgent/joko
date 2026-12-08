@@ -2770,6 +2770,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         onSendRichAnswer={canSendRichAnswer ? sendRichAnswer : undefined}
         onSendPartnerStarter={canSendPartnerStarter ? (text, eventId) => sendRichAnswer(text, eventId, eventId) : undefined}
         sessionId={session.id}
+        scheduleProfile={controller.state.activeProfile === undefined ? undefined : { profileId: controller.state.activeProfile.id, serverId: controller.state.activeProfile.serverId }}
         sessionName={session.name}
         workspaceId={canOpenWorkspaceReferences && controller.state.connectionState === "connected" ? workspace?.id : undefined}
         onReadArtifact={controller.state.connectionState === "connected" ? controller.readSessionArtifact : undefined}
@@ -2894,6 +2895,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       <div ref={bottomOverlayRef} className="session-bottom-overlay">
       {!reviewReadOnly && <SessionScheduleNotice
         ownerId={controller.state.activeProfile?.serverId ?? controller.state.activeProfile?.id ?? "local"}
+        profileId={controller.state.activeProfile?.id}
+        serverId={controller.state.activeProfile?.serverId}
         sessionId={session.id}
         schedules={controller.state.snapshot.schedules}
         markRead={controller.markScheduleRunRead}

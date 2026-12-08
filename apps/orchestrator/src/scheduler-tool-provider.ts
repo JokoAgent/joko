@@ -742,7 +742,9 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
     this.#assertScriptWorkspace(extension, current.targetId);
     const draft: UpsertScheduleInput = {
       id: current.id,
-      backendId: current.backendId,
+      backendId: current.sessionMode === "bound" && binding.mode !== "bound" && input["agentKind"] === undefined
+        ? this.#store.getTarget(current.targetId).descriptor.backendId
+        : current.backendId,
       targetId: current.targetId,
       sessionMode: binding.mode,
       ...(binding.sessionId === undefined ? {} : { sessionId: binding.sessionId }),

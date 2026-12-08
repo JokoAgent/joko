@@ -114,10 +114,18 @@ import type {
   PendingExtensionUseView,
   PendingMessageEdit,
   PendingMessageFork,
+  ScheduleDeletionResultView,
+  ScheduleDraft,
+  ScheduleGeneratedSessionDispositionView,
+  ScheduleHistoryPageView,
+  SchedulerRuntimeView,
   SessionMessageSearchCollectionOptions,
   SessionView,
   SystemLocale,
-  Theme
+  TargetWorktreeProbeView,
+  Theme,
+  TimelineHistoryCursorView,
+  WorktreeSourceView
 } from "./model.js";
 import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.js";
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
@@ -245,6 +253,35 @@ export interface BrowserInspectorFocusRequest {
   readonly requestId: number;
 }
 
+export interface RemoteMachineLiveSnapshot {
+  readonly profile: ConnectionProfile;
+  readonly epoch: number;
+  readonly snapshot: AppSnapshot;
+}
+
+export interface MultiDeviceScheduleApi {
+  runSchedule(profileId: string, scheduleId: string, operationId?: string): Promise<void>;
+  setScheduleEnabled(profileId: string, scheduleId: string, enabled: boolean): Promise<void>;
+  saveSchedule(profileId: string, scheduleId: string | undefined, draft: ScheduleDraft): Promise<void>;
+  deleteSchedule(profileId: string, scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView): Promise<ScheduleDeletionResultView>;
+  markScheduleRunRead(profileId: string, scheduleId: string, triggerId: string): Promise<void>;
+  markScheduleRunsRead(profileId: string, scheduleId: string): Promise<number>;
+  markAllScheduleRunsRead(profileId: string): Promise<number>;
+  acknowledgeSessionAttention(profileId: string, sessionId: string, cursor: TimelineHistoryCursorView): Promise<void>;
+  acknowledgeSessionError(profileId: string, sessionId: string, cursor: TimelineHistoryCursorView): Promise<void>;
+  deleteScheduleRun(profileId: string, scheduleId: string, triggerId: string): Promise<void>;
+  restartScheduleRun(profileId: string, scheduleId: string, triggerId: string): Promise<void>;
+  listScheduleRunHistory(profileId: string, scheduleId: string, pageToken?: string, pageSize?: number): Promise<ScheduleHistoryPageView>;
+  getSchedulerRuntime(profileId: string, signal?: AbortSignal): Promise<SchedulerRuntimeView>;
+  promoteScheduleToProject(profileId: string, scheduleId: string): Promise<void>;
+  cloneProjectScheduleToUser(profileId: string, scheduleId: string, displayName: string): Promise<void>;
+  removeProjectSchedule(profileId: string, scheduleId: string, keepPersonalCopy: boolean): Promise<void>;
+  reconcileProjectAutomations(profileId: string, targetId: string): Promise<void>;
+  probeTargetWorktree(profileId: string, targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
+  listTargetWorktreeSources(profileId: string, targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
+  refreshProfile(profileId: string): Promise<void>;
+}
+
 export interface ControllerState {
   readonly setupEntryGeneration?: number;
   readonly connectionEntries?: { readonly profileId: string; readonly entries: readonly ConnectionEntryView[]; readonly returnToPreferred: boolean; readonly notice?: string };
@@ -255,6 +292,7 @@ export interface ControllerState {
   readonly profiles: readonly ConnectionProfile[];
   readonly machineCaches: readonly MachineCacheView[];
   readonly machinePresenceByProfile: Readonly<Record<string, MachinePresenceView>>;
+  readonly remoteMachineSnapshots?: Readonly<Record<string, RemoteMachineLiveSnapshot>>;
   readonly nativeTaskStatusLiveSources?: readonly NativeTaskStatusLiveSource[];
   readonly partnerSources?: readonly PartnerSourceView[];
   readonly partnerWindowOwner?: JokoDesktopPartnerWindowOwner;
@@ -345,6 +383,7 @@ export interface AppController extends OperationApi {
   isMachineRouteHandoffPending?(): boolean;
   openMachineCatalog(profileId: string, tab: "extensions" | "skills", signal?: AbortSignal): Promise<boolean>;
   openMachineSchedules(profileId: string, scheduleId?: string, serverId?: string): Promise<void>;
+  readonly multiDeviceSchedules?: MultiDeviceScheduleApi;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly setupMigration?: SetupMigrationApi;
@@ -2362,6 +2401,7 @@ export function useAppController(): AppController {
     setState(current => machineCacheAuthorityRef.current.get(profile.id) === retired ? ({
       ...current,
       machineCaches: current.machineCaches.filter(cache => cache.profileId !== profile.id),
+      remoteMachineSnapshots: omitRecordKey(current.remoteMachineSnapshots, profile.id),
       nativeTaskStatusLiveSources: current.nativeTaskStatusLiveSources?.filter(source => source.profile.id !== profile.id),
       machinePresenceByProfile: { ...current.machinePresenceByProfile, [profile.id]: "accessDenied" }
     }) : current);
@@ -2463,6 +2503,10 @@ export function useAppController(): AppController {
       const results = await Promise.all([...owners.values()].map(async ({ profile, authority }): Promise<readonly [string, MachinePresenceView] | undefined> => {
         if (machineCacheRevoked(profile)) return [profile.id, "accessDenied"];
         if (profile.id === active?.id && connectionStateRef.current === "connected") return [profile.id, "current"];
+        const liveBinding = remoteMachineGatewaysRef.current.get(profile.id);
+        if (!manual && liveBinding?.connected && liveBinding.profileKey === remoteMachineProfileKey(profile)) {
+          return [profile.id, "online"];
+        }
         let backoff = machineFailureBackoffRef.current.get(profile.id);
         if (backoff?.profileKey !== undefined && backoff.profileKey !== remoteMachineProfileKey(profile)) {
           machineFailureBackoffRef.current.delete(profile.id); backoff = undefined;
@@ -2823,8 +2867,9 @@ export function useAppController(): AppController {
     if (!state.ready || localRef.current === undefined) return;
     const selected = new Set(selectedMachineProfileIds(state.preferences.machineSelection, state.profiles));
     const nativeActivity = window.jokoDesktop?.capabilities.includes("native.taskStatus") === true;
+    const schedulesRoute = state.route.kind === "schedules";
     const desired = new Map(state.profiles
-      .filter((profile) => profile.id !== state.activeProfile?.id && (selected.has(profile.id) || nativeActivity))
+      .filter((profile) => profile.id !== state.activeProfile?.id && (selected.has(profile.id) || nativeActivity || schedulesRoute))
       .map((profile) => [profile.id, profile] as const));
     for (const [profileId, binding] of remoteMachineGatewaysRef.current) {
       const profile = desired.get(profileId);
@@ -2833,7 +2878,11 @@ export function useAppController(): AppController {
       if (binding.activityTimer !== undefined) window.clearTimeout(binding.activityTimer);
       binding.gateway?.disconnect();
       remoteMachineGatewaysRef.current.delete(profileId);
-      setState(value => ({ ...value, nativeTaskStatusLiveSources: value.nativeTaskStatusLiveSources?.filter(source => source.profile.id !== profileId) }));
+      setState(value => ({
+        ...value,
+        remoteMachineSnapshots: omitRecordKey(value.remoteMachineSnapshots, profileId),
+        nativeTaskStatusLiveSources: value.nativeTaskStatusLiveSources?.filter(source => source.profile.id !== profileId)
+      }));
     }
     for (const profile of desired.values()) {
       if (remoteMachineGatewaysRef.current.has(profile.id) || machineCacheRevoked(profile)) continue;
@@ -2866,7 +2915,12 @@ export function useAppController(): AppController {
       const publishActivity = (): void => {
         if (!current()) return;
         binding.liveEpoch = binding.connected && binding.snapshot ? streamEpoch : undefined;
-        setState(value => current() ? ({ ...value, nativeTaskStatusLiveSources: [
+        setState(value => current() ? ({
+          ...value,
+          remoteMachineSnapshots: binding.connected && binding.snapshot
+            ? { ...(value.remoteMachineSnapshots ?? {}), [profile.id]: { profile, epoch: streamEpoch, snapshot: binding.snapshot } }
+            : omitRecordKey(value.remoteMachineSnapshots, profile.id),
+          nativeTaskStatusLiveSources: [
           ...(value.nativeTaskStatusLiveSources ?? []).filter(source => source.profile.id !== profile.id),
           ...(binding.connected && binding.snapshot ? [{ profile, epoch: streamEpoch, snapshot: binding.snapshot, partners: binding.partners,
             artworkByPartnerId: binding.artworkByPartnerId }] : [])
@@ -2939,6 +2993,7 @@ export function useAppController(): AppController {
             setState((value) => ({
               ...value,
               machineCaches: value.machineCaches.filter((cache) => cache.profileId !== profile.id),
+              remoteMachineSnapshots: omitRecordKey(value.remoteMachineSnapshots, profile.id),
               nativeTaskStatusLiveSources: value.nativeTaskStatusLiveSources?.filter(source => source.profile.id !== profile.id),
               machinePresenceByProfile: { ...value.machinePresenceByProfile, [profile.id]: "identityMismatch" }
             }));
@@ -2954,6 +3009,7 @@ export function useAppController(): AppController {
             setState((value) => ({
               ...value,
               machineCaches: value.machineCaches.filter((cache) => cache.profileId !== profile.id),
+              remoteMachineSnapshots: omitRecordKey(value.remoteMachineSnapshots, profile.id),
               nativeTaskStatusLiveSources: value.nativeTaskStatusLiveSources?.filter(source => source.profile.id !== profile.id),
               machinePresenceByProfile: { ...value.machinePresenceByProfile, [profile.id]: "accessDenied" }
             }));
@@ -3011,6 +3067,7 @@ export function useAppController(): AppController {
               setState((value) => ({
                 ...value,
                 machineCaches: value.machineCaches.filter((cache) => cache.profileId !== profile.id),
+                remoteMachineSnapshots: omitRecordKey(value.remoteMachineSnapshots, profile.id),
                 machinePresenceByProfile: { ...value.machinePresenceByProfile, [profile.id]: "identityMismatch" }
               }));
             }
@@ -3039,7 +3096,7 @@ export function useAppController(): AppController {
       };
       void connectGateway();
     }
-  }, [currentMachineCacheOwner, machineCacheRevoked, revokeMachineCache, state.activeProfile?.id, state.preferences.machineSelection, state.profiles, state.ready]);
+  }, [currentMachineCacheOwner, machineCacheRevoked, revokeMachineCache, state.activeProfile?.id, state.preferences.machineSelection, state.profiles, state.ready, state.route.kind]);
 
   const taskLinkProfiles = state.route.kind === "session" && state.route.serverId !== undefined ? state.profiles : undefined;
   useEffect(() => {
@@ -4616,6 +4673,59 @@ export function useAppController(): AppController {
       }
     };
   }, [connectProfile]);
+  const multiDeviceSchedules = useMemo<MultiDeviceScheduleApi>(() => {
+    const resolveGateway = (profileId: string): OrchestratorGateway => {
+      const active = activeProfileRef.current;
+      if (active !== undefined && active.id === profileId && connectionStateRef.current === "connected") {
+        return taskGateway();
+      }
+      const profile = profilesRef.current.find((candidate) => candidate.id === profileId);
+      if (profile === undefined || machineCacheRevoked(profile)) {
+        throw new Error("The selected node is unavailable or access has been revoked.");
+      }
+      const binding = remoteMachineGatewaysRef.current.get(profileId);
+      if (!binding?.connected || binding.gateway === undefined || binding.profileKey !== remoteMachineProfileKey(profile)) {
+        throw new Error("The selected node is currently offline.");
+      }
+      return binding.gateway;
+    };
+    return {
+      runSchedule: async (profileId, scheduleId, operationId) => resolveGateway(profileId).runSchedule(scheduleId, operationId),
+      setScheduleEnabled: async (profileId, scheduleId, enabled) => resolveGateway(profileId).setScheduleEnabled(scheduleId, enabled),
+      saveSchedule: async (profileId, scheduleId, draft) => resolveGateway(profileId).saveSchedule(scheduleId, draft),
+      deleteSchedule: async (profileId, scheduleId, disposition) => resolveGateway(profileId).deleteSchedule(scheduleId, disposition),
+      markScheduleRunRead: async (profileId, scheduleId, triggerId) => resolveGateway(profileId).markScheduleRunRead(scheduleId, triggerId),
+      markScheduleRunsRead: async (profileId, scheduleId) => resolveGateway(profileId).markScheduleRunsRead(scheduleId),
+      markAllScheduleRunsRead: async (profileId) => resolveGateway(profileId).markAllScheduleRunsRead(),
+      acknowledgeSessionAttention: async (profileId, sessionId, cursor) => resolveGateway(profileId).acknowledgeSessionAttention(sessionId, cursor),
+      acknowledgeSessionError: async (profileId, sessionId, cursor) => resolveGateway(profileId).acknowledgeSessionError(sessionId, cursor),
+      deleteScheduleRun: async (profileId, scheduleId, triggerId) => resolveGateway(profileId).deleteScheduleRun(scheduleId, triggerId),
+      restartScheduleRun: async (profileId, scheduleId, triggerId) => resolveGateway(profileId).restartScheduleRun(scheduleId, triggerId),
+      listScheduleRunHistory: async (profileId, scheduleId, pageToken, pageSize) => resolveGateway(profileId).listScheduleRunHistory(scheduleId, pageToken, pageSize),
+      getSchedulerRuntime: async (profileId, signal) => resolveGateway(profileId).getSchedulerRuntime(signal),
+      promoteScheduleToProject: async (profileId, scheduleId) => resolveGateway(profileId).promoteScheduleToProject(scheduleId),
+      cloneProjectScheduleToUser: async (profileId, scheduleId, displayName) => resolveGateway(profileId).cloneProjectScheduleToUser(scheduleId, displayName),
+      removeProjectSchedule: async (profileId, scheduleId, keepPersonalCopy) => resolveGateway(profileId).removeProjectSchedule(scheduleId, keepPersonalCopy),
+      reconcileProjectAutomations: async (profileId, targetId) => resolveGateway(profileId).reconcileProjectAutomations(targetId),
+      probeTargetWorktree: async (profileId, targetId, signal) => resolveGateway(profileId).probeTargetWorktree(targetId, signal),
+      listTargetWorktreeSources: async (profileId, targetId, signal) => resolveGateway(profileId).listTargetWorktreeSources(targetId, signal),
+      refreshProfile: async (profileId) => {
+        const active = activeProfileRef.current;
+        if (active !== undefined && active.id === profileId && connectionStateRef.current === "connected") {
+          await taskGateway().refresh();
+          return;
+        }
+        const profile = profilesRef.current.find((candidate) => candidate.id === profileId);
+        const binding = profile === undefined ? undefined : remoteMachineGatewaysRef.current.get(profileId);
+        if (profile !== undefined && !machineCacheRevoked(profile) && binding?.connected && binding.gateway !== undefined && binding.profileKey === remoteMachineProfileKey(profile)) {
+          await binding.gateway.refresh();
+          return;
+        }
+        await refreshMachines();
+      }
+    };
+  }, [machineCacheRevoked, refreshMachines, taskGateway]);
+
   return useMemo<AppController>(() => ({
     deviceAuthorization,
     serverAccess: () => {
@@ -4757,6 +4867,7 @@ export function useAppController(): AppController {
     isMachineRouteHandoffPending: () => machineRouteHandoffRef.current?.isCurrent() === true,
     openMachineCatalog,
     openMachineSchedules,
+    multiDeviceSchedules,
     openMachineSession,
     taskCopy,
     setupMigration,
@@ -5637,7 +5748,14 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}
+
+function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {
+  if (record === undefined || !Object.hasOwn(record, key)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
 }
 
 function upsertMachineCache(caches: readonly MachineCacheView[], cache: MachineCacheView): readonly MachineCacheView[] {

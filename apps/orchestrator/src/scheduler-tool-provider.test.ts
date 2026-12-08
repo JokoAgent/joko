@@ -798,6 +798,88 @@ describe("SchedulerToolBridgeProvider", () => {
   });
 });
 
+describe("SchedulerToolBridgeProvider plugin-acp unbind", () => {
+  it("allows a plugin-acp schedule bound to a task to unbind via targetSessionId:null and run immediately", async () => {
+    const runNowWithResult = vi.fn(async (scheduleId: string) => ({
+      runId: `run-${scheduleId}`,
+      status: "queued" as const
+    }));
+    const { store, provider } = fixture({ runNowWithResult });
+    const acpBackendId = `plugin-acp-${"a".repeat(32)}`;
+    const acpRoot = mkdtempSync(join(tmpdir(), "joko-scheduler-acp-"));
+    temporaryRoots.push(acpRoot);
+    store.upsertBackend({
+      id: acpBackendId,
+      displayName: "Plugin ACP Engine",
+      version: "1.0.0",
+      health: "healthy",
+      adapterKind: "plugin-acp",
+      instanceGeneration: 0,
+      installationState: "installed",
+      authenticationState: "authenticated",
+      capabilities: new Map(),
+      models: [],
+      tools: [],
+      diagnostics: []
+    });
+    store.upsertTarget({
+      id: "target-acp",
+      backendId: acpBackendId,
+      displayName: "ACP Workspace",
+      workspaceRoot: acpRoot,
+      managed: false,
+      trusted: true
+    });
+    store.createSession({
+      id: "session-acp",
+      backendId: acpBackendId,
+      targetId: "target-acp",
+      title: "ACP Task",
+      binding: { opaqueRef: "acp-session", generation: 7 },
+      pinned: false,
+      archived: false,
+      permissionMode: "ask",
+      planMode: false,
+      fastMode: false,
+      createdAt: NOW,
+      updatedAt: NOW
+    });
+
+    const acpCtx = context("session-acp", "target-acp");
+    const created = resultData(await call(provider, "schedule_create", {
+      ...baseCron(),
+      targetSessionId: "session-acp"
+    }, acpCtx)) as { id: string; targetSessionId?: string };
+    expect(created.targetSessionId).toBe("session-acp");
+    expect(store.getSchedule(created.id).sessionMode).toBe("bound");
+
+    const unbound = resultData(await call(provider, "schedule_update", {
+      id: created.id,
+      targetSessionId: null
+    }, acpCtx)) as { id: string; targetSessionId?: string; agentKind?: string };
+    expect(unbound.targetSessionId).toBeUndefined();
+    expect(unbound.agentKind).toBe(acpBackendId);
+    const saved = store.getSchedule(created.id);
+    expect(saved).toMatchObject({
+      backendId: acpBackendId,
+      sessionMode: "fresh"
+    });
+    expect(saved.sessionId).toBeUndefined();
+
+    const runResult = resultData(await call(provider, "schedule_run_now", { id: created.id }, acpCtx)) as {
+      scheduleId: string;
+      runId: string;
+      status?: string;
+    };
+    expect(runResult).toMatchObject({
+      scheduleId: created.id,
+      runId: `run-${created.id}`,
+      status: "queued"
+    });
+    expect(runNowWithResult).toHaveBeenCalledWith(created.id, expect.any(String));
+  });
+});
+
 function fixture(coordinatorOverrides: Partial<SchedulerToolCoordinator> = {}, hookScripts = new ScheduleHookScriptInstaller(), now = () => NOW) {
   const store = new OperationalStore(":memory:");
   openStores.push(store);

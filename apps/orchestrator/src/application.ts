@@ -3032,7 +3032,16 @@ export async function createOrchestratorApplication(
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
-    pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials)
+    pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials),
+    onConcurrencyGateHolding: diagnostic => {
+      if (!closed) store.appendDiagnostic({
+        severity: "info",
+        component: "scheduler",
+        code: "CONCURRENCY_GATE_HOLDING",
+        message: "Scheduler concurrency gate holding due fires",
+        details: diagnostic as unknown as Readonly<Record<string, unknown>>
+      });
+    }
   });
   schedulerForBridgeTools = scheduler;
   partnerRoutines = new PartnerRoutineManager({ partners, store, scheduler,

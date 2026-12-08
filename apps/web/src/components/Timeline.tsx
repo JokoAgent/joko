@@ -185,6 +185,7 @@ interface TimelinePersonalizationContextValue {
   readonly streamFadeEnabled: boolean;
   readonly reducedMotion: boolean;
   readonly sessionId: string;
+  readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
   readonly messageById?: (id: string) => TimelineItemView | undefined;
   readonly workspaceId?: string;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
@@ -252,13 +253,14 @@ interface TimelineMessageEditDraft {
   readonly draft: UserMessageEditDraft;
 }
 
-export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, sessionName, workspaceId, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
+export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSendRichAnswer, onSendPartnerStarter, sessionId, scheduleProfile, sessionName, workspaceId, onReadArtifact, items, sessionActive, derivationOrigin, sessionCreatedAt, onOpenDerivationOrigin, messageNavRailEnabled, streamFadeEnabled, onOpenHttpLink, onOpenWorkspaceHtml, onDownloadWorkspaceDirectory, onLoadWorkspaceAsset, onWorkspaceImageToComposer, subagentRuns, subagentRunDetails, onOpenSubagent, onStopSubagent, onGetPartnerDelegation, onCancelPartnerDelegation, onOpenPartnerSession, hasEarlier, unloadedGapBefore, historyLoading, historyError, historyOwnerKey, historyDeletion, onLoadEarlier, followLatestSignal = 0, focusRequest, bottomInset = 0, retryRunId, locale, t, onRetry, onRecovery, recoveryContext, onArtifactUrl, onArtifactUrlRelease, onArtifactDownload, onWorkspaceRewind, onOpenGeneratedFile, onOpenTurnReview, onReobserveReview, onAddMessageToComposer, onAddSelectionToComposer, onAskSideChat, onForkMessage, canForkMessage, forkingMessageId, shareSelection, onStartShareSelection, onToggleShareMessage, messageEdit, onPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason, messageActionResetSignal, onInlinePlanVisibilityChange, onRootChange }: {
   readonly onSendRichAnswer?: (text: string, receiptKey: string) => Promise<boolean>;
   readonly onSendPartnerStarter?: (text: string, eventId: string) => Promise<boolean>;
   readonly ownerKey: string;
   readonly viewportOwnerKey: string;
   readonly answerStateOwnerKey?: string;
   readonly sessionId: string;
+  readonly scheduleProfile?: { readonly profileId: string; readonly serverId: string };
   readonly sessionName: string;
   readonly workspaceId?: string;
   readonly onReadArtifact?: OperationApi["readSessionArtifact"];
@@ -465,6 +467,7 @@ export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSe
     streamFadeEnabled,
     reducedMotion,
     sessionId,
+    ...(scheduleProfile === undefined ? {} : { scheduleProfile }),
     messageById: id => items.find(item => (item.messageId ?? item.id) === id && ['user', 'assistant'].includes(item.kind)),
     workspaceId,
     onReadArtifact,
@@ -1813,6 +1816,7 @@ export function AutomationOriginBadge({ automationOrigin, t }: {
   readonly automationOrigin: NonNullable<TimelineItemView["automationOrigin"]>;
   readonly t: Translator;
 }): JSX.Element {
+  const { scheduleProfile } = useContext(TimelinePersonalizationContext);
   const label = automationOrigin.scheduleName === undefined
     ? t("timeline.automationSent")
     : t("timeline.automationSentNamed", { name: automationOrigin.scheduleName });
@@ -1820,7 +1824,12 @@ export function AutomationOriginBadge({ automationOrigin, t }: {
     type="button"
     className="message-user__automation-origin"
     title={t("timeline.automationViewTask")}
-    onClick={() => { window.location.hash = `#/schedules?focus=${encodeURIComponent(automationOrigin.scheduleId)}`; }}
+    onClick={() => {
+      const suffix = scheduleProfile === undefined
+        ? ""
+        : `&profile=${encodeURIComponent(scheduleProfile.profileId)}&server=${encodeURIComponent(scheduleProfile.serverId)}`;
+      window.location.hash = `#/schedules?focus=${encodeURIComponent(automationOrigin.scheduleId)}${suffix}`;
+    }}
   ><Timer aria-hidden="true" /><span>{label}</span></button>;
 }
 

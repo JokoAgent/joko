@@ -12,8 +12,10 @@ import type { Translator } from "./types.js";
 import { Button, IconButton } from "./ui.js";
 import { isUnreadScheduleHistoryRun } from "./ScheduleRunHistoryCard.js";
 
-export function SessionScheduleNotice({ ownerId, sessionId, schedules, markRead, t }: {
+export function SessionScheduleNotice({ ownerId, profileId, serverId, sessionId, schedules, markRead, t }: {
   readonly ownerId: string;
+  readonly profileId?: string;
+  readonly serverId?: string;
   readonly sessionId: string;
   readonly schedules: readonly ScheduleView[];
   readonly markRead: (scheduleId: string, triggerId: string) => Promise<void>;
@@ -130,7 +132,10 @@ export function SessionScheduleNotice({ ownerId, sessionId, schedules, markRead,
       <Button onClick={() => {
         const targetWindow = rootRef.current?.ownerDocument.defaultView;
         if (targetWindow !== null && targetWindow !== undefined) {
-          targetWindow.location.hash = `#/schedules?focus=${encodeURIComponent(latest.schedule.id)}`;
+          const suffix = profileId !== undefined && serverId !== undefined
+            ? `&profile=${encodeURIComponent(profileId)}&server=${encodeURIComponent(serverId)}`
+            : "";
+          targetWindow.location.hash = `#/schedules?focus=${encodeURIComponent(latest.schedule.id)}${suffix}`;
         }
       }}>{t("scheduler.history")}</Button>
       <IconButton label={t("common.dismiss")} onClick={() => {

@@ -228,7 +228,14 @@ export function PartnerWorkbench({ controller, session, conversation, active, ow
   }); };
   const openTask = (task: PartnerWorkbenchTaskView): void => {
     if (task.routine !== undefined) { if (current() && editable) setRoutinesOwner(key); }
-    else if (task.kind === "automation" && task.scheduleId !== undefined) controller.navigate({ kind: "schedules", scheduleId: task.scheduleId });
+    else if (task.kind === "automation" && task.scheduleId !== undefined) {
+      const activeProfile = controller.state.activeProfile;
+      controller.navigate({
+        kind: "schedules",
+        scheduleId: task.scheduleId,
+        ...(activeProfile === undefined ? {} : { profileId: activeProfile.id, serverId: activeProfile.serverId })
+      });
+    }
     else { setPinned({ key, task }); onSelectTask(task.id); }
   };
   const openReference = (ref: string): void => { void act("reference", async (signal) => {

@@ -3,11 +3,11 @@ import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import type { JSX, KeyboardEvent, ReactNode } from "react";
 import { schedulePullRequestChanges, schedulePullRequestUrl } from "@joko/contracts";
-import { ArrowUpToLine, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePlus, Clock3, Copy, FolderGit2, FolderMinus, GitBranch, History, Menu, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowUpToLine, CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePlus, Clock3, Copy, FolderGit2, FolderMinus, GitBranch, History, Menu, MoreHorizontal, Pause, Pencil, Play, RefreshCw, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import type { AppController, AppRoute } from "../controller.js";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import { modelPreferenceOwnerId } from "../model-picker-preferences.js";
-import type { BackendView, ConnectionProfile, ExtraDirectoryView, ModelView, SchedulerRuntimeView, ScheduleDraft, ScheduleView, SessionView, TargetView, TargetWorktreeProbeView, WorktreeEligibilityView, WorktreeSourceView } from "../model.js";
+import type { BackendView, ConnectionProfile, ExtraDirectoryView, ModelView, SchedulerRuntimeView, ScheduleDraft, ScheduleHistoryPageView, ScheduleRunHistoryView, ScheduleView, SessionView, TargetView, TargetWorktreeProbeView, WorktreeEligibilityView, WorktreeSourceView, WorkspaceView } from "../model.js";
 import { clampScheduleListWidth, countActiveSchedules, filterSchedules, groupSchedulesByProject, normalizeScheduleStatusFilter, reconcileScheduleHistory, scheduleDisplayStatus, scheduleRuntimeStatus, selectVisibleScheduleId } from "./scheduler-list.js";
 import type { ScheduleRuntimeStatus, ScheduleStatusFilter } from "./scheduler-list.js";
 import { resolveNewSessionExecutionOptions } from "./new-session-options.js";
@@ -34,8 +34,21 @@ import { createScheduleRunNowDispatchTracker } from "../schedule-run-now-dispatc
 import { SchedulePluginEventFields, SchedulePluginEventSummary } from "./SchedulePluginEventFields.js";
 import { ScheduleDeleteDialog } from "./ScheduleDeleteDialog.js";
 import { ScheduleRunHistoryCard } from "./ScheduleRunHistoryCard.js";
-import { groupScheduleHistoryRuns } from "./schedule-history-grouping.js";
+import { filterScheduleHistoryRuns, foldSkippedHistoryEntries, groupScheduleHistoryRuns, type ScheduleHistoryStatusFilter } from "./schedule-history-grouping.js";
 import { ScheduleHookEditor } from "./ScheduleHookEditor.js";
+import {
+  buildDuplicateScheduleDraft,
+  buildScheduleHealthSparkbar,
+  filterSchedulesBySearch,
+  isDisallowedSchedulePresence,
+  readPersistedScheduleScope,
+  resolveEffectiveScheduleScope,
+  SCHEDULE_SCOPE_ALL,
+  selectAggregatedScheduleBuckets,
+  writePersistedScheduleScope,
+  type DeviceScheduleBucket
+} from "./scheduler-multi-device.js";
+import { MultiDeviceSchedulesPage } from "./MultiDeviceSchedulesPage.js";
 
 const SCHEDULE_LIST_WIDTH_KEY = "joko.scheduler.listWidth";
 const SCHEDULE_COLLAPSED_GROUPS_KEY = "joko.scheduler.collapsedProjects";
@@ -57,27 +70,78 @@ export function SchedulesRoute({ controller, route, t, runAction, onOpenNavigati
   readonly onOpenNavigation: () => void;
   readonly prepareSessionRemoval: SessionRemovalPreparer;
 }): JSX.Element {
-  const { activeProfile, connectionState, effectiveLocale, machineRouteHandoffPending, preferences, profiles, snapshot } = controller.state;
-  const selectedProfile = profiles.find(profile => profile.id === (route.profileId ?? activeProfile?.id)
-    && (route.serverId === undefined || profile.serverId === route.serverId));
+  const { activeProfile, connectionState, effectiveLocale, machineCaches = [], machinePresenceByProfile = {}, machineRouteHandoffPending, preferences, profiles, remoteMachineSnapshots, snapshot } = controller.state;
+  const [persistedScope, setPersistedScope] = useState<string | undefined>(() => readPersistedScheduleScope());
+  const effectiveScope = useMemo(
+    () => resolveEffectiveScheduleScope({ route, profiles, activeProfile, presenceByProfile: machinePresenceByProfile, persistedScope }),
+    [activeProfile, machinePresenceByProfile, persistedScope, profiles, route]
+  );
+  const allowedProfiles = useMemo(
+    () => profiles.filter((profile) => !isDisallowedSchedulePresence(machinePresenceByProfile[profile.id])),
+    [machinePresenceByProfile, profiles]
+  );
+  const selectedProfile = effectiveScope.kind === "single"
+    ? profiles.find((profile) => profile.id === effectiveScope.profileId
+      && (effectiveScope.serverId === undefined || profile.serverId === effectiveScope.serverId))
+    : undefined;
   const openProfile = (profile: ConnectionProfile, scheduleId?: string): void => {
+    writePersistedScheduleScope(profile.id);
+    setPersistedScope(profile.id);
     runAction(`schedule-machine:${profile.id}`, () => controller.openMachineSchedules(profile.id, scheduleId, profile.serverId));
   };
-  const machineSelector = (profiles.length > 1 || (selectedProfile === undefined && profiles.length > 0)) && <SelectControl
+  const openAllDevices = (): void => {
+    writePersistedScheduleScope(SCHEDULE_SCOPE_ALL);
+    setPersistedScope(SCHEDULE_SCOPE_ALL);
+    if (route.profileId !== undefined || route.scheduleId !== undefined) {
+      controller.navigate({ kind: "schedules" }, { replace: true });
+    }
+  };
+  const machineSelector = (profiles.length > 1 || (effectiveScope.kind === "single" && selectedProfile === undefined && profiles.length > 0)) && <SelectControl
     aria-label={t("machine.title")}
-    value={selectedProfile?.id ?? ""}
+    value={effectiveScope.kind === "all" ? SCHEDULE_SCOPE_ALL : selectedProfile?.id ?? ""}
     disabled={machineRouteHandoffPending === true}
     onChange={event => {
+      if (event.target.value === SCHEDULE_SCOPE_ALL) {
+        openAllDevices();
+        return;
+      }
       const profile = profiles.find(candidate => candidate.id === event.target.value);
       if (profile !== undefined) openProfile(profile);
     }}
   >
-    {selectedProfile === undefined && <option value="" disabled>{t("connection.savedNodes")}</option>}
-    {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+    {effectiveScope.kind === "single" && selectedProfile === undefined && <option value="" disabled>{t("connection.savedNodes")}</option>}
+    {allowedProfiles.length > 1 && <option value={SCHEDULE_SCOPE_ALL}>{t("scheduler.allDevices")}</option>}
+    {profiles.map(profile => {
+      const presence = machinePresenceByProfile[profile.id];
+      const suffix = presence === "offline" && profile.id !== activeProfile?.id ? ` · ${t("scheduler.deviceOffline")}` : "";
+      return <option key={profile.id} value={profile.id}>{profile.name}{suffix}</option>;
+    })}
   </SelectControl>;
+  const aggregatedBuckets = useMemo(() => selectAggregatedScheduleBuckets({
+    profiles,
+    activeProfile,
+    activeConnected: connectionState === "connected",
+    activeSnapshot: snapshot,
+    remoteSnapshots: remoteMachineSnapshots,
+    machineCaches,
+    presenceByProfile: machinePresenceByProfile
+  }), [activeProfile, connectionState, machineCaches, machinePresenceByProfile, profiles, remoteMachineSnapshots, snapshot]);
+  if (effectiveScope.kind === "all" && !machineRouteHandoffPending) {
+    return <MultiDeviceSchedulesPage
+      controller={controller}
+      buckets={aggregatedBuckets}
+      locale={effectiveLocale}
+      t={t}
+      runAction={runAction}
+      onOpenNavigation={onOpenNavigation}
+      prepareSessionRemoval={prepareSessionRemoval}
+      machineSelector={machineSelector}
+    />;
+  }
   const connected = connectionState === "connected" && activeProfile !== undefined
     && (route.profileId === undefined || activeProfile.id === route.profileId)
-    && (route.serverId === undefined || activeProfile.serverId === route.serverId);
+    && (route.serverId === undefined || activeProfile.serverId === route.serverId)
+    && (effectiveScope.kind !== "single" || effectiveScope.profileId === "" || activeProfile.id === effectiveScope.profileId);
   if (!connected || machineRouteHandoffPending) {
     const loading = connectionState === "connecting" || connectionState === "reconnecting" || machineRouteHandoffPending;
     return <main className="route-page scheduler-page">
@@ -98,7 +162,7 @@ export function SchedulesRoute({ controller, route, t, runAction, onOpenNavigati
     runAction={runAction} onOpenNavigation={onOpenNavigation} prepareSessionRemoval={prepareSessionRemoval} machineSelector={machineSelector} />;
 }
 
-function SchedulePageHeader({ t, navigationOpen, onOpenNavigation, children }: {
+export function SchedulePageHeader({ t, navigationOpen, onOpenNavigation, children }: {
   readonly t: Translator;
   readonly navigationOpen: boolean;
   readonly onOpenNavigation: () => void;
@@ -155,6 +219,8 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   const [selectedId, setSelectedId] = useState<string>();
   const syncedFocus = useRef<{ owner: string | undefined; id: string } | undefined>(undefined);
   const [statusFilter, setStatusFilter] = useState<ScheduleStatusFilter>(() => readScheduleStatusFilter());
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => readCollapsedGroups());
   const [listWidth, setListWidth] = useState(() => readScheduleListWidth());
   const [resizeOrigin, setResizeOrigin] = useState<{ readonly clientX: number; readonly width: number }>();
@@ -176,14 +242,31 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   const [projectNotice, setProjectNotice] = useState<ProjectAutomationNotice>();
   const projectNoticeSequenceRef = useRef(0);
   const [removeProjectSchedule, setRemoveProjectSchedule] = useState<ScheduleView>();
-  const visibleSchedules = useMemo(() => filterSchedules(schedules, statusFilter), [schedules, statusFilter]);
+  const statusFilteredSchedules = useMemo(() => filterSchedules(schedules, statusFilter), [schedules, statusFilter]);
+  const visibleSchedules = useMemo(() => filterSchedulesBySearch(statusFilteredSchedules, searchQuery, targets), [searchQuery, statusFilteredSchedules, targets]);
   const groups = useMemo(() => groupSchedulesByProject(visibleSchedules, targets, t("scheduler.otherProject")), [targets, t, visibleSchedules]);
+  const orderedVisibleSchedules = useMemo(
+    () => groups.flatMap((group) => collapsedGroups.has(group.key) ? [] : group.schedules),
+    [collapsedGroups, groups]
+  );
   const selectedSchedule = visibleSchedules.find((schedule) => schedule.id === selectedId);
   const allSchedulesEmpty = schedules.length === 0;
   const openNewSchedule = (): void => {
     setUsageRecoveryDraft(undefined);
     setEditor("new");
   };
+  const duplicateSchedule = useCallback((source: ScheduleView): void => {
+    setUsageRecoveryDraft(buildDuplicateScheduleDraft({
+      source,
+      targetTargets: targets,
+      targetSessions: sessions,
+      targetModels: models,
+      targetBackends: backends,
+      sameDevice: true,
+      copyName: t("scheduler.duplicateName", { name: source.name })
+    }));
+    setEditor("new");
+  }, [backends, models, sessions, t, targets]);
 
   useEffect(() => {
     const focused = visibleSchedules.find(schedule => schedule.id === focusScheduleId);
@@ -281,6 +364,43 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
     controller.navigate({ kind: "schedules", scheduleId: schedule.id,
       ...(profile === undefined ? {} : { profileId: profile.id, serverId: profile.serverId }) }, { replace: true });
   }, [controller]);
+
+  useEffect(() => {
+    if (allSchedulesEmpty || editor !== undefined || deleteSchedule !== undefined || removeProjectSchedule !== undefined) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const inEditable = target !== null && (
+        target.tagName === "INPUT"
+        || target.tagName === "TEXTAREA"
+        || target.tagName === "SELECT"
+        || target.isContentEditable
+      );
+      if (event.key === "/" && !inEditable) {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if (event.key === "Escape" && target === searchInputRef.current && searchQuery !== "") {
+        event.preventDefault();
+        setSearchQuery("");
+        return;
+      }
+      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !inEditable && target?.closest('[role="menu"], [role="dialog"], [role="alertdialog"]') === null) {
+        if (orderedVisibleSchedules.length === 0) return;
+        event.preventDefault();
+        const currentIndex = orderedVisibleSchedules.findIndex((candidate) => candidate.id === selectedId);
+        const delta = event.key === "ArrowDown" ? 1 : -1;
+        const nextIndex = currentIndex < 0
+          ? (delta > 0 ? 0 : orderedVisibleSchedules.length - 1)
+          : Math.min(orderedVisibleSchedules.length - 1, Math.max(0, currentIndex + delta));
+        const next = orderedVisibleSchedules[nextIndex];
+        if (next !== undefined) selectSchedule(next);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [allSchedulesEmpty, deleteSchedule, editor, orderedVisibleSchedules, removeProjectSchedule, searchQuery, selectSchedule, selectedId]);
 
   const showProjectNotice = useCallback((message: string, tone: ProjectAutomationNotice["tone"] = "success"): void => {
     setProjectNotice({ id: ++projectNoticeSequenceRef.current, message, tone });
@@ -440,6 +560,18 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
             </SelectControl>
             <span aria-label={t("scheduler.visibleCount", { count: visibleSchedules.length })}>{visibleSchedules.length}</span>
           </div>
+          <div className="schedule-master__search">
+            <Search aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              aria-label={t("scheduler.searchLabel")}
+              placeholder={t("scheduler.searchPlaceholder")}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+            {searchQuery !== "" && <IconButton label={t("scheduler.clearSearch")} onClick={() => setSearchQuery("")}><X aria-hidden="true" /></IconButton>}
+          </div>
           <div className="schedule-master__scroll" role="list" aria-label={t("scheduler.taskList")}>
             {groups.length === 0 && <p className="schedule-master__empty">{t("scheduler.filterEmpty")}</p>}
             {groups.map((group) => {
@@ -496,7 +628,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
             if (event.key === "Home") { event.preventDefault(); setListWidth(300); }
           }} />
         </aside>
-        {selectedSchedule === undefined ? <div className="schedule-detail schedule-detail--empty"><EmptyState icon={<CalendarClock />} title={t("scheduler.selectTask")} body={t("scheduler.selectTaskBody")} /></div> : <ScheduleDetail controller={controller} schedule={selectedSchedule} sessions={sessions} session={sessions.find((candidate) => candidate.id === selectedSchedule.sessionId)} target={targets.find((candidate) => candidate.id === selectedSchedule.targetId)} runtime={runtime} runtimeStatus={scheduleRuntimeStatus(runtime, selectedSchedule.id)} locale={locale} t={t} runPending={pendingRunNowIds.has(selectedSchedule.id)} onRun={() => runScheduleOnce(selectedSchedule.id)} onToggle={() => runAction(`schedule-toggle:${selectedSchedule.id}`, () => controller.setScheduleEnabled(selectedSchedule.id, !selectedSchedule.enabled))} onEdit={() => setEditor(selectedSchedule)} onDelete={() => requestScheduleDeletion(selectedSchedule)} />}
+        {selectedSchedule === undefined ? <div className="schedule-detail schedule-detail--empty"><EmptyState icon={<CalendarClock />} title={t("scheduler.selectTask")} body={t("scheduler.selectTaskBody")} /></div> : <ScheduleDetail controller={controller} schedule={selectedSchedule} sessions={sessions} session={sessions.find((candidate) => candidate.id === selectedSchedule.sessionId)} target={targets.find((candidate) => candidate.id === selectedSchedule.targetId)} runtime={runtime} runtimeStatus={scheduleRuntimeStatus(runtime, selectedSchedule.id)} locale={locale} t={t} runPending={pendingRunNowIds.has(selectedSchedule.id)} onRun={() => runScheduleOnce(selectedSchedule.id)} onToggle={() => runAction(`schedule-toggle:${selectedSchedule.id}`, () => controller.setScheduleEnabled(selectedSchedule.id, !selectedSchedule.enabled))} onEdit={() => setEditor(selectedSchedule)} onDuplicate={() => duplicateSchedule(selectedSchedule)} onDelete={() => requestScheduleDeletion(selectedSchedule)} />}
       </div>}
       <ScheduleEditor key={connectionOwner} controller={controller} open={editor !== undefined} schedule={editor === "new" ? undefined : editor} initialDraft={editor === "new" ? usageRecoveryDraft : undefined} targets={targets} sessions={sessions} models={models} backends={backends} extraDirectories={extraDirectories} t={t} onClose={() => { setEditor(undefined); setUsageRecoveryDraft(undefined); }} onSave={(draft) => {
         const scheduleId = editor === "new" ? undefined : editor?.id;
@@ -534,7 +666,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
   );
 }
 
-function ScheduleRowMenu({ schedule, expired, t, onEdit, onToggle, onPromote, onClone, onRemoveProject, onDelete }: {
+export function ScheduleRowMenu({ schedule, expired, t, onEdit, onToggle, onPromote, onClone, onRemoveProject, onDelete }: {
   readonly schedule: ScheduleView;
   readonly expired: boolean;
   readonly t: Translator;
@@ -668,7 +800,37 @@ function ScheduleRowMenu({ schedule, expired, t, onEdit, onToggle, onPromote, on
   </details>;
 }
 
-function ScheduleDetail({ controller, schedule, sessions, session, target, runtime, runtimeStatus, locale, t, runPending, onRun, onToggle, onEdit, onDelete }: { readonly controller: AppController; readonly schedule: ScheduleView; readonly sessions: readonly SessionView[]; readonly session?: SessionView; readonly target?: TargetView; readonly runtime?: SchedulerRuntimeView; readonly runtimeStatus?: ScheduleRuntimeStatus; readonly locale: string; readonly t: Translator; readonly runPending: boolean; readonly onRun: () => void; readonly onToggle: () => void; readonly onEdit: () => void; readonly onDelete: () => void }): JSX.Element {
+export interface ScheduleDetailHistoryApi {
+  readonly ownerKey: string;
+  readonly listScheduleRunHistory: (scheduleId: string, pageToken?: string, pageSize?: number) => Promise<ScheduleHistoryPageView>;
+  readonly markScheduleRunRead: (scheduleId: string, triggerId: string) => Promise<void>;
+  readonly markScheduleRunsRead: (scheduleId: string) => Promise<number>;
+  readonly restartScheduleRun: (scheduleId: string, triggerId: string) => Promise<void>;
+  readonly deleteScheduleRun: (scheduleId: string, triggerId: string) => Promise<void>;
+  readonly refresh: () => Promise<void>;
+  readonly openSession: (sessionId: string) => void;
+}
+
+export function ScheduleDetail({ controller, schedule, sessions, session, target, runtime, runtimeStatus, locale, t, runPending, deviceName, readOnlyOffline, historyApi, onRun, onToggle, onEdit, onDuplicate, onDelete }: {
+  readonly controller: AppController;
+  readonly schedule: ScheduleView;
+  readonly sessions: readonly SessionView[];
+  readonly session?: SessionView;
+  readonly target?: TargetView;
+  readonly runtime?: SchedulerRuntimeView;
+  readonly runtimeStatus?: ScheduleRuntimeStatus;
+  readonly locale: string;
+  readonly t: Translator;
+  readonly runPending: boolean;
+  readonly deviceName?: string;
+  readonly readOnlyOffline?: { readonly cachedAt?: number; readonly onRetry: () => void };
+  readonly historyApi?: ScheduleDetailHistoryApi;
+  readonly onRun: () => void;
+  readonly onToggle: () => void;
+  readonly onEdit: () => void;
+  readonly onDuplicate?: () => void;
+  readonly onDelete: () => void;
+}): JSX.Element {
   const [history, setHistory] = useState(schedule.history);
   const [nextPageToken, setNextPageToken] = useState<string>();
   const [totalSize, setTotalSize] = useState(schedule.history.length);
@@ -678,28 +840,40 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
   const [pendingHistoryRunId, setPendingHistoryRunId] = useState<string>();
   const [deleteHistoryRun, setDeleteHistoryRun] = useState<ScheduleView["history"][number]>();
   const [expandedHistorySessionIds, setExpandedHistorySessionIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedSkippedClusterKeys, setExpandedSkippedClusterKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<ScheduleHistoryStatusFilter>("all");
   const historyRequestRef = useRef(0);
   const historyOwnerRef = useRef(0);
   const controllerRef = useRef(controller);
+  const historyApiRef = useRef(historyApi);
   const recentHistoryRef = useRef(schedule.history);
-  const connectionOwner = authenticatedConnectionKey(controller.state);
+  const connectionOwner = historyApi?.ownerKey ?? authenticatedConnectionKey(controller.state);
+  const isOffline = readOnlyOffline !== undefined;
   useLayoutEffect(() => {
     controllerRef.current = controller;
+    historyApiRef.current = historyApi;
     recentHistoryRef.current = schedule.history;
-  }, [controller, schedule.history]);
+  }, [controller, historyApi, schedule.history]);
   const displayStatus = scheduleDisplayStatus(schedule);
   const boundTaskUnavailable = schedule.sessionMode === "bound" && session === undefined;
-  const historyEntries = useMemo(
-    () => groupScheduleHistoryRuns(history, schedule.sessionMode === "persistent" || schedule.sessionMode === "bound"),
-    [history, schedule.sessionMode]
+  const filteredHistory = useMemo(
+    () => filterScheduleHistoryRuns(history, historyStatusFilter),
+    [history, historyStatusFilter]
   );
+  const historyEntries = useMemo(
+    () => foldSkippedHistoryEntries(groupScheduleHistoryRuns(filteredHistory, schedule.sessionMode === "persistent" || schedule.sessionMode === "bound")),
+    [filteredHistory, schedule.sessionMode]
+  );
+  const sparkbar = useMemo(() => buildScheduleHealthSparkbar(history, 10), [history]);
   const currentGroupedSessionId = historyEntries.find((entry) => entry.kind === "session")?.sessionId;
   const loadHistory = useCallback(async (pageToken = ""): Promise<void> => {
+    if (isOffline) return;
     setHistoryLoading(true);
     setHistoryError(undefined);
     const requestId = ++historyRequestRef.current;
     try {
-      const page = await controllerRef.current.listScheduleRunHistory(schedule.id, pageToken, 20);
+      const loader = historyApiRef.current?.listScheduleRunHistory ?? controllerRef.current.listScheduleRunHistory;
+      const page = await loader(schedule.id, pageToken, 20);
       if (historyRequestRef.current !== requestId) return;
       const recent = recentHistoryRef.current;
       setHistory((current) => pageToken ? reconcileScheduleHistory(page.history, current) : reconcileScheduleHistory(page.history, recent));
@@ -710,15 +884,18 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
     } finally {
       if (historyRequestRef.current === requestId) setHistoryLoading(false);
     }
-  }, [schedule.id]);
+  }, [isOffline, schedule.id]);
   useLayoutEffect(() => {
     setHistory(recentHistoryRef.current);
     setNextPageToken(undefined);
     setTotalSize(recentHistoryRef.current.length);
     setHistoryNotice(undefined);
+    setHistoryError(undefined);
     setPendingHistoryRunId(undefined);
     setDeleteHistoryRun(undefined);
     setExpandedHistorySessionIds(new Set());
+    setExpandedSkippedClusterKeys(new Set());
+    setHistoryStatusFilter("all");
     void loadHistory();
     return () => { historyOwnerRef.current++; historyRequestRef.current++; };
   }, [connectionOwner, loadHistory]);
@@ -740,33 +917,37 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
     }
   };
   const markRunRead = (run: ScheduleView["history"][number]): void => {
-    if (run.state === "running" || run.state === "skipped" || run.readAt !== undefined || pendingHistoryRunId !== undefined) return;
-    void applyHistoryReceipt(run.id, () => controller.markScheduleRunRead(schedule.id, run.id), () => {
+    if (isOffline || run.state === "running" || run.state === "skipped" || run.readAt !== undefined || pendingHistoryRunId !== undefined) return;
+    const api = historyApiRef.current;
+    void applyHistoryReceipt(run.id, () => (api ? api.markScheduleRunRead(schedule.id, run.id) : controller.markScheduleRunRead(schedule.id, run.id)), () => {
       const readAt = Date.now();
       setHistory((current) => current.map((candidate) => candidate.id === run.id ? { ...candidate, readAt } : candidate));
     });
   };
   const markScheduleHistoryRead = (): void => {
-    if (pendingHistoryRunId !== undefined) return;
+    if (isOffline || pendingHistoryRunId !== undefined) return;
+    const api = historyApiRef.current;
     const unreadIds = new Set(history.filter(run => run.state !== "running" && run.state !== "skipped" && run.readAt === undefined).map(run => run.id));
-    void applyHistoryReceipt("*", () => controller.markScheduleRunsRead(schedule.id), (count) => {
+    void applyHistoryReceipt("*", () => (api ? api.markScheduleRunsRead(schedule.id) : controller.markScheduleRunsRead(schedule.id)), (count) => {
       const readAt = Date.now();
       setHistory((current) => current.map(run => unreadIds.has(run.id) && run.readAt === undefined ? { ...run, readAt } : run));
       setHistoryNotice(t("scheduler.markedRunsRead", { count }));
-      void controller.refresh();
+      void (api ? api.refresh() : controller.refresh());
     });
   };
   const restartHistoryRun = (run: ScheduleView["history"][number]): void => {
-    if (run.sessionId.length > 0 || (run.state !== "aborted" && run.state !== "interrupted") || pendingHistoryRunId !== undefined) return;
-    void applyHistoryReceipt(run.id, () => controller.restartScheduleRun(schedule.id, run.id), () => {
+    if (isOffline || run.sessionId.length > 0 || (run.state !== "aborted" && run.state !== "interrupted") || pendingHistoryRunId !== undefined) return;
+    const api = historyApiRef.current;
+    void applyHistoryReceipt(run.id, () => (api ? api.restartScheduleRun(schedule.id, run.id) : controller.restartScheduleRun(schedule.id, run.id)), () => {
       setHistoryNotice(t("scheduler.runRestarted"));
       void loadHistory();
     });
   };
   const confirmDeleteHistoryRun = (): void => {
     const run = deleteHistoryRun;
-    if (run === undefined || run.state === "running" || pendingHistoryRunId !== undefined) return;
-    void applyHistoryReceipt(run.id, () => controller.deleteScheduleRun(schedule.id, run.id), () => {
+    if (isOffline || run === undefined || run.state === "running" || pendingHistoryRunId !== undefined) return;
+    const api = historyApiRef.current;
+    void applyHistoryReceipt(run.id, () => (api ? api.deleteScheduleRun(schedule.id, run.id) : controller.deleteScheduleRun(schedule.id, run.id)), () => {
       setHistory((current) => current.filter((candidate) => candidate.id !== run.id));
       setTotalSize((current) => Math.max(0, current - 1));
       setDeleteHistoryRun(undefined);
@@ -780,14 +961,30 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
       return next;
     });
   };
-  const renderHistoryRun = (run: ScheduleView["history"][number]): JSX.Element => <ScheduleRunHistoryCard
+  const toggleSkippedCluster = (key: string): void => {
+    setExpandedSkippedClusterKeys((current) => {
+      const next = new Set(current);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
+  const renderHistoryRun = (run: ScheduleRunHistoryView): JSX.Element => <ScheduleRunHistoryCard
     run={run}
-    sessionAvailable={run.sessionId.length > 0 && sessions.some((candidate) => candidate.id === run.sessionId)}
+    sessionAvailable={!isOffline && run.sessionId.length > 0 && sessions.some((candidate) => candidate.id === run.sessionId)}
     locale={locale}
     t={t}
-    pending={pendingHistoryRunId === run.id || pendingHistoryRunId === "*"}
+    pending={isOffline || pendingHistoryRunId === run.id || pendingHistoryRunId === "*"}
     onMarkRead={markRunRead}
     onOpenTask={(candidate) => {
+      if (historyApiRef.current !== undefined) {
+        if (!sessions.some((current) => current.id === candidate.sessionId)) {
+          setHistoryError(t("scheduler.runTaskUnavailable"));
+          return;
+        }
+        markRunRead(candidate);
+        historyApiRef.current.openSession(candidate.sessionId);
+        return;
+      }
       if (!controller.state.snapshot.sessions.some((current) => current.id === candidate.sessionId)) {
         setHistoryError(t("scheduler.runTaskUnavailable"));
         return;
@@ -800,9 +997,27 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
   />;
   return (
     <article className="schedule-detail">
+      {readOnlyOffline !== undefined && <div className="schedule-offline-banner" role="status">
+        <span><TriangleAlert aria-hidden="true" />{readOnlyOffline.cachedAt !== undefined
+          ? t("scheduler.offlineReadOnlyBanner", { time: formatRelativeTime(readOnlyOffline.cachedAt, locale) })
+          : t("scheduler.offlineReadOnlyNoTimestamp")}</span>
+        <Button tone="ghost" onClick={readOnlyOffline.onRetry}><RefreshCw aria-hidden="true" />{t("scheduler.deviceRetry")}</Button>
+      </div>}
       <header className="schedule-detail__header">
-        <div><h2>{schedule.name}</h2><p>{target?.workspaceName ?? target?.name ?? schedule.targetId} · {boundTaskUnavailable ? t("scheduler.runTaskUnavailable") : session?.name ?? scheduleSessionModeLabel(schedule.sessionMode, t)}</p></div>
-        <div className="schedule-detail__actions"><Button tone="primary" disabled={runPending || boundTaskUnavailable} onClick={onRun}><Play aria-hidden="true" />{t("scheduler.runNow")}</Button><Button onClick={onEdit}><Pencil aria-hidden="true" />{t("scheduler.edit")}</Button><Button disabled={displayStatus === "expired"} onClick={onToggle}>{schedule.enabled ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}{schedule.enabled ? t("common.disable") : t("common.enable")}</Button><Button tone="ghost" className="danger-text" onClick={onDelete}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></div>
+        <div>
+          <div className="schedule-detail__title-row">
+            <h2>{schedule.name}</h2>
+            {deviceName !== undefined && <Pill tone={isOffline ? "warning" : "neutral"}>{deviceName}</Pill>}
+          </div>
+          <p>{target?.workspaceName ?? target?.name ?? schedule.targetId} · {boundTaskUnavailable ? t("scheduler.runTaskUnavailable") : session?.name ?? scheduleSessionModeLabel(schedule.sessionMode, t)}</p>
+        </div>
+        <div className="schedule-detail__actions">
+          <Button tone="primary" disabled={isOffline || runPending || boundTaskUnavailable} onClick={onRun}><Play aria-hidden="true" />{t("scheduler.runNow")}</Button>
+          <Button disabled={isOffline} onClick={onEdit}><Pencil aria-hidden="true" />{t("scheduler.edit")}</Button>
+          {onDuplicate !== undefined && <Button onClick={onDuplicate}><Copy aria-hidden="true" />{t("scheduler.duplicate")}</Button>}
+          <Button disabled={isOffline || displayStatus === "expired"} onClick={onToggle}>{schedule.enabled ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}{schedule.enabled ? t("common.disable") : t("common.enable")}</Button>
+          <Button tone="ghost" className="danger-text" disabled={isOffline} onClick={onDelete}><Trash2 aria-hidden="true" />{t("common.delete")}</Button>
+        </div>
       </header>
       <dl className="schedule-facts">
         {runtimeStatus !== undefined && <div><dt>{t("scheduler.runtimeStatus")}</dt><dd><Pill tone={runtimeStatus.kind === "capacity" ? "warning" : "success"}>{scheduleRuntimeLabel(runtimeStatus, runtime, t)}</Pill></dd></div>}
@@ -830,10 +1045,57 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
       <section className="schedule-detail__input"><h3>{schedule.executionMode === "script" ? t("scheduler.scriptCommand") : t("scheduler.scheduledInput")}</h3>{schedule.executionMode === "script" ? <code>{schedule.script?.command ?? ""}</code> : <p>{schedule.inputText}</p>}</section>
       {schedule.preRunHook !== undefined && <section className="schedule-detail__input"><h3>{t("scheduler.managedPreRunHook")}</h3><code>{schedule.preRunHook.command}</code><small>{schedule.preRunHook.filePath}</small></section>}
       <section className="schedule-history">
-        <header><h3><History aria-hidden="true" />{t("scheduler.history")}</h3><div><span>{t("scheduler.historyCount", { shown: history.length, total: totalSize })}</span>{schedule.unreadRunCount > 0 && <Button tone="ghost" disabled={pendingHistoryRunId !== undefined} onClick={markScheduleHistoryRead}><Check aria-hidden="true" />{t("scheduler.markScheduleRunsRead")}</Button>}</div></header>
-        {history.length === 0 && !historyLoading && <div className="schedule-history__empty"><History aria-hidden="true" /><p>{t("scheduler.noRuns")}</p></div>}
-        {history.length > 0 && <ol>{historyEntries.map((entry) => {
+        <header>
+          <h3><History aria-hidden="true" />{t("scheduler.history")}</h3>
+          <div>
+            {history.length > 0 && <div className="schedule-history__filters" role="tablist" aria-label={t("scheduler.history")}>
+              {(["all", "actionable", "failed"] as const).map((filter) => (
+                <button
+                  key={filter}
+                  type="button"
+                  role="tab"
+                  aria-selected={historyStatusFilter === filter}
+                  className={historyStatusFilter === filter ? "is-active" : undefined}
+                  onClick={() => setHistoryStatusFilter(filter)}
+                >
+                  {t(filter === "all" ? "scheduler.historyFilterAll" : filter === "actionable" ? "scheduler.historyFilterActionable" : "scheduler.historyFilterFailed")}
+                </button>
+              ))}
+            </div>}
+            <span>{t("scheduler.historyCount", { shown: filteredHistory.length, total: totalSize })}</span>
+            {!isOffline && schedule.unreadRunCount > 0 && <Button tone="ghost" disabled={pendingHistoryRunId !== undefined} onClick={markScheduleHistoryRead}><Check aria-hidden="true" />{t("scheduler.markScheduleRunsRead")}</Button>}
+          </div>
+        </header>
+        {sparkbar.length > 0 && <div className="schedule-sparkbar" aria-label={t("scheduler.healthSparkbar", { count: sparkbar.length })}>
+          <span className="schedule-sparkbar__label">{t("scheduler.healthSparkbar", { count: sparkbar.length })}</span>
+          <div className="schedule-sparkbar__bars">
+            {sparkbar.map((bar) => (
+              <span
+                key={bar.id}
+                className={`schedule-sparkbar__bar is-${bar.state}`}
+                title={`${bar.state} · ${formatDateTime(bar.triggeredAt, locale)}`}
+              />
+            ))}
+          </div>
+        </div>}
+        {filteredHistory.length === 0 && !historyLoading && <div className="schedule-history__empty"><History aria-hidden="true" /><p>{t("scheduler.noRuns")}</p></div>}
+        {filteredHistory.length > 0 && <ol>{historyEntries.map((entry) => {
           if (entry.kind === "run") return <li key={entry.key}>{renderHistoryRun(entry.run)}</li>;
+          if (entry.kind === "skippedCluster") {
+            const expanded = expandedSkippedClusterKeys.has(entry.key);
+            return <li key={entry.key} className="schedule-history-skipped-cluster">
+              <button
+                type="button"
+                className="schedule-history-skipped-cluster__toggle"
+                aria-expanded={expanded}
+                onClick={() => toggleSkippedCluster(entry.key)}
+              >
+                <span>{t("scheduler.skippedCluster", { count: entry.runs.length })}</span>
+                <small>{expanded ? t("scheduler.collapseSkipped") : t("scheduler.expandSkipped")}</small>
+              </button>
+              {expanded && <ol>{entry.runs.map((run) => <li key={run.id}>{renderHistoryRun(run)}</li>)}</ol>}
+            </li>;
+          }
           const currentSession = entry.sessionId === currentGroupedSessionId;
           const expanded = expandedHistorySessionIds.has(entry.sessionId);
           const visibleRuns = expanded ? entry.runs : currentSession ? entry.runs.slice(0, 3) : [];
@@ -859,25 +1121,51 @@ function ScheduleDetail({ controller, schedule, sessions, session, target, runti
   );
 }
 
-function readScheduleListWidth(): number {
+export function readScheduleListWidth(): number {
   try { return clampScheduleListWidth(Number(window.localStorage.getItem(SCHEDULE_LIST_WIDTH_KEY) ?? 300)); } catch { return 300; }
 }
 
-function readScheduleStatusFilter(): ScheduleStatusFilter {
+export function readScheduleStatusFilter(): ScheduleStatusFilter {
   try { return normalizeScheduleStatusFilter(window.localStorage.getItem(SCHEDULE_STATUS_FILTER_KEY)); } catch { return "all"; }
 }
 
-function readCollapsedGroups(): ReadonlySet<string> {
+export function readCollapsedGroups(): ReadonlySet<string> {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(SCHEDULE_COLLAPSED_GROUPS_KEY) ?? "[]");
     return new Set(Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
   } catch { return new Set(); }
 }
 
-function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, t, onClose, onSave }: { readonly controller: AppController; readonly open: boolean; readonly schedule?: ScheduleView; readonly initialDraft?: ScheduleDraft; readonly targets: readonly TargetView[]; readonly sessions: readonly SessionView[]; readonly models: readonly ModelView[]; readonly backends: readonly BackendView[]; readonly extraDirectories: readonly ExtraDirectoryView[]; readonly t: Translator; readonly onClose: () => void; readonly onSave: (draft: ScheduleDraft) => Promise<void> }): JSX.Element {
-  const workspaces = controller.state.snapshot.workspaces;
+export function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, workspaces: explicitWorkspaces, worktreeApi, deviceSelector, allowHooks = true, t, onClose, onSave }: {
+  readonly controller: AppController;
+  readonly open: boolean;
+  readonly schedule?: ScheduleView;
+  readonly initialDraft?: ScheduleDraft;
+  readonly targets: readonly TargetView[];
+  readonly sessions: readonly SessionView[];
+  readonly models: readonly ModelView[];
+  readonly backends: readonly BackendView[];
+  readonly extraDirectories: readonly ExtraDirectoryView[];
+  readonly workspaces?: readonly WorkspaceView[];
+  readonly worktreeApi?: {
+    readonly probeTargetWorktree: (targetId: string, signal?: AbortSignal) => Promise<TargetWorktreeProbeView>;
+    readonly listTargetWorktreeSources: (targetId: string, signal?: AbortSignal) => Promise<readonly WorktreeSourceView[]>;
+  };
+  readonly deviceSelector?: {
+    readonly devices: readonly DeviceScheduleBucket[];
+    readonly selectedProfileId: string;
+    readonly onChangeDevice: (profileId: string) => void;
+  };
+  readonly allowHooks?: boolean;
+  readonly t: Translator;
+  readonly onClose: () => void;
+  readonly onSave: (draft: ScheduleDraft) => Promise<void>;
+}): JSX.Element {
+  const workspaces = explicitWorkspaces ?? controller.state.snapshot.workspaces;
   const controllerRef = useRef(controller);
+  const worktreeApiRef = useRef(worktreeApi);
   controllerRef.current = controller;
+  worktreeApiRef.current = worktreeApi;
   const templates = scheduleTemplateCatalog(t);
   const templateCategories = scheduleTemplateCategories(t);
   const [draft, setDraft] = useState<ScheduleDraft>(() => initialDraft ?? scheduleDraft(schedule, targets, sessions, models, backends));
@@ -920,14 +1208,16 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
     setWorktreeSources([]);
     setWorktreeLoading(true);
     setWorktreeError(undefined);
-    void controllerRef.current.probeTargetWorktree(worktreeTargetId, abort.signal).then(async (probe) => {
+    const probeTarget = worktreeApiRef.current?.probeTargetWorktree ?? controllerRef.current.probeTargetWorktree;
+    const listSources = worktreeApiRef.current?.listTargetWorktreeSources ?? controllerRef.current.listTargetWorktreeSources;
+    void probeTarget(worktreeTargetId, abort.signal).then(async (probe) => {
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeProbe(probe);
       if (!probe.canRefreshRemote) {
         setDraft((current) => ({ ...current, refreshWorktreeRemote: false }));
       }
       if (probe.eligibility !== "eligible") return;
-      const sources = await controllerRef.current.listTargetWorktreeSources(worktreeTargetId, abort.signal);
+      const sources = await listSources(worktreeTargetId, abort.signal);
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeSources(sources);
       setDraft((current) => ({
@@ -1055,6 +1345,12 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
         </>}
       </fieldset>}
       <div className="schedule-editor__grid">
+        {schedule === undefined && deviceSelector !== undefined && deviceSelector.devices.length > 1 && <label className="field">
+          <span>{t("scheduler.device")}</span>
+          <SelectControl value={deviceSelector.selectedProfileId} disabled={saving} onChange={(event) => deviceSelector.onChangeDevice(event.target.value)}>
+            {deviceSelector.devices.map((device) => <option key={device.profile.id} value={device.profile.id}>{device.profile.name}</option>)}
+          </SelectControl>
+        </label>}
         <label className="field"><span>{t("scheduler.name")}</span><input autoFocus required value={draft.name} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} /></label>
         <label className="field"><span>{t("scheduler.target")}</span><SelectControl required disabled={projectOwned} value={draft.targetId} onChange={(event) => updateTarget(event.target.value)}><option value="">—</option>{targetOptions.map((target) => <option value={target.id} key={target.id}>{target.name}</option>)}</SelectControl></label>
         <label className="field"><span>{t("scheduler.executionMode")}</span><SelectControl value={draft.executionMode} onChange={(event) => setDraft((current) => {
@@ -1076,15 +1372,22 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
         })}><option value="agent">{t("scheduler.executionAgent")}</option><option value="script">{t("scheduler.executionScript")}</option></SelectControl></label>
         <label className="field"><span>{t("scheduler.sessionMode")}</span><SelectControl value={draft.sessionMode} onChange={(event) => setDraft((current) => {
           const sessionMode = event.target.value as ScheduleDraft["sessionMode"];
+          const detachingBound = current.sessionMode === "bound" && sessionMode !== "bound";
+          const nextBackendId = detachingBound && selectedTarget !== undefined
+            ? selectedTarget.backendId
+            : current.backendId;
+          const backendChanged = nextBackendId !== current.backendId;
           return {
             ...current,
             sessionMode,
+            backendId: nextBackendId,
+            ...(backendChanged ? { providerId: "", modelId: "", effort: undefined, fastMode: false } : {}),
             ...(sessionMode !== "bound" && current.followPullRequest != null ? { followPullRequest: null } : {}),
             sessionId: sessionMode === "fresh"
               ? ""
               : sessionMode === "bound"
                 ? current.sessionId || matchingSessions[0]?.id || ""
-                : current.sessionId,
+                : detachingBound ? "" : current.sessionId,
             ...(sessionMode === "fresh" ? {} : {
               useWorktree: false,
               worktreeSourceRef: undefined,
@@ -1099,7 +1402,7 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
               providerId: "", modelId: "", effort: undefined, fastMode: false }));
             return;
           }
-          setDraft((current) => ({ ...current, sessionId: event.target.value, backendId: session?.backendId ?? current.backendId, providerId: session?.model?.providerId ?? "", modelId: session?.model?.modelId ?? "", effort: session?.effort, fastMode: session?.fastMode ?? false, permissionMode: session?.permissionMode ?? current.permissionMode, planMode: session?.planMode ?? current.planMode }));
+          setDraft((current) => ({ ...current, sessionId: event.target.value, backendId: session?.backendId ?? selectedTarget?.backendId ?? current.backendId, providerId: session?.model?.providerId ?? "", modelId: session?.model?.modelId ?? "", effort: session?.effort, fastMode: session?.fastMode ?? false, permissionMode: session?.permissionMode ?? current.permissionMode, planMode: session?.planMode ?? current.planMode }));
         }}><option value="">—</option>{matchingSessions.map((session) => <option value={session.id} key={session.id}>{session.name}</option>)}</SelectControl></label>}
         <label className="field"><span>{t("scheduler.recurrence")}</span><SelectControl value={draft.kind} onChange={(event) => {
           const kind = event.target.value as ScheduleDraft["kind"];
@@ -1221,8 +1524,8 @@ function ScheduleEditor({ controller, open, schedule, initialDraft, targets, ses
         {draft.executionMode === "script" && <label><CheckboxControl checked={draft.scriptDispatchSessions} onChange={(event) => setDraft((current) => ({ ...current, scriptDispatchSessions: event.target.checked }))} />{t("scheduler.scriptDispatchSessions")}</label>}
         {draft.executionMode === "agent" && <label><CheckboxControl disabled={!execution.planModeSupported} checked={draft.planMode} onChange={(event) => setDraft((current) => ({ ...current, planMode: event.target.checked }))} />{t("scheduler.planMode")}</label>}
       </div>
-      <ScheduleHookEditor controller={controller} scheduleId={schedule?.targetId === draft.targetId && schedule.backendId === draft.backendId ? schedule.id : undefined} draft={draft} open={open} saving={saving} t={t}
-        onChange={hook => setDraft(current => ({ ...current, preRunHook: hook }))} onBusyChange={setHookBusy} onValidityChange={setHookValid} />
+      {allowHooks && <ScheduleHookEditor controller={controller} scheduleId={schedule?.targetId === draft.targetId && schedule.backendId === draft.backendId ? schedule.id : undefined} draft={draft} open={open} saving={saving} t={t}
+        onChange={hook => setDraft(current => ({ ...current, preRunHook: hook }))} onBusyChange={setHookBusy} onValidityChange={setHookValid} />}
       {draft.executionMode === "agent" && editableExtraDirectories.length > 0 && <div className="schedule-editor__directories"><strong>{t("projects.extraDirectories")}</strong>{editableExtraDirectories.map((directory) => <label key={directory.id}><CheckboxControl checked={draft.extraDirectoryIds.includes(directory.id)} onChange={(event) => setDraft((current) => ({ ...current, extraDirectoryIds: event.target.checked ? [...new Set([...current.extraDirectoryIds, directory.id])] : current.extraDirectoryIds.filter((id) => id !== directory.id) }))} /><span>{directory.serverPath}<small>{directoryAccess.includes(directory.access) ? t(directory.access === "readWrite" ? "projects.readWrite" : "projects.readOnly") : t("projects.directoryAccessUnavailable")}</small></span></label>)}</div>}
       </fieldset>
       {saveError !== undefined && <p className="inline-error" role="alert">{saveError}</p>}
@@ -1320,7 +1623,7 @@ export function scheduleRuntimeLabel(status: ScheduleRuntimeStatus, runtime: Sch
   return t("scheduler.phaseRunning");
 }
 
-function scheduleKind(kind: ScheduleView["kind"], t: Translator): string {
+export function scheduleKind(kind: ScheduleView["kind"], t: Translator): string {
   if (kind === "once") return t("scheduler.once");
   if (kind === "cron") return t("scheduler.cron");
   if (kind === "interval") return t("scheduler.interval");
@@ -1375,7 +1678,7 @@ function formatScheduleDateTime(value: number, locale: string, timezone: string)
   }
 }
 
-function sameScheduleDeletionPreview(left: ScheduleDeletionPreview, right: ScheduleDeletionPreview): boolean {
+export function sameScheduleDeletionPreview(left: ScheduleDeletionPreview, right: ScheduleDeletionPreview): boolean {
   return left.inflightCount === right.inflightCount
     && left.generatedSessionIds.length === right.generatedSessionIds.length
     && left.generatedSessionIds.every((sessionId, index) => sessionId === right.generatedSessionIds[index])
@@ -1384,7 +1687,7 @@ function sameScheduleDeletionPreview(left: ScheduleDeletionPreview, right: Sched
     && left.worktreeRemoval.unknown === right.worktreeRemoval.unknown;
 }
 
-function runScheduleAction(runAction: RunAction, key: string, action: () => Promise<void>): Promise<void> {
+export function runScheduleAction(runAction: RunAction, key: string, action: () => Promise<void>): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     try {
       runAction(key, async () => {

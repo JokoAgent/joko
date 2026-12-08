@@ -2854,6 +2854,46 @@ button.attachment-chip__content:focus-visible { outline: 2px solid var(--accent-
 .schedule-master__toolbar .select-control { min-width: 0; min-height: 30px; flex: 1; border-radius: var(--radius-sm); padding: 0 9px; background: var(--surface-raised); font-size: var(--text-11); }
 .schedule-master__toolbar .select-control:focus-visible { border-color: var(--accent-edge); outline: 1px solid var(--accent-edge); outline-offset: -1px; }
 .schedule-master__toolbar > span { min-width: 22px; color: var(--text-faint); font-size: var(--text-10); text-align: right; }
+.schedule-master__search { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 6px 11px; }
+.schedule-master__search > svg { width: 13px; height: 13px; flex: 0 0 auto; color: var(--text-faint); }
+.schedule-master__search > input { min-width: 0; flex: 1; height: 26px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 8px; background: var(--surface-raised); color: var(--text); font: inherit; font-size: var(--text-11); }
+.schedule-master__search > input:focus { border-color: var(--accent-edge); outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.schedule-master__search > input::placeholder { color: var(--text-faint); }
+.schedule-master__search > .icon-button { width: 24px; height: 24px; min-height: 24px; flex: 0 0 auto; border: 0; background: transparent; color: var(--text-faint); }
+.schedule-device-section + .schedule-device-section { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.schedule-device-section__header { display: flex; align-items: center; gap: 6px; padding: 2px 4px 4px; }
+.schedule-device-section__toggle { min-width: 0; height: 28px; display: flex; flex: 1; align-items: center; gap: 6px; border: 0; border-radius: var(--radius-sm); padding: 0 5px; background: transparent; color: var(--text); font: inherit; font-size: var(--text-11); font-weight: 650; text-align: left; }
+@media (any-hover: hover) { .schedule-device-section__toggle:hover { background: var(--surface-hover); } }
+.schedule-device-section__toggle:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -2px; }
+.schedule-device-section__toggle svg { width: 13px; height: 13px; flex: 0 0 auto; color: var(--text-faint); }
+.schedule-device-section__toggle > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-device-section__toggle > small { color: var(--text-faint); font-size: var(--text-10); font-weight: 500; }
+.schedule-device-section__badge { flex: 0 0 auto; border: 1px solid var(--line-strong); border-radius: var(--radius-none); padding: 1px 5px; color: var(--text-faint); font-size: var(--text-10); font-weight: 600; line-height: 1.2; }
+.schedule-device-section__badge.is-online { border-color: color-mix(in srgb, var(--green) 55%, var(--line)); color: var(--green); }
+.schedule-device-section__badge.is-offline { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); color: var(--amber); }
+.schedule-offline-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; border: 1px solid color-mix(in srgb, var(--amber) 50%, var(--line)); border-radius: var(--radius-sm); padding: 10px 12px; background: color-mix(in srgb, var(--amber) 10%, var(--surface-raised)); color: var(--text); font-size: var(--text-11); }
+.schedule-offline-banner > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.schedule-offline-banner svg { width: 15px; height: 15px; flex: 0 0 auto; color: var(--amber); }
+.schedule-detail__title-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.schedule-detail__title-row > h2 { min-width: 0; }
+.schedule-sparkbar { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.schedule-sparkbar__label { color: var(--text-faint); font-size: var(--text-10); }
+.schedule-sparkbar__bars { display: inline-flex; align-items: center; gap: 3px; }
+.schedule-sparkbar__bar { width: 10px; height: 14px; border-radius: var(--radius-none); background: var(--line-strong); }
+.schedule-sparkbar__bar.is-completed { background: var(--green); }
+.schedule-sparkbar__bar.is-failed { background: var(--red); }
+.schedule-sparkbar__bar.is-aborted, .schedule-sparkbar__bar.is-interrupted { background: var(--amber); }
+.schedule-sparkbar__bar.is-running { background: var(--accent); }
+.schedule-sparkbar__bar.is-skipped { background: var(--line-strong); opacity: .7; }
+.schedule-history__filters { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 2px; background: var(--surface-sunken); }
+.schedule-history__filters button { border: 0; border-radius: var(--radius-sm); padding: 3px 8px; background: transparent; color: var(--text-soft); font: inherit; font-size: var(--text-10); font-weight: 600; cursor: pointer; }
+.schedule-history__filters button.is-active { background: var(--surface-raised); color: var(--text); }
+.schedule-history__filters button:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -1px; }
+.schedule-history-skipped-cluster { display: grid !important; gap: 4px !important; border-bottom: 1px solid var(--line); padding: 6px 2px !important; }
+.schedule-history-skipped-cluster__toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; border: 0; border-radius: var(--radius-sm); padding: 5px 6px; background: var(--surface-sunken); color: var(--text-soft); font: inherit; font-size: var(--text-10); text-align: left; cursor: pointer; }
+@media (any-hover: hover) { .schedule-history-skipped-cluster__toggle:hover { background: var(--surface-hover); color: var(--text); } }
+.schedule-history-skipped-cluster__toggle:focus-visible { outline: 2px solid var(--accent-edge); outline-offset: -2px; }
+.schedule-history-skipped-cluster > ol { display: grid; gap: 0; list-style: none; margin: 2px 0 0; padding: 0 0 0 14px; }
 .schedule-master__scroll { min-height: 0; flex: 1; overflow: auto; padding: 8px 9px 22px; }
 .schedule-master__empty { margin: 18px 8px; color: var(--text-faint); font-size: var(--text-11); text-align: center; }
 .schedule-group + .schedule-group { margin-top: 4px; }
