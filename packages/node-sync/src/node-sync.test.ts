@@ -265,7 +265,9 @@ describe("authenticated node LAN lifetime", () => {
       if (!accept) throw new Error("Controlled receiver failure.");
     });
     await Promise.all([sender.start(), receiver.start()]);
-    await waitUntil(() => sender.onlinePeerIds().includes(second.nodeId));
+    // Both initial probes must settle before the controlled failure. A later
+    // authenticated response from the receiver is allowed to recover the route.
+    await waitUntil(() => sender.onlinePeerIds().includes(second.nodeId) && receiver.onlinePeerIds().includes(first.nodeId));
     const oldPort = sender.candidates()[0]!.port;
     expect(await sender.send(second.nodeId, encryptedFrame(first, second, "voice-dictionary"))).toBe(false);
     const lastBeacon = beacons;
