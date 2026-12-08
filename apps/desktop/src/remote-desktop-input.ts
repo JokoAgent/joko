@@ -233,6 +233,14 @@ export class DesktopRemoteDesktopInput implements DesktopRemoteDesktopInputPort 
     this.#write(projected, points, events.some(event => event.kind === "scroll"));
   }
 
+  async sendToHandoffWindow(events: readonly RemoteDesktopInput[]): Promise<void> {
+    if (!this.#window || this.#privacyPaused) throw new Error("REMOTE_DESKTOP_INPUT_UNAVAILABLE");
+    const generation = this.#generation;
+    this.#write(events);
+    await this.#linuxQueue;
+    if (generation !== this.#generation || !this.#window) throw new Error("REMOTE_DESKTOP_LEASE_EXPIRED");
+  }
+
   #writeX11(events: readonly RemoteDesktopInput[]): void {
     const batch: RemoteDesktopInput[] = [];
     for (const event of events) {

@@ -161,7 +161,7 @@ export function createDesktopRemoteDesktopMainHost(
   }) : undefined;
   const clipboard = process.platform === "darwin" || process.platform === "win32"
     || process.platform === "linux" && supportsDesktopRemoteDesktopLinuxCapture() && supportsDesktopRemoteDesktopLinuxClipboard()
-    ? new DesktopRemoteDesktopClipboard((events) => input.send(events))
+    ? new DesktopRemoteDesktopClipboard((events, handoff) => handoff ? input.sendToHandoffWindow(events) : input.send(events))
     : undefined;
   let linuxLayout: string | undefined;
   let linuxInputLayout: string | undefined;

@@ -40,6 +40,7 @@ describe("Desktop Remote Desktop clipboard", () => {
   it("bounds legacy UTF-16 text and injects Paste once after the current fence", async () => {
     const value = fixture({ text: "before" });
     await value.clipboard.pasteText("paste me", () => true, SIGNAL);
+    expect(value.runtime.clear).not.toHaveBeenCalled();
     expect(value.inputs).toEqual([
       [{ kind: "release" }],
       [
@@ -91,6 +92,40 @@ describe("Desktop Remote Desktop clipboard", () => {
     await expect(fileOnly.clipboard.copyContent(() => true, SIGNAL))
       .rejects.toThrowError("REMOTE_DESKTOP_CLIPBOARD_UNSUPPORTED");
     expect(fileOnly.runtime.readText).not.toHaveBeenCalled();
+  });
+
+  it.each(["text", "portable"] as const)("clears only the handoff's %s paste after native acknowledgement", async kind => {
+    const { clipboard, runtime } = fixture({ platform: "darwin", versions: ["20", "21", "21"] });
+    let acknowledge!: () => void;
+    vi.mocked(runtime.pasteInput).mockReturnValueOnce(new Promise<void>(resolve => { acknowledge = resolve; }));
+    const paste = kind === "text"
+      ? clipboard.pasteText("window secret", () => true, SIGNAL, true)
+      : clipboard.pasteContent({ text: "window secret", html: "<b>View</b>" }, () => true, SIGNAL, true);
+    await vi.waitFor(() => expect(runtime.pasteInput).toHaveBeenCalledWith(true));
+    expect(runtime.readText()).toBe("window secret");
+    expect(runtime.clear).not.toHaveBeenCalled();
+    acknowledge();
+    await paste;
+    expect(runtime.clear).toHaveBeenCalledOnce();
+    expect(runtime.readText()).toBe("");
+  });
+
+  it.each(["same-content replacement", "lease abort"] as const)("handles %s during temporary handoff paste", async scenario => {
+    const replaces = scenario === "same-content replacement";
+    const { clipboard, runtime } = fixture({ platform: "darwin", versions: ["20", "21", replaces ? "22" : "21"] });
+    const abort = new AbortController();
+    const pending = clipboard.pasteText("handoff text", () => !abort.signal.aborted, abort.signal, true);
+    const observed = pending.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(runtime.pasteInput).toHaveBeenCalledOnce());
+    if (!replaces) abort.abort(new Error("Window lease ended"));
+    if (replaces) {
+      await pending;
+      expect(runtime.clear).not.toHaveBeenCalled();
+      expect(runtime.readText()).toBe("handoff text");
+    } else {
+      expect(await observed).toMatchObject({ name: "AbortError" });
+      expect(runtime.clear).toHaveBeenCalledOnce();
+    }
   });
 
   it("keeps portable alternatives together and rejects a clipboard changed during capture", async () => {
@@ -297,6 +332,7 @@ function fixture(options: {
     readRtf: vi.fn(() => options.rtf ?? ""),
     readImage: vi.fn(() => image),
     writeText: vi.fn((value) => { text = value; }),
+    clear: vi.fn(() => { text = ""; image = emptyImage(); }),
     write: vi.fn((value) => {
       if (value.text !== undefined) text = value.text;
       if (value.image !== undefined) image = value.image;

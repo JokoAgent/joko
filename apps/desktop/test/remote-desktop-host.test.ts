@@ -471,7 +471,8 @@ describe("Desktop Remote Desktop host", () => {
     expect(value.clipboard.pasteContent).toHaveBeenCalledWith(
       { text: "caption", url: "https://example.test/" },
       expect.any(Function),
-      REQUEST.signal
+      REQUEST.signal,
+      false
     );
 
     await expect(value.host.copyClipboardText({
@@ -487,6 +488,28 @@ describe("Desktop Remote Desktop host", () => {
       leaseId: lease.leaseId,
       controlGeneration: control.controlGeneration
     })).toBe(false);
+  });
+
+  it("fences both temporary paste routes to the captured handoff window", async () => {
+    const binding = { requestId: "handoff-1", windowId: 7, pid: 24, displayId: "display-1", width: 800, height: 600, app: "Editor" };
+    const current = vi.fn(async () => true);
+    const value = fixture({ enabled: true, platform: "darwin", handoff: {
+      resolve: async () => binding, current, ended: vi.fn(),
+      inputOwnership: () => ({ begin: async () => async () => undefined, close: async () => undefined })
+    } });
+    hosts.push(value.host);
+    const lease = await value.host.start({ ...REQUEST, displayId: "display-1", mode: RemoteDesktopStartMode.NEW, inputHandoffRequestId: binding.requestId });
+    const control = await value.host.setControl({ ...REQUEST, leaseId: lease.leaseId, enabled: true });
+    const request = { ...REQUEST, leaseId: lease.leaseId, controlGeneration: control.controlGeneration };
+    await value.host.pasteClipboardText({ ...request, text: "one" });
+    await value.host.pasteClipboardContent({ ...request, content: create(RemoteDesktopClipboardContentSchema, { text: "two" }) });
+    expect(value.clipboard.pasteText).toHaveBeenCalledWith("one", expect.any(Function), request.signal, true);
+    expect(value.clipboard.pasteContent).toHaveBeenCalledWith({ text: "two" }, expect.any(Function), request.signal, true);
+    current.mockResolvedValue(false);
+    await expect(value.host.pasteClipboardText({ ...request, text: "stale" })).rejects.toMatchObject({
+      reason: RemoteDesktopFailureReason.CLIPBOARD_EXPIRED
+    });
+    expect(value.clipboard.pasteText).toHaveBeenCalledOnce();
   });
 
   it("rejects a clipboard completion after control changes", async () => {
@@ -1510,6 +1533,7 @@ function fixture(options: {
   readonly privacyScreen?: boolean;
   readonly workspace?: boolean;
   readonly prepare?: DesktopRemoteDesktopHostDependencies["prepare"];
+  readonly handoff?: DesktopRemoteDesktopHostDependencies["handoff"];
   readonly linuxCapabilities?: { readonly canControl: boolean; readonly cursorOverlay: boolean; readonly displayModes?: boolean; readonly viewerDisplay?: boolean; readonly lockOnExit?: boolean; readonly privacyScreen?: boolean;
     readonly workspaceNavigation?: boolean; readonly systemMenu?: boolean };
   readonly windowsCapabilities?: DesktopRemoteDesktopHostDependencies["windowsCapabilities"];
@@ -1645,6 +1669,7 @@ function fixture(options: {
   const retired = vi.fn();
   const host = new DesktopRemoteDesktopHost({
     platform: options.platform,
+    handoff: options.handoff,
     systemAudio: options.platform === "win32" || options.linuxAudio === true,
     enabled: () => options.enabled,
     sessionState: sessionProbe,

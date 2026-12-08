@@ -135,7 +135,7 @@ export interface DesktopRemoteDesktopInputOwnership {
 
 export interface DesktopRemoteDesktopClipboardPort {
   copyText(current: () => boolean, signal: AbortSignal): Promise<string>;
-  pasteText(text: string, current: () => boolean, signal: AbortSignal): Promise<void>;
+  pasteText(text: string, current: () => boolean, signal: AbortSignal, handoff?: boolean): Promise<void>;
   copyContent(
     current: () => boolean,
     signal: AbortSignal
@@ -143,7 +143,8 @@ export interface DesktopRemoteDesktopClipboardPort {
   pasteContent(
     content: DesktopRemoteDesktopClipboardContent,
     current: () => boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    handoff?: boolean
   ): Promise<void>;
   readSystemContent(current: () => boolean, signal: AbortSignal, expectedVersion?: string): Promise<DesktopRemoteDesktopClipboardContent>;
   writeSystemContent(content: DesktopRemoteDesktopClipboardContent, expectedVersion: string,
@@ -1107,8 +1108,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     readonly controlGeneration: bigint;
     readonly text: string;
   }): Promise<void> {
-    await this.#clipboardRequest(request, (clipboard, current) =>
-      clipboard.pasteText(request.text, current, request.signal));
+    await this.#clipboardRequest(request, (clipboard, current, handoff) =>
+      clipboard.pasteText(request.text, current, request.signal, handoff));
   }
 
   async copyClipboardContent(request: DevicePeerRemoteDesktopLeaseRequest & {
@@ -1133,9 +1134,9 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       ...(request.content.url === undefined ? {} : { url: request.content.url }),
       ...(request.content.png === undefined ? {} : { png: request.content.png })
     });
-    return this.#clipboardRequest<string | void>(request, (clipboard, current) =>
+    return this.#clipboardRequest<string | void>(request, (clipboard, current, handoff) =>
       request.sync ? clipboard.writeSystemContent(content, request.version!, current, request.signal)
-        : clipboard.pasteContent(content, current, request.signal));
+        : clipboard.pasteContent(content, current, request.signal, handoff));
   }
 
   retire(): Promise<void> {
@@ -1308,7 +1309,8 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
       readonly sync?: boolean; readonly syncGeneration?: bigint },
     operation: (
       clipboard: DesktopRemoteDesktopClipboardPort,
-      current: () => boolean
+      current: () => boolean,
+      handoff: boolean
     ) => Promise<T>
   ): Promise<T> {
     if (this.#retired) throw failure(RemoteDesktopFailureReason.STOPPED, false);
@@ -1333,7 +1335,11 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     if (!current()) throw failure(RemoteDesktopFailureReason.CLIPBOARD_EXPIRED, false);
     try {
       return await this.#signals.run(request.signal, async () => {
-        const value = await operation(clipboard, current);
+        const handoff = this.#controller.handoffWindow(request.leaseId) !== undefined;
+        if (handoff && (!await this.#controller.checkHandoff(request.leaseId) || !current())) {
+          throw new Error("REMOTE_DESKTOP_CLIPBOARD_EXPIRED");
+        }
+        const value = await operation(clipboard, current, handoff);
         if (this.#dependencies.platform === "linux") await this.#refreshSessionState();
         throwIfAborted(request.signal);
         if (!current()) throw new Error("REMOTE_DESKTOP_CLIPBOARD_EXPIRED");

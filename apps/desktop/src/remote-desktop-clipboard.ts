@@ -1,5 +1,6 @@
 import { clipboard, nativeImage, type NativeImage } from "electron";
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import type { RemoteDesktopInput } from "@joko/device-peer";
 import { isRemoteDesktopClipboardVersion } from "@joko/contracts";
 import { desktopRemoteDesktopLinuxClipboard } from "./remote-desktop-linux-clipboard.js";
@@ -12,6 +13,7 @@ import {
 export const REMOTE_DESKTOP_CLIPBOARD_TEXT_CODE_UNITS = 16_384;
 export const REMOTE_DESKTOP_CLIPBOARD_MAX_CHARS = 32 * 1_024 * 1_024;
 export const REMOTE_DESKTOP_CLIPBOARD_MAX_PIXELS = 64_000_000;
+const WINDOW_PASTE_SETTLE_MS = 600;
 
 export interface DesktopRemoteDesktopClipboardContent {
   readonly text?: string;
@@ -30,7 +32,7 @@ export interface DesktopRemoteDesktopClipboardImage {
 export interface DesktopRemoteDesktopClipboardRuntime {
   readonly platform: NodeJS.Platform;
   releaseInput(): void;
-  pasteInput(): void;
+  pasteInput(handoff?: boolean): void | Promise<void>;
   readSelection(portable: boolean, signal: AbortSignal): Promise<string>;
   readVersion(portable: boolean, signal: AbortSignal): Promise<string>;
   availableFormats(): readonly string[];
@@ -39,6 +41,7 @@ export interface DesktopRemoteDesktopClipboardRuntime {
   readRtf(): string;
   readImage(): DesktopRemoteDesktopClipboardImage;
   writeText(text: string): void;
+  clear(): void;
   write(value: {
     readonly text?: string;
     readonly html?: string;
@@ -65,9 +68,10 @@ export interface DesktopRemoteDesktopLinuxClipboardPort {
 export class DesktopRemoteDesktopClipboard {
   readonly #runtime: DesktopRemoteDesktopClipboardRuntime;
   readonly #linux: DesktopRemoteDesktopLinuxClipboardPort;
+  #pastingIntoWindow = false;
 
   constructor(
-    sendInput: (events: readonly RemoteDesktopInput[]) => void,
+    sendInput: (events: readonly RemoteDesktopInput[], handoff?: boolean) => void | Promise<void>,
     runtime: DesktopRemoteDesktopClipboardRuntime = electronClipboardRuntime(sendInput),
     linux: DesktopRemoteDesktopLinuxClipboardPort = desktopRemoteDesktopLinuxClipboard
   ) {
@@ -116,23 +120,22 @@ export class DesktopRemoteDesktopClipboard {
   async pasteText(
     text: string,
     current: () => boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    handoff = false
   ): Promise<void> {
     this.#check(current, signal);
     assertLegacyText(text);
-    this.#runtime.releaseInput();
-    await this.#version(false, current, signal);
-    this.#check(current, signal);
-    if (this.#runtime.platform === "linux") await this.#linux.write({ text }, current, signal);
-    else this.#runtime.writeText(text);
-    const written = this.#runtime.platform === "linux"
-      ? (await this.#linux.snapshot(false, current, signal)).content.text
-      : this.#runtime.readText();
-    if (written !== text) {
-      throw new Error("REMOTE_DESKTOP_CLIPBOARD_WRITE_FAILED");
-    }
-    this.#check(current, signal);
-    this.#runtime.pasteInput();
+    await this.#paste(current, signal, handoff, async written => {
+      await this.#version(false, current, signal);
+      this.#check(current, signal);
+      if (this.#runtime.platform === "linux") await this.#linux.write({ text }, current, signal);
+      else this.#runtime.writeText(text);
+      const observed = this.#runtime.platform === "linux"
+        ? (await this.#linux.snapshot(false, current, signal)).content.text
+        : this.#runtime.readText();
+      if (observed !== text) throw new Error("REMOTE_DESKTOP_CLIPBOARD_WRITE_FAILED");
+      written?.();
+    });
   }
 
   async copyContent(
@@ -220,13 +223,51 @@ export class DesktopRemoteDesktopClipboard {
   async pasteContent(
     raw: DesktopRemoteDesktopClipboardContent,
     current: () => boolean,
-    signal: AbortSignal
+    signal: AbortSignal,
+    handoff = false
   ): Promise<void> {
     this.#check(current, signal);
-    this.#runtime.releaseInput();
-    await this.#writeContent(raw, current, signal);
-    this.#check(current, signal);
-    this.#runtime.pasteInput();
+    await this.#paste(current, signal, handoff, written => this.#writeContent(raw, current, signal, undefined, written));
+  }
+
+  async #paste(
+    current: () => boolean,
+    signal: AbortSignal,
+    handoff: boolean,
+    write: (written?: () => void) => Promise<unknown>
+  ): Promise<void> {
+    if (!handoff) {
+      this.#runtime.releaseInput();
+      await write();
+      this.#check(current, signal);
+      await this.#runtime.pasteInput();
+      return;
+    }
+    if (this.#runtime.platform !== "darwin" || this.#pastingIntoWindow) throw new Error("REMOTE_DESKTOP_CLIPBOARD_UNAVAILABLE");
+    this.#pastingIntoWindow = true;
+    let fingerprint: string | undefined, writtenVersion: string | undefined;
+    try {
+      this.#runtime.releaseInput();
+      await write(() => { fingerprint = this.#fingerprint(); });
+      writtenVersion = await this.#version(false, current, signal);
+      if (fingerprint === undefined || this.#fingerprint() !== fingerprint) throw new Error("REMOTE_DESKTOP_CLIPBOARD_CHANGED");
+      this.#check(current, signal);
+      await this.#runtime.pasteInput(true);
+      await delay(WINDOW_PASTE_SETTLE_MS, undefined, { signal });
+    } finally {
+      try {
+        if (fingerprint !== undefined && this.#fingerprint() === fingerprint) {
+          // A paste that has already written must clean up even after its lease ends.
+          const currentVersion = writtenVersion === undefined ? undefined
+            : await this.#runtime.readVersion(false, AbortSignal.timeout(2_000)).catch(() => undefined);
+          if (currentVersion === writtenVersion || currentVersion === undefined) {
+            if (this.#fingerprint() === fingerprint) this.#runtime.clear();
+          }
+        }
+      } finally {
+        this.#pastingIntoWindow = false;
+      }
+    }
   }
 
   /** Version-conditioned system write; never injects a Paste shortcut. */
@@ -244,7 +285,8 @@ export class DesktopRemoteDesktopClipboard {
     raw: DesktopRemoteDesktopClipboardContent,
     current: () => boolean,
     signal: AbortSignal,
-    expectedVersion?: string
+    expectedVersion?: string,
+    written?: () => void
   ): Promise<string | undefined> {
     this.#check(current, signal);
     const content = parseClipboardContent(raw);
@@ -291,12 +333,13 @@ export class DesktopRemoteDesktopClipboard {
       || (effectiveText !== undefined && this.#runtime.readText() !== effectiveText)) {
       throw new Error("REMOTE_DESKTOP_CLIPBOARD_WRITE_FAILED");
     }
+    written?.();
     this.#check(current, signal);
     if (expectedVersion === undefined) return undefined;
-    const written = this.#fingerprint();
+    const fingerprint = this.#fingerprint();
     const version = await this.#version(true, current, signal);
     this.#check(current, signal);
-    if (written !== this.#fingerprint()) throw new Error("REMOTE_DESKTOP_CLIPBOARD_CHANGED");
+    if (fingerprint !== this.#fingerprint()) throw new Error("REMOTE_DESKTOP_CLIPBOARD_CHANGED");
     return version;
   }
 
@@ -365,21 +408,20 @@ export function parseClipboardContent(
 }
 
 function electronClipboardRuntime(
-  sendInput: (events: readonly RemoteDesktopInput[]) => void
+  sendInput: (events: readonly RemoteDesktopInput[], handoff?: boolean) => void | Promise<void>
 ): DesktopRemoteDesktopClipboardRuntime {
   const modifier = process.platform === "darwin" ? "MetaLeft" : "ControlLeft";
   return {
     platform: process.platform,
     releaseInput: () => { sendInput([Object.freeze({ kind: "release" })]); },
-    pasteInput: () => {
+    pasteInput: handoff =>
       sendInput(Object.freeze([
         Object.freeze({ kind: "release" }),
         Object.freeze({ kind: "key", code: modifier, down: true }),
         Object.freeze({ kind: "key", code: "KeyV", down: true }),
         Object.freeze({ kind: "key", code: "KeyV", down: false }),
         Object.freeze({ kind: "key", code: modifier, down: false })
-      ]));
-    },
+      ]), handoff),
     readSelection: readDesktopRemoteDesktopSelection,
     readVersion: readDesktopRemoteDesktopClipboardVersion,
     availableFormats: () => clipboard.availableFormats(),
@@ -388,6 +430,7 @@ function electronClipboardRuntime(
     readRtf: () => clipboard.readRTF(),
     readImage: () => clipboard.readImage(),
     writeText: (text) => { clipboard.writeText(text); },
+    clear: () => clipboard.clear(),
     write: (value) => { clipboard.write(value); },
     imageFromBuffer: (bytes) => nativeImage.createFromBuffer(bytes)
   };
