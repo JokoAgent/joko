@@ -2860,7 +2860,14 @@ describe("PiBackendAdapter", () => {
     const importedHeader = JSON.parse((await readFile(importedBinding.opaqueRef, "utf8")).split("\n")[0]!) as Record<string, unknown>;
     expect(importedHeader).toMatchObject({ id: "portable-copy", cwd: portableWorkspace });
     expect(importedHeader).not.toHaveProperty("parentSession");
-    await adapter.deleteNativeSession(importedBinding.opaqueRef);
+    expect(adapter.supportsPortableNativeSession(target)).toBe(true);
+    expect(adapter.supportsPortableNativeSession({ ...target, remoteWorkspace: { root: "/remote" } as never })).toBe(false);
+    await adapter.deleteUnboundPortableNativeSession(importedBinding, {
+      ...boundContext,
+      target: { ...target, id: "portable-target", workspaceRoot: portableWorkspace },
+      binding: importedBinding
+    });
+    await expect(access(importedBinding.opaqueRef)).rejects.toMatchObject({ code: "ENOENT" });
 
     const processCountBeforeRejectedClone = processes.length;
     await expect(adapter.clone(boundContext, {

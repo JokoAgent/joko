@@ -2709,6 +2709,14 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
     return this.#withNativeMutation(context, () => this.#fork(entryId, context, derivation));
   }
 
+  supportsPortableNativeSession(target: TargetDescriptor): boolean {
+    if (this.#hosted !== undefined || target.backendId !== this.id || target.remoteWorkspace !== undefined) {
+      return false;
+    }
+    const userAgent = this.#host.initializeResult?.userAgent;
+    return userAgent === undefined || versionFromUserAgent(userAgent) === CODEX_APP_SERVER_VERSION;
+  }
+
   async exportPortableNativeSession(context: AdapterContext): Promise<PortableNativeSession> {
     assertStandardReviewContext(context, "export portable native history");
     this.#assertBackendContext(context);

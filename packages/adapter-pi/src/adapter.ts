@@ -2996,6 +2996,31 @@ export class PiBackendAdapter implements
     return this.#sessionStore.exportPortableSession(context.binding.opaqueRef);
   }
 
+  supportsPortableNativeSession(target: TargetDescriptor): boolean {
+    return target.backendId === this.id && target.remoteWorkspace === undefined;
+  }
+
+  async deleteUnboundPortableNativeSession(binding: NativeSessionBinding, context: AdapterContext): Promise<void> {
+    if (context.target.remoteWorkspace !== undefined) {
+      throw piError("PI_SESSION_EXPORT_TARGET_DENIED", "Portable native Session cleanup requires a local Target", "session");
+    }
+    const runtime = this.#runtimes.get(context.sessionId);
+    if (runtime && runtime.binding.opaqueRef === binding.opaqueRef) {
+      await this.#stopRuntime(context.sessionId, runtime.transport.generation);
+    }
+    for (const other of this.#runtimes.values()) {
+      if (samePath(other.binding.opaqueRef, binding.opaqueRef)) {
+        throw piError("PI_SESSION_ACTIVE", "Another product session is still using this native Pi session", "session", {
+          recovery: "Detach every runtime bound to the native session before deleting it."
+        });
+      }
+    }
+    await this.#sessionStore.moveToTrash(
+      binding.opaqueRef,
+      localSessionTrashRecoveryKey(binding, context)
+    );
+  }
+
   async readStoredPortableNativeSession(input: StoredPortableNativeSessionInput): Promise<PortableNativeSession | undefined> {
     if (input.target.remoteWorkspace !== undefined) {
       throw piError("PI_SESSION_EXPORT_TARGET_DENIED", "Stored native export requires a local Target", "session");

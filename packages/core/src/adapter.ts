@@ -831,6 +831,8 @@ export interface BackendAdapter {
   setSilentEncryptedRetry?(enabled: boolean, context: AdapterContext): Promise<void>;
   abortRetry(context: AdapterContext): Promise<void>;
   exportSession(context: AdapterContext): Promise<BlobRef>;
+  /** True when portable native relocation is supported for `target`. */
+  supportsPortableNativeSession?(target: TargetDescriptor): boolean;
   /** Read native persistence without exposing its service-node path to public layers. */
   exportPortableNativeSession?(context: AdapterContext): Promise<PortableNativeSession>;
   /** Read the exact stored binding without activation. Undefined means its transcript is absent. */
@@ -840,6 +842,8 @@ export interface BackendAdapter {
     input: ImportPortableNativeSessionInput,
     signal: AbortSignal
   ): Promise<ImportPortableNativeSessionResult>;
+  /** Retire only the specified native binding without deleting session-level child lineage. */
+  deleteUnboundPortableNativeSession?(binding: NativeSessionBinding, context: AdapterContext): Promise<void>;
   getTree(context: AdapterContext): Promise<SessionTree>;
   navigateTree(
     target: import("./types.js").NativeNavigationTarget,

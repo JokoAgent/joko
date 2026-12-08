@@ -107,6 +107,7 @@ describe("OperationalStore.relocateSessionTarget", () => {
         id: "sched-bound", name: "Bound", kind: "manual", timezone: "UTC", enabled: true,
         sessionMode: "bound", sessionId: "sess-1", targetId: "target-a", backendId: "pi",
         prompt: { text: "ping", images: [], files: [], mentions: [], disposition: "prompt" },
+        executionSnapshot: { permissionMode: "ask" },
         overlapPolicy: "skip", misfirePolicy: "skip"
       });
       expect(store.sessionTargetRelocationBlocker("sess-1")).toBe("schedule");

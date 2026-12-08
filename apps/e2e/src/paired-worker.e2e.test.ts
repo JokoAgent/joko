@@ -1089,7 +1089,8 @@ it("executes Workers through Desktop Main and the original Lead's native device 
     expect(await nativeLead(other, "list_execution_targets", {})).toEqual({ devices: [] });
     const discovery = await nativeLead(owner, "list_execution_targets", {});
     expect(await nativeLead(owner, "get_paired_worker_queue_status", { worker_id: worker.sessionId })).toMatchObject({
-      worker_id: worker.workerId, worker_session_id: worker.sessionId, reachable: true, is_working: false, queued_count: 0, queue: []
+      worker_id: worker.workerId, worker_session_id: worker.sessionId, reachable: true, is_working: false,
+      queue_available: false, queued_count: null, queue_paused: null, queue: null, next_position: null
     });
     expect(discovery.workers).toEqual([{ worker_id: worker.workerId, device_id: desktop.deviceId, reachable: true, is_working: false, will_queue: false,
       working_directory: fixture.application.store.getTarget(targetId).descriptor.workspaceRoot }]);

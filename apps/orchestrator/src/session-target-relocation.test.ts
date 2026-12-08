@@ -16,7 +16,14 @@ afterEach(() => {
 class RelocatableFakeAdapter extends FakeBackendAdapter {
   readonly storedPayloads = new Map<string, Uint8Array>();
   readonly deletedRefs: string[] = [];
+  readonly deletedUnboundRefs: string[] = [];
   readonly importedTargets: string[] = [];
+  readonly importedActiveEntryIds: Array<string | null | undefined> = [];
+  portableSupported = true;
+
+  supportsPortableNativeSession(target: TargetDescriptor): boolean {
+    return target.backendId === this.profile.id && this.portableSupported;
+  }
 
   async readStoredPortableNativeSession(input: {
     readonly target: TargetDescriptor;
@@ -34,11 +41,18 @@ class RelocatableFakeAdapter extends FakeBackendAdapter {
     readonly bytes: Uint8Array;
     readonly generation: number;
     readonly nativeSessionId?: string;
+    readonly activeEntryId?: string | null;
   }) {
     this.importedTargets.push(input.target.workspaceRoot);
+    this.importedActiveEntryIds.push(input.activeEntryId);
     const opaqueRef = `relocated:${input.target.id}:${input.nativeSessionId ?? "moved"}`;
     this.storedPayloads.set(opaqueRef, input.bytes);
     return { opaqueRef, nativeSessionId: input.nativeSessionId ?? "moved", generation: input.generation };
+  }
+
+  async deleteUnboundPortableNativeSession(binding: { readonly opaqueRef: string; readonly generation: number }) {
+    this.deletedUnboundRefs.push(binding.opaqueRef);
+    this.storedPayloads.delete(binding.opaqueRef);
   }
 
   override async deleteSession(binding: { readonly opaqueRef: string; readonly generation: number }) {
@@ -106,8 +120,52 @@ describe("SessionHost Phase 2 local execution-directory relocation", () => {
       expect(committed.descriptor.targetId).toBe("t-beta");
       expect(committed.descriptor.projectId).toBe("t-beta");
       expect(committed.descriptor.binding.generation).toBe(2);
-      expect(adapter.deletedRefs).toEqual([initialRef]);
+      expect(adapter.deletedUnboundRefs).toEqual([initialRef]);
+      expect(adapter.deletedRefs).toEqual([]);
       expect(adapter.storedPayloads.has("relocated:t-beta:op-relocate-1")).toBe(true);
+
+      // Runtime capability gating via supportsPortableNativeSession
+      adapter.portableSupported = false;
+      expect(host.canRelocateSessionTarget("s-1", "t-alpha")).toBe(false);
+    } finally {
+      await host.dispose();
+      store.close();
+    }
+  });
+
+  it("preserves explicit branch leaf and root navigation activeEntryId across relocation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "joko-relocate-leaf-"));
+    dirs.push(dir);
+    const alphaRoot = join(dir, "alpha");
+    const betaRoot = join(dir, "beta");
+    mkdirSync(alphaRoot, { recursive: true });
+    mkdirSync(betaRoot, { recursive: true });
+
+    const store = new OperationalStore(join(dir, "store.sqlite"));
+    const adapter = new RelocatableFakeAdapter({ ...PI_LIKE_PROFILE, id: "pi", displayName: "Pi" });
+    const host = new SessionHost(store, {} as never, [adapter]);
+
+    try {
+      await host.initialize();
+      store.upsertTarget({ id: "t-alpha", backendId: "pi", displayName: "Alpha", workspaceRoot: alphaRoot, managed: false, trusted: true });
+      store.upsertTarget({ id: "t-beta", backendId: "pi", displayName: "Beta", workspaceRoot: betaRoot, managed: false, trusted: true });
+
+      const refBranch = "native:alpha:branch";
+      adapter.storedPayloads.set(refBranch, Buffer.from('{"type":"session","cwd":"/alpha"}\n', "utf8"));
+      store.createSession({
+        id: "s-branch", targetId: "t-alpha", projectId: "t-alpha", backendId: "pi",
+        binding: { opaqueRef: refBranch, nativeSessionId: "nat-branch", generation: 1 },
+        title: "Branch leaf", fastMode: false, permissionMode: "ask", planMode: false,
+        archived: false, pinned: false, createdAt: 1, updatedAt: 1
+      });
+      store.appendEvent({
+        id: "leaf-marker", backendId: "pi", targetId: "t-alpha", sessionId: "s-branch",
+        generation: 1, traceId: "native-history:leaf-marker",
+        payload: { type: "native_session_changed", opaqueRef: refBranch, nativeSessionId: "nat-branch", leafId: "entry-branch-a" }
+      });
+
+      await host.prepareRelocateSessionTarget({ sessionId: "s-branch", destinationTargetId: "t-beta", operationId: "op-branch" });
+      expect(adapter.importedActiveEntryIds).toEqual(["entry-branch-a"]);
     } finally {
       await host.dispose();
       store.close();
@@ -148,7 +206,7 @@ describe("SessionHost Phase 2 local execution-directory relocation", () => {
 
       // Simulate commit rollback -> staged binding must be deleted while original session stays untouched
       await staged.rollback();
-      expect(adapter.deletedRefs).toContain(staged.binding.opaqueRef);
+      expect(adapter.deletedUnboundRefs).toContain(staged.binding.opaqueRef);
       expect(store.getSession("s-blank").descriptor.targetId).toBe("t-alpha");
     } finally {
       await host.dispose();

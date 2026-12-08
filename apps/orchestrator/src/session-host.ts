@@ -12936,7 +12936,8 @@ export class SessionHost {
     const adapter = this.#adapters.get(session.backendId);
     return adapter !== undefined
       && typeof adapter.readStoredPortableNativeSession === "function"
-      && typeof adapter.importPortableNativeSession === "function";
+      && typeof adapter.importPortableNativeSession === "function"
+      && (adapter.supportsPortableNativeSession === undefined || adapter.supportsPortableNativeSession(destination.descriptor));
   }
 
   /**
@@ -13023,6 +13024,16 @@ export class SessionHost {
       return providerId === undefined || modelId === undefined ? base : { ...base, modelSelection: { providerId, modelId } };
     };
 
+    const nativeMarkerRecord = this.#store.findLatestNativeSessionChange(input.sessionId);
+    const nativeMarker = nativeMarkerRecord?.payload;
+    const matchesCurrentBinding = nativeMarker?.type === "native_session_changed"
+      && nativeMarker.opaqueRef === initial.descriptor.binding.opaqueRef
+      && nativeMarker.nativeSessionId === initial.descriptor.binding.nativeSessionId;
+    const nativeActiveEntryId = !matchesCurrentBinding ? undefined
+      : nativeMarker.leafId !== undefined ? nativeMarker.leafId
+      : nativeMarkerRecord?.traceId?.startsWith("native-history:") ? null
+      : undefined;
+
     let newBinding: NativeSessionBinding;
     if (portable !== undefined) {
       const modelSelection = initial.descriptor.providerId !== undefined && initial.descriptor.modelId !== undefined
@@ -13033,6 +13044,7 @@ export class SessionHost {
         bytes: portable.bytes,
         generation: nextGeneration,
         ...(modelSelection === undefined ? {} : { modelSelection }),
+        ...(nativeActiveEntryId === undefined ? {} : { activeEntryId: nativeActiveEntryId }),
         nativeSessionId: input.operationId
       }, signal);
       newBinding = {
@@ -13072,6 +13084,15 @@ export class SessionHost {
       await adapter.closeSession(newBinding, makeTargetContext(destTargetStored.descriptor, newBinding)).catch(() => undefined);
     }
 
+    const retireBinding = async (binding: NativeSessionBinding, target: TargetDescriptor): Promise<void> => {
+      const targetContext = makeTargetContext(target, binding);
+      if (adapter.deleteUnboundPortableNativeSession !== undefined) {
+        await adapter.deleteUnboundPortableNativeSession(binding, targetContext).catch(() => undefined);
+      } else {
+        await adapter.deleteSession(binding, targetContext).catch(() => undefined);
+      }
+    };
+
     assertCurrent();
     return {
       expectedRevision,
@@ -13079,10 +13100,10 @@ export class SessionHost {
       targetId: destTargetStored.descriptor.id,
       binding: newBinding,
       rollback: async () => {
-        await adapter.deleteSession(newBinding, makeTargetContext(destTargetStored.descriptor, newBinding)).catch(() => undefined);
+        await retireBinding(newBinding, destTargetStored.descriptor);
       },
       cleanupSource: async () => {
-        await adapter.deleteSession(initial.descriptor.binding, makeTargetContext(sourceTargetStored.descriptor, initial.descriptor.binding)).catch(() => undefined);
+        await retireBinding(initial.descriptor.binding, sourceTargetStored.descriptor);
       }
     };
   }

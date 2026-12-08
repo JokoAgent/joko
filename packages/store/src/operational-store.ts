@@ -9421,11 +9421,13 @@ export class OperationalStore {
       UNION ALL
       SELECT 'review_run' AS kind FROM review_runs WHERE source_session_id = ? AND state = 'running'
       UNION ALL
+      SELECT 'review_run' AS kind FROM review_runs WHERE reviewer_session_id = ?
+      UNION ALL
       SELECT 'review_lease' AS kind FROM review_source_leases WHERE source_session_id = ? AND state = 'active'
       UNION ALL
       SELECT 'derivation' AS kind FROM native_session_derivations WHERE source_session_id = ? AND state IN ('pending', 'recorded', 'product_adopted')
       LIMIT 1
-    `).get(sessionId, sessionId, sessionId, sessionId, sessionId) as Row | undefined;
+    `).get(sessionId, sessionId, sessionId, sessionId, sessionId, sessionId) as Row | undefined;
     return bound === undefined ? undefined : stringValue(bound["kind"]);
   }
 

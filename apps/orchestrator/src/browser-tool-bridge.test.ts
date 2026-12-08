@@ -434,7 +434,7 @@ describe("BrowserToolBridgeProvider", () => {
     const full = (result.structuredContent as any).data.fullResult;
     const before = await bridge.callTool("browser", full.read); expect(JSON.stringify(before)).not.toContain("must-never-be-retained");
     markSecretEntered("https://example.test/");
-    try { await expect(bridge.callTool("browser", full.read)).rejects.toThrow(/private text/u); }
+    try { await expect(bridge.callTool("browser", full.read)).rejects.toThrow(/typed a secret/u); }
     finally { clearSecretPages(); }
     expect((await bridge.callTool("browser", full.read)).isError).toBe(true);
     const fresh = await bridge.callTool("browser", { action: "act", targetId: "page-1", request: { kind: "evaluate", fn: "() => document.title" } });

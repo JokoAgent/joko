@@ -1775,6 +1775,10 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     }
   }
 
+  supportsPortableNativeSession(target: TargetDescriptor): boolean {
+    return target.backendId === this.id && target.remoteWorkspace === undefined && this.#supportsPortableHistory();
+  }
+
   #supportsPortableHistory(): boolean {
     return this.#hostedSubscriptionTransport === undefined && (this.#lastCliVersion === CLAUDE_AGENT_SDK_CLI_VERSION
       || (this.#pathToExecutable === undefined && this.#runtime.bundledCliVersion === CLAUDE_AGENT_SDK_CLI_VERSION));
