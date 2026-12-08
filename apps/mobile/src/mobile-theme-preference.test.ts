@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { MobileThemePreferenceStore, resolveMobileDarkTheme } from "./mobile-theme-preference";
-import { MobileWallpaperStore, type CustomWallpaper } from "./mobile-wallpaper";
+import { defaultWallpaperAppearance, MobileWallpaperStore, type CustomWallpaper } from "./mobile-wallpaper";
 import type { ImagePickerAsset } from "expo-image-picker";
 
 describe("iOS custom wallpaper", () => {
@@ -58,7 +58,7 @@ describe("iOS custom wallpaper", () => {
     expect(store.snapshot.file?.id).toBe("first");
     expect(files.discardCustomWallpaper.mock.calls).toEqual([["replacement"]]);
     await store.remove();
-    expect(store.snapshot).toEqual({ mode: "off" });
+    expect(store.snapshot).toEqual({ mode: "off", appearance: defaultWallpaperAppearance });
     expect(files.discardCustomWallpaper.mock.calls).toEqual([["replacement"], ["first"]]);
   });
 
