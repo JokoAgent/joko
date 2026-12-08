@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, lstat, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, lstat, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -10,7 +10,8 @@ import {
   type SnapshotFileFilterOptions,
   type SnapshotSkippedReason
 } from "./file-filter.js";
-import { GitCommandError, type GitCommandRunner } from "./git-command.js";
+import { GitCommandError, type GitCommandOptions, type GitCommandRunner } from "./git-command.js";
+import { runIsolatedGit, runNoHooksGit, SnapshotGitIsolationError } from "./isolated-git.js";
 import { enqueueRepositoryWrite } from "./repository-queue.js";
 import { SAVEPOINT_REF_NAMESPACE, type GitSafetyGapReason, type SkippedPathFingerprint } from "./types.js";
 
@@ -54,6 +55,8 @@ export interface CreateShadowSavepointInput {
   readonly baselineCommit?: string;
   readonly skipIfTreeEquals?: string;
   readonly fileFilter?: SnapshotFileFilterOptions;
+  readonly deadlineAtMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface ShadowSavepointResult {
@@ -71,6 +74,8 @@ export interface AppendGapMarkerInput {
   readonly sessionId: string;
   readonly runId: string;
   readonly reason: GitSafetyGapReason;
+  readonly deadlineAtMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface ShadowSavepointEntry {
@@ -106,7 +111,7 @@ export class ShadowSavepointService {
       } catch {
         return;
       }
-      await this.#runner.run(repositoryRoot, ["update-ref", "-d", ref]).catch(() => undefined);
+      await runNoHooksGit(this.#runner, repositoryRoot, ["update-ref", "-d", ref]).catch(() => undefined);
     });
   }
 
@@ -124,7 +129,7 @@ export class ShadowSavepointService {
           const sessionId = value.slice(SAVEPOINT_REF_NAMESPACE.length);
           return SAFE_IDENTIFIER.test(sessionId) && !sessionId.includes("/");
         });
-      for (const ref of refs) await this.#runner.run(repositoryRoot, ["update-ref", "-d", ref]);
+      for (const ref of refs) await runNoHooksGit(this.#runner, repositoryRoot, ["update-ref", "-d", ref]);
       return refs.length;
     });
   }
@@ -150,13 +155,14 @@ export class ShadowSavepointService {
   async #create(repositoryRoot: string, input: CreateShadowSavepointInput): Promise<ShadowSavepointResult> {
     validateIdentifier(input.sessionId);
     validateIdentifier(input.runId);
+    const budget = budgetOptions(input);
     const root = await realpath(repositoryRoot);
-    const blocked = await detectBlockedRepositoryState(root, this.#runner);
+    const blocked = await detectBlockedRepositoryState(root, this.#runner, budget);
     if (blocked !== null) throw new SnapshotBlockedError(blocked);
 
     let plan;
     try {
-      plan = await buildSnapshotFilePlan(root, this.#runner, input.fileFilter);
+      plan = await buildSnapshotFilePlan(root, this.#runner, input.fileFilter, budget);
     } catch (error) {
       if (error instanceof SnapshotStatusUnavailableError) throw new SnapshotBlockedError("status_unavailable");
       throw error;
@@ -164,7 +170,7 @@ export class ShadowSavepointService {
     if (plan.skipped.some((item) => item.reason === "conflict")) throw new SnapshotBlockedError("conflict");
     const skippedFingerprints = await collectSkippedPathFingerprints(root, plan.skipped);
 
-    return withTemporaryIndex(root, this.#runner, async (environment, temporaryRoot) => {
+    return withTemporaryIndex(root, this.#runner, budget, async (environment, temporaryRoot) => {
       const removals = new Set<string>();
       const additions: string[] = [];
       const rootReal = await realpath(root);
@@ -187,23 +193,23 @@ export class ShadowSavepointService {
       }
 
       for (const chunk of chunks([...removals], 80)) {
-        await this.#runner.run(root, ["update-index", "--force-remove", "--", ...chunk], { environment });
+        await runIsolatedGit(this.#runner, root, ["update-index", "--force-remove", "--", ...chunk], { ...budget, environment });
       }
       if (additions.length > 0) {
         const pathspecFile = join(temporaryRoot, "pathspec");
         const literalPathspecs = additions.map((pathValue) => `:(literal)${pathValue}`);
         await writeFile(pathspecFile, `${literalPathspecs.join("\0")}\0`, { encoding: "utf8", mode: 0o600 });
-        await this.#runner.run(root, [
+        await runIsolatedGit(this.#runner, root, [
           "add",
           "-A",
           `--pathspec-from-file=${pathspecFile}`,
           "--pathspec-file-nul"
-        ], { environment });
+        ], { ...budget, environment });
       }
 
-      const tree = (await this.#runner.run(root, ["write-tree"], { environment })).stdout.trim();
+      const tree = (await runIsolatedGit(this.#runner, root, ["write-tree"], { ...budget, environment })).stdout.trim();
       if (input.skipIfTreeEquals !== undefined) {
-        const comparisonTree = await resolveTree(root, input.skipIfTreeEquals, this.#runner);
+        const comparisonTree = await resolveTree(root, input.skipIfTreeEquals, this.#runner, budget);
         if (comparisonTree === null) throw new Error("Savepoint comparison tree is unavailable.");
         if (comparisonTree === tree) {
           return {
@@ -216,8 +222,8 @@ export class ShadowSavepointService {
         }
       }
 
-      const parent = await readSavepointTip(root, input.sessionId, this.#runner);
-      const head = await readHead(root, this.#runner);
+      const parent = await readSavepointTip(root, input.sessionId, this.#runner, budget);
+      const head = await readHead(root, this.#runner, budget);
       const message = buildCommitMessage({
         sessionId: input.sessionId,
         runId: input.runId,
@@ -230,7 +236,7 @@ export class ShadowSavepointService {
         tree,
         parent,
         message
-      });
+      }, budget);
       return {
         commit,
         tree,
@@ -244,12 +250,13 @@ export class ShadowSavepointService {
   async #appendGap(repositoryRoot: string, input: AppendGapMarkerInput): Promise<string | null> {
     validateIdentifier(input.sessionId);
     validateIdentifier(input.runId);
+    const budget = budgetOptions(input);
     const root = await realpath(repositoryRoot).catch(() => undefined);
     if (root === undefined) return null;
-    const parent = await readSavepointTip(root, input.sessionId, this.#runner);
+    const parent = await readSavepointTip(root, input.sessionId, this.#runner, budget);
     const tree = parent === null
-      ? await writeEmptyTree(root, this.#runner)
-      : await resolveTree(root, parent, this.#runner);
+      ? await writeEmptyTree(root, this.#runner, budget)
+      : await resolveTree(root, parent, this.#runner, budget);
     if (tree === null) return null;
     const message = buildCommitMessage({
       sessionId: input.sessionId,
@@ -262,7 +269,7 @@ export class ShadowSavepointService {
       tree,
       parent,
       message
-    });
+    }, budget);
   }
 }
 
@@ -273,7 +280,8 @@ export function savepointRefForSession(sessionId: string): string {
 
 export async function detectBlockedRepositoryState(
   repositoryRoot: string,
-  runner: GitCommandRunner
+  runner: GitCommandRunner,
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
 ): Promise<BlockedRepositoryReason | null> {
   const markers: readonly { readonly marker: string; readonly reason: BlockedRepositoryReason }[] = [
     { marker: "MERGE_HEAD", reason: "merge" },
@@ -283,7 +291,7 @@ export async function detectBlockedRepositoryState(
     { marker: "REVERT_HEAD", reason: "revert" }
   ];
   for (const item of markers) {
-    const internalPath = (await runner.run(repositoryRoot, ["rev-parse", "--git-path", item.marker])).stdout.trim();
+    const internalPath = (await runner.run(repositoryRoot, ["rev-parse", "--git-path", item.marker], budget)).stdout.trim();
     if (internalPath === "") continue;
     const absolute = isAbsolute(internalPath) ? internalPath : resolve(repositoryRoot, internalPath);
     if (await lstat(absolute).then(() => true, () => false)) return item.reason;
@@ -294,17 +302,16 @@ export async function detectBlockedRepositoryState(
 async function withTemporaryIndex<T>(
   repositoryRoot: string,
   runner: GitCommandRunner,
+  budget: Pick<GitCommandOptions, "deadlineAtMs" | "signal"> | undefined,
   task: (environment: Readonly<Record<string, string>>, temporaryRoot: string) => Promise<T>
 ): Promise<T> {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "joko-savepoint-index-"));
-  const hooksPath = join(temporaryRoot, "hooks");
-  await mkdir(hooksPath, { mode: 0o700 });
   const environment = {
     GIT_INDEX_FILE: join(temporaryRoot, "index")
   };
   try {
-    const head = await readHead(repositoryRoot, runner);
-    await runner.run(repositoryRoot, head === null ? ["read-tree", "--empty"] : ["read-tree", head], { environment });
+    const head = await readHead(repositoryRoot, runner, budget);
+    await runIsolatedGit(runner, repositoryRoot, head === null ? ["read-tree", "--empty"] : ["read-tree", head], { ...budget, environment });
     return await task(environment, temporaryRoot);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
@@ -319,9 +326,10 @@ async function commitTree(
     readonly tree: string;
     readonly parent: string | null;
     readonly message: string;
-  }
+  },
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
 ): Promise<string> {
-  const result = await runner.run(repositoryRoot, [
+  const result = await runNoHooksGit(runner, repositoryRoot, [
     "-c",
     "commit.gpgsign=false",
     "commit-tree",
@@ -329,24 +337,28 @@ async function commitTree(
     ...(input.parent === null ? [] : ["-p", input.parent]),
     "-m",
     input.message
-  ], { environment: IDENTITY_ENVIRONMENT });
+  ], { ...budget, environment: IDENTITY_ENVIRONMENT });
   const commit = result.stdout.trim();
   if (!/^[0-9a-f]{40,64}$/u.test(commit)) throw new Error("Git returned an invalid savepoint object identifier.");
-  await runner.run(repositoryRoot, [
+  await runNoHooksGit(runner, repositoryRoot, [
     "update-ref",
     savepointRefForSession(input.sessionId),
     commit,
     input.parent ?? ""
-  ]);
+  ], budget);
   return commit;
 }
 
-async function readHead(repositoryRoot: string, runner: GitCommandRunner): Promise<string | null> {
+async function readHead(
+  repositoryRoot: string,
+  runner: GitCommandRunner,
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
+): Promise<string | null> {
   try {
-    const value = (await runner.run(repositoryRoot, ["rev-parse", "--verify", "HEAD"])).stdout.trim();
+    const value = (await runner.run(repositoryRoot, ["rev-parse", "--verify", "HEAD"], budget)).stdout.trim();
     return value === "" ? null : value;
   } catch (error) {
-    if (error instanceof GitCommandError) return null;
+    if (error instanceof GitCommandError && !error.timedOut && !error.aborted) return null;
     throw error;
   }
 }
@@ -354,7 +366,8 @@ async function readHead(repositoryRoot: string, runner: GitCommandRunner): Promi
 async function readSavepointTip(
   repositoryRoot: string,
   sessionId: string,
-  runner: GitCommandRunner
+  runner: GitCommandRunner,
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
 ): Promise<string | null> {
   try {
     const value = (await runner.run(repositoryRoot, [
@@ -362,10 +375,10 @@ async function readSavepointTip(
       "--verify",
       "--quiet",
       savepointRefForSession(sessionId)
-    ])).stdout.trim();
+    ], budget)).stdout.trim();
     return value === "" ? null : value;
   } catch (error) {
-    if (error instanceof GitCommandError) return null;
+    if (error instanceof GitCommandError && !error.timedOut && !error.aborted) return null;
     throw error;
   }
 }
@@ -373,26 +386,40 @@ async function readSavepointTip(
 async function resolveTree(
   repositoryRoot: string,
   commit: string,
-  runner: GitCommandRunner
+  runner: GitCommandRunner,
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
 ): Promise<string | null> {
   try {
-    const value = (await runner.run(repositoryRoot, ["rev-parse", `${commit}^{tree}`])).stdout.trim();
+    const value = (await runner.run(repositoryRoot, ["rev-parse", `${commit}^{tree}`], budget)).stdout.trim();
     return value === "" ? null : value;
   } catch (error) {
-    if (error instanceof GitCommandError) return null;
+    if (error instanceof GitCommandError && !error.timedOut && !error.aborted) return null;
     throw error;
   }
 }
 
-async function writeEmptyTree(repositoryRoot: string, runner: GitCommandRunner): Promise<string | null> {
+async function writeEmptyTree(
+  repositoryRoot: string,
+  runner: GitCommandRunner,
+  budget?: Pick<GitCommandOptions, "deadlineAtMs" | "signal">
+): Promise<string | null> {
   try {
-    return await withTemporaryIndex(repositoryRoot, runner, async (environment) => {
-      await runner.run(repositoryRoot, ["read-tree", "--empty"], { environment });
-      return (await runner.run(repositoryRoot, ["write-tree"], { environment })).stdout.trim();
-    });
-  } catch {
+    const value = (await runNoHooksGit(runner, repositoryRoot, ["mktree"], { ...budget, input: "" })).stdout.trim();
+    return /^[0-9a-f]{40,64}$/u.test(value) ? value : null;
+  } catch (error) {
+    if (error instanceof SnapshotGitIsolationError || (error instanceof GitCommandError && (error.timedOut || error.aborted))) {
+      throw error;
+    }
     return null;
   }
+}
+
+function budgetOptions(input: { readonly deadlineAtMs?: number; readonly signal?: AbortSignal }): Pick<GitCommandOptions, "deadlineAtMs" | "signal"> | undefined {
+  if (input.deadlineAtMs === undefined && input.signal === undefined) return undefined;
+  return {
+    ...(input.deadlineAtMs === undefined ? {} : { deadlineAtMs: input.deadlineAtMs }),
+    ...(input.signal === undefined ? {} : { signal: input.signal })
+  };
 }
 
 function buildCommitMessage(input: {

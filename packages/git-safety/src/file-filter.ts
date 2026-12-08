@@ -1,7 +1,8 @@
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { GitCommandError, type GitCommandRunner } from "./git-command.js";
+import { GitCommandError, type GitCommandOptions, type GitCommandRunner } from "./git-command.js";
+import { runIsolatedGit } from "./isolated-git.js";
 import type { SkippedPathFingerprint } from "./types.js";
 
 const DEFAULT_MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -59,16 +60,17 @@ export class SnapshotStatusUnavailableError extends Error {
 export async function buildSnapshotFilePlan(
   repositoryRoot: string,
   runner: GitCommandRunner,
-  options: SnapshotFileFilterOptions = {}
+  options: SnapshotFileFilterOptions = {},
+  gitOptions?: Pick<GitCommandOptions, "deadlineAtMs" | "signal" | "timeoutMs">
 ): Promise<SnapshotFilePlan> {
   let output: string;
   try {
-    ({ stdout: output } = await runner.run(repositoryRoot, [
+    ({ stdout: output } = await runIsolatedGit(runner, repositoryRoot, [
       "status",
       "--porcelain=v1",
       "-z",
       "--untracked-files=all"
-    ]));
+    ], gitOptions));
   } catch (error) {
     if (error instanceof GitCommandError && error.outputOverflow) throw new SnapshotStatusUnavailableError();
     throw error;

@@ -9,6 +9,9 @@ export interface GitCommandOptions {
   readonly environment?: Readonly<Record<string, string>>;
   readonly maxBufferBytes?: number;
   readonly timeoutMs?: number;
+  readonly deadlineAtMs?: number;
+  readonly signal?: AbortSignal;
+  readonly input?: string;
 }
 
 export interface GitCommandResult {
@@ -23,21 +26,26 @@ export class GitCommandError extends Error {
   readonly exitCode: number | null;
   readonly outputOverflow: boolean;
   readonly timedOut: boolean;
+  readonly aborted: boolean;
 
   constructor(input: {
     readonly exitCode: number | null;
     readonly outputOverflow: boolean;
     readonly timedOut: boolean;
+    readonly aborted?: boolean;
   }) {
     super(input.outputOverflow
       ? "Git command output exceeded the safety limit."
-      : input.timedOut
-        ? "Git command exceeded the execution time limit."
-        : "Git command failed.");
+      : input.aborted
+        ? "Git command was cancelled."
+        : input.timedOut
+          ? "Git command exceeded the execution time limit."
+          : "Git command failed.");
     this.name = "GitCommandError";
     this.exitCode = input.exitCode;
     this.outputOverflow = input.outputOverflow;
     this.timedOut = input.timedOut;
+    this.aborted = input.aborted === true;
   }
 }
 
@@ -57,13 +65,24 @@ export class NodeGitCommandRunner implements GitCommandRunner {
   }
 
   run(repositoryRoot: string, args: readonly string[], options: GitCommandOptions = {}): Promise<GitCommandResult> {
+    if (options.signal?.aborted) {
+      return Promise.reject(new GitCommandError({ exitCode: null, outputOverflow: false, timedOut: false, aborted: true }));
+    }
+    const baseTimeout = options.timeoutMs ?? this.#timeoutMs;
+    const effectiveTimeout = options.deadlineAtMs === undefined
+      ? baseTimeout
+      : Math.min(baseTimeout, options.deadlineAtMs - Date.now());
+    if (effectiveTimeout <= 0) {
+      return Promise.reject(new GitCommandError({ exitCode: null, outputOverflow: false, timedOut: true, aborted: false }));
+    }
     return new Promise((resolveResult, rejectResult) => {
-      execFile(this.#executable, [...args], {
+      const child = execFile(this.#executable, [...args], {
         cwd: repositoryRoot,
         encoding: "utf8",
         windowsHide: true,
-        timeout: options.timeoutMs ?? this.#timeoutMs,
+        timeout: effectiveTimeout,
         maxBuffer: options.maxBufferBytes ?? this.#maxBufferBytes,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
         env: {
           ...process.env,
           GIT_TERMINAL_PROMPT: "0",
@@ -80,12 +99,17 @@ export class NodeGitCommandRunner implements GitCommandRunner {
           readonly killed?: boolean;
           readonly signal?: NodeJS.Signals | null;
         };
+        const aborted = options.signal?.aborted === true || candidate.code === "ABORT_ERR";
         rejectResult(new GitCommandError({
           exitCode: typeof candidate.code === "number" ? candidate.code : null,
           outputOverflow: candidate.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" || /maxbuffer/iu.test(error.message),
-          timedOut: candidate.killed === true || candidate.signal !== undefined && candidate.signal !== null
+          timedOut: !aborted && (candidate.killed === true || candidate.signal !== undefined && candidate.signal !== null),
+          aborted
         }));
       });
+      if (options.input !== undefined) {
+        child.stdin?.end(options.input);
+      }
     });
   }
 }

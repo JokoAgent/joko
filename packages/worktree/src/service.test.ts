@@ -1176,6 +1176,20 @@ describe("EphemeralWorktreeService", () => {
     expect((await readFile(join(collideLease.path, "build", "cache.txt"), "utf8")).replaceAll("\r\n", "\n")).toBe("cached output\n");
   });
 
+  test("treats an orphan REBASE_HEAD without rebase directories as clean in removal preview", { timeout: 30_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot, recycle: true });
+    unwrap(await service.initialize());
+    const { lease } = unwrap(await service.acquire({ sessionId: "orphan-rebase-head", cwd: fixture.repositoryRoot }));
+    const head = (await git(lease.path, ["rev-parse", "HEAD"])).trim();
+    const gitDir = (await git(lease.path, ["rev-parse", "--absolute-git-dir"])).trim();
+    await writeFile(join(gitDir, "REBASE_HEAD"), `${head}\n`, "utf8");
+    expect(unwrap(await service.previewRemoval({ sessionId: "orphan-rebase-head", leaseId: lease.id }))).toEqual({
+      state: "active",
+      dirty: false
+    });
+  });
+
   test("recovers exact tracked, index, and untracked state from the post-reset crash boundary", { timeout: 30_000 }, async () => {
     const fixture = await createRepositoryFixture();
     await writeFile(join(fixture.repositoryRoot, ".git", "info", "attributes"), "*.txt text eol=crlf\n");

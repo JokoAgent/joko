@@ -6,7 +6,8 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { NodeGitCommandRunner } from "./git-command.js";
+import { GitCommandError, NodeGitCommandRunner, type GitCommandRunner } from "./git-command.js";
+import { gitDriverIsolationArgs, SnapshotGitIsolationError } from "./isolated-git.js";
 import {
   ShadowSavepointService,
   SnapshotBlockedError,
@@ -129,6 +130,71 @@ describe("shadow workspace savepoints", () => {
     await expect(service.deleteRepositoryNamespace(root)).resolves.toBe(2);
     expect(await git(root, "for-each-ref", "--format=%(refname)", SAVEPOINT_REF_NAMESPACE)).toBe("");
     expect(await git(root, "rev-parse", "--verify", "refs/joko/kept")).toMatch(/^[0-9a-f]{40,64}$/u);
+  });
+
+  it("isolates reference-transaction hooks, custom filter drivers, empty-subsection filters, and rejects unsafe driver keys", async () => {
+    const root = await createRepository();
+    const hooks = join(root, ".git", "hooks");
+    await mkdir(hooks, { recursive: true });
+    for (const hookName of ["reference-transaction", "post-index-change"]) {
+      const hookPath = join(hooks, hookName);
+      await writeFile(hookPath, "#!/bin/sh\nexit 92\n", "utf8");
+      await chmod(hookPath, 0o700);
+    }
+    await writeFile(join(root, ".gitattributes"), "*.txt filter=poison\n*.empty filter=\n", "utf8");
+    await git(root, "config", "filter.poison.clean", "exit 93");
+    await git(root, "config", "filter.poison.smudge", "exit 93");
+    await git(root, "config", "filter.poison.required", "true");
+    await git(root, "config", "filter..clean", "exit 94");
+    await writeFile(join(root, "tracked.txt"), "updated safely\n", "utf8");
+    await writeFile(join(root, "sample.empty"), "empty subsection test\n", "utf8");
+
+    const service = new ShadowSavepointService(new NodeGitCommandRunner());
+    const result = await service.create(root, {
+      sessionId: "isolated_session",
+      runId: "isolated_run",
+      kind: "turn_start"
+    });
+    expect(result.commit).toMatch(/^[0-9a-f]{40,64}$/u);
+    expect(await git(root, "show", `${result.commit}:tracked.txt`)).toBe("updated safely");
+    expect(await git(root, "show", `${result.commit}:sample.empty`)).toBe("empty subsection test");
+    await service.deleteSessionChain(root, "isolated_session");
+
+    expect(() => gitDriverIsolationArgs("filter.bad=name.clean\0")).toThrow(SnapshotGitIsolationError);
+    expect(gitDriverIsolationArgs("filter.MyFilter.clean\0filter.MyFilter.required\0filter..clean\0diff.custom.textconv\0")).toEqual([
+      "-c", "filter.MyFilter.clean=",
+      "-c", "filter.MyFilter.required=false",
+      "-c", "filter..clean=",
+      "-c", "diff.custom.textconv="
+    ]);
+  }, 20_000);
+
+  it("writes an initial gap marker with mktree without read-tree HEAD and respects expired deadlines", async () => {
+    const root = await createRepository();
+    const realRunner = new NodeGitCommandRunner();
+    const seenArgs: string[][] = [];
+    const spyingRunner: GitCommandRunner = {
+      run(cwd, args, options) {
+        seenArgs.push([...args]);
+        return realRunner.run(cwd, args, options);
+      }
+    };
+    const service = new ShadowSavepointService(spyingRunner);
+    const gapCommit = await service.appendGap(root, {
+      sessionId: "gap_mktree_session",
+      runId: "gap_run",
+      reason: "savepoint_failed"
+    });
+    expect(gapCommit).toMatch(/^[0-9a-f]{40,64}$/u);
+    expect(seenArgs.some((args) => args.includes("mktree"))).toBe(true);
+    expect(seenArgs.some((args) => args.includes("read-tree"))).toBe(false);
+
+    await expect(service.appendGap(root, {
+      sessionId: "gap_timeout_session",
+      runId: "gap_timeout_run",
+      reason: "savepoint_failed",
+      deadlineAtMs: Date.now() - 1
+    })).rejects.toMatchObject({ timedOut: true } satisfies Partial<GitCommandError>);
   });
 });
 

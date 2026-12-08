@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
-import { restoreMissingWorktreeBranch, runGit } from "./git.js";
+import { restoreMissingWorktreeBranch, runGit, supportsNoLazyFetch } from "./git.js";
 import { assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
 import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
 import { hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
@@ -2190,7 +2190,10 @@ async function defaultIncludesArchivedContent(
   defaultHead: string,
   control: WorktreeOperationControl
 ): Promise<boolean> {
-  const environment = { GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" };
+  const environment = {
+    ...(await supportsNoLazyFetch(control) ? { GIT_NO_LAZY_FETCH: "1" } : {}),
+    GIT_OPTIONAL_LOCKS: "0"
+  };
   const ancestor = await runGit(["merge-base", "--is-ancestor", archivedHead, defaultHead], repositoryRoot, control,
     { environment, expectedExitCodes: [1] });
   if (ancestor.exitCode === 0) return true;

@@ -9,7 +9,7 @@ import { samePath, type ManagedWorktreeEntry, type OperationCheckoutArchive } fr
 
 const operationDirectories = new Set(["rebase-merge", "rebase-apply", "sequencer"]);
 const operationNames = new Set([
-  "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START",
+  "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START",
   ...operationDirectories
 ]);
 

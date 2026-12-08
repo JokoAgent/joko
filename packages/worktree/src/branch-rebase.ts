@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { GitCommandError, runGit } from "./git.js";
 import type { WorktreeOperationControl } from "./operation.js";
 
-const operationMarkers = ["MERGE_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG"];
+const operationMarkers = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG"];
 const environment = { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" };
 
 async function exists(path: string): Promise<boolean> {

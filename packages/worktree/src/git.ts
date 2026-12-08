@@ -297,6 +297,26 @@ export async function restoreMissingWorktreeBranch(
   }
 }
 
+let noLazyFetchSupportedPromise: Promise<boolean> | undefined;
+
+export async function supportsNoLazyFetch(control: WorktreeOperationControl): Promise<boolean> {
+  if (noLazyFetchSupportedPromise === undefined) {
+    noLazyFetchSupportedPromise = runGit(["--version"], undefined, control, { timeoutCapMs: 5_000 })
+      .then((result) => {
+        const match = /(\d+)\.(\d+)/u.exec(result.stdout);
+        if (match === null) return false;
+        const major = Number(match[1]);
+        const minor = Number(match[2]);
+        return major > 2 || (major === 2 && minor >= 45);
+      })
+      .catch(() => {
+        noLazyFetchSupportedPromise = undefined;
+        return false;
+      });
+  }
+  return noLazyFetchSupportedPromise;
+}
+
 function terminateProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
   if (pid === undefined) return;
