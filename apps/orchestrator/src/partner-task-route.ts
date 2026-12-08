@@ -11,6 +11,8 @@ export interface PartnerFallbackInput {
   readonly current: SessionRuntimeProfile;
   readonly visitedRoutes: readonly string[];
   readonly currentHop: number;
+  readonly unavailableDeviceId?: string;
+  readonly routeDeviceId?: (route: SessionRuntimeProfile) => string | undefined;
   readonly routeEnabled?: (route: SessionRuntimeProfile) => boolean;
 }
 export type PartnerGroupRoutes = (groupId: string) => readonly SessionRuntimeProfile[] | undefined;
@@ -37,7 +39,9 @@ export function nextPartnerFallback(saved: readonly PartnerModelRouteRecord[], i
     while (end < chain.length && chain[end]!.groupId === groupId) end++;
   }
   const order = [...chain.slice(current + 1, end), ...chain.slice(start, current), ...chain.slice(end)];
-  return order.find(route => !input.visitedRoutes.includes(route.key) && input.routeEnabled?.(route.profile) !== false)?.profile;
+  return order.find(route => !input.visitedRoutes.includes(route.key)
+    && (input.unavailableDeviceId === undefined || input.routeDeviceId?.(route.profile) !== input.unavailableDeviceId)
+    && input.routeEnabled?.(route.profile) !== false)?.profile;
 }
 
 /** Placeholder zero and durable totals alone never prove shrink safety.
@@ -55,6 +59,8 @@ export function suggestPartnerTaskRoute(input: {
   readonly current: SessionRuntimeProfile | undefined;
   readonly failure: ProviderGroupFailureSignals | undefined;
   readonly visitedRoutes: readonly string[];
+  readonly unavailableDeviceId?: string;
+  readonly routeDeviceId?: (route: PartnerModelRouteRecord) => string | undefined;
   readonly contextTokens: number | null;
   readonly currentContextWindow: number | null;
   readonly available: (route: PartnerModelRouteRecord) => boolean;
@@ -65,7 +71,9 @@ export function suggestPartnerTaskRoute(input: {
   if (index < 0) return undefined;
   const visited = new Set([...input.visitedRoutes, sessionRuntimeRouteKey(input.current)]);
   return input.chain.slice(index + 1).find(route => {
-    if (visited.has(sessionRuntimeRouteKey(route)) || !input.available(route)) return false;
+    if (visited.has(sessionRuntimeRouteKey(route))
+      || (input.unavailableDeviceId !== undefined && input.routeDeviceId?.(route) === input.unavailableDeviceId)
+      || !input.available(route)) return false;
     const targetWindow = positive(input.windowOf(route));
     if (targetWindow === null) return true;
     if (input.currentContextWindow !== null && targetWindow >= input.currentContextWindow) return true;

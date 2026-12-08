@@ -15,9 +15,72 @@ export function eligibleEngineAccount(member: Member): boolean {
   return member.available && !member.paused && member.running < member.capacity;
 }
 
-export function engineAccountQuota(quota: EngineQuota | undefined, model: string | undefined, now: number, running: number) {
-  const live = (quota?.windows ?? []).filter(row => (!row.models || model !== undefined && row.models.includes(model))
-    && (row.resetsAt === undefined || row.resetsAt > now));
+const BRAND_GROUP_TOKENS = new Set([
+  "claude", "gpt", "codex", "gemini", "deepseek", "qwen", "glm", "kimi", "minimax", "llama", "mimo", "step", "grok"
+]);
+const BRAND_GROUP_FILLER_TOKENS = new Set([
+  "model", "models", "week", "weekly", "7d", "5h", "session", "quota", "limit", "and", "or"
+]);
+const CLAUDE_FAMILIES = ["fable", "mythos", "opus", "sonnet", "haiku"] as const;
+
+function claudeModelFamily(value: string | undefined): string | undefined {
+  const normalized = (value ?? "").trim().toLowerCase().replace(/\[[^\]]*\]$/u, "");
+  return CLAUDE_FAMILIES.find(family => normalized.includes(family));
+}
+
+function brandGroupTokensOf(label: string): string[] | null {
+  const prefix = label.split(/\s*[·•|:]\s*/u)[0] ?? label;
+  const tokens = prefix
+    .toLowerCase()
+    .split(/[\s&/,+()-]+/u)
+    .filter(token => token.length > 0 && !BRAND_GROUP_FILLER_TOKENS.has(token));
+  if (tokens.length === 0) return null;
+  return tokens.every(token => BRAND_GROUP_TOKENS.has(token)) ? tokens : null;
+}
+
+export function labelHasModelScope(label: string | undefined): boolean {
+  const trimmed = label?.trim();
+  if (!trimmed) return false;
+  return claudeModelFamily(trimmed) !== undefined || brandGroupTokensOf(trimmed) !== null;
+}
+
+export function scopedLabelAppliesToModel(
+  label: string | undefined,
+  model: { readonly id: string; readonly displayName?: string }
+): boolean {
+  const trimmed = label?.trim();
+  if (!trimmed) return false;
+  const modelFamily = claudeModelFamily(model.id) ?? claudeModelFamily(model.displayName);
+  const labelFamily = claudeModelFamily(trimmed);
+  if (labelFamily !== undefined) return modelFamily === labelFamily;
+  const brandTokens = brandGroupTokensOf(trimmed);
+  if (brandTokens !== null) {
+    const haystack = `${model.id} ${model.displayName ?? ""}`.toLowerCase();
+    return brandTokens.some(token => (token === "claude" && modelFamily !== undefined) || haystack.includes(token));
+  }
+  const needle = trimmed.toLowerCase().replace(/[-_\s]+/gu, " ");
+  const normalize = (value: string) => value.toLowerCase().replace(/[-_\s]+/gu, " ");
+  return Boolean(
+    (model.displayName && normalize(model.displayName).includes(needle))
+    || normalize(model.id).includes(needle)
+  );
+}
+
+export function engineAccountQuota(
+  quota: EngineQuota | undefined,
+  model: string | undefined,
+  now: number,
+  running: number,
+  modelDisplayName?: string
+) {
+  const live = (quota?.windows ?? []).filter(row => {
+    if (row.resetsAt !== undefined && row.resetsAt <= now) return false;
+    if (row.models !== undefined) return model !== undefined && row.models.includes(model);
+    if (model !== undefined && labelHasModelScope(row.label)) {
+      return scopedLabelAppliesToModel(row.label, { id: model, ...(modelDisplayName === undefined ? {} : { displayName: modelDisplayName }) });
+    }
+    return true;
+  });
   const timed = live.filter(row => row.windowMinutes !== undefined);
   const long = timed.filter(row => row.windowMinutes! > 300), paced = long.length ? long : timed;
   const urgency = paced.map(row => quotaUrgency({ usedPercent: 100 - row.remainingPercent, resetAt: row.resetsAt, windowMs: row.windowMinutes! * 60_000 }, now));

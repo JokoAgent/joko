@@ -14,6 +14,84 @@ export function providerRateLimitSettingKey(backendId: string, providerId: strin
   return `runtime.provider.rate_limit.${backendId.length}:${backendId}:${providerId.length}:${providerId}`;
 }
 
+export type ProviderCredentialHoldKind = "QUOTA_EXCEEDED" | "AUTH_INVALID";
+
+export interface StoredProviderCredentialHold {
+  readonly kind: ProviderCredentialHoldKind;
+  readonly credentialGeneration: string;
+  readonly observedAt: number;
+}
+
+const BILLING_HOLD_FAILURE = /\b(?:insufficient_quota|billing[_ -]?error|credit(?:s| balance)?\s+(?:depleted|exhausted|too low)|insufficient[_ ](?:credit|balance))\b/iu;
+const AUTH_HOLD_FAILURE = /\b(?:invalid[_ -]?(?:x-)?api[_ -]?key|incorrect api key|authentication[_ ](?:failed|error)|api key (?:is )?(?:invalid|revoked|expired))\b/iu;
+
+export function providerCredentialHoldSettingKey(backendId: string, providerId: string): string {
+  return `runtime.provider.credential_hold.${backendId.length}:${backendId}:${providerId.length}:${providerId}`;
+}
+
+export function providerCredentialHoldFromError(error: PublicError): ProviderCredentialHoldKind | undefined {
+  const text = `${error.code}\n${error.message}\n${error.recovery}`;
+  if (error.code === "AUTH_INVALID" || error.code === "AUTH_REQUIRED" || AUTH_HOLD_FAILURE.test(text)) {
+    return "AUTH_INVALID";
+  }
+  if (error.code === "BILLING_ERROR" || BILLING_HOLD_FAILURE.test(text)
+    || (error.code === "QUOTA_EXCEEDED" && !LIMIT_FAILURE.test(error.message))) {
+    return "QUOTA_EXCEEDED";
+  }
+  return undefined;
+}
+
+export function recordProviderCredentialHold(
+  store: OperationalStore,
+  backendId: string | undefined,
+  providerId: string | undefined,
+  credentialGeneration: string | undefined,
+  error: PublicError,
+  observedAt = Date.now()
+): StoredProviderCredentialHold | undefined {
+  if (!backendId?.trim() || !providerId?.trim() || !credentialGeneration?.trim()) return undefined;
+  const kind = providerCredentialHoldFromError(error);
+  if (kind === undefined) return undefined;
+  const hold: StoredProviderCredentialHold = { kind, credentialGeneration, observedAt };
+  store.setSetting(
+    "service",
+    "orchestrator",
+    providerCredentialHoldSettingKey(backendId, providerId),
+    hold,
+    observedAt
+  );
+  return hold;
+}
+
+export function clearProviderCredentialHold(
+  store: OperationalStore,
+  backendId: string | undefined,
+  providerId: string | undefined
+): void {
+  if (!backendId?.trim() || !providerId?.trim()) return;
+  store.deleteSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId));
+}
+
+export function currentProviderCredentialHold(
+  value: unknown,
+  expectedCredentialGeneration: string | undefined
+): StoredProviderCredentialHold | undefined {
+  if (!expectedCredentialGeneration?.trim() || value === null || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const kind = record["kind"];
+  const credentialGeneration = record["credentialGeneration"];
+  const observedAt = record["observedAt"];
+  if ((kind !== "QUOTA_EXCEEDED" && kind !== "AUTH_INVALID")
+    || typeof credentialGeneration !== "string"
+    || credentialGeneration !== expectedCredentialGeneration
+    || !safeMillis(observedAt)) {
+    return undefined;
+  }
+  return { kind, credentialGeneration, observedAt };
+}
+
 /**
  * Converts a public, already-redacted Provider failure into bounded numeric
  * state. The original message is deliberately never returned or persisted.

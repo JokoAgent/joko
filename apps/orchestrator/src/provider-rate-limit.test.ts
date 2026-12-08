@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { publicNativeTurnError } from "@joko/adapter-codex";
 import type { PublicError } from "@joko/core";
+import { OperationalStore } from "@joko/store";
 import {
+  clearProviderCredentialHold,
+  currentProviderCredentialHold,
   currentProviderRateLimit,
+  providerCredentialHoldFromError,
+  providerCredentialHoldSettingKey,
   providerRateLimitFromError,
-  providerRateLimitSettingKey
+  providerRateLimitSettingKey,
+  recordProviderCredentialHold
 } from "./provider-rate-limit.js";
 
 const NOW = 1_788_000_000_000;
@@ -50,6 +56,36 @@ describe("Provider rate-limit observations", () => {
   it("keeps the previously persisted ambiguous session budget category out of quota recovery", () => {
     expect(providerRateLimitFromError({ ...failure("The active Codex account reached its usage or session budget limit."),
       code: "QUOTA_EXCEEDED" }, NOW)).toBeUndefined();
+  });
+});
+
+describe("Standalone credential holds", () => {
+  it("tracks standalone credential billing and auth holds fenced to the verified credential generation", () => {
+    expect(providerCredentialHoldFromError({ ...failure("insufficient_quota: add billing credits"), code: "QUOTA_EXCEEDED" })).toBe("QUOTA_EXCEEDED");
+    expect(providerCredentialHoldFromError({ ...failure("Incorrect API key provided"), code: "AUTH_REQUIRED" })).toBe("AUTH_INVALID");
+    expect(providerCredentialHoldFromError({ ...failure("Too many requests, rate limit reached"), code: "RATE_LIMITED" })).toBeUndefined();
+
+    const store = new OperationalStore(":memory:");
+    try {
+      const hold = recordProviderCredentialHold(
+        store,
+        "pi",
+        "openai-key",
+        "gen-v1",
+        { ...failure("insufficient_quota: add billing credits"), code: "QUOTA_EXCEEDED" },
+        NOW
+      );
+      expect(hold).toEqual({ kind: "QUOTA_EXCEEDED", credentialGeneration: "gen-v1", observedAt: NOW });
+      const stored = store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey("pi", "openai-key"))?.value;
+      expect(currentProviderCredentialHold(stored, "gen-v1")).toEqual(hold);
+      expect(currentProviderCredentialHold(stored, "gen-v2")).toBeUndefined();
+      expect(currentProviderCredentialHold(stored, undefined)).toBeUndefined();
+
+      clearProviderCredentialHold(store, "pi", "openai-key");
+      expect(store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey("pi", "openai-key"))).toBeUndefined();
+    } finally {
+      store.close();
+    }
   });
 });
 

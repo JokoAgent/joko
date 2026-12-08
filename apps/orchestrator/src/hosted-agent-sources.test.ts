@@ -593,6 +593,14 @@ it("publishes actual paired native sources, retains paused and offline choices, 
     expect(projected().find(capability => capability.name === "input.file")).toMatchObject({
       support: contract.CapabilitySupport.NOT_IMPLEMENTED, options: undefined
     });
+    // Disabling outbound control or revoking the peer immediately retires it as a model source.
+    store.setDeviceControlRelation({ controllerDeviceId: controller.deviceId, targetDeviceId: target.deviceId, outboundEnabled: false });
+    expect(sources.modelAvailable(id, "provider", "native-model")).toBe(false);
+    expect(sources.groupCatalog().find(item => item.backendId === id)?.catalog.providers).toEqual([]);
+    await sources.reconcileDeviceAuthority(target.deviceId);
+    expect(store.getBackend(id).descriptor.models).toEqual([]);
+    expect(store.getBackend(id).descriptor.providers).toEqual([]);
+    expect(store.getBackend(id).descriptor.health).toBe("unavailable");
   } finally {
     await host.dispose(); await sources.close(); await peers.shutdown(); store.close();
     if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error("Unsafe test cleanup."); await rm(root, { recursive: true, force: true });

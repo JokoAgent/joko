@@ -493,7 +493,12 @@ export class PairedWorkerController {
     const identity = fromProtoRouteIdentity(open.device);
     try { this.peers.capture(actor, identity, capabilities).assertCurrent(capabilities); }
     catch (error) {
-      if (error instanceof DevicePeerAuthorityError) throw new CollaborationGoalManagerError(contract.PAIRED_WORKER_SELECTION_CHANGED_CODE, error.message);
+      if (error instanceof DevicePeerAuthorityError) {
+        throw new CollaborationGoalManagerError(
+          error.code === "access_revoked" ? "DEVICE_LINK_ACCESS_REVOKED" : contract.PAIRED_WORKER_SELECTION_CHANGED_CODE,
+          error.message
+        );
+      }
       throw error;
     }
     const local = this.store.listCollaborationWorkers({ includeArchived: true }), paired = pairedWorkers(this.store);

@@ -179,7 +179,7 @@ import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
-import { clearProviderRateLimit, recordProviderRateLimit } from "./provider-rate-limit.js";
+import { clearProviderCredentialHold, clearProviderRateLimit, recordProviderCredentialHold, recordProviderRateLimit } from "./provider-rate-limit.js";
 import type { CreateFreshReviewerInput, ReviewAuthority, ReviewRuntimeDispatch, ReviewRuntimeOutcome } from "./review-coordinator.js";
 import { canonicalTaskCopyRoot, taskCopyPathKey } from "./task-copy-workspace.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
@@ -1254,6 +1254,7 @@ export class SessionHost {
     readonly current: SessionRuntimeProfile;
     readonly visitedRoutes: readonly string[];
     readonly currentHop: number;
+    readonly unavailableDeviceId?: string;
   }) => { readonly owned: boolean; readonly candidate?: SessionRuntimeProfile };
   readonly #backendEnabled: (backendId: string) => boolean;
   readonly #providerRoutingEnabled: (backendId: string, providerId: string) => boolean;
@@ -1436,6 +1437,7 @@ export class SessionHost {
         readonly current: SessionRuntimeProfile;
         readonly visitedRoutes: readonly string[];
         readonly currentHop: number;
+        readonly unavailableDeviceId?: string;
       }) => { readonly owned: boolean; readonly candidate?: SessionRuntimeProfile };
       /** Owner enablement read at every new-task admission boundary. */
       readonly backendEnabled?: (backendId: string) => boolean;
@@ -3247,21 +3249,29 @@ export class SessionHost {
       || hasTurnRouteOverrides(queue.executionOverrides) || this.nextQueueItemForDispatch(input.sessionId) !== undefined
       || this.#store.findRunByParentId(run.id) !== undefined) return undefined;
     const signals = providerGroupFailureSignals(run.error), decision = decideProviderGroupFailure(signals, "run");
-    if (decision.action !== "switch" || decision.cause !== "usage-limit" && decision.cause !== "overload") return undefined;
+    if (decision.action !== "switch"
+      || decision.cause !== "usage-limit" && decision.cause !== "overload" && decision.cause !== "unavailable") return undefined;
     const control = this.getSessionRuntimeControl(input.sessionId);
     const effective = control.effective;
     if (control.pending || !effective || !runtime.taskModels.ownsRoute(input.sessionId, effective)) return undefined;
     const original = runtime.directory.sources().find(source => source.key === binding.source.sourceKey
-      && source.backendId === binding.source.backendId && source.providerId === binding.source.providerId && source.kind === "local");
+      && source.backendId === binding.source.backendId && source.providerId === binding.source.providerId);
     if (!original) return undefined;
+    if (original.kind === "local" && decision.cause === "unavailable") return undefined;
     const selection = runtime.taskModels.savedSelection(binding.groupId);
     if (!selection) return undefined;
+    const unavailableNodeId = decision.cause === "unavailable" && original.kind !== "local" ? original.nodeId : undefined;
     const choice = await runtime.taskModels.resolve({
       ...selection, hasImages: queue.body.images.length > 0
     }, { signal, lastPicked: binding.source, ...(binding.selectedSlot === undefined ? {} : { lastSlot: binding.selectedSlot }), requireReady: true, accepts: (source, model) => {
-      if (source.kind !== "local" || source.nodeId !== original.nodeId || source.key === original.key
+      if (unavailableNodeId !== undefined) {
+        if (source.nodeId === unavailableNodeId) return false;
+      } else {
+        if (source.kind !== original.kind || source.nodeId !== original.nodeId) return false;
+      }
+      if (source.key === original.key
         && (model.modelId === binding.source.modelId || decision.cause === "usage-limit" && signals.modelScoped !== true)) return false;
-      if (decision.cause === "usage-limit" && signals.modelScoped !== true && source.providerId === original.providerId) return false;
+      if (decision.cause === "usage-limit" && signals.modelScoped !== true && source.nodeId === original.nodeId && source.providerId === original.providerId) return false;
       return this.#canSelectTaskGroupRoute(stored, effective, source.backendId, source.providerId, model.modelId);
     } });
     if (!choice || this.#store.findSession(input.sessionId)?.revision !== stored.revision
@@ -8630,8 +8640,13 @@ export class SessionHost {
       this.#clearSessionRuntimeRecovery(sessionId);
       return;
     }
-    const routeChanged = state.episodeAttempts >= 2
-      ? await this.#applyAutomaticSessionRuntimeFallback(sessionId)
+    const failedError = this.#store.findRun(failedRunId)?.descriptor.error;
+    const failedDecision = failedError ? decideProviderGroupFailure(providerGroupFailureSignals(failedError), "run") : undefined;
+    const unavailableDeviceId = failedDecision?.action === "switch" && failedDecision.cause === "unavailable"
+      ? this.#providerGroups?.directory.sources().find(source => source.backendId === stored.descriptor.backendId && source.kind !== "local")?.nodeId
+      : undefined;
+    const routeChanged = state.episodeAttempts >= 2 || unavailableDeviceId !== undefined
+      ? await this.#applyAutomaticSessionRuntimeFallback(sessionId, unavailableDeviceId)
       : false;
     if (this.#sessionRuntimeRecoveries.get(sessionId) !== state || state.token !== token) return;
     const source = this.#store.findQueueItemByRunId(sessionId, failedRunId, { includeCleared: true });
@@ -8680,7 +8695,7 @@ export class SessionHost {
     this.#publishSessionRuntimeRecovery(sessionId, state, "running");
   }
 
-  async #applyAutomaticSessionRuntimeFallback(sessionId: string): Promise<boolean> {
+  async #applyAutomaticSessionRuntimeFallback(sessionId: string, unavailableDeviceId?: string): Promise<boolean> {
     const stored = this.#store.getSession(sessionId);
     const baseline = sessionRuntimeBaseline(stored.descriptor);
     if (baseline === undefined) return false;
@@ -8691,7 +8706,8 @@ export class SessionHost {
       sessionId,
       current: snapshot.effective,
       visitedRoutes: snapshot.visitedRoutes,
-      currentHop: snapshot.fallbackHop
+      currentHop: snapshot.fallbackHop,
+      ...(unavailableDeviceId === undefined ? {} : { unavailableDeviceId })
     });
     let candidate = service.candidate;
     if (!service.owned) {
@@ -18350,13 +18366,30 @@ export class SessionHost {
               append(store);
               if (durablePayload.type !== "error" || !durablePayload.terminal || runId === undefined) return;
               const failedItem = store.findQueueItemByRunId(sessionId, runId);
+              const failedProviderId = failedItem?.executionOverrides?.providerId ?? session.descriptor.providerId;
+              const failedModelId = failedItem?.executionOverrides?.modelId ?? session.descriptor.modelId;
               recordProviderRateLimit(
                 store,
                 session.descriptor.backendId,
-                failedItem?.executionOverrides?.providerId ?? session.descriptor.providerId,
+                failedProviderId,
                 durablePayload.error,
                 emittedAt
               );
+              const failedAccount = failedProviderId && failedModelId
+                ? this.#providerGroups?.directory.sources().find(source =>
+                    source.kind === "local" && source.backendId === session.descriptor.backendId && source.providerId === failedProviderId
+                  )?.openAiAccount?.(failedModelId)
+                : undefined;
+              if (failedAccount?.kind === "key") {
+                recordProviderCredentialHold(
+                  store,
+                  session.descriptor.backendId,
+                  failedProviderId,
+                  failedAccount.generation,
+                  durablePayload.error,
+                  emittedAt
+                );
+              }
               const trigger = this.contextRecoveryTrigger(store, sessionId, runId, durablePayload.error);
               if (trigger === undefined) return;
               store.armPendingContextRebuild({
@@ -19872,7 +19905,10 @@ export class SessionHost {
         const requests = native.requests === undefined ? [] : parseNativeUsageRequests(native.requests, models);
         if (!requests) throw new StoreError("The native request usage partition is invalid.");
         const subscriptionValue = this.#usageMoneyKind(session.descriptor.backendId, providerId, modelId) === "subscription-value";
-        if (provesProviderAvailable) clearProviderRateLimit(store, session.descriptor.backendId, providerId);
+        if (provesProviderAvailable) {
+          clearProviderRateLimit(store, session.descriptor.backendId, providerId);
+          clearProviderCredentialHold(store, session.descriptor.backendId, providerId);
+        }
         const remaining = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: usage.cacheReadTokens,
           cacheWriteTokens: usage.cacheWriteTokens, totalTokens: usage.totalTokens, costMicros: Math.round(usage.cost * 1_000_000) };
         const parts = models.map(model => {
@@ -19941,6 +19977,7 @@ export class SessionHost {
     const nativeSubscriptionValue = native !== undefined && usageMoneyKind === "subscription-value";
     if (provesProviderAvailable) {
       clearProviderRateLimit(store, session.descriptor.backendId, providerId);
+      clearProviderCredentialHold(store, session.descriptor.backendId, providerId);
     }
     const pricingModelId = nativeReferenceRequest ? modelId.replace(/\[[^\]]*\]\s*$/u, "") : modelId;
     const model = backend.models.find((candidate) =>

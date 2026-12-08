@@ -28,3 +28,20 @@ it("paces the selected model by long quota windows and shares short headroom acr
   expect(engineAccountQuota({ ...quotas, windows: [weekly, { ...weekly, resetsAt: undefined }] }, "one", now, 0).urgency).toBeUndefined();
   expect(engineAccountQuota({ ...quotas, windows: [other] }, "other", now, 0).headroom).toBeUndefined();
 });
+
+it("isolates composite pool-labeled windows when legacy providers omit window.models", () => {
+  const now = 1_000_000;
+  const claudePool = { label: "Claude & GPT · 5h", remainingPercent: 0, windowMinutes: 300, resetsAt: now + 3_600_000 };
+  const geminiPool = { label: "Gemini · 5h", remainingPercent: 80, windowMinutes: 300, resetsAt: now + 3_600_000 };
+  const accountWide = { label: "Requests · 5h", remainingPercent: 60, windowMinutes: 300, resetsAt: now + 3_600_000 };
+  const quotas = { updatedAt: now, windows: [claudePool, geminiPool, accountWide] };
+
+  expect(engineAccountQuota(quotas, "gemini-2.5-pro", now, 0)).toMatchObject({ limited: false, headroom: 60 });
+  expect(engineAccountQuota(quotas, "claude-sonnet-4-6", now, 0)).toMatchObject({ limited: true, headroom: 0 });
+  expect(engineAccountQuota(quotas, "gpt-5.4", now, 0)).toMatchObject({ limited: true, headroom: 0 });
+  // Explicit models remain authoritative even if the label text mentions another family.
+  expect(engineAccountQuota({
+    updatedAt: now,
+    windows: [{ label: "Claude · 5h", remainingPercent: 0, models: ["gemini-2.5-pro"] }]
+  }, "gemini-2.5-pro", now, 0).limited).toBe(true);
+});

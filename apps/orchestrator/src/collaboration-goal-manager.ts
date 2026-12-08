@@ -63,6 +63,7 @@ export interface CollaborationGoalAccessView {
 }
 
 export type CollaborationGoalManagerErrorCode =
+  | "DEVICE_LINK_ACCESS_REVOKED"
   | "PAIRED_WORKER_SELECTION_CHANGED"
   | "COLLABORATION_WORKER_CREATE_UNKNOWN"
   | "COLLABORATION_WORKER_WAKE_UNKNOWN"

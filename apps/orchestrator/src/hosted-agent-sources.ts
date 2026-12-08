@@ -148,6 +148,7 @@ export class HostedAgentSources {
       }
       const entry = { id, record, catalog, available: false };
       this.#retireWithdrawnCatalog(entry, received.get(id));
+      this.#retireRevokedDeviceCatalog(entry);
       this.#entries.set(id, entry); await this.#install(entry);
     }
   }
@@ -181,8 +182,25 @@ export class HostedAgentSources {
   }
   groupCatalog(): readonly { readonly backendId: string; readonly source: HostedAgentDeviceSource; readonly name: string;
     readonly available: boolean; readonly catalog: contract.HostedAgentBackendCatalog; readonly received?: ProviderSharingReceivedIdentity }[] {
-    return [...this.#entries.values()].map(entry => ({ backendId: entry.id, source: entry.record.source, name: entry.record.deviceName,
-      available: entry.available && entry.record.remoteControlEnabled, catalog: entry.catalog, ...(entry.record.received ? { received: entry.record.received } : {}) }));
+    return [...this.#entries.values()].map(entry => {
+      const authorized = this.#peerRelationAllowed(entry);
+      return { backendId: entry.id, source: entry.record.source, name: entry.record.deviceName,
+        available: authorized && entry.available && entry.record.remoteControlEnabled,
+        catalog: authorized ? entry.catalog : { ...entry.catalog, providers: [] },
+        ...(entry.record.received ? { received: entry.record.received } : {}) };
+    });
+  }
+  async reconcileDeviceAuthority(deviceId?: string): Promise<void> {
+    if (this.#closed) return;
+    const retired: string[] = [];
+    for (const entry of this.#entries.values()) {
+      if (entry.record.received !== undefined) continue;
+      if (deviceId !== undefined && entry.record.source.targetDeviceId !== deviceId && entry.record.source.controllerDeviceId !== deviceId) continue;
+      if (this.#retireRevokedDeviceCatalog(entry)) retired.push(entry.id);
+    }
+    for (const id of retired) {
+      await this.#options.registry.refresh(id).catch(() => undefined);
+    }
   }
   /** An owner-only coordinator uses the exact existing Device route. A
    * received Provider grant cannot obtain group management or quota access. */
@@ -279,8 +297,25 @@ export class HostedAgentSources {
     this.#options.store.setSetting("service", SCOPE, `source:${entry.id}`, entry.record);
     return true;
   }
+  #peerRelationAllowed(entry: SourceEntry): boolean {
+    if (entry.record.received !== undefined) return true;
+    const check = (this.#options.peers as Partial<Pick<DevicePeerOwner, "hasActiveRelation">>).hasActiveRelation;
+    if (typeof check !== "function") return true;
+    return check.call(this.#options.peers, entry.record.source.controllerDeviceId, entry.record.source.targetDeviceId);
+  }
+  #retireRevokedDeviceCatalog(entry: SourceEntry): boolean {
+    if (entry.record.received !== undefined || this.#peerRelationAllowed(entry)) return false;
+    this.#peerSubscriptions.delete(entry.id);
+    if (!entry.available && !entry.record.remoteControlEnabled && entry.catalog.providers.length === 0) return false;
+    entry.available = false;
+    entry.catalog = { ...entry.catalog, providers: [] };
+    entry.record = { ...entry.record, remoteControlEnabled: false, catalog: toJson(contract.HostedAgentBackendCatalogSchema, entry.catalog) };
+    this.#options.store.setSetting("service", SCOPE, `source:${entry.id}`, entry.record);
+    return true;
+  }
   modelAvailable(backendId: string, providerId: string, modelId: string): boolean | undefined {
     const entry = this.#entries.get(backendId); if (!entry) return undefined;
+    if (!this.#peerRelationAllowed(entry)) return false;
     return entry.available && entry.record.remoteControlEnabled && entry.catalog.providers.some(provider => provider.providerId === providerId
       && provider.connected && provider.remoteInvocationEnabled && provider.models.some(model => model.key?.modelId === modelId));
   }
@@ -774,14 +809,16 @@ export class HostedAgentSources {
         capabilities.set("input.mention", { key: "input.mention", supported: true, options: [...capabilities.get("input.mention")!.options!, "artifact"] });
       }
     }
-    const hasModels = entry.catalog.providers.some(provider => provider.connected && provider.remoteInvocationEnabled && provider.models.length > 0);
+    const authorized = this.#peerRelationAllowed(entry);
+    const providers = authorized ? entry.catalog.providers : [];
+    const hasModels = authorized && providers.some(provider => provider.connected && provider.remoteInvocationEnabled && provider.models.length > 0);
     if (this.#options.mcpRouter && native.get("tool.mcp")?.supported) {
       capabilities.set("tool.mcp", { key: "tool.mcp", supported: true });
       if (this.#options.resolveMemoryPrompt) capabilities.set("memory.curated", { key: "memory.curated", supported: true });
     }
     return { id: entry.id, adapterKind: "hosted", instanceGeneration: 0, displayName: `${entry.catalog.displayName} · ${entry.record.deviceName}`, version: entry.catalog.version,
-      health: entry.available && entry.record.remoteControlEnabled && hasModels ? "healthy" : "unavailable", installationState: "installed", authenticationState: "not_required",
-      capabilities, models: entry.catalog.providers.flatMap(provider => provider.models.map(fromModel)), providers: entry.catalog.providers.map(provider => ({ providerId: provider.providerId,
+      health: authorized && entry.available && entry.record.remoteControlEnabled && hasModels ? "healthy" : "unavailable", installationState: "installed", authenticationState: "not_required",
+      capabilities, models: providers.flatMap(provider => provider.models.map(fromModel)), providers: providers.map(provider => ({ providerId: provider.providerId,
         displayName: `${provider.displayName} · ${entry.catalog.displayName} · ${entry.record.deviceName}`, api: provider.models[0]?.api ?? "", authenticationState: provider.connected ? "not_required" : "signed_out", loginMethods: [],
         supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false,
         ...(["managed", "apiKey", "oauth", "subscription", "localKeyless", "customEndpoint"].includes(provider.accessKind) ? { accessKind: provider.accessKind as NonNullable<BackendDescriptor["providers"]>[number]["accessKind"] } : {}),

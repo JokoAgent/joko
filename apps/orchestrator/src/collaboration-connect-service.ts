@@ -630,6 +630,11 @@ function collaborationConnectError(error: unknown): unknown {
       value: create(contract.ErrorInfoSchema, { code: contract.COLLABORATION_WORKER_HARD_LIMIT_CODE })
     }]);
   }
+  if (error instanceof CollaborationGoalManagerError && error.code === "DEVICE_LINK_ACCESS_REVOKED") {
+    return new ConnectError(error.message, Code.PermissionDenied, undefined, [{
+      desc: contract.ErrorInfoSchema, value: create(contract.ErrorInfoSchema, { code: "DEVICE_LINK_ACCESS_REVOKED" })
+    }]);
+  }
   if (error instanceof CollaborationGoalManagerError && error.code === contract.PAIRED_WORKER_SELECTION_CHANGED_CODE
     || error instanceof RevisionConflictError && (error.resource === "Paired Worker" || error.resource === "Paired Worker Goal")) {
     return new ConnectError(error.message, Code.Aborted, undefined, [{

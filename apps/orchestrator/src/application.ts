@@ -208,6 +208,7 @@ import { PartnerNetworkPlanWorkspaces } from "./partner-network-plan-workspaces.
 import { PartnerGroupAttachments } from "./partner-group-attachments.js";
 import { PLAN_DECISION_SYSTEM_PROMPT, buildPlanDecisionPrompt, parsePlanDecision } from "./partner-group-division.js";
 import { MessagingManager, type MessagingManagerOptions } from "./messaging-manager.js";
+import { currentProviderCredentialHold, providerCredentialHoldSettingKey } from "./provider-rate-limit.js";
 import type { WeChatAuthorizationPort } from "./wechat-authorization-manager.js";
 import type { ManagedModelRuntimeRegistry } from "./managed-model-runtime-registry.js";
 import { createManagedModelRuntimeSystem, type ManagedModelRuntimeSystem } from "./managed-model-runtime-system.js";
@@ -2211,7 +2212,7 @@ export async function createOrchestratorApplication(
       const fallback: PartnerFallbackInput = { ...input, routeEnabled: ({ backendId, providerId, modelId }) => {
         try { return sessionHost.listSelectableTaskModels(backendId).some(model => model.providerId === providerId && model.modelId === modelId); }
         catch { return false; }
-      } };
+      }, routeDeviceId: ({ backendId }) => hostedAgentSources?.source(backendId)?.targetDeviceId };
       const task = partnerSessionTasks?.fallback(fallback, localGroupRoutes);
       if (task?.owned) return task;
       const group = partnerGroupRuntime?.fallback(fallback, localGroupRoutes);
@@ -2394,10 +2395,24 @@ export async function createOrchestratorApplication(
         : providers.localPiOpenAiSubscriptionGeneration(backendId, providerId, modelId);
       return generation ? { kind: "subscription", generation } : undefined;
     },
-    taskModelEnabled: (backendId, providerId, modelId) =>
-      store.findSetting<{ readonly enabled?: boolean }>("service", "orchestrator", `settings.backend.${backendId}`)?.value.enabled !== false
-      && modelRoutingEnabled(store, backendId, providerId, modelId) && configuredProviderRouteEnabled(backendId, providerId)
-      && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false,
+    taskModelEnabled: (backendId, providerId, modelId) => {
+      if (store.findSetting<{ readonly enabled?: boolean }>("service", "orchestrator", `settings.backend.${backendId}`)?.value.enabled === false
+        || !modelRoutingEnabled(store, backendId, providerId, modelId)
+        || !configuredProviderRouteEnabled(backendId, providerId)
+        || hostedAgentSources?.modelAvailable(backendId, providerId, modelId) === false) return false;
+      if (providers.hasManagedProvider(backendId, providerId)) {
+        const descriptor = providers.get(backendId, providerId);
+        if (isOfficialOpenAiKeyModel(descriptor, modelId)) {
+          const identity = providers.describeInferenceRoute(backendId, providerId, modelId);
+          const hold = currentProviderCredentialHold(
+            store.findSetting("service", "orchestrator", providerCredentialHoldSettingKey(backendId, providerId))?.value,
+            identity?.generationId
+          );
+          if (hold !== undefined) return false;
+        }
+      }
+      return true;
+    },
     activeTurns: (backendId, providerId) => sessionHost.activeProviderTurns(backendId, providerId) + hostedAgents.endpoint.activeProviderTurns(backendId, providerId),
     assertRemoteAllowed: key => { if (!hostedAgents.settings.providerEnabled(key.backendId, key.providerId)) throw new Error("Remote Provider use is disabled."); },
     sharing: providerSharing.directory, ownedRecipients: key => providerSharing!.host.ownedRecipients(key.backendId, key.providerId),

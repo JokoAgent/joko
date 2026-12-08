@@ -253,6 +253,10 @@ export class DevicePeerOwner {
    * retaining the exact controller->target relation chosen at creation.
    * A Connection or route generation is deliberately not durable authority.
    */
+  hasActiveRelation(controllerDeviceId: string, targetDeviceId: string): boolean {
+    return hasEffectiveDeviceControlRelation(this.#store, controllerDeviceId, targetDeviceId);
+  }
+
   captureBinding(
     controllerDeviceId: string,
     targetDeviceId: string,
@@ -629,6 +633,21 @@ function requireAgentDevice(device: DeviceRecord): void {
       "access_revoked",
       "A Device peer route requires one active Desktop or service Device."
     );
+  }
+}
+
+export function hasEffectiveDeviceControlRelation(
+  store: OperationalStore,
+  controllerDeviceId: string,
+  targetDeviceId: string
+): boolean {
+  try {
+    const controller = store.getDevice(controllerDeviceId);
+    const target = store.getDevice(targetDeviceId);
+    const relation = store.getDeviceControlRelation(controller.id, target.id);
+    return relationIsEffective(controller, target, relation);
+  } catch {
+    return false;
   }
 }
 

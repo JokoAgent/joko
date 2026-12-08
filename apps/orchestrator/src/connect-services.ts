@@ -18173,7 +18173,10 @@ async function dispatchMutation(
           return { accepted: true, resultCase: "device", entityId: result.device.id } satisfies OperationOutcome;
         }
       });
-      if (!execution.replayed) releaseRevokedBrowserTakeovers(dependencies, revokedConnectionIds);
+      if (!execution.replayed) {
+        releaseRevokedBrowserTakeovers(dependencies, revokedConnectionIds);
+        void dependencies.hostedAgentSources?.reconcileDeviceAuthority(payload.value.deviceId).catch(() => undefined);
+      }
       return presented(execution);
     }
     case "renameDevice": {
@@ -18214,7 +18217,10 @@ async function dispatchMutation(
         commit: (store) => {
           requireControllableDevice(store.getDevice(connection.deviceId));
           const device = store.setDeviceRemoteControlEnabled(connection.deviceId, payload.value.enabled);
-          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
+          store.afterCommit(() => {
+            dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
+            void dependencies.hostedAgentSources?.reconcileDeviceAuthority(connection.deviceId).catch(() => undefined);
+          });
           return { accepted: true, resultCase: "device", entityId: device.id } satisfies OperationOutcome;
         }
       }));
@@ -18236,7 +18242,10 @@ async function dispatchMutation(
             targetDeviceId,
             outboundEnabled: payload.value.enabled
           });
-          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
+          store.afterCommit(() => {
+            dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
+            void dependencies.hostedAgentSources?.reconcileDeviceAuthority(targetDeviceId).catch(() => undefined);
+          });
           return {
             accepted: true,
             resultCase: "deviceControlRelation",
@@ -18263,7 +18272,10 @@ async function dispatchMutation(
             targetDeviceId: connection.deviceId,
             inboundAllowed: payload.value.allowed
           });
-          store.afterCommit(() => dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities());
+          store.afterCommit(() => {
+            dependencies.remoteDesktopCoordinator?.reconcileLeaseAuthorities();
+            void dependencies.hostedAgentSources?.reconcileDeviceAuthority(connection.deviceId).catch(() => undefined);
+          });
           return {
             accepted: true,
             resultCase: "deviceControlRelation",

@@ -1736,6 +1736,38 @@ export class MessagingManager {
           ...(status === "failed" ? { errorCode: "run_failed" } : {}),
           updatedAt: now
         });
+        if (status === "failed") {
+          const failedRun = store.findRun(input.runId)?.descriptor;
+          const session = store.findSession(input.sessionId)?.descriptor;
+          const backend = session ? store.findBackend(session.backendId)?.descriptor : undefined;
+          const notice = remoteDeviceFailureNotice(failedRun?.error, {
+            channel,
+            deviceName: backend?.adapterKind === "hosted" ? remoteDeviceNameFromBackendDisplay(backend.displayName) : undefined,
+            modelId: session?.modelId
+          });
+          if (notice !== undefined) {
+            const payload = {
+              format: 1,
+              address: addressFor(connection, conversation),
+              text: notice,
+              ...(channel === "wecom" && current.providerMessageId !== undefined ? { callbackMessageId: current.providerMessageId } : {}),
+              ...shouldQuote(configuration, conversation, 0) ? { replyToMessageId: current.providerMessageId } : {}
+            };
+            store.enqueueMessagingDelivery({
+              connectionId: connection.id,
+              expectedChannelGeneration: connection.generation,
+              conversationId: conversation.id,
+              dedupeKey: `run:${input.runId}:remote-failure-notice`,
+              kind: "text",
+              partIndex: 0,
+              partCount: 1,
+              payloadHash: operationBodyHash(payload),
+              payload,
+              availableAt: now,
+              createdAt: now
+            });
+          }
+        }
         if (reactionMode(configuration) !== "off" && current.providerMessageId !== undefined) {
           if (connection.channel === "discord" || connection.channel === "slack") {
             enqueueReaction(store, connection, conversation, {
@@ -6727,4 +6759,53 @@ async function abortableDelay(milliseconds: number, signal: AbortSignal): Promis
       signal.addEventListener("abort", abort, { once: true });
     });
   } while (true);
+}
+
+const REMOTE_DEVICE_OFFLINE_CODES = new Set([
+  "HOSTED_AGENT_DEVICE_UNREACHABLE",
+  "HOSTED_SOURCE_DISCONNECTED",
+  "HOSTED_AGENT_UNAVAILABLE",
+  "DEVICE_LINK_DEVICE_OFFLINE",
+  "DEVICE_OFFLINE",
+  "REMOTE_AGENT_OFFLINE"
+]);
+
+const REMOTE_DEVICE_ACCESS_DENIED_CODES = new Set([
+  "DEVICE_LINK_ACCESS_REVOKED",
+  "ACCESS_REVOKED",
+  "REMOTE_DISABLED",
+  "HOSTED_AGENT_PROVIDER_NOT_ALLOWED",
+  "HOSTED_AGENT_SHARE_PAUSED",
+  "HOSTED_AGENT_SHARE_REMOVED",
+  "REMOTE_AGENT_ACCESS_DENIED"
+]);
+
+function remoteDeviceNameFromBackendDisplay(displayName: string): string | undefined {
+  const parts = displayName.split(" · ").map(part => part.trim()).filter(Boolean);
+  return parts.length >= 2 ? parts.at(-1) : undefined;
+}
+
+export function remoteDeviceFailureNotice(
+  error: PublicError | undefined,
+  options: { readonly channel: SupportedMessagingChannel; readonly deviceName?: string; readonly modelId?: string }
+): string | undefined {
+  if (!error) return undefined;
+  const bracketCode = /\[([A-Z][A-Z0-9_]+)\]/u.exec(error.message ?? "")?.[1];
+  const code = REMOTE_DEVICE_OFFLINE_CODES.has(error.code) || REMOTE_DEVICE_ACCESS_DENIED_CODES.has(error.code)
+    ? error.code
+    : bracketCode;
+  if (!code || (!REMOTE_DEVICE_OFFLINE_CODES.has(code) && !REMOTE_DEVICE_ACCESS_DENIED_CODES.has(code))) {
+    return undefined;
+  }
+  const device = options.deviceName?.replace(/\s+/gu, " ").trim().slice(0, 100);
+  const headline = REMOTE_DEVICE_ACCESS_DENIED_CODES.has(code)
+    ? (device ? `Remote computer "${device}" no longer allows remote model access.` : "The remote computer no longer allows remote model access.")
+    : (device ? `Remote computer "${device}" is currently offline or unreachable.` : "The remote computer is currently offline or unreachable.");
+  const lines = [headline];
+  if (options.modelId?.trim()) {
+    lines.push(`Current model: ${options.modelId.trim().slice(0, 120)}`);
+  }
+  const commands = options.channel === "slack" ? "!model or !new" : "/model or /new";
+  lines.push(`Switch to an online model with ${commands} to continue.`);
+  return lines.join("\n");
 }
