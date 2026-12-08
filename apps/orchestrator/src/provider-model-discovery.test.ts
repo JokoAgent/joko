@@ -11,6 +11,32 @@ import {
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
+  it("uses the current Sub2API client version and retries only a rejected versioned directory", async () => {
+    const baseUrl = "https://sub2api.example.test/service/v1";
+    const legacy = baseUrl + "/models?client_version=0.147.0";
+    const versioned = baseUrl + "/models?client_version=0.166.0";
+    const ordinary = baseUrl + "/models";
+    const spec = { baseUrl, api: "openai-responses", apiKey: "fixture-key", modelsEndpoint: legacy, sub2apiClientVersion: "0.166.0" };
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 405 }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: "first" }], next_cursor: "next" }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: "second" }] }));
+    await expect(fetchProviderModelCatalog(spec, request)).resolves.toMatchObject({ complete: false,
+      models: [{ id: "first" }, { id: "second" }] });
+    expect(request.mock.calls.map(([url]) => url)).toEqual([versioned, ordinary, ordinary + "?cursor=next"]);
+    for (const [, init] of request.mock.calls) {
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-key");
+    }
+
+    const denied = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 401 }));
+    await expect(fetchProviderModelCatalog(spec, denied)).rejects.toMatchObject({ code: "unauthorized" });
+    expect(denied).toHaveBeenCalledOnce();
+    const custom = ordinary + "?client_version=0.148.0&group=custom";
+    const explicit = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 404 }));
+    await expect(fetchProviderModelCatalog({ ...spec, modelsEndpoint: custom }, explicit)).rejects.toMatchObject({ code: "unavailable" });
+    expect(explicit.mock.calls.map(([url]) => url)).toEqual([custom]);
+  });
   it("discovers official Copilot account protocols and uses its published public client identity", async () => {
     const baseUrl = "https://api.business.githubcopilot.com/v1";
     const rows = [

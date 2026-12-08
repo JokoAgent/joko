@@ -3,6 +3,7 @@ import { chmod, lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "
 import { validateHeaderValue } from "node:http";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { subscriptionFingerprint, subscriptionPrincipal } from "@joko/core";
+import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
 
 import {
   copilotClientHeaders,
@@ -2892,6 +2893,7 @@ export class ProviderCatalogManager {
     return {
       baseUrl: entry.provider.baseUrl!,
       ...(entry.modelsEndpoint === undefined ? {} : { modelsEndpoint: entry.modelsEndpoint }),
+      ...(entry.provider.catalogPresetId === "sub2api" && { sub2apiClientVersion: CODEX_APP_SERVER_VERSION }),
       ...(entry.provider.api === undefined ? {} : { api: entry.provider.api }),
       ...(apiKey === undefined ? {} : { apiKey }),
       ...(Object.keys(headers).length === 0 ? {} : { headers })

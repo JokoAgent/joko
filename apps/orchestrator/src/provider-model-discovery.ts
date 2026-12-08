@@ -30,6 +30,7 @@ export interface DiscoveredProviderModelMetadata {
 export interface ProviderModelDiscoverySpec {
   readonly baseUrl: string;
   readonly modelsEndpoint?: string;
+  readonly sub2apiClientVersion?: string;
   readonly api?: string;
   readonly apiKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
@@ -316,9 +317,19 @@ export async function fetchProviderModelCatalog(
 ): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean; readonly protocolFiltered?: true }> {
   const baseUrl = safeDiscoveryBaseUrl(spec.baseUrl);
   if (baseUrl === undefined) throw new ProviderModelDiscoveryError("unsafe_endpoint");
-  const configured = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? deriveProviderModelsUrl(baseUrl.toString(), spec.api));
+  const defaultCatalog = deriveProviderModelsUrl(baseUrl.toString(), spec.api);
+  const configured = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? defaultCatalog);
   if (configured === undefined) throw new ProviderModelDiscoveryError("unavailable");
-  const endpoint = copilotModelsUrl(configured) ?? configured;
+  const legacySub2api = configured.toString() === defaultCatalog + "?client_version=0.147.0";
+  if (spec.sub2apiClientVersion !== undefined && (spec.modelsEndpoint === undefined || legacySub2api)
+    && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(spec.sub2apiClientVersion)) {
+    configured.searchParams.set("client_version", spec.sub2apiClientVersion);
+  }
+  let endpoint = copilotModelsUrl(configured) ?? configured;
+  const ordinaryCatalog = new URL(endpoint);
+  ordinaryCatalog.search = "";
+  const canRetryWithoutVersion = endpoint.searchParams.size === 1 && endpoint.searchParams.has("client_version")
+    && ordinaryCatalog.href === defaultCatalog;
   const sourceUrl = endpoint.toString();
   const commandCode = officialModelsEndpoint(sourceUrl, COMMAND_CODE_DIRECTORY);
   const openHubs = officialModelsEndpoint(sourceUrl, "https://openhubs.zhidemai.com/v1/models");
@@ -342,7 +353,11 @@ export async function fetchProviderModelCatalog(
   for (let count = 1; count <= MAXIMUM_DISCOVERY_PAGES; count += 1) {
     let page: Awaited<ReturnType<typeof fetchModelPage>>;
     try {
-      page = await fetchModelPage(current.toString(), headers, signal, fetchImpl);
+      page = await fetchModelPage(current.toString(), headers, signal, fetchImpl, count === 1 && canRetryWithoutVersion ? ordinaryCatalog.href : undefined);
+      if (count === 1 && page.url !== sourceUrl) {
+        endpoint = current = new URL(page.url);
+        visited.add(page.url);
+      }
       if (commandCode) page = { ...page, value: commandCodePage(page.value, spec.api) };
       if (openHubs) {
         const body = page.value;
@@ -418,7 +433,8 @@ export async function fetchProviderModelCatalog(
     }
   }
   const filteredAccount = endpoint.search !== "" && (openHubs || copilotModelsUrl(endpoint) !== undefined);
-  return { models: [...models.values()], listedIds, complete: !commandCode && !filteredAccount && complete, ...(commandCode ? { protocolFiltered: true as const } : {}) };
+  return { models: [...models.values()], listedIds, complete: !commandCode && !filteredAccount && complete && endpoint.href === sourceUrl,
+    ...(commandCode ? { protocolFiltered: true as const } : {}) };
 }
 
 function nextCatalogPage(value: unknown, linkHeader: string, endpoint: URL, current: URL): URL | undefined {
@@ -486,7 +502,8 @@ function catalogHasContinuation(value: unknown, bounds: { pages: number; models:
   return hasHint;
 }
 
-async function fetchModelPage(url: string, headers: Readonly<Record<string, string>>, signal: AbortSignal, fetchImpl: typeof fetch): Promise<{ value: unknown; link: string }> {
+async function fetchModelPage(url: string, headers: Readonly<Record<string, string>>, signal: AbortSignal, fetchImpl: typeof fetch,
+  fallback?: string): Promise<{ value: unknown; link: string; url: string }> {
   let response: Response;
   try {
     signal.throwIfAborted();
@@ -498,6 +515,10 @@ async function fetchModelPage(url: string, headers: Readonly<Record<string, stri
     });
   } catch {
     throw new ProviderModelDiscoveryError("unavailable");
+  }
+  if (fallback !== undefined && (response.status === 404 || response.status === 405)) {
+    await response.body?.cancel().catch(() => undefined);
+    return fetchModelPage(fallback, headers, signal, fetchImpl);
   }
   if (response.status === 401 || response.status === 403) {
     throw new ProviderModelDiscoveryError("unauthorized");
@@ -514,7 +535,7 @@ async function fetchModelPage(url: string, headers: Readonly<Record<string, stri
     throw new ProviderModelDiscoveryError("invalid_response");
   }
   try {
-    return { value: JSON.parse(body) as unknown, link: response.headers.get("link") ?? "" };
+    return { value: JSON.parse(body) as unknown, link: response.headers.get("link") ?? "", url };
   } catch {
     throw new ProviderModelDiscoveryError("invalid_response");
   }
