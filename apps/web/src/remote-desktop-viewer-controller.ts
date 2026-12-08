@@ -305,7 +305,8 @@ export class DesktopRemoteDesktopViewerController {
     this.#runtime.receive({ type: "init", epoch: this.#runtimeEpoch, width: lease.display.width, height: lease.display.height,
       inputSequenceBase: this.#sequenceBase, fillHeight: false, webrtcVideo: caps.webrtcVideo,
       trickleIce: caps.trickleIce, audio: caps.systemAudio && settings.audio,
-      clipboardShortcuts: caps.clipboardContent || caps.clipboardText, clipboardModifier: this.api.platform === "darwin" ? "meta" : "control" });
+      clipboardShortcuts: caps.clipboardContent || caps.clipboardText, clipboardModifier: this.api.platform === "darwin" ? "meta" : "control",
+      pasteOnHost: Boolean(this.#scope?.target?.inputHandoffRequestId) });
     this.#runtime.receive({ type: "mode", mode: "pointer" });
     this.syncControl();
   }
@@ -857,6 +858,7 @@ export class DesktopRemoteDesktopViewerController {
   async clipboard(action: "copy" | "paste"): Promise<void> {
     const scope = this.boundScope();
     if (!scope?.active || !this.#snapshot.controlling || this.#snapshot.clipboardBusy) return;
+    if (scope.target?.inputHandoffRequestId && action !== "paste") return;
     const epoch = this.#epoch; this.releaseInput(); this.publish({ clipboardBusy: true, error: undefined });
     try { await this.api.clipboard(scope.generation, action); }
     catch { if (this.current(epoch)) this.publish({ error: "clipboard" }); }

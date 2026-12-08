@@ -1,0 +1,135 @@
+import { describe, expect, it, vi } from "vitest";
+import { applyFieldPlan, extractStep } from "./stepExtractor.js";
+import { buildInputHandoffContinuation } from "./service.js";
+import { InputHandoffSession, type HandoffResult } from "./session.js";
+import type { HandoffDriver } from "./driver.js";
+import type { NativeAxSnapshot } from "./types.js";
+
+function makeSnapshot(nodes: NativeAxSnapshot["nodes"]): NativeAxSnapshot {
+  return {
+    pid: 42,
+    app: "Browser",
+    bundleId: "com.apple.Safari",
+    frontmost: true,
+    window: { index: 0, title: "Sign in", frame: [0, 0, 800, 600] },
+    nodes: [
+      { ref: "0", role: "AXWebArea", depth: 0, fp: "web", frame: [0, 60, 800, 540], url: "https://auth.example.com/login" },
+      ...nodes
+    ]
+  };
+}
+
+describe("input-handoff stepExtractor field plans and visibility", () => {
+  it("matches fields by exact label, loose casing, or placeholder and groups split OTP targets", () => {
+    const step = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-d1", title: "Digit 1", placeholder: "First digit", frame: [20, 120, 40, 32] },
+      { ref: "0.2", role: "AXTextField", depth: 1, fp: "fp-d2", title: "Digit 2", placeholder: "Second digit", frame: [70, 120, 40, 32] },
+      { ref: "0.3", role: "AXButton", depth: 1, fp: "fp-btn", title: "Verify", frame: [20, 180, 100, 36] }
+    ]));
+
+    expect(step.shown).toHaveLength(2);
+    const applied = applyFieldPlan(step, [{
+      label: "Verification code",
+      contentType: "one-time-code",
+      targets: [
+        { label: "first digit", length: 3 },
+        { label: "DIGIT   2", length: 3 }
+      ]
+    }]);
+
+    expect(applied).toBe(true);
+    expect(step.shown).toEqual([
+      expect.objectContaining({ label: "Verification code", contentType: "one-time-code" })
+    ]);
+    const binding = step.bindings.get(step.shown[0]!.id);
+    expect(binding).toMatchObject({
+      kind: "text",
+      segments: [
+        { ref: "0.1", fp: "fp-d1", length: 3 },
+        { ref: "0.2", fp: "fp-d2", length: 3 }
+      ]
+    });
+    expect(step.controls.find((c) => c.kind === "button" && c.primary)).toMatchObject({ label: "Verify" });
+  });
+
+  it("rejects incomplete or ambiguous field plans and detects offscreen fields", () => {
+    const step = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-user", title: "Email", frame: [20, 120, 200, 32] },
+      { ref: "0.2", role: "AXTextField", depth: 1, fp: "fp-pass", title: "Password", secure: true, frame: [20, 170, 200, 32] },
+      { ref: "0.3", role: "AXTextField", depth: 1, fp: "fp-off", title: "Hidden below fold", frame: [20, 900, 200, 32] }
+    ]));
+
+    expect(step.fieldsOutOfView).toBe(true);
+    // Omitting Password must reject the plan rather than hide a visible field.
+    expect(applyFieldPlan(step, [{
+      label: "Account",
+      contentType: "username",
+      targets: [{ label: "Email" }]
+    }])).toBe(false);
+    expect(step.shown).toHaveLength(2);
+  });
+});
+
+describe("InputHandoffSession diagnostics and rejected-form messages", () => {
+  it("reports unmatched field plan, live view opened, and timeout shown facts in continuation", async () => {
+    const snapshot = makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-user", title: "Email", frame: [20, 120, 200, 32] },
+      { ref: "0.2", role: "AXTextField", depth: 1, fp: "fp-pass", title: "Password", secure: true, frame: [20, 170, 200, 32] },
+      { ref: "0.3", role: "AXButton", depth: 1, fp: "fp-btn", title: "Sign in", frame: [20, 220, 100, 36] }
+    ]);
+    let finished: HandoffResult | undefined;
+    const driver: HandoffDriver = {
+      permission: async () => "granted",
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 42,
+        apps: [{ pid: 42, app: "Browser", bundleId: "com.apple.Safari", windows: [{ index: 0, title: "Sign in", frame: [0, 0, 800, 600], focused: true, minimized: false }] }]
+      }),
+      commandLine: async () => "Safari",
+      snapshot: async () => snapshot,
+      act: vi.fn(async () => ({ ok: true as const })),
+      raise: async () => ({ windowId: 77, frame: [0, 0, 800, 600] })
+    };
+
+    const session = new InputHandoffSession({
+      requestId: "req-1",
+      purpose: "Sign in",
+      target: { app: "Browser" },
+      fields: [{ label: "Code", contentType: "one-time-code", targets: [{ label: "Nonexistent" }] }],
+      timeoutMs: 60_000,
+      hostPid: 999,
+      remoteInput: true,
+      liveView: () => true,
+      driver,
+      publish: () => undefined,
+      finish: (result) => { finished = result; },
+      sleep: async () => undefined
+    });
+
+    await session.start();
+    const live = await session.liveWindow();
+    expect(live).toMatchObject({ windowId: 77, pid: 42 });
+    session.cancel("timeout");
+
+    expect(finished).toMatchObject({
+      status: "cancelled",
+      shown: "form",
+      fieldPlanUnmatched: true,
+      liveViewOpened: true
+    });
+    const continuation = buildInputHandoffContinuation({ ...finished!, failure: "timeout" });
+    expect(continuation).toContain("shown=form");
+    expect(continuation).toContain("fields=unmatched");
+    expect(continuation).toContain("live_view=opened");
+    expect(continuation).toContain("fields are optional");
+
+    const timeoutOnly = buildInputHandoffContinuation({
+      status: "expired",
+      reason: "timeout",
+      steps: 0,
+      failure: "timeout",
+      shown: "picture"
+    });
+    expect(timeoutOnly).toContain("a screenshot of the window to tap and type on");
+  });
+});

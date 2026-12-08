@@ -15,10 +15,11 @@ import {
 import { HumanDesktopInput } from './input-ownership.js';
 import type { HandoffDriver } from './driver.js';
 import { qrContent } from './qrCode.js';
-import { extractStep, type ExtractedStep } from './stepExtractor.js';
+import { applyFieldPlan, extractStep, type ExtractedStep } from './stepExtractor.js';
 import type {
   ControlBinding,
   FoundQr,
+  HandoffFieldPlan,
   HandoffTarget,
   NativeActKind,
   NativeActResult,
@@ -90,6 +91,12 @@ export interface HandoffResult {
   finalOrigin?: string;
   /** Device that answered the last applied step; absent when no values were applied. */
   answeredOn?: InputHandoffHolder;
+  /** What the card last offered the owner while waiting, so an unfinished request explains where it stood. */
+  shown?: 'form' | 'picture' | 'qr' | 'code' | 'nothing';
+  /** The agent's named fields did not match the visible window one to one, so the window's own fields were shown. */
+  fieldPlanUnmatched?: true;
+  /** The owner opened a live view of the window from another device. */
+  liveViewOpened?: true;
 }
 
 /** The window a live view shows, located by the host when the owner opens it. */
@@ -108,6 +115,7 @@ export interface HandoffSessionOptions {
   note?: string;
   requester?: string;
   target: HandoffTargetSpec;
+  fields?: readonly HandoffFieldPlan[];
   completeWhen?: HandoffCompletionHints;
   timeoutMs: number;
   /** Joko itself; never a handoff target and never followed into. */
@@ -127,6 +135,33 @@ export interface HandoffSessionOptions {
 }
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function shownOf(snapshot: InputHandoffSnapshot): NonNullable<HandoffResult['shown']> {
+  if (snapshot.qr) return 'qr';
+  if (snapshot.picture) return 'picture';
+  if (snapshot.deviceCode) return 'code';
+  return snapshot.controls.some((control) => control.kind === 'text') ? 'form' : 'nothing';
+}
+
+const formFieldsKey = (step: ExtractedStep): string => JSON.stringify(
+  step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text')
+    .map((c) => [c.label, c.contentType])
+    .sort()
+);
+
+/** When the same form returns after an answer, surface newly appeared page text as an error note for the owner. */
+function withNewMessages(step: ExtractedStep, before: ReadonlySet<string>): ExtractedStep {
+  const labels = new Set(step.controls.flatMap((control) => (control.kind === 'note' ? [] : [control.label])));
+  const shownErrors = new Set(step.shown.flatMap((control) => (control.kind === 'note' ? [control.text] : [])));
+  const fresh = [...new Set(step.texts)].filter((text) =>
+    !before.has(text) && !labels.has(text) && !shownErrors.has(text) && text.length >= 8
+  ).slice(0, 2);
+  if (!fresh.length) return step;
+  return {
+    ...step,
+    shown: [...fresh.map((text, i) => ({ id: `said${i}`, kind: 'note' as const, tone: 'error' as const, text })), ...step.shown]
+  };
+}
 
 /**
  * Handoffs move keyboard focus; only one may act on the desktop at a time.
@@ -190,6 +225,10 @@ export class InputHandoffSession {
   private qrBaseline: QrBaseline | null = null;
   private qrTimer: ReturnType<typeof setTimeout> | undefined;
   private qrChecking = false;
+  private lastShown: HandoffResult['shown'];
+  private fieldPlanUnmatched = false;
+  private fieldPlanApplied = false;
+  private liveViewOpened = false;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -281,6 +320,7 @@ export class InputHandoffSession {
     if (!target || !driver.raise || !this.liveViewOffered() || this.busy) return null;
     const raised = await withDesktopTurn(() => driver.raise!(target)).catch(() => null);
     if (!raised || 'error' in raised || this.ended || this.target !== target) return null;
+    this.liveViewOpened = true;
     return {
       pid: target.pid,
       app: target.app,
@@ -338,7 +378,7 @@ export class InputHandoffSession {
       }
       await this.useTarget(target);
       this.initial = target;
-      const step = await this.read().catch(() => null);
+      const step = await this.read(true).catch(() => null);
       if (step && actionable(step)) {
         this.present(step);
         return;
@@ -382,7 +422,12 @@ export class InputHandoffSession {
     this.clearFinishing();
     this.failure = undefined;
     this.publish('working');
-    const before = { signature: current.signature, windows: await this.options.driver.windows().catch(() => null) };
+    const before = {
+      signature: current.signature,
+      fields: formFieldsKey(current),
+      texts: new Set(current.texts),
+      windows: await this.options.driver.windows().catch(() => null),
+    };
     let outcome: boolean | 'origin_changed' = false;
     try {
       outcome = await withDesktopTurn(() => this.perform(current, submission));
@@ -417,7 +462,10 @@ export class InputHandoffSession {
           return true;
         }
       }
-      this.present(next, !ok);
+      const presentedNext = formFieldsKey(next) === before.fields && actionable(next)
+        ? withNewMessages(next, before.texts)
+        : next;
+      this.present(presentedNext, !ok);
     } catch {
       // The next screen cannot be read as a form: show it as a picture instead.
       this.step = null;
@@ -491,7 +539,7 @@ export class InputHandoffSession {
         return true;
       }
       if (follow) await this.useTarget(follow);
-      const step = await this.read().catch(() => null);
+      const step = await this.read(true).catch(() => null);
       if (step && actionable(step)) {
         this.failure = undefined;
         this.present(step, true);
@@ -529,7 +577,9 @@ export class InputHandoffSession {
   private publish(phase: InputHandoffPhase): void {
     this.phase = phase;
     this.revision++;
-    this.options.publish(this.snapshot());
+    const snapshot = this.snapshot();
+    if (phase === 'ready') this.lastShown = shownOf(snapshot);
+    this.options.publish(snapshot);
   }
 
   private present(step: ExtractedStep, suppressAutoFinish = false): void {
@@ -903,6 +953,9 @@ export class InputHandoffSession {
       ...(this.target?.window.title ? { finalWindow: this.target.window.title.slice(0, 200) } : {}),
       ...(this.step?.source.origin ? { finalOrigin: this.step.source.origin } : {}),
       ...(this.answeredOn ? { answeredOn: { ...this.answeredOn } } : {}),
+      ...(this.lastShown ? { shown: this.lastShown } : {}),
+      ...(this.fieldPlanUnmatched ? { fieldPlanUnmatched: true as const } : {}),
+      ...(this.liveViewOpened ? { liveViewOpened: true as const } : {}),
     });
   }
 
@@ -933,12 +986,19 @@ export class InputHandoffSession {
     this.target = target;
   }
 
-  private async read(): Promise<ExtractedStep | null> {
+  private async read(applyPlan = false): Promise<ExtractedStep | null> {
     if (!this.target) return null;
     const raw = await this.options.driver.snapshot(this.target.pid, this.target.window);
     if ('error' in raw) return null;
     this.target = { ...this.target, window: { index: raw.window.index, title: raw.window.title } };
-    return extractStep(raw as NativeAxSnapshot);
+    const step = extractStep(raw as NativeAxSnapshot);
+    if (applyPlan && !this.fieldPlanApplied && this.options.fields?.length) {
+      this.fieldPlanApplied = true;
+      if (!applyFieldPlan(step, this.options.fields)) {
+        this.fieldPlanUnmatched = true;
+      }
+    }
+    return step;
   }
 
   private async act(binding: ControlBinding, kind: NativeActKind, value?: string, approvedSurface?: ExtractedStep): Promise<NativeActResult> {
@@ -998,6 +1058,26 @@ export class InputHandoffSession {
       const binding = step.bindings.get(control.id);
       if (binding?.kind !== 'text' || typeof value !== 'string') return false;
       if (approvedSurface && lastText !== undefined && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
+      if (binding.segments?.length) {
+        let offset = 0;
+        for (const segment of binding.segments) {
+          const piece = value.slice(offset, offset + segment.length);
+          offset += segment.length;
+          if (!piece) break;
+          const segBinding: ControlBinding & { kind: 'text' } = { kind: 'text', ref: segment.ref, fp: segment.fp, secure: segment.secure };
+          const segResult = await this.act(segBinding, 'text', piece, approvedSurface);
+          if ((binding.secure || segment.secure) && !secretEntered && nativeTextMayHaveReachedField(segResult)) {
+            secretEntered = true;
+            if (this.agentControlled && this.target) {
+              this.options.onSecretEntered?.({ pid: this.target.pid, ...(step.url ? { url: step.url } : {}) });
+            }
+          }
+          if (segResult.ok !== true) return segResult.error === 'origin_changed' ? 'origin_changed' : false;
+          lastText = segBinding;
+          await this.sleep(40);
+        }
+        continue;
+      }
       const result = await this.act(binding, 'text', value, approvedSurface);
       if (binding.secure && !secretEntered && nativeTextMayHaveReachedField(result)) {
         secretEntered = true;

@@ -128,6 +128,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     controlGeneration = 0,
     clipboardShortcuts = false,
     clipboardModifier = "control",
+    pasteOnHost = false,
     deferredClipboardModifier = null,
     pc = null,
     dc = null,
@@ -1517,7 +1518,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           : e.ctrlKey && !e.metaKey) &&
         !e.altKey &&
         !e.shiftKey &&
-        (e.code === "KeyC" || e.code === "KeyV")
+        (e.code === "KeyV" || (!pasteOnHost && e.code === "KeyC"))
       ) {
         e.preventDefault();
         if (!e.repeat) {
@@ -2323,6 +2324,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           config.desktop && message.clipboardShortcuts === true;
         clipboardModifier =
           message.clipboardModifier === "meta" ? "meta" : "control";
+        pasteOnHost = config.desktop && message.pasteOnHost === true;
         dw = message.width;
         dh = message.height;
         fillHeight = message.fillHeight === true;

@@ -2038,7 +2038,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const page = (await this.#browser.listPages()).find(value => value.id === pageId);
       this.#assertPageContext(pageId);
       if (!page || this.#browser.generation !== generation) throw new Error("The Browser page changed before the read.");
-      if (isSecretPage(page.url)) throw new Error("The owner entered private text on this page. Script evaluation, network and console reads are paused until this tab leaves the page. Use snapshot or screenshot, or navigate on.");
+      if (isSecretPage(page.url)) throw new Error("This page is a sign-in handed to the user through Joko, so they may have typed a secret here. Script evaluation, network and console reads are paused until this tab leaves the page. Use snapshot or screenshot, or navigate on.");
   }
 
   async #withLease<T>(callback: (lease: BrowserLease) => Promise<T>, shouldRefresh: (result: T) => boolean = () => true): Promise<T> {

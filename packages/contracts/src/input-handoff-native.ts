@@ -87,13 +87,31 @@ export type NativeActResult =
   | { ok: true; method?: string; unverified?: boolean }
   | { ok?: false; error: string };
 
+export interface HandoffFieldPlanTarget {
+  readonly label: string;
+  readonly length?: number;
+}
+
+export interface HandoffFieldPlan {
+  readonly label: string;
+  readonly contentType: 'text' | 'username' | 'password' | 'one-time-code';
+  readonly targets: readonly HandoffFieldPlanTarget[];
+}
+
+export interface ControlBindingSegment {
+  readonly ref: string;
+  readonly fp: string;
+  readonly secure: boolean;
+  readonly length: number;
+}
+
 /**
  * Where the Host acts on the target: the owner's text fields, and the page's
  * main button it presses to confirm. Kept in Main only; never projected.
  */
 export type ControlBinding =
   | { kind: 'press'; ref: string; fp: string }
-  | { kind: 'text'; ref: string; fp: string; secure: boolean };
+  | { kind: 'text'; ref: string; fp: string; secure: boolean; names?: string[]; segments?: ControlBindingSegment[] };
 
 /** One step photographed for the owner. In memory only; never written to disk. */
 export interface WindowCapture {

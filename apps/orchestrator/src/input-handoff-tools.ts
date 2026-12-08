@@ -5,8 +5,14 @@ import type { InputHandoffCoordinator } from "./input-handoff/coordinator.js";
 
 export const INPUT_HANDOFF_TOOL_PROVIDER_ID = "joko_input_handoff";
 const text = (maximum: number) => z.string().trim().min(1).max(maximum).refine(value => !value.includes("\0"));
+const fieldPlanSchema = z.object({
+  label: text(200),
+  contentType: z.enum(["text", "username", "password", "one-time-code"]),
+  targets: z.array(z.object({ label: text(300), length: z.number().int().min(1).max(64).optional() }).strict()).min(1).max(32)
+}).strict();
 const schema = z.object({ purpose: text(200), note: text(500).optional(), target: z.object({ app: text(200).optional(),
   pid: z.number().int().positive().safe().optional(), window_title: text(300).optional() }).strict(),
+  fields: z.array(fieldPlanSchema).min(1).max(40).optional(),
   complete_when: z.object({ window_closed: z.boolean().optional(), text_appears: text(200).optional(), url_contains: text(500).optional() }).strict().optional(),
   timeout_minutes: z.number().int().min(1).max(60).optional() }).strict();
 
@@ -16,7 +22,7 @@ export class InputHandoffTools implements BridgeToolProvider {
     localizations: { "zh-CN": { displayName: "输入代填", description: "请主人在自己的设备填写此电脑上的私密字段。" } } };
   get available(): boolean { return (this.options.platform ?? process.platform) === "darwin"; }
   readonly tools = [{ serverId: INPUT_HANDOFF_TOOL_PROVIDER_ID, name: "request_input_handoff", requiresPermission: false, requiresNativeRoot: true as const,
-    description: "Ask the owner to fill a sign-in name, password, verification code or other private text in a window on this computer. The owner can also scan a sign-in QR code. Buttons and consent choices remain your responsibility. Values never return to the model. Returns a pending receipt; leave this window alone until the hidden input handoff completion arrives. Terminal sudo -A, ssh and HTTPS git prompts on macOS/Linux use the same owner channel automatically.",
+    description: "Ask the owner to fill a sign-in name, password, verification code or other private text in a window on this computer. Joko reads the window's visible fields automatically, so `fields` is optional: pass `fields` to name logical inputs or group split verification-code boxes into one field with ordered targets and lengths; an unmatched plan falls back to the window's own visible fields. Never put values in `fields`. The owner can also scan a sign-in QR code. Buttons and consent choices remain your responsibility. Values never return to the model. Returns a pending receipt; leave this window alone until the hidden input handoff completion arrives. Terminal sudo -A, ssh and HTTPS git prompts on macOS/Linux use the same owner channel automatically.",
     inputSchema: z.toJSONSchema(schema) }];
   constructor(readonly options: { readonly store: OperationalStore; readonly coordinator: () => InputHandoffCoordinator | undefined; readonly platform?: NodeJS.Platform }) {}
   includeForTarget(targetId: string): boolean { return this.available && this.options.store.getTarget(targetId).descriptor.remoteWorkspace === undefined; }
@@ -36,6 +42,7 @@ export class InputHandoffTools implements BridgeToolProvider {
       const started = await coordinator.start({ sessionId: context.sessionId, targetId: context.targetId, generation: context.generation }, {
         purpose: args.purpose, ...(args.note ? { note: args.note } : {}), requester: session.title,
         target: { ...(target.app ? { app: target.app } : {}), ...(target.pid ? { pid: target.pid } : {}), ...(target.window_title ? { windowTitle: target.window_title } : {}) },
+        ...(args.fields ? { fields: args.fields } : {}),
         ...(completion ? { completeWhen: { ...(completion.window_closed === undefined ? {} : { windowClosed: completion.window_closed }),
           ...(completion.text_appears ? { textAppears: completion.text_appears } : {}), ...(completion.url_contains ? { urlContains: completion.url_contains } : {}) } } : {}),
         ...(args.timeout_minutes ? { timeoutMinutes: args.timeout_minutes } : {}) });

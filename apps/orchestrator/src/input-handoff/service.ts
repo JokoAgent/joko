@@ -17,6 +17,7 @@ import {
   type LiveHandoffWindow,
 } from './session.js';
 import type { HandoffDriver } from './driver.js';
+import type { HandoffFieldPlan } from './types.js';
 import { markSecretEntered } from './secretTaint.js';
 import { TerminalPromptSession, type TerminalProgram } from './terminalPrompt.js';
 
@@ -33,6 +34,7 @@ export interface InputHandoffStartRequest {
   note?: string;
   requester?: string;
   target: HandoffTargetSpec;
+  fields?: readonly HandoffFieldPlan[];
   completeWhen?: HandoffCompletionHints;
   timeoutMinutes?: number;
 }
@@ -128,6 +130,9 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     ...(result.finalWindow ? [`window=${JSON.stringify(result.finalWindow)}`] : []),
     ...(result.finalOrigin ? [`origin=${result.finalOrigin}`] : []),
     ...(result.answeredOn ? [`answered_on=${answeredOnFact(result.answeredOn)}`] : []),
+    ...(result.status !== 'succeeded' && result.shown ? [`shown=${result.shown}`] : []),
+    ...(result.fieldPlanUnmatched ? ['fields=unmatched'] : []),
+    ...(result.status !== 'succeeded' && result.liveViewOpened ? ['live_view=opened'] : []),
   ].join(' ');
   const next = result.failure === 'nothing_to_fill'
     ? 'The screen has no field for the owner to type into. Press its buttons or pick its options yourself; request input handoff again only when a field appears that needs the owner.'
@@ -137,9 +142,21 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
       ? 'Joko lacks macOS Accessibility permission for input handoff. Ask the owner to allow it on this computer, or continue another way.'
     : result.failure === 'screen_locked'
       ? 'This computer\'s screen is locked (a display going to sleep locks it too), so nothing was read or typed. Ask the owner to wake and unlock it; request input handoff again only after they say it is unlocked.'
+    : result.fieldPlanUnmatched
+      ? 'The fields you named did not match the window one to one (a label fit none or two fields, or a field of the same form was left out), so the owner was shown the window\'s own fields instead. The handoff did not complete. Do not retry it automatically; check the screen yourself and tell the owner what is still needed. If you ask again, fields are optional: leave them out to show the window\'s own fields.'
+    : result.failure === 'timeout'
+      ? `The owner did not finish before the request timed out${result.shown ? ` (the card offered: ${shownWords[result.shown]})` : ''}. Check the screen yourself before relying on it. Do not retry automatically; tell the owner what is still needed.`
       : 'The handoff did not complete. Do not retry it automatically; tell the owner what is still needed or continue another way.';
   return `${INPUT_HANDOFF_ENDED_PREFIX} ${facts}. ${next}`;
 }
+
+const shownWords: Record<NonNullable<HandoffResult['shown']>, string> = {
+  form: 'a form of the fields to fill',
+  picture: 'a screenshot of the window to tap and type on',
+  qr: 'a QR code to scan',
+  code: 'a sign-in code to use on their own device',
+  nothing: 'no form fields to fill',
+};
 
 function answeredOnFact(holder: InputHandoffHolder): string {
   if (holder.local) return 'this_computer';
@@ -164,6 +181,7 @@ export class InputHandoffService {
       ...(request.note ? { note: request.note } : {}),
       ...(request.requester ? { requester: request.requester } : {}),
       target: request.target,
+      ...(request.fields?.length ? { fields: request.fields } : {}),
       ...(request.completeWhen ? { completeWhen: request.completeWhen } : {}),
       timeoutMs: timeoutMs(request.timeoutMinutes),
       hostPid: this.deps.hostPidFor?.(request.sessionId) ?? this.deps.hostPid,

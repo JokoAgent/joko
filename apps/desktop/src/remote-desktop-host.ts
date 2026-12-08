@@ -1100,8 +1100,10 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
   async copyClipboardText(request: DevicePeerRemoteDesktopLeaseRequest & {
     readonly controlGeneration: bigint;
   }): Promise<string> {
-    return this.#clipboardRequest(request, (clipboard, current) =>
-      clipboard.copyText(current, request.signal));
+    return this.#clipboardRequest(request, (clipboard, current, handoff) => {
+      if (handoff) throw new Error("REMOTE_DESKTOP_HANDOFF_UNAVAILABLE");
+      return clipboard.copyText(current, request.signal);
+    });
   }
 
   async pasteClipboardText(request: DevicePeerRemoteDesktopLeaseRequest & {
@@ -1116,9 +1118,11 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     readonly controlGeneration: bigint;
     readonly sync?: boolean; readonly syncGeneration?: bigint; readonly version?: string;
   }): Promise<RemoteDesktopClipboardContent> {
-    const value = await this.#clipboardRequest(request, (clipboard, current) =>
-      request.sync ? clipboard.readSystemContent(current, request.signal, request.version)
-        : clipboard.copyContent(current, request.signal));
+    const value = await this.#clipboardRequest(request, (clipboard, current, handoff) => {
+      if (handoff) throw new Error("REMOTE_DESKTOP_HANDOFF_UNAVAILABLE");
+      return request.sync ? clipboard.readSystemContent(current, request.signal, request.version)
+        : clipboard.copyContent(current, request.signal);
+    });
     return create(RemoteDesktopClipboardContentSchema, value);
   }
 
@@ -1127,16 +1131,21 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
     readonly content: RemoteDesktopClipboardContent;
     readonly sync?: boolean; readonly syncGeneration?: bigint; readonly version?: string;
   }): Promise<string | void> {
-    const content: DesktopRemoteDesktopClipboardContent = Object.freeze({
-      ...(request.content.text === undefined ? {} : { text: request.content.text }),
-      ...(request.content.html === undefined ? {} : { html: request.content.html }),
-      ...(request.content.rtf === undefined ? {} : { rtf: request.content.rtf }),
-      ...(request.content.url === undefined ? {} : { url: request.content.url }),
-      ...(request.content.png === undefined ? {} : { png: request.content.png })
+    return this.#clipboardRequest<string | void>(request, (clipboard, current, handoff) => {
+      if (handoff) {
+        if (request.sync || request.content.text === undefined) throw new Error("REMOTE_DESKTOP_HANDOFF_UNAVAILABLE");
+        return clipboard.pasteContent(Object.freeze({ text: request.content.text }), current, request.signal, true);
+      }
+      const content: DesktopRemoteDesktopClipboardContent = Object.freeze({
+        ...(request.content.text === undefined ? {} : { text: request.content.text }),
+        ...(request.content.html === undefined ? {} : { html: request.content.html }),
+        ...(request.content.rtf === undefined ? {} : { rtf: request.content.rtf }),
+        ...(request.content.url === undefined ? {} : { url: request.content.url }),
+        ...(request.content.png === undefined ? {} : { png: request.content.png })
+      });
+      return request.sync ? clipboard.writeSystemContent(content, request.version!, current, request.signal)
+        : clipboard.pasteContent(content, current, request.signal, false);
     });
-    return this.#clipboardRequest<string | void>(request, (clipboard, current, handoff) =>
-      request.sync ? clipboard.writeSystemContent(content, request.version!, current, request.signal)
-        : clipboard.pasteContent(content, current, request.signal, handoff));
   }
 
   retire(): Promise<void> {

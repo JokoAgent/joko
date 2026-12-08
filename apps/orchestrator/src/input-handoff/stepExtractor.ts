@@ -7,7 +7,7 @@ import {
   type InputHandoffDeviceCode,
   type InputHandoffSource,
 } from '@joko/contracts';
-import type { ControlBinding, NativeAxNode, NativeAxSnapshot, ScreenControl } from './types.js';
+import type { ControlBinding, HandoffFieldPlan, NativeAxNode, NativeAxSnapshot, ScreenControl } from './types.js';
 import { classifyOrigin, isBrowserBundle } from './originPolicy.js';
 import { findDeviceCode } from './deviceCode.js';
 
@@ -39,6 +39,8 @@ export interface ExtractedStep {
   texts: string[];
   /** A sign-in code plus a link to open elsewhere, when that is all the step asks for. */
   deviceCode?: InputHandoffDeviceCode;
+  /** Editable text fields exist in the window's AX tree outside the currently visible frame. */
+  fieldsOutOfView?: true;
 }
 
 const SKIPPED_SUBROLES = new Set([
@@ -74,6 +76,28 @@ const parentRef = (ref: string) => ref.slice(0, Math.max(0, ref.lastIndexOf('.')
 
 function area(node: NativeAxNode): number {
   return node.frame && node.frame.length === 4 ? node.frame[2]! * node.frame[3]! : 0;
+}
+
+function fieldNames(node: NativeAxNode, nearby?: string): string[] {
+  const seen = new Set<string>();
+  const names: string[] = [];
+  for (const raw of [node.titleElement, node.title, node.desc, node.placeholder, node.help, nearby]) {
+    if (!raw) continue;
+    const text = clip(raw);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    names.push(text);
+  }
+  return names;
+}
+
+function offscreen(node: NativeAxNode, windowFrame: number[]): boolean {
+  const frame = node.frame;
+  if (!frame || frame.length !== 4 || !frame.every(Number.isFinite)) return false;
+  const [x, y, w, h] = frame as [number, number, number, number];
+  if (w < 2 || h < 2 || windowFrame.length !== 4) return false;
+  const [wx, wy, ww, wh] = windowFrame as [number, number, number, number];
+  return !(x + w > wx && y + h > wy && x < wx + ww && y < wy + wh);
 }
 
 function ownLabel(node: NativeAxNode): string | undefined {
@@ -196,8 +220,10 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   inScope.forEach((node, index) => {
     if (node.subrole && SKIPPED_SUBROLES.has(node.subrole)) return;
     if (TEXT_ROLES.has(node.role)) {
-      const label = ownLabel(node) ?? nearbyLabel(node, textNodes, index) ?? '';
+      const nearby = nearbyLabel(node, textNodes, index);
+      const label = ownLabel(node) ?? nearby ?? '';
       if (label) usedLabels.add(label);
+      const names = fieldNames(node, nearby);
       let contentType = contentTypeFor(node, label);
       if (contentType === 'password') {
         hasSecure = true;
@@ -221,7 +247,7 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       };
       controls.push(control);
       lastTextControl = control;
-      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, secure: !!node.secure });
+      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, secure: !!node.secure, ...(names.length ? { names } : {}) });
       refs.set(controlId, node.ref);
       return;
     }
@@ -354,6 +380,12 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   }
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
   const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
+  const fieldsOutOfView = snapshot.nodes.some((node) =>
+    TEXT_ROLES.has(node.role)
+    && (!topWeb || isWithin(node.ref, topWeb.ref))
+    && (!sheet || isWithin(node.ref, sheet.ref))
+    && offscreen(node, windowFrame)
+  );
   return {
     controls: capped,
     shown: deviceCode ? [] : ownerControls(capped),
@@ -364,7 +396,88 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     ...(topWeb?.url ? { url: topWeb.url } : {}),
     texts,
     ...(deviceCode ? { deviceCode } : {}),
+    ...(fieldsOutOfView ? { fieldsOutOfView: true as const } : {}),
   };
+}
+
+const sameLabel = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/**
+ * The field the agent named: its exact label, else the one label that differs only in case or spacing, else the one
+ * field that goes by that name another way (placeholder, title, visible label). Two candidates are never a match.
+ */
+function planTargets(
+  fields: Array<Extract<InputHandoffControl, { kind: 'text' }>>,
+  label: string,
+  bindings: Map<string, ControlBinding>,
+): Array<Extract<InputHandoffControl, { kind: 'text' }>> {
+  const exact = fields.filter((c) => c.label === label);
+  if (exact.length) return exact;
+  const loose = fields.filter((c) => sameLabel(c.label, label));
+  if (loose.length) return loose;
+  return fields.filter((c) => {
+    const binding = bindings.get(c.id);
+    return binding?.kind === 'text' && !!binding.names?.some((name) => sameLabel(name, label));
+  });
+}
+
+/** Validate the entire plan before replacing any field. Ambiguous or incomplete plans fall back cleanly. */
+export function applyFieldPlan(step: ExtractedStep, plan: readonly HandoffFieldPlan[]): boolean {
+  if (!plan.length) return false;
+  const fields = step.shown.filter((c): c is Extract<InputHandoffControl, { kind: 'text' }> => c.kind === 'text');
+  if (!fields.length) return false;
+  const used = new Set<string>();
+  const replacements: Array<{ control: Extract<InputHandoffControl, { kind: 'text' }>; binding: ControlBinding }> = [];
+  for (const field of plan) {
+    if (!field.targets.length) return false;
+    const matches = field.targets.map((target) => planTargets(fields, target.label, step.bindings));
+    if (matches.some((items) => items.length !== 1)) return false;
+    const originals = matches.map((items) => items[0]!);
+    if (originals.some((c) => used.has(c.id))) return false;
+    const textBindings: Array<Extract<ControlBinding, { kind: 'text' }>> = [];
+    for (const orig of originals) {
+      const binding = step.bindings.get(orig.id);
+      if (binding?.kind !== 'text') return false;
+      textBindings.push(binding);
+    }
+    const split = originals.length > 1;
+    if (split && field.targets.some((t) => !Number.isSafeInteger(t.length) || (t.length ?? 0) < 1)) return false;
+    for (const orig of originals) used.add(orig.id);
+    const first = originals[0]!;
+    const firstBinding = textBindings[0]!;
+    const control: Extract<InputHandoffControl, { kind: 'text' }> = {
+      ...first,
+      label: clip(field.label),
+      contentType: field.contentType,
+      ...(split ? {} : first.placeholder ? { placeholder: first.placeholder } : {}),
+    };
+    const binding: ControlBinding = {
+      kind: 'text',
+      ref: firstBinding.ref,
+      fp: firstBinding.fp,
+      secure: field.contentType === 'password' || textBindings.some((b) => b.secure),
+      ...(firstBinding.names ? { names: firstBinding.names } : {}),
+      ...(split ? { segments: textBindings.map((b, i) => ({ ref: b.ref, fp: b.fp, secure: b.secure, length: field.targets[i]!.length! })) } : {}),
+    };
+    replacements.push({ control, binding });
+  }
+  if (!used.size || used.size !== fields.length) return false;
+  const replacementById = new Map(replacements.map((r) => [r.control.id, r.control]));
+  step.controls = step.controls.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  step.shown = step.shown.flatMap((c) => {
+    if (!used.has(c.id)) return [c];
+    const replacement = replacementById.get(c.id);
+    return replacement ? [replacement] : [];
+  });
+  for (const id of used) step.bindings.delete(id);
+  for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
+  step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
+  step.signature = signatureOf(step.source, step.controls);
+  return true;
 }
 
 /**
