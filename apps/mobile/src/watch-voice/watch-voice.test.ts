@@ -248,12 +248,17 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       await vi.advanceTimersByTimeAsync(10);
       expect(voice.active).toBe(false);
 
-      // Start Watch-owned call
+      // Start Watch-owned call and verify callId + generation sync in call_state
       watchNative.emitCommand({ type: "start_call", startRequestId: "req-live", partnerId: "p-2", audioMode: "watch_audio" });
       await vi.advanceTimersByTimeAsync(20);
       expect(voice.active).toBe(true);
       expect(bridge.connected).toBe(true);
       expect(watchNative.sentAudioFrames.length).toBeGreaterThanOrEqual(1);
+      expect(watchNative.events.filter(e => e.type === "call_state").at(-1)).toMatchObject({
+        type: "call_state",
+        generation: 1,
+        partnerId: "p-2",
+      });
 
       // Uplink IMA-ADPCM frame from Watch -> decoded & resampled to 24kHz PCM16 -> Partner REALTIME_INPUT
       const pcm16k = new Uint8Array(3200); // 100ms at 16kHz -> 4800 bytes at 24kHz (>= 2560 flush threshold)
@@ -285,15 +290,34 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       expect(voice.active).toBe(false);
       expect(bridge.connected).toBe(false);
 
-      // Revocation / disconnect clears Watch roster immediately
+      // Reconnect and dispose while a live call is active pushes idle call_state
+      watchNative.emitStatus({
+        supported: true,
+        paired: true,
+        watchAppInstalled: true,
+        reachable: true,
+        activationState: "activated",
+      });
+      watchNative.emitCommand({ type: "start_call", startRequestId: "req-second", partnerId: "p-1", audioMode: "watch_audio" });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(voice.active).toBe(true);
+      bridge.dispose();
+      expect(watchNative.events.filter(e => e.type === "call_state").at(-1)).toMatchObject({
+        type: "call_state",
+        phase: "idle",
+      });
+
+      // Revocation / disconnect clears Watch roster immediately when mounted
+      const bridge2 = new MobilePartnerWatch(watchNative.binding, voice, () => currentPort, () => true, undefined, 500);
+      await bridge2.mount();
       currentPort = undefined;
-      await bridge.refresh();
+      await bridge2.refresh();
       expect(watchNative.contexts.at(-1)).toEqual({
         type: "roster_sync",
         selectedPartnerId: "",
         partners: [],
       });
-      bridge.dispose();
+      bridge2.dispose();
     } finally {
       vi.useRealTimers();
     }

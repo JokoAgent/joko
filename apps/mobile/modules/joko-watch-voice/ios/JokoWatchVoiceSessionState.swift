@@ -40,6 +40,7 @@ public struct JokoWatchVoiceSnapshot: Sendable, Equatable {
   public var muted: Bool
   public var lowPowerUi: Bool
   public var generation: UInt32
+  public var callId: String?
   public var startRequestId: String?
   public var errorMessage: String?
 
@@ -50,6 +51,7 @@ public struct JokoWatchVoiceSnapshot: Sendable, Equatable {
     muted: Bool = false,
     lowPowerUi: Bool = false,
     generation: UInt32 = 1,
+    callId: String? = nil,
     startRequestId: String? = nil,
     errorMessage: String? = nil
   ) {
@@ -59,6 +61,7 @@ public struct JokoWatchVoiceSnapshot: Sendable, Equatable {
     self.muted = muted
     self.lowPowerUi = lowPowerUi
     self.generation = generation
+    self.callId = callId
     self.startRequestId = startRequestId
     self.errorMessage = errorMessage
   }
@@ -78,7 +81,7 @@ public enum JokoWatchVoiceEvent: Sendable, Equatable {
   case userToggleMute
   case userInterrupt
   case userEndCall
-  case phoneStateSynced(phase: JokoWatchVoicePhase, muted: Bool, errorMessage: String?)
+  case phoneStateSynced(callId: String? = nil, phase: JokoWatchVoicePhase, muted: Bool, generation: UInt32? = nil, errorMessage: String?)
   case wristChanged(sceneActive: Bool, luminanceReduced: Bool)
   case disconnectGraceExpired
 }
@@ -87,6 +90,7 @@ public final class JokoWatchVoiceStateMachine {
   public static let unreachableGraceMs: Int = 12_000
 
   public private(set) var snapshot: JokoWatchVoiceSnapshot
+  private var captureActive = false
 
   public init(initial: JokoWatchVoiceSnapshot = JokoWatchVoiceSnapshot()) {
     self.snapshot = initial
@@ -128,7 +132,9 @@ public final class JokoWatchVoiceStateMachine {
     case .userCancelStart:
       guard snapshot.phase == .connecting, let reqId = snapshot.startRequestId else { return effects }
       snapshot.startRequestId = nil
+      snapshot.callId = nil
       snapshot.phase = .idle
+      captureActive = false
       effects.append(.sendCommand(type: "cancel_start", requestId: reqId))
       effects.append(.stopAudioCapture)
 
@@ -147,26 +153,46 @@ public final class JokoWatchVoiceStateMachine {
     case .userEndCall:
       let pendingReq = snapshot.startRequestId
       snapshot.startRequestId = nil
+      snapshot.callId = nil
       snapshot.phase = .ended
       snapshot.muted = false
+      captureActive = false
       snapshot.generation &+= 1
       effects.append(.flushPlayback(generation: snapshot.generation))
       effects.append(.stopAudioCapture)
       effects.append(.sendCommand(type: pendingReq != nil ? "cancel_start" : "end_call", requestId: pendingReq))
 
-    case let .phoneStateSynced(phase, muted, errorMessage):
+    case let .phoneStateSynced(callId, phase, muted, phoneGeneration, errorMessage):
       let wasLive = snapshot.phase.isLive
+      let callChanged = callId != nil && !callId!.isEmpty && callId != snapshot.callId
+      if let callId, !callId.isEmpty {
+        snapshot.callId = callId
+      } else if !phase.isLive {
+        snapshot.callId = nil
+      }
       snapshot.phase = phase
       snapshot.muted = muted
       snapshot.errorMessage = errorMessage
+      if let phoneGeneration, phoneGeneration > 0 {
+        let shouldResyncCall = (callChanged || !wasLive || !captureActive) && phoneGeneration != snapshot.generation
+        if shouldResyncCall || phoneGeneration > snapshot.generation {
+          snapshot.generation = phoneGeneration
+          effects.append(.flushPlayback(generation: phoneGeneration))
+        }
+      } else if !wasLive && phase.isLive {
+        // Align audio engine generation with state machine before starting playback/capture on subsequent calls.
+        effects.append(.flushPlayback(generation: snapshot.generation))
+      }
       if phase == .listening || phase == .speaking {
         snapshot.startRequestId = nil
-        if !wasLive && snapshot.audioMode == .watchAudio {
+        if !captureActive && snapshot.audioMode == .watchAudio {
+          captureActive = true
           effects.append(.startAudioCapture)
         }
       } else if !phase.isLive {
         snapshot.startRequestId = nil
-        if wasLive {
+        if captureActive || wasLive {
+          captureActive = false
           effects.append(.stopAudioCapture)
         }
       }
@@ -177,8 +203,10 @@ public final class JokoWatchVoiceStateMachine {
     case .disconnectGraceExpired:
       guard snapshot.phase == .reconnecting else { return effects }
       snapshot.phase = .ended
+      snapshot.callId = nil
       snapshot.startRequestId = nil
       snapshot.muted = false
+      captureActive = false
       snapshot.errorMessage = "Connection to iPhone lost."
       effects.append(.stopAudioCapture)
     }

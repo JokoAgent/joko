@@ -159,11 +159,20 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         selectedPartnerId = selected
       }
     case "call_state":
+      let callId = payload["callId"] as? String
       let phaseRaw = (payload["phase"] as? String) ?? "idle"
       let phase = JokoWatchVoicePhase(rawValue: phaseRaw) ?? .idle
       let muted = (payload["muted"] as? Bool) ?? false
+      let rawGen = payload["generation"] as? Int
+      let phoneGen: UInt32? = rawGen.flatMap { $0 > 0 ? UInt32(exactly: $0) : nil }
       let errorMsg = payload["error"] as? String
-      apply(machine.handle(.phoneStateSynced(phase: phase, muted: muted, errorMessage: errorMsg)))
+      apply(machine.handle(.phoneStateSynced(
+        callId: callId,
+        phase: phase,
+        muted: muted,
+        generation: phoneGen,
+        errorMessage: errorMsg
+      )))
     case "captions":
       liveDraft = (payload["liveDraft"] as? String) ?? ""
       let rawItems = (payload["items"] as? [[String: Any]]) ?? []

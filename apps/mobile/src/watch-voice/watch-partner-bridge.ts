@@ -45,7 +45,10 @@ class WatchRelayPartnerAudio implements PartnerAudio {
   #onAudio?: (pcm24k: Uint8Array) => void;
   #onError?: () => void;
 
-  constructor(private readonly native: WatchVoiceNativeBinding) {}
+  constructor(
+    private readonly native: WatchVoiceNativeBinding,
+    private readonly onStateChange?: () => void,
+  ) {}
 
   get active(): boolean {
     return this.#activeCallId !== undefined;
@@ -111,6 +114,7 @@ class WatchRelayPartnerAudio implements PartnerAudio {
 
   async interrupt() {
     this.#generation += 1;
+    this.onStateChange?.();
     return undefined;
   }
 
@@ -171,7 +175,9 @@ export class MobilePartnerWatch {
     private readonly selection?: WatchPartnerSelectionStore,
     graceMs = WATCH_UNREACHABLE_GRACE_MS,
   ) {
-    this.#relayAudio = new WatchRelayPartnerAudio(native);
+    this.#relayAudio = new WatchRelayPartnerAudio(native, () => {
+      if (!this.#closed) void this.#syncCallState();
+    });
     this.#graceMs = graceMs;
   }
 
@@ -429,6 +435,8 @@ export class MobilePartnerWatch {
     const phase = this.#ownerKey === undefined ? "idle" : state.phase === "ready" ? "idle" : state.phase;
     const callStatePayload = sanitizeWatchPropertyList({
       type: "call_state",
+      callId: state.call?.callId,
+      generation: this.#relayAudio.generation,
       phase,
       muted: state.muted,
       partnerId: state.partner?.id ?? this.#selectedPartnerId,
@@ -458,6 +466,7 @@ export class MobilePartnerWatch {
   }
 
   dispose(): void {
+    const hadCall = this.#watchOwnedCall || this.#pendingStartRequestId !== undefined;
     this.#closed = true;
     this.#clearGraceTimer();
     this.#refreshAbort?.abort();
@@ -466,6 +475,15 @@ export class MobilePartnerWatch {
     if (this.#watchOwnedCall && this.voice.active) {
       this.#watchOwnedCall = false;
       void this.voice.end().catch(() => undefined);
+    }
+    if (hadCall && this.#status.reachable) {
+      void this.native.sendEvent(sanitizeWatchPropertyList({
+        type: "call_state",
+        phase: "idle",
+        muted: false,
+        generation: this.#relayAudio.generation,
+        partnerId: this.#selectedPartnerId,
+      })).catch(() => undefined);
     }
   }
 }

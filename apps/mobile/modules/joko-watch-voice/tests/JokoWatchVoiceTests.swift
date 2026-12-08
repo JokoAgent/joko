@@ -95,7 +95,7 @@ final class JokoWatchVoiceTests: XCTestCase {
     XCTAssertEqual(cancelEffects, [.sendCommand(type: "cancel_start", requestId: "req-1"), .stopAudioCapture])
 
     sm.handle(.userStartCall(requestId: "req-2", audioMode: .watchAudio))
-    let liveEffects = sm.handle(.phoneStateSynced(phase: .speaking, muted: false, errorMessage: nil))
+    let liveEffects = sm.handle(.phoneStateSynced(callId: "call-1", phase: .speaking, muted: false, generation: 1, errorMessage: nil))
     XCTAssertEqual(liveEffects, [.startAudioCapture])
 
     let genBefore = sm.snapshot.generation
@@ -103,6 +103,12 @@ final class JokoWatchVoiceTests: XCTestCase {
     XCTAssertEqual(sm.snapshot.generation, genBefore + 1)
     XCTAssertEqual(sm.snapshot.phase, .listening)
     XCTAssertEqual(bargeEffects, [.flushPlayback(generation: genBefore + 1), .sendCommand(type: "interrupt", requestId: nil)])
+
+    // Subsequent call after phone restart adopts phone generation (e.g. 1) and flushes audio engine generation.
+    _ = sm.handle(.userEndCall)
+    let secondCallEffects = sm.handle(.phoneStateSynced(callId: "call-2", phase: .listening, muted: false, generation: 1, errorMessage: nil))
+    XCTAssertEqual(sm.snapshot.generation, 1)
+    XCTAssertEqual(secondCallEffects, [.flushPlayback(generation: 1), .startAudioCapture])
 
     sm.handle(.wristChanged(sceneActive: false, luminanceReduced: true))
     XCTAssertTrue(sm.snapshot.lowPowerUi)
