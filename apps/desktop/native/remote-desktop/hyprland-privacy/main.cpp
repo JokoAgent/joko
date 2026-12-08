@@ -1,6 +1,7 @@
 #include "gate.hpp"
 #include "privacy-artwork.hpp"
 #include <chrono>
+#include <cmath>
 #include <dlfcn.h>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
@@ -249,6 +250,34 @@ static void clickDialog(PHLMONITOR monitor, Vector2D point) {
       choose(true);
   }
 }
+static void touchDown(ITouch::SDownEvent event, Event::SCallbackInfo &info) {
+  if (!active()) return;
+  info.cancelled = true;
+  if (!event.device || event.device->isVirtual()) return;
+  if (gate.phase != PrivacyGate::Confirming) {
+    consume(true, 4096, false, true);
+    return;
+  }
+  // Hyprland can retain its default [[Auto]] marker in m_boundOutput.
+  const auto &output = event.device->m_boundOutput;
+  const bool autoMapped = output.empty() || output == "[[Auto]]";
+  PHLMONITOR selected;
+  const auto point = Pointer::mgr()->position();
+  for (const auto &monitor : State::monitorState()->allMonitors()) {
+    if (!monitor->enabled() || !physicalOutput(monitor)) continue;
+    if (!autoMapped) {
+      if (monitor->m_name == output) { selected = monitor; break; }
+      continue;
+    }
+    if (!selected) selected = monitor;
+    const auto local = point - monitor->m_position;
+    if (local.x >= 0 && local.y >= 0 && local.x < monitor->m_size.x && local.y < monitor->m_size.y) {
+      selected = monitor;
+      break;
+    }
+  }
+  if (selected) clickDialog(selected, event.pos * selected->m_transformedSize);
+}
 static void keyboard(CInputManager *self, const IKeyboard::SKeyEvent &event,
                      SP<IKeyboard> keyboard) {
   bool physical = !keyboard->isVirtual();
@@ -358,7 +387,13 @@ static void axis(CInputManager *self, IPointer::SAxisEvent event,
 static void motion(CInputManager *self, IPointer::SMotionEvent event) {
   if (active()) {
     if (!event.device || !event.device->isVirtual()) {
-      if (gate.phase == PrivacyGate::Confirming) Pointer::mgr()->move(event.delta);
+      if (gate.phase == PrivacyGate::Confirming) {
+        // move() also delivers motion to compositor input capture sessions.
+        const Vector2D delta{std::isfinite(event.delta.x) ? event.delta.x : 0.,
+                             std::isfinite(event.delta.y) ? event.delta.y : 0.};
+        auto &pointer = Pointer::mgr();
+        pointer->warpTo(pointer->position() + delta);
+      }
       return;
     }
     if (gate.phase != PrivacyGate::Active) return;
@@ -593,32 +628,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
       info.cancelled = true;
     }
   };
-  listeners.push_back(Event::bus()->m_events.input.touch.down.listen(
-      [](ITouch::SDownEvent event, Event::SCallbackInfo &info) {
-        if (!active())
-          return;
-        info.cancelled = true;
-        if (!event.device || event.device->isVirtual())
-          return;
-        if (gate.phase == PrivacyGate::Confirming) {
-          PHLMONITOR selected;
-          auto point = Pointer::mgr()->position();
-          for (const auto &monitor : State::monitorState()->allMonitors()) {
-            if (!monitor->enabled() || !physicalOutput(monitor)) continue;
-            if (!event.device->m_boundOutput.empty()) {
-              if (monitor->m_name == event.device->m_boundOutput) { selected = monitor; break; }
-              continue;
-            }
-            if (!selected) selected = monitor;
-            const auto local = point - monitor->m_position;
-            if (local.x >= 0 && local.y >= 0 && local.x < monitor->m_size.x && local.y < monitor->m_size.y) {
-              selected = monitor; break;
-            }
-          }
-          if (selected) clickDialog(selected, event.pos * selected->m_transformedSize);
-        } else
-          consume(true, 4096, false, true);
-      }));
+  listeners.push_back(Event::bus()->m_events.input.touch.down.listen(touchDown));
   listeners.push_back(Event::bus()->m_events.input.touch.up.listen(block));
   listeners.push_back(Event::bus()->m_events.input.touch.motion.listen(block));
   listeners.push_back(Event::bus()->m_events.input.tablet.axis.listen(block));

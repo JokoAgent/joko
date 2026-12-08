@@ -21,6 +21,12 @@ function compileAndRun(source, directory, includes = []) {
   assert.equal(execution.status, 0, execution.stderr || execution.stdout || String(execution.error));
 }
 
+function fragment(main, start, end) {
+  const from = main.indexOf(start);
+  const to = main.indexOf(end, from);
+  assert.ok(from >= 0 && to > from, `Missing privacy fragment: ${start}`);
+  return main.slice(from, to);
+}
 
 test('missing text and artwork textures never dereference null or shift label indices', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'joko-privacy-textures-'));
@@ -29,15 +35,9 @@ test('missing text and artwork textures never dereference null or shift label in
     // Compile the actual rendering fragments against failing texture providers.
     // This exercises both allocation and centered draw paths; the Linux compiler adds sanitizers.
     const main = fs.readFileSync(path.join(root, 'main.cpp'), 'utf8');
-    const fragment = (start, end) => {
-      const from = main.indexOf(start);
-      const to = main.indexOf(end, from);
-      assert.ok(from >= 0 && to > from, `Missing rendering fragment: ${start}`);
-      return main.slice(from, to);
-    };
-    const artwork = fragment('static SP<ITexture> artwork(', 'static bool active()');
-    const labels = fragment('  if (texts.empty()) {', '  bool dialog =');
-    const draw = fragment('  auto text =', '\n  };') + '\n  };';
+    const artwork = fragment(main, 'static SP<ITexture> artwork(', 'static bool active()');
+    const labels = fragment(main, '  if (texts.empty()) {', '  bool dialog =');
+    const draw = fragment(main, '  auto text =', '\n  };') + '\n  };';
     assert.ok(artwork && labels && draw.includes('renderTexture'));
     const source = path.join(directory, 'test.cpp');
     fs.writeFileSync(
@@ -147,6 +147,126 @@ int main() {
 }
 `,
     );
+    compileAndRun(source, directory, [root]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('privacy confirmation moves the local cursor only and accepts auto-mapped physical touch', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'joko-privacy-confirmation-'));
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  try {
+    const main = fs.readFileSync(path.join(root, 'main.cpp'), 'utf8');
+    const dialog = fragment(main, 'static double dialogScale(', 'static void keyboard(');
+    const motion = fragment(main, 'static void motion(', 'static void warp(');
+    const source = path.join(directory, 'test.cpp');
+    fs.writeFileSync(source, `
+#include "gate.hpp"
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct Vector2D {
+  double x, y;
+  Vector2D operator+(Vector2D other) const { return {x + other.x, y + other.y}; }
+  Vector2D operator-(Vector2D other) const { return {x - other.x, y - other.y}; }
+  Vector2D operator*(Vector2D other) const { return {x * other.x, y * other.y}; }
+  Vector2D operator/(double scale) const { return {x / scale, y / scale}; }
+};
+struct Monitor {
+  std::string m_name;
+  Vector2D m_position, m_size, m_transformedSize;
+  bool physical = true;
+  float m_scale = 1.f;
+  bool enabled() const { return true; }
+};
+using PHLMONITOR = std::shared_ptr<Monitor>;
+namespace State {
+struct MonitorState {
+  std::vector<PHLMONITOR> monitors;
+  const auto &allMonitors() const { return monitors; }
+} state;
+MonitorState *monitorState() { return &state; }
+}
+namespace Pointer {
+struct Manager {
+  Vector2D cursor{100, 100};
+  unsigned captureEvents = 0;
+  Vector2D position() const { return cursor; }
+  void warpTo(Vector2D point) { cursor = point; }
+  void move(Vector2D delta) { ++captureEvents; warpTo(cursor + delta); }
+};
+auto manager = std::make_unique<Manager>();
+std::unique_ptr<Manager> &mgr() { return manager; }
+}
+struct IPointer {
+  struct SMotionEvent { Vector2D delta; std::shared_ptr<IPointer> device; };
+  bool synthetic = false;
+  bool isVirtual() const { return synthetic; }
+};
+struct ITouch {
+  struct SDownEvent { Vector2D pos; std::shared_ptr<ITouch> device; };
+  std::string m_boundOutput;
+  bool synthetic = false;
+  bool isVirtual() const { return synthetic; }
+};
+namespace Event { struct SCallbackInfo { bool cancelled = false; }; }
+PrivacyGate gate;
+bool active() { return gate.phase != PrivacyGate::Off; }
+bool physicalOutput(PHLMONITOR monitor) { return monitor->physical; }
+bool consume(bool physical, unsigned key, bool down, bool trigger) { return gate.consume(physical, key, down, trigger); }
+void choose(bool disconnect) { gate.phase = disconnect ? PrivacyGate::Disconnect : PrivacyGate::Resume; }
+struct CInputManager {};
+unsigned forwarded = 0;
+void original(CInputManager *, IPointer::SMotionEvent) { ++forwarded; }
+struct { void *m_original; } hook{reinterpret_cast<void *>(original)};
+auto *moveHook = &hook;
+
+${dialog}
+${motion}
+
+int main() {
+  auto mouse = std::make_shared<IPointer>();
+  auto remote = std::make_shared<IPointer>(IPointer{true});
+  motion(nullptr, {{10, -5}, mouse});
+  assert(forwarded == 1);
+  gate.phase = PrivacyGate::Active;
+  motion(nullptr, {{10, -5}, mouse});
+  motion(nullptr, {{10, -5}, remote});
+  assert(forwarded == 2 && Pointer::manager->cursor.x == 100);
+  gate.phase = PrivacyGate::Confirming;
+  motion(nullptr, {{10, -5}, mouse});
+  motion(nullptr, {{std::numeric_limits<double>::quiet_NaN(), 2}, mouse});
+  motion(nullptr, {{20, 20}, remote});
+  assert(Pointer::manager->cursor.x == 110 && Pointer::manager->cursor.y == 97);
+  assert(forwarded == 2 && Pointer::manager->captureEvents == 0);
+
+  State::state.monitors = {
+    std::make_shared<Monitor>(Monitor{"virtual", {0, 0}, {800, 500}, {800, 500}, false}),
+    std::make_shared<Monitor>(Monitor{"laptop", {0, 0}, {800, 500}, {800, 500}}),
+    std::make_shared<Monitor>(Monitor{"external", {800, 0}, {1600, 900}, {1600, 900}}),
+  };
+  const auto checkTouch = [](std::string output, Vector2D position, PrivacyGate::Phase expected, bool synthetic = false) {
+    gate.phase = PrivacyGate::Confirming;
+    Event::SCallbackInfo info;
+    touchDown({position, std::make_shared<ITouch>(ITouch{output, synthetic})}, info);
+    assert(info.cancelled && gate.phase == expected);
+  };
+  checkTouch("", {.25, .62}, PrivacyGate::Resume);
+  checkTouch("[[Auto]]", {.25, .62}, PrivacyGate::Resume);
+  checkTouch("external", {.4, .57}, PrivacyGate::Resume);
+  checkTouch("virtual", {.25, .62}, PrivacyGate::Confirming);
+  checkTouch("missing", {.25, .62}, PrivacyGate::Confirming);
+  checkTouch("[[Auto]]", {.25, .62}, PrivacyGate::Confirming, true);
+  Pointer::manager->warpTo({1000, 100});
+  checkTouch("[[Auto]]", {.61, .57}, PrivacyGate::Disconnect);
+}
+`);
     compileAndRun(source, directory, [root]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
