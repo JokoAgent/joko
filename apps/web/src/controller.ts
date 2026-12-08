@@ -1440,9 +1440,19 @@ export function useAppController(): AppController {
       // credential. A tampered profile must never redirect an Auth Key to
       // public plain HTTP.
       // Reconnecting a saved node verifies the selected transport, including address-and-code profiles.
-      const identity = await probeOrchestratorOrigin(safeProfile.origin, AbortSignal.any([
-        entryAttempt.signal, AbortSignal.timeout(endpointIdentityTimeoutMs(safeProfile.transportKind ?? "https"))
-      ]));
+      const transportKind = safeProfile.transportKind ?? "https";
+      const verifyIdentity = (deadline: AbortSignal) => probeOrchestratorOrigin(safeProfile.origin, AbortSignal.any([entryAttempt.signal, deadline]));
+      const deadlineMs = endpointIdentityTimeoutMs(transportKind);
+      const initialDeadline = AbortSignal.timeout(deadlineMs);
+      const identity = await verifyIdentity(initialDeadline).catch(error => {
+        entryAttempt.signal.throwIfAborted();
+        // A restarted direct node can miss the first anonymous probe. Retry
+        // only its own timeout, while this connection attempt still owns it.
+        if (resolved !== undefined || transportKind !== "https" || gatewayGenerationRef.current !== generation
+          || !initialDeadline.aborted || isEndpointTrustError(error)
+          || (error !== initialDeadline.reason && ConnectError.from(error).code !== Code.Canceled)) throw error;
+        return verifyIdentity(AbortSignal.timeout(deadlineMs));
+      });
       entryAttempt.signal.throwIfAborted();
       if (gatewayGenerationRef.current !== generation) return false;
       if (safeProfile.serverId !== identity.serverId) {

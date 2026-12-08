@@ -5,7 +5,7 @@ import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import { NodeDevicePeerAgentExecutor, runNodeDevicePeerAgentRoute, type DevicePeerDesktopSetupPort } from "@joko/device-peer";
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type Page, type Route } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
 import { pairMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
@@ -1186,17 +1186,26 @@ mounted("copies approved appearance fields between real renderer databases and r
     await page.goto(destination.baseUrl + "/#/settings/general");
     const savedNode = page.locator(".connection-card .profile-card").filter({ hasText: destination.baseUrl }).getByRole("button", { name: "Connect", exact: true });
     await savedNode.waitFor();
-    let verifiedAfterRestart = false;
-    await page.route(destination.baseUrl + "/joko.v1.ConnectionService/GetServerInfo", async route => {
-      // Reproduce a slow first identity response from the reopened node, before sending its saved credential.
-      expect((await route.request().allHeaders()).authorization).toBeUndefined();
-      await new Promise(resolve => setTimeout(resolve, 2_500));
-      verifiedAfterRestart = true;
-      await route.continue();
-    }, { times: 1 });
-    await savedNode.click();
-    await waitForMountedConnection(page);
-    expect(verifiedAfterRestart).toBe(true);
+    const identityUrl = destination.baseUrl + "/joko.v1.ConnectionService/GetServerInfo";
+    let firstProbe: Route | undefined;
+    const holdFirstProbe = async (route: Route) => {
+      // Leave one probe unanswered so the browser must retire it. Independent presence probes can also run.
+      if (route.request().method() === "POST" && firstProbe === undefined) firstProbe = route;
+      else await route.continue();
+    };
+    await page.route(identityUrl, holdFirstProbe);
+    try {
+      const expired = page.waitForEvent("requestfailed", { predicate: request => request === firstProbe?.request(), timeout: 30_000 });
+      const verified = page.waitForResponse(response => response.url() === identityUrl && response.request().method() === "POST");
+      const [unansweredRequest, identityReply] = await Promise.all([expired, verified, savedNode.click().then(() => waitForMountedConnection(page))]);
+      expect((await unansweredRequest.allHeaders()).authorization).toBeUndefined();
+      expect((await identityReply.request().allHeaders()).authorization).toBeUndefined();
+      expect(identityReply.ok()).toBe(true);
+      expect(fromBinary(contract.GetServerInfoResponseSchema, await identityReply.body()).server?.serverId).toBe(destination.application.serverId);
+    } finally {
+      await firstProbe?.abort().catch(() => undefined);
+      await page.unroute(identityUrl, holdFirstProbe);
+    }
     await page.evaluate(() => { location.hash = "#/settings/general"; });
     await pendingRow.getByRole("button", { name: "Check original receipt" }).click();
     expect(requests).toHaveLength(1);

@@ -143,6 +143,7 @@ jobs:
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/remote-manager.test.ts -t 'publishes one owner when opening a runtime with a stale empty startup record'
           pnpm --filter @joko/web exec vitest run src/components/ObjectiveIndicator.test.tsx src/components/SessionContextBudget.test.tsx src/components/ToolsPage.browser-new-session.test.tsx src/components/NewSessionPage.command-palette.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-migration.test.ts src/setup-first-preview.test.ts src/desktop-menu-bar.test.tsx src/dev/VisualHarness.personalization.test.tsx src/dev/VisualHarness.tool-policy.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx

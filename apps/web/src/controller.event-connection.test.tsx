@@ -121,12 +121,15 @@ it("keeps the prepared backup when a preferred entrance probe finishes after ret
   } finally { directory.mockRestore(); resolve.mockRestore(); verify.mockRestore(); }
 });
 
-it.each(["matching owner", "mismatched owner", "main window", "delayed saved node", "delayed managed node", "replaced managed node"] as const)("chooses the Desktop startup node from the correct authority (%s)", async input => {
+it.each([
+  "matching owner", "mismatched owner", "main window", "delayed saved node", "delayed managed node", "replaced managed node"
+] as const)("chooses the Desktop startup node from the correct authority (%s)", async input => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   localStorage.clear();
   const mainWindow = input === "main window";
   const managed = input === "delayed managed node" || input === "replaced managed node";
+  const replaced = input === "replaced managed node";
   const slowIdentity = managed || input === "delayed saved node";
   if (slowIdentity) {
     vi.useFakeTimers();
@@ -148,8 +151,9 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed saved nod
   const automatic: ConnectionProfile = { id: "automatic", serverId: "automatic-node", deviceId: "automatic-device", name: "Automatic", origin: "https://automatic-node.example" };
   const profiles = [source, automatic];
   const preferences = { ...DEFAULT_UI_PREFERENCES, automaticConnectionTarget: { kind: "profile" as const, profileId: automatic.id } };
+  const readAuthKey = vi.fn(async (_profile: ConnectionProfile) => "credential");
   vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => profiles, listMachineCaches: async () => [],
-    readPreferences: async () => preferences, readAuthKey: async () => "credential", saveProfile: async () => undefined,
+    readPreferences: async () => preferences, readAuthKey, saveProfile: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport, saveMachineCache: async () => undefined
   } as unknown as LocalState);
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async (origin, signal = AbortSignal.timeout(2_000)) => {
@@ -158,7 +162,7 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed saved nod
       await new Promise(resolve => setTimeout(resolve, 2_500));
       signal.throwIfAborted();
     }
-    const serverId = input === "replaced managed node" && origin === source.origin ? "replacement" : profile.serverId;
+    const serverId = replaced && origin === source.origin ? "replacement" : profile.serverId;
     return { serverId, displayName: profile.name, version: "1", apiVersion: "1", pairingEnabled: false };
   });
   const activeProfiles: string[] = [];
@@ -180,18 +184,89 @@ it.each(["matching owner", "mismatched owner", "main window", "delayed saved nod
     await act(async () => completeOwner({ profileId: source.id, sessionId: input === "mismatched owner" ? "another-task" : "source-task", draftSlot: 0 }));
     if (slowIdentity) {
       expect(activeProfiles).toEqual([]);
+      expect(readAuthKey).not.toHaveBeenCalledWith(source);
       await act(async () => vi.advanceTimersByTimeAsync(2_500));
     }
   } else expect(getOwner).not.toHaveBeenCalled();
-  const expected = mainWindow ? automatic.id : input === "matching owner" || input === "delayed saved node" || input === "delayed managed node" ? source.id : undefined;
+  const expected = mainWindow ? automatic.id : input === "mismatched owner" || replaced ? undefined : source.id;
   await vi.waitFor(() => {
     expect(app.state.ready).toBe(true);
     expect(app.state.connectionState).toBe(expected === undefined ? "disconnected" : "connected");
   });
   expect(activeProfiles).toEqual(expected === undefined ? [] : [expected]);
   expect(app.state.activeProfile?.id).toBe(expected);
+  if (replaced) expect(readAuthKey).not.toHaveBeenCalledWith(source);
   if (input === "replaced managed node") expect(app.state.managedOrchestratorStatus).toMatchObject({ state: "recoveryRequired", reason: "identityConflict" });
   expect(app.state.preferences.automaticConnectionTarget).toEqual(preferences.automaticConnectionTarget);
+});
+
+it.each(["original node", "replacement node"] as const)("retries the saved node identity before reading the credential (%s)", async input => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  localStorage.clear();
+  window.history.replaceState(null, "", "/#/settings");
+  const profile: ConnectionProfile = { id: "saved", serverId: "saved-node", deviceId: "device", name: "Saved", origin: "http://127.0.0.1:4391" };
+  const readAuthKey = vi.fn(async () => "credential");
+  // The explicit connection supplies the profile. Keep the initial directory empty so no background owner probes it.
+  vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [], listMachineCaches: async () => [],
+    readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey, saveProfile: async () => undefined,
+    loadEndpointTransport: LocalState.prototype.loadEndpointTransport, saveMachineCache: async () => undefined
+  } as unknown as LocalState);
+  const replacement = input === "replacement node";
+  const identity = { serverId: replacement ? "replacement" : profile.serverId, displayName: profile.name,
+    version: "1", apiVersion: "1", pairingEnabled: false };
+  let releaseIdentity!: () => void;
+  const retryResponse = new Promise<typeof identity>(resolve => { releaseIdentity = () => resolve(identity); });
+  const probe = vi.mocked(probeOrchestratorOrigin).mockReset()
+    .mockImplementationOnce(async (_origin, signal) => new Promise<never>((_resolve, reject) => {
+      signal!.addEventListener("abort", () => reject(new ConnectError("signal timed out", Code.Canceled)), { once: true });
+    }))
+    .mockReturnValueOnce(retryResponse)
+    .mockResolvedValue(identity);
+  const gateway = vi.mocked(createOrchestratorGateway).mockReset().mockImplementation((_profile, _key, callbacks) => ({
+    connect: async () => { callbacks.onSnapshot?.(emptySnapshot()); callbacks.onState?.("connected"); }, disconnect: () => undefined,
+    taskSharingApi: () => undefined, inputHandoffApi: () => undefined, providerSharingApi: () => undefined,
+    partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
+    listPartners: async () => ({ partners: [] })
+  } as unknown as OrchestratorGateway));
+  let app!: AppController; function Probe() { app = useAppController(); return null; }
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root!.render(<Probe />));
+  expect(app.state.ready).toBe(true);
+
+  const firstDeadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockImplementationOnce(ms => {
+    expect(ms).toBe(6_000);
+    return firstDeadline.signal;
+  });
+  let connecting!: Promise<void>;
+  await act(async () => { connecting = app.connect(profile); void connecting.catch(() => undefined); });
+  expect(probe).toHaveBeenCalledExactlyOnceWith(profile.origin, expect.any(AbortSignal));
+  expect(readAuthKey).not.toHaveBeenCalled();
+
+  await act(async () => firstDeadline.abort(new DOMException("Identity probe timed out", "TimeoutError")));
+  expect(probe).toHaveBeenCalledTimes(2);
+  expect(probe).toHaveBeenNthCalledWith(2, profile.origin, expect.any(AbortSignal));
+  expect(probe.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect(probe.mock.calls[1]?.[1]?.aborted).toBe(false);
+  expect(readAuthKey).not.toHaveBeenCalled();
+  expect(gateway).not.toHaveBeenCalled();
+
+  await act(async () => {
+    releaseIdentity();
+    if (replacement) await expect(connecting).rejects.toThrow("different Joko node");
+    else await connecting;
+  });
+  if (replacement) {
+    expect(readAuthKey).not.toHaveBeenCalled();
+    expect(gateway).not.toHaveBeenCalled();
+    expect(app.state.connectionState).toBe("disconnected");
+  } else {
+    expect(readAuthKey).toHaveBeenCalledWith(profile);
+    expect(gateway).toHaveBeenCalledWith(expect.objectContaining({ id: profile.id, serverId: profile.serverId }),
+      "credential", expect.objectContaining({ onExtensionUiEffect: expect.any(Function) }));
+    expect(app.state).toMatchObject({ connectionState: "connected", activeProfile: { id: profile.id } });
+  }
 });
 
 it("keeps connection failures through fresh projections, restores on acceptance, and ignores a retired owner's callbacks", async () => {
