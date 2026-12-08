@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { knownModelTokenPrices, type ProviderModel } from "@joko/core";
-import { createPiModelCatalogAdditions, openAiDefaultWorkingContext, type PiSupportedApi } from "@joko/adapter-pi";
+import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel, type PiSupportedApi } from "@joko/adapter-pi";
 
 import {
   ProviderAuthUnsupportedError,
@@ -1149,7 +1149,7 @@ function nativeModelCatalog(runtime: PiProviderAuthRuntime): readonly ProviderMo
       seen.add(identity);
       const api = nonBlankNativeModelText(model.api, "API");
       const contextWindow = positiveSafeNativeModelInteger(model.contextWindow, "context window");
-      const defaultWorkingContextTokens = openAiDefaultWorkingContext(model, contextWindow);
+      const defaultWorkingContextTokens = defaultWorkingContextForPiModel(model, contextWindow);
       const maxOutputTokens = positiveSafeNativeModelInteger(model.maxTokens, "maximum output tokens");
       const input = model.input ?? ["text"];
       if (input.length === 0 || input.some((modality) => modality !== "text" && modality !== "image")) {

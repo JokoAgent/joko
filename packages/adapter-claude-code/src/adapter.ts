@@ -8,7 +8,7 @@ import {
   createChildRuntimeEnvironment,
   type DurableProcessOwnerOptions
 } from "@joko/runtime-governance";
-import { MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution } from "@joko/core";
+import { MAXIMUM_EDITABLE_PLAN_LENGTH, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, assertHostedExecution, claudeWireModelId } from "@joko/core";
 import { assertClaudeHostedModel, claudeHostedEnvironment, claudeHostedPrompt, claudeHostedSettings, prepareClaudeHostedExecution, sameClaudeHostedExecution } from "./hosted-execution.js";
 import { CLAUDE_HOSTED_DISALLOWED_TOOLS, CLAUDE_HOSTED_EXECUTOR_SERVER, CLAUDE_HOSTED_GUEST_TOOLS, createClaudeHostedTools } from "./hosted-tools.js";
 import {
@@ -95,6 +95,7 @@ import { NativeQueryUsage } from "./native-query-usage.js";
 import { ClaudeAccountUsageCache, parseClaudeAccountUsage } from "./account-usage.js";
 import type { ClaudeManagedChildWorkspace, ClaudeManagedChildWorkspaceFactory } from "./managed-child-workspace.js";
 import { claudeCodeError } from "./errors.js";
+import { claudeModelEstimate } from "./model-estimates.js";
 import type { ClaudeMcpBridgePort, ClaudeMcpCallResult, ClaudeMcpRuntimeLease, ClaudeMcpTool } from "./mcp-bridge.js";
 import { SESSION_SDK_MAXIMUM_RESULT_BYTES, SessionSdkFailure } from "./session-sdk-owner.js";
 import { readRegisteredBackgroundTaskOutput } from "./background-task-output.js";
@@ -3327,6 +3328,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         recovery: "Refresh the Backend descriptor and select an available model."
       });
     }
+    const projectedModel = providerModel(model, this.#projection);
+    const wireModel = claudeWireModelId(model.value, Math.max(projectedModel.contextWindow, projectedModel.contextWindowMax ?? 0));
     await this.#runIdleControl(runtime, context, "model", async (acknowledge) => {
       if (runtime.fastMode && model.supportsFastMode !== true) {
         await runtime.query.applyFlagSettings({ fastMode: false });
@@ -3334,12 +3337,12 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
         runtime.fastMode = false;
         clearFastModeObservation(runtime);
       }
-      await runtime.query.setModel(model.value);
+      await runtime.query.setModel(wireModel);
       acknowledge();
       runtime.modelId = model.value;
       clearFastModeObservation(runtime);
     });
-    return providerModel(model, this.#projection);
+    return projectedModel;
   }
 
   async #replaceModelRoute(
@@ -4437,6 +4440,18 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       const providerId = managedRoute?.providerId ?? launch.providerId ?? PROVIDER_ID;
       const workingContextWindow = readClaudeWorkingContext(context, providerId, launch.modelId);
       const compactionPct = modelAutoCompactionThreshold(context, providerId, launch.modelId);
+      const resolveWireModel = (candidateId: string | undefined): string | undefined => {
+        if (candidateId === undefined) return undefined;
+        const nativeInfo = managedRoute === undefined ? this.#models.get(candidateId) : undefined;
+        const matched = managedRoute !== undefined
+          ? (candidateId === managedRoute.model.modelId ? managedRoute.model : this.#managedProviders?.listModels().find(item => item.providerId === providerId && item.modelId === candidateId))
+          : (nativeInfo === undefined ? undefined : providerModel(nativeInfo, this.#projection));
+        const estimatedWindow = claudeModelEstimate(candidateId.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0;
+        const physicalCapacity = Math.max(matched?.contextWindow ?? 0, matched?.contextWindowMax ?? 0, estimatedWindow);
+        return claudeWireModelId(candidateId, physicalCapacity > 0 ? physicalCapacity : undefined);
+      };
+      const wireModel = resolveWireModel(launch.modelId);
+      const wireSubagentModel = resolveWireModel(subagentModel);
       const workingEnvironment: Record<string, string> = workingContextWindow === undefined ? {} : {
         CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(workingContextWindow),
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(workingContextWindow),
@@ -4471,7 +4486,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
               !context.target.remoteWorkspace && !context.hostedExecution && launch.runtimePolicy === "standard"
                 && this.#settingSources.includes("user")
             )),
-            CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
+            CLAUDE_CODE_SUBAGENT_MODEL: wireSubagentModel,
             CLAUDE_CODE_SUBAGENT_MODEL_FORCE: undefined,
             ...workingEnvironment,
             ...(!context.target.remoteWorkspace && !context.hostedExecution && launch.runtimePolicy !== "review_read_only" ? this.#taskShellEnv?.(context) : {}),
@@ -4569,7 +4584,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
               }
             : { mcpServers: {}, ...(context.hostedExecution ? { disallowedTools: [...CLAUDE_HOSTED_DISALLOWED_TOOLS] } : {}) }),
           strictMcpConfig: true as const,
-          ...(launch.modelId === undefined ? {} : { model: launch.modelId }),
+          ...(wireModel === undefined ? {} : { model: wireModel }),
           ...(this.#pathToExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.#pathToExecutable }),
           permissionMode: toSdkPermissionMode(launch.permissionMode),
           persistSession: launch.runtimePolicy !== "review_read_only" || context.persistentReadOnly === "side_chat",
@@ -6041,7 +6056,34 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
       }, turn.context));
       const route = runtime.managedRoute;
       if (route === undefined || this.#managedProviders === undefined) throw new Error("The managed Provider route is unavailable.");
-      const limitEnvironment = managedQueryLimitEnvironment(child.grant.limits, [child.grant.limits],
+      const childCompactionPct = modelAutoCompactionThreshold(turn.context, route.providerId, child.grant.modelId);
+      const childWorkingContext = readClaudeWorkingContext(turn.context, route.providerId, child.grant.modelId);
+      const childWorkingEnv: Record<string, string> = childWorkingContext === undefined ? {} : {
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(childWorkingContext),
+        CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(childWorkingContext),
+        CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: claudeCompactionPct(childWorkingContext, childCompactionPct)
+      };
+      const baseChildLimitEnv = managedQueryLimitEnvironment(child.grant.limits, [child.grant.limits], childCompactionPct);
+      const limitEnvironment = { ...baseChildLimitEnv, ...childWorkingEnv };
+      const childCatalogModel = this.#managedProviders.listModels().find(item => item.providerId === route.providerId && item.modelId === child.grant.modelId);
+      const childPhysicalCapacity = Math.max(
+        childCatalogModel?.contextWindow ?? 0,
+        childCatalogModel?.contextWindowMax ?? 0,
+        child.grant.limits.contextWindow ?? 0,
+        claudeModelEstimate(child.grant.modelId.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0
+      );
+      const childWireModel = claudeWireModelId(child.grant.modelId, childPhysicalCapacity > 0 ? childPhysicalCapacity : undefined);
+      const childSubagentCatalog = runtime.subagentModel === undefined ? undefined
+        : this.#managedProviders.listModels().find(item => item.providerId === route.providerId && item.modelId === runtime.subagentModel);
+      const childWireSubagentModel = runtime.subagentModel === undefined ? undefined : claudeWireModelId(
+        runtime.subagentModel,
+        Math.max(
+          childSubagentCatalog?.contextWindow ?? 0,
+          childSubagentCatalog?.contextWindowMax ?? 0,
+          claudeModelEstimate(runtime.subagentModel.replace(/^anthropic\//iu, "").replace(/\[1m\]$/iu, ""))?.contextWindow ?? 0
+        ) || undefined
+      );
+      void (
         modelAutoCompactionThreshold(turn.context, route.providerId, child.grant.modelId));
       const permissionMode = managedChildPermissionMode(child.input.mode, runtime);
       const gate = new AsyncInputGate<ClaudeSdkUserMessage>();
@@ -6086,7 +6128,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
             ...this.#environment,
             ...await managedQueryEnvironment(route, this.#managedProviders, this.#environment, limitEnvironment,
               !turn.context.target.remoteWorkspace && !turn.context.hostedExecution && this.#settingSources.includes("user")),
-            CLAUDE_CODE_SUBAGENT_MODEL: runtime.subagentModel,
+            CLAUDE_CODE_SUBAGENT_MODEL: childWireSubagentModel,
             CLAUDE_CODE_SUBAGENT_MODEL_FORCE: undefined,
             ...(turn.context.hostedExecution ? claudeHostedEnvironment(turn.context.hostedExecution, this.#environment) : {})
           },
@@ -6104,7 +6146,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
             managedChildNativeIdentity(child.rawTaskId, "tool", options.toolUseId),
             options.signal
           ),
-          model: child.grant.modelId,
+          model: childWireModel,
           ...(this.#pathToExecutable === undefined ? {} : { pathToClaudeCodeExecutable: this.#pathToExecutable }),
           permissionMode,
           persistSession: false,

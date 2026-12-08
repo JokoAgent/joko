@@ -34,8 +34,10 @@ export class SessionContextBudgetCoordinator {
     if (budget === undefined || !this.models.options.currentOwner()) return fallback;
     const route = this.models.options.resolveRoute(target);
     if (!route?.supported) return fallback;
-    const maximum = route.model.contextWindowSource !== "estimated" && route.model.contextWindow > 0 ? route.model.contextWindow : undefined;
-    const caps = [budget, maximum, this.models.configuredLimit(target)].filter((value): value is number => value !== undefined);
+    const physicalMax = route.model.contextWindowMax
+      ?? ((route.model.contextWindowSource !== "estimated" || route.model.defaultWorkingContextTokens !== undefined) && route.model.contextWindow > 0
+        ? route.model.contextWindow : undefined);
+    const caps = [budget, physicalMax, this.models.configuredLimit(target)].filter((value): value is number => value !== undefined);
     return Math.min(...caps);
   }
   read(sessionId: string, generation: number): SessionContextBudgetView {
@@ -45,13 +47,20 @@ export class SessionContextBudgetCoordinator {
     const target = routeTarget(session), route = target ? this.models.options.resolveRoute(target) : undefined;
     const record = this.store.findSetting<unknown>("session", sessionId, KEY), value = this.value(sessionId);
     const modelLimitTokens = target ? this.models.configuredLimit(target) : undefined;
-    const maximumWindowTokens = route && route.model.contextWindowSource !== "estimated" && route.model.contextWindow > 0 ? route.model.contextWindow : undefined;
-    const defaultWindowTokens = route && route.model.contextWindow > 0 ? Math.min(route.model.contextWindow, modelLimitTokens ?? Infinity, maximumWindowTokens ?? Infinity) : undefined;
+    const maximumWindowTokens = route
+      ? route.model.contextWindowMax
+        ?? ((route.model.contextWindowSource !== "estimated" || route.model.defaultWorkingContextTokens !== undefined) && route.model.contextWindow > 0
+          ? route.model.contextWindow : undefined)
+      : undefined;
+    const baseDefaultWindow = route ? (route.model.defaultWorkingContextTokens ?? route.model.contextWindow) : 0;
+    const defaultWindowTokens = route && baseDefaultWindow > 0
+      ? Math.min(baseDefaultWindow, modelLimitTokens ?? Infinity, maximumWindowTokens ?? Infinity) : undefined;
     const modelSource = target ? this.models.options.resolveRoute(target) : undefined;
     const owner = this.models.options.currentOwner();
     const sourceRevision = createHash("sha256").update(JSON.stringify([sessionId, generation, target, session.archived, this.isReadOnly(sessionId), owner,
       modelSource?.catalogRevision.toString(), modelSource?.instanceGeneration, modelSource?.providerRevision?.toString(), modelSource?.supported,
-      modelSource?.available, modelSource?.model.contextWindow, modelSource?.model.contextWindowSource, modelLimitTokens])).digest("hex");
+      modelSource?.available, modelSource?.model.contextWindow, modelSource?.model.contextWindowMax, modelSource?.model.defaultWorkingContextTokens,
+      modelSource?.model.contextWindowSource, modelLimitTokens])).digest("hex");
     return { sessionId, generation, target, budgetTokens: value?.tokens, defaultWindowTokens, maximumWindowTokens, modelLimitTokens,
       effectiveWindowTokens: target ? this.resolve(sessionId, target) : undefined, revision: record?.revision ?? 0n, sourceRevision,
       canConfigure: !!owner && !!target && route?.supported === true && route.available && !session.archived && !this.isReadOnly(sessionId) };

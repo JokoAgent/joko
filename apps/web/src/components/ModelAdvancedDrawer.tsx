@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { Check, CircleHelp, Minus, SlidersHorizontal } from "lucide-react";
-import { publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
+import { contextBudgetOptions, formatWorkingContextPresetTokens, publicModelNativeApi, publicModelRecommendedBackend, publicProviderCatalogId } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ModelImageInputChoiceView, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
 import { isConversationModel } from "../model-capabilities.js";
@@ -139,7 +139,16 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             {commonEfforts.length === 0 && selectableEfforts.length > 0 && <p role="status">{t("settings.modelAdvanced.effortMixed")}</p>}
             {effortCustomized && <Button tone="ghost" disabled={ownerId === undefined || pending} onClick={() => { for (const route of chatRoutes) clearModelEffort(ownerId, route); }}>{t("settings.modelAdvanced.resetEffort")}</Button>}
           </Section>}
-          {target !== undefined && <Section title={t("settings.modelAdvanced.context")} hint={t("settings.modelAdvanced.contextHint")}>
+          {target !== undefined && <Section
+            title={t("settings.modelAdvanced.context")}
+            hint={(() => {
+              const capacity = Math.max(primary.metadata?.contextWindowMax ?? 0, primary.contextWindow);
+              const isClaude = primaryCatalog === "anthropic" || /^(?:anthropic\/)?claude-/iu.test(primary.modelId);
+              return isClaude && capacity > 400_000
+                ? t("settings.modelAdvanced.contextHintClaude")
+                : t("settings.modelAdvanced.contextHint");
+            })()}
+          >
             {runtime?.capabilities.supportsRepositoryModels && installed?.repositoryModel !== undefined ? <ManagedModelContextSettings controller={controller} runtime={runtime} modelId={installed.name} repositoryModel={installed.repositoryModel} disabled={!connected || pending || runtime.capabilities.canConfigure !== true} locale={controller.state.effectiveLocale} /> : <WorkingContextSettings controller={controller} target={target} routes={chatRoutes} ownerKey={ownerKey} disabled={!connected || pending} t={t}
               refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} />}
           </Section>}
@@ -215,13 +224,13 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   const min = windows.length === 0 ? 1 : Math.max(1, Math.floor(Math.min(100_000, ...windows) / 1_000));
   const k = Number(draft); const tokens = k * 1_000;
   const valid = draft.trim() === "" || Number.isSafeInteger(k) && k >= min && Number.isSafeInteger(tokens) && tokens <= 100_000_000;
-  const write = async (reset = false): Promise<void> => {
+  const write = async (reset = false, explicitTokens?: number): Promise<void> => {
     const signal = lifetime.current?.signal;
-    if (flight.current || loading || context === undefined || !context.canConfigure || disabled || signal === undefined || signal.aborted || !reset && (!dirty.current || !valid)) return;
+    if (flight.current || loading || context === undefined || !context.canConfigure || disabled || signal === undefined || signal.aborted || (!reset && explicitTokens === undefined && (!dirty.current || !valid))) return;
     flight.current = true; setWriting(true); setError(false);
     try {
       const next = reset ? await controller.resetModelWorkingContext(target, context, signal)
-        : await controller.setModelWorkingContext(target, context, draft.trim() === "" ? undefined : tokens, signal);
+        : await controller.setModelWorkingContext(target, context, explicitTokens !== undefined ? explicitTokens : (draft.trim() === "" ? undefined : tokens), signal);
       if (!signal.aborted) { display(next); onCommitted?.(); }
     }
     catch {
@@ -231,18 +240,60 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
       }
     } finally { if (!signal.aborted) { flight.current = false; setWriting(false); } }
   };
-  const capacity = routes[0]?.metadata?.contextWindowMax ?? routes[0]?.contextWindow ?? 0;
-  const shown = dirty.current ? tokens : context?.limitTokens ?? context?.effectiveContextWindowTokens;
+  const capacity = Math.max(routes[0]?.metadata?.contextWindowMax ?? 0, routes[0]?.contextWindow ?? 0);
+  const presets = useMemo(
+    () => context?.defaultContextWindowTokens !== undefined && capacity > 0
+      ? contextBudgetOptions({ defaultWindow: context.defaultContextWindowTokens, maximumWindow: capacity })
+      : [],
+    [capacity, context?.defaultContextWindowTokens]
+  );
+  const effectiveTokens = context?.limitTokens ?? context?.effectiveContextWindowTokens;
+  const shown = dirty.current ? tokens : effectiveTokens;
   const exact = (value: number): string => new Intl.NumberFormat(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en").format(value);
-  return <div className="model-working-context" aria-busy={loading || writing}>
+  return <div
+    className="model-working-context"
+    aria-busy={loading || writing}
+    onBlur={(event) => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+      void write();
+    }}
+  >
     {loading && <Spinner label={t("settings.modelAdvanced.contextLoading")} />}
     {context !== undefined && <>
       <Fact label={t("settings.modelAdvanced.defaultContext")}>{context.defaultContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.defaultContextWindowTokens)}</Fact>
       <Fact label={t("settings.modelAdvanced.effectiveContext")}>{context.effectiveContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.effectiveContextWindowTokens)}</Fact>
       {context.mixed && <p role="status">{t("settings.modelAdvanced.contextMixed")}</p>}
       {!context.canConfigure && <p role="status">{t("settings.modelAdvanced.contextReadOnly")}</p>}
-      <label className="field"><span>{t("settings.modelAdvanced.contextK")}</span><input inputMode="numeric" value={draft} min={min} max={100_000} aria-invalid={dirty.current && !valid} disabled={disabled || !context.canConfigure || loading || writing} onChange={event => { dirty.current = true; setDraft(event.target.value); }} onBlur={() => void write()} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void write(); } }} /></label>
-      <div className="model-advanced-context-actions"><Button disabled={disabled || !context.canConfigure || loading || writing || !dirty.current || !valid} onClick={() => void write()}>{t("common.save")}</Button>{(context.customized || context.mixed) && <Button disabled={disabled || !context.canConfigure || loading || writing} onMouseDown={event => event.preventDefault()} onClick={() => void write(true)}>{t("settings.modelAdvanced.resetContext")}</Button>}</div>
+      {presets.length > 1 && <div className="model-advanced-context-presets" data-context-limit-presets="">
+        {presets.map((preset) => {
+          const isActive = !context.mixed && effectiveTokens === preset.tokens && (preset.isDefault ? !context.customized : true);
+          const tokenLabel = formatWorkingContextPresetTokens(preset.tokens);
+          return <Button
+            key={preset.tokens}
+            data-context-limit-preset={preset.tokens}
+            aria-pressed={isActive}
+            disabled={disabled || !context.canConfigure || loading || writing}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (preset.isDefault) {
+                dirty.current = false;
+                if (context.defaultContextWindowTokens !== undefined) {
+                  setDraft(String(Math.max(1, Math.floor(context.defaultContextWindowTokens / 1_000))));
+                }
+                if (context.customized || context.mixed) void write(true);
+                return;
+              }
+              dirty.current = false;
+              setDraft(String(Math.max(1, Math.floor(preset.tokens / 1_000))));
+              void write(false, preset.tokens);
+            }}
+          >
+            {preset.isDefault ? t("settings.modelAdvanced.contextPresetDefault", { tokens: tokenLabel }) : tokenLabel}
+          </Button>;
+        })}
+      </div>}
+      <label className="field"><span>{t("settings.modelAdvanced.contextK")}</span><input inputMode="numeric" value={draft} min={min} max={100_000} aria-invalid={dirty.current && !valid} disabled={disabled || !context.canConfigure || loading || writing} onChange={event => { dirty.current = true; setDraft(event.target.value); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void write(); } }} /></label>
+      <div className="model-advanced-context-actions"><Button disabled={disabled || !context.canConfigure || loading || writing || !dirty.current || !valid} onClick={() => void write()}>{t("common.save")}</Button>{(context.customized || context.mixed) && <Button disabled={disabled || !context.canConfigure || loading || writing} onMouseDown={event => event.preventDefault()} onClick={() => { dirty.current = false; void write(true); }}>{t("settings.modelAdvanced.resetContext")}</Button>}</div>
       {dirty.current && !valid && <p className="danger-text" role="alert">{t("settings.modelAdvanced.contextInvalid", { min })}</p>}
       {shown !== undefined && capacity > 0 && shown > capacity && <p>{t("settings.modelAdvanced.overCapacity")}</p>}
       {context.nativeContext?.contextWindowTokens !== undefined && <Fact label={t("settings.modelAdvanced.nativeContext")}>{exact(context.nativeContext.contextWindowTokens)}</Fact>}

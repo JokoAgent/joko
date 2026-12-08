@@ -37,6 +37,7 @@ describe("buildSessionHandoffText historical image mentions", () => {
     ];
 
     const claudeHandoff = buildSessionHandoffText(messages, {
+      sessionId: "sess-1",
       fromLabel: "Pi",
       toLabel: "Claude Code",
       mode: "full",
@@ -48,6 +49,7 @@ describe("buildSessionHandoffText historical image mentions", () => {
     expect(claudeHandoff).not.toMatch(/(^|\s)@(?:"screens\/hero shot\.webp"|mockup\.png|banner\.jpg|missing\.gif)/u);
 
     const piHandoff = buildSessionHandoffText(messages, {
+      sessionId: "sess-1",
       fromLabel: "Claude Code",
       toLabel: "Pi",
       mode: "full",

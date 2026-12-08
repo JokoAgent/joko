@@ -57,6 +57,7 @@ describe("Claude model estimates", () => {
       description: "",
       declaredSupportsFastMode: false,
       contextWindow: 1_000_000,
+      defaultWorkingContextTokens: 400_000,
       contextWindowSource: "estimated",
       maxOutputTokens: 128_000,
       maxOutputTokensSource: "estimated",

@@ -143,7 +143,7 @@ import {
   stopAndRemoveManagedSubagentRuns
 } from "./durable-subagent-runs.js";
 import { handleExtensionUiRequest } from "./interactions.js";
-import { createPiModelCatalogAdditions, openAiDefaultWorkingContext } from "./model-catalog-additions.js";
+import { createPiModelCatalogAdditions, defaultWorkingContextForPiModel } from "./model-catalog-additions.js";
 import {
   assertManagedSubagentControlTarget,
   ManagedSubagentObserver,
@@ -5098,7 +5098,9 @@ export class PiBackendAdapter implements
       || stripTrailingSlash(model["baseUrl"]) !== stripTrailingSlash(configured.baseUrl ?? provider.baseUrl)
       || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projected;
     const declared = piProviderModel(provider, configured);
-    return { ...projected,
+    const { defaultWorkingContextTokens: _projectedDefault, ...restProjected } = projected;
+    return { ...restProjected,
+      ...(declared.defaultWorkingContextTokens === undefined ? {} : { defaultWorkingContextTokens: declared.defaultWorkingContextTokens }),
       ...(declared.defaultEffort !== undefined && projected.thinkingLevels.includes(declared.defaultEffort) ? { defaultEffort: declared.defaultEffort } : {}),
       ...(declared.pricing === undefined ? {} : { cost: declared.cost, pricing: declared.pricing }) };
   }
@@ -8120,7 +8122,7 @@ function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] 
     ? canonicalPiThinkingLevels(authoritativeLevels)
     : supportedPiThinkingLevels(model.reasoning, thinkingLevelMap);
   const contextWindow = numeric(model.contextWindow, 128_000);
-  const defaultWorkingContextTokens = openAiDefaultWorkingContext({ id: model.id, api: model.api,
+  const defaultWorkingContextTokens = defaultWorkingContextForPiModel({ id: model.id, api: model.api,
     baseUrl: typeof model["baseUrl"] === "string" ? model["baseUrl"] : undefined }, contextWindow);
   const nativeCost = knownModelTokenPrices(model.cost);
   // A managed account can share a built-in Provider ID. Its public rates are qualified separately.

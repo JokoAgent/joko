@@ -67,7 +67,7 @@ import {
   IMessageTransport, iMessageAddress, iMessageOutboundGuid, parseIMessageConfiguration, splitIMessageText,
   type IMessageBatch, type IMessageConfiguration, type IMessageEcho, type IMessageTransportOptions
 } from "@joko/messaging/imessage";
-import { JokoError, redactSecrets, type BlobRef, type InteractionQuestionField, type MessageBlock, type PromptInput, type TurnExecutionOverrides } from "@joko/core";
+import { JokoError, redactSecrets, type BlobRef, type InteractionQuestionField, type MessageBlock, type PromptInput, type PublicError, type TurnExecutionOverrides } from "@joko/core";
 import {
   messagingConversationContextAad,
   operationBodyHash,
@@ -6786,7 +6786,7 @@ function remoteDeviceNameFromBackendDisplay(displayName: string): string | undef
 }
 
 export function remoteDeviceFailureNotice(
-  error: { readonly code: string; readonly message?: string } | undefined,
+  error: (Pick<PublicError, "code"> & Partial<PublicError>) | undefined,
   options: { readonly channel: SupportedMessagingChannel; readonly deviceName?: string; readonly modelId?: string }
 ): string | undefined {
   if (!error) return undefined;

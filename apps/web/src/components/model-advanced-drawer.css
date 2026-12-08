@@ -20,9 +20,10 @@
 .model-advanced-engine p { margin: 4px 0; }
 .model-advanced-engine small { display: block; color: var(--text-soft); }
 .model-advanced-engine select { min-height: 44px; max-width: 100%; }
-.model-advanced-efforts, .model-advanced-context-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.model-advanced-efforts .button { min-height: 44px; padding: 8px; }
-.model-advanced-efforts .button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.model-advanced-efforts, .model-advanced-context-actions, .model-advanced-context-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.model-advanced-efforts .button, .model-advanced-context-presets .button { min-height: 44px; padding: 8px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.model-advanced-efforts .button[aria-pressed="true"], .model-advanced-context-presets .button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.model-advanced-context-presets { margin: 8px 0 10px; }
 .model-advanced-capability { display: inline-flex; align-items: center; gap: 6px; }
 .model-advanced-capability svg { width: 14px; height: 14px; }
 .model-advanced-drawer__actions { position: sticky; bottom: 0; border-top: 1px solid var(--line); background: var(--surface-raised); padding: 12px 24px; display: flex; flex-direction: column; gap: 8px; }

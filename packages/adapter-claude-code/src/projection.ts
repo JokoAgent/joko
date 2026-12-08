@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   redactSecrets,
   catalogModelReferencePricing,
+  claudeDefaultWorkingContext,
   type MessageBlock,
   type ProviderModel,
   type PublicError,
@@ -369,9 +370,13 @@ export class PartialMessageBuffer {
 export function providerModel(model: ClaudeSdkModelInfo, projection: SafeProjection): ProviderModel {
   const modelId = projection.identifier(model.value, "unknown-model");
   const resolved = model.resolvedModel === undefined ? undefined : projection.identifier(model.resolvedModel, "");
-  const catalogId = resolved && /^(?:anthropic\/)?claude-[a-z0-9.-]+$/iu.test(resolved) ? resolved : modelId;
+  const resolvedStripped = resolved?.replace(/\[1m\]$/iu, "");
+  const modelIdStripped = modelId.replace(/\[1m\]$/iu, "");
+  const catalogId = resolvedStripped && /^(?:anthropic\/)?claude-[a-z0-9.-]+$/iu.test(resolvedStripped) ? resolvedStripped : modelIdStripped;
   const estimate = claudeModelEstimate(catalogId.replace(/^anthropic\//iu, ""));
   const pricing = catalogModelReferencePricing(catalogId.startsWith("anthropic/") ? catalogId : `anthropic/${catalogId}`);
+  const contextWindow = estimate?.contextWindow ?? 0;
+  const defaultWorkingContextTokens = claudeDefaultWorkingContext({ id: catalogId }, contextWindow);
   const declared = model.supportedEffortLevels;
   const thinkingLevels = model.supportsEffort === false ? []
     : declared !== undefined ? [...new Set(declared)]
@@ -387,7 +392,8 @@ export function providerModel(model: ClaudeSdkModelInfo, projection: SafeProject
     protocolMode: "matching",
     ...(typeof model.description !== "string" ? {} : { description: projection.text(model.description, 16_384) }),
     ...(model.supportsFastMode === undefined ? {} : { declaredSupportsFastMode: model.supportsFastMode }),
-    contextWindow: estimate?.contextWindow ?? 0,
+    contextWindow,
+    ...(defaultWorkingContextTokens === undefined ? {} : { defaultWorkingContextTokens }),
     maxOutputTokens: estimate?.maximumOutputTokens ?? 0,
     ...(estimate?.contextWindow === undefined ? {} : { contextWindowSource: "estimated" as const }),
     ...(estimate?.maximumOutputTokens === undefined ? {} : { maxOutputTokensSource: "estimated" as const }),

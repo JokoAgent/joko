@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { ModelTokenPrices, PermissionMode, PolicySubjectKind, ProviderModel } from "@joko/core";
 import { isSameOriginModelEndpoint, providerRouteReferencePricing } from "@joko/core";
 import { piError } from "./errors.js";
-import { openAiDefaultWorkingContext } from "./model-catalog-additions.js";
+import { defaultWorkingContextForPiModel } from "./model-catalog-additions.js";
 import { isManagedChatModel, isManagedSpeechModel } from "./model-purpose.js";
 import { copilotClientHeaders, copilotModelsUrl } from "./copilot-account.js";
 
@@ -661,7 +661,7 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
   const explicitWindow = model.contextWindow !== undefined
     && (model.discoveredMetadata === undefined || model.metadataOverrides?.includes("contextWindow") === true);
   const defaultWorkingContextTokens = explicitWindow || !isManagedChatModel(model) ? undefined
-    : openAiDefaultWorkingContext({ id: model.id, api, baseUrl: model.baseUrl ?? provider.baseUrl }, contextWindow);
+    : defaultWorkingContextForPiModel({ id: model.id, api, baseUrl: model.baseUrl ?? provider.baseUrl, mode: model.mode }, contextWindow);
   const speech = isManagedSpeechModel(model);
   return {
     providerId: provider.id,

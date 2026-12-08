@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { contextBudgetOptions, type SessionContextBudgetView } from "@joko/contracts";
+import { contextBudgetOptions, formatWorkingContextPresetTokens, type SessionContextBudgetView } from "@joko/contracts";
 import { authenticatedConnectionKey } from "../connection-owner.js";
 import type { AppController } from "../controller.js";
 import type { SessionView } from "../model.js";
@@ -48,9 +48,9 @@ function BudgetEditor({ controller, session, t }: { readonly controller: AppCont
     {error && <p role="alert">{t("contextBudget.failed")}</p>}
     {view && <>
       {view.canConfigure ? <label>{t("contextBudget.title")}<select aria-label={t("contextBudget.title")} disabled={busy || error} value={current === undefined ? "default" : String(current)} onChange={event => void save(event.target.value === "default" ? undefined : Number(event.target.value))}>
-        <option value="default">{t("contextBudget.default", { tokens: defaultWindow ? formatTokenCount(defaultWindow) : "—" })}</option>
-        {options.filter(value => !value.isDefault).map(value => <option key={value.tokens} value={value.tokens}>{formatTokenCount(value.tokens)}</option>)}
-        {current !== undefined && !options.some(value => !value.isDefault && value.tokens === current) && <option value={current}>{t("contextBudget.current", { tokens: formatTokenCount(current) })}</option>}
+        <option value="default">{t("contextBudget.default", { tokens: defaultWindow ? formatWorkingContextPresetTokens(defaultWindow) : "—" })}</option>
+        {options.filter(value => !value.isDefault).map(value => <option key={value.tokens} value={value.tokens}>{formatWorkingContextPresetTokens(value.tokens)}</option>)}
+        {current !== undefined && !options.some(value => !value.isDefault && value.tokens === current) && <option value={current}>{t("contextBudget.current", { tokens: formatWorkingContextPresetTokens(current) })}</option>}
       </select></label> : <p>{t("contextBudget.unsupported")}</p>}
       {effective !== undefined && <p>{t("contextBudget.effective", { tokens: formatTokenCount(effective) })}</p>}
       {effective !== undefined && (session.context?.usedTokens ?? 0) > effective && <p>{t("contextBudget.compactSoon")}</p>}

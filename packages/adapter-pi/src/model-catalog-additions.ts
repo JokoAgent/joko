@@ -1,7 +1,7 @@
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { buildBaseOptions } from "@earendil-works/pi-ai/api/simple-options";
-import { catalogModelReferencePricing, type ProviderModel } from "@joko/core";
+import { catalogModelReferencePricing, claudeDefaultWorkingContext, type ProviderModel } from "@joko/core";
 
 type NativeProvider = ReturnType<ModelRuntime["getProviders"]>[number];
 type NativeModel = ReturnType<NativeProvider["getModels"]>[number];
@@ -54,6 +54,14 @@ export function openAiDefaultWorkingContext(model: { readonly id: string; readon
   if ((!subscription && !apiKey) || id.includes("/") || !/^(?:gpt-|codex-|o\d+(?:[.-]|$))/u.test(id)) return undefined;
   const window = subscription && /^gpt-6\.[12]-sol(?:\[1m\])?$/u.test(id) ? 500_000 : 272_000;
   return contextWindow > window ? window : undefined;
+}
+
+export function defaultWorkingContextForPiModel(
+  model: { readonly id: string; readonly api?: string; readonly baseUrl?: string; readonly mode?: string },
+  contextWindow: number
+): number | undefined {
+  return openAiDefaultWorkingContext(model, contextWindow)
+    ?? claudeDefaultWorkingContext({ id: model.id, ...(model.mode === undefined ? {} : { mode: model.mode }) }, contextWindow);
 }
 
 /** Explicit helpers keep the provisioned factory independent of module closures. */
