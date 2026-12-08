@@ -983,6 +983,8 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 .remote-machine-session__presence.is-offline { background: var(--text-faint); box-shadow: none; }
 .session-row--remote .session-row__copy small { display: block; }
 .session-row--remote .session-row__right-slot { margin-right: 7px; }
+.session-row--remote .remote-machine-session__schedule { align-self: center; width: 24px; height: 24px; margin-right: 4px; }
+.remote-machine-session__schedule > svg { width: 13px; height: 13px; }
 .sidebar-list-scope { height: 24px; min-height: 24px; display: flex; align-items: center; justify-content: space-between; margin: 7px 0 1px; padding: 0 1px 0 12px; color: var(--text-faint); font-size: var(--text-11); font-weight: 600; }
 .sidebar-list-settings { display: flex; position: relative; align-items: center; gap: 1px; }
 .sidebar-list-settings > button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: var(--radius-sm); background: transparent; color: var(--text-faint); cursor: pointer; }

@@ -251,6 +251,12 @@ interface SidebarRemoteTaskEntry {
   readonly session: MachineSessionCacheView;
 }
 
+interface RemoteScheduleShortcut {
+  readonly name: string;
+  readonly open: () => void;
+}
+type RemoteScheduleFor = (cache: MachineCacheView, session: MachineSessionCacheView) => RemoteScheduleShortcut | undefined;
+
 type RemoteSearchLiveSource = Pick<NativeTaskStatusLiveSource, "profile" | "snapshot" | "epoch">;
 type SidebarRailPanelSection = "projects" | "dialogues";
 type SidebarRailOpenSource = "keyboard" | "pointer" | "hover";
@@ -411,6 +417,27 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     const profile = props.machineControl?.activeProfile;
     navigateAndClose({ kind: "schedules", scheduleId: schedule.id,
       ...(profile === undefined ? {} : { profileId: profile.id, serverId: profile.serverId }) });
+  };
+  const liveProjectSources = props.machineControl?.liveProjectSources;
+  const remoteSchedules = useMemo(() => new Map(liveProjectSources?.map(({ profile, snapshot }) => {
+    const schedules = new Map(snapshot.schedules.map(schedule => [schedule.id, schedule]));
+    const bySession = new Map<string, ScheduleView>();
+    for (const session of snapshot.sessions) {
+      if (session.hidden || session.automationOrigin === undefined) continue;
+      const schedule = schedules.get(session.automationOrigin.scheduleId);
+      if (schedule !== undefined) bySession.set(session.id, schedule);
+    }
+    return [profile.id, { profile, bySession }] as const;
+  })), [liveProjectSources]);
+  const remoteScheduleFor: RemoteScheduleFor = (cache, session) => {
+    if (props.machineControl?.presenceByProfile[cache.profileId] !== "online") return undefined;
+    const source = remoteSchedules.get(cache.profileId);
+    if (source === undefined || source.profile.serverId !== cache.serverId
+      || (cache.deviceId !== undefined && source.profile.deviceId !== cache.deviceId)) return undefined;
+    const schedule = source.bySession.get(session.id);
+    if (schedule === undefined) return undefined;
+    return { name: schedule.name, open: () => navigateAndClose({ kind: "schedules", scheduleId: schedule.id,
+      profileId: source.profile.id, serverId: source.profile.serverId }) };
   };
   const createTaskAndClose = (): void => {
     props.onNewTask();
@@ -1904,6 +1931,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               projectActions={projectActions}
               workspacePathFor={workspacePathFor}
               remotePresenceByProfile={props.machineControl?.presenceByProfile ?? {}}
+              remoteScheduleFor={remoteScheduleFor}
               onOpenRemote={(profileId, sessionId) => {
                 props.machineControl?.onOpenCachedSession(profileId, sessionId);
                 props.onClose();
@@ -1944,6 +1972,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           presenceByProfile={props.machineControl.presenceByProfile}
           grouped={sidebarLayout.groupDevice}
           collapsedProfileIds={collapsedDeviceSections}
+          remoteScheduleFor={remoteScheduleFor}
           locale={props.locale}
           t={t}
           onToggleProfile={toggleDeviceSection}
@@ -2180,6 +2209,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             presence={props.machineControl?.presenceByProfile[cache.profileId] ?? "offline"}
             locale={props.locale}
             t={t}
+            scheduleShortcut={remoteScheduleFor(cache, session)}
             onOpen={(profileId, sessionId) => props.machineControl?.onOpenCachedSession(profileId, sessionId)}
             key={`${cache.profileId}:${session.id}`}
           />)}</ul>}
@@ -2247,6 +2277,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           presence={props.machineControl?.presenceByProfile[openRailProjectEntry.cache.profileId] ?? "offline"}
           locale={props.locale}
           t={t}
+          scheduleShortcut={remoteScheduleFor(openRailProjectEntry.cache, session)}
           onOpen={(profileId, sessionId) => props.machineControl?.onOpenCachedSession(profileId, sessionId)}
           key={`${openRailProjectEntry.cache.profileId}:${session.id}`}
         />)}</ul>}
@@ -3360,6 +3391,7 @@ function PinnedSessionSection({
   projectActions,
   workspacePathFor,
   remotePresenceByProfile,
+  remoteScheduleFor,
   onOpenRemote,
   collapsedTargets,
   onToggleTarget,
@@ -3388,6 +3420,7 @@ function PinnedSessionSection({
   readonly projectActions: SidebarProjectActions;
   readonly workspacePathFor: (target: TargetView) => string;
   readonly remotePresenceByProfile: Readonly<Record<string, MachinePresenceView>>;
+  readonly remoteScheduleFor: RemoteScheduleFor;
   readonly onOpenRemote: (profileId: string, sessionId: string) => void;
   readonly collapsedTargets: ReadonlySet<string>;
   readonly onToggleTarget: (id: string) => void;
@@ -3455,6 +3488,7 @@ function PinnedSessionSection({
         presence={remotePresenceByProfile[entry.cache.profileId] ?? "offline"}
         locale={locale}
         t={t}
+        scheduleShortcut={remoteScheduleFor(entry.cache, entry.session)}
         onOpen={onOpenRemote}
       />;
     }
@@ -3598,12 +3632,13 @@ function SidebarDeviceSection({ profileId, name, presence, collapsed, t, onToggl
   </section>;
 }
 
-function RemoteMachineSessionRow({ cache, session, presence, locale, t, onOpen }: {
+function RemoteMachineSessionRow({ cache, session, presence, locale, t, scheduleShortcut, onOpen }: {
   readonly cache: MachineCacheView;
   readonly session: MachineSessionCacheView;
   readonly presence: MachinePresenceView;
   readonly locale: string;
   readonly t: Translator;
+  readonly scheduleShortcut?: RemoteScheduleShortcut;
   readonly onOpen: (profileId: string, sessionId: string) => void;
 }): JSX.Element {
   const presenceLabel = machinePresenceText(presence, t);
@@ -3627,6 +3662,8 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, onOpen }
         aria-label={`${cache.name}: ${presenceLabel}`}
       /> : <SidebarRightStatusIndicator status={cachedStatus} active={false} t={t} />}</span>
     </button>
+    {scheduleShortcut !== undefined && <IconButton className="remote-machine-session__schedule"
+      label={t("nav.openSchedule", { name: scheduleShortcut.name })} onClick={scheduleShortcut.open}><CalendarClock aria-hidden="true" /></IconButton>}
   </li>;
 }
 
@@ -3637,7 +3674,7 @@ function sidebarRemoteNavigationProject(session: MachineSessionCacheView): { rea
   return session.targetName === undefined ? undefined : { key: `legacy:${session.targetName}`, name: session.targetName };
 }
 
-function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grouped, collapsedProfileIds, locale, t, onToggleProfile, onOpen }: {
+function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grouped, collapsedProfileIds, locale, t, remoteScheduleFor, onToggleProfile, onOpen }: {
   readonly caches: readonly MachineCacheView[];
   readonly entries: readonly SidebarRemoteTaskEntry[];
   readonly presenceByProfile: Readonly<Record<string, MachinePresenceView>>;
@@ -3645,6 +3682,7 @@ function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grou
   readonly collapsedProfileIds: ReadonlySet<string>;
   readonly locale: string;
   readonly t: Translator;
+  readonly remoteScheduleFor: RemoteScheduleFor;
   readonly onToggleProfile: (profileId: string) => void;
   readonly onOpen: (profileId: string, sessionId: string) => void;
 }): JSX.Element {
@@ -3657,6 +3695,7 @@ function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grou
     presence={presenceByProfile[cache.profileId] ?? "offline"}
     locale={locale}
     t={t}
+    scheduleShortcut={remoteScheduleFor(cache, session)}
     onOpen={onOpen}
     key={`${cache.profileId}:${session.id}`}
   />)}</ul>;

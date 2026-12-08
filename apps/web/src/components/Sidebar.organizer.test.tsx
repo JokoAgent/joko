@@ -547,6 +547,31 @@ describe("Sidebar organizer display controls", () => {
     expect(onOwnerLayoutChange).toHaveBeenCalledExactlyOnceWith({ manualPinnedOrder: afterFilteredDrag.slice(0, -1) });
   });
 
+  it("opens a remote automation from its live task and retires the shortcut when disconnected", async () => {
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "remote", serverId: "remote-server", deviceId: "remote-device", origin: "https://remote.example", name: "Remote node" };
+    const task = { ...session(), id: "remote-run", automationOrigin: { kind: "scheduler" as const, scheduleId: "same-plan" } };
+    const remoteSnapshot = { ...emptySnapshot(), sessions: [task], schedules: [schedule("same-plan", [])] };
+    const cache = machineCacheFromSnapshot(remote, remoteSnapshot, Date.now());
+    const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [cache],
+      presenceByProfile: { local: "current", remote: "online" } as const };
+    const onNavigate = vi.fn();
+    const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      machineControl, onNavigate, snapshot: { ...emptySnapshot(), schedules: [schedule("same-plan", [])] }
+    });
+    const shortcut = () => rendered.container.querySelector<HTMLButtonElement>('.session-row--remote [aria-label="nav.openSchedule"]');
+    expect(shortcut()).toBeNull();
+    await rendered.rerenderMachineControl({ ...machineControl, liveProjectSources: [{ profile: { ...remote, serverId: "replacement" }, epoch: 1, snapshot: remoteSnapshot }] });
+    expect(shortcut()).toBeNull();
+    const connected = { ...machineControl, liveProjectSources: [{ profile: remote, epoch: 2, snapshot: remoteSnapshot }] };
+    await rendered.rerenderMachineControl(connected);
+    await act(async () => required(shortcut()).click());
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "schedules", scheduleId: "same-plan", profileId: remote.id, serverId: remote.serverId });
+    await rendered.rerenderMachineControl({ ...connected, presenceByProfile: { local: "current", remote: "offline" } });
+    expect(shortcut()).toBeNull();
+    expect(rendered.container.querySelector('[data-session-id="remote-run"]')).not.toBeNull();
+  });
+
   it("uses the cached Agent identity in expanded and rail lists and keeps same-named remote projects separate", async () => {
     const local = activeProfileMachineControl("local");
     const remote = { id: "remote", serverId: "remote-server", deviceId: "remote-device", origin: "https://remote.example", name: "Remote node" };
