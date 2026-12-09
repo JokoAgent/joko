@@ -2026,6 +2026,7 @@ interface FederatedSessionMessageSearchSource {
 export interface FederatedSessionMessageSearchPage extends FederatedSessionMessageSearchSource {
   readonly status: "succeeded";
   readonly matches: readonly SessionMessageSearchMatchView[];
+  readonly poolCapped?: boolean;
 }
 
 export type FederatedSessionMessageSearchOutcome = FederatedSessionMessageSearchPage
@@ -2038,6 +2039,7 @@ export interface SessionMessageSearchResultView {
   readonly vectorUsed: boolean;
   readonly vectorSkipReason?: string;
   readonly poolCapped: boolean;
+  readonly querySyntaxVersion?: number;
 }
 
 export interface SessionMessageSearchPageView extends SessionMessageSearchResultView {
@@ -6548,6 +6550,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   retry(runId: string, queueItem?: QueueItemView): Promise<void>;
   resetSession(sessionId: string): Promise<void>;
   deleteSessionMessage(sessionId: string, eventId: string, expectedGeneration?: bigint): Promise<void>;
+  getSession?(sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined>;
   renameSession(sessionId: string, name: string): Promise<void>;
   createTaskTag(originSessionId: string, name: string, color: TaskTagColorView, expectedCatalogRevision: bigint, presetId?: string): Promise<void>;
   updateTaskTag(originSessionId: string, tagId: string, expectedRevision: bigint, patch: { readonly name?: string; readonly color?: TaskTagColorView }): Promise<void>;

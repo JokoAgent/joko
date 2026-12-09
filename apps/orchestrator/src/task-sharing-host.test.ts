@@ -85,6 +85,7 @@ it("omits private Partner messages from both guest events and the shared search 
     toBinary(contract.SearchSessionMessagesRequestSchema, query), signal());
   const response = fromBinary(contract.SearchSessionMessagesResponseSchema, raw);
   expect(response.page?.totalSize).toBe(1n);
+  expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
   expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
   const around = (aroundEventId: string) => reads.read(lease, contract.TaskShareMethod.LIST_SESSION_TIMELINE,
     toBinary(contract.ListSessionTimelineRequestSchema, create(contract.ListSessionTimelineRequestSchema, { sessionId: "session", aroundEventId, limit: 1 })), signal());

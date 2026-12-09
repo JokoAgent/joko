@@ -1,6 +1,12 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { DESKTOP_CHANNELS, isDesktopSessionWindowContext, type DesktopSessionWindowContext } from "../src/channels.js";
+import {
+  DESKTOP_CHANNELS,
+  isDesktopSessionDragPreviewRequest,
+  isDesktopSessionWindowContext,
+  isDesktopSessionWindowOpenRequest,
+  type DesktopSessionWindowContext
+} from "../src/channels.js";
 import { buildTaskShareInvitation, type DesktopRemoteDesktopApi } from "@joko/contracts";
 import { compiledPreloadSource } from "./support/preload-source.js";
 import { parseDesktopCodeHostLoginScope } from "../src/desktop-code-host-login.js";
@@ -203,6 +209,7 @@ interface OpenWithApi {
 interface TaskWindowApi {
   open(owner: unknown): Promise<{ readonly opened: true }>;
   getOwner(): Promise<DesktopSessionWindowContext>;
+  beginDragPreview(request: unknown): Promise<boolean>;
   openIfDroppedOutside(gestureId: string): Promise<{ readonly opened: boolean }>;
 }
 
@@ -396,6 +403,79 @@ describe("Task window preload context and opening receipts", () => {
       await expect(bridge.openIfDroppedOutside(gestureId)).rejects.toThrow("Task window drop result is invalid");
     }
   );
+  it("forwards bounded message anchors through open and beginDragPreview and rejects malformed anchors before IPC", async () => {
+    const loaded = loadPreload(""), bridge = loaded.exposed["sessionWindows"] as TaskWindowApi;
+    const palette = {
+      surface: "#ffffff",
+      border: "#d8d8d8",
+      text: "#0d0d0d",
+      muted: "#5f5f5f",
+      accent: "#ff9800"
+    };
+    const baseDrag = {
+      gestureId,
+      ...owner,
+      label: "Search result",
+      hint: "Open in new window",
+      palette
+    };
+    for (const anchors of [
+      { messageEventId: "evt-9", messageId: "msg-9" },
+      { messageEventId: "evt-9" },
+      { messageId: "msg-9" },
+      { messageEventId: "e".repeat(256), messageId: "m".repeat(256) }
+    ]) {
+      expect(isDesktopSessionWindowOpenRequest({ ...owner, ...anchors })).toBe(true);
+      loaded.invoke.mockResolvedValueOnce({ opened: true });
+      await expect(bridge.open({ ...owner, ...anchors })).resolves.toEqual({ opened: true });
+      expect(loaded.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.sessionWindowOpen, { ...owner, ...anchors });
+
+      expect(isDesktopSessionDragPreviewRequest({ ...baseDrag, ...anchors })).toBe(true);
+      loaded.invoke.mockResolvedValueOnce(true);
+      await expect(bridge.beginDragPreview({ ...baseDrag, ...anchors })).resolves.toBe(true);
+      expect(loaded.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.sessionDragPreviewBegin, { ...baseDrag, ...anchors });
+    }
+
+    loaded.invoke.mockResolvedValueOnce({ opened: true });
+    await expect(bridge.open({ ...owner, messageEventId: undefined, messageId: "msg-only" })).resolves.toEqual({ opened: true });
+    expect(loaded.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.sessionWindowOpen, { ...owner, messageId: "msg-only" });
+
+    loaded.invoke.mockResolvedValueOnce(true);
+    await expect(bridge.beginDragPreview({ ...baseDrag, messageEventId: "evt-only", messageId: undefined })).resolves.toBe(true);
+    expect(loaded.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.sessionDragPreviewBegin, { ...baseDrag, messageEventId: "evt-only" });
+
+    loaded.invoke.mockClear();
+    for (const invalidAnchors of [
+      { messageEventId: "" },
+      { messageId: "" },
+      { messageEventId: " evt-9" },
+      { messageId: "msg-9 " },
+      { messageEventId: "evt\n9" },
+      { messageId: "msg\u00009" },
+      { messageEventId: "evt\u007f9" },
+      { messageEventId: "e".repeat(257) },
+      { messageId: "m".repeat(257) },
+      { messageEventId: null },
+      { messageId: 42 },
+      { messageEventId: "evt-9", extra: true }
+    ]) {
+      expect(isDesktopSessionWindowOpenRequest({ ...owner, ...invalidAnchors })).toBe(false);
+      await expect(bridge.open({ ...owner, ...invalidAnchors })).rejects.toThrow("Task window owner is invalid");
+      expect(isDesktopSessionDragPreviewRequest({ ...baseDrag, ...invalidAnchors })).toBe(false);
+      await expect(bridge.beginDragPreview({ ...baseDrag, ...invalidAnchors })).rejects.toThrow("Task drag preview request is invalid");
+    }
+    const partnerDragWithAnchor = {
+      gestureId,
+      label: "Partner chat",
+      hint: "Open in new window",
+      palette,
+      partnerWindow: { kind: "private", profileId: "profile-one", serverId: "server-one", conversationId: "conv-1" },
+      messageEventId: "evt-9"
+    };
+    expect(isDesktopSessionDragPreviewRequest(partnerDragWithAnchor)).toBe(false);
+    await expect(bridge.beginDragPreview(partnerDragWithAnchor)).rejects.toThrow("Task drag preview request is invalid");
+    expect(loaded.invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe("main application preload deep-link occurrence fence", () => {

@@ -224,6 +224,24 @@ describe("native task drag preview", () => {
     expect(document).toContain("Open &amp; focus");
     expect(document).not.toContain("<img src=x>");
     expect(document).toContain("default-src 'none'");
+    expect(isDesktopSessionDragPreviewRequest(request({ messageEventId: "evt-9", messageId: "msg-9" }))).toBe(true);
+    expect(isDesktopSessionDragPreviewRequest(request({ messageEventId: "" }))).toBe(false);
+    expect(isDesktopSessionDragPreviewRequest(request({ messageId: " msg-9" }))).toBe(false);
+    const anchoredEnvironment = previewEnvironment();
+    anchoredEnvironment.point = { x: -500, y: 400 };
+    const anchoredCoordinator = new SessionDragPreviewCoordinator(anchoredEnvironment);
+    const anchoredOwner = {};
+    anchoredCoordinator.begin(anchoredOwner, request({ messageEventId: "evt-9", messageId: "msg-9" }), new PreviewWindow());
+    expect(anchoredCoordinator.finishNativeRelease()).toEqual({
+      kind: "outside",
+      point: { x: -500, y: 400 },
+      profileId: "profile-one",
+      sessionId: "task-one",
+      messageEventId: "evt-9",
+      messageId: "msg-9",
+      owner: anchoredOwner,
+      gestureId: "gesture_owner_0001"
+    });
 
     expect(isDesktopSessionDragPreviewRequest({ ...safe, extra: true })).toBe(false);
     expect(isDesktopSessionDragPreviewRequest({

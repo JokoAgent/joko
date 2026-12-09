@@ -1413,6 +1413,7 @@ describe("Connect security and protocol audit", () => {
     })]);
     expect(response.page).toMatchObject({ nextPageToken: "next-message-page", totalSize: 3n });
     expect(response.revision?.value).toBe(9n);
+    expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
 
     await expect(invoke(services.session.searchSessionMessages, {
       scope: { case: undefined },
@@ -1494,6 +1495,55 @@ describe("Connect security and protocol audit", () => {
       filters: { sessionActivityFrom: { seconds: 1n, nanos: 1_000_000_000 } }
     }, context())).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(embedQuery).toHaveBeenCalledOnce();
+  });
+
+  it("skips query embeddings and reports querySyntaxVersion for explicit search syntax", async () => {
+    const embedQuery = vi.fn(async () => ({ skipReason: "should never run" }));
+    const validateSessionMessageSearch = vi.fn((input: { readonly query: string }) => ({
+      query: input.query,
+      useSemantic: false
+    }));
+    const searchSessionMessages = vi.fn((input: { readonly semanticSkipReason?: string }) => ({
+      matches: [],
+      totalSize: 0,
+      revision: 2n,
+      vectorUsed: false,
+      ...(input.semanticSkipReason === undefined ? {} : { vectorSkipReason: input.semanticSkipReason }),
+      poolCapped: false,
+      querySyntaxVersion: contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
+    }));
+    const services = createConnectServices(stubApplication({
+      connections: { authenticate: () => ({ id: "connection-explicit-search", authKeyDigest: "digest", state: "active" }) },
+      store: { validateSessionMessageSearch, searchSessionMessages },
+      messageSearch: {
+        status: () => ({
+          enabled: true,
+          vectorAvailable: true,
+          providerId: "embedding-provider",
+          providerGenerationId: "embedding-generation-1",
+          modelId: "voyage/voyage-4",
+          dimensions: 1024,
+          pendingCount: 0,
+          runningCount: 0,
+          doneCount: 1,
+          failedCount: 0
+        }),
+        embedQuery
+      }
+    }));
+
+    for (const explicitQuery of ["+ release plan", '"login error"', "“目录太大了”", '""', "+"]) {
+      const response = await invoke(services.session.searchSessionMessages, {
+        scope: { case: "owner", value: { $typeName: "joko.v1.OwnerSessionMessageSearchScope" } },
+        query: explicitQuery,
+        semanticMode: contract.SessionMessageSearchSemanticMode.HYBRID
+      }, context()) as contract.SearchSessionMessagesResponse;
+
+      expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
+      expect(response.vectorUsed).toBe(false);
+      expect(response.vectorSkipReason).toBe("Explicit query syntax uses exact keyword verification.");
+    }
+    expect(embedQuery).not.toHaveBeenCalled();
   });
 
   it("loads a stable timeline window around a durable Event ID", async () => {

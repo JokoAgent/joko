@@ -6,7 +6,8 @@ import {
   type JSX,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
-  type ReactNode
+  type ReactNode,
+  type RefObject
 } from "react";
 import {
   CirclePlus,
@@ -50,6 +51,9 @@ export interface SidebarFrameProps {
   readonly railBody: ReactNode;
   readonly className?: string;
   readonly searchLabel?: string;
+  readonly railSearchButtonRef?: RefObject<HTMLButtonElement | null>;
+  readonly railSearchExpanded?: boolean;
+  readonly railSearchHasPopup?: "dialog" | "menu";
   readonly onHome: () => void;
   readonly onNewTask: () => void;
   readonly onSearch: () => void;
@@ -230,7 +234,15 @@ export function SidebarFrame(props: SidebarFrameProps): JSX.Element {
         <IconButton label={props.t("a11y.expandNavigation")} onClick={props.onExpand}><PanelLeftOpen aria-hidden="true" /></IconButton>
         <IconButton label={props.t("a11y.closeNavigation")} onClick={props.onHide}><X aria-hidden="true" /></IconButton>
         <IconButton label={props.t("nav.newTask")} onClick={props.onNewTask}><CirclePlus aria-hidden="true" /></IconButton>
-        <IconButton label={props.searchLabel ?? props.t("nav.searchTasks")} onClick={props.onSearch}><Search aria-hidden="true" /></IconButton>
+        <IconButton
+          buttonRef={props.railSearchButtonRef}
+          data-rail-search-trigger="true"
+          aria-haspopup={props.railSearchHasPopup}
+          aria-expanded={props.railSearchExpanded}
+          tooltipOpen={props.railSearchExpanded ? false : undefined}
+          label={props.searchLabel ?? props.t("nav.searchTasks")}
+          onClick={props.onSearch}
+        ><Search aria-hidden="true" /></IconButton>
       </div>
       <div className="sidebar__rail-divider" aria-hidden="true" />
       {props.railBody}

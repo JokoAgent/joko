@@ -72,6 +72,7 @@ export function createNavigationPolicy(packagedEntryPath: string, developmentUrl
 
 /** Main-frame navigation is exact in packaged mode and same-origin in dev mode. */
 export function isAllowedMainFrameNavigation(value: string, policy: DesktopNavigationPolicy): boolean {
+  if (/[\u0000-\u001f\u007f]/u.test(value)) return false;
   try {
     const url = new URL(value);
     if (policy.developmentOrigin !== undefined) {
@@ -100,7 +101,7 @@ export function isAllowedPackagedBundleResource(value: string, policy: DesktopNa
 
 /** Maps the privileged app scheme to one immutable file inside the staged UI. */
 export function resolvePackagedAppResource(value: string, policy: DesktopNavigationPolicy): string | undefined {
-  if (policy.developmentOrigin !== undefined) return undefined;
+  if (policy.developmentOrigin !== undefined || /[\u0000-\u001f\u007f]/u.test(value)) return undefined;
   try {
     const url = new URL(value);
     if (
@@ -161,6 +162,30 @@ export function isAllowedRuntimeProcessMonitorNavigation(value: string, policy: 
   }
 }
 
+export function sessionWindowRouteHash(
+  sessionId: string,
+  anchor?: { readonly messageEventId?: string; readonly messageId?: string }
+): string {
+  if (!validSessionWindowIdentity(sessionId)) {
+    throw new TypeError("Task window session identity is invalid.");
+  }
+  const query = new URLSearchParams();
+  if (anchor?.messageEventId !== undefined) {
+    if (!validSessionWindowIdentity(anchor.messageEventId)) {
+      throw new TypeError("Task window message event identity is invalid.");
+    }
+    query.set("event", anchor.messageEventId);
+  }
+  if (anchor?.messageId !== undefined) {
+    if (!validSessionWindowIdentity(anchor.messageId)) {
+      throw new TypeError("Task window message identity is invalid.");
+    }
+    query.set("message", anchor.messageId);
+  }
+  const suffix = query.size === 0 ? "" : `?${query.toString()}`;
+  return `#/tasks/${encodeURIComponent(sessionId)}${suffix}`;
+}
+
 export function isAllowedSessionWindowNavigation(
   value: string,
   sessionId: string,
@@ -170,7 +195,7 @@ export function isAllowedSessionWindowNavigation(
   try {
     const url = new URL(value);
     return sessionWindowIdentity(url.searchParams) === sessionId
-      && url.hash === `#/tasks/${encodeURIComponent(sessionId)}`;
+      && isAllowedSessionWindowHash(url.hash, sessionId);
   } catch {
     return false;
   }
@@ -239,8 +264,22 @@ function isAllowedPackagedAppResourceHash(url: URL): boolean {
   // entries carry an identity query and remain bound to one exact route below.
   if (url.search === "") return true;
   const sessionId = sessionWindowIdentity(url.searchParams);
-  if (sessionId !== undefined) return url.hash === `#/tasks/${encodeURIComponent(sessionId)}`;
+  if (sessionId !== undefined) return isAllowedSessionWindowHash(url.hash, sessionId);
   return extensionWindowOwner(url) !== undefined;
+}
+
+function isAllowedSessionWindowHash(hash: string, sessionId: string): boolean {
+  const expectedRoute = `#/tasks/${encodeURIComponent(sessionId)}`;
+  if (hash === expectedRoute) return true;
+  if (!hash.startsWith(`${expectedRoute}?`)) return false;
+  const search = hash.slice(expectedRoute.length + 1);
+  if (search === "") return false;
+  const query = new URLSearchParams(search);
+  const keys = [...query.keys()];
+  if (keys.length === 0 || keys.length > 2 || search.split("&").length !== keys.length) return false;
+  if (!keys.every((key) => key === "event" || key === "message")) return false;
+  if (new Set(keys).size !== keys.length) return false;
+  return keys.every((key) => validSessionWindowIdentity(query.get(key)));
 }
 
 export function extensionWindowEntryUrl(base: string, owner: DesktopExtensionWindowOwner): string {

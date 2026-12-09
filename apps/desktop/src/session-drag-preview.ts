@@ -215,7 +215,14 @@ export class SessionDragPreviewCoordinator<Owner extends object> {
     if (inside) return { kind: "inside" };
     return "partnerWindow" in request
       ? { kind: "outside", point, partnerWindow: request.partnerWindow }
-      : { kind: "outside", point, profileId: request.profileId, sessionId: request.sessionId };
+      : {
+          kind: "outside",
+          point,
+          profileId: request.profileId,
+          sessionId: request.sessionId,
+          ...(request.messageEventId === undefined ? {} : { messageEventId: request.messageEventId }),
+          ...(request.messageId === undefined ? {} : { messageId: request.messageId })
+        };
   }
 
   dispose(): void {

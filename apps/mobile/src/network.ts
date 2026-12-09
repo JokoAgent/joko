@@ -61,6 +61,7 @@ import {
   TransferDirection, WorkspaceEntryListingPolicy, WorkspaceFileChangeKind, WorkspaceService,
   SubagentService, type BackgroundTask, type SubagentRun, type SubagentRunDetail, type SubagentTranscriptEntry,
   JOKO_API_VERSION, SessionMessageSearchSemanticMode, SessionMessageSearchSessionStatus,
+  CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION, enforceExplicitMessageSearchMatches, parseConversationSearchQuery,
   isPrivateLanDiscoveryHost, validateDiscoveredNode, isRemoteDesktopClipboardVersion,
   type Artifact, type BlobRef, type BlobTransferTicket, type Connection, type Device, type DeviceNameSource, type DevicePeerDescriptor,
   type DevicePeerRouteIdentity, type DiscoveredNodeRecord, type ImageThumbnail,
@@ -509,7 +510,7 @@ export interface MobileNetwork {
   listSubagentTranscript(credential: PairedCredential, sessionId: string, runId: string, childId?: string, pageToken?: string, signal?: AbortSignal): Promise<{ entries: readonly SubagentTranscriptEntry[]; nextPageToken: string; tailPageToken: string }>;
   readHistory(credential: PairedCredential, sessionId: string, before?: EventCursor, signal?: AbortSignal): Promise<{ events: Event[]; before?: EventCursor }>;
   readAround(credential: PairedCredential, sessionId: string, eventId: string, signal?: AbortSignal): Promise<Event[]>;
-  searchSessionMessages(credential: PairedCredential, query: string, status: SessionMessageSearchSessionStatus, signal?: AbortSignal): Promise<readonly SessionMessageSearchMatch[]>;
+  searchSessionMessages(credential: PairedCredential, query: string, status: SessionMessageSearchSessionStatus, signal?: AbortSignal): Promise<MobileSessionMessageSearchResult>;
   streamOwner(credential: PairedCredential, after: EventCursor, signal: AbortSignal, onReady?: () => void): AsyncIterable<Event>;
   streamTaskActivity?(credential: PairedCredential, viewedSessionIds: readonly string[], signal: AbortSignal): AsyncIterable<import('@joko/contracts').TaskActivityState>;
   listWorkspaceDirectory(credential: PairedCredential, workspaceId: string, parentPath: string, signal?: AbortSignal): Promise<WorkspaceDirectorySnapshot>;
@@ -642,13 +643,24 @@ export type MobileNativeBlobUploader = (
   signal?: AbortSignal
 ) => Promise<{ readonly status: number; readonly body?: string }>;
 
-interface SessionMessageSearchPage {
+export interface SessionMessageSearchPage {
   readonly matches: readonly SessionMessageSearchMatch[];
   readonly nextPageToken: string;
   readonly totalSize: bigint;
+  readonly poolCapped?: boolean;
+  readonly vectorUsed?: boolean;
+  readonly querySyntaxVersion?: number;
+}
+
+export interface MobileSessionMessageSearchResult {
+  readonly matches: readonly SessionMessageSearchMatch[];
+  readonly poolCapped: boolean;
+  readonly vectorUsed: boolean;
+  readonly querySyntaxVersion: number;
 }
 
 const MESSAGE_SEARCH_PAGE_SIZE = 100;
+export const MESSAGE_SEARCH_MAX_PAGES = 5;
 const WORKSPACE_PAGE_SIZE = 500;
 const SCHEDULE_PAGE_SIZE = 100;
 const SCHEDULE_HISTORY_PAGE_SIZE = 50;
@@ -834,29 +846,61 @@ export function validateScheduleHistoryPage(
 }
 
 export async function collectSessionMessageSearchPages(
-  readPage: (pageToken: string) => Promise<SessionMessageSearchPage>
-): Promise<readonly SessionMessageSearchMatch[]> {
+  readPage: (pageToken: string) => Promise<SessionMessageSearchPage>,
+  query = "",
+  maxPages = MESSAGE_SEARCH_MAX_PAGES
+): Promise<MobileSessionMessageSearchResult> {
   const matches: SessionMessageSearchMatch[] = [];
   const pageTokens = new Set<string>();
   let pageToken = "";
   let totalSize: bigint | undefined;
   let pageCount = 0n;
+  let rawCount = 0n;
+  let poolCapped = false;
+  let vectorUsed = false;
+  let querySyntaxVersion: number | undefined;
   while (true) {
     const page = await readPage(pageToken);
     pageCount += 1n;
     if (page.totalSize < 0n) throw new Error("The Joko node returned an invalid message-search result count.");
     if (totalSize === undefined) totalSize = page.totalSize;
     else if (page.totalSize !== totalSize) throw new Error("The Joko message-search result count changed while paging.");
-    matches.push(...page.matches);
+    rawCount += BigInt(page.matches.length);
+    const pageSyntaxVersion = page.querySyntaxVersion ?? 0;
+    querySyntaxVersion = querySyntaxVersion === undefined
+      ? pageSyntaxVersion
+      : Math.min(querySyntaxVersion, pageSyntaxVersion);
+    const checked = enforceExplicitMessageSearchMatches({
+      matches: page.matches,
+      poolCapped: page.poolCapped ?? false,
+      vectorUsed: page.vectorUsed ?? false,
+      querySyntaxVersion: pageSyntaxVersion
+    }, query);
+    matches.push(...checked.matches);
+    poolCapped ||= checked.poolCapped;
+    vectorUsed ||= checked.vectorUsed;
     if (!page.nextPageToken) {
-      if (BigInt(matches.length) !== totalSize) {
+      if (rawCount !== totalSize) {
         throw new Error("The Joko node returned an incomplete message-search result set.");
       }
-      return matches;
+      return {
+        matches,
+        poolCapped,
+        vectorUsed,
+        querySyntaxVersion: querySyntaxVersion ?? 0
+      };
     }
     const expectedPages = (totalSize + BigInt(MESSAGE_SEARCH_PAGE_SIZE) - 1n) / BigInt(MESSAGE_SEARCH_PAGE_SIZE);
-    if (pageCount >= expectedPages || pageTokens.has(page.nextPageToken)) {
+    if (page.matches.length === 0 || pageCount >= expectedPages || page.nextPageToken === pageToken || pageTokens.has(page.nextPageToken)) {
       throw new Error("The Joko node returned an invalid message-search page sequence.");
+    }
+    if (pageCount >= BigInt(maxPages)) {
+      return {
+        matches,
+        poolCapped: true,
+        vectorUsed,
+        querySyntaxVersion: querySyntaxVersion ?? 0
+      };
     }
     pageTokens.add(page.nextPageToken);
     pageToken = page.nextPageToken;
@@ -2960,22 +3004,36 @@ export const mobileNetwork: MobileNetwork = {
     return response.events;
   },
   async searchSessionMessages(credential, query, status, signal) {
+    const parsed = parseConversationSearchQuery(query);
+    if (parsed.explicit && parsed.terms.length === 0) {
+      return {
+        matches: [],
+        poolCapped: false,
+        vectorUsed: false,
+        querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
+      };
+    }
     const client = createClient(SessionService, credentialTransport(credential));
     return collectSessionMessageSearchPages(async (pageToken) => {
       const response = await client.searchSessionMessages({
         scope: { case: "owner", value: {} },
         query,
         page: { pageSize: MESSAGE_SEARCH_PAGE_SIZE, pageToken },
-        semanticMode: SessionMessageSearchSemanticMode.UNSPECIFIED,
+        semanticMode: parsed.explicit
+          ? SessionMessageSearchSemanticMode.KEYWORD
+          : SessionMessageSearchSemanticMode.UNSPECIFIED,
         filters: { sessionStatus: status }
       }, options(signal));
       if (!response.page) throw new Error("The Joko node did not return message-search page metadata.");
       return {
         matches: response.matches,
         nextPageToken: response.page.nextPageToken,
-        totalSize: response.page.totalSize
+        totalSize: response.page.totalSize,
+        poolCapped: response.poolCapped,
+        vectorUsed: response.vectorUsed,
+        querySyntaxVersion: response.querySyntaxVersion
       };
-    });
+    }, query);
   },
   async listWorkspaceDirectory(credential, workspaceId, parentPath, signal) {
     if (!workspaceId) throw new Error("A current Workspace is required.");

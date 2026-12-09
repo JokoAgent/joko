@@ -133,7 +133,7 @@ import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, type TaskInputRecoveryApi } from "./task-input-admission.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
-import { isSessionApplicationWindow } from "./session-window-navigation.js";
+import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import { emptySnapshot } from "./model.js";
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
@@ -385,6 +385,11 @@ export interface AppController extends OperationApi {
   openMachineSchedules(profileId: string, scheduleId?: string, serverId?: string): Promise<void>;
   readonly multiDeviceSchedules?: MultiDeviceScheduleApi;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
+  readRemoteSession?(profileId: string, sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined>;
+  renameRemoteSession?(profileId: string, sessionId: string, name: string): Promise<void>;
+  pinRemoteSession?(profileId: string, sessionId: string, pinned: boolean): Promise<void>;
+  archiveRemoteSession?(profileId: string, sessionId: string, archived: boolean): Promise<void>;
+  deleteRemoteSession?(profileId: string, sessionId: string, deleteNative?: boolean): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly setupMigration?: SetupMigrationApi;
   readonly setupSshHost?: ReviewedSetupSshHost;
@@ -611,6 +616,7 @@ export function useAppController(): AppController {
     connected: boolean;
     snapshot?: AppSnapshot;
     partners?: NativeTaskStatusLiveSource["partners"];
+    artworkByPartnerId?: Readonly<Record<string, string>>;
     failures: number;
     retryTimer?: number;
     activityTimer?: number;
@@ -846,6 +852,24 @@ export function useAppController(): AppController {
         : startupRoute.kind === "session" || startupRoute.kind === "partners" || startupRoute.kind === "tools" || startupRoute.kind === "extensionMainView" ? startupRoute.profileId : undefined;
       const bootProfileId = bootOwner !== undefined && bootOwner.sessionId === bootSessionId
         && window.location.search === startupSearch && window.jokoDesktop === desktop ? bootOwner.profileId : undefined;
+      const bootAnchorRoute: AppRoute | undefined = bootProfileId !== undefined
+        && bootOwner !== undefined
+        && startupRoute.kind === "session"
+        && startupRoute.sessionId === bootOwner.sessionId
+        && startupRoute.messageEventId === undefined
+        && startupRoute.messageId === undefined
+        && (bootOwner.messageEventId !== undefined || bootOwner.messageId !== undefined)
+        ? {
+            ...startupRoute,
+            ...(bootOwner.messageEventId !== undefined && validSessionWindowId(bootOwner.messageEventId)
+              ? { messageEventId: bootOwner.messageEventId }
+              : {}),
+            ...(bootOwner.messageId !== undefined && validSessionWindowId(bootOwner.messageId)
+              ? { messageId: bootOwner.messageId }
+              : {})
+          }
+        : undefined;
+      if (bootAnchorRoute !== undefined) routeRef.current = bootAnchorRoute;
       const partnerOwner = requestedPartner !== undefined && nativePartnerOwner !== undefined
         && requestedPartner.kind === nativePartnerOwner.kind && requestedPartner.conversationId === nativePartnerOwner.conversationId
         && requestedPartner.profileId === nativePartnerOwner.profileId && requestedPartner.serverId === nativePartnerOwner.serverId
@@ -927,6 +951,7 @@ export function useAppController(): AppController {
         systemLocale,
         effectiveLocale: resolveLocalePreference(effectivePreferences.locale, systemLocale),
         ...(partnerOwner === undefined ? {} : { partnerWindowOwner: partnerOwner }),
+        ...(bootAnchorRoute === undefined ? {} : { route: bootAnchorRoute }),
         ...(managedBootstrapError === undefined ? {} : { error: managedBootstrapError }),
         ...(automaticProfile === undefined ? {} : { activeProfile: automaticProfile, connectionState: "connecting" as const })
       }));
@@ -2842,11 +2867,23 @@ export function useAppController(): AppController {
       if (!isCurrent()) return undefined;
       const source = { profileId, serverId: profile.serverId, epoch, isCurrent };
       try {
-        const matches = await collectNavigationMessageMatches(remoteGateway, normalizedQuery, scopedOptions);
-        if (projectIds === undefined || sessionIds === undefined) return { ...source, status: "succeeded", matches };
+        const collected = await collectNavigationMessageMatches(remoteGateway, normalizedQuery, scopedOptions);
+        if (projectIds === undefined || sessionIds === undefined) {
+          return {
+            ...source,
+            status: "succeeded",
+            matches: collected.matches,
+            ...(collected.poolCapped ? { poolCapped: true } : {})
+          };
+        }
         const currentMembers = projectMembers(projectIds);
         const inScope = new Set(sessionIds);
-        return { ...source, status: "succeeded", matches: matches.filter(match => inScope.has(match.sessionId) && currentMembers.has(match.sessionId)) };
+        return {
+          ...source,
+          status: "succeeded",
+          matches: collected.matches.filter(match => inScope.has(match.sessionId) && currentMembers.has(match.sessionId)),
+          ...(collected.poolCapped ? { poolCapped: true } : {})
+        };
       } catch {
         return { ...source, status: "failed" };
       }
@@ -2855,6 +2892,167 @@ export function useAppController(): AppController {
     throwIfRemoteSearchAborted(options.signal);
     return settled.flatMap((outcome) => outcome !== undefined && outcome.isCurrent() ? [outcome] : []);
   }, [currentMachineCacheOwner, machineCacheRevoked]);
+
+  const requireRemoteMachineGateway = useCallback((profileId: string, sessionId: string) => {
+    if (!validSessionWindowId(profileId) || !validSessionWindowId(sessionId)) {
+      throw new Error("Remote task identity is invalid.");
+    }
+    const profile = profilesRef.current.find((candidate) => candidate.id === profileId);
+    const binding = remoteMachineGatewaysRef.current.get(profileId);
+    const authority = machineCacheAuthorityRef.current.get(profileId);
+    if (profile === undefined
+      || binding === undefined
+      || !binding.connected
+      || binding.gateway === undefined
+      || binding.liveEpoch === undefined
+      || binding.profileKey !== remoteMachineProfileKey(profile)
+      || !currentMachineCacheOwner(profile, authority)
+      || machineCacheRevoked(profile)
+      || machinePresenceByProfileRef.current[profileId] !== "online") {
+      throw new Error("Remote task actions are unavailable while the node is offline.");
+    }
+    const { gateway: remoteGateway, epoch, liveEpoch } = binding;
+    const isCurrent = (): boolean => remoteMachineGatewaysRef.current.get(profileId) === binding
+      && binding.epoch === epoch
+      && binding.liveEpoch === liveEpoch
+      && binding.gateway === remoteGateway
+      && binding.connected
+      && binding.profileKey === remoteMachineProfileKey(profile)
+      && currentMachineCacheOwner(profile, authority)
+      && !machineCacheRevoked(profile)
+      && machinePresenceByProfileRef.current[profileId] === "online";
+    return { profile, binding, remoteGateway, liveEpoch, isCurrent };
+  }, [currentMachineCacheOwner, machineCacheRevoked]);
+
+  const syncRemoteMachineSessionState = useCallback((
+    profile: ConnectionProfile,
+    binding: NonNullable<ReturnType<typeof remoteMachineGatewaysRef.current.get>>,
+    liveEpoch: number,
+    sessionId: string,
+    change: { readonly kind: "delete" } | { readonly kind: "patch"; readonly patch: Partial<Pick<SessionView, "name" | "pinned" | "archived">> }
+  ): void => {
+    if (binding.snapshot !== undefined) {
+      if (change.kind === "delete") {
+        if (binding.snapshot.sessions.some((session) => session.id === sessionId)) {
+          binding.snapshot = {
+            ...binding.snapshot,
+            sessions: binding.snapshot.sessions.filter((session) => session.id !== sessionId)
+          };
+        }
+      } else if (binding.snapshot.sessions.some((session) => session.id === sessionId)) {
+        binding.snapshot = {
+          ...binding.snapshot,
+          sessions: binding.snapshot.sessions.map((session) =>
+            session.id === sessionId ? { ...session, ...change.patch } : session
+          )
+        };
+      }
+    }
+    let updatedCache: MachineCacheView | undefined;
+    setState((value) => {
+      const nextCaches = value.machineCaches.map((cache) => {
+        if (cache.profileId !== profile.id || cache.serverId !== profile.serverId) return cache;
+        if (!cache.sessions.some((session) => session.id === sessionId)) return cache;
+        const nextSessions = change.kind === "delete"
+          ? cache.sessions.filter((session) => session.id !== sessionId)
+          : cache.sessions.map((session) => session.id === sessionId
+            ? {
+                ...session,
+                ...(change.patch.name === undefined ? {} : { name: change.patch.name }),
+                ...(change.patch.pinned === undefined ? {} : { pinned: change.patch.pinned }),
+                ...(change.patch.archived === undefined ? {} : { archived: change.patch.archived })
+              }
+            : session);
+        updatedCache = { ...cache, sessions: nextSessions };
+        return updatedCache;
+      });
+      return {
+        ...value,
+        machineCaches: nextCaches,
+        ...(binding.connected && binding.snapshot !== undefined ? {
+          remoteMachineSnapshots: {
+            ...(value.remoteMachineSnapshots ?? {}),
+            [profile.id]: { profile, epoch: liveEpoch, snapshot: binding.snapshot }
+          },
+          nativeTaskStatusLiveSources: [
+            ...(value.nativeTaskStatusLiveSources ?? []).filter((source) => source.profile.id !== profile.id),
+            {
+              profile,
+              epoch: liveEpoch,
+              snapshot: binding.snapshot,
+              partners: binding.partners ?? [],
+              artworkByPartnerId: binding.artworkByPartnerId ?? {}
+            }
+          ]
+        } : {})
+      };
+    });
+    if (updatedCache !== undefined) {
+      void localRef.current?.saveMachineCache(updatedCache).catch(() => undefined);
+    }
+  }, []);
+
+  const readRemoteSession = useCallback(async (
+    profileId: string,
+    sessionId: string,
+    signal?: AbortSignal
+  ): Promise<SessionView | undefined> => {
+    throwIfRemoteSearchAborted(signal);
+    const { binding, remoteGateway, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
+    if (remoteGateway.getSession !== undefined) {
+      const session = await remoteGateway.getSession(sessionId, signal);
+      throwIfRemoteSearchAborted(signal);
+      if (!isCurrent()) return undefined;
+      return session;
+    }
+    return binding.snapshot?.sessions.find((session) => session.id === sessionId && !session.hidden);
+  }, [requireRemoteMachineGateway]);
+
+  const renameRemoteSession = useCallback(async (
+    profileId: string,
+    sessionId: string,
+    name: string
+  ): Promise<void> => {
+    const trimmed = name.trim();
+    if (trimmed === "") return;
+    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
+    await remoteGateway.renameSession(sessionId, trimmed);
+    if (!isCurrent()) return;
+    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "patch", patch: { name: trimmed } });
+  }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
+
+  const pinRemoteSession = useCallback(async (
+    profileId: string,
+    sessionId: string,
+    pinned: boolean
+  ): Promise<void> => {
+    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
+    await remoteGateway.pinSession(sessionId, pinned);
+    if (!isCurrent()) return;
+    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "patch", patch: { pinned } });
+  }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
+
+  const archiveRemoteSession = useCallback(async (
+    profileId: string,
+    sessionId: string,
+    archived: boolean
+  ): Promise<void> => {
+    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
+    await remoteGateway.archiveSession(sessionId, archived);
+    if (!isCurrent()) return;
+    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "patch", patch: { archived } });
+  }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
+
+  const deleteRemoteSession = useCallback(async (
+    profileId: string,
+    sessionId: string,
+    deleteNative = false
+  ): Promise<void> => {
+    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
+    await remoteGateway.deleteSession(sessionId, deleteNative);
+    if (!isCurrent()) return;
+    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "delete" });
+  }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
 
   useEffect(() => {
     if (!state.ready || state.profiles.length === 0) return;
@@ -4869,6 +5067,11 @@ export function useAppController(): AppController {
     openMachineSchedules,
     multiDeviceSchedules,
     openMachineSession,
+    readRemoteSession,
+    renameRemoteSession,
+    pinRemoteSession,
+    archiveRemoteSession,
+    deleteRemoteSession,
     taskCopy,
     setupMigration,
     setupSshHost: setupSshSelection !== undefined && state.connectionState === "connected" && state.activeProfile !== undefined
@@ -5748,7 +5951,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

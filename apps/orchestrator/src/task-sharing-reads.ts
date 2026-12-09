@@ -118,7 +118,8 @@ export class TaskSharingReads {
           eventId: match.eventId, timelineItemId: match.timelineItemId, role: match.role === "user" ? contract.SessionMessageSearchRole.USER : contract.SessionMessageSearchRole.ASSISTANT,
           kind: contract.SessionMessageSearchKind.TEXT_MESSAGE, snippet: match.snippet, createdAt: toProtoTimestamp(match.createdAt), score: match.score })),
           page: { nextPageToken: result.nextPageToken ?? "", totalSize: BigInt(result.totalSize) }, revision: toProtoRevision(result.revision),
-          vectorUsed: result.vectorUsed, vectorSkipReason: result.vectorSkipReason ?? "", poolCapped: result.poolCapped }; break;
+          vectorUsed: result.vectorUsed, vectorSkipReason: result.vectorSkipReason ?? "", poolCapped: result.poolCapped,
+          querySyntaxVersion: result.querySyntaxVersion ?? contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION }; break;
       }
       case contract.TaskShareMethod.LIST_RUNS: {
         exactSession(); output = paged(store.listRuns({ sessionId }).filter(row => isSharedRunVisible(store, sessionId, row.descriptor.id))

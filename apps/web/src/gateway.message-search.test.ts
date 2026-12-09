@@ -408,6 +408,56 @@ describe("durable message-history search", () => {
     expect(requests).toBe(2);
     gateway.disconnect();
   });
+
+  it("enforces explicit query syntax client-side for legacy < v1 responses and marks poolCapped at max pages", async () => {
+    let legacyCalls = 0;
+    const legacyTransport = transportFor(async (method) => {
+      if (method.localName !== "searchSessionMessages") throw new Error("Unexpected method: " + method.localName);
+      legacyCalls += 1;
+      return create(SearchSessionMessagesResponseSchema, {
+        matches: [
+          {
+            ...searchMatch("session-a", "hit-1", 10),
+            snippet: "alpha and beta together"
+          },
+          {
+            ...searchMatch("session-b", "miss-1", 20),
+            snippet: "alpha without the second term"
+          }
+        ],
+        page: { nextPageToken: "", totalSize: 2n },
+        revision: { value: 5n },
+        querySyntaxVersion: 0
+      });
+    });
+    const legacyGateway = createOrchestratorGateway(profile(), "secret", {}, () => legacyTransport);
+    await legacyGateway.connect();
+
+    const legacyCollected = await legacyGateway.searchAllSessionMessages("+ alpha beta");
+    expect(legacyCalls).toBe(1);
+    expect(legacyCollected.poolCapped).toBe(true);
+    expect(legacyCollected.matches.map((match) => match.sessionId)).toEqual(["session-a"]);
+    legacyGateway.disconnect();
+
+    let cappedCalls = 0;
+    const cappedTransport = transportFor(async (method) => {
+      if (method.localName !== "searchSessionMessages") throw new Error("Unexpected method: " + method.localName);
+      cappedCalls += 1;
+      return create(SearchSessionMessagesResponseSchema, {
+        matches: [searchMatch("session-a", `hit-${cappedCalls}`, 1)],
+        page: { nextPageToken: `token-${cappedCalls}`, totalSize: 20_000n },
+        revision: { value: 6n },
+        querySyntaxVersion: 1
+      });
+    });
+    const cappedGateway = createOrchestratorGateway(profile(), "secret", {}, () => cappedTransport);
+    await cappedGateway.connect();
+    const cappedCollected = await cappedGateway.searchAllSessionMessages("needle");
+    expect(cappedCalls).toBe(10_000);
+    expect(cappedCollected.poolCapped).toBe(true);
+    expect(cappedCollected.matches).toHaveLength(10_000);
+    cappedGateway.disconnect();
+  });
 });
 
 function transportFor(handle: (method: any, input: any, signal?: AbortSignal) => Promise<unknown>): Transport {

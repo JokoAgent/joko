@@ -2193,6 +2193,267 @@ describe("OperationalStore visible message search", () => {
       .toEqual([expect.objectContaining({ eventId: "reset-new-message" })]);
   });
 
+  it("enforces single-message explicit conjunctions without fusing across messages, titles, or hidden blocks", () => {
+    const fixture = createFixture();
+    const sessionA = fixture.store.getSession("session-a");
+    fixture.store.updateSession("session-a", { title: "登录" }, sessionA.revision);
+    appendMessage(fixture.store, "title-plus-body", "session-a", 10, visible("缓存"));
+    appendMessage(fixture.store, "split-1", "session-b", 20, visible("登录失败"));
+    appendMessage(fixture.store, "split-2", "session-b", 30, visible("缓存"));
+    appendMessage(fixture.store, "hidden-block-fusion", "session-b", 40, {
+      type: "message_complete",
+      role: "assistant",
+      blocks: [
+        { kind: "text", text: "登录" },
+        { kind: "thinking", text: "缓存", redacted: false },
+        { kind: "tool_call", callId: "call-cache", name: "bash", input: "缓存" },
+        { kind: "tool_result", callId: "call-cache", output: "缓存", isError: false }
+      ]
+    });
+    appendMessage(fixture.store, "same-message", "session-c", 50, visible("登录后清除缓存"));
+
+    const all = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "登录 + 缓存"
+    });
+    expect(all.querySyntaxVersion).toBe(1);
+    expect(all.vectorUsed).toBe(false);
+    expect(all.poolCapped).toBe(false);
+    expect(all.matches.map((match) => match.eventId)).toEqual(["same-message"]);
+
+    const scopedOther = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "+ 登录 缓存",
+      filters: { sessionIds: ["session-a", "session-b"] }
+    });
+    expect(scopedOther.matches).toEqual([]);
+    expect(scopedOther.querySyntaxVersion).toBe(1);
+  });
+
+  it("verifies exact contiguous phrases for ASCII and CJK curly or straight quotes", () => {
+    const fixture = createFixture();
+    appendMessage(fixture.store, "phrase-hit", "session-a", 10, visible("User hit a Login Error during startup"));
+    appendMessage(fixture.store, "phrase-newline", "session-a", 20, visible("login\nerror across newline"));
+    appendMessage(fixture.store, "phrase-separated", "session-b", 30, visible("User saw login, then later an error"));
+    appendMessage(fixture.store, "cjk-hit", "session-c", 40, visible("这里的构建目录太大了，清理一下旧缓存再继续。"));
+    appendMessage(fixture.store, "cjk-gapped", "session-b", 50, visible("这里的构建目录太大了，先检查再清下旧缓存。"));
+
+    const asciiPhrase = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '"login error"'
+    });
+    expect(asciiPhrase.querySyntaxVersion).toBe(1);
+    expect(asciiPhrase.matches.map((match) => match.eventId)).toEqual(["phrase-newline", "phrase-hit"]);
+
+    for (const query of ['"目录太大了，清理一下"', "“目录太大了，清理一下”"]) {
+      const cjkPhrase = fixture.store.searchSessionMessages({
+        scope: { owner: true },
+        query
+      });
+      expect(cjkPhrase.querySyntaxVersion).toBe(1);
+      expect(cjkPhrase.matches.map((match) => match.eventId)).toEqual(["cjk-hit"]);
+    }
+
+    expect(fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "+ 目录太大 清理一下"
+    }).matches.map((match) => match.eventId)).toEqual(["cjk-hit"]);
+
+    expect(fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "+ 目录太大 清下"
+    }).matches.map((match) => match.eventId)).toEqual(["cjk-gapped"]);
+  });
+
+  it("preserves unindexed emoji, punctuation, and short-CJK alternatives in explicit OR and AND queries", () => {
+    const fixture = createFixture();
+    appendMessage(fixture.store, "emoji-only", "session-a", 10, visible("🔥 build failed"));
+    appendMessage(fixture.store, "punct-only", "session-b", 20, visible("!!!"));
+    appendMessage(fixture.store, "short-cjk-only", "session-b", 30, visible("登录"));
+    appendMessage(fixture.store, "indexed-only", "session-c", 40, visible("cache"));
+    appendMessage(fixture.store, "emoji-and-cache", "session-c", 50, visible("🔥 cache"));
+    appendMessage(fixture.store, "emoji-and-cjk", "session-a", 60, visible("🔥 登录"));
+
+    const emojiOrCache = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '"🔥" cache'
+    });
+    expect(emojiOrCache.matches.map((match) => match.eventId).sort()).toEqual([
+      "emoji-and-cache",
+      "emoji-and-cjk",
+      "emoji-only",
+      "indexed-only"
+    ]);
+
+    const punctOrCache = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '"!!!" cache'
+    });
+    expect(punctOrCache.matches.map((match) => match.eventId).sort()).toEqual([
+      "emoji-and-cache",
+      "indexed-only",
+      "punct-only"
+    ]);
+
+    const shortCjkOrCache = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '"登录" cache'
+    });
+    expect(shortCjkOrCache.matches.map((match) => match.eventId).sort()).toEqual([
+      "emoji-and-cache",
+      "emoji-and-cjk",
+      "indexed-only",
+      "short-cjk-only"
+    ]);
+
+    expect(fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '+ "🔥" cache'
+    }).matches.map((match) => match.eventId)).toEqual(["emoji-and-cache"]);
+
+    expect(fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '+ "🔥" "登录"'
+    }).matches.map((match) => match.eventId)).toEqual(["emoji-and-cjk"]);
+  });
+
+  it("centers explicit phrase snippets on the matched phrase and handles empty explicit or unclosed-quote queries", () => {
+    const fixture = createFixture();
+    appendMessage(
+      fixture.store,
+      "long-phrase-message",
+      "session-a",
+      10,
+      visible(`login ok. ${"filler ".repeat(120)}login error here`)
+    );
+    appendMessage(fixture.store, "hello-message", "session-b", 20, visible("Hello release plan"));
+    appendMessage(fixture.store, "quiet-message", "session-c", 30, visible("quiet milestone witness"));
+
+    const centered = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: '"login error"'
+    });
+    expect(centered.querySyntaxVersion).toBe(1);
+    expect(centered.matches).toHaveLength(1);
+    expect(centered.matches[0]?.snippet).toMatch(/^…/u);
+    expect(centered.matches[0]?.snippet).toContain("login error here");
+    expect(centered.matches[0]?.snippet).not.toContain("login ok.");
+
+    for (const emptyExplicit of ['""', "“”", "+", '+ ""']) {
+      expect(fixture.store.validateSessionMessageSearch({
+        scope: { owner: true },
+        query: emptyExplicit,
+        semanticRequested: true
+      })).toEqual({ query: emptyExplicit, useSemantic: false });
+      expect(fixture.store.searchSessionMessages({
+        scope: { owner: true },
+        query: emptyExplicit
+      })).toMatchObject({
+        matches: [],
+        totalSize: 0,
+        poolCapped: false,
+        vectorUsed: false,
+        querySyntaxVersion: 1
+      });
+    }
+
+    const unclosed = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: 'Hello" OR *'
+    });
+    expect(unclosed.querySyntaxVersion).toBe(1);
+    expect(unclosed.matches.map((match) => match.eventId)).toContain("hello-message");
+    expect(unclosed.matches.map((match) => match.eventId)).not.toContain("quiet-message");
+  });
+
+  it("caps explicit candidate pools past 1000 messages, preserves fairness/pagination, and disables semantic vectors", () => {
+    const fixture = createFixture();
+    fixture.store.setMessageEmbeddingEnabled(true);
+    fixture.store.bindMessageEmbeddingProvider("embedding-backend", "embedding-provider", EMBEDDING_GENERATION_ID);
+    appendMessage(fixture.store, "semantic-seed", "session-c", 5, visible("wide marker in session c"));
+    const [job] = fixture.store.claimMessageEmbeddingJobs(1, 6);
+    expect(job).toBeDefined();
+    fixture.store.completeMessageEmbeddingJob(
+      job!.eventCursor,
+      job!.claimToken,
+      "embedding-provider",
+      EMBEDDING_GENERATION_ID,
+      "voyage/voyage-4",
+      embedding(0),
+      7
+    );
+
+    expect(fixture.store.validateSessionMessageSearch({
+      scope: { owner: true },
+      query: "+ wide marker",
+      semanticRequested: true,
+      retrievalProviderId: "embedding-provider",
+      retrievalProviderGenerationId: EMBEDDING_GENERATION_ID,
+      retrievalModelId: "voyage/voyage-4"
+    })).toEqual({ query: "+ wide marker", useSemantic: false });
+
+    fixture.store.transaction((store) => {
+      for (let index = 0; index < 1_000; index += 1) {
+        const sessionId = index === 999 ? "session-b" : "session-a";
+        store.appendEvent({
+          id: `wide-${index}`,
+          backendId: "pi",
+          targetId: "target-a",
+          sessionId,
+          generation: 0,
+          emittedAt: 10 + index,
+          traceId: `message-search:wide-${index}`,
+          payload: visible(`wide marker ${index}`)
+        });
+      }
+    });
+
+    const firstPage = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "+ wide marker",
+      limit: 2,
+      semantic: {
+        providerId: "embedding-provider",
+        providerGenerationId: EMBEDDING_GENERATION_ID,
+        modelId: "voyage/voyage-4",
+        queryEmbedding: embedding(0)
+      }
+    });
+    expect(firstPage.poolCapped).toBe(true);
+    expect(firstPage.vectorUsed).toBe(false);
+    expect(firstPage.vectorSkipReason).toBe("Explicit query syntax uses exact keyword verification.");
+    expect(firstPage.querySyntaxVersion).toBe(1);
+    expect(firstPage.totalSize).toBe(1_000);
+    // Round-robin session fairness puts the top hit from session-b and session-a ahead of session-a's second hit.
+    expect(firstPage.matches.map((match) => match.eventId)).toEqual(["wide-999", "wide-998"]);
+    expect(firstPage.nextPageToken).toBeDefined();
+
+    expect(fixture.store.validateSessionMessageSearch({
+      scope: { owner: true },
+      query: "+ wide marker",
+      limit: 2,
+      semanticRequested: true,
+      retrievalProviderId: "embedding-provider",
+      retrievalProviderGenerationId: EMBEDDING_GENERATION_ID,
+      retrievalModelId: "voyage/voyage-4",
+      pageToken: firstPage.nextPageToken
+    })).toEqual({ query: "+ wide marker", useSemantic: false });
+
+    const secondPage = fixture.store.searchSessionMessages({
+      scope: { owner: true },
+      query: "+ wide marker",
+      limit: 2,
+      retrievalProviderId: "embedding-provider",
+      retrievalProviderGenerationId: EMBEDDING_GENERATION_ID,
+      retrievalModelId: "voyage/voyage-4",
+      pageToken: firstPage.nextPageToken
+    });
+    expect(secondPage.poolCapped).toBe(true);
+    expect(secondPage.vectorUsed).toBe(false);
+    expect(secondPage.querySyntaxVersion).toBe(1);
+    expect(secondPage.matches.map((match) => match.eventId)).toEqual(["wide-997", "wide-996"]);
+  });
+
 });
 
 function searchQuestion(id: string): Extract<InteractionPayload, { kind: "question" }> {

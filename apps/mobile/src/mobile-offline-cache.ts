@@ -4,6 +4,8 @@ import {
   DeviceKind,
   JOKO_API_VERSION,
   SnapshotSchema,
+  matchExplicitConversationSearchText,
+  parseConversationSearchQuery,
   type Snapshot
 } from "@joko/contracts";
 import type { MobileConnectionProfile } from "./connection-storage";
@@ -193,6 +195,8 @@ export class MobileOfflineCache {
     const profileId = profile.profileId;
     const epoch = this.#epoch(profileId);
     const normalize = (text: string) => text.trim().replace(/\s+/gu, " ").toLocaleLowerCase();
+    const parsed = parseConversationSearchQuery(query);
+    if (parsed.explicit && parsed.terms.length === 0) return Promise.resolve([]);
     const needle = normalize(query);
     if (!needle) return Promise.resolve([]);
     const visible = new Map(owner.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && !session.automationOrigin
@@ -229,7 +233,13 @@ export class MobileOfflineCache {
             || source.activeNativeEntryId !== session.activeNativeEntryId) continue;
           const preview = timelineRows(detail.timeline).findLast(row => row.completed && !row.internalInput && !row.partnerPrivateOrigin
             && (row.kind === "user" || row.kind === "assistant") && !!row.text.trim())?.text;
-          if (preview && normalize(preview).includes(needle)) matches.push(entry.sessionId);
+          if (preview) {
+            const normalizedPreview = normalize(preview);
+            const matched = parsed.explicit
+              ? matchExplicitConversationSearchText(normalizedPreview, parsed) !== null
+              : normalizedPreview.includes(needle);
+            if (matched) matches.push(entry.sessionId);
+          }
         } catch { signal.throwIfAborted(); }
       }
       return matches.filter(current);

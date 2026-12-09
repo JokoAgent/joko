@@ -1657,6 +1657,7 @@ export interface SessionMessageSearchPage {
   readonly vectorUsed: boolean;
   readonly vectorSkipReason?: string;
   readonly poolCapped: boolean;
+  readonly querySyntaxVersion?: number;
 }
 
 export interface MessageEmbeddingJob {

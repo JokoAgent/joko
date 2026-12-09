@@ -434,6 +434,11 @@ export interface DesktopSessionWindowOwner {
   readonly sessionId: string;
 }
 
+export interface DesktopSessionWindowOpenRequest extends DesktopSessionWindowOwner {
+  readonly messageEventId?: string;
+  readonly messageId?: string;
+}
+
 export interface DesktopSessionWindowContext extends DesktopSessionWindowOwner {
   readonly draftSlot: number;
 }
@@ -457,6 +462,14 @@ export function isDesktopSessionWindowOwner(value: unknown): value is DesktopSes
   return plainRecordWithKeys(value, ["profileId", "sessionId"])
     && boundedDragText(value.profileId, 256)
     && boundedDragText(value.sessionId, 256);
+}
+
+export function isDesktopSessionWindowOpenRequest(value: unknown): value is DesktopSessionWindowOpenRequest {
+  return plainRecordWithAllowedKeys(value, ["profileId", "sessionId"], ["messageEventId", "messageId"])
+    && boundedDragText(value.profileId, 256)
+    && boundedDragText(value.sessionId, 256)
+    && (value.messageEventId === undefined || boundedDragText(value.messageEventId, 256))
+    && (value.messageId === undefined || boundedDragText(value.messageId, 256));
 }
 
 export function isDesktopSessionWindowContext(value: unknown): value is DesktopSessionWindowContext {
@@ -548,7 +561,7 @@ export interface DesktopSessionDragPreviewPalette {
 }
 
 export type DesktopConversationDragTarget =
-  | DesktopSessionWindowOwner
+  | DesktopSessionWindowOpenRequest
   | { readonly partnerWindow: DesktopPartnerWindowOwner };
 
 export type DesktopSessionDragPreviewRequest = DesktopConversationDragTarget & {
@@ -573,9 +586,18 @@ export function isDesktopSessionDragPreviewRequest(value: unknown): value is Des
   if (value === null || typeof value !== "object") return false;
   const baseKeys = ["gestureId", "label", "hint", "palette"];
   const hasPartner = Object.hasOwn(value, "partnerWindow");
-  if (!plainRecordWithKeys(value, hasPartner ? [...baseKeys, "partnerWindow"] : [...baseKeys, "profileId", "sessionId"])) return false;
-  if (hasPartner ? !isDesktopPartnerWindowOwner(value.partnerWindow)
-    : !isDesktopSessionWindowOwner({ profileId: value.profileId, sessionId: value.sessionId })) return false;
+  if (hasPartner) {
+    if (!plainRecordWithKeys(value, [...baseKeys, "partnerWindow"])
+      || !isDesktopPartnerWindowOwner(value.partnerWindow)) return false;
+  } else if (
+    !plainRecordWithAllowedKeys(value, [...baseKeys, "profileId", "sessionId"], ["messageEventId", "messageId"])
+    || !boundedDragText(value.profileId, 256)
+    || !boundedDragText(value.sessionId, 256)
+    || (value.messageEventId !== undefined && !boundedDragText(value.messageEventId, 256))
+    || (value.messageId !== undefined && !boundedDragText(value.messageId, 256))
+  ) {
+    return false;
+  }
   if (!isDesktopSessionDragGestureId(value.gestureId) ||
     !boundedDragText(value.label, 160) || !boundedDragText(value.hint, 160) ||
     !plainRecordWithKeys(value.palette, ["surface", "border", "text", "muted", "accent"])) return false;
@@ -592,6 +614,18 @@ function plainRecordWithKeys(value: unknown, keys: readonly string[]): value is 
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const actual = Object.keys(value);
   return actual.length === keys.length && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function plainRecordWithAllowedKeys(
+  value: unknown,
+  requiredKeys: readonly string[],
+  optionalKeys: readonly string[]
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const allowed = new Set([...requiredKeys, ...optionalKeys]);
+  const actual = Object.keys(value);
+  return requiredKeys.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+    && actual.every((key) => allowed.has(key));
 }
 
 export function isDesktopApplicationMenuCommand(value: unknown): value is DesktopApplicationMenuCommand {

@@ -70,6 +70,7 @@ import {
   type DesktopRuntimeProcessMonitorOwner,
   type DesktopSaveFileRequest,
   type DesktopSessionDragPreviewRequest,
+  type DesktopSessionWindowOpenRequest,
   type DesktopSessionWindowOwner,
   type DesktopConversationDragTarget,
   type DesktopPartnerWindowOwner,
@@ -87,7 +88,7 @@ import {
   isDesktopProjectDirectoryRequest,
   isDesktopSessionDragGestureId,
   isDesktopSessionDragPreviewRequest,
-  isDesktopSessionWindowOwner,
+  isDesktopSessionWindowOpenRequest,
   isDesktopPartnerWindowOwner,
   isInspectorWindowOpenRequest,
   isDesktopLocale,
@@ -537,6 +538,7 @@ import {
   isAllowedSessionWindowNavigation,
   isAllowedSessionWindowMetadata,
   partnerWindowEntryUrl,
+  sessionWindowRouteHash,
   isSafeExternalUrl,
   isSecureStorageBackend,
   isTrustedIpcSenderIdentity,
@@ -4992,7 +4994,12 @@ function waitForPackagedSmokeSecondInstanceIntent(): Promise<DesktopInboundOpenI
 }
 
 type DesktopUiWindowIdentity =
-  | { readonly kind: "session"; readonly id: string }
+  | {
+      readonly kind: "session";
+      readonly id: string;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }
   | { readonly kind: "partner"; readonly owner: DesktopPartnerWindowOwner }
   | { readonly kind: "extension"; readonly id: string; readonly profileId: string; readonly serverId: string };
 
@@ -5008,7 +5015,7 @@ async function loadUi(window: BrowserWindow, identity?: DesktopUiWindowIdentity)
     if (identity.kind === "session") {
       url.searchParams.set("sessionWindow", "1");
       url.searchParams.set("bootSession", identity.id);
-      url.hash = `#/tasks/${encodeURIComponent(identity.id)}`;
+      url.hash = sessionWindowRouteHash(identity.id, identity);
     }
     return url.href;
   };
@@ -5812,17 +5819,22 @@ function registerNativeSessionDragResultOwnerCleanup(owner: BrowserWindow): () =
 }
 
 async function openSessionApplicationWindow(
-  owner: DesktopSessionWindowOwner,
+  request: DesktopSessionWindowOpenRequest,
   source: BrowserWindow,
   dropPoint?: DesktopPoint
 ): Promise<{ readonly opened: true }> {
-  if (!isDesktopSessionWindowOwner(owner)) throw new TypeError("Task window owner is invalid.");
-  return openConversationApplicationWindow(owner, source, dropPoint);
+  if (!isDesktopSessionWindowOpenRequest(request)) throw new TypeError("Task window owner is invalid.");
+  return openConversationApplicationWindow(request, source, dropPoint);
 }
 
 function openDroppedConversation(target: DesktopConversationDragTarget, source: BrowserWindow, point: DesktopPoint) {
   return "partnerWindow" in target ? openConversationApplicationWindow(target, source, point)
-    : openSessionApplicationWindow({ profileId: target.profileId, sessionId: target.sessionId }, source, point);
+    : openSessionApplicationWindow({
+        profileId: target.profileId,
+        sessionId: target.sessionId,
+        ...(target.messageEventId === undefined ? {} : { messageEventId: target.messageEventId }),
+        ...(target.messageId === undefined ? {} : { messageId: target.messageId })
+      }, source, point);
 }
 
 async function openConversationApplicationWindow(
@@ -5848,7 +5860,12 @@ async function openConversationApplicationWindow(
   }
   const identity: DesktopUiWindowIdentity = "partnerWindow" in target
     ? { kind: "partner", owner: target.partnerWindow }
-    : { kind: "session", id: target.sessionId };
+    : {
+        kind: "session",
+        id: target.sessionId,
+        ...(target.messageEventId === undefined ? {} : { messageEventId: target.messageEventId }),
+        ...(target.messageId === undefined ? {} : { messageId: target.messageId })
+      };
   const allowsNavigation = (url: string): boolean => identity.kind === "partner"
     ? isAllowedPartnerWindowNavigation(url, identity.owner, navigationPolicy)
     : isAllowedSessionWindowNavigation(url, identity.id, navigationPolicy);
@@ -5934,7 +5951,7 @@ async function openConversationApplicationWindow(
     if (dropWorkArea !== undefined) window.on("resize", containDroppedWindow);
     if ("partnerWindow" in target) partnerWindows.set(windowContents, { window, owner: Object.freeze({ ...target.partnerWindow }) });
     else {
-      sessionWindows.register(window, target);
+      sessionWindows.register(window, { profileId: target.profileId, sessionId: target.sessionId });
       windowContents.on("did-navigate", (_event, url) => {
         if (isAllowedSessionWindowNavigation(url, target.sessionId, navigationPolicy)) sessionMetadataFrames.set(windowContents, windowContents.mainFrame);
       });
@@ -9274,18 +9291,23 @@ function registerIpc(): void {
   });
   ipcMain.handle(DESKTOP_CHANNELS.sessionWindowOpen, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
-    if (parameters.length !== 1 || !isDesktopSessionWindowOwner(parameters[0])) {
+    if (parameters.length !== 1 || !isDesktopSessionWindowOpenRequest(parameters[0])) {
       throw new TypeError("Task window open requires one bounded owner identity.");
     }
+    const request = parameters[0];
+    const requestedOwner: DesktopSessionWindowOwner = {
+      profileId: request.profileId,
+      sessionId: request.sessionId
+    };
     const senderOwner = sessionWindows.ownerForContents(event.sender);
     const partnerOwner = partnerWindows.get(event.sender)?.owner;
-    if (!sessionWindowOwnerMayRequest(senderOwner, parameters[0])
-      || (partnerOwner !== undefined && partnerOwner.profileId !== parameters[0].profileId)) {
+    if (!sessionWindowOwnerMayRequest(senderOwner, requestedOwner)
+      || (partnerOwner !== undefined && partnerOwner.profileId !== requestedOwner.profileId)) {
       throw new Error("Task windows cannot cross their bound profile.");
     }
     const source = trustedApplicationWindowForContents(event.sender);
     if (source === undefined) throw new Error("Task window open requires its exact application window.");
-    return openSessionApplicationWindow(parameters[0], source);
+    return openSessionApplicationWindow(request, source);
   });
   ipcMain.handle(DESKTOP_CHANNELS.sessionWindowGetOwner, (event, ...parameters: unknown[]) => {
     assertTrustedWindowMetadataSender(event);
@@ -9444,10 +9466,16 @@ function registerIpc(): void {
     const request = parameters[0];
     const senderOwner = sessionWindows.ownerForContents(event.sender);
     const partnerOwner = partnerWindows.get(event.sender)?.owner;
-    const requestedProfile = "partnerWindow" in request ? request.partnerWindow.profileId : request.profileId;
-    if ((senderOwner !== undefined && requestedProfile !== senderOwner.profileId)
-      || (partnerOwner !== undefined && (requestedProfile !== partnerOwner.profileId
-        || ("partnerWindow" in request && request.partnerWindow.serverId !== partnerOwner.serverId)))) {
+    if ("partnerWindow" in request) {
+      if ((senderOwner !== undefined && request.partnerWindow.profileId !== senderOwner.profileId)
+        || (partnerOwner !== undefined && (request.partnerWindow.profileId !== partnerOwner.profileId
+          || request.partnerWindow.serverId !== partnerOwner.serverId))) {
+        throw new Error("Conversation drag preview cannot cross its bound profile.");
+      }
+    } else if (
+      !sessionWindowOwnerMayRequest(senderOwner, { profileId: request.profileId, sessionId: request.sessionId })
+      || (partnerOwner !== undefined && request.profileId !== partnerOwner.profileId)
+    ) {
       throw new Error("Conversation drag preview cannot cross its bound profile.");
     }
     const preview = createNativeSessionDragPreview(source, request);

@@ -79,6 +79,7 @@ import {
   CloneProjectScheduleToUserMutationSchema, PromoteScheduleToProjectMutationSchema,
   ReconcileProjectAutomationsMutationSchema, RemoveProjectScheduleMutationSchema,
   AttemptState, ReviewAttachmentInputSchema, ReviewAttachmentKind, ReviewRunState, RunState, SendInputMutationSchema, SessionMessageSearchSessionStatus,
+  parseConversationSearchQuery,
   SessionAttentionAcknowledgementIntent, SessionAttentionKind, SessionState, SetQueueInteractionLockMutationSchema, SetQueueItemEditLockMutationSchema, SetScheduleEnabledMutationSchema, SetSessionModelMutationSchema,
   SetSessionPermissionMutationSchema, SetSessionPlanModeMutationSchema, TargetState, capabilityNames,
   StartReviewMutationSchema, TriggerScheduleMutationSchema, UpdateScheduleMutationSchema,
@@ -586,6 +587,7 @@ export interface MobileState {
   readonly homeSearchFilter: MobileHomeStatusFilter;
   readonly homeSearchStatus: "idle" | "searching" | "ready" | "error";
   readonly homeSearchMatches: readonly MobileHomeSearchMatch[];
+  readonly homeSearchPoolCapped?: boolean;
   readonly homeSearchError?: string;
   readonly timelinePreview?: MobileFilePreview;
   readonly files: MobileFilesState;
@@ -1056,7 +1058,7 @@ export class MobileClient {
   #state: MobileState = { status: "starting", busy: false, saved: [], connectionMode: "nearby",
     discoveryState: "idle", nearby: [], older: [], live: [], liveStatus: "paused",
     historyBusy: false, historyEnd: false, pending: [], homeSearchQuery: "", homeSearchFilter: "active",
-    homeSearchStatus: "idle", homeSearchMatches: [], files: emptyMobileFilesState(),
+    homeSearchStatus: "idle", homeSearchMatches: [], homeSearchPoolCapped: false, files: emptyMobileFilesState(),
     automations: emptyMobileAutomationsState(), partnerPrivate: emptyMobilePartnerPrivateState() };
   #credentialValue?: PairedCredential;
   #stopEndpointTrustWatch = () => {};
@@ -4476,6 +4478,7 @@ export class MobileClient {
       ...this.#state,
       homeSearchStatus: "idle",
       homeSearchMatches: [],
+      homeSearchPoolCapped: false,
       homeSearchError: undefined,
       timelinePreview: undefined,
       partnerPrivate: emptyMobilePartnerPrivateState(partnerPrivate.open,
@@ -6954,7 +6957,13 @@ export class MobileClient {
     const generation = ++this.#homeSearchEpoch;
     if (!normalized) {
       this.#set({ homeSearchQuery: "", homeSearchFilter: statusFilter, homeSearchStatus: "idle",
-        homeSearchMatches: [], homeSearchError: undefined });
+        homeSearchMatches: [], homeSearchPoolCapped: false, homeSearchError: undefined });
+      return;
+    }
+    const parsed = parseConversationSearchQuery(normalized);
+    if (parsed.explicit && parsed.terms.length === 0) {
+      this.#set({ homeSearchQuery: normalized, homeSearchFilter: statusFilter, homeSearchStatus: "ready",
+        homeSearchMatches: [], homeSearchPoolCapped: false, homeSearchError: undefined });
       return;
     }
     const credential = this.#credential;
@@ -6965,13 +6974,13 @@ export class MobileClient {
     if (!owner || !profileId || this.#joinedTask || !this.#foreground
       || (status !== "connected" && status !== "offline") || status === "connected" && !credential) {
       this.#set({ homeSearchQuery: normalized, homeSearchFilter: statusFilter, homeSearchStatus: "error",
-        homeSearchMatches: [], homeSearchError: "Reconnect to search task messages." });
+        homeSearchMatches: [], homeSearchPoolCapped: false, homeSearchError: "Reconnect to search task messages." });
       return;
     }
     const controller = new AbortController();
     this.#homeSearchAbort = controller;
     this.#set({ homeSearchQuery: normalized, homeSearchFilter: statusFilter, homeSearchStatus: "searching",
-      homeSearchMatches: [], homeSearchError: undefined });
+      homeSearchMatches: [], homeSearchPoolCapped: false, homeSearchError: undefined });
     const currentSearch = (): boolean => {
       if (controller.signal.aborted || generation !== this.#homeSearchEpoch || !this.#current(epoch)
         || credential !== this.#credential || profileId !== this.#activeProfileId || this.#state.status !== status
@@ -6990,14 +6999,15 @@ export class MobileClient {
       } catch { /* Keep the original search failure if the saved copy cannot be used. */ }
       if (!currentSearch()) return;
       this.#set(sessions.length ? { homeSearchStatus: "ready", homeSearchMatches: sessions.map(sessionId => ({ sessionId })),
-        homeSearchError: undefined } : { homeSearchStatus: "error", homeSearchMatches: [], homeSearchError: reason });
+        homeSearchPoolCapped: parsed.explicit, homeSearchError: undefined }
+        : { homeSearchStatus: "error", homeSearchMatches: [], homeSearchPoolCapped: parsed.explicit, homeSearchError: reason });
     };
     try {
       if (status === "offline" || !credential) {
         await savedPreviews("Reconnect to search task messages.");
         return;
       }
-      const matches = await this.network.searchSessionMessages(
+      const result = await this.network.searchSessionMessages(
         credential,
         normalized,
         statusFilter === "active" ? SessionMessageSearchSessionStatus.ACTIVE
@@ -7008,17 +7018,18 @@ export class MobileClient {
       if (!currentSearch()) return;
       const visible = new Set(this.#state.owner?.sessions.map((session) => session.sessionId) ?? []);
       const firstBySession = new Map<string, MobileHomeSearchMatch>();
-      for (const { sessionId, eventId } of matches) {
+      for (const { sessionId, eventId } of result.matches) {
         if (visible.has(sessionId) && !firstBySession.has(sessionId)) firstBySession.set(sessionId, { sessionId, eventId });
       }
-      this.#set({ homeSearchStatus: "ready", homeSearchMatches: [...firstBySession.values()], homeSearchError: undefined });
+      this.#set({ homeSearchStatus: "ready", homeSearchMatches: [...firstBySession.values()],
+        homeSearchPoolCapped: result.poolCapped, homeSearchError: undefined });
     } catch (error) {
       if (credential && await this.#invalidateRevokedOwnerRead(error, epoch, credential)) return;
       if (!currentSearch()) return;
       if (isEndpointTrustError(error)) {
         await this.#identityConflict(epoch, profileId, message(error));
       } else if ((error as { code?: number })?.code === Code.PermissionDenied) {
-        this.#set({ homeSearchStatus: "error", homeSearchMatches: [], homeSearchError: message(error) });
+        this.#set({ homeSearchStatus: "error", homeSearchMatches: [], homeSearchPoolCapped: false, homeSearchError: message(error) });
       } else await savedPreviews(message(error));
     } finally {
       if (this.#homeSearchAbort === controller) this.#homeSearchAbort = undefined;

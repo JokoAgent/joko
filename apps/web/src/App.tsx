@@ -127,7 +127,7 @@ import {
   type SessionSplitLayout,
   type SessionSplitSide
 } from "./session-split-layout.js";
-import { desktopSessionTaskLink, isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink } from "./session-window-navigation.js";
+import { desktopSessionTaskLink, isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink, type SessionWindowMessageAnchor } from "./session-window-navigation.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import {
   DesktopDeepLinkDeliveryOrder,
@@ -1595,7 +1595,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   );
   const messageId = state.route.kind === "session" ? state.route.messageId : undefined;
   const messageEventId = state.route.kind === "session" ? state.route.messageEventId : undefined;
-  const messageLinkKey = activeSession === undefined || messageId === undefined ? undefined
+  const messageLinkKey = activeSession === undefined || (messageId === undefined && messageEventId === undefined) ? undefined
     : JSON.stringify([state.activeProfile?.id, activeSession.id, messageEventId, messageId, state.snapshot.generation.toString(), state.navigationRevision ?? 0]);
   const searchHistory = searchTimelineWindow?.ownerKey === activeHistoryOwnerKey && searchTimelineWindow?.linkKey === messageLinkKey
     ? searchTimelineWindow : undefined;
@@ -1604,10 +1604,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const searchHistoryGapBefore = useMemo(() => {
     const recentFirst = activeHistoryItems?.[0] ?? recentAndHistoricalTimeline[0];
     if (searchHistory === undefined || recentFirst === undefined || activeHistory?.initialized !== true
-      || activeHistory.nextBeforeCursor === undefined || recentAndHistoricalTimeline.some(item => item.id === messageId)) return undefined;
+      || activeHistory.nextBeforeCursor === undefined || recentAndHistoricalTimeline.some(item => messageId !== undefined ? item.id === messageId : item.sourceEventId === messageEventId || item.id === messageEventId)) return undefined;
     const searchEnd = searchHistory.items.at(-1);
     return searchEnd !== undefined && searchEnd.sequence < activeHistory.nextBeforeCursor.sequence ? recentFirst.id : undefined;
-  }, [activeHistory, activeHistoryItems, messageId, recentAndHistoricalTimeline, searchHistory]);
+  }, [activeHistory, activeHistoryItems, messageEventId, messageId, recentAndHistoricalTimeline, searchHistory]);
   const loadEarlierTimeline = useCallback(async (searchOwner?: string): Promise<void> => {
     if (activeSession === undefined || activeHistory?.loading === true) return;
     if (activeHistory?.initialized === true && activeHistory.nextBeforeCursor === undefined) return;
@@ -1623,7 +1623,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [activeHistory, activeSession, activeTimelineHistoryRevision, requestTimelineHistoryPage, state.snapshot.generation]);
 
   useEffect(() => {
-    if (activeSession === undefined || messageId === undefined || messageLinkKey === undefined) {
+    if (activeSession === undefined || (messageId === undefined && messageEventId === undefined) || messageLinkKey === undefined) {
       if (currentMessageDeepLinkRef.current !== undefined) messageJumpGenerationRef.current += 1;
       currentMessageDeepLinkRef.current = undefined;
       handledMessageDeepLinkRef.current = undefined;
@@ -1634,6 +1634,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       setTimelineFocusRequest(undefined);
       return;
     }
+    const matchesTargetItem = (item: TimelineItemView): boolean => messageId !== undefined
+      ? item.id === messageId
+      : item.sourceEventId === messageEventId || item.id === messageEventId;
     const linkOccurrenceKey = messageLinkKey;
     // History changes retire pending reads. A completed jump belongs to the original navigation.
     const deepLinkKey = `${linkOccurrenceKey}\u0000${activeHistoryOwnerKey ?? activeTimelineHistoryRevision}`;
@@ -1651,7 +1654,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       };
     }
     if (handledMessageDeepLinkRef.current === linkOccurrenceKey) return;
-    if (activeTimeline.some((item) => item.id === messageId)) {
+    const matchedTimelineItem = activeTimeline.find(matchesTargetItem);
+    if (matchedTimelineItem !== undefined) {
       handledMessageDeepLinkRef.current = linkOccurrenceKey;
       if (loadingMessageDeepLinkRef.current === deepLinkKey) {
         const busyKey = `message-link:${messageJumpGenerationRef.current}`;
@@ -1666,7 +1670,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         sessionId: activeSession.id,
         generation: state.snapshot.generation,
         historyRevision: activeTimelineHistoryRevision,
-        itemId: messageId,
+        itemId: matchedTimelineItem.id,
         requestId: ++timelineFocusRequestIdRef.current
       });
       return;
@@ -1698,7 +1702,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       setBusyAction(busyKey);
       void controllerRef.current.loadSessionTimelineAround(activeSession.id, messageEventId, 160).then((items) => {
         if (!isPending()) return;
-        if (!items.some((item) => item.id === messageId)) throw new Error(t("nav.messageJumpUnavailable"));
+        const targetItem = items.find(matchesTargetItem);
+        if (targetItem === undefined) throw new Error(t("nav.messageJumpUnavailable"));
         handledMessageDeepLinkRef.current = linkOccurrenceKey;
         setSearchTimelineWindow({
           ownerKey: activeHistoryOwnerKey,
@@ -1710,7 +1715,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
           sessionId: activeSession.id,
           generation: state.snapshot.generation,
           historyRevision: activeTimelineHistoryRevision,
-          itemId: messageId,
+          itemId: targetItem.id,
           requestId: ++timelineFocusRequestIdRef.current
         });
       }).catch((error: unknown) => {
@@ -2626,12 +2631,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     for (const session of sessions) await controller.deleteSession(session.id, deleteNative);
     removeSessionsFromNavigation(sessions);
   };
-  const copyTaskLink = (session: SessionView): void => {
+  const copyTaskLink = (session: Pick<SessionView, "id">, targetProfileId = state.activeProfile?.id): void => {
     let link: string;
     try {
       link = window.jokoDesktop?.capabilities.includes("navigation.deepLinks") === true
-        ? desktopSessionTaskLink(session.id, state.activeProfile?.id)
-        : sessionTaskLink(window.location, session.id, state.activeProfile?.id);
+        ? desktopSessionTaskLink(session.id, targetProfileId)
+        : sessionTaskLink(window.location, session.id, targetProfileId);
     } catch {
       setLayoutNotice(t("session.taskLinkCopyFailed"));
       return;
@@ -2658,14 +2663,36 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       () => setLayoutNotice(t("projects.linkCopyFailed"))
     );
   };
-  const openTaskWindow = (session: SessionView): void => {
+  const openTaskWindow = (
+    session: Pick<SessionView, "id">,
+    options?: {
+      readonly profileId?: string;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }
+  ): void => {
     const desktop = window.jokoDesktop;
-    const profileId = state.activeProfile?.id;
+    const profileId = options?.profileId ?? state.activeProfile?.id;
+    const anchor: SessionWindowMessageAnchor | undefined = options?.messageEventId !== undefined || options?.messageId !== undefined
+      ? {
+          ...(options.messageEventId === undefined ? {} : { messageEventId: options.messageEventId }),
+          ...(options.messageId === undefined ? {} : { messageId: options.messageId })
+        }
+      : undefined;
     if (desktop?.capabilities.includes("session.windows") === true && profileId !== undefined) {
-      void desktop.sessionWindows.open({ profileId, sessionId: session.id }).catch(() => setLayoutNotice(t("split.openFailed")));
+      void desktop.sessionWindows.open({
+        profileId,
+        sessionId: session.id,
+        ...(anchor?.messageEventId === undefined ? {} : { messageEventId: anchor.messageEventId }),
+        ...(anchor?.messageId === undefined ? {} : { messageId: anchor.messageId })
+      }).catch(() => setLayoutNotice(t("split.openFailed")));
       return;
     }
-    if (openSessionWindowFallback(window.location, session.id, profileId) === null) setLayoutNotice(t("split.openFailed"));
+    try {
+      if (openSessionWindowFallback(window.location, session.id, profileId, anchor) === null) setLayoutNotice(t("split.openFailed"));
+    } catch {
+      setLayoutNotice(t("split.openFailed"));
+    }
   };
   const executeMoveTaskToProject = (
     authoritative: SessionView,
@@ -2956,8 +2983,33 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
                 messageId: match.timelineItemId
               })
             );
-          }
+          },
+          ...(controller.readRemoteSession === undefined ? {} : {
+            onReadSession: (profileId: string, sessionId: string, signal?: AbortSignal) =>
+              controller.readRemoteSession!(profileId, sessionId, signal)
+          }),
+          ...(controller.renameRemoteSession === undefined ? {} : {
+            onRenameSession: async (profileId: string, sessionId: string, name: string) => {
+              await controller.renameRemoteSession!(profileId, sessionId, name);
+            }
+          }),
+          ...(controller.pinRemoteSession === undefined ? {} : {
+            onPinSession: async (profileId: string, sessionId: string, pinned: boolean) => {
+              await controller.pinRemoteSession!(profileId, sessionId, pinned);
+            }
+          }),
+          ...(controller.archiveRemoteSession === undefined ? {} : {
+            onArchiveSession: async (profileId: string, sessionId: string, archived: boolean) => {
+              await controller.archiveRemoteSession!(profileId, sessionId, archived);
+            }
+          }),
+          ...(controller.deleteRemoteSession === undefined ? {} : {
+            onDeleteSession: async (profileId: string, sessionId: string, deleteNative?: boolean) => {
+              await controller.deleteRemoteSession!(profileId, sessionId, deleteNative);
+            }
+          })
         }}
+        onNotice={setLayoutNotice}
         onNavigate={(route) => {
           if (route.kind === "extensionMainView") { openInspectorExtension(route.extensionId, undefined, inspectorLayoutOwner(state.activeProfile)); return; }
           messageJumpGenerationRef.current += 1;

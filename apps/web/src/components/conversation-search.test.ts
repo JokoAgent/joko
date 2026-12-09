@@ -362,6 +362,77 @@ describe("conversation search keyboard and scope semantics", () => {
     expect(conversationSearchHighlightRanges("😀İBC", "bc")).toEqual([{ start: 3, end: 5 }]);
     expect(conversationSearchHighlightRanges("😀İ", "İ")).toEqual([{ start: 2, end: 3 }]);
   });
+
+  it("enforces strict explicit title matching for + and quoted queries without fuzzy false positives", () => {
+    const fuzzyCandidate = session("fuzzy", "Queue cleanup", "alpha", 50);
+    const phraseCandidate = session("phrase", "Deploy foo.bar --dry-run 🚀", "alpha", 40);
+
+    // Non-explicit query still uses sidebar fuzzy title matching.
+    expect(projectConversationSearchResults([fuzzyCandidate], targets, [], "qclnp", { kind: "owner" }, "relevance").map((r) => r.session.id)).toEqual(["fuzzy"]);
+    // Explicit + query disables fuzzy title matching and requires every term.
+    expect(projectConversationSearchResults([fuzzyCandidate], targets, [], "+ qclnp", { kind: "owner" }, "relevance")).toEqual([]);
+    expect(projectConversationSearchResults([fuzzyCandidate], targets, [], "+ queue missing", { kind: "owner" }, "relevance")).toEqual([]);
+
+    const matchedAll = projectConversationSearchResults([fuzzyCandidate], targets, [], "+ queue cleanup", { kind: "owner" }, "relevance");
+    expect(matchedAll).toHaveLength(1);
+    expect(matchedAll[0]?.titleMatch).toEqual({
+      score: expect.any(Number),
+      nameRanges: [{ start: 0, end: 5 }, { start: 6, end: 13 }],
+      targetRanges: []
+    });
+
+    const matchedPhrase = projectConversationSearchResults(
+      [fuzzyCandidate, phraseCandidate],
+      targets,
+      [],
+      '+ "foo.bar --dry-run" 🚀',
+      { kind: "owner" },
+      "relevance"
+    );
+    expect(matchedPhrase.map((r) => r.session.id)).toEqual(["phrase"]);
+
+    // Empty explicit query (+ or empty quotes) returns no results even if hits exist.
+    expect(projectConversationSearchResults(
+      [fuzzyCandidate],
+      targets,
+      [hit("fuzzy", "ev-1", "queue cleanup", 5, 50)],
+      "+",
+      { kind: "owner" },
+      "relevance"
+    )).toEqual([]);
+    expect(projectConversationSearchResults(
+      [fuzzyCandidate],
+      targets,
+      [hit("fuzzy", "ev-1", "queue cleanup", 5, 50)],
+      '""',
+      { kind: "owner" },
+      "relevance"
+    )).toEqual([]);
+  });
+
+  it("highlights explicit phrases, punctuation, emoji, and caps merged ranges via maxMergedRanges", () => {
+    expect(conversationSearchHighlightRanges("Fix queue then RELEASE queue", '"release queue"')).toEqual([
+      { start: 15, end: 28 }
+    ]);
+    expect(conversationSearchHighlightRanges("Run foo.bar with --dry-run 🚀 today", '+ "foo.bar" --dry-run 🚀')).toEqual([
+      { start: 4, end: 11 },
+      { start: 17, end: 26 },
+      { start: 27, end: 29 }
+    ]);
+
+    const repeatedPath = Array.from({ length: 12 }, (_, index) => `seg${index}/needle`).join("/");
+    const uncapped = conversationSearchHighlightRanges(repeatedPath, "needle");
+    expect(uncapped).toHaveLength(12);
+    const capped = conversationSearchHighlightRanges(repeatedPath, "needle", 8);
+    expect(capped).toHaveLength(8);
+    expect(capped).toEqual(uncapped.slice(0, 8));
+
+    // Adjacent hits merge before applying maxMergedRanges cap.
+    expect(conversationSearchHighlightRanges("abcd ef gh", "+ ab cd ef gh", 2)).toEqual([
+      { start: 0, end: 4 },
+      { start: 5, end: 7 }
+    ]);
+  });
 });
 
 function target(id: string, name: string): TargetView {

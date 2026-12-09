@@ -92,7 +92,12 @@ export function startSessionWindowDragPreview(request: SessionWindowDragPreviewS
     void api?.beginDragPreview({
       gestureId,
       ...("partnerWindow" in request ? { partnerWindow: request.partnerWindow }
-        : { profileId: request.profileId, sessionId: request.sessionId }),
+        : {
+            profileId: request.profileId,
+            sessionId: request.sessionId,
+            ...(request.messageEventId === undefined ? {} : { messageEventId: request.messageEventId }),
+            ...(request.messageId === undefined ? {} : { messageId: request.messageId })
+          }),
       label,
       hint,
       palette

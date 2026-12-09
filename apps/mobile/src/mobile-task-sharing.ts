@@ -5,6 +5,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 export { mobileSharedTaskDraftProfileId } from "./mobile-profile-drafts";
 import {
   ActorKind, TaskSharingService, TaskShareMethod, OperationState, SessionMessageSearchSemanticMode,
+  CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION, enforceExplicitMessageSearchMatches, parseConversationSearchQuery,
   createTaskSharingApi, type TaskSharingApi, type TaskSharingRpc, type JoinedTaskShare,
   type Snapshot, type SharedTaskAuthor, type Operation, type BlobRef
 } from "@joko/contracts";
@@ -93,10 +94,28 @@ export function mobileJoinedTaskNetwork(api: TaskSharingApi, source: MobileJoine
         { sessionId, aroundEventId: eventId, limit: 120 }, signalFor(signal))).events;
     },
     async searchSessionMessages(_credential, query, status, signal) {
+      const parsed = parseConversationSearchQuery(query);
+      if (parsed.explicit && parsed.terms.length === 0) {
+        return { matches: [], poolCapped: false, vectorUsed: false, querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION };
+      }
       const response = await api.invoke(source.joined.joinId, TaskShareMethod.SEARCH_SESSION_MESSAGES,
         { scope: { case: "sessionId", value: share.sessionId }, query,
-          semanticMode: SessionMessageSearchSemanticMode.UNSPECIFIED, filters: { sessionStatus: status }, page: { pageSize: 100 } }, signalFor(signal));
-      return response.matches;
+          semanticMode: parsed.explicit
+            ? SessionMessageSearchSemanticMode.KEYWORD
+            : SessionMessageSearchSemanticMode.UNSPECIFIED,
+          filters: { sessionStatus: status }, page: { pageSize: 100 } }, signalFor(signal));
+      const checked = enforceExplicitMessageSearchMatches({
+        matches: response.matches,
+        poolCapped: response.poolCapped || Boolean(response.page?.nextPageToken),
+        vectorUsed: response.vectorUsed,
+        querySyntaxVersion: response.querySyntaxVersion
+      }, query);
+      return {
+        matches: checked.matches,
+        poolCapped: checked.poolCapped,
+        vectorUsed: checked.vectorUsed,
+        querySyntaxVersion: response.querySyntaxVersion ?? 0
+      };
     },
     async listBackgroundTasks(_credential, sessionId, pageToken = "", signal) {
       exact(sessionId); const response = await api.invoke(source.joined.joinId, TaskShareMethod.LIST_BACKGROUND_TASKS,

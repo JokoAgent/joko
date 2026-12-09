@@ -5,8 +5,9 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { addSessionSplit } from "../session-split-layout.js";
+import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
 import type { SessionView } from "../model.js";
-import { ratioWithPixelMinimum, sessionSplitMinimumSize, SessionSplitView } from "./SessionSplitView.js";
+import { SESSION_SPLIT_DRAG_TYPE, ratioWithPixelMinimum, sessionSplitMinimumSize, SessionSplitView } from "./SessionSplitView.js";
 
 const sessions = [
   { id: "one", name: "One" },
@@ -86,5 +87,96 @@ describe("SessionSplitView", () => {
     const three = addSessionSplit(two, "three", "two", "bottom");
     expect(sessionSplitMinimumSize(three.root)).toEqual({ width: 566, height: 446 });
     expect(ratioWithPixelMinimum(0.2, 900, "row", 280, 566)).toBeCloseTo(280 / 894);
+  });
+
+  it("yields split drop zones when dragging a session link chip over the pane composer and re-activates outside", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ResizeObserver", undefined);
+    const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_200);
+    const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const onDropSession = vi.fn();
+
+    function createDragEvent(type: string, clientX: number, clientY: number, includeLinkMime = true): Event {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY });
+      const types = includeLinkMime ? [SESSION_SPLIT_DRAG_TYPE, SESSION_LINK_DRAG_MIME] : [SESSION_SPLIT_DRAG_TYPE];
+      Object.defineProperty(event, "dataTransfer", {
+        configurable: true,
+        value: {
+          types,
+          dropEffect: "none",
+          getData: (mime: string) => mime === SESSION_SPLIT_DRAG_TYPE ? "two" : "http://127.0.0.1:4318/#/tasks/two"
+        }
+      });
+      return event;
+    }
+
+    try {
+      await act(async () => root.render(<SessionSplitView
+        layout={{}}
+        currentSessionId="one"
+        focusedSessionId="one"
+        sessions={sessions}
+        t={(key) => key}
+        renderPane={() => <main>
+          <div className="timeline">Messages</div>
+          <div className="composer">Composer</div>
+        </main>}
+        onLayoutChange={() => undefined}
+        onFocus={() => undefined}
+        onClose={() => undefined}
+        onDropSession={onDropSession}
+      />));
+
+      const pane = container.querySelector<HTMLElement>(".session-split-pane")!;
+      const composer = container.querySelector<HTMLElement>(".composer")!;
+      vi.spyOn(composer, "getBoundingClientRect").mockReturnValue({
+        x: 100, y: 500, left: 100, top: 500, right: 900, bottom: 650, width: 800, height: 150,
+        toJSON: () => ({})
+      });
+
+      // Dragging outside the composer activates the split drop zones.
+      const outsideOver = createDragEvent("dragover", 300, 200);
+      await act(async () => { pane.dispatchEvent(outsideOver); });
+      expect(outsideOver.defaultPrevented).toBe(true);
+      expect(pane.classList.contains("is-drag-target")).toBe(true);
+      expect(pane.querySelector(".session-split-drop-zones")).not.toBeNull();
+
+      // Moving pointer inside .composer yields without calling preventDefault and hides split drop zones.
+      const insideComposerOver = createDragEvent("dragover", 400, 560);
+      await act(async () => { composer.dispatchEvent(insideComposerOver); });
+      expect(insideComposerOver.defaultPrevented).toBe(false);
+      expect(pane.classList.contains("is-drag-target")).toBe(false);
+      expect(pane.querySelector(".session-split-drop-zones")).toBeNull();
+
+      // Moving pointer back outside .composer inside the pane re-activates split drop zones.
+      const outsideAgain = createDragEvent("dragover", 300, 250);
+      await act(async () => { pane.dispatchEvent(outsideAgain); });
+      expect(outsideAgain.defaultPrevented).toBe(true);
+      expect(pane.classList.contains("is-drag-target")).toBe(true);
+      const dropZone = pane.querySelector<HTMLElement>(".session-split-drop-zone.is-right")!;
+      expect(dropZone).not.toBeNull();
+
+      // Even if a drop zone is still mounted at the instant the pointer crosses into .composer, drop yields.
+      const dropInsideComposer = createDragEvent("drop", 450, 560);
+      await act(async () => { dropZone.dispatchEvent(dropInsideComposer); });
+      expect(dropInsideComposer.defaultPrevented).toBe(false);
+      expect(onDropSession).not.toHaveBeenCalled();
+
+      // Re-activate outside and drop onto the right split zone -> invokes onDropSession.
+      await act(async () => { pane.dispatchEvent(createDragEvent("dragover", 300, 250)); });
+      const activeRightZone = pane.querySelector<HTMLElement>(".session-split-drop-zone.is-right")!;
+      const dropOutsideComposer = createDragEvent("drop", 300, 250);
+      await act(async () => { activeRightZone.dispatchEvent(dropOutsideComposer); });
+      expect(dropOutsideComposer.defaultPrevented).toBe(true);
+      expect(onDropSession).toHaveBeenCalledExactlyOnceWith("two", "one", "right");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      width.mockRestore();
+      height.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

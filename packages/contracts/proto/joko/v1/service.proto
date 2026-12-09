@@ -1665,6 +1665,8 @@ message SearchSessionMessagesResponse {
   bool vector_used = 4;
   string vector_skip_reason = 5;
   bool pool_capped = 6;
+  // 1 when the node evaluated explicit quotes and standalone '+' syntax.
+  uint32 query_syntax_version = 7;
 }
 
 message PredictNextPromptRequest {

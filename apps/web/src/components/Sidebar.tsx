@@ -1,10 +1,10 @@
 import { Fragment } from "react";
 import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
-import type { JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
+import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ProjectArchiveBlocker, taskSnoozeDeadline, type GetProjectArchivePreviewResponse } from "@joko/contracts";
+import { matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskSnoozeDeadline, type GetProjectArchivePreviewResponse } from "@joko/contracts";
 import {
   AlignJustify,
   Activity,
@@ -70,7 +70,15 @@ import {
   finishSessionWindowDragPreview,
   startSessionWindowDragPreview
 } from "../session-window-drag-preview.js";
-import { sessionTaskLink } from "../session-window-navigation.js";
+import {
+  isSidebarNewWindowActivation,
+  isSidebarPrimaryModifier,
+  preventMiddleClickAutoscroll,
+  sessionTaskLink,
+  sidebarNewWindowShortcutLabel,
+  type SessionWindowMessageAnchor,
+  type SidebarClickModifiers
+} from "../session-window-navigation.js";
 import type { SessionProjectNavigationPlacement } from "../session-project-navigation.js";
 import { portableSessionExportSupported } from "../portable-session-ui.js";
 import { sidebarSessionListView, SIDEBAR_PROJECT_LIST_MINIMUM_VISIBLE } from "../sidebar-session-list.js";
@@ -200,6 +208,7 @@ interface RemoteMachineSearchOptionBase {
 export interface RemoteMachineSessionSearchOption extends RemoteMachineSearchOptionBase {
   readonly kind: "remoteSession";
   readonly titleMatched: boolean;
+  readonly titleRanges?: readonly { readonly start: number; readonly end: number }[];
   readonly hits: readonly SessionMessageSearchMatchView[];
 }
 
@@ -221,6 +230,7 @@ export type RemoteMachineSearchOption = RemoteMachineSessionSearchOption | Remot
 
 export interface RemoteMachineSearchResult extends RemoteMachineSearchOptionBase {
   readonly titleMatched: boolean;
+  readonly titleRanges?: readonly { readonly start: number; readonly end: number }[];
   readonly hits: readonly SessionMessageSearchMatchView[];
   readonly relevance: number;
   readonly score: number;
@@ -344,10 +354,18 @@ export interface SidebarProps {
   readonly onDeleteSchedule?: (schedule: ScheduleView, disposition: GeneratedSessionDisposition) => Promise<void>;
   readonly onBulkArchive?: (sessions: readonly SessionView[]) => void;
   readonly onBulkDelete?: (sessions: readonly SessionView[]) => void;
-  readonly onCopyTaskLink?: (session: SessionView) => void;
+  readonly onCopyTaskLink?: (session: SessionView, profileId?: string) => void;
   readonly onExportPortableSession?: (session: SessionView) => void;
   readonly onSplitSession?: (session: SessionView, side: "right" | "bottom") => void;
-  readonly onOpenSessionWindow?: (session: SessionView) => void;
+  readonly onOpenSessionWindow?: (
+    session: SessionView,
+    options?: {
+      readonly profileId?: string;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }
+  ) => void;
+  readonly onNotice?: (message: string) => void;
   readonly movingSessionProjectIds?: ReadonlySet<string>;
   readonly onMoveSessionProject?: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
   readonly onCopyToAnotherNode?: (session: SessionView) => void;
@@ -357,7 +375,7 @@ export interface SidebarProps {
     semanticMode: "keyword" | "hybrid",
     filters: SessionMessageSearchFiltersView,
     signal: AbortSignal
-  ) => Promise<readonly SessionMessageSearchMatchView[]>;
+  ) => Promise<readonly SessionMessageSearchMatchView[] | { readonly matches: readonly SessionMessageSearchMatchView[]; readonly poolCapped?: boolean }>;
   readonly onSearchRemoteMessages?: (
     query: string,
     semanticMode: "keyword" | "hybrid",
@@ -395,6 +413,11 @@ export interface SidebarProps {
     readonly onRepair?: (profile: ConnectionProfile) => void;
     readonly onOpenCachedSession: (profileId: string, sessionId: string, openAtLatest?: true) => void;
     readonly onOpenMessageMatch: (profileId: string, match: SessionMessageSearchMatchView) => void;
+    readonly onReadSession?: (profileId: string, sessionId: string, signal?: AbortSignal) => Promise<SessionView | undefined>;
+    readonly onRenameSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
+    readonly onPinSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
+    readonly onArchiveSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
+    readonly onDeleteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
   };
 }
 
@@ -455,11 +478,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   }), [ownerLayout, props.sidebarDisplayPreferences]);
   const showArchived = sidebarLayout.status === "archived";
   const [messageMatches, setMessageMatches] = useState<readonly SessionMessageSearchMatchView[]>([]);
+  const [localPoolCapped, setLocalPoolCapped] = useState(false);
   const [remoteMessagePages, setRemoteMessagePages] = useState<readonly FederatedSessionMessageSearchPage[]>([]);
   const [messageSearchLoading, setMessageSearchLoading] = useState(false);
   const [remoteMessageSearchLoading, setRemoteMessageSearchLoading] = useState(false);
   const [messageSearchError, setMessageSearchError] = useState<string>();
   const [remoteMessageSearchError, setRemoteMessageSearchError] = useState<string>();
+  const [menuMatchAll, setMenuMatchAll] = useState(false);
   const [messageSearchStatus, setMessageSearchStatus] = useState<ConversationSearchStatusFilter>("all");
   const [messageSearchBackendId, setMessageSearchBackendId] = useState<string | "all">("all");
   const [messageSearchLastActivity, setMessageSearchLastActivity] = useState<ConversationSearchLastActivityFilter>("all");
@@ -468,9 +493,18 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const [lockedSearchTargetId, setLockedSearchTargetId] = useState<string>();
   const [activeSearchOptionKey, setActiveSearchOptionKey] = useState<string>();
   const [expandedSearchSessions, setExpandedSearchSessions] = useState<ReadonlySet<string>>(() => new Set());
+  const [sidebarNotice, setSidebarNotice] = useState<string>();
+  const [remoteSearchPatches, setRemoteSearchPatches] = useState<ReadonlyMap<string, Partial<MachineSessionCacheView>>>(() => new Map());
+  const [remoteDeletedKeys, setRemoteDeletedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [railSearchOpen, setRailSearchOpen] = useState(false);
+  const [railSearchDragging, setRailSearchDragging] = useState(false);
   const messageSearchGenerationRef = useRef(0);
   const remoteMessageSearchGenerationRef = useRef(0);
   const searchFilterRef = useRef<HTMLDetailsElement>(null);
+  const railSearchFilterRef = useRef<HTMLDetailsElement>(null);
+  const railSearchButtonRef = useRef<HTMLButtonElement>(null);
+  const railSearchInputRef = useRef<HTMLInputElement>(null);
+  const railDragFrameRef = useRef<number | undefined>(undefined);
   const sessionListRef = useRef<HTMLElement>(null);
   const scrollBeforeSearchRef = useRef<{ readonly ownerKey: string; readonly top: number }>(undefined);
   const projectRemovalFocusRef = useRef<{
@@ -540,6 +574,19 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const searchContextAvailable = messageSearchOwnerId === props.sidebarOwnerId
     && (lockedSearchTargetId === undefined || (lockedSearchTarget !== undefined && currentMachineIncluded));
   const normalizedQuery = searchContextAvailable ? query.trim().toLocaleLowerCase() : "";
+  const parsedUserQuery = useMemo(() => parseConversationSearchQuery(query), [query]);
+  const effectiveMatchAll = menuMatchAll || parsedUserQuery.all;
+  const requestQuery = useMemo(() => {
+    if (!searchContextAvailable) return "";
+    const trimmed = query.trim();
+    if (trimmed === "") return "";
+    return effectiveMatchAll ? setConversationSearchAll(trimmed, true) : trimmed;
+  }, [effectiveMatchAll, query, searchContextAvailable]);
+  const parsedRequestQuery = useMemo(() => parseConversationSearchQuery(requestQuery), [requestQuery]);
+  const notifySidebar = useCallback((message: string): void => {
+    setSidebarNotice(message);
+    props.onNotice?.(message);
+  }, [props.onNotice]);
   const navigationSessions = useMemo(() => snapshot.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat), [snapshot.sessions]);
   const localSearchProjectIds = useMemo(() => typeof messageSearchProjects === "string" ? "all" as const : messageSearchProjects
     .filter((project) => project.profileKey === localSearchProfileKey).map((project) => project.projectId), [localSearchProfileKey, messageSearchProjects]);
@@ -633,6 +680,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       sessionSelectionOwnerRef.current = sessionSelectionOwnerKey;
       selectionAnchorRef.current = undefined;
     }
+    if (modifiers !== undefined && !modifiers.shiftKey && props.onOpenSessionWindow !== undefined) {
+      const currentSelected = sameOwner ? selectedSessionIds : EMPTY_SESSION_ID_SET;
+      if (modifiers.button === 1 || (currentSelected.size === 0 && isSidebarNewWindowActivation(modifiers))) {
+        props.onOpenSessionWindow(session);
+        return false;
+      }
+    }
     if (modifiers !== undefined && (modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey)) {
       const visibleIds = visibleSidebarSessionIds(sessionListRef.current);
       if (modifiers.shiftKey) {
@@ -672,7 +726,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     .filter((target) => snapshot.workspaces.some((workspace) => workspace.id === target.workspaceId)
       && snapshot.backends.find((backend) => backend.id === target.backendId)?.capabilities.get("workspace.files")?.supported === true)
     .map((target) => target.id)), [snapshot.backends, snapshot.targets, snapshot.workspaces]);
-  const messageSearchActiveFilterCount = Number(messageSearchStatus !== "all")
+  const messageSearchActiveFilterCount = Number(effectiveMatchAll)
+    + Number(messageSearchStatus !== "all")
     + Number(messageSearchBackendId !== "all")
     + Number(messageSearchLastActivity !== "all")
     + Number(messageSearchProjects !== "all");
@@ -707,7 +762,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     currentMachineIncluded ? localSearchSessions : [],
     visibleTargets,
     messageMatches,
-    query.trim(),
+    requestQuery,
     { kind: "owner" },
     props.messageSearchSort,
     Number.MAX_SAFE_INTEGER,
@@ -718,14 +773,14 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       lastActivity: messageSearchLastActivity,
       projectIds: localSearchProjectIds
     }
-  ), [currentMachineIncluded, localSearchProjectIds, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, query, localSearchSessions, visibleTargets]);
+  ), [currentMachineIncluded, localSearchProjectIds, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery, localSearchSessions, visibleTargets]);
   const currentRemoteMessagePages = remoteMessagePages.every((page) => page.isCurrent())
     ? remoteMessagePages
     : remoteMessagePages.filter((page) => page.isCurrent());
   const remoteSearchCandidates = useMemo(() => normalizedQuery === "" ? [] : projectRemoteMachineSearchResults(
     remoteMachineCaches,
     props.machineControl?.presenceByProfile ?? {},
-    query.trim(),
+    requestQuery,
     {
       status: messageSearchStatus,
       lastActivity: messageSearchLastActivity,
@@ -740,9 +795,35 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         reachable: true as const,
         match
       }))),
-      profiles: selectedRemoteProfiles
+      profiles: selectedRemoteProfiles,
+      liveSources: props.machineControl?.liveProjectSources,
+      patches: remoteSearchPatches,
+      deletedKeys: remoteDeletedKeys
     }
-  ), [currentRemoteMessagePages, messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.machineControl?.presenceByProfile, props.messageSearchSort, query, remoteMachineCaches, remoteProjectMembers, selectedRemoteProfiles]);
+  ), [currentRemoteMessagePages, messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, props.messageSearchSort, remoteDeletedKeys, remoteMachineCaches, remoteProjectMembers, remoteSearchPatches, requestQuery, selectedRemoteProfiles]);
+  const remotePoolCapped = currentRemoteMessagePages.some((page) => page.poolCapped === true);
+  const hasOfflineRemoteCacheScope = useMemo(() => {
+    if (lockedSearchTargetId !== undefined) return false;
+    const presenceByProfile = props.machineControl?.presenceByProfile ?? {};
+    const candidateProfileIds = new Set([
+      ...selectedRemoteProfiles.map((profile) => profile.id),
+      ...remoteMachineCaches.map((cache) => cache.profileId)
+    ]);
+    for (const profileId of candidateProfileIds) {
+      const presence = presenceByProfile[profileId] ?? "offline";
+      if (presence === "online" || presence === "current" || presence === "accessDenied" || presence === "identityMismatch") {
+        continue;
+      }
+      if (messageSearchProjects === "all") return true;
+      if ((remoteProjectMembers?.get(profileId)?.size ?? 0) > 0) return true;
+    }
+    return false;
+  }, [lockedSearchTargetId, messageSearchProjects, props.machineControl?.presenceByProfile, remoteMachineCaches, remoteProjectMembers, selectedRemoteProfiles]);
+  const showPartialSearchDisclosure = !messageSearchLoading
+    && !remoteMessageSearchLoading
+    && messageSearchError === undefined
+    && remoteMessageSearchError === undefined
+    && (localPoolCapped || remotePoolCapped || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length > 0 && hasOfflineRemoteCacheScope));
   const federatedSearchGroups = useMemo(() => projectFederatedSidebarSearchGroups(
     currentSearchProfileId,
     messageSearchLoading || messageSearchError !== undefined ? [] : localSearchCandidates,
@@ -1010,14 +1091,18 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   useEffect(() => {
     const generation = ++messageSearchGenerationRef.current;
     setMessageSearchError(undefined);
-    if (normalizedQuery === "" || !currentMachineIncluded || !searchCurrentProject) {
+    if (normalizedQuery === "" || !currentMachineIncluded || !searchCurrentProject
+      || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length === 0)) {
       setMessageMatches([]);
+      setLocalPoolCapped(false);
       setMessageSearchLoading(false);
       return;
     }
     setMessageMatches([]);
+    setLocalPoolCapped(false);
     setMessageSearchLoading(true);
     const abort = new AbortController();
+    const skipHybrid = parsedRequestQuery.explicit;
     const searchFilters: SessionMessageSearchFiltersView = {
       ...(messageSearchSessionScopeKey === undefined ? {} : { sessionIds: JSON.parse(messageSearchSessionScopeKey) as string[] }),
       ...(messageSearchBackendId === "all" ? {} : { backendIds: [messageSearchBackendId] }),
@@ -1032,36 +1117,40 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     let hybridSucceeded = false;
     const failedStages = new Set<"keyword" | "hybrid">();
     const searchStage = (mode: "keyword" | "hybrid"): void => {
-      void searchMessagesRef.current(query.trim(), mode, searchFilters, abort.signal).then((matches) => {
+      void searchMessagesRef.current(requestQuery, mode, searchFilters, abort.signal).then((response) => {
         if (messageSearchGenerationRef.current !== generation) return;
         if (mode === "keyword" && hybridSucceeded) return;
         if (mode === "hybrid") hybridSucceeded = true;
+        const matches = "matches" in response ? response.matches : response;
+        const poolCapped = "matches" in response && response.poolCapped === true;
         setMessageMatches(matches);
+        setLocalPoolCapped(poolCapped);
         setMessageSearchLoading(false);
         setMessageSearchError(undefined);
       }).catch((error: unknown) => {
         if (messageSearchGenerationRef.current !== generation || messageSearchWasAborted(abort.signal, error)) return;
         failedStages.add(mode);
-        if (failedStages.size < 2) return;
+        if (failedStages.size < (skipHybrid ? 1 : 2)) return;
         setMessageSearchLoading(false);
         setMessageSearchError(t("nav.messageSearchFailed"));
       });
     };
     const keywordTimer = setTimeout(() => searchStage("keyword"), CONVERSATION_KEYWORD_DEBOUNCE_MS);
-    const hybridTimer = setTimeout(() => searchStage("hybrid"), CONVERSATION_HYBRID_DEBOUNCE_MS);
+    const hybridTimer = skipHybrid ? undefined : setTimeout(() => searchStage("hybrid"), CONVERSATION_HYBRID_DEBOUNCE_MS);
     return () => {
       clearTimeout(keywordTimer);
-      clearTimeout(hybridTimer);
+      if (hybridTimer !== undefined) clearTimeout(hybridTimer);
       abort.abort(new DOMException("Superseded search", "AbortError"));
       if (messageSearchGenerationRef.current === generation) messageSearchGenerationRef.current += 1;
     };
-  }, [currentMachineIncluded, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, messageSearchSessionScopeKey, normalizedQuery, query, searchCurrentProject, t]);
+  }, [currentMachineIncluded, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, messageSearchSessionScopeKey, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, requestQuery, searchCurrentProject, t]);
 
   useEffect(() => {
     const generation = ++remoteMessageSearchGenerationRef.current;
     setRemoteMessageSearchError(undefined);
     const searchRemoteMessages = searchRemoteMessagesRef.current;
-    if (normalizedQuery === "" || searchRemoteMessages === undefined || remoteProjectScopeKey === "[]") {
+    if (normalizedQuery === "" || searchRemoteMessages === undefined || remoteProjectScopeKey === "[]"
+      || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length === 0)) {
       setRemoteMessagePages([]);
       setRemoteMessageSearchLoading(false);
       return;
@@ -1069,6 +1158,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     setRemoteMessagePages([]);
     setRemoteMessageSearchLoading(true);
     const abort = new AbortController();
+    const skipHybrid = parsedRequestQuery.explicit;
     const selectedProjects = remotePinsOnly ? "pinned" : remoteProjectScopeKey === undefined ? undefined : (JSON.parse(remoteProjectScopeKey) as
       Array<{ project: RemoteSessionMessageSearchProject }>).map(choice => choice.project);
     const searchFilters: SessionMessageSearchFiltersView = {
@@ -1087,7 +1177,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     const search = async (mode: "keyword" | "hybrid"): Promise<void> => {
       let result: StageResult;
       try {
-        result = await searchRemoteMessages(query.trim(), mode, searchFilters, abort.signal, selectedProjects);
+        result = await searchRemoteMessages(requestQuery, mode, searchFilters, abort.signal, selectedProjects);
       } catch (error) {
         if (messageSearchWasAborted(abort.signal, error)) return;
         result = "failed";
@@ -1109,24 +1199,31 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       const failed = keywordResult === "failed" || hybridResult === "failed"
         || keywordOutcomes.some((outcome) => outcome.status === "failed")
         || hybridOutcomes?.some((outcome) => outcome.status === "failed") === true;
-      const waitingForFallback = keywordResult === undefined || hybridResult === undefined;
+      const waitingForFallback = skipHybrid
+        ? keywordResult === undefined
+        : (keywordResult === undefined || hybridResult === undefined);
       setRemoteMessagePages(pages);
       setRemoteMessageSearchLoading(pages.length === 0 && failed && waitingForFallback);
       setRemoteMessageSearchError(pages.length === 0 && failed && !waitingForFallback ? t("nav.remoteMessageSearchFailed") : undefined);
     };
     const keywordTimer = setTimeout(() => { void search("keyword"); }, CONVERSATION_KEYWORD_DEBOUNCE_MS);
-    const hybridTimer = setTimeout(() => { void search("hybrid"); }, CONVERSATION_HYBRID_DEBOUNCE_MS);
+    const hybridTimer = skipHybrid ? undefined : setTimeout(() => { void search("hybrid"); }, CONVERSATION_HYBRID_DEBOUNCE_MS);
     return () => {
       clearTimeout(keywordTimer);
-      clearTimeout(hybridTimer);
+      if (hybridTimer !== undefined) clearTimeout(hybridTimer);
       abort.abort(new DOMException("Superseded search", "AbortError"));
       if (remoteMessageSearchGenerationRef.current === generation) remoteMessageSearchGenerationRef.current += 1;
     };
-  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, query, remoteMessageSearchScopeKey, remotePinsOnly, remoteProjectScopeKey, t]);
+  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, remoteMessageSearchScopeKey, remotePinsOnly, remoteProjectScopeKey, requestQuery, t]);
 
   useEffect(() => {
     setExpandedSearchSessions(new Set());
-  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.messageSearchSort]);
+  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery]);
+
+  useEffect(() => {
+    setRemoteSearchPatches(new Map());
+    setRemoteDeletedKeys(new Set());
+  }, [props.sidebarOwnerId, requestQuery]);
 
   useEffect(() => {
     if (activeSearchOption < 0) return;
@@ -1135,12 +1232,49 @@ export function Sidebar(props: SidebarProps): JSX.Element {
 
   useEffect(() => {
     const closeSidebarMenus = (event: MouseEvent): void => {
-      const menu = searchFilterRef.current;
-      if (menu?.open === true && !menu.contains(event.target as Node)) menu.open = false;
+      const target = event.target as Node | null;
+      for (const menu of [searchFilterRef.current, railSearchFilterRef.current]) {
+        if (menu?.open === true && (target === null || !menu.contains(target))) menu.open = false;
+      }
     };
     document.addEventListener("mousedown", closeSidebarMenus, true);
     return () => document.removeEventListener("mousedown", closeSidebarMenus, true);
   }, []);
+
+  useEffect(() => {
+    if (props.open && props.mode === "rail") return;
+    if (railDragFrameRef.current !== undefined) {
+      cancelAnimationFrame(railDragFrameRef.current);
+      railDragFrameRef.current = undefined;
+    }
+    setRailSearchDragging(false);
+    setRailSearchOpen(false);
+  }, [props.mode, props.open]);
+
+  useEffect(() => () => {
+    if (railDragFrameRef.current !== undefined) cancelAnimationFrame(railDragFrameRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!props.open || props.mode !== "rail") return;
+    const ownerWindow = railSearchButtonRef.current?.ownerDocument.defaultView ?? window;
+    const onShortcut = (event: globalThis.KeyboardEvent): void => {
+      if (event.isComposing || event.defaultPrevented || event.repeat) return;
+      if ((event.code !== "KeyK" && event.key.toLowerCase() !== "k") || !isSidebarPrimaryModifier(event)) return;
+      const ownerDocument = ownerWindow.document;
+      if (ownerDocument.body.classList.contains("modal-open")
+        || ownerDocument.body.dataset.appShortcutRecording === "1"
+        || ownerDocument.querySelector("[role='dialog']:not([data-conversation-search-popover]), [role='alertdialog']") !== null) {
+        return;
+      }
+      event.preventDefault();
+      setRailPanel(undefined);
+      setRailSearchOpen(true);
+      ownerWindow.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+    };
+    ownerWindow.addEventListener("keydown", onShortcut);
+    return () => ownerWindow.removeEventListener("keydown", onShortcut);
+  }, [props.mode, props.open]);
 
   const applyReconciledSidebarOrder = useEffectEvent(props.onSidebarOwnerLayoutChange);
   useEffect(() => {
@@ -1239,6 +1373,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const activateSearchOption = (option: SidebarSearchOption | undefined): void => {
     if (option === undefined) return;
     if (option.kind === "remoteMessage") {
+      setRailSearchOpen(false);
       props.machineControl?.onOpenMessageMatch(option.profileId, option.match);
       props.onClose();
       return;
@@ -1248,6 +1383,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       return;
     }
     if (option.kind === "remoteSession") {
+      setRailSearchOpen(false);
       props.machineControl?.onOpenCachedSession(option.profileId, option.session.id, true);
       props.onClose();
       return;
@@ -1257,6 +1393,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       setExpandedSearchSessions((current) => new Set(current).add(federatedSessionSearchKey(currentSearchProfileId, activation.sessionId)));
       return;
     }
+    setRailSearchOpen(false);
     if (activation.kind === "message") {
       props.onOpenMessageMatch(activation.hit);
       props.onClose();
@@ -1271,6 +1408,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     remoteMessageSearchGenerationRef.current += 1;
     setQuery("");
     setMessageMatches([]);
+    setLocalPoolCapped(false);
     setRemoteMessagePages([]);
     setMessageSearchError(undefined);
     setRemoteMessageSearchError(undefined);
@@ -1288,6 +1426,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     setQuery(value);
   };
 
+  const changeSearchMatchAll = (nextAll: boolean): void => {
+    setMenuMatchAll(nextAll);
+    if (!nextAll && parseConversationSearchQuery(query).all) {
+      changeSearchQuery(setConversationSearchAll(query, false));
+    }
+  };
+
   useLayoutEffect(() => {
     const list = sessionListRef.current;
     const previous = scrollBeforeSearchRef.current;
@@ -1301,6 +1446,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   }, [normalizedQuery, searchPopupOpen, sessionSelectionOwnerKey]);
 
   const resetMessageSearchFilters = (): void => {
+    setMenuMatchAll(false);
+    if (parseConversationSearchQuery(query).all) {
+      setQuery(setConversationSearchAll(query, false));
+    }
     setMessageSearchStatus("all");
     setMessageSearchBackendId("all");
     setMessageSearchLastActivity("all");
@@ -1320,6 +1469,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     setMessageSearchProjects("all");
     if (messageSearchOwnerId !== props.sidebarOwnerId) {
       setMessageSearchOwnerId(props.sidebarOwnerId);
+      setMenuMatchAll(false);
       setMessageSearchStatus("all");
       setMessageSearchBackendId("all");
       setMessageSearchLastActivity("all");
@@ -1336,7 +1486,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     });
   };
 
-  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>, inRailPopover = false): void => {
     if (event.nativeEvent.isComposing || event.key === "Process") return;
     const direction = event.key === "ArrowDown" ? "next"
       : event.key === "ArrowUp" ? "previous"
@@ -1358,13 +1508,71 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     }
     if (event.key === "Escape" && !event.repeat) {
       event.preventDefault();
-      if (searchFilterRef.current?.open === true) {
-        searchFilterRef.current.open = false;
+      const filterMenu = inRailPopover ? railSearchFilterRef.current : searchFilterRef.current;
+      if (filterMenu?.open === true) {
+        filterMenu.open = false;
+        return;
+      }
+      if (inRailPopover && query === "") {
+        setRailSearchOpen(false);
+        railSearchButtonRef.current?.focus({ preventScroll: true });
         return;
       }
       clearSearch();
     }
   };
+
+  const openRemoteSessionInNewWindow = useCallback((
+    profileId: string,
+    session: MachineSessionCacheView,
+    presence: MachinePresenceView,
+    anchor?: SessionWindowMessageAnchor
+  ): void => {
+    if (presence !== "online") {
+      notifySidebar(t("session.remoteActionsUnavailable"));
+      return;
+    }
+    props.onOpenSessionWindow?.(fallbackSessionFromRemoteCache(session), {
+      profileId,
+      ...(anchor?.messageEventId === undefined ? {} : { messageEventId: anchor.messageEventId }),
+      ...(anchor?.messageId === undefined ? {} : { messageId: anchor.messageId })
+    });
+  }, [notifySidebar, props.onOpenSessionWindow, t]);
+
+  const applyRemoteSearchSessionPatch = useCallback((profileId: string, sessionId: string, patch: Partial<MachineSessionCacheView>): void => {
+    const key = federatedSessionSearchKey(profileId, sessionId);
+    setRemoteSearchPatches((current) => {
+      const next = new Map(current);
+      const existing = next.get(key);
+      next.set(key, existing === undefined ? patch : { ...existing, ...patch });
+      return next;
+    });
+  }, []);
+
+  const markRemoteSearchSessionDeleted = useCallback((profileId: string, sessionId: string): void => {
+    const key = federatedSessionSearchKey(profileId, sessionId);
+    setRemoteDeletedKeys((current) => new Set(current).add(key));
+  }, []);
+
+  const handleRailSearchDragStart = useCallback((): void => {
+    if (!railSearchOpen) return;
+    if (railDragFrameRef.current !== undefined) cancelAnimationFrame(railDragFrameRef.current);
+    railDragFrameRef.current = requestAnimationFrame(() => {
+      railDragFrameRef.current = undefined;
+      setRailSearchDragging(true);
+    });
+  }, [railSearchOpen]);
+
+  const handleRailSearchDragEnd = useCallback((droppedInWindow: boolean): void => {
+    if (railDragFrameRef.current !== undefined) {
+      cancelAnimationFrame(railDragFrameRef.current);
+      railDragFrameRef.current = undefined;
+    }
+    setRailSearchDragging(false);
+    if (droppedInWindow) {
+      setRailSearchOpen(false);
+    }
+  }, []);
 
   const toggleTarget = (targetId: string): void => {
     const next = new Set(sidebarLayout.collapsedProjectIds);
@@ -1609,6 +1817,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       clearSearch();
       setLockedSearchTargetId(target.id);
       setMessageSearchProjects([{ profileKey: localSearchProfileKey, projectId: target.id }]);
+      if (props.mode === "rail") {
+        setRailSearchOpen(true);
+        window.requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
       props.onExpand();
       window.requestAnimationFrame(() => props.searchInputRef.current?.focus({ preventScroll: true }));
     },
@@ -1706,6 +1919,215 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     />
   </div>;
 
+  const railPopoverActive = props.open && props.mode === "rail" && railSearchOpen;
+
+  const renderSearchBar = (
+    inputRef: RefObject<HTMLInputElement | null>,
+    filterRef: RefObject<HTMLDetailsElement | null>,
+    inRailPopover: boolean,
+    ownsActiveIds: boolean
+  ): JSX.Element => (
+    <div className="sidebar-search">
+      {messageSearchProjects === "pinned"
+        ? <PinnedSearchChip
+            t={t}
+            onRemove={() => {
+              setMessageSearchProjects("all");
+              inputRef.current?.focus();
+            }}
+          />
+        : <Search aria-hidden="true" />}
+      {lockedSearchTarget !== undefined && <span className="conversation-search__project-lock">
+        <span title={lockedSearchTarget.name}>{lockedSearchTarget.name}</span>
+        <IconButton label={t("nav.searchProjectUnlock", { name: lockedSearchTarget.name })} onClick={() => {
+          releaseSearchProject();
+          inputRef.current?.focus();
+        }}><X aria-hidden="true" /></IconButton>
+      </span>}
+      {ownsActiveIds && <label className="sr-only" htmlFor="conversation-search-input">{t("nav.searchTasks")}</label>}
+      <input
+        id={ownsActiveIds ? "conversation-search-input" : undefined}
+        ref={inputRef}
+        type="search"
+        role="combobox"
+        aria-label={ownsActiveIds ? undefined : t("nav.searchTasks")}
+        aria-autocomplete="list"
+        aria-expanded={searchPopupOpen}
+        aria-controls={ownsActiveIds && searchPopupOpen ? "conversation-search-results" : undefined}
+        aria-activedescendant={ownsActiveIds ? activeSearchDescendant : undefined}
+        value={query}
+        onChange={(event) => changeSearchQuery(event.target.value)}
+        onKeyDown={(event) => handleSearchKeyDown(event, inRailPopover)}
+        placeholder={lockedSearchTarget === undefined ? t("nav.searchTasks") : t("nav.searchProjectPlaceholder", { name: lockedSearchTarget.name })}
+      />
+      {query !== "" && <IconButton className="conversation-search__clear" label={t("nav.clearSearch")} onClick={() => { clearSearch(); inputRef.current?.focus(); }}><X aria-hidden="true" /></IconButton>}
+      <details ref={filterRef} className="conversation-search-filter" onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.repeat) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.currentTarget.open = false;
+        inputRef.current?.focus();
+      }}>
+        <TipSummary label={messageSearchFilterAria} tip={t("nav.searchFilter")}>
+          <SlidersHorizontal aria-hidden="true" />
+          {messageSearchActiveFilterCount > 0 && <span className="conversation-search-filter__dot" aria-hidden="true" />}
+        </TipSummary>
+        <div className="conversation-search-filter__menu" role="group" aria-label={t("nav.searchFilter")}>
+          <div className="conversation-search-filter__header">
+            <strong>{t("nav.searchFilter")}</strong>
+            {messageSearchActiveFilterCount > 0 && <button type="button" onClick={resetMessageSearchFilters}>{t("nav.searchFilterReset")}</button>}
+          </div>
+          <div className="conversation-search-filter__field">
+            <label>
+              <span>{t("nav.searchKeywords")}</span>
+              <SelectControl
+                value={effectiveMatchAll ? "all" : "any"}
+                onChange={(event) => changeSearchMatchAll(event.target.value === "all")}
+              >
+                <option value="any">{t("nav.searchKeywordsAny")}</option>
+                <option value="all">{t("nav.searchKeywordsAll")}</option>
+              </SelectControl>
+            </label>
+            <p className="conversation-search-filter__help">{t("nav.searchKeywordsHelp")}</p>
+          </div>
+          <label>
+            <span>{t("nav.searchSort")}</span>
+            <SelectControl value={props.messageSearchSort} onChange={(event) => props.onMessageSearchSortChange(event.target.value as ConversationSearchSort)}>
+              <option value="relevance">{t("nav.searchSortRelevance")}</option>
+              <option value="activityDesc">{t("nav.searchSortNewest")}</option>
+              <option value="activityAsc">{t("nav.searchSortOldest")}</option>
+            </SelectControl>
+          </label>
+          <label>
+            <span>{t("nav.searchStatus")}</span>
+            <SelectControl value={messageSearchStatus} onChange={(event) => setMessageSearchStatus(event.target.value as ConversationSearchStatusFilter)}>
+              <option value="active">{t("nav.searchStatusActive")}</option>
+              <option value="archived">{t("nav.searchStatusArchived")}</option>
+              <option value="all">{t("nav.searchStatusAll")}</option>
+            </SelectControl>
+          </label>
+          <fieldset className="conversation-search-filter__projects" disabled={lockedSearchTargetId !== undefined}>
+            <legend>{t("nav.searchProjects")}</legend>
+            <div className="conversation-search-filter__project-list">
+              <label>
+                <CheckboxControl checked={remotePinsOnly} onChange={() => setMessageSearchProjects(remotePinsOnly ? "all" : "pinned")} />
+                <span>{t("nav.searchPinnedOnly")}</span>
+              </label>
+              <label>
+                <CheckboxControl checked={messageSearchProjects === "all"} onChange={() => setMessageSearchProjects("all")} />
+                <span>{t("nav.searchProjectsAll")}</span>
+              </label>
+              {visibleTargets.map((target) => <label key={target.id}>
+                <CheckboxControl
+                  checked={localSearchProjectIds !== "all" && localSearchProjectIds.includes(target.id)}
+                  onChange={() => toggleMessageSearchProject({ profileKey: localSearchProfileKey, projectId: target.id })}
+                />
+                <span title={target.name}>{target.name}</span>
+                <small>{navigationSessions.filter((session) => session.projectId === target.id).length}</small>
+              </label>)}
+              {remoteSearchProjects.map(({ project, name, machineName, sessionIds }) => <label key={JSON.stringify([project.profileKey, project.projectId])}>
+                <CheckboxControl
+                  checked={typeof messageSearchProjects !== "string" && messageSearchProjects.some(candidate => sameSearchProject(candidate, project))}
+                  onChange={() => toggleMessageSearchProject(project)}
+                />
+                <span title={`${name} · ${machineName}`}>{name} · {machineName}</span>
+                <small>{sessionIds.length}</small>
+              </label>)}
+            </div>
+          </fieldset>
+          <label>
+            <span>{t("nav.searchAgent")}</span>
+            <SelectControl value={messageSearchBackendId} onChange={(event) => setMessageSearchBackendId(event.target.value)}>
+              <option value="all">{t("nav.searchAgentAll")}</option>
+              {snapshot.backends.map((backend) => <option key={backend.id} value={backend.id}>{backend.name}</option>)}
+            </SelectControl>
+          </label>
+          <label>
+            <span>{t("nav.searchLastActivity")}</span>
+            <SelectControl value={messageSearchLastActivity} onChange={(event) => setMessageSearchLastActivity(event.target.value as ConversationSearchLastActivityFilter)}>
+              <option value="1d">{t("nav.searchLastActivity1d")}</option>
+              <option value="3d">{t("nav.searchLastActivity3d")}</option>
+              <option value="7d">{t("nav.searchLastActivity7d")}</option>
+              <option value="30d">{t("nav.searchLastActivity30d")}</option>
+              <option value="all">{t("nav.searchLastActivityAll")}</option>
+            </SelectControl>
+          </label>
+        </div>
+      </details>
+    </div>
+  );
+
+  const renderSearchPopup = (ownsActiveIds: boolean, inRailPopover: boolean): JSX.Element => (
+    <div id={ownsActiveIds ? "conversation-search-results" : undefined} className="conversation-search-popup" role="listbox" aria-label={t("nav.searchResults")}>
+      {showPartialSearchDisclosure && <p className="sidebar-search__partial" role="status">{t("nav.searchMatchPartial")}</p>}
+      {searchGroups.length > 0 && <div className="conversation-search-results">
+        {searchGroups.map((group) => group.kind === "remote" ? <RemoteMachineSearchResults
+          key={group.key}
+          result={group.result}
+          options={group.options}
+          optionOffset={group.optionOffset}
+          activeOptionIndex={activeSearchOption}
+          expandedSessionIds={expandedSearchSessions}
+          query={requestQuery}
+          locale={props.locale}
+          t={t}
+          ownsActiveIds={ownsActiveIds}
+          liveProjectSources={props.machineControl?.liveProjectSources}
+          profiles={props.machineControl?.profiles}
+          onActivate={activateSearchOption}
+          onActiveOptionChange={setActiveSearchOption}
+          onOpenNewWindow={openRemoteSessionInNewWindow}
+          onCopyTaskLink={(profileId, sessionId) => props.onCopyTaskLink?.(fallbackSessionFromRemoteCache(group.result.session, sessionId), profileId)}
+          onReadRemoteSession={props.machineControl?.onReadSession}
+          onRenameRemoteSession={props.machineControl?.onRenameSession}
+          onPinRemoteSession={props.machineControl?.onPinSession}
+          onArchiveRemoteSession={props.machineControl?.onArchiveSession}
+          onDeleteRemoteSession={props.machineControl?.onDeleteSession}
+          onPatchRemoteSession={applyRemoteSearchSessionPatch}
+          onDeleteRemoteSessionConfirmed={markRemoteSearchSessionDeleted}
+          onNotice={notifySidebar}
+          onDragSessionStart={inRailPopover ? handleRailSearchDragStart : undefined}
+          onDragSessionEnd={inRailPopover ? handleRailSearchDragEnd : undefined}
+        /> : <SearchResults
+          key={group.key}
+          results={[group.result]}
+          optionOffset={group.optionOffset}
+          query={requestQuery}
+          activeSessionId={activeSessionId}
+          activeOptionIndex={activeSearchOption}
+          expandedSessionIds={expandedSearchSessions}
+          keyPrefix={currentSearchProfileId}
+          profileId={props.machineControl?.activeProfile.id}
+          locale={props.locale}
+          t={t}
+          ownsActiveIds={ownsActiveIds}
+          callbacks={callbacks}
+          onOpenNewWindow={(session, anchor) => {
+            const activeId = props.machineControl?.activeProfile.id;
+            const hasAnchor = anchor?.messageEventId !== undefined || anchor?.messageId !== undefined;
+            if (!hasAnchor && activeId === undefined) {
+              props.onOpenSessionWindow?.(session);
+              return;
+            }
+            props.onOpenSessionWindow?.(session, {
+              ...(activeId === undefined ? {} : { profileId: activeId }),
+              ...(anchor?.messageEventId === undefined ? {} : { messageEventId: anchor.messageEventId }),
+              ...(anchor?.messageId === undefined ? {} : { messageId: anchor.messageId })
+            });
+          }}
+          onActivate={activateSearchOption}
+          onActiveOptionChange={setActiveSearchOption}
+          onDragSessionStart={inRailPopover ? handleRailSearchDragStart : undefined}
+          onDragSessionEnd={inRailPopover ? handleRailSearchDragEnd : undefined}
+        />)}
+      </div>}
+      {(messageSearchLoading || remoteMessageSearchLoading) && <p className="sidebar-search__status" role="status"><span className="conversation-search__spinner" aria-hidden="true" />{t("nav.searchingMessages")}</p>}
+      {messageSearchError !== undefined && <p className="sidebar-search__status sidebar-search__status--error" role="alert">{messageSearchError}</p>}
+      {remoteMessageSearchError !== undefined && <p className="sidebar-search__status sidebar-search__status--error" role="alert">{remoteMessageSearchError}</p>}
+      {!messageSearchLoading && !remoteMessageSearchLoading && messageSearchError === undefined && remoteMessageSearchError === undefined && allSearchOptions.length === 0 && <p className="sidebar__empty">{t("nav.noMatchingTasks")}</p>}
+    </div>
+  );
+
   return <>{extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrame
     server={snapshot.server}
     appShortcutOverrides={props.appShortcutOverrides}
@@ -1714,9 +2136,22 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     mode={props.mode}
     width={props.width}
     t={t}
+    railSearchButtonRef={railSearchButtonRef}
+    railSearchHasPopup="dialog"
+    railSearchExpanded={railPopoverActive}
     onHome={() => navigateAndClose({ kind: "session" })}
     onNewTask={createTaskAndClose}
     onSearch={() => {
+      if (props.mode === "rail") {
+        closeRailPanels();
+        releaseSearchProject();
+        const nextOpen = !railSearchOpen;
+        setRailSearchOpen(nextOpen);
+        if (nextOpen) {
+          requestAnimationFrame(() => railSearchInputRef.current?.focus({ preventScroll: true }));
+        }
+        return;
+      }
       releaseSearchProject();
       props.onExpand();
       requestAnimationFrame(() => props.searchInputRef.current?.focus());
@@ -1739,112 +2174,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           t={t}
         />}
         <div className="sidebar__primary">
-        <div className="sidebar-search">
-          <Search aria-hidden="true" />
-          {lockedSearchTarget !== undefined && <span className="conversation-search__project-lock">
-            <span title={lockedSearchTarget.name}>{lockedSearchTarget.name}</span>
-            <IconButton label={t("nav.searchProjectUnlock", { name: lockedSearchTarget.name })} onClick={() => {
-              releaseSearchProject();
-              props.searchInputRef.current?.focus();
-            }}><X aria-hidden="true" /></IconButton>
-          </span>}
-          <label className="sr-only" htmlFor="conversation-search-input">{t("nav.searchTasks")}</label>
-          <input
-            id="conversation-search-input"
-            ref={props.searchInputRef}
-            type="search"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-expanded={searchPopupOpen}
-            aria-controls={searchPopupOpen ? "conversation-search-results" : undefined}
-            aria-activedescendant={activeSearchDescendant}
-            value={query}
-            onChange={(event) => changeSearchQuery(event.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            placeholder={lockedSearchTarget === undefined ? t("nav.searchTasks") : t("nav.searchProjectPlaceholder", { name: lockedSearchTarget.name })}
-          />
-          {query !== "" && <IconButton className="conversation-search__clear" label={t("nav.clearSearch")} onClick={() => { clearSearch(); props.searchInputRef.current?.focus(); }}><X aria-hidden="true" /></IconButton>}
-          <details ref={searchFilterRef} className="conversation-search-filter" onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.repeat) return;
-            event.preventDefault();
-            event.stopPropagation();
-            event.currentTarget.open = false;
-            props.searchInputRef.current?.focus();
-            }}>
-            <TipSummary label={messageSearchFilterAria} tip={t("nav.searchFilter")}>
-              <SlidersHorizontal aria-hidden="true" />
-              {messageSearchActiveFilterCount > 0 && <span className="conversation-search-filter__dot" aria-hidden="true" />}
-            </TipSummary>
-            <div className="conversation-search-filter__menu" role="group" aria-label={t("nav.searchFilter")}>
-              <div className="conversation-search-filter__header">
-                <strong>{t("nav.searchFilter")}</strong>
-                {messageSearchActiveFilterCount > 0 && <button type="button" onClick={resetMessageSearchFilters}>{t("nav.searchFilterReset")}</button>}
-              </div>
-              <label>
-                <span>{t("nav.searchSort")}</span>
-                <SelectControl value={props.messageSearchSort} onChange={(event) => props.onMessageSearchSortChange(event.target.value as ConversationSearchSort)}>
-                  <option value="relevance">{t("nav.searchSortRelevance")}</option>
-                  <option value="activityDesc">{t("nav.searchSortNewest")}</option>
-                  <option value="activityAsc">{t("nav.searchSortOldest")}</option>
-                </SelectControl>
-              </label>
-              <label>
-                <span>{t("nav.searchStatus")}</span>
-                <SelectControl value={messageSearchStatus} onChange={(event) => setMessageSearchStatus(event.target.value as ConversationSearchStatusFilter)}>
-                  <option value="active">{t("nav.searchStatusActive")}</option>
-                  <option value="archived">{t("nav.searchStatusArchived")}</option>
-                  <option value="all">{t("nav.searchStatusAll")}</option>
-                </SelectControl>
-              </label>
-              <fieldset className="conversation-search-filter__projects" disabled={lockedSearchTargetId !== undefined}>
-                <legend>{t("nav.searchProjects")}</legend>
-                <div className="conversation-search-filter__project-list">
-                  <label>
-                    <CheckboxControl checked={messageSearchProjects === "all"} onChange={() => setMessageSearchProjects("all")} />
-                    <span>{t("nav.searchProjectsAll")}</span>
-                  </label>
-                  <label>
-                    <CheckboxControl checked={remotePinsOnly} onChange={() => setMessageSearchProjects(remotePinsOnly ? "all" : "pinned")} />
-                    <span>{t("nav.pinned")}</span>
-                  </label>
-                  {visibleTargets.map((target) => <label key={target.id}>
-                    <CheckboxControl
-                      checked={localSearchProjectIds !== "all" && localSearchProjectIds.includes(target.id)}
-                      onChange={() => toggleMessageSearchProject({ profileKey: localSearchProfileKey, projectId: target.id })}
-                    />
-                    <span title={target.name}>{target.name}</span>
-                    <small>{navigationSessions.filter((session) => session.projectId === target.id).length}</small>
-                  </label>)}
-                  {remoteSearchProjects.map(({ project, name, machineName, sessionIds }) => <label key={JSON.stringify([project.profileKey, project.projectId])}>
-                    <CheckboxControl
-                      checked={typeof messageSearchProjects !== "string" && messageSearchProjects.some(candidate => sameSearchProject(candidate, project))}
-                      onChange={() => toggleMessageSearchProject(project)}
-                    />
-                    <span title={`${name} · ${machineName}`}>{name} · {machineName}</span>
-                    <small>{sessionIds.length}</small>
-                  </label>)}
-                </div>
-              </fieldset>
-              <label>
-                <span>{t("nav.searchAgent")}</span>
-                <SelectControl value={messageSearchBackendId} onChange={(event) => setMessageSearchBackendId(event.target.value)}>
-                  <option value="all">{t("nav.searchAgentAll")}</option>
-                  {snapshot.backends.map((backend) => <option key={backend.id} value={backend.id}>{backend.name}</option>)}
-                </SelectControl>
-              </label>
-              <label>
-                <span>{t("nav.searchLastActivity")}</span>
-                <SelectControl value={messageSearchLastActivity} onChange={(event) => setMessageSearchLastActivity(event.target.value as ConversationSearchLastActivityFilter)}>
-                  <option value="1d">{t("nav.searchLastActivity1d")}</option>
-                  <option value="3d">{t("nav.searchLastActivity3d")}</option>
-                  <option value="7d">{t("nav.searchLastActivity7d")}</option>
-                  <option value="30d">{t("nav.searchLastActivity30d")}</option>
-                  <option value="all">{t("nav.searchLastActivityAll")}</option>
-                </SelectControl>
-              </label>
-            </div>
-          </details>
-        </div>
+          {renderSearchBar(props.searchInputRef, searchFilterRef, false, !railPopoverActive)}
         </div>
 
         <nav ref={sessionListRef} className="sidebar__sessions" aria-label={t("a11y.sessions")} onContextMenu={(event) => {
@@ -1852,6 +2182,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           event.preventDefault();
           setListSettingsContextMenuRequest({ x: event.clientX, y: event.clientY });
         }}>
+        {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
         {!searchPopupOpen && selectedSessions.length > 0 && <div className="sidebar-bulk-actions" role="status">
           <span><strong>{selectedSessions.length}</strong> {t("projects.tasks")}</span>
           <IconButton label={t("session.archive")} disabled={!selectedSessions.some((session) => !session.archived)} disabledReason={t("session.archive")} onClick={() => { const batch = takeVisibleBulkSelection(); clearSessionSelection(); if (batch.length > 0) props.onBulkArchive?.(batch); }}><Archive aria-hidden="true" /></IconButton>
@@ -1892,40 +2223,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             sessionInfoFields: toggleSidebarSessionInfoField(sidebarLayout.sessionInfoFields, field)
           })}
         />}
-        {searchPopupOpen && (
-          <div id="conversation-search-results" className="conversation-search-popup" role="listbox" aria-label={t("nav.searchResults")}>
-            {searchGroups.length > 0 && <div className="conversation-search-results">
-              {searchGroups.map((group) => group.kind === "remote" ? <RemoteMachineSearchResults
-                key={group.key}
-                options={group.options}
-                optionOffset={group.optionOffset}
-                activeOptionIndex={activeSearchOption}
-                query={query.trim()}
-                locale={props.locale}
-                t={t}
-                onActivate={activateSearchOption}
-                onActiveOptionChange={setActiveSearchOption}
-              /> : <SearchResults
-                key={group.key}
-                results={[group.result]}
-                optionOffset={group.optionOffset}
-                query={query.trim()}
-                activeSessionId={activeSessionId}
-                activeOptionIndex={activeSearchOption}
-                expandedSessionIds={expandedSearchSessions}
-                profileId={currentSearchProfileId}
-                locale={props.locale}
-                t={t}
-                onActivate={activateSearchOption}
-                onActiveOptionChange={setActiveSearchOption}
-              />)}
-            </div>}
-            {(messageSearchLoading || remoteMessageSearchLoading) && <p className="sidebar-search__status" role="status"><span className="conversation-search__spinner" aria-hidden="true" />{t("nav.searchingMessages")}</p>}
-            {messageSearchError !== undefined && <p className="sidebar-search__status sidebar-search__status--error" role="alert">{messageSearchError}</p>}
-            {remoteMessageSearchError !== undefined && <p className="sidebar-search__status sidebar-search__status--error" role="alert">{remoteMessageSearchError}</p>}
-            {!messageSearchLoading && !remoteMessageSearchLoading && messageSearchError === undefined && remoteMessageSearchError === undefined && allSearchOptions.length === 0 && <p className="sidebar__empty">{t("nav.noMatchingTasks")}</p>}
-          </div>
-        )}
+        {searchPopupOpen && !railPopoverActive && renderSearchPopup(true, false)}
           <div hidden={searchPopupOpen}>
             {pinnedEntries.length > 0 && <PinnedSessionSection
               viewMode={sidebarLayout.pinnedViewMode}
@@ -1945,6 +2243,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
                 props.machineControl?.onOpenCachedSession(profileId, sessionId);
                 props.onClose();
               }}
+              onOpenRemoteNewWindow={props.onOpenSessionWindow === undefined ? undefined : (profileId, session, presence) => openRemoteSessionInNewWindow(profileId, session, presence)}
               collapsedTargets={collapsedTargets}
               onToggleTarget={toggleTarget}
               browsableTargetIds={browsableTargetIds}
@@ -1989,6 +2288,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             props.machineControl?.onOpenCachedSession(profileId, sessionId);
             props.onClose();
           }}
+          onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : (profileId, session, presence) => openRemoteSessionInNewWindow(profileId, session, presence)}
         />}
         {!searchPopupOpen && sidebarExtensions.length > 0 && <section className="sidebar-extension-shortcuts" aria-label={t("extensions.sidebar")}>
           <h2>{t("extensions.sidebar")}</h2>
@@ -2220,6 +2520,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
             t={t}
             scheduleShortcut={remoteScheduleFor(cache, session)}
             onOpen={(profileId, sessionId) => props.machineControl?.onOpenCachedSession(profileId, sessionId)}
+            onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : (profileId, remoteSession, presence) => openRemoteSessionInNewWindow(profileId, remoteSession, presence)}
             key={`${cache.profileId}:${session.id}`}
           />)}</ul>}
           {railDialogueSessions.length === 0 && railRemoteDialogueEntries.length === 0 && <p className="sidebar-rail-panel__empty">{t("session.emptyBody")}</p>}
@@ -2288,11 +2589,26 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           t={t}
           scheduleShortcut={remoteScheduleFor(openRailProjectEntry.cache, session)}
           onOpen={(profileId, sessionId) => props.machineControl?.onOpenCachedSession(profileId, sessionId)}
+          onOpenNewWindow={props.onOpenSessionWindow === undefined ? undefined : (profileId, remoteSession, presence) => openRemoteSessionInNewWindow(profileId, remoteSession, presence)}
           key={`${openRailProjectEntry.cache.profileId}:${session.id}`}
         />)}</ul>}
         {openRailProjectEntry.sessions.length === 0 && <p className="sidebar-rail-panel__empty">{t("session.emptyBody")}</p>}
       </div>
     </SidebarRailPanelShell>}
+    {railPopoverActive && <RailConversationSearchPopover
+      triggerRef={railSearchButtonRef}
+      dragging={railSearchDragging}
+      label={t("nav.searchTasks")}
+      onClose={(restoreFocus) => {
+        setRailSearchOpen(false);
+        if (restoreFocus) railSearchButtonRef.current?.focus({ preventScroll: true });
+      }}
+      header={renderSearchBar(railSearchInputRef, railSearchFilterRef, true, true)}
+      body={<>
+        {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
+        {searchPopupOpen && renderSearchPopup(true, true)}
+      </>}
+    />}
     <ScheduleDeleteDialog
       schedule={deleteSchedule?.schedule}
       disposition={deleteScheduleDisposition}
@@ -2501,6 +2817,52 @@ interface RemoteMachineSearchFilters {
   readonly messageMatches?: readonly FederatedSessionMessageSearchMatchView[];
   /** Selected trusted profiles let live hits create rows before the cache refresh arrives. */
   readonly profiles?: readonly ConnectionProfile[];
+  readonly liveSources?: readonly RemoteSearchLiveSource[];
+  readonly patches?: ReadonlyMap<string, Partial<MachineSessionCacheView>>;
+  readonly deletedKeys?: ReadonlySet<string>;
+}
+
+function liveRemoteSessionToCacheView(
+  session: SessionView,
+  targetsById: ReadonlyMap<string, TargetView>
+): MachineSessionCacheView {
+  const targetName = targetsById.get(session.targetId)?.name;
+  const project = session.projectId === undefined ? undefined : targetsById.get(session.projectId);
+  return {
+    id: session.id,
+    name: session.name,
+    state: session.state,
+    ...(targetName === undefined ? {} : { targetName }),
+    backendId: session.backendId,
+    project: project !== undefined && !project.archived
+      ? { id: project.id, name: project.name, ...(project.pinned ? { pinned: true as const } : {}) }
+      : null,
+    pinned: session.pinned,
+    archived: session.archived,
+    taskTags: session.taskTags ?? [],
+    lastActivityAt: session.updatedAt
+  };
+}
+
+function fallbackSessionFromRemoteCache(
+  session: MachineSessionCacheView,
+  overrideId = session.id
+): SessionView {
+  return {
+    id: overrideId,
+    backendId: session.backendId ?? "remote",
+    targetId: session.project?.id ?? "remote",
+    ...(session.project?.id === undefined ? {} : { projectId: session.project.id }),
+    name: session.name,
+    state: session.state,
+    permissionMode: "ask",
+    planMode: false,
+    fastMode: false,
+    pinned: session.pinned,
+    archived: session.archived,
+    updatedAt: session.lastActivityAt ?? 0,
+    generation: 1n
+  };
 }
 
 export function projectRemoteMachineSearchResults(
@@ -2510,18 +2872,45 @@ export function projectRemoteMachineSearchResults(
   filters: RemoteMachineSearchFilters,
   now = Date.now()
 ): readonly RemoteMachineSearchResult[] {
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const trimmedQuery = query.trim();
+  const normalizedQuery = trimmedQuery.toLocaleLowerCase();
   if (normalizedQuery === "") return [];
+  const parsed = parseConversationSearchQuery(trimmedQuery);
+  if (parsed.explicit && parsed.terms.length === 0) return [];
   const cutoff = filters.lastActivity === "all"
     ? undefined
     : now - (MESSAGE_SEARCH_ACTIVITY_DAYS[filters.lastActivity] * MESSAGE_SEARCH_DAY_MS);
   const cacheByProfile = new Map(caches.map((cache) => [cache.profileId, cache] as const));
   const profileById = new Map((filters.profiles ?? []).map((profile) => [profile.id, profile] as const));
+  const liveByProfile = new Map((filters.liveSources ?? []).map((source) => [
+    source.profile.id,
+    {
+      source,
+      targetsById: new Map(source.snapshot.targets.map((target) => [target.id, target] as const)),
+      sessionsById: new Map(source.snapshot.sessions.filter((session) => !session.hidden && !session.derivationOrigin?.sideChat).map((session) => [session.id, session] as const))
+    }
+  ] as const));
   const profilesAreBounded = filters.profiles !== undefined;
   const results = new Map<string, RemoteMachineSearchResult>();
   const cachedTitlesAllowed = !filters.backendFilterActive && (!filters.projectFilterActive || filters.projectSessions !== undefined);
   const inProject = (profileId: string, sessionId: string): boolean => !filters.projectFilterActive
     || filters.projectSessions?.get(profileId)?.has(sessionId) === true;
+  const resolveEffectiveRemoteSession = (
+    profileId: string,
+    expectedServerId: string | undefined,
+    base: MachineSessionCacheView | undefined
+  ): MachineSessionCacheView | undefined => {
+    const live = presenceByProfile[profileId] === "online" ? liveByProfile.get(profileId) : undefined;
+    const liveSession = live !== undefined && (expectedServerId === undefined || live.source.profile.serverId === expectedServerId) && base !== undefined
+      ? live.sessionsById.get(base.id)
+      : undefined;
+    const mergedBase = liveSession !== undefined && live !== undefined
+      ? liveRemoteSessionToCacheView(liveSession, live.targetsById)
+      : base;
+    if (mergedBase === undefined) return undefined;
+    const patch = filters.patches?.get(federatedSessionSearchKey(profileId, mergedBase.id));
+    return patch === undefined ? mergedBase : { ...mergedBase, ...patch };
+  };
   for (const cache of caches) {
     const presence = presenceByProfile[cache.profileId] ?? "offline";
     if (presence === "accessDenied" || presence === "identityMismatch") continue;
@@ -2529,16 +2918,20 @@ export function projectRemoteMachineSearchResults(
     if (profile?.serverId !== undefined && cache.serverId !== profile.serverId) continue;
     if (filters.projectFilterActive && profile !== undefined && cache.origin !== profile.origin) continue;
     if (!cachedTitlesAllowed) continue;
-    const machineMatch = cache.name.toLocaleLowerCase().includes(normalizedQuery);
-    for (const session of cache.sessions) {
+    const machineMatch = !parsed.explicit && cache.name.toLocaleLowerCase().includes(normalizedQuery);
+    for (const rawSession of cache.sessions) {
+      const key = federatedSessionSearchKey(cache.profileId, rawSession.id);
+      if (filters.deletedKeys?.has(key)) continue;
+      const session = resolveEffectiveRemoteSession(cache.profileId, cache.serverId, rawSession);
+      if (session === undefined) continue;
       if (!inProject(cache.profileId, session.id)) continue;
       if (filters.status === "active" && session.archived) continue;
       if (filters.status === "archived" && !session.archived) continue;
       if (cutoff !== undefined && (session.lastActivityAt === undefined || session.lastActivityAt < cutoff)) continue;
-      const nameMatch = session.name.toLocaleLowerCase().includes(normalizedQuery);
-      const targetMatch = session.targetName?.toLocaleLowerCase().includes(normalizedQuery) === true;
+      const explicitMatch = parsed.explicit ? matchExplicitConversationSearchText(session.name, parsed) : null;
+      const nameMatch = parsed.explicit ? explicitMatch !== null : session.name.toLocaleLowerCase().includes(normalizedQuery);
+      const targetMatch = !parsed.explicit && session.targetName?.toLocaleLowerCase().includes(normalizedQuery) === true;
       if (nameMatch || targetMatch || machineMatch) {
-        const key = federatedSessionSearchKey(cache.profileId, session.id);
         results.set(key, {
           key: `remote:${cache.profileId}:${session.id}`,
           profileId: cache.profileId,
@@ -2548,9 +2941,10 @@ export function projectRemoteMachineSearchResults(
           source: "cache",
           reachable: presence === "online" || presence === "current",
           titleMatched: true,
+          ...(explicitMatch === null ? {} : { titleRanges: explicitMatch.ranges }),
           hits: [],
           relevance: nameMatch ? 0 : targetMatch ? 2 : 3,
-          score: 0,
+          score: explicitMatch?.score ?? 0,
           ...(session.lastActivityAt === undefined ? {} : { activityAt: session.lastActivityAt })
         });
       }
@@ -2567,17 +2961,29 @@ export function projectRemoteMachineSearchResults(
     const trustedServerId = profile?.serverId ?? cache?.serverId;
     const presence = presenceByProfile[contentMatch.profileId] ?? "offline";
     if (trustedServerId === undefined || trustedServerId !== contentMatch.serverId || presence !== "online") continue;
+    const resultKey = federatedSessionSearchKey(contentMatch.profileId, contentMatch.match.sessionId);
+    if (filters.deletedKeys?.has(resultKey)) continue;
     const hitIdentity = `${contentMatch.profileId}\u0000${contentMatch.match.sessionId}\u0000${contentMatch.match.eventId}`;
     if (seenHits.has(hitIdentity)) continue;
     seenHits.add(hitIdentity);
-    const resultKey = federatedSessionSearchKey(contentMatch.profileId, contentMatch.match.sessionId);
     const previous = results.get(resultKey);
     const cachedSession = cache?.serverId === trustedServerId && (!filters.projectFilterActive || profile === undefined || cache.origin === profile.origin)
       ? cache.sessions.find((session) => session.id === contentMatch.match.sessionId)
       : undefined;
-    if (cachedSession !== undefined && !remoteSessionMatchesSidebarStatus(cachedSession, filters.status)) continue;
-    const activityAt = cachedSession?.lastActivityAt ?? Math.max(previous?.activityAt ?? Number.NEGATIVE_INFINITY, contentMatch.match.createdAt);
-    const session: MachineSessionCacheView = cachedSession ?? {
+    const liveEntry = liveByProfile.get(contentMatch.profileId);
+    const liveSession = liveEntry?.source.profile.serverId === trustedServerId
+      ? liveEntry.sessionsById.get(contentMatch.match.sessionId)
+      : undefined;
+    const baseSession: MachineSessionCacheView | undefined = liveSession !== undefined && liveEntry !== undefined
+      ? liveRemoteSessionToCacheView(liveSession, liveEntry.targetsById)
+      : cachedSession;
+    const patch = filters.patches?.get(resultKey);
+    const candidateForStatus = baseSession === undefined
+      ? (patch === undefined ? undefined : { archived: patch.archived ?? (filters.status === "archived") })
+      : (patch === undefined ? baseSession : { ...baseSession, ...patch });
+    if (candidateForStatus !== undefined && !remoteSessionMatchesSidebarStatus(candidateForStatus as MachineSessionCacheView, filters.status)) continue;
+    const activityAt = baseSession?.lastActivityAt ?? patch?.lastActivityAt ?? Math.max(previous?.activityAt ?? Number.NEGATIVE_INFINITY, contentMatch.match.createdAt);
+    const fallbackSession: MachineSessionCacheView = baseSession ?? {
       id: contentMatch.match.sessionId,
       name: contentMatch.match.sessionId,
       state: "idle",
@@ -2586,6 +2992,7 @@ export function projectRemoteMachineSearchResults(
       taskTags: [],
       lastActivityAt: activityAt
     };
+    const session: MachineSessionCacheView = patch === undefined ? fallbackSession : { ...fallbackSession, ...patch };
     const hits = [...(previous?.hits ?? []), contentMatch.match]
       .sort((left, right) => right.score - left.score || right.createdAt - left.createdAt || left.eventId.localeCompare(right.eventId));
     results.set(resultKey, {
@@ -2597,6 +3004,7 @@ export function projectRemoteMachineSearchResults(
       source: previous?.titleMatched === true ? "cache" : "live",
       reachable: true,
       titleMatched: previous?.titleMatched ?? false,
+      ...(previous?.titleRanges === undefined ? {} : { titleRanges: previous.titleRanges }),
       hits,
       relevance: previous?.relevance ?? 1,
       score: Math.max(previous?.score ?? Number.NEGATIVE_INFINITY, contentMatch.match.score),
@@ -2707,144 +3115,1002 @@ function federatedSessionSearchKey(profileId: string, sessionId: string): string
   return `${profileId}\u0000${sessionId}`;
 }
 
-function RemoteMachineSearchResults({ options, optionOffset, activeOptionIndex, query, locale, t, onActivate, onActiveOptionChange }: {
+const MAX_SEARCH_PATH_HIGHLIGHT_RANGES = 8;
+const RAIL_SEARCH_POPOVER_KEEPALIVE_SELECTOR = "[data-conversation-search-popover='true'], [data-rail-search-trigger='true'], .session-menu-popover, .session-project-menu-popover";
+const OTHER_MODAL_DIALOG_SELECTOR = "[role='dialog']:not([data-conversation-search-popover='true']), [role='alertdialog']";
+
+function PinnedSearchChip({ t, onRemove }: {
+  readonly t: Translator;
+  readonly onRemove: () => void;
+}): JSX.Element {
+  return <button
+    type="button"
+    className="conversation-search__pinned-chip"
+    aria-label={t("nav.searchRemovePinned")}
+    onClick={onRemove}
+  >
+    <span>{t("nav.pinned")}</span>
+    <X aria-hidden="true" />
+  </button>;
+}
+
+function RailConversationSearchPopover({ triggerRef, dragging, label, onClose, header, body }: {
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly dragging: boolean;
+  readonly label: string;
+  readonly onClose: (restoreFocus: boolean) => void;
+  readonly header: ReactNode;
+  readonly body: ReactNode;
+}): JSX.Element | null {
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ readonly left: number; readonly top: number }>();
+
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const popover = popoverRef.current;
+    const ownerWindow = trigger?.ownerDocument.defaultView;
+    if (trigger === null || popover === null || ownerWindow === null || ownerWindow === undefined) return;
+    const updatePosition = (): void => {
+      const anchor = trigger.getBoundingClientRect();
+      const desiredLeft = anchor.right + 8;
+      const desiredTop = anchor.top - 4;
+      const left = Math.max(8, Math.min(desiredLeft, ownerWindow.innerWidth - popover.offsetWidth - 12));
+      const top = Math.max(8, Math.min(desiredTop, ownerWindow.innerHeight - popover.offsetHeight - 12));
+      setPosition((current) => current?.left === left && current?.top === top ? current : { left, top });
+    };
+    updatePosition();
+    const observer = typeof ownerWindow.ResizeObserver === "undefined" ? undefined : new ownerWindow.ResizeObserver(updatePosition);
+    observer?.observe(popover, { box: "border-box" });
+    ownerWindow.addEventListener("resize", updatePosition);
+    return () => {
+      observer?.disconnect();
+      ownerWindow.removeEventListener("resize", updatePosition);
+    };
+  }, [triggerRef]);
+
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    const ownerDocument = trigger?.ownerDocument;
+    const ownerWindow = ownerDocument?.defaultView;
+    if (ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) return;
+    const onPointerDown = (event: globalThis.PointerEvent): void => {
+      if (dragging) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest(RAIL_SEARCH_POPOVER_KEEPALIVE_SELECTOR) !== null) return;
+      if (ownerDocument.body.classList.contains("modal-open") || ownerDocument.querySelector(OTHER_MODAL_DIALOG_SELECTOR) !== null) return;
+      onClose(false);
+    };
+    const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== "Escape" || event.defaultPrevented || dragging) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("[data-search-result-rename='true'], .session-menu-popover, .session-project-menu-popover, .conversation-search-filter[open]") !== null) return;
+      if (ownerDocument.body.classList.contains("modal-open") || ownerDocument.querySelector(OTHER_MODAL_DIALOG_SELECTOR) !== null) return;
+      event.preventDefault();
+      onClose(true);
+    };
+    ownerDocument.addEventListener("pointerdown", onPointerDown, true);
+    ownerWindow.addEventListener("keydown", onKeyDown);
+    return () => {
+      ownerDocument.removeEventListener("pointerdown", onPointerDown, true);
+      ownerWindow.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dragging, onClose, triggerRef]);
+
+  const ownerDocument = triggerRef.current?.ownerDocument ?? (typeof document === "undefined" ? undefined : document);
+  if (ownerDocument === undefined) return null;
+  const fallbackRect = triggerRef.current?.getBoundingClientRect();
+  return createPortal(<div
+    ref={popoverRef}
+    role="dialog"
+    aria-label={label}
+    data-conversation-search-popover="true"
+    className={cx("rail-conversation-search-popover", dragging && "is-dragging")}
+    style={{
+      left: position?.left ?? ((fallbackRect?.right ?? 64) + 8),
+      top: position?.top ?? Math.max(8, (fallbackRect?.top ?? 16) - 4)
+    }}
+    onContextMenu={(event) => event.stopPropagation()}
+  >
+    <div className="rail-conversation-search-popover__header">{header}</div>
+    <div className="rail-conversation-search-popover__body">{body}</div>
+  </div>, ownerDocument.body);
+}
+
+function startSearchCardDrag(input: {
+  readonly event: ReactDragEvent<HTMLElement>;
+  readonly canDrag: boolean;
+  readonly isRemote: boolean;
+  readonly archived: boolean;
+  readonly profileId?: string;
+  readonly sessionId: string;
+  readonly sessionName: string;
+  readonly anchor?: SessionWindowMessageAnchor;
+  readonly t: Translator;
+  readonly onDragSessionStart?: () => void;
+}): void {
+  const { event, canDrag, isRemote, archived, profileId, sessionId, sessionName, anchor, t, onDragSessionStart } = input;
+  event.stopPropagation();
+  if (!canDrag) {
+    event.preventDefault();
+    return;
+  }
+  const dragRow = event.currentTarget;
+  const ownerWindow = dragRow.ownerDocument.defaultView;
+  const nativePreviewStarted = ownerWindow !== null && profileId !== undefined && startSessionWindowDragPreview({
+    dataTransfer: event.dataTransfer,
+    row: dragRow,
+    profileId,
+    sessionId,
+    ...(anchor?.messageEventId === undefined ? {} : { messageEventId: anchor.messageEventId }),
+    ...(anchor?.messageId === undefined ? {} : { messageId: anchor.messageId }),
+    label: sessionName,
+    hint: t("session.openNewWindow"),
+    ownerWindow
+  });
+  try {
+    if (nativePreviewStarted) event.dataTransfer.clearData();
+    event.dataTransfer.effectAllowed = "copy";
+    if (!isRemote && !archived) {
+      event.dataTransfer.setData(SESSION_SPLIT_DRAG_TYPE, sessionId);
+    }
+    try {
+      const link = sessionTaskLink(ownerWindow?.location ?? window.location, sessionId, profileId, anchor);
+      event.dataTransfer.setData(SESSION_LINK_DRAG_MIME, link);
+      if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", link);
+    } catch {
+      if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", sessionName);
+    }
+  } catch {
+    cancelSessionWindowDragPreviewForSession(sessionId);
+    dragRow.classList.remove("is-session-dragging");
+    event.preventDefault();
+    return;
+  }
+  if (!nativePreviewStarted) dragRow.classList.add("is-session-dragging");
+  onDragSessionStart?.();
+}
+
+function finishSearchCardDrag(
+  event: ReactDragEvent<HTMLElement>,
+  onDragSessionEnd?: (droppedInWindow: boolean) => void
+): void {
+  event.stopPropagation();
+  event.currentTarget.classList.remove("is-session-dragging");
+  const ownerWindow = event.currentTarget.ownerDocument.defaultView;
+  finishSessionWindowDragPreview(ownerWindow ?? undefined);
+  onDragSessionEnd?.(event.dataTransfer.dropEffect !== "none");
+}
+
+function RemoteMachineSearchResults({
+  result,
+  options,
+  optionOffset,
+  activeOptionIndex,
+  query,
+  locale,
+  t,
+  ownsActiveIds,
+  liveProjectSources,
+  profiles,
+  onActivate,
+  onActiveOptionChange,
+  onOpenNewWindow,
+  onCopyTaskLink,
+  onReadRemoteSession,
+  onRenameRemoteSession,
+  onPinRemoteSession,
+  onArchiveRemoteSession,
+  onDeleteRemoteSession,
+  onPatchRemoteSession,
+  onDeleteRemoteSessionConfirmed,
+  onNotice,
+  onDragSessionStart,
+  onDragSessionEnd
+}: {
+  readonly result: RemoteMachineSearchResult;
   readonly options: readonly RemoteMachineSearchOption[];
   readonly optionOffset: number;
   readonly activeOptionIndex: number;
+  readonly expandedSessionIds: ReadonlySet<string>;
   readonly query: string;
   readonly locale: string;
   readonly t: Translator;
+  readonly ownsActiveIds: boolean;
+  readonly liveProjectSources?: readonly RemoteSearchLiveSource[];
+  readonly profiles?: readonly ConnectionProfile[];
   readonly onActivate: (option: RemoteMachineSearchOption) => void;
   readonly onActiveOptionChange: (index: number) => void;
-}): JSX.Element {
-  return <>
-    {options.map((option, localIndex) => {
-      const optionIndex = optionOffset + localIndex;
-      if (option.kind === "remoteExpand") {
-        return <button
-          id={searchOptionId(optionIndex)}
-          className={cx("conversation-search-result__more", optionIndex === activeOptionIndex && "is-keyboard-active")}
-          type="button"
-          role="option"
-          aria-selected={optionIndex === activeOptionIndex}
-          key={option.key}
-          onMouseMove={() => onActiveOptionChange(optionIndex)}
-          onClick={() => onActivate(option)}
-        >{t("nav.searchMoreHits", { count: option.hiddenHitCount })}</button>;
+  readonly onOpenNewWindow: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView, anchor?: SessionWindowMessageAnchor) => void;
+  readonly onCopyTaskLink: (profileId: string, sessionId: string) => void;
+  readonly onReadRemoteSession?: (profileId: string, sessionId: string, signal?: AbortSignal) => Promise<SessionView | undefined>;
+  readonly onRenameRemoteSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
+  readonly onPinRemoteSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
+  readonly onArchiveRemoteSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
+  readonly onDeleteRemoteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
+  readonly onPatchRemoteSession: (profileId: string, sessionId: string, patch: Partial<MachineSessionCacheView>) => void;
+  readonly onDeleteRemoteSessionConfirmed: (profileId: string, sessionId: string) => void;
+  readonly onNotice: (message: string) => void;
+  readonly onDragSessionStart?: () => void;
+  readonly onDragSessionEnd?: (droppedInWindow: boolean) => void;
+}): JSX.Element | null {
+  const sessionOption = options[0];
+  const hitOptions = options.filter((option): option is RemoteMachineMessageSearchOption => option.kind === "remoteMessage");
+  const expandOption = options.find((option): option is RemoteMachineExpandSearchOption => option.kind === "remoteExpand");
+
+  const cardButtonRef = useRef<HTMLButtonElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameContainerRef = useRef<HTMLDivElement>(null);
+  const renameCommittedRef = useRef(false);
+  const contextSeqRef = useRef(0);
+  const [contextMenuRequest, setContextMenuRequest] = useState<SessionMenuContextRequest>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editValue, setEditValue] = useState(result.session.name);
+  const [renamedQuery, setRenamedQuery] = useState<string>();
+  const [hydrationState, setHydrationState] = useState<{
+    readonly key: string;
+    readonly status: "loading" | "ready" | "failed";
+    readonly session?: SessionView;
+  }>();
+  const [retrySeq, setRetrySeq] = useState(0);
+
+  const identityKey = federatedSessionSearchKey(result.profileId, result.session.id);
+  const expectedServerId = profiles?.find((profile) => profile.id === result.profileId)?.serverId;
+  const liveSource = result.presence === "online"
+    ? liveProjectSources?.find((source) => source.profile.id === result.profileId && (expectedServerId === undefined || source.profile.serverId === expectedServerId))
+    : undefined;
+  const liveSession = liveSource?.snapshot.sessions.find((candidate) => candidate.id === result.session.id && !candidate.hidden);
+  const hydratedSession = hydrationState?.key === identityKey && hydrationState.status === "ready"
+    ? hydrationState.session
+    : undefined;
+  const needsHydration = result.presence === "online" && liveSession === undefined && onReadRemoteSession !== undefined;
+  const hydrationStatus: "ready" | "loading" | "failed" = !needsHydration || hydratedSession !== undefined
+    ? "ready"
+    : hydrationState?.key === identityKey
+      ? hydrationState.status
+      : "loading";
+
+  useEffect(() => {
+    if (!menuOpen || !needsHydration || hydratedSession !== undefined || onReadRemoteSession === undefined) return;
+    const abort = new AbortController();
+    setHydrationState({ key: identityKey, status: "loading" });
+    void onReadRemoteSession(result.profileId, result.session.id, abort.signal).then((fetched) => {
+      if (abort.signal.aborted) return;
+      if (fetched === undefined || fetched.id !== result.session.id) {
+        setHydrationState({ key: identityKey, status: "failed" });
+        return;
       }
-      const presenceLabel = machinePresenceText(option.presence, t);
-      const sourceLabel = t(option.source === "live" ? "machine.searchLive" : "machine.searchCached");
-      const title = option.kind === "remoteMessage" ? option.match.snippet : option.session.name;
-      const activityAt = option.kind === "remoteMessage" ? option.match.createdAt : option.session.lastActivityAt;
-      const sourceMeta = option.kind === "remoteMessage"
-        ? `${t(option.match.role === "user" ? "nav.messageByYou" : "nav.messageByAgent")} · ${option.session.name} · ${option.machineName}`
-        : option.session.targetName === undefined
-          ? option.machineName
-          : `${option.session.targetName} · ${option.machineName}`;
-      return <section className="conversation-search-result conversation-search-result--remote" key={option.key} aria-label={`${title} · ${option.machineName}`} role="group">
-        <button
-          id={searchOptionId(optionIndex)}
-          className={cx(option.kind === "remoteMessage" ? "conversation-search-result__hit" : "conversation-search-result__session", optionIndex === activeOptionIndex && "is-keyboard-active")}
+      setHydrationState({ key: identityKey, status: "ready", session: fetched });
+      onPatchRemoteSession(result.profileId, result.session.id, {
+        name: fetched.name,
+        pinned: fetched.pinned,
+        archived: fetched.archived,
+        ...(fetched.taskTags === undefined ? {} : { taskTags: fetched.taskTags }),
+        lastActivityAt: fetched.updatedAt
+      });
+    }).catch(() => {
+      if (!abort.signal.aborted) setHydrationState({ key: identityKey, status: "failed" });
+    });
+    return () => abort.abort();
+  }, [hydratedSession, identityKey, menuOpen, needsHydration, onPatchRemoteSession, onReadRemoteSession, result.profileId, result.session.id, retrySeq]);
+
+  useLayoutEffect(() => {
+    if (!editing) return;
+    renameInputRef.current?.focus({ preventScroll: true });
+    renameInputRef.current?.select();
+  }, [editing]);
+
+  const effectiveMenuSession: SessionView = useMemo(() => {
+    const base = liveSession ?? hydratedSession ?? fallbackSessionFromRemoteCache(result.session);
+    return {
+      ...base,
+      name: result.session.name,
+      pinned: result.session.pinned,
+      archived: result.session.archived
+    };
+  }, [hydratedSession, liveSession, result.session]);
+
+  const beginRename = (): void => {
+    if (editing || result.presence !== "online" || hydrationStatus !== "ready") return;
+    renameCommittedRef.current = false;
+    setEditValue(result.session.name);
+    setEditing(true);
+  };
+  const cancelRename = (): void => {
+    renameCommittedRef.current = true;
+    setEditing(false);
+    requestAnimationFrame(() => cardButtonRef.current?.focus({ preventScroll: true }));
+  };
+  const commitRename = (restoreFocus: boolean): void => {
+    if (renameCommittedRef.current) return;
+    renameCommittedRef.current = true;
+    setEditing(false);
+    if (restoreFocus) requestAnimationFrame(() => cardButtonRef.current?.focus({ preventScroll: true }));
+    const nextName = editValue.trim();
+    if (nextName === "" || nextName === result.session.name) return;
+    if (result.presence !== "online" || onRenameRemoteSession === undefined) {
+      onNotice(t("session.remoteActionsUnavailable"));
+      return;
+    }
+    void onRenameRemoteSession(result.profileId, result.session.id, nextName).then(() => {
+      setRenamedQuery(query);
+      onPatchRemoteSession(result.profileId, result.session.id, { name: nextName });
+    }).catch((error: unknown) => {
+      onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
+    });
+  };
+  const commitRenameRef = useRef(commitRename);
+  commitRenameRef.current = commitRename;
+  useEffect(() => {
+    if (!editing) return;
+    const ownerDocument = renameContainerRef.current?.ownerDocument;
+    if (ownerDocument === undefined) return;
+    const commitOutside = (event: globalThis.PointerEvent): void => {
+      if (renameContainerRef.current?.contains(event.target as Node)) return;
+      commitRenameRef.current(false);
+    };
+    ownerDocument.addEventListener("pointerdown", commitOutside, true);
+    return () => ownerDocument.removeEventListener("pointerdown", commitOutside, true);
+  }, [editing]);
+
+  if (sessionOption === undefined || sessionOption.kind !== "remoteSession") return null;
+
+  const openContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (editing) {
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenuRequest({ x: event.clientX, y: event.clientY, sequence: ++contextSeqRef.current });
+  };
+
+  const presenceLabel = machinePresenceText(result.presence, t);
+  const sourceLabel = t(result.source === "live" ? "machine.searchLive" : "machine.searchCached");
+  const canDrag = !editing && !menuOpen && result.presence === "online";
+  const writeDisabled = result.presence !== "online" || hydrationStatus !== "ready";
+  const staleHighlightsCleared = renamedQuery === query;
+  const titleRanges = staleHighlightsCleared
+    ? []
+    : (result.titleRanges ?? conversationSearchHighlightRanges(result.session.name, query));
+  const targetRanges = result.session.targetName === undefined
+    ? []
+    : conversationSearchHighlightRanges(result.session.targetName, query, MAX_SEARCH_PATH_HIGHLIGHT_RANGES);
+  const matchKind = result.titleMatched && result.hits.length > 0
+    ? "both"
+    : result.titleMatched
+      ? "title"
+      : "content";
+
+  const statusHeader = result.presence === "online" && hydrationStatus === "loading"
+    ? <>
+        <div className="session-menu__status" role="status">{t("session.loadingTask")}</div>
+        <div className="menu-separator" role="separator" />
+      </>
+    : result.presence === "online" && hydrationStatus === "failed"
+      ? <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              setRetrySeq((seq) => seq + 1);
+            }}
+          >{t("common.retry")}</button>
+          <div className="menu-separator" role="separator" />
+        </>
+      : undefined;
+
+  return <section
+    className="conversation-search-result conversation-search-result--remote"
+    aria-label={`${result.session.name} · ${result.machineName}`}
+    role="group"
+    onContextMenu={openContextMenu}
+  >
+    {editing ? <div
+      ref={renameContainerRef}
+      data-search-result-rename="true"
+      className="conversation-search-result__session session-row__main--editing"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) commitRename(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        cancelRename();
+      }}
+    >
+      <Laptop aria-hidden="true" />
+      <span className="session-row__rename-field">
+        <input
+          ref={renameInputRef}
+          className="session-row__rename-input"
+          aria-label={t("session.rename")}
+          value={editValue}
+          maxLength={120}
+          onChange={(event) => setEditValue(event.target.value)}
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.stopPropagation();
+              commitRename(true);
+              return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              cancelRename();
+            }
+          }}
+        />
+      </span>
+    </div> : <button
+      ref={cardButtonRef}
+      id={ownsActiveIds ? searchOptionId(optionOffset) : undefined}
+      className={cx("conversation-search-result__session", optionOffset === activeOptionIndex && "is-keyboard-active")}
+      type="button"
+      role="option"
+      draggable={canDrag}
+      aria-selected={optionOffset === activeOptionIndex}
+      onMouseDown={preventMiddleClickAutoscroll}
+      onMouseMove={() => onActiveOptionChange(optionOffset)}
+      onClick={(event) => {
+        if (isSidebarNewWindowActivation(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenNewWindow(result.profileId, result.session, result.presence);
+          return;
+        }
+        onActivate(sessionOption);
+      }}
+      onAuxClick={(event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenNewWindow(result.profileId, result.session, result.presence);
+      }}
+      onDragStart={(event) => startSearchCardDrag({
+        event,
+        canDrag,
+        isRemote: true,
+        archived: result.session.archived,
+        profileId: result.profileId,
+        sessionId: result.session.id,
+        sessionName: result.session.name,
+        t,
+        onDragSessionStart
+      })}
+      onDragEnd={(event) => finishSearchCardDrag(event, onDragSessionEnd)}
+    >
+      <Laptop aria-hidden="true" />
+      <span className="conversation-search-result__copy">
+        <span className="conversation-search-result__title-line">
+          <span className="conversation-search-result__title"><HighlightedText value={result.session.name} ranges={titleRanges} /></span>
+          <TaskTagDots tags={result.session.taskTags} t={t} />
+          {sidebarTaskPinned(result.session) && <Pin className="conversation-search-result__pin" aria-label={t("session.pin")} />}
+        </span>
+        <span className="conversation-search-result__meta">
+          {result.session.targetName !== undefined && <><HighlightedText value={result.session.targetName} ranges={targetRanges} /> · </>}
+          {result.machineName}
+          {result.session.lastActivityAt === undefined ? "" : ` · ${formatRelativeTime(result.session.lastActivityAt, locale)}`} · {sourceLabel} · {presenceLabel}
+        </span>
+      </span>
+      <span className="conversation-search-result__kind">{t(matchKind === "both" ? "nav.searchMatchBoth" : matchKind === "title" ? "nav.searchMatchTitle" : "nav.searchMatchContent")}</span>
+    </button>}
+    {hitOptions.length > 0 && <div className="conversation-search-result__hits">
+      {hitOptions.map((hitOption, localHitIndex) => {
+        const hitIndex = optionOffset + 1 + localHitIndex;
+        const hit = hitOption.match;
+        return <button
+          id={ownsActiveIds ? searchOptionId(hitIndex) : undefined}
+          className={cx("conversation-search-result__hit", hitIndex === activeOptionIndex && "is-keyboard-active")}
           type="button"
           role="option"
-          aria-selected={optionIndex === activeOptionIndex}
-          onMouseMove={() => onActiveOptionChange(optionIndex)}
-          onClick={() => onActivate(option)}
+          draggable={canDrag}
+          aria-selected={hitIndex === activeOptionIndex}
+          key={hit.eventId}
+          title={hit.snippet}
+          onMouseDown={(event) => {
+            event.stopPropagation();
+            preventMiddleClickAutoscroll(event);
+          }}
+          onMouseMove={() => onActiveOptionChange(hitIndex)}
+          onContextMenu={openContextMenu}
+          onClick={(event) => {
+            event.stopPropagation();
+            if (isSidebarNewWindowActivation(event)) {
+              event.preventDefault();
+              onOpenNewWindow(result.profileId, result.session, result.presence, {
+                messageEventId: hit.eventId,
+                messageId: hit.timelineItemId
+              });
+              return;
+            }
+            onActivate(hitOption);
+          }}
+          onAuxClick={(event) => {
+            if (event.button !== 1) return;
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenNewWindow(result.profileId, result.session, result.presence, {
+              messageEventId: hit.eventId,
+              messageId: hit.timelineItemId
+            });
+          }}
+          onDragStart={(event) => startSearchCardDrag({
+            event,
+            canDrag,
+            isRemote: true,
+            archived: result.session.archived,
+            profileId: result.profileId,
+            sessionId: result.session.id,
+            sessionName: result.session.name,
+            anchor: { messageEventId: hit.eventId, messageId: hit.timelineItemId },
+            t,
+            onDragSessionStart
+          })}
+          onDragEnd={(event) => finishSearchCardDrag(event, onDragSessionEnd)}
         >
-          {option.kind === "remoteSession" && <Laptop aria-hidden="true" />}
-          <span className="conversation-search-result__copy">
-            <span className="conversation-search-result__title"><HighlightedText value={title} ranges={conversationSearchHighlightRanges(title, query)} /></span>
-            <span className="conversation-search-result__meta">{sourceMeta}{activityAt === undefined ? "" : ` · ${formatRelativeTime(activityAt, locale)}`} · {sourceLabel} · {presenceLabel}</span>
-          </span>
-          <span className="conversation-search-result__kind">{t(option.kind === "remoteMessage"
-            ? "nav.searchMatchContent"
-            : option.titleMatched && option.hits.length > 0
-              ? "nav.searchMatchBoth"
-              : option.titleMatched
-                ? "nav.searchMatchTitle"
-                : "nav.searchMatchContent")}</span>
-        </button>
-      </section>;
-    })}
-  </>;
+          <strong><HighlightedText value={hit.snippet} ranges={conversationSearchHighlightRanges(hit.snippet, query)} /></strong>
+          <small>{t(hit.role === "user" ? "nav.messageByYou" : "nav.messageByAgent")} · {formatRelativeTime(hit.createdAt, locale)}</small>
+        </button>;
+      })}
+      {expandOption !== undefined && (() => {
+        const expandIndex = optionOffset + 1 + hitOptions.length;
+        return <button
+          id={ownsActiveIds ? searchOptionId(expandIndex) : undefined}
+          className={cx("conversation-search-result__more", expandIndex === activeOptionIndex && "is-keyboard-active")}
+          type="button"
+          role="option"
+          aria-selected={expandIndex === activeOptionIndex}
+          onMouseMove={() => onActiveOptionChange(expandIndex)}
+          onClick={(event) => {
+            event.stopPropagation();
+            onActivate(expandOption);
+          }}
+        >{t("nav.searchMoreHits", { count: expandOption.hiddenHitCount })}</button>;
+      })()}
+    </div>}
+    {!editing && <SessionActionsMenu
+      session={effectiveMenuSession}
+      t={t}
+      triggerHidden
+      remoteMode
+      writeActionsDisabled={writeDisabled}
+      statusHeader={statusHeader}
+      restoreFocusRef={cardButtonRef}
+      onOpenChange={setMenuOpen}
+      onStartRename={beginRename}
+      taskTags={[]}
+      onToggleTaskTag={() => undefined}
+      onManageTaskTags={() => undefined}
+      onPin={() => {
+        if (writeDisabled || onPinRemoteSession === undefined) return;
+        const nextPinned = !effectiveMenuSession.pinned;
+        void onPinRemoteSession(result.profileId, result.session.id, nextPinned).then(() => {
+          onPatchRemoteSession(result.profileId, result.session.id, { pinned: nextPinned });
+        }).catch((error: unknown) => {
+          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
+        });
+      }}
+      onArchive={() => {
+        if (writeDisabled || onArchiveRemoteSession === undefined) return;
+        const nextArchived = !effectiveMenuSession.archived;
+        void onArchiveRemoteSession(result.profileId, result.session.id, nextArchived).then(() => {
+          onPatchRemoteSession(result.profileId, result.session.id, { archived: nextArchived });
+        }).catch((error: unknown) => {
+          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
+        });
+      }}
+      onPrefetchRemoval={() => undefined}
+      onDelete={() => {
+        if (writeDisabled || onDeleteRemoteSession === undefined) return;
+        void onDeleteRemoteSession(result.profileId, result.session.id).then(() => {
+          onDeleteRemoteSessionConfirmed(result.profileId, result.session.id);
+        }).catch((error: unknown) => {
+          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
+        });
+      }}
+      onCopyTaskLink={() => onCopyTaskLink(result.profileId, result.session.id)}
+      onSplitSession={() => undefined}
+      onOpenSessionWindow={() => onOpenNewWindow(result.profileId, result.session, result.presence)}
+      projectMenuTargets={[]}
+      moving={false}
+      onMoveSessionProject={() => undefined}
+      contextMenuRequest={contextMenuRequest}
+      onContextMenuRequestHandled={() => setContextMenuRequest(undefined)}
+    />}
+  </section>;
 }
 
-function SearchResults({ results, optionOffset, query, activeSessionId, activeOptionIndex, expandedSessionIds, profileId, locale, t, onActivate, onActiveOptionChange }: {
+function SearchResults({
+  results,
+  optionOffset,
+  query,
+  activeSessionId,
+  activeOptionIndex,
+  expandedSessionIds,
+  keyPrefix,
+  profileId,
+  locale,
+  t,
+  ownsActiveIds,
+  callbacks,
+  onOpenNewWindow,
+  onActivate,
+  onActiveOptionChange,
+  onDragSessionStart,
+  onDragSessionEnd
+}: {
   readonly results: ReturnType<typeof projectConversationSearchResults>;
   readonly optionOffset: number;
   readonly query: string;
   readonly activeSessionId?: string;
   readonly activeOptionIndex: number;
   readonly expandedSessionIds: ReadonlySet<string>;
-  readonly profileId: string;
+  readonly keyPrefix: string;
+  readonly profileId?: string;
   readonly locale: string;
   readonly t: Translator;
+  readonly ownsActiveIds: boolean;
+  readonly callbacks: SessionSectionCallbacks;
+  readonly onOpenNewWindow: (session: SessionView, anchor?: SessionWindowMessageAnchor) => void;
   readonly onActivate: (option: ConversationSearchOption) => void;
   readonly onActiveOptionChange: (index: number) => void;
+  readonly onDragSessionStart?: () => void;
+  readonly onDragSessionEnd?: (droppedInWindow: boolean) => void;
 }): JSX.Element {
   let optionIndex = optionOffset;
   return (
     <>
       {results.map((result) => {
-        const sessionOption: ConversationSearchOption = { key: `session:${result.session.id}`, kind: "session", result };
-        const sessionIndex = optionIndex++;
-        const visibleHits = expandedSessionIds.has(federatedSessionSearchKey(profileId, result.session.id)) ? result.hits : result.hits.slice(0, 3);
+        const startOffset = optionIndex;
+        const visibleHits = expandedSessionIds.has(federatedSessionSearchKey(keyPrefix, result.session.id)) ? result.hits : result.hits.slice(0, 3);
         const hiddenHitCount = result.hits.length - visibleHits.length;
-        const matchKind = result.titleMatch === null ? "content" : result.hits.length === 0 ? "title" : "both";
-        return (
-          <section className="conversation-search-result" key={result.session.id} aria-label={result.session.name} role="group">
-            <button
-              id={searchOptionId(sessionIndex)}
-              className={cx("conversation-search-result__session", result.session.id === activeSessionId && "is-current", sessionIndex === activeOptionIndex && "is-keyboard-active")}
-              type="button"
-              role="option"
-              aria-selected={sessionIndex === activeOptionIndex}
-              onMouseMove={() => onActiveOptionChange(sessionIndex)}
-              onClick={() => onActivate(sessionOption)}
-            >
-              <MessageSquare aria-hidden="true" />
-              <span className="conversation-search-result__copy">
-                <span className="conversation-search-result__title"><HighlightedText value={result.session.name} ranges={result.titleMatch?.nameRanges ?? []} /></span>
-                <span className="conversation-search-result__meta">{result.target !== undefined && <><HighlightedText value={result.target.name} ranges={result.titleMatch?.targetRanges ?? []} /> · </>}{formatRelativeTime(result.session.updatedAt, locale)}</span>
-              </span>
-              <span className="conversation-search-result__kind">{t(matchKind === "both" ? "nav.searchMatchBoth" : matchKind === "title" ? "nav.searchMatchTitle" : "nav.searchMatchContent")}</span>
-            </button>
-            {result.hits.length > 0 && <div className="conversation-search-result__hits">{visibleHits.map((hit) => {
-              const hitIndex = optionIndex++;
-              const option: ConversationSearchOption = { key: `message:${hit.sessionId}:${hit.eventId}`, kind: "message", result, hit };
-              return (
-                <button
-                  id={searchOptionId(hitIndex)}
-                  className={cx("conversation-search-result__hit", hitIndex === activeOptionIndex && "is-keyboard-active")}
-                  type="button"
-                  role="option"
-                  aria-selected={hitIndex === activeOptionIndex}
-                  key={hit.eventId}
-                  title={hit.snippet}
-                  onMouseMove={() => onActiveOptionChange(hitIndex)}
-                  onClick={() => onActivate(option)}
-                >
-                  <strong><HighlightedText value={hit.snippet} ranges={conversationSearchHighlightRanges(hit.snippet, query)} /></strong>
-                  <small>{t(hit.role === "user" ? "nav.messageByYou" : "nav.messageByAgent")} · {formatRelativeTime(hit.createdAt, locale)}</small>
-                </button>
-              );
-            })}{hiddenHitCount > 0 && (() => {
-              const expandIndex = optionIndex++;
-              const option: ConversationSearchOption = { key: `expand:${result.session.id}`, kind: "expand", result };
-              return <button
-                id={searchOptionId(expandIndex)}
-                className={cx("conversation-search-result__more", expandIndex === activeOptionIndex && "is-keyboard-active")}
-                type="button"
-                role="option"
-                aria-selected={expandIndex === activeOptionIndex}
-                onMouseMove={() => onActiveOptionChange(expandIndex)}
-                onClick={() => onActivate(option)}
-              >{t("nav.searchMoreHits", { count: hiddenHitCount })}</button>;
-            })()}</div>}
-          </section>
-        );
+        optionIndex += 1 + visibleHits.length + (hiddenHitCount > 0 ? 1 : 0);
+        return <LocalSearchResultCard
+          key={result.session.id}
+          result={result}
+          visibleHits={visibleHits}
+          hiddenHitCount={hiddenHitCount}
+          optionOffset={startOffset}
+          query={query}
+          activeSessionId={activeSessionId}
+          activeOptionIndex={activeOptionIndex}
+          profileId={profileId}
+          locale={locale}
+          t={t}
+          ownsActiveIds={ownsActiveIds}
+          callbacks={callbacks}
+          onOpenNewWindow={onOpenNewWindow}
+          onActivate={onActivate}
+          onActiveOptionChange={onActiveOptionChange}
+          onDragSessionStart={onDragSessionStart}
+          onDragSessionEnd={onDragSessionEnd}
+        />;
       })}
     </>
+  );
+}
+
+function LocalSearchResultCard({
+  result,
+  visibleHits,
+  hiddenHitCount,
+  optionOffset,
+  query,
+  activeSessionId,
+  activeOptionIndex,
+  profileId,
+  locale,
+  t,
+  ownsActiveIds,
+  callbacks,
+  onOpenNewWindow,
+  onActivate,
+  onActiveOptionChange,
+  onDragSessionStart,
+  onDragSessionEnd
+}: {
+  readonly result: ConversationSearchResult;
+  readonly visibleHits: readonly SessionMessageSearchMatchView[];
+  readonly hiddenHitCount: number;
+  readonly optionOffset: number;
+  readonly query: string;
+  readonly activeSessionId?: string;
+  readonly activeOptionIndex: number;
+  readonly profileId?: string;
+  readonly locale: string;
+  readonly t: Translator;
+  readonly ownsActiveIds: boolean;
+  readonly callbacks: SessionSectionCallbacks;
+  readonly onOpenNewWindow: (session: SessionView, anchor?: SessionWindowMessageAnchor) => void;
+  readonly onActivate: (option: ConversationSearchOption) => void;
+  readonly onActiveOptionChange: (index: number) => void;
+  readonly onDragSessionStart?: () => void;
+  readonly onDragSessionEnd?: (droppedInWindow: boolean) => void;
+}): JSX.Element {
+  const { session } = result;
+  const sessionOption: ConversationSearchOption = { key: `session:${session.id}`, kind: "session", result };
+  const sessionIndex = optionOffset;
+  const matchKind = result.titleMatch === null ? "content" : result.hits.length === 0 ? "title" : "both";
+
+  const cardButtonRef = useRef<HTMLButtonElement>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameContainerRef = useRef<HTMLDivElement>(null);
+  const renameCommittedRef = useRef(false);
+  const contextSeqRef = useRef(0);
+  const [contextMenuRequest, setContextMenuRequest] = useState<SessionMenuContextRequest>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editValue, setEditValue] = useState(session.name);
+  const [renamedOverride, setRenamedOverride] = useState<{ readonly query: string; readonly name: string }>();
+
+  const staleHighlightsCleared = renamedOverride?.query === query;
+  const displayTitle = staleHighlightsCleared && session.name !== renamedOverride.name
+    ? renamedOverride.name
+    : session.name;
+
+  useLayoutEffect(() => {
+    if (!editing) return;
+    renameInputRef.current?.focus({ preventScroll: true });
+    renameInputRef.current?.select();
+  }, [editing]);
+
+  const beginRename = (): void => {
+    if (editing) return;
+    renameCommittedRef.current = false;
+    setEditValue(displayTitle);
+    setEditing(true);
+  };
+  const cancelRename = (): void => {
+    renameCommittedRef.current = true;
+    setEditing(false);
+    requestAnimationFrame(() => cardButtonRef.current?.focus({ preventScroll: true }));
+  };
+  const commitRename = (restoreFocus: boolean): void => {
+    if (renameCommittedRef.current) return;
+    renameCommittedRef.current = true;
+    setEditing(false);
+    if (restoreFocus) requestAnimationFrame(() => cardButtonRef.current?.focus({ preventScroll: true }));
+    const nextName = editValue.trim();
+    if (nextName !== "" && nextName !== session.name) {
+      setRenamedOverride({ query, name: nextName });
+      callbacks.onRename(session, nextName);
+    }
+  };
+  const commitRenameRef = useRef(commitRename);
+  commitRenameRef.current = commitRename;
+  useEffect(() => {
+    if (!editing) return;
+    const ownerDocument = renameContainerRef.current?.ownerDocument;
+    if (ownerDocument === undefined) return;
+    const commitOutside = (event: globalThis.PointerEvent): void => {
+      if (renameContainerRef.current?.contains(event.target as Node)) return;
+      commitRenameRef.current(false);
+    };
+    ownerDocument.addEventListener("pointerdown", commitOutside, true);
+    return () => ownerDocument.removeEventListener("pointerdown", commitOutside, true);
+  }, [editing]);
+
+  const openContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (editing) {
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenuRequest({ x: event.clientX, y: event.clientY, sequence: ++contextSeqRef.current });
+  };
+
+  const titleRanges = staleHighlightsCleared ? [] : (result.titleMatch?.nameRanges ?? []);
+  const targetRanges = result.target === undefined
+    ? []
+    : (result.titleMatch?.targetRanges !== undefined && result.titleMatch.targetRanges.length > 0
+        ? result.titleMatch.targetRanges
+        : conversationSearchHighlightRanges(result.target.name, query, MAX_SEARCH_PATH_HIGHLIGHT_RANGES));
+  const canDrag = !editing && !menuOpen;
+
+  return (
+    <section
+      className="conversation-search-result"
+      aria-label={displayTitle}
+      role="group"
+      onContextMenu={openContextMenu}
+    >
+      {editing ? <div
+        ref={renameContainerRef}
+        data-search-result-rename="true"
+        className="conversation-search-result__session session-row__main--editing"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) commitRename(false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRename();
+        }}
+      >
+        <MessageSquare aria-hidden="true" />
+        <span className="session-row__rename-field">
+          <input
+            ref={renameInputRef}
+            className="session-row__rename-input"
+            aria-label={t("session.rename")}
+            value={editValue}
+            maxLength={120}
+            onChange={(event) => setEditValue(event.target.value)}
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                commitRename(true);
+                return;
+              }
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelRename();
+              }
+            }}
+          />
+        </span>
+      </div> : <button
+        ref={cardButtonRef}
+        id={ownsActiveIds ? searchOptionId(sessionIndex) : undefined}
+        className={cx("conversation-search-result__session", session.id === activeSessionId && "is-current", sessionIndex === activeOptionIndex && "is-keyboard-active")}
+        type="button"
+        role="option"
+        draggable={canDrag}
+        aria-selected={sessionIndex === activeOptionIndex}
+        onMouseDown={preventMiddleClickAutoscroll}
+        onMouseMove={() => onActiveOptionChange(sessionIndex)}
+        onClick={(event) => {
+          if (isSidebarNewWindowActivation(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenNewWindow(session);
+            return;
+          }
+          onActivate(sessionOption);
+        }}
+        onAuxClick={(event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenNewWindow(session);
+        }}
+        onDragStart={(event) => startSearchCardDrag({
+          event,
+          canDrag,
+          isRemote: false,
+          archived: session.archived,
+          profileId,
+          sessionId: session.id,
+          sessionName: displayTitle,
+          t,
+          onDragSessionStart
+        })}
+        onDragEnd={(event) => finishSearchCardDrag(event, onDragSessionEnd)}
+      >
+        <MessageSquare aria-hidden="true" />
+        <span className="conversation-search-result__copy">
+          <span className="conversation-search-result__title-line">
+            <span className="conversation-search-result__title"><HighlightedText value={displayTitle} ranges={titleRanges} /></span>
+            <TaskTagDots tags={session.taskTags} t={t} />
+            {sidebarTaskPinned(session) && <Pin className="conversation-search-result__pin" aria-label={t("session.pin")} />}
+          </span>
+          <span className="conversation-search-result__meta">{result.target !== undefined && <><HighlightedText value={result.target.name} ranges={targetRanges} /> · </>}{formatRelativeTime(session.updatedAt, locale)}</span>
+        </span>
+        <span className="conversation-search-result__kind">{t(matchKind === "both" ? "nav.searchMatchBoth" : matchKind === "title" ? "nav.searchMatchTitle" : "nav.searchMatchContent")}</span>
+      </button>}
+      {result.hits.length > 0 && <div className="conversation-search-result__hits">{visibleHits.map((hit, localHitIndex) => {
+        const hitIndex = optionOffset + 1 + localHitIndex;
+        const option: ConversationSearchOption = { key: `message:${hit.sessionId}:${hit.eventId}`, kind: "message", result, hit };
+        return (
+          <button
+            id={ownsActiveIds ? searchOptionId(hitIndex) : undefined}
+            className={cx("conversation-search-result__hit", hitIndex === activeOptionIndex && "is-keyboard-active")}
+            type="button"
+            role="option"
+            draggable={canDrag}
+            aria-selected={hitIndex === activeOptionIndex}
+            key={hit.eventId}
+            title={hit.snippet}
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              preventMiddleClickAutoscroll(event);
+            }}
+            onMouseMove={() => onActiveOptionChange(hitIndex)}
+            onContextMenu={openContextMenu}
+            onClick={(event) => {
+              event.stopPropagation();
+              if (isSidebarNewWindowActivation(event)) {
+                event.preventDefault();
+                onOpenNewWindow(session, {
+                  messageEventId: hit.eventId,
+                  messageId: hit.timelineItemId
+                });
+                return;
+              }
+              onActivate(option);
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenNewWindow(session, {
+                messageEventId: hit.eventId,
+                messageId: hit.timelineItemId
+              });
+            }}
+            onDragStart={(event) => startSearchCardDrag({
+              event,
+              canDrag,
+              isRemote: false,
+              archived: session.archived,
+              profileId,
+              sessionId: session.id,
+              sessionName: displayTitle,
+              anchor: { messageEventId: hit.eventId, messageId: hit.timelineItemId },
+              t,
+              onDragSessionStart
+            })}
+            onDragEnd={(event) => finishSearchCardDrag(event, onDragSessionEnd)}
+          >
+            <strong><HighlightedText value={hit.snippet} ranges={conversationSearchHighlightRanges(hit.snippet, query)} /></strong>
+            <small>{t(hit.role === "user" ? "nav.messageByYou" : "nav.messageByAgent")} · {formatRelativeTime(hit.createdAt, locale)}</small>
+          </button>
+        );
+      })}{hiddenHitCount > 0 && (() => {
+        const expandIndex = optionOffset + 1 + visibleHits.length;
+        const option: ConversationSearchOption = { key: `expand:${session.id}`, kind: "expand", result };
+        return <button
+          id={ownsActiveIds ? searchOptionId(expandIndex) : undefined}
+          className={cx("conversation-search-result__more", expandIndex === activeOptionIndex && "is-keyboard-active")}
+          type="button"
+          role="option"
+          aria-selected={expandIndex === activeOptionIndex}
+          onMouseMove={() => onActiveOptionChange(expandIndex)}
+          onClick={(event) => {
+            event.stopPropagation();
+            onActivate(option);
+          }}
+        >{t("nav.searchMoreHits", { count: hiddenHitCount })}</button>;
+      })()}</div>}
+      {!editing && <SessionActionsMenu
+        session={session}
+        t={t}
+        triggerHidden
+        restoreFocusRef={cardButtonRef}
+        onOpenChange={setMenuOpen}
+        onStartRename={beginRename}
+        taskTags={callbacks.taskTags}
+        onToggleTaskTag={callbacks.onToggleTaskTag}
+        onManageTaskTags={callbacks.onManageTaskTags}
+        onPin={callbacks.onPin}
+        onArchive={callbacks.onArchive}
+        onSnooze={callbacks.onSnooze}
+        onPrefetchRemoval={callbacks.onPrefetchRemoval}
+        onDelete={callbacks.onDelete}
+        onCopyTaskLink={callbacks.onCopyTaskLink}
+        onExportPortableSession={callbacks.canExportPortableSession(session) ? callbacks.onExportPortableSession : undefined}
+        onSplitSession={callbacks.onSplitSession}
+        onOpenSessionWindow={() => onOpenNewWindow(session)}
+        projectMenuTargets={callbacks.projectMenuTargets}
+        moving={callbacks.movingSessionProjectIds.has(session.id)}
+        onMoveSessionProject={callbacks.onMoveSessionProject}
+        onCopyToAnotherNode={callbacks.onCopyToAnotherNode}
+        onOpenProjectSettings={callbacks.onOpenProjectSettings}
+        contextMenuRequest={contextMenuRequest}
+        onContextMenuRequestHandled={() => setContextMenuRequest(undefined)}
+      />}
+    </section>
   );
 }
 
@@ -2905,6 +4171,7 @@ function sessionCallbacks(
       && portableSessionExportSupported(session, props.snapshot),
     onSplitSession: props.onSplitSession ?? (() => undefined),
     onOpenSessionWindow: props.onOpenSessionWindow ?? (() => undefined),
+    canOpenSessionWindow: props.onOpenSessionWindow !== undefined,
     selectedSessionIds,
     projectMenuTargets: props.snapshot.targets.filter((target) => !target.archived && target.remoteWorkspace === undefined),
     movingSessionProjectIds: props.movingSessionProjectIds ?? EMPTY_SESSION_ID_SET,
@@ -2934,6 +4201,7 @@ interface SessionSectionCallbacks {
   readonly canExportPortableSession: (session: SessionView) => boolean;
   readonly onSplitSession: (session: SessionView, side: "right" | "bottom") => void;
   readonly onOpenSessionWindow: (session: SessionView) => void;
+  readonly canOpenSessionWindow?: boolean;
   readonly selectedSessionIds: ReadonlySet<string>;
   readonly projectMenuTargets: readonly TargetView[];
   readonly movingSessionProjectIds: ReadonlySet<string>;
@@ -2942,7 +4210,7 @@ interface SessionSectionCallbacks {
   readonly onOpenProjectSettings?: (projectId: string) => void;
 }
 
-interface SessionSelectionModifiers {
+interface SessionSelectionModifiers extends SidebarClickModifiers {
   readonly metaKey: boolean;
   readonly ctrlKey: boolean;
   readonly shiftKey: boolean;
@@ -3406,6 +4674,7 @@ function PinnedSessionSection({
   remotePresenceByProfile,
   remoteScheduleFor,
   onOpenRemote,
+  onOpenRemoteNewWindow,
   collapsedTargets,
   onToggleTarget,
   browsableTargetIds,
@@ -3435,6 +4704,7 @@ function PinnedSessionSection({
   readonly remotePresenceByProfile: Readonly<Record<string, MachinePresenceView>>;
   readonly remoteScheduleFor: RemoteScheduleFor;
   readonly onOpenRemote: (profileId: string, sessionId: string) => void;
+  readonly onOpenRemoteNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
   readonly collapsedTargets: ReadonlySet<string>;
   readonly onToggleTarget: (id: string) => void;
   readonly browsableTargetIds: ReadonlySet<string>;
@@ -3503,6 +4773,7 @@ function PinnedSessionSection({
         t={t}
         scheduleShortcut={remoteScheduleFor(entry.cache, entry.session)}
         onOpen={onOpenRemote}
+        onOpenNewWindow={onOpenRemoteNewWindow}
       />;
     }
     const { target, sessions: targetSessions } = entry;
@@ -3645,7 +4916,7 @@ function SidebarDeviceSection({ profileId, name, presence, collapsed, t, onToggl
   </section>;
 }
 
-function RemoteMachineSessionRow({ cache, session, presence, locale, t, scheduleShortcut, onOpen }: {
+function RemoteMachineSessionRow({ cache, session, presence, locale, t, scheduleShortcut, onOpen, onOpenNewWindow }: {
   readonly cache: MachineCacheView;
   readonly session: MachineSessionCacheView;
   readonly presence: MachinePresenceView;
@@ -3653,6 +4924,7 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, schedule
   readonly t: Translator;
   readonly scheduleShortcut?: RemoteScheduleShortcut;
   readonly onOpen: (profileId: string, sessionId: string) => void;
+  readonly onOpenNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
 }): JSX.Element {
   const presenceLabel = machinePresenceText(presence, t);
   const stateLabel = sessionStateLabel(session.state, t);
@@ -3664,7 +4936,21 @@ function RemoteMachineSessionRow({ cache, session, presence, locale, t, schedule
       data-session-id={session.id}
       data-machine-profile={cache.profileId}
       title={`${session.name} · ${cache.name} · ${stateLabel} · ${formatRelativeTime(session.lastActivityAt, locale)}`}
-      onClick={() => onOpen(cache.profileId, session.id)}
+      onMouseDown={preventMiddleClickAutoscroll}
+      onClick={(event) => {
+        if (onOpenNewWindow !== undefined && isSidebarNewWindowActivation(event)) {
+          event.preventDefault();
+          onOpenNewWindow(cache.profileId, session, presence);
+          return;
+        }
+        onOpen(cache.profileId, session.id);
+      }}
+      onAuxClick={(event) => {
+        if (onOpenNewWindow === undefined || event.button !== 1) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenNewWindow(cache.profileId, session, presence);
+      }}
     >
       <MessageSquare className="session-row__agent" aria-hidden="true" />
       <span className="session-row__copy"><span className="session-row__title-line"><SidebarTitleMarquee title={session.name}>{session.name}</SidebarTitleMarquee><TaskTagDots tags={session.taskTags} t={t} /></span><small>{session.targetName ?? cache.name} · {stateLabel}</small></span>
@@ -3687,7 +4973,7 @@ function sidebarRemoteNavigationProject(session: MachineSessionCacheView): { rea
   return session.targetName === undefined ? undefined : { key: `legacy:${session.targetName}`, name: session.targetName };
 }
 
-function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grouped, collapsedProfileIds, locale, t, remoteScheduleFor, onToggleProfile, onOpen }: {
+function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grouped, collapsedProfileIds, locale, t, remoteScheduleFor, onToggleProfile, onOpen, onOpenNewWindow }: {
   readonly caches: readonly MachineCacheView[];
   readonly entries: readonly SidebarRemoteTaskEntry[];
   readonly presenceByProfile: Readonly<Record<string, MachinePresenceView>>;
@@ -3698,6 +4984,7 @@ function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grou
   readonly remoteScheduleFor: RemoteScheduleFor;
   readonly onToggleProfile: (profileId: string) => void;
   readonly onOpen: (profileId: string, sessionId: string) => void;
+  readonly onOpenNewWindow?: (profileId: string, session: MachineSessionCacheView, presence: MachinePresenceView) => void;
 }): JSX.Element {
   const sorted = (values: typeof entries): typeof entries => [...values].sort((left, right) =>
     right.session.lastActivityAt - left.session.lastActivityAt
@@ -3710,6 +4997,7 @@ function RemoteMachineSessionSections({ caches, entries, presenceByProfile, grou
     t={t}
     scheduleShortcut={remoteScheduleFor(cache, session)}
     onOpen={onOpen}
+    onOpenNewWindow={onOpenNewWindow}
     key={`${cache.profileId}:${session.id}`}
   />)}</ul>;
   if (!grouped) return <div className="remote-machine-session-sections">
@@ -4569,7 +5857,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
+function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
   const indicator = sidebarSessionIndicatorState(session, priorityContext);
@@ -4646,8 +5934,14 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
   useEffect(() => () => cancelSessionWindowDragPreviewForSession(session.id), [session.id]);
   const activate = (event: ReactMouseEvent<HTMLButtonElement>): void => {
     if (editing || event.detail > 1) return;
-    const modifiers = { metaKey: event.metaKey, ctrlKey: event.ctrlKey, shiftKey: event.shiftKey };
-    onSelect(session, modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey ? modifiers : undefined);
+    const modifiers: SessionSelectionModifiers = {
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      button: event.button
+    };
+    onSelect(session, modifiers.metaKey || modifiers.ctrlKey || modifiers.shiftKey || modifiers.altKey ? modifiers : undefined);
   };
   const beginRename = (): void => {
     if (editing) return;
@@ -4813,10 +6107,17 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
         onPointerEnter={hover.onPointerEnter}
         onPointerLeave={hover.onPointerLeave}
         onPointerDown={hover.onPointerDown}
+        onMouseDown={preventMiddleClickAutoscroll}
         onFocus={hover.onFocus}
         onBlur={hover.onBlur}
         onKeyDown={hover.onKeyDown}
         onClick={activate}
+        onAuxClick={(event) => {
+          if (editing || event.button !== 1 || !canOpenSessionWindow) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenSessionWindow(session);
+        }}
         onDoubleClick={renameFromDoubleClick}
         onDragStart={(event) => {
           if (session.archived) {
@@ -4931,9 +6232,15 @@ interface SessionMenuContextRequest {
   readonly sequence: number;
 }
 
-function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
+function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
   readonly session: SessionView;
   readonly t: Translator;
+  readonly triggerHidden?: boolean;
+  readonly remoteMode?: boolean;
+  readonly writeActionsDisabled?: boolean;
+  readonly statusHeader?: ReactNode;
+  readonly restoreFocusRef?: RefObject<HTMLElement | null>;
+  readonly onOpenChange?: (open: boolean) => void;
   readonly onStartRename: () => void;
   readonly taskTags: AppSnapshot["taskTags"];
   readonly onToggleTaskTag: (session: SessionView, tagId: string, attached: boolean) => void;
@@ -4956,25 +6263,33 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
   readonly onContextMenuRequestHandled: () => void;
 }): JSX.Element {
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const hiddenAnchorRef = useRef<HTMLSpanElement>(null);
+  const anchorElement = (): HTMLElement | null => triggerHidden ? hiddenAnchorRef.current : triggerRef.current;
   const menuRef = useRef<HTMLDivElement>(null);
   const projectTriggerRef = useRef<HTMLButtonElement>(null);
   const projectMenuRef = useRef<HTMLDivElement>(null);
   const focusTargetRef = useRef<"first" | "last">("first");
   const projectFocusTargetRef = useRef<"first" | "last">("first");
   const pointAnchorRef = useRef<{ readonly x: number; readonly y: number } | undefined>(undefined);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
   const menuId = useId();
   const projectMenuId = useId();
   const [position, setPosition] = useState<{ readonly x: number; readonly y: number }>();
   const [projectMenuPosition, setProjectMenuPosition] = useState<{ readonly x: number; readonly y: number }>();
 
+  useEffect(() => {
+    onOpenChangeRef.current?.(position !== undefined);
+  }, [position]);
+
   const close = (restoreFocus: boolean): void => {
     setPosition(undefined);
     setProjectMenuPosition(undefined);
     pointAnchorRef.current = undefined;
-    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+    if (restoreFocus) (restoreFocusRef?.current ?? triggerRef.current)?.focus({ preventScroll: true });
   };
   const open = (focusTarget: "first" | "last" = "first"): void => {
-    const trigger = triggerRef.current;
+    const trigger = anchorElement();
     const ownerWindow = trigger?.ownerDocument.defaultView;
     if (trigger === null || trigger === undefined || ownerWindow === null || ownerWindow === undefined) return;
     onPrefetchRemoval(session);
@@ -5008,7 +6323,7 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
   useEffect(() => {
     if (contextMenuRequest === undefined) return;
     onPrefetchRemoval(session);
-    const ownerWindow = triggerRef.current?.ownerDocument.defaultView;
+    const ownerWindow = anchorElement()?.ownerDocument.defaultView;
     if (ownerWindow === null || ownerWindow === undefined) return;
     focusTargetRef.current = "first";
     pointAnchorRef.current = { x: contextMenuRequest.x, y: contextMenuRequest.y };
@@ -5027,7 +6342,7 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
   useLayoutEffect(() => {
     if (position === undefined) return;
     const menu = menuRef.current;
-    const trigger = triggerRef.current;
+    const trigger = anchorElement();
     const ownerWindow = trigger?.ownerDocument.defaultView;
     if (menu === null || trigger === null || trigger === undefined || ownerWindow === null || ownerWindow === undefined) return;
     const bounds = menu.getBoundingClientRect();
@@ -5073,13 +6388,13 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
 
   useEffect(() => {
     if (position === undefined) return;
-    const trigger = triggerRef.current;
+    const trigger = anchorElement();
     const ownerDocument = trigger?.ownerDocument;
     const ownerWindow = ownerDocument?.defaultView;
     if (trigger === null || trigger === undefined || ownerDocument === undefined || ownerWindow === null || ownerWindow === undefined) return;
     const closeOutside = (event: globalThis.PointerEvent): void => {
       const target = event.target;
-      if (target instanceof Node && (trigger.contains(target) || menuRef.current?.contains(target) === true || projectMenuRef.current?.contains(target) === true)) return;
+      if (target instanceof Node && ((!triggerHidden && trigger.contains(target)) || menuRef.current?.contains(target) === true || projectMenuRef.current?.contains(target) === true)) return;
       setPosition(undefined);
       setProjectMenuPosition(undefined);
     };
@@ -5104,7 +6419,7 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
       ownerDocument.removeEventListener("scroll", closeForViewportChange, true);
       ownerWindow.removeEventListener("resize", closeForViewportChange);
     };
-  }, [position, projectMenuPosition]);
+  }, [position, projectMenuPosition, triggerHidden]);
 
   const run = (action: (session: SessionView) => void): void => {
     setPosition(undefined);
@@ -5178,21 +6493,25 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
     onMoveSessionProject(session, placement);
   };
 
-  const ownerDocument = triggerRef.current?.ownerDocument;
-  return <div className="session-menu">
-    <IconButton
-      buttonRef={triggerRef}
-      label={t("a11y.sessionActions", { name: session.name })}
-      aria-haspopup="menu"
-      aria-expanded={position !== undefined}
-      aria-controls={position === undefined ? undefined : menuId}
-      onClick={() => position === undefined ? open() : close(false)}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-        event.preventDefault();
-        open(event.key === "ArrowUp" ? "last" : "first");
-      }}
-    ><Ellipsis aria-hidden="true" /></IconButton>
+  const currentAnchor = anchorElement();
+  const ownerDocument = currentAnchor?.ownerDocument ?? (typeof document === "undefined" ? undefined : document);
+  const shortcutHint = sidebarNewWindowShortcutLabel(undefined, t);
+  return <div className="session-menu" hidden={triggerHidden}>
+    {triggerHidden
+      ? <span ref={hiddenAnchorRef} aria-hidden="true" />
+      : <IconButton
+          buttonRef={triggerRef}
+          label={t("a11y.sessionActions", { name: session.name })}
+          aria-haspopup="menu"
+          aria-expanded={position !== undefined}
+          aria-controls={position === undefined ? undefined : menuId}
+          onClick={() => position === undefined ? open() : close(false)}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            event.preventDefault();
+            open(event.key === "ArrowUp" ? "last" : "first");
+          }}
+        ><Ellipsis aria-hidden="true" /></IconButton>}
     {position !== undefined && ownerDocument !== undefined && createPortal(<>
       <div
         ref={menuRef}
@@ -5203,9 +6522,10 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
         style={{ left: position.x, top: position.y }}
         onKeyDown={onMenuKeyDown}
       >
-        {!session.archived && <button type="button" role="menuitem" onClick={() => run(onPin)}>{session.pinned ? t("session.unpin") : t("session.pin")}</button>}
-        <button type="button" role="menuitem" onClick={() => { close(false); onStartRename(); }}>{t("session.rename")}</button>
-        {taskTags.length > 0 && <>
+        {statusHeader}
+        {(!session.archived || session.pinned) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onPin)}>{session.pinned ? t("session.unpin") : t("session.pin")}</button>}
+        <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => { close(false); onStartRename(); }}>{t("session.rename")}</button>
+        {!remoteMode && taskTags.length > 0 && <>
           <div className="menu-separator" role="separator" />
           <div className="task-tag-menu-swatches" role="group" aria-label={t("taskTags.title")}>{taskTags.slice(0, 7).map((tag) => {
             const attached = session.taskTags?.some((candidate) => candidate.id === tag.id) === true;
@@ -5214,8 +6534,8 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
             </button>;
           })}</div>
         </>}
-        <button type="button" role="menuitem" onClick={() => run(onManageTaskTags)}><Tags aria-hidden="true" />{t("taskTags.manage")}</button>
-        {!session.archived && session.remoteWorkspace === undefined && <button
+        {!remoteMode && <button type="button" role="menuitem" onClick={() => run(onManageTaskTags)}><Tags aria-hidden="true" />{t("taskTags.manage")}</button>}
+        {!remoteMode && !session.archived && session.remoteWorkspace === undefined && <button
           ref={projectTriggerRef}
           type="button"
           role="menuitem"
@@ -5228,20 +6548,20 @@ function SessionActionsMenu({ session, t, onStartRename, taskTags, onToggleTaskT
         ><FolderKanban aria-hidden="true" /><span>{moving ? t("session.movingProject") : t("session.moveToProject")}</span><ChevronRight aria-hidden="true" /></button>}
         <div className="menu-separator" role="separator" />
         <button type="button" role="menuitem" onClick={() => run(onCopyTaskLink)}><Copy aria-hidden="true" />{t("session.copyTaskLink")}</button>
-        {onExportPortableSession !== undefined && <button type="button" role="menuitem" onClick={() => run(onExportPortableSession)}><FileOutput aria-hidden="true" />{t("session.exportPortable")}</button>}
-        {!session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "right"); }}><PanelRight aria-hidden="true" />{t("session.splitRight")}</button>}
-        {!session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "bottom"); }}><Rows2 aria-hidden="true" />{t("session.splitDown")}</button>}
-        {!session.archived && <button type="button" role="menuitem" onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" />{t("session.openNewWindow")}</button>}
+        {!remoteMode && onExportPortableSession !== undefined && <button type="button" role="menuitem" onClick={() => run(onExportPortableSession)}><FileOutput aria-hidden="true" />{t("session.exportPortable")}</button>}
+        {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "right"); }}><PanelRight aria-hidden="true" />{t("session.splitRight")}</button>}
+        {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "bottom"); }}><Rows2 aria-hidden="true" />{t("session.splitDown")}</button>}
+        {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut">{shortcutHint}</kbd></button>}
         <div className="menu-separator" role="separator" />
-        {onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
+        {!remoteMode && onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
           <Clock aria-hidden="true" />{t(taskSnoozeDeadline(session.snooze) > Date.now() ? "inbox.wake" : "inbox.snooze")}
         </button>}
-        {!session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>
+        {!remoteMode && !session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>
           <button type="button" role="menuitem" onClick={() => { close(false); onOpenProjectSettings(session.projectId!); }}><Settings aria-hidden="true" />{t("session.projectSettings")}</button>
           <div className="menu-separator" role="separator" />
         </>}
-        <button type="button" role="menuitem" onClick={() => run(onArchive)}>{session.archived ? t("session.unarchive") : t("session.archive")}</button>
-        <button type="button" role="menuitem" className="danger-text" onClick={() => run(onDelete)}>{t("session.delete")}</button>
+        <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onArchive)}>{session.archived ? t("session.unarchive") : t("session.archive")}</button>
+        <button type="button" role="menuitem" className="danger-text" disabled={writeActionsDisabled} onClick={() => run(onDelete)}>{t("session.delete")}</button>
       </div>
       {projectMenuPosition !== undefined && <div
         ref={projectMenuRef}

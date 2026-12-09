@@ -63,18 +63,27 @@ export function pinnedNavigationSessionIds(snapshot: Pick<AppSnapshot, "targets"
   return pinned;
 }
 
+export interface CollectedNavigationMessageMatches {
+  readonly matches: readonly SessionMessageSearchMatchView[];
+  readonly poolCapped: boolean;
+}
+
 /** Search disjoint navigation members within the v1 limit of 1,000 identifiers per filter. */
 export async function collectNavigationMessageMatches(
   client: { searchAllSessionMessages(query: string, options: SessionMessageSearchCollectionOptions): Promise<SessionMessageSearchResultView> },
   query: string,
   options: SessionMessageSearchCollectionOptions
-): Promise<readonly SessionMessageSearchMatchView[]> {
+): Promise<CollectedNavigationMessageMatches> {
   const limit = 1_000;
   const ids = options.filters?.sessionIds;
-  if (!ids || ids.length <= limit) return (await client.searchAllSessionMessages(query, options)).matches;
+  if (!ids || ids.length <= limit) {
+    const result = await client.searchAllSessionMessages(query, options);
+    return { matches: result.matches, poolCapped: result.poolCapped };
+  }
   const members = [...new Set(ids)];
   for (let attempt = 0; attempt < 2; attempt++) {
     let revision: bigint | undefined;
+    let poolCapped = false;
     const matches: SessionMessageSearchMatchView[] = [];
     for (let offset = 0; offset < members.length; offset += limit) {
       options.signal?.throwIfAborted();
@@ -83,8 +92,9 @@ export async function collectNavigationMessageMatches(
       });
       if (revision !== undefined && revision !== batch.revision) break;
       revision = batch.revision;
+      poolCapped ||= batch.poolCapped;
       matches.push(...batch.matches);
-      if (offset + limit >= members.length) return matches;
+      if (offset + limit >= members.length) return { matches, poolCapped };
     }
   }
   throw new Error("Message-search results changed while the navigation selection was loading.");

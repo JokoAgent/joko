@@ -3402,13 +3402,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
             ? {}
             : { pageToken: request.page.pageToken })
         });
+        const explicitQuery = contract.parseConversationSearchQuery(validated.query).explicit;
         const embedding = semanticMode === "keyword"
           ? { skipReason: "Semantic retrieval was disabled for this request." }
-          : dependencies.messageSearch === undefined
-            ? { skipReason: "Semantic retrieval is unavailable on this Orchestrator node; keyword search was used." }
-            : validated.useSemantic
-              ? await dependencies.messageSearch.embedQuery(validated.query, semanticMode)
-              : { skipReason: "This result set is pinned to its first-page keyword fallback." };
+          : explicitQuery
+            ? { skipReason: "Explicit query syntax uses exact keyword verification." }
+            : dependencies.messageSearch === undefined
+              ? { skipReason: "Semantic retrieval is unavailable on this Orchestrator node; keyword search was used." }
+              : validated.useSemantic
+                ? await dependencies.messageSearch.embedQuery(validated.query, semanticMode)
+                : { skipReason: "This result set is pinned to its first-page keyword fallback." };
         const finalGeneration = semanticRequested ? dependencies.messageSearch!.status() : undefined;
         const result = dependencies.store.searchSessionMessages({
           scope,
@@ -3451,7 +3454,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
           revision: toProtoRevision(result.revision),
           vectorUsed: result.vectorUsed,
           vectorSkipReason: result.vectorSkipReason ?? "",
-          poolCapped: result.poolCapped
+          poolCapped: result.poolCapped,
+          querySyntaxVersion: result.querySyntaxVersion ?? contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
         };
       } catch (error) {
         if (error instanceof MessageSearchRevisionConflictError) throw new ConnectError(error.message, Code.Aborted);

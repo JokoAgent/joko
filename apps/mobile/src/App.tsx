@@ -30,7 +30,7 @@ import { randomUUID } from "expo-crypto";
 import * as Clipboard from "expo-clipboard";
 import { create } from "@bufbuild/protobuf";
 import {
-  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, partnerResumeMessages, queueQuotaRetryAt,
+  CapabilitySupport, ConnectionState, DeviceKind, DevicePresenceState, FileKind, InteractionState, ModelSourceKind, QueueItemState, QueueSourceKind, QueueTextEditSpliceSchema, RuntimeCommandInputMode, SessionState, TargetState, WorkspaceKind, capabilityNames, parseConversationSearchQuery, partnerResumeMessages, queueQuotaRetryAt,
   partnerSessionTaskMessages, partnerSessionTaskReceiptLabel,
   type QueueItem, type QueueTextEditSplice, type Session
 } from "@joko/contracts";
@@ -308,7 +308,7 @@ import { useMobileScreenshotSelection } from "./use-mobile-screenshot-selection"
 import {
   buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry, mobileTaskFollowsActiveAutomation, mobileTaskSnooze,
   DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_PROJECT_PREVIEW_LIMIT, MOBILE_HOME_TASK_SORTS,
-  hasMobileHomeDisplayFilters, mergeMobileHomeProjectOrder, previewMobileHomeProject,
+  hasMobileHomeDisplayFilters, matchesMobileHomeSearchName, mergeMobileHomeProjectOrder, previewMobileHomeProject,
   type MobileHomeDisplayPreferences, type MobileHomeSearchMatch, type MobileHomeSearchSort, type MobileHomeSection, type MobileHomeSessionItem, type MobileHomeStatusFilter
 } from "./home-navigation";
 import { MobileTaskHomeNavigation, type MobileHomeNavigationIntent, type MobileHomeViewChange, type MobileHomeViewState,
@@ -1643,6 +1643,11 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       void client.searchHome("", statusFilter);
       return;
     }
+    const parsed = parseConversationSearchQuery(normalizedSearch);
+    if (parsed.explicit && parsed.terms.length === 0) {
+      void client.searchHome(normalizedSearch, statusFilter);
+      return;
+    }
     const timer = setTimeout(() => { void client.searchHome(normalizedSearch, statusFilter); }, 180);
     return () => clearTimeout(timer);
   }, [foreground, normalizedSearch, homeScopeKey, state.status, state.owner?.generation, state.owner?.revision?.value,
@@ -1907,9 +1912,20 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         placeholder={mobileMessage(locale, "home.search")}
         placeholderTextColor={colors.muted} value={search} onChangeText={setSearch}
         style={[styles.input, styles.searchInput, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
+      {search !== "" && <Pressable accessibilityRole="button"
+        accessibilityLabel={mobileMessage(locale, "conversationSearch.clear")}
+        onPress={() => setSearch("")}
+        style={[styles.headerIconButton, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        <Text style={[styles.headerIcon, { color: colors.muted }]}>×</Text>
+      </Pressable>}
       {searchPending && <ActivityIndicator accessibilityLabel={mobileMessage(locale, "home.search")} color={colors.accent} />}
       {!normalizedSearch && <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
         onPress={() => setDisplaySource(homeScopeKey)} />}
+    </View>}
+    {normalizedSearch !== "" && currentSearch && !searchPending && state.homeSearchPoolCapped === true && <View
+      accessibilityLiveRegion="polite"
+      style={[styles.searchPartial, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "home.searchPartial")}</Text>
     </View>}
     <View accessibilityRole="tablist" style={styles.filterRow}>
       {projectView === undefined && !normalizedSearch && <Pressable accessibilityRole="tab"
@@ -1992,8 +2008,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               onPress={() => {
                 if (swipeRegistry.closeOpenRow()) return;
                 const sessionId = item.session.sessionId;
-                const query = normalizedSearch.toLocaleLowerCase();
-                const matchesName = item.session.displayName.toLocaleLowerCase().includes(query) || item.navigationName.toLocaleLowerCase().includes(query);
+                const matchesName = matchesMobileHomeSearchName(item, normalizedSearch);
                 const match = matchesName ? undefined : currentMessageMatches.get(sessionId);
                 navigate({ kind: "session", sessionId, ...(match?.eventId ? { searchMatch: match } : {}) });
               }} style={styles.sessionRowBody}>
@@ -9855,6 +9870,7 @@ const styles = StyleSheet.create({
   search: { marginHorizontal: 16, marginVertical: 10 },
   searchRow: { minHeight: 50, marginHorizontal: 16, marginTop: 6, flexDirection: "row", alignItems: "center", gap: 10 },
   searchInput: { flex: 1 },
+  searchPartial: { marginHorizontal: 16, marginTop: 4, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 8 },
   filterRow: { minHeight: 44, paddingHorizontal: 16, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 8 },
   filterChip: { minHeight: 44, minWidth: 72, borderWidth: 1, borderRadius: mobileRadius.control, paddingHorizontal: 14, alignItems: "center", justifyContent: "center" },
   warning: { paddingHorizontal: 16, paddingVertical: 8, fontSize: 14, lineHeight: 20 },

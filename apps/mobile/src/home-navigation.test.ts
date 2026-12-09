@@ -10,6 +10,7 @@ import {
   buildMobileHomeNavigationLayout,
   buildWideSessionNavLayout,
   createSwipeRowRegistry,
+  matchesMobileHomeSearchName,
   previewMobileHomeProject,
   resolveSwipeRelease,
   shouldClaimHorizontalSwipe,
@@ -150,6 +151,49 @@ describe("mobile Home presentation", () => {
       .flatMap((section) => section.items.map((item) => item.session.sessionId))).toEqual([
       "pinned", "project-new", "same-a", "same-b"
     ]);
+  });
+
+  it("honors explicit phrase and conjunction syntax on task titles without false-matching project names", () => {
+    const explicitSnapshot = create(SnapshotSchema, {
+      ...snapshot,
+      sessions: [
+        create(SessionSchema, { sessionId: "phrase", backendId: "backend", targetId: "project", projectId: "project", displayName: "Fix Login Error in C++", state: SessionState.IDLE, lastActivityAt: { seconds: 10n } }),
+        create(SessionSchema, { sessionId: "split", backendId: "backend", targetId: "project", projectId: "project", displayName: "Login retry error after cache clear", state: SessionState.IDLE, lastActivityAt: { seconds: 20n } }),
+        create(SessionSchema, { sessionId: "zh-phrase", backendId: "backend", targetId: "project", projectId: "project", displayName: "排查 登录 失败 缓存", state: SessionState.IDLE, lastActivityAt: { seconds: 15n } }),
+        create(SessionSchema, { sessionId: "zh-split", backendId: "backend", targetId: "project", projectId: "project", displayName: "排查 登录 超时 失败", state: SessionState.IDLE, lastActivityAt: { seconds: 25n } }),
+        create(SessionSchema, { sessionId: "body-only", backendId: "backend", targetId: "project", projectId: "project", displayName: "Unrelated task", state: SessionState.IDLE, lastActivityAt: { seconds: 30n } })
+      ]
+    });
+    const ids = (query: string, messageSessionIds?: ReadonlySet<string>) =>
+      buildMobileHomeSections({ snapshot: explicitSnapshot, statusFilter: "active", query, messageSessionIds, labels })
+        .flatMap((section) => section.items.map((item) => item.session.sessionId));
+
+    expect(ids('"login error"')).toEqual(["phrase"]);
+    expect(ids("\u201c登录 失败\u201d")).toEqual(["zh-phrase"]);
+    expect(ids("login + cache")).toEqual(["split"]);
+    expect(ids("C++")).toEqual(["phrase"]);
+    expect(ids('""', new Set(["body-only"]))).toEqual([]);
+    expect(ids("+", new Set(["body-only"]))).toEqual([]);
+    expect(ids("\u201c\u201d", new Set(["body-only"]))).toEqual([]);
+
+    // Project target displayName is "Joko source" — ordinary query matches project name, explicit query does not.
+    expect(ids("Joko source")).toEqual(["body-only", "zh-split", "split", "zh-phrase", "phrase"]);
+    expect(ids('"Joko source"')).toEqual([]);
+    expect(ids("Joko + source")).toEqual([]);
+    expect(ids('"Joko source"', new Set(["body-only"]))).toEqual(["body-only"]);
+
+    // Explicit OR phrase ranking ranks higher-score title matches ahead of single-term and body-only matches.
+    expect(ids('"login" "cache"', new Set(["body-only"]))).toEqual(["split", "phrase", "body-only"]);
+
+    const bodyItem = buildMobileHomeSections({
+      snapshot: explicitSnapshot,
+      statusFilter: "active",
+      query: '"Joko source"',
+      messageSessionIds: new Set(["body-only"]),
+      labels
+    })[0]!.items[0]!;
+    expect(matchesMobileHomeSearchName(bodyItem, '"Joko source"')).toBe(false);
+    expect(matchesMobileHomeSearchName(bodyItem, "Joko source")).toBe(true);
   });
 
   it("projects caller-owned localized fallback section labels", () => {

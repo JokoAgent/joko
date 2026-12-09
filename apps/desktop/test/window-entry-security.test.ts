@@ -6,6 +6,8 @@ import {
   INSPECTOR_WINDOW_URL,
   isDesktopExtensionId,
   isDesktopExtensionWindowOwner,
+  isDesktopSessionWindowOpenRequest,
+  isDesktopSessionWindowOwner,
   desktopExtensionWindowKey,
   isInspectorWindowOpenRequest
 } from "../src/channels.js";
@@ -24,7 +26,8 @@ import {
   isAllowedSessionWindowNavigation,
   isAllowedSessionWindowMetadata,
   partnerWindowEntryUrl,
-  runtimeProcessMonitorEntryUrl
+  runtimeProcessMonitorEntryUrl,
+  sessionWindowRouteHash
 } from "../src/security.js";
 import { remoteDesktopViewerEntryUrl, isAllowedRemoteDesktopViewerNavigation } from "../src/security.js";
 
@@ -109,6 +112,64 @@ describe("trusted auxiliary window entries", () => {
       "joko://app/index.html?sessionWindow=1&bootSession=task%2Fone#/tasks/task%2Ftwo",
       policy
     )).toBe(false);
+  });
+
+  it("admits bounded message-anchor hashes on a Task window while rejecting cross-task or unsafe hash queries", () => {
+    const policy = createNavigationPolicy(resolve("dist/web/index.html"));
+    const base = "joko://app/index.html?sessionWindow=1&bootSession=task-1";
+    expect(sessionWindowRouteHash("task-1")).toBe("#/tasks/task-1");
+    expect(sessionWindowRouteHash("task-1", { messageEventId: "evt-9", messageId: "msg-9" }))
+      .toBe("#/tasks/task-1?event=evt-9&message=msg-9");
+    expect(sessionWindowRouteHash("task-1", { messageEventId: "evt-9" })).toBe("#/tasks/task-1?event=evt-9");
+    expect(sessionWindowRouteHash("task-1", { messageId: "msg-9" })).toBe("#/tasks/task-1?message=msg-9");
+
+    for (const hash of [
+      "#/tasks/task-1?event=evt-9&message=msg-9",
+      "#/tasks/task-1?message=msg-9&event=evt-9",
+      "#/tasks/task-1?event=evt-9",
+      "#/tasks/task-1?message=msg-9",
+      `#/tasks/task-1?event=${"e".repeat(256)}&message=${"m".repeat(256)}`
+    ]) {
+      expect(isAllowedSessionWindowNavigation(base + hash, "task-1", policy)).toBe(true);
+      expect(isAllowedPackagedBundleResource(base + hash, policy)).toBe(true);
+    }
+
+    for (const rejectedHash of [
+      "#/tasks/task-2?event=evt-9",
+      "#/tasks/task-1?",
+      "#/tasks/task-1?&",
+      "#/tasks/task-1?event=",
+      "#/tasks/task-1?message=",
+      "#/tasks/task-1?event=evt-9&",
+      "#/tasks/task-1?&event=evt-9",
+      "#/tasks/task-1?profile=other",
+      "#/tasks/task-1?partner=p1",
+      "#/tasks/task-1?join=join-1",
+      "#/tasks/task-1?server=node-1",
+      "#/tasks/task-1?event=evt-9&profile=other",
+      "#/tasks/task-1?event=evt-9&partner=p1",
+      "#/tasks/task-1?event=evt-1&event=evt-2",
+      "#/tasks/task-1?message=msg-1&message=msg-2",
+      "#/tasks/task-1?event=evt-1&message=msg-1&event=evt-2",
+      "#/tasks/task-1?event=%20evt-9",
+      "#/tasks/task-1?message=msg-9+",
+      "#/tasks/task-1?event=evt%009",
+      "#/tasks/task-1?event=evt%0A9",
+      "#/tasks/task-1?message=msg%7F9",
+      "#/tasks/task-1?event=evt\n9",
+      `#/tasks/task-1?event=${"e".repeat(257)}`,
+      `#/tasks/task-1?message=${"m".repeat(257)}`
+    ]) {
+      expect(isAllowedSessionWindowNavigation(base + rejectedHash, "task-1", policy)).toBe(false);
+      expect(isAllowedPackagedBundleResource(base + rejectedHash, policy)).toBe(false);
+    }
+
+    const owner = { profileId: "profile-a", sessionId: "task-1" };
+    expect(isDesktopSessionWindowOwner(owner)).toBe(true);
+    expect(isDesktopSessionWindowOwner({ ...owner, messageEventId: "evt-9" })).toBe(false);
+    expect(isDesktopSessionWindowOpenRequest(owner)).toBe(true);
+    expect(isDesktopSessionWindowOpenRequest({ ...owner, messageEventId: "evt-9", messageId: "msg-9" })).toBe(true);
+    expect(isDesktopSessionWindowOpenRequest({ ...owner, messageEventId: "evt-9", extra: true })).toBe(false);
   });
 
   it("reads only the original task window metadata after navigating within the same profile", () => {

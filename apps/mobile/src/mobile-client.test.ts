@@ -1078,7 +1078,7 @@ function fakeNetwork(): MobileNetwork {
     })),
     readHistory: vi.fn(async () => ({ events: [], before: undefined })),
     readAround: vi.fn(async () => []),
-    searchSessionMessages: vi.fn(async () => []),
+    searchSessionMessages: vi.fn(async () => ({ matches: [], poolCapped: false, vectorUsed: false, querySyntaxVersion: 1 })),
     streamOwner: vi.fn(async function* (_credential, _after, signal) {
       await new Promise<void>((resolve) => {
         if (signal.aborted) resolve();
@@ -9800,7 +9800,7 @@ describe("mobile Home search and task mutations", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(app.state.liveStatus).toBe("polling");
 
-    let resolveSearch!: (matches: readonly SessionMessageSearchMatch[]) => void;
+    let resolveSearch!: (result: import("./network").MobileSessionMessageSearchResult) => void;
     vi.mocked(network.searchSessionMessages).mockImplementationOnce(() => new Promise(resolve => { resolveSearch = resolve; }));
     const search = app.searchHome("needle", "active");
     expect(app.state.homeSearchStatus).toBe("searching");
@@ -9809,9 +9809,15 @@ describe("mobile Home search and task mutations", () => {
     vi.mocked(network.readSession).mockResolvedValueOnce(polled);
     await vi.advanceTimersByTimeAsync(4_000);
     expect(app.state.owner).toBe(polled);
-    resolveSearch([create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "matching-message" })]);
+    resolveSearch({
+      matches: [create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "matching-message" })],
+      poolCapped: true,
+      vectorUsed: false,
+      querySyntaxVersion: 1
+    });
     await search;
     expect(app.state.homeSearchMatches).toEqual(sameRevision ? [{ sessionId: "session", eventId: "matching-message" }] : []);
+    expect(app.state.homeSearchPoolCapped).toBe(sameRevision);
   });
 
   it.each(["offline", "search unavailable", "permission denied", "branch changed"] as const)(
@@ -9854,8 +9860,17 @@ describe("mobile Home search and task mutations", () => {
         ? [{ sessionId: originalSession.sessionId }] : []);
       if (condition === "offline") {
         expect(network.searchSessionMessages).not.toHaveBeenCalled();
-        await app.searchHome("durable preview", "archived");
+        expect(app.state.homeSearchPoolCapped).toBe(false);
+        await app.searchHome('"durable preview"', "archived");
         expect(app.state.homeSearchMatches).toEqual([{ sessionId: archived.sessionId }]);
+        expect(app.state.homeSearchPoolCapped).toBe(true);
+        await app.searchHome("+", "archived");
+        expect(app.state).toMatchObject({
+          homeSearchQuery: "+",
+          homeSearchStatus: "ready",
+          homeSearchMatches: [],
+          homeSearchPoolCapped: false
+        });
       }
     });
 
@@ -9930,11 +9945,16 @@ describe("mobile Home search and task mutations", () => {
     const network = fakeNetwork();
     const app = client(network, memoryStorage(credential).storage);
     await app.start();
-    let resolveOld!: (value: readonly SessionMessageSearchMatch[]) => void;
+    let resolveOld!: (value: import("./network").MobileSessionMessageSearchResult) => void;
     vi.mocked(network.searchSessionMessages)
       .mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
-      .mockResolvedValueOnce([create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-new" }),
-        create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-secondary" })]);
+      .mockResolvedValueOnce({
+        matches: [create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-new" }),
+          create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-secondary" })],
+        poolCapped: false,
+        vectorUsed: false,
+        querySyntaxVersion: 1
+      });
 
     const oldSearch = app.searchHome("old words", "active");
     await vi.waitFor(() => expect(app.state.homeSearchStatus).toBe("searching"));
@@ -9946,23 +9966,35 @@ describe("mobile Home search and task mutations", () => {
       homeSearchQuery: "new words",
       homeSearchFilter: "all",
       homeSearchStatus: "ready",
-      homeSearchMatches: [{ sessionId: "session", eventId: "event-new" }]
+      homeSearchMatches: [{ sessionId: "session", eventId: "event-new" }],
+      homeSearchPoolCapped: false
     });
-    resolveOld([create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-old" })]);
+    resolveOld({
+      matches: [create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "event-old" })],
+      poolCapped: true,
+      vectorUsed: false,
+      querySyntaxVersion: 1
+    });
     await oldSearch;
     expect(app.state.homeSearchQuery).toBe("new words");
+    expect(app.state.homeSearchPoolCapped).toBe(false);
 
-    let resolveOwnerSearch!: (value: readonly SessionMessageSearchMatch[]) => void;
+    let resolveOwnerSearch!: (value: import("./network").MobileSessionMessageSearchResult) => void;
     vi.mocked(network.searchSessionMessages).mockImplementationOnce(() => new Promise((resolve) => { resolveOwnerSearch = resolve; }));
     const ownerSearch = app.searchHome("owner", "active");
     await vi.waitFor(() => expect(app.state.homeSearchStatus).toBe("searching"));
     await app.refresh();
-    resolveOwnerSearch([create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "late" })]);
+    resolveOwnerSearch({
+      matches: [create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "late" })],
+      poolCapped: true,
+      vectorUsed: false,
+      querySyntaxVersion: 1
+    });
     await ownerSearch;
     expect(app.state.homeSearchMatches).toEqual([]);
     expect(app.state.homeSearchStatus).toBe("idle");
 
-    let resolveClearedSearch!: (value: readonly SessionMessageSearchMatch[]) => void;
+    let resolveClearedSearch!: (value: import("./network").MobileSessionMessageSearchResult) => void;
     vi.mocked(network.searchSessionMessages).mockImplementationOnce(() => new Promise((resolve) => { resolveClearedSearch = resolve; }));
     const clearedSearch = app.searchHome("clear me", "archived");
     await vi.waitFor(() => expect(app.state.homeSearchStatus).toBe("searching"));
@@ -9973,9 +10005,15 @@ describe("mobile Home search and task mutations", () => {
       homeSearchQuery: "",
       homeSearchFilter: "archived",
       homeSearchStatus: "idle",
-      homeSearchMatches: []
+      homeSearchMatches: [],
+      homeSearchPoolCapped: false
     });
-    resolveClearedSearch([create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "cleared" })]);
+    resolveClearedSearch({
+      matches: [create(SessionMessageSearchMatchSchema, { sessionId: "session", eventId: "cleared" })],
+      poolCapped: true,
+      vectorUsed: false,
+      querySyntaxVersion: 1
+    });
     await clearedSearch;
     expect(app.state.homeSearchMatches).toEqual([]);
   });

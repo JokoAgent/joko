@@ -1,7 +1,7 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
-import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes } from "@joko/contracts";
+import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches } from "@joko/contracts";
 import type { ProviderAccountResetApi } from "@joko/contracts";
 import { assistantStreamAttempt, codexRetryProgressKind, codexSamplingInterruptedMessageId, isAssistantStreamBlock, thinkingStreamOwner } from "@joko/contracts";
 import { createProviderAccountResetApi, currentQueueRetryInput, executeExtensionSettingsCall, ExtensionSettingsRejected } from "@joko/connection-transport";
@@ -3004,6 +3004,37 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         && event.identity?.sessionId === deletion.sessionId && event.identity.generation === deletion.sessionGeneration) return true;
     }
     return false;
+  }
+
+  async getSession(sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined> {
+    const scope = this.captureActionScope();
+    const effectiveSignal = combinedAbortSignal(scope.signal, signal);
+    throwIfAborted(effectiveSignal);
+    try {
+      const response = await createClient(SessionService, scope.transport).getSession(
+        { sessionId },
+        effectiveSignal === undefined ? undefined : { signal: effectiveSignal }
+      );
+      throwIfAborted(effectiveSignal);
+      if (this.#transport !== scope.transport) throw abortedGatewayRequest();
+      const rawSession = response.session;
+      if (rawSession === undefined || rawSession.sessionId !== sessionId || rawSession.state === SessionState.CLOSED) {
+        return undefined;
+      }
+      const raw = this.#rawSnapshot;
+      const providers = new Map((raw?.providers ?? []).map((provider) => [providerKey(provider.backendId, provider.providerId), provider] as const));
+      const models = new Map((raw?.models ?? []).map((model) => [modelKey(model), model] as const));
+      const activeRun = raw?.runs.filter((run) => run.sessionId === sessionId && isActiveRun(run.state)).at(-1);
+      const failedRun = raw === undefined ? undefined : latestRetryableUncontinuedRun(raw.runs, sessionId);
+      const existingCompacting = this.#snapshot?.sessions.find((candidate) => candidate.id === sessionId)?.compacting;
+      return projectSessionRuntimeRecovery(
+        mapSession(rawSession, providers, models, activeRun, failedRun, existingCompacting),
+        this.#snapshot?.timelineBySession.get(sessionId) ?? []
+      );
+    } catch (error) {
+      if (error instanceof ConnectError && error.code === Code.NotFound) return undefined;
+      throw error;
+    }
   }
 
   async renameSession(sessionId: string, name: string): Promise<void> {
@@ -8177,6 +8208,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       let totalSize: number | undefined;
       let vectorUsed: boolean | undefined;
       let vectorSkipReason: string | undefined;
+      let querySyntaxVersion: number | undefined;
+      let querySyntaxVersionObserved = false;
       let poolCapped = false;
 
       for (let pageNumber = 0; pageNumber < MAX_COMPLETE_MESSAGE_SEARCH_PAGES; pageNumber += 1) {
@@ -8229,6 +8262,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         } else if (page.vectorUsed !== vectorUsed || page.vectorSkipReason !== vectorSkipReason) {
           throw new GatewayError("Orchestrator returned inconsistent message-search retrieval provenance.");
         }
+        if (!querySyntaxVersionObserved) {
+          querySyntaxVersionObserved = true;
+          querySyntaxVersion = page.querySyntaxVersion;
+        } else if (page.querySyntaxVersion !== querySyntaxVersion) {
+          throw new GatewayError("Orchestrator returned inconsistent message-search query syntax versions.");
+        }
         poolCapped ||= page.poolCapped;
 
         for (const match of page.matches) {
@@ -8239,23 +8278,32 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
 
         const nextPageToken = page.nextPageToken;
-        if (nextPageToken === undefined || nextPageToken === "") {
-          return {
-            matches,
-            totalSize: totalSize ?? 0,
-            revision: revision ?? 0n,
-            vectorUsed: vectorUsed ?? false,
-            ...(vectorSkipReason === undefined ? {} : { vectorSkipReason }),
-            poolCapped
-          };
+        if (nextPageToken !== undefined && nextPageToken !== "") {
+          if (nextPageToken === pageToken || consumedTokens.has(nextPageToken)) {
+            throw new GatewayError("Orchestrator returned a cyclic message-search page token.");
+          }
+          if (pageNumber + 1 < MAX_COMPLETE_MESSAGE_SEARCH_PAGES) {
+            pageToken = nextPageToken;
+            continue;
+          }
+          poolCapped = true;
         }
-        if (nextPageToken === pageToken || consumedTokens.has(nextPageToken)) {
-          throw new GatewayError("Orchestrator returned a cyclic message-search page token.");
-        }
-        pageToken = nextPageToken;
+        const verified = enforceExplicitMessageSearchMatches({
+          matches,
+          poolCapped,
+          vectorUsed: vectorUsed ?? false,
+          ...(querySyntaxVersion !== undefined && querySyntaxVersion > 0 ? { querySyntaxVersion } : {})
+        }, value);
+        return {
+          matches: verified.matches,
+          totalSize: totalSize ?? 0,
+          revision: revision ?? 0n,
+          vectorUsed: verified.vectorUsed,
+          ...(vectorSkipReason === undefined ? {} : { vectorSkipReason }),
+          poolCapped: verified.poolCapped,
+          ...(querySyntaxVersion !== undefined && querySyntaxVersion > 0 ? { querySyntaxVersion } : {})
+        };
       }
-
-      throw new GatewayError("Message search exceeded the safe pagination limit.");
     }
 
     throw new GatewayError("Message-search results changed while pages were loading after retrying from the first page.");
@@ -22368,7 +22416,8 @@ async function loadSessionMessageSearchPage(
     revision: response.revision?.value ?? 0n,
     vectorUsed: response.vectorUsed,
     ...(response.vectorSkipReason === "" ? {} : { vectorSkipReason: response.vectorSkipReason }),
-    poolCapped: response.poolCapped
+    poolCapped: response.poolCapped,
+    ...(response.querySyntaxVersion > 0 ? { querySyntaxVersion: response.querySyntaxVersion } : {})
   };
 }
 

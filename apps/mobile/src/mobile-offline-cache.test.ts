@@ -435,4 +435,50 @@ describe("current-v1 mobile offline content cache", () => {
     expect(mobileOfflineAgeLabel(Number.NaN, 10_000, "en")).toBe("Saved offline");
     expect(mobileOfflineAgeLabel(10_000, 130_000, "zh-CN")).toBe("2 分钟前保存离线副本");
   });
+
+  it("matches explicit phrases and single-preview conjunctions in offline searchPreviews", async () => {
+    const fixture = cacheFixture();
+    const sessions = [
+      session("phrase"),
+      session("split"),
+      session("zh-phrase"),
+      session("zh-split"),
+      session("cpp")
+    ];
+    const catalog = owner(sessions);
+    const savePreview = async (sessionId: string, text: string) => {
+      const taskDetail = detail(sessionId);
+      taskDetail.timeline = [create(EventSchema, {
+        eventId: `${sessionId}-msg`,
+        identity: { sessionId },
+        payload: {
+          kind: {
+            case: "messageCompleted",
+            value: {
+              messageId: `${sessionId}-msg`,
+              role: MessageRole.ASSISTANT,
+              blocks: [{ content: { case: "text", value: text } }]
+            }
+          }
+        }
+      })];
+      await fixture.cache.save(profile, node, catalog, taskDetail);
+    };
+    await savePreview("phrase", "Observed a Login\n  Error while starting");
+    await savePreview("split", "Login retry error after clearing cache");
+    await savePreview("zh-phrase", "客户端 登录 失败 请检查网络");
+    await savePreview("zh-split", "客户端 登录 超时导致 失败");
+    await savePreview("cpp", "Compiled C++ native bridge");
+
+    const signal = new AbortController().signal;
+    const search = (query: string) => fixture.cache.searchPreviews(profile, catalog, query, "active", signal);
+
+    await expect(search('"login error"')).resolves.toEqual(["phrase"]);
+    await expect(search("\u201c登录 失败\u201d")).resolves.toEqual(["zh-phrase"]);
+    await expect(search("login + cache")).resolves.toEqual(["split"]);
+    await expect(search("C++")).resolves.toEqual(["cpp"]);
+    await expect(search('""')).resolves.toEqual([]);
+    await expect(search("+")).resolves.toEqual([]);
+    await expect(search("\u201c\u201d")).resolves.toEqual([]);
+  });
 });

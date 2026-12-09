@@ -6,6 +6,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { remoteMachineProfileKey } from "../machine-federation.js";
+import { SESSION_SPLIT_DRAG_TYPE } from "./SessionSplitView.js";
+import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
+import {
+  desktopSessionTaskLink,
+  isSidebarNewWindowActivation,
+  isSidebarPrimaryModifier,
+  preventMiddleClickAutoscroll,
+  resolveSidebarPlatform,
+  sessionTaskLink,
+  sidebarNewWindowShortcutLabel
+} from "../session-window-navigation.js";
 import { emptySnapshot, type AppSnapshot, type FederatedSessionMessageSearchOutcome, type FederatedSessionMessageSearchPage, type SessionMessageSearchMatchView } from "../model.js";
 import { Sidebar, type SidebarProps } from "./Sidebar.js";
 import type { Translator } from "./types.js";
@@ -331,7 +342,7 @@ describe("Sidebar progressive conversation search", () => {
     const result = [...container.querySelectorAll<HTMLButtonElement>(".conversation-search-result--remote button")]
       .find((button) => button.textContent?.includes("deployment needle") === true);
     expect(result).toBeDefined();
-    expect(result?.textContent).toContain("machine.searchLive");
+    expect(result?.closest(".conversation-search-result--remote")?.textContent).toContain("machine.searchLive");
     await act(async () => result?.click());
     expect(openRemoteMessage).toHaveBeenCalledWith("remote-east", remoteMatch);
   });
@@ -352,7 +363,7 @@ describe("Sidebar progressive conversation search", () => {
     const source = { profile: machine.profiles[1]!, epoch: remoteSearchEpochs.east, snapshot };
     await rendered.rerender({ snapshot, machineControl: { ...machine, liveProjectSources: [source] } });
     const pinned = [...rendered.container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__projects label")]
-      .find(label => label.textContent === "nav.pinned")!.querySelector("input")!;
+      .find(label => label.textContent === "nav.searchPinnedOnly")!.querySelector("input")!;
     await act(async () => pinned.click());
     await enterQuery(rendered.container, "needle");
     await act(async () => vi.advanceTimersByTimeAsync(900));
@@ -581,6 +592,470 @@ describe("Sidebar progressive conversation search", () => {
     expect(contextMenu.defaultPrevented).toBe(true);
     expect(menu).not.toBeNull();
     expect(container.contains(menu)).toBe(false);
+  });
+});
+
+describe("Sidebar search syntax and result interactions", () => {
+  it("validates platform new-window modifiers, middle-click prevention, and deep-link message anchors", () => {
+    expect(isSidebarPrimaryModifier({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, "darwin")).toBe(true);
+    expect(isSidebarPrimaryModifier({ metaKey: false, ctrlKey: true, shiftKey: false, altKey: false }, "darwin")).toBe(false);
+    expect(isSidebarPrimaryModifier({ metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }, "darwin")).toBe(false);
+    expect(isSidebarPrimaryModifier({ metaKey: false, ctrlKey: true, shiftKey: false, altKey: false }, "other")).toBe(true);
+    expect(isSidebarPrimaryModifier({ metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }, "other")).toBe(false);
+    expect(isSidebarPrimaryModifier({ metaKey: false, ctrlKey: true, shiftKey: false, altKey: true }, "other")).toBe(false);
+    expect(isSidebarNewWindowActivation({ button: 1 }, "other")).toBe(true);
+    expect(isSidebarNewWindowActivation({ button: 0, ctrlKey: true }, "other")).toBe(true);
+    expect(isSidebarNewWindowActivation({ button: 0, metaKey: true }, "darwin")).toBe(true);
+    expect(isSidebarNewWindowActivation({ button: 2, ctrlKey: true }, "other")).toBe(false);
+    expect(resolveSidebarPlatform("darwin")).toBe("darwin");
+    expect(resolveSidebarPlatform("Win32")).toBe("other");
+    expect(sidebarNewWindowShortcutLabel("darwin")).toBe("⌘+click");
+    expect(sidebarNewWindowShortcutLabel("other")).toBe("Ctrl+click");
+
+    const preventDefault = vi.fn();
+    preventMiddleClickAutoscroll({ button: 1, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    preventMiddleClickAutoscroll({ button: 0, preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+
+    expect(sessionTaskLink(new URL("http://127.0.0.1:4318/"), "session-a", "remote-east", {
+      messageEventId: "ev-42",
+      messageId: "item-42"
+    })).toBe("http://127.0.0.1:4318/#/tasks/session-a?event=ev-42&message=item-42&profile=remote-east");
+    expect(desktopSessionTaskLink("session-a", "remote-east", {
+      messageEventId: "ev-42",
+      messageId: "item-42"
+    })).toBe("joko://task/session-a?event=ev-42&message=item-42&profile=remote-east");
+    expect(() => desktopSessionTaskLink("session-a", undefined, { messageEventId: " bad " })).toThrow();
+  });
+
+  it("toggles Keywords mode without mutating the input text, strips + on Any, skips hybrid on explicit queries, and renders PinnedSearchChip", async () => {
+    vi.useFakeTimers();
+    const calls: Array<{ readonly query: string; readonly mode: "keyword" | "hybrid" }> = [];
+    const onSearchMessages: SidebarProps["onSearchMessages"] = async (query, mode) => {
+      calls.push({ query, mode });
+      return [hit("explicit hit", "ev-1")];
+    };
+    const { container } = await renderSidebar(onSearchMessages);
+
+    // Pinned only is placed above All projects and renders focusable PinnedSearchChip when active.
+    const projectLabels = [...container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__projects label")];
+    expect(projectLabels.slice(0, 2).map((label) => label.querySelector("span")?.textContent)).toEqual([
+      "nav.searchPinnedOnly",
+      "nav.searchProjectsAll"
+    ]);
+    await act(async () => projectLabels[0]!.querySelector("input")!.click());
+    const chip = container.querySelector<HTMLButtonElement>(".conversation-search__pinned-chip");
+    expect(chip).not.toBeNull();
+    expect(chip?.getAttribute("aria-label")).toBe("nav.searchRemovePinned");
+    await act(async () => chip!.click());
+    expect(container.querySelector(".conversation-search__pinned-chip")).toBeNull();
+    expect(document.activeElement).toBe(container.querySelector("#conversation-search-input"));
+
+    // Type plain keywords, then switch Keywords menu to All keywords.
+    await enterQuery(container, "alpha beta");
+    const keywordsSelect = [...container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__menu label")]
+      .find((label) => label.querySelector("span")?.textContent === "nav.searchKeywords")!
+      .querySelector("select")!;
+    const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      selectSetter.call(keywordsSelect, "all");
+      keywordsSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    const input = container.querySelector<HTMLInputElement>("#conversation-search-input")!;
+    expect(input.value).toBe("alpha beta");
+    expect(container.querySelector(".conversation-search-filter__dot")).not.toBeNull();
+
+    // Explicit query skips the 900ms hybrid stage.
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(calls).toEqual([{ query: "+ alpha beta", mode: "keyword" }]);
+
+    // If user typed + alpha beta manually and switches Keywords back to Any, typed + is stripped so effectiveMatchAll becomes false.
+    calls.length = 0;
+    await enterQuery(container, "+ alpha beta");
+    expect(keywordsSelect.value).toBe("all");
+    await act(async () => {
+      selectSetter.call(keywordsSelect, "any");
+      keywordsSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(input.value).toBe("alpha beta");
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(calls).toEqual([
+      { query: "alpha beta", mode: "keyword" },
+      { query: "alpha beta", mode: "hybrid" }
+    ]);
+  });
+
+  it("discloses partial search results when local or remote pools are capped or offline remote cache meets an explicit query", async () => {
+    vi.useFakeTimers();
+    const control = remoteMachineControl();
+    const offlineControl = {
+      ...control,
+      presenceByProfile: { ...control.presenceByProfile, "remote-east": "offline" as const }
+    };
+    const rendered = await renderSidebar(
+      async () => ({ matches: [hit("capped hit", "ev-cap")], poolCapped: true }),
+      { machineControl: control, onSearchRemoteMessages: async () => [remoteSearchPage("east", [])] }
+    );
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    expect(rendered.container.querySelector(".sidebar-search__partial")?.textContent).toBe("nav.searchMatchPartial");
+
+    await rendered.rerender({
+      onSearchMessages: async () => ({ matches: [hit("exact hit", "ev-ok")], poolCapped: false }),
+      machineControl: offlineControl,
+      onSearchRemoteMessages: async () => []
+    });
+    await enterQuery(rendered.container, "+ needle");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(rendered.container.querySelector(".sidebar-search__partial")?.textContent).toBe("nav.searchMatchPartial");
+  });
+
+  it("opens local and online remote search cards, nested hits, and sidebar rows in a new window with message anchors and guards offline nodes", async () => {
+    vi.useFakeTimers();
+    const onOpenSessionWindow = vi.fn();
+    const onNotice = vi.fn();
+    const control = remoteMachineControl("west");
+    const controlWithOffline = {
+      ...control,
+      presenceByProfile: { ...control.presenceByProfile, "remote-west": "offline" as const },
+      caches: [
+        control.caches[0]!,
+        {
+          ...control.caches[1]!,
+          sessions: [{ id: "session-offline", name: "Needle offline remote", state: "idle" as const, pinned: false, archived: false, taskTags: [], lastActivityAt: 5 }]
+        }
+      ]
+    };
+    const localHit = hit("local nested needle", "ev-local");
+    const remoteHit = hit("remote nested needle", "ev-remote");
+    const rendered = await renderSidebar(async () => [localHit], {
+      onOpenSessionWindow,
+      onNotice,
+      machineControl: controlWithOffline,
+      onSearchRemoteMessages: async () => [remoteSearchPage("east", [remoteHit])]
+    });
+
+    // Ordinary sidebar SessionRow supports Ctrl+click and middle-click new window when no multi-selection is active.
+    const ordinaryRow = rendered.container.querySelector<HTMLElement>(".sidebar-main-view .session-row__main")!;
+    await act(async () => {
+      ordinaryRow.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    });
+    expect(onOpenSessionWindow).toHaveBeenLastCalledWith(expect.objectContaining({ id: "session-a" }));
+
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+
+    // Local nested message hit Ctrl+click forwards { messageEventId, messageId }.
+    const localHitBtn = [...rendered.container.querySelectorAll<HTMLButtonElement>(".conversation-search-result:not(.conversation-search-result--remote) .conversation-search-result__hit")]
+      .find((btn) => btn.textContent?.includes("local nested needle"))!;
+    await act(async () => {
+      localHitBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    });
+    expect(onOpenSessionWindow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "session-a" }),
+      { profileId: "local", messageEventId: "ev-local", messageId: "item-ev-local" }
+    );
+
+    // Online remote nested message hit middle-click forwards { profileId, messageEventId, messageId }.
+    const remoteHitBtn = [...rendered.container.querySelectorAll<HTMLButtonElement>(".conversation-search-result--remote .conversation-search-result__hit")]
+      .find((btn) => btn.textContent?.includes("remote nested needle"))!;
+    await act(async () => {
+      remoteHitBtn.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
+    });
+    expect(onOpenSessionWindow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: "session-a" }),
+      { profileId: "remote-east", messageEventId: "ev-remote", messageId: "item-ev-remote" }
+    );
+
+    // Offline remote card blocks new-window activation and reports remoteActionsUnavailable notice.
+    const callCountBeforeOffline = onOpenSessionWindow.mock.calls.length;
+    const offlineCardBtn = [...rendered.container.querySelectorAll<HTMLButtonElement>(".conversation-search-result--remote .conversation-search-result__session")]
+      .find((btn) => btn.textContent?.includes("Needle offline remote"))!;
+    await act(async () => {
+      offlineCardBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    });
+    expect(onOpenSessionWindow).toHaveBeenCalledTimes(callCountBeforeOffline);
+    expect(onNotice).toHaveBeenCalledWith("session.remoteActionsUnavailable");
+  });
+
+  it("supports right-click context menu on local and out-of-window remote search cards with loading, retry, inline rename, archived unpin, and sync", async () => {
+    vi.useFakeTimers();
+    const onRename = vi.fn();
+    const onPin = vi.fn();
+    const onCopyTaskLink = vi.fn();
+    const onRenameRemoteSession = vi.fn(async () => undefined);
+    const onPinRemoteSession = vi.fn(async () => undefined);
+    const onDeleteRemoteSession = vi.fn(async () => undefined);
+    let readAttempt = 0;
+    const firstRead = deferred<SidebarProps["snapshot"]["sessions"][number]>();
+    const onReadRemoteSession = vi.fn<NonNullable<NonNullable<SidebarProps["machineControl"]>["onReadSession"]>>((_profileId, sessionId) => {
+      readAttempt += 1;
+      if (readAttempt === 1) return firstRead.promise;
+      if (readAttempt === 2) return Promise.reject(new Error("transient read error"));
+      return Promise.resolve({
+        id: sessionId,
+        backendId: "backend",
+        targetId: "target-a",
+        name: "Hydrated remote needle",
+        state: "idle",
+        permissionMode: "ask",
+        planMode: false,
+        fastMode: false,
+        pinned: false,
+        archived: false,
+        updatedAt: 50,
+        generation: 2n
+      });
+    });
+
+    const control = remoteMachineControl();
+    const rendered = await renderSidebar(async () => [], {
+      onRename,
+      onPin,
+      onCopyTaskLink,
+      machineControl: {
+        ...control,
+        onReadSession: onReadRemoteSession,
+        onRenameSession: onRenameRemoteSession,
+        onPinSession: onPinRemoteSession,
+        onDeleteSession: onDeleteRemoteSession
+      },
+      onSearchRemoteMessages: async () => [remoteSearchPage("east", [{ ...hit("out of window needle", "ev-oow"), sessionId: "oow-session" }])]
+    });
+    // Make local session archived + pinned to verify unpin remains enabled and inline rename clears highlights.
+    const archivedPinnedLocal = {
+      ...rendered.snapshot.sessions[0]!,
+      name: "Needle archived pinned",
+      archived: true,
+      pinned: true,
+      taskTags: [{
+        id: "tag-1",
+        name: "Urgent",
+        nameCustomized: true,
+        color: "orange" as const,
+        sortOrder: 0,
+        revision: 1n,
+        associationRevision: 1n,
+        createdAt: 1,
+        updatedAt: 1
+      }]
+    };
+    await rendered.rerender({
+      snapshot: { ...rendered.snapshot, sessions: [archivedPinnedLocal] }
+    });
+    const statusSelect = [...rendered.container.querySelectorAll<HTMLLabelElement>(".conversation-search-filter__menu label")]
+      .find((label) => label.querySelector("span")?.textContent === "nav.searchStatus")!
+      .querySelector("select")!;
+    const selectSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      selectSetter.call(statusSelect, "all");
+      statusSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+
+    await enterQuery(rendered.container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+
+    // TaskTagDots rendered on local card.
+    const localCard = rendered.container.querySelector<HTMLElement>(".conversation-search-result:not(.conversation-search-result--remote)")!;
+    expect(localCard.querySelector(".task-tag-dots")).not.toBeNull();
+    expect(localCard.querySelectorAll(".conversation-search-result__title mark").length).toBeGreaterThan(0);
+
+    // Right-click local archived+pinned card -> Unpin is enabled & Rename works inline.
+    await act(async () => {
+      localCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }));
+    });
+    let menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
+    expect(menu).not.toBeNull();
+    const unpinItem = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.unpin"))!;
+    expect(unpinItem).toBeDefined();
+    expect(unpinItem.disabled).toBe(false);
+    await act(async () => unpinItem.click());
+    expect(onPin).toHaveBeenCalledWith(expect.objectContaining({ id: "session-a" }));
+
+    // Re-open local context menu -> Rename -> Escape cancels -> Rename -> Enter commits and clears stale <mark>.
+    await act(async () => {
+      localCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }));
+    });
+    menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
+    const renameItem = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.rename"))!;
+    await act(async () => renameItem.click());
+    let renameInput = localCard.querySelector<HTMLInputElement>(".session-row__rename-input")!;
+    expect(renameInput).not.toBeNull();
+    await act(async () => {
+      renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(localCard.querySelector(".session-row__rename-input")).toBeNull();
+    expect(onRename).not.toHaveBeenCalled();
+
+    await act(async () => {
+      localCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120 }));
+    });
+    menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
+    await act(async () => {
+      [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.rename"))!.click();
+    });
+    renameInput = localCard.querySelector<HTMLInputElement>(".session-row__rename-input")!;
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      inputSetter.call(renameInput, "Renamed local task");
+      renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      renameInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onRename).toHaveBeenCalledWith(expect.objectContaining({ id: "session-a" }), "Renamed local task");
+    expect(localCard.querySelectorAll(".conversation-search-result__title mark")).toHaveLength(0);
+
+    // Out-of-window online remote card: right-click starts readRemoteSession -> shows Loading task… with writes disabled & Copy task link enabled.
+    const remoteCard = [...rendered.container.querySelectorAll<HTMLElement>(".conversation-search-result--remote")]
+      .find((card) => card.textContent?.includes("out of window needle"))!;
+    await act(async () => {
+      remoteCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 }));
+    });
+    menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
+    expect(onReadRemoteSession).toHaveBeenCalledTimes(1);
+    expect(menu.querySelector("[role='status']")?.textContent).toBe("session.loadingTask");
+    const remotePinWhileLoading = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.pin"))!;
+    const remoteCopyWhileLoading = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.copyTaskLink"))!;
+    expect(remotePinWhileLoading.disabled).toBe(true);
+    expect(remoteCopyWhileLoading.disabled).toBe(false);
+
+    // Resolve first read as undefined (simulating failure) -> shows clickable Retry menuitem.
+    await act(async () => firstRead.resolve(undefined as unknown as SidebarProps["snapshot"]["sessions"][number]));
+    const retryBtn = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent === "common.retry")!;
+    expect(retryBtn).toBeDefined();
+
+    // Second attempt rejects -> Retry remains; third attempt resolves -> unlocks remote write actions and syncs title!
+    await act(async () => retryBtn.click());
+    expect(onReadRemoteSession).toHaveBeenCalledTimes(2);
+    const retryAgainBtn = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent === "common.retry")!;
+    await act(async () => retryAgainBtn.click());
+    expect(onReadRemoteSession).toHaveBeenCalledTimes(3);
+    expect(menu.querySelector("[role='status']")).toBeNull();
+    expect(remoteCard.textContent).toContain("Hydrated remote needle");
+
+    const unlockedPin = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.pin"))!;
+    expect(unlockedPin.disabled).toBe(false);
+    await act(async () => unlockedPin.click());
+    expect(onPinRemoteSession).toHaveBeenCalledWith("remote-east", "oow-session", true);
+    expect(remoteCard.querySelector(".conversation-search-result__pin")).not.toBeNull();
+
+    // Deleting remote session removes it immediately from search results.
+    await act(async () => {
+      remoteCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 }));
+    });
+    menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
+    const deleteItem = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.delete"))!;
+    await act(async () => deleteItem.click());
+    expect(onDeleteRemoteSession).toHaveBeenCalledWith("remote-east", "oow-session");
+    expect([...rendered.container.querySelectorAll(".conversation-search-result--remote")].some((card) => card.textContent?.includes("Hydrated remote needle"))).toBe(false);
+  });
+
+  it("opens the floating rail search popover without expanding the rail and preserves drag lifecycle via rAF transparency", async () => {
+    vi.useFakeTimers();
+    const onExpand = vi.fn();
+    const beginDragPreview = vi.fn(async () => true);
+    const endDragPreview = vi.fn(async () => true);
+    const openIfDroppedOutside = vi.fn(async () => ({ opened: false }));
+    document.documentElement.style.setProperty("--surface-raised", "#1f1d1a");
+    document.documentElement.style.setProperty("--line", "#3a352f");
+    document.documentElement.style.setProperty("--text", "#f5f2eb");
+    document.documentElement.style.setProperty("--text-soft", "#a8a095");
+    document.documentElement.style.setProperty("--accent", "#ff9800");
+    (window as unknown as { jokoDesktop?: unknown }).jokoDesktop = {
+      platform: "win32",
+      capabilities: ["session.windows"],
+      sessionWindows: {
+        open: vi.fn(),
+        getOwner: vi.fn(),
+        beginDragPreview,
+        endDragPreview,
+        openIfDroppedOutside
+      }
+    };
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+
+    try {
+      const nestedHit = hit("rail draggable hit", "ev-rail");
+      const rendered = await renderSidebar(async () => [nestedHit], {
+        mode: "rail",
+        onExpand,
+        machineControl: remoteMachineControl()
+      });
+
+      const railSearchBtn = rendered.container.querySelector<HTMLButtonElement>("[data-rail-search-trigger='true']")!;
+      expect(railSearchBtn).not.toBeNull();
+      await act(async () => railSearchBtn.click());
+      expect(onExpand).not.toHaveBeenCalled();
+
+      let popover = document.body.querySelector<HTMLElement>("[data-conversation-search-popover='true']")!;
+      expect(popover).not.toBeNull();
+
+      await enterQuery(popover, "rail");
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+
+      const hitBtn = popover.querySelector<HTMLButtonElement>(".conversation-search-result__hit")!;
+      expect(hitBtn).not.toBeNull();
+      expect(hitBtn.draggable).toBe(true);
+
+      const dataMap = new Map<string, string>();
+      const createDrag = (type: string, dropEffect: DataTransfer["dropEffect"]) => {
+        const ev = new MouseEvent(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(ev, "dataTransfer", {
+          configurable: true,
+          value: {
+            dropEffect,
+            effectAllowed: "all",
+            clearData: () => dataMap.clear(),
+            setData: (mime: string, val: string) => { dataMap.set(mime, val); },
+            getData: (mime: string) => dataMap.get(mime) ?? "",
+            setDragImage: vi.fn()
+          }
+        });
+        return ev;
+      };
+
+      // dragstart does NOT hide popover synchronously, then hides via rAF without unmounting.
+      await act(async () => { hitBtn.dispatchEvent(createDrag("dragstart", "none")); });
+      expect(beginDragPreview).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: "session-a",
+        messageEventId: "ev-rail",
+        messageId: "item-ev-rail"
+      }));
+      expect(dataMap.get(SESSION_SPLIT_DRAG_TYPE)).toBe("session-a");
+      expect(dataMap.get(SESSION_LINK_DRAG_MIME)).toContain("event=ev-rail&message=item-ev-rail");
+      expect(popover.classList.contains("is-dragging")).toBe(false);
+
+      await act(async () => {
+        for (const cb of rafCallbacks.splice(0)) cb(16);
+      });
+      expect(popover.isConnected).toBe(true);
+      expect(popover.classList.contains("is-dragging")).toBe(true);
+
+      // dragend with dropEffect === "none" (cancelled or dropped outside into new window) restores open popover.
+      await act(async () => { hitBtn.dispatchEvent(createDrag("dragend", "none")); });
+      popover = document.body.querySelector<HTMLElement>("[data-conversation-search-popover='true']")!;
+      expect(popover).not.toBeNull();
+      expect(popover.classList.contains("is-dragging")).toBe(false);
+
+      // dragstart + dragend with dropEffect === "copy" (dropped in-window) closes the popover.
+      await act(async () => { hitBtn.dispatchEvent(createDrag("dragstart", "none")); });
+      await act(async () => {
+        for (const cb of rafCallbacks.splice(0)) cb(32);
+      });
+      await act(async () => { hitBtn.dispatchEvent(createDrag("dragend", "copy")); });
+      expect(document.body.querySelector("[data-conversation-search-popover='true']")).toBeNull();
+    } finally {
+      rafSpy.mockRestore();
+      document.documentElement.removeAttribute("style");
+      Reflect.deleteProperty(window as unknown as Record<string, unknown>, "jokoDesktop");
+    }
   });
 });
 

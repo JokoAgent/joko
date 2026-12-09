@@ -1,3 +1,7 @@
+import {
+  matchExplicitConversationSearchText,
+  parseConversationSearchQuery
+} from "@joko/contracts";
 import type {
   SessionMessageSearchMatchView,
   SessionMessageSearchScopeView,
@@ -85,6 +89,8 @@ export function projectConversationSearchResults(
   filters: ConversationSearchFilters = ALL_CONVERSATION_SEARCH_FILTERS,
   nowMs = Date.now()
 ): readonly ConversationSearchResult[] {
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit && parsed.terms.length === 0) return [];
   const targetById = new Map(targets.map((target) => [target.id, target]));
   const normalizedFilters = normalizeConversationSearchFilters(filters, nowMs);
   const matchingSessions = sessions.filter((session) =>
@@ -107,7 +113,12 @@ export function projectConversationSearchResults(
     // Search the visible task title only. Project names remain
     // metadata and an explicit filter; matching them here would return every
     // task in a project for a project-name query.
-    const titleMatch = fuzzySidebarMatch(session.name, "", query);
+    const explicitTitleMatch = parsed.explicit ? matchExplicitConversationSearchText(session.name, parsed) : null;
+    const titleMatch: SidebarFuzzyMatch | null = parsed.explicit
+      ? (explicitTitleMatch === null
+          ? null
+          : { score: explicitTitleMatch.score, nameRanges: explicitTitleMatch.ranges, targetRanges: [] })
+      : fuzzySidebarMatch(session.name, "", query);
     const allHits = (hitsBySession.get(session.id) ?? [])
       .sort((left, right) => right.score - left.score || right.createdAt - left.createdAt || left.eventId.localeCompare(right.eventId));
     if (titleMatch === null && allHits.length === 0) return [];
@@ -146,10 +157,10 @@ export function flattenConversationSearchOptions(
     return [
       { key: `session:${result.session.id}`, kind: "session" as const, result },
       ...visibleHits.map((hit) => ({
-      key: `message:${hit.sessionId}:${hit.eventId}`,
-      kind: "message" as const,
-      result,
-      hit
+        key: `message:${hit.sessionId}:${hit.eventId}`,
+        kind: "message" as const,
+        result,
+        hit
       })),
       ...(hiddenHitCount === 0 ? [] : [{
         key: `expand:${result.session.id}`,
@@ -175,24 +186,71 @@ export function moveConversationSearchSelection(
 }
 
 /** Literal per-token highlighting for keyword result rows. */
-export function conversationSearchHighlightRanges(text: string, query: string): readonly { readonly start: number; readonly end: number }[] {
-  const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0)
+export function conversationSearchHighlightRanges(
+  text: string,
+  query: string,
+  maxMergedRanges?: number
+): readonly { readonly start: number; readonly end: number }[] {
+  if (maxMergedRanges !== undefined && maxMergedRanges <= 0) return [];
+  const parsed = parseConversationSearchQuery(query);
+  const rawTokens = parsed.explicit
+    ? parsed.terms.map((term) => term.text)
+    : (query.match(/[\p{L}\p{N}]+/gu) ?? []);
+  const tokens = [...new Set(rawTokens.map((token) => token.trim()).filter((token) => token.length > 0))]
     .sort((left, right) => right.length - left.length);
   if (tokens.length === 0) return [];
   const candidate = foldSearchText(text);
   const ranges: { start: number; end: number }[] = [];
   for (const token of tokens) {
     const needle = foldSearchText(token).text;
+    if (needle.length === 0) continue;
     let start = candidate.text.indexOf(needle);
     while (start >= 0) {
       const next = candidate.range(start, start + needle.length);
-      if (!ranges.some((range) => range.start < next.end && next.start < range.end)) ranges.push(next);
+      if (next.end > next.start) {
+        if (maxMergedRanges !== undefined) {
+          if (!addMergedHighlightRange(ranges, next.start, next.end, maxMergedRanges)) return ranges;
+        } else if (!ranges.some((range) => range.start < next.end && next.start < range.end)) {
+          ranges.push({ start: next.start, end: next.end });
+        }
+      }
       start = candidate.text.indexOf(needle, start + needle.length);
     }
   }
-  return ranges.sort((left, right) => left.start - right.start);
+  return maxMergedRanges !== undefined ? ranges : ranges.sort((left, right) => left.start - right.start);
+}
+
+function addMergedHighlightRange(
+  ranges: { start: number; end: number }[],
+  start: number,
+  end: number,
+  limit: number
+): boolean {
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (ranges[middle]!.start < start) low = middle + 1;
+    else high = middle;
+  }
+  const before = ranges[low - 1];
+  const after = ranges[low];
+  if ((before !== undefined && before.end > start) || (after !== undefined && after.start < end)) return true;
+
+  if (before?.end === start) {
+    if (after?.start === end) {
+      before.end = after.end;
+      ranges.splice(low, 1);
+    } else {
+      before.end = end;
+    }
+  } else if (after?.start === end) {
+    after.start = start;
+  } else {
+    if (ranges.length >= limit) return false;
+    ranges.splice(low, 0, { start, end });
+  }
+  return true;
 }
 
 function sessionMatchesSearchScope(session: SessionView, scope: SessionMessageSearchScopeView): boolean {

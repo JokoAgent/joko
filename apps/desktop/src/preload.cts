@@ -89,7 +89,7 @@ import type {
   DesktopPartnerWindowOwner,
   DesktopSessionWindowDropResult,
   DesktopSessionWindowContext,
-  DesktopSessionWindowOwner,
+  DesktopSessionWindowOpenRequest,
   DesktopSessionWindowOpenResult,
   DesktopUpdateAutoRelaunchSettings,
   DesktopUpdateCheckResult,
@@ -600,9 +600,14 @@ const desktopApi = Object.freeze({
     close: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.windowClose)
   }),
   sessionWindows: Object.freeze({
-    open: (owner: DesktopSessionWindowOwner): Promise<DesktopSessionWindowOpenResult> => {
-      if (!isDesktopSessionWindowOwner(owner)) return Promise.reject(new TypeError("Task window owner is invalid."));
-      return ipcRenderer.invoke(DESKTOP_CHANNELS.sessionWindowOpen, owner).then(parseDesktopSessionWindowOpenResult);
+    open: (request: DesktopSessionWindowOpenRequest): Promise<DesktopSessionWindowOpenResult> => {
+      if (!isDesktopSessionWindowOpenRequest(request)) return Promise.reject(new TypeError("Task window owner is invalid."));
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.sessionWindowOpen, {
+        profileId: request.profileId,
+        sessionId: request.sessionId,
+        ...(request.messageEventId ? { messageEventId: request.messageEventId } : {}),
+        ...(request.messageId ? { messageId: request.messageId } : {})
+      }).then(parseDesktopSessionWindowOpenResult);
     },
     getOwner: (): Promise<DesktopSessionWindowContext> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.sessionWindowGetOwner).then(parseDesktopSessionWindowContext),
@@ -615,7 +620,25 @@ const desktopApi = Object.freeze({
       if (!isDesktopSessionDragPreviewRequest(request)) {
         return Promise.reject(new TypeError("Task drag preview request is invalid."));
       }
-      return ipcRenderer.invoke(DESKTOP_CHANNELS.sessionDragPreviewBegin, request).then(parseDesktopBoolean);
+      const payload: DesktopSessionDragPreviewRequest = "partnerWindow" in request
+        ? {
+            gestureId: request.gestureId,
+            label: request.label,
+            hint: request.hint,
+            palette: request.palette,
+            partnerWindow: request.partnerWindow
+          }
+        : {
+            gestureId: request.gestureId,
+            label: request.label,
+            hint: request.hint,
+            palette: request.palette,
+            profileId: request.profileId,
+            sessionId: request.sessionId,
+            ...(request.messageEventId ? { messageEventId: request.messageEventId } : {}),
+            ...(request.messageId ? { messageId: request.messageId } : {})
+          };
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.sessionDragPreviewBegin, payload).then(parseDesktopBoolean);
     },
     endDragPreview: (gestureId: string): Promise<boolean> => {
       if (!isDesktopSessionDragGestureId(gestureId)) {
@@ -1619,10 +1642,15 @@ function isDesktopNotificationSessionId(value: unknown): value is string {
     value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value);
 }
 
-function isDesktopSessionWindowOwner(value: unknown): value is DesktopSessionWindowOwner {
-  return nativeRecord(value) && nativeKeys(value) === "profileId,sessionId"
+function isDesktopSessionWindowOpenRequest(value: unknown): value is DesktopSessionWindowOpenRequest {
+  return nativeRecord(value)
+    && Object.hasOwn(value, "profileId")
+    && Object.hasOwn(value, "sessionId")
+    && nativeOnlyKeys(value, ["profileId", "sessionId", "messageEventId", "messageId"])
     && isDesktopNotificationSessionId(value["profileId"])
-    && isDesktopNotificationSessionId(value["sessionId"]);
+    && isDesktopNotificationSessionId(value["sessionId"])
+    && (value["messageEventId"] === undefined || isDesktopNotificationSessionId(value["messageEventId"]))
+    && (value["messageId"] === undefined || isDesktopNotificationSessionId(value["messageId"]));
 }
 
 function isDesktopPartnerWindowOwner(value: unknown): value is DesktopPartnerWindowOwner {
@@ -1682,11 +1710,24 @@ function isDesktopSessionDragGestureId(value: unknown): value is string {
 
 function isDesktopSessionDragPreviewRequest(value: unknown): value is DesktopSessionDragPreviewRequest {
   if (!nativeRecord(value)) return false;
-  const keys = nativeKeys(value);
-  if (keys === "gestureId,hint,label,palette,partnerWindow") {
-    if (!isDesktopPartnerWindowOwner(value["partnerWindow"])) return false;
-  } else if (keys !== "gestureId,hint,label,palette,profileId,sessionId" ||
-    !nativeDragText(value["sessionId"], 256) || !nativeDragText(value["profileId"], 256)) return false;
+  if (Object.hasOwn(value, "partnerWindow")) {
+    if (nativeKeys(value) !== "gestureId,hint,label,palette,partnerWindow"
+      || !isDesktopPartnerWindowOwner(value["partnerWindow"])) return false;
+  } else if (
+    !Object.hasOwn(value, "gestureId")
+    || !Object.hasOwn(value, "hint")
+    || !Object.hasOwn(value, "label")
+    || !Object.hasOwn(value, "palette")
+    || !Object.hasOwn(value, "profileId")
+    || !Object.hasOwn(value, "sessionId")
+    || !nativeOnlyKeys(value, ["gestureId", "hint", "label", "palette", "profileId", "sessionId", "messageEventId", "messageId"])
+    || !nativeDragText(value["sessionId"], 256)
+    || !nativeDragText(value["profileId"], 256)
+    || (value["messageEventId"] !== undefined && !nativeDragText(value["messageEventId"], 256))
+    || (value["messageId"] !== undefined && !nativeDragText(value["messageId"], 256))
+  ) {
+    return false;
+  }
   if (!isDesktopSessionDragGestureId(value["gestureId"]) ||
     !nativeDragText(value["label"], 160) || !nativeDragText(value["hint"], 160)) return false;
   const palette = value["palette"];

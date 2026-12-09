@@ -1,4 +1,5 @@
-import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
+import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
+  SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
   taskSnoozeDeadline, WorkspaceKind, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 
@@ -76,16 +77,33 @@ export interface BuildMobileHomeSectionsOptions {
   };
 }
 
+export function matchesMobileHomeSearchName(
+  item: Pick<MobileHomeSessionItem, "session" | "navigationName">,
+  query: string
+): boolean {
+  const normalized = query.trim().toLocaleLowerCase();
+  if (!normalized) return false;
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    return parsed.terms.length > 0 && matchExplicitConversationSearchText(item.session.displayName, parsed) !== null;
+  }
+  return item.session.displayName.toLocaleLowerCase().includes(normalized)
+    || item.navigationName.toLocaleLowerCase().includes(normalized);
+}
+
 export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions): MobileHomeSection[] {
   const snapshot = options.snapshot;
   if (!snapshot) return [];
   const normalizedQuery = options.query.trim().toLocaleLowerCase();
+  const parsed = parseConversationSearchQuery(options.query);
+  if (parsed.explicit && parsed.terms.length === 0) return [];
   const inboxLabels = options.projectId === undefined && !normalizedQuery ? options.inboxLabels : undefined;
   const display = options.display ?? DEFAULT_MOBILE_HOME_DISPLAY;
   const cutoff = display.lastActivity === "all" ? undefined
     : (options.now ?? Date.now()) - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000;
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
+  const titleScores = new Map<string, number>();
   const items = snapshot.sessions.flatMap((session): MobileHomeSessionItem[] => {
     if (session.hidden || session.derivationOrigin?.sideChat) return [];
     if (inboxLabels === undefined && options.statusFilter === "active" && session.archived) return [];
@@ -103,9 +121,18 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       if (cutoff !== undefined && sessionActivityMillis(session) < cutoff) return [];
     }
     const navigationName = target?.displayName || workspace?.displayName || (project ? options.labels.project : options.labels.dialogue);
-    if (normalizedQuery && !session.displayName.toLocaleLowerCase().includes(normalizedQuery)
-      && !navigationName.toLocaleLowerCase().includes(normalizedQuery)
-      && options.messageSessionIds?.has(session.sessionId) !== true) return [];
+    if (normalizedQuery) {
+      if (parsed.explicit) {
+        const titleMatch = matchExplicitConversationSearchText(session.displayName, parsed);
+        if (titleMatch !== null) titleScores.set(session.sessionId, titleMatch.score);
+        if (titleMatch === null && options.messageSessionIds?.has(session.sessionId) !== true) return [];
+      } else {
+        const titleMatched = session.displayName.toLocaleLowerCase().includes(normalizedQuery);
+        if (titleMatched) titleScores.set(session.sessionId, 1);
+        if (!titleMatched && !navigationName.toLocaleLowerCase().includes(normalizedQuery)
+          && options.messageSessionIds?.has(session.sessionId) !== true) return [];
+      }
+    }
     return [{
       session,
       navigationName,
@@ -118,15 +145,13 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   if (normalizedQuery) {
     if (items.length === 0) return [];
     const ranks = new Map([...(options.messageSessionIds ?? [])].map((sessionId, index) => [sessionId, index] as const));
-    const titleMatches = new Set(items.filter(({ session }) => session.displayName.toLocaleLowerCase().includes(normalizedQuery))
-      .map(({ session }) => session.sessionId));
     const sorted = items.sort((left, right) => {
       const recent = compareHomeItems(right, left);
       if (recent !== 0 && options.searchSort === "activityAsc") return -recent;
       if (recent !== 0 && options.searchSort === "activityDesc") return recent;
       const leftId = left.session.sessionId;
       const rightId = right.session.sessionId;
-      return Number(titleMatches.has(rightId)) - Number(titleMatches.has(leftId))
+      return (titleScores.get(rightId) ?? 0) - (titleScores.get(leftId) ?? 0)
         || (ranks.get(leftId) ?? Number.MAX_SAFE_INTEGER) - (ranks.get(rightId) ?? Number.MAX_SAFE_INTEGER)
         || Number(right.session.pinned) - Number(left.session.pinned)
         || recent || leftId.localeCompare(rightId);

@@ -1763,8 +1763,40 @@ describe("mobile message-search paging", () => {
     const result = await collectSessionMessageSearchPages(readPage);
 
     expect(readPage.mock.calls).toEqual([[""], ["page-2"]]);
-    expect(result).toHaveLength(101);
-    expect(result[100]?.sessionId).toBe("session-100");
+    expect(result.matches).toHaveLength(101);
+    expect(result.matches[100]?.sessionId).toBe("session-100");
+    expect(result.poolCapped).toBe(false);
+  });
+
+  it("filters legacy querySyntaxVersion < 1 explicit responses and reports poolCapped across page caps", async () => {
+    const legacyPages = vi.fn(async () => ({
+      matches: [
+        create(SessionMessageSearchMatchSchema, { sessionId: "split", eventId: "e1", snippet: "login succeeded" }),
+        create(SessionMessageSearchMatchSchema, { sessionId: "hit", eventId: "e2", snippet: "login error after cache refresh" })
+      ],
+      nextPageToken: "",
+      totalSize: 2n,
+      poolCapped: false,
+      vectorUsed: true,
+      querySyntaxVersion: 0
+    }));
+    const legacy = await collectSessionMessageSearchPages(legacyPages, '"login error" + cache');
+    expect(legacy.matches.map(item => item.sessionId)).toEqual(["hit"]);
+    expect(legacy.poolCapped).toBe(true);
+    expect(legacy.vectorUsed).toBe(false);
+
+    const cappedPages = vi.fn(async (pageToken: string) => ({
+      matches: matches(100, pageToken === "" ? 0 : 100),
+      nextPageToken: pageToken === "" ? "page-2" : "page-3",
+      totalSize: 300n,
+      poolCapped: false,
+      querySyntaxVersion: 1
+    }));
+    const capped = await collectSessionMessageSearchPages(cappedPages, "needle", 2);
+    expect(cappedPages).toHaveBeenCalledTimes(2);
+    expect(capped.matches).toHaveLength(200);
+    expect(capped.poolCapped).toBe(true);
+    expect(capped.querySyntaxVersion).toBe(1);
   });
 
   it("rejects repeated cursors instead of looping or accepting partial results", async () => {

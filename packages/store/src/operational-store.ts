@@ -17,7 +17,18 @@ import { SessionRuntimeHandoffStore, type RuntimeHandoffSource } from "./session
 import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 import { guardOperationalDatabase, isOperationalSqliteCorruption } from "./operational-sqlite.js";
 import { TaskShareStore, taskShareQueueLockOwner, type TaskShareGuestProof } from "./task-share-store.js";
-import { isInternalContinuation, captureModelPriceReference, parseNativeModelUsage, parseNativeUsageRequests, validateModelPriceOverrideValues, validModelSubstitution } from "@joko/core";
+import {
+  CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION,
+  isInternalContinuation,
+  captureModelPriceReference,
+  matchExplicitConversationSearchText,
+  parseConversationSearchQuery,
+  parseNativeModelUsage,
+  parseNativeUsageRequests,
+  validateModelPriceOverrideValues,
+  validModelSubstitution,
+  type ParsedConversationSearchQuery
+} from "@joko/core";
 import { SIDE_CHAT_HISTORY_BOUNDARY_KEY } from "./side-chat-history.js";
 import { parseCurrentRunUsageEventPayload, parseRunUsageSummary, runUsageSettingKey } from "./run-usage-shape.js";
 
@@ -493,6 +504,7 @@ const MESSAGE_SEARCH_VECTOR_MODEL = MESSAGE_SEARCH_EMBEDDING_MODEL_ID;
 const MESSAGE_SEARCH_VECTOR_DIMENSIONS = 1024;
 const MESSAGE_SEARCH_VECTOR_POOL = 150;
 const MESSAGE_SEARCH_VECTOR_POOL_MAX = 1_000;
+const EXPLICIT_MESSAGE_SEARCH_POOL_LIMIT = 1_000;
 const MAX_MESSAGE_SEARCH_FILTER_VALUES = 1_000;
 
 /** Exact AES-GCM associated reference shared with the Orchestrator vault. */
@@ -14520,6 +14532,7 @@ export class OperationalStore {
   validateSessionMessageSearch(input: ValidateSessionMessageSearchInput): ValidatedSessionMessageSearch {
     this.assertOpen();
     const query = normalizeMessageSearchQuery(input.query);
+    const parsed = parseConversationSearchQuery(query);
     normalizeMessageSearchLimit(input.limit);
     const scope = this.messageSearchScope(input.scope);
     const filters = normalizeMessageSearchFilters(input.filters);
@@ -14549,13 +14562,14 @@ export class OperationalStore {
     }
     return {
       query,
-      useSemantic: input.semanticRequested === true && cursor?.vectorFingerprint !== ""
+      useSemantic: !parsed.explicit && input.semanticRequested === true && cursor?.vectorFingerprint !== ""
     };
   }
 
   searchSessionMessages(input: SearchSessionMessagesInput): SessionMessageSearchPage {
     this.assertOpen();
     const query = normalizeMessageSearchQuery(input.query);
+    const parsed = parseConversationSearchQuery(query);
     const limit = normalizeMessageSearchLimit(input.limit);
     const scope = this.messageSearchScope(input.scope);
     if (input.publicTaskMessagesOnly && (scope.kind !== "session" || input.semantic !== undefined)) {
@@ -14609,7 +14623,7 @@ export class OperationalStore {
     }
     const offset = cursor?.offset ?? 0;
     const tokens = messageSearchTokens(query);
-    const effectiveSemantic = cursor?.vectorFingerprint === "" ? undefined : requestedSemantic;
+    const effectiveSemantic = parsed.explicit || cursor?.vectorFingerprint === "" ? undefined : requestedSemantic;
     if (cursor !== undefined && cursor.vectorFingerprint !== "") {
       if (effectiveSemantic === undefined || messageSearchVectorFingerprint(effectiveSemantic) !== cursor.vectorFingerprint) {
         throw new StoreError("Message search page token is stale because the semantic query generation changed.");
@@ -14632,9 +14646,26 @@ export class OperationalStore {
       });
     }
     const vectorSkipReason = normalizeMessageSearchSkipReason(input.semanticSkipReason)
-      ?? (cursor?.vectorFingerprint === ""
-        ? "This result set is pinned to the keyword fallback selected on its first page."
-        : undefined);
+      ?? (parsed.explicit && requestedSemantic !== undefined
+        ? "Explicit query syntax uses exact keyword verification."
+        : cursor?.vectorFingerprint === ""
+          ? "This result set is pinned to the keyword fallback selected on its first page."
+          : undefined);
+    if (parsed.explicit) {
+      return this.searchExplicitSessionMessages({
+        parsed,
+        scope,
+        filters,
+        publicTaskMessagesOnly: input.publicTaskMessagesOnly === true,
+        queryHash,
+        highWater,
+        revision,
+        offset,
+        limit,
+        nativeVisibility,
+        vectorSkipReason
+      });
+    }
     if (tokens.length === 0) {
       return {
         matches: [],
@@ -14642,7 +14673,8 @@ export class OperationalStore {
         revision: this.readRevision(),
         vectorUsed: false,
         ...(vectorSkipReason === undefined ? {} : { vectorSkipReason }),
-        poolCapped: false
+        poolCapped: false,
+        querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
       };
     }
     const shortTokens = tokens.filter((token) => [...token].length < 3);
@@ -14805,7 +14837,188 @@ export class OperationalStore {
       revision: this.readRevision(),
       vectorUsed: false,
       ...(vectorSkipReason === undefined ? {} : { vectorSkipReason }),
-      poolCapped: false
+      poolCapped: false,
+      querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
+    };
+  }
+
+  private searchExplicitSessionMessages(input: {
+    readonly parsed: ParsedConversationSearchQuery;
+    readonly scope: NormalizedMessageSearchScope;
+    readonly filters: NormalizedMessageSearchFilters;
+    readonly publicTaskMessagesOnly: boolean;
+    readonly queryHash: string;
+    readonly highWater: bigint;
+    readonly revision: bigint;
+    readonly offset: number;
+    readonly limit: number;
+    readonly nativeVisibility: NativeMessageSearchVisibility;
+    readonly vectorSkipReason: string | undefined;
+  }): SessionMessageSearchPage {
+    if (input.parsed.terms.length === 0) {
+      return {
+        matches: [],
+        totalSize: 0,
+        revision: this.readRevision(),
+        vectorUsed: false,
+        ...(input.vectorSkipReason === undefined ? {} : { vectorSkipReason: input.vectorSkipReason }),
+        poolCapped: false,
+        querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
+      };
+    }
+    const ftsMatch = explicitMessageSearchFtsMatch(input.parsed);
+    const ftsClause = ftsMatch === undefined
+      ? ""
+      : "message_search_fts.rowid IN (SELECT rowid FROM message_search_fts WHERE message_search_fts MATCH ?) AND ";
+    const ftsParams = ftsMatch === undefined ? [] : [ftsMatch];
+    const scopeClause = input.scope.kind === "owner"
+      ? ""
+      : input.scope.kind === "session" ? " AND event.session_id = ?" : " AND event.target_id = ?";
+    const scopeParams = input.scope.kind === "owner" ? [] : [input.scope.id];
+    const structured = messageSearchStructuredFilterSql(input.filters, "event", "session");
+    const publicTaskClause = input.publicTaskMessagesOnly
+      ? " AND json_extract(event.payload_json, '$.payload.type') = 'message_complete'"
+        + " AND json_extract(event.payload_json, '$.payload.partnerPrivateOrigin') IS NULL"
+        + ` AND ${publicTaskRunSql("event.session_id", "event.run_id")}`
+      : "";
+    const timelineItemSql = `CASE
+      WHEN json_extract(event.payload_json, '$.payload.type') = 'interaction_opened'
+        THEN 'interaction:' || COALESCE(
+          NULLIF(json_extract(event.payload_json, '$.payload.interaction.id'), ''),
+          event.id
+        )
+      ELSE COALESCE(
+        NULLIF(json_extract(event.payload_json, '$.payload.nativeHistory.identity.entryId'), ''),
+        event.id
+      )
+    END`;
+    const candidateRows = this.database.prepare(`
+      WITH ${input.nativeVisibility.ctes},
+      matching_messages AS (
+        SELECT
+          event.session_id,
+          event.target_id,
+          event.id AS event_id,
+          event.global_cursor,
+          ${timelineItemSql} AS timeline_item_id,
+          json_extract(event.payload_json, '$.payload.role') AS role,
+          event.emitted_at AS created_at,
+          message_search_fts.visible_text
+        FROM events AS event
+        JOIN message_search_fts ON message_search_fts.rowid = event.global_cursor
+        JOIN product_sessions AS session
+          ON session.id = event.session_id AND session.deleted_at IS NULL AND session.hidden = 0
+        WHERE ${ftsClause}event.global_cursor <= ?${scopeClause}${structured.clause}${publicTaskClause}
+          ${input.nativeVisibility.clause("event")}
+      ),
+      deduplicated_messages AS (
+        SELECT *
+        FROM (
+          SELECT
+            matching_messages.*,
+            ROW_NUMBER() OVER (
+              PARTITION BY session_id, timeline_item_id
+              ORDER BY global_cursor DESC, event_id
+            ) AS duplicate_rank
+          FROM matching_messages
+        )
+        WHERE duplicate_rank = 1
+      )
+      SELECT *
+      FROM deduplicated_messages
+      ORDER BY global_cursor DESC, event_id
+      LIMIT ?
+    `).all(
+      ...input.nativeVisibility.params,
+      ...ftsParams,
+      asSqlInteger(input.highWater),
+      ...scopeParams,
+      ...structured.params,
+      EXPLICIT_MESSAGE_SEARCH_POOL_LIMIT + 1
+    ) as Row[];
+
+    const poolCapped = candidateRows.length > EXPLICIT_MESSAGE_SEARCH_POOL_LIMIT;
+    const explicitTerms = input.parsed.terms.map((term) => term.text);
+    const verified: Array<{
+      readonly row: Row;
+      readonly visible: string;
+      readonly firstRange: { readonly start: number; readonly end: number } | undefined;
+      readonly eventCursor: bigint;
+      readonly score: number;
+    }> = [];
+    for (const row of candidateRows.slice(0, EXPLICIT_MESSAGE_SEARCH_POOL_LIMIT)) {
+      const visible = redactSecrets(String(row["visible_text"])).replace(/\s+/gu, " ").trim();
+      const hit = matchExplicitConversationSearchText(visible, input.parsed);
+      if (hit === null) continue;
+      verified.push({
+        row,
+        visible,
+        firstRange: hit.ranges[0],
+        eventCursor: toBigInt(row["global_cursor"]),
+        score: Math.min(1, Number((hit.score / input.parsed.terms.length).toFixed(12)))
+      });
+    }
+    verified.sort((left, right) =>
+      right.score - left.score ||
+      Number(right.eventCursor - left.eventCursor) ||
+      String(left.row["event_id"]).localeCompare(String(right.row["event_id"]), "en")
+    );
+    const snippetByIdentity = new Map<string, string>();
+    const ranked = fairMessageSearchRows(verified.map((entry, index) => {
+      const identityKey = messageSearchIdentityKey(
+        String(entry.row["session_id"]),
+        String(entry.row["timeline_item_id"])
+      );
+      snippetByIdentity.set(
+        identityKey,
+        visibleMessageSnippet(entry.visible, explicitTerms, entry.firstRange)
+      );
+      return {
+        row: entry.row,
+        rank: {
+          identityKey,
+          eventCursor: entry.eventCursor,
+          score: entry.score,
+          ftsRank: index + 1
+        }
+      };
+    }));
+    const page = ranked.slice(input.offset, input.offset + input.limit);
+    const matches: SessionMessageSearchRecord[] = page.map(({ row, rank }) => ({
+      sessionId: String(row["session_id"]),
+      targetId: String(row["target_id"]),
+      eventId: String(row["event_id"]),
+      timelineItemId: String(row["timeline_item_id"]),
+      role: row["role"] === "user" ? "user" : "assistant",
+      kind: "text_message",
+      snippet: snippetByIdentity.get(rank.identityKey) ?? visibleMessageSnippet(String(row["visible_text"]), explicitTerms),
+      createdAt: Number(row["created_at"]),
+      score: rank.score,
+      ...(rank.ftsRank === undefined ? {} : { ftsRank: rank.ftsRank })
+    }));
+    const nextOffset = input.offset + matches.length;
+    return {
+      matches,
+      ...(nextOffset >= ranked.length
+        ? {}
+        : {
+            nextPageToken: encodeMessageSearchCursor({
+              v: 1,
+              scopeKind: input.scope.kind,
+              scopeId: input.scope.id,
+              queryHash: input.queryHash,
+              vectorFingerprint: "",
+              highWater: input.highWater.toString(10),
+              revision: input.revision.toString(10),
+              offset: nextOffset
+            })
+          }),
+      totalSize: ranked.length,
+      revision: this.readRevision(),
+      vectorUsed: false,
+      ...(input.vectorSkipReason === undefined ? {} : { vectorSkipReason: input.vectorSkipReason }),
+      poolCapped,
+      querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
     };
   }
 
@@ -14968,7 +15181,8 @@ export class OperationalStore {
         totalSize: 0,
         revision: this.readRevision(),
         vectorUsed: true,
-        poolCapped
+        poolCapped,
+        querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
       };
     }
     const byIdentity = new Map(fused.map((entry) => [entry.identityKey, entry]));
@@ -15041,7 +15255,8 @@ export class OperationalStore {
       totalSize: ranked.length,
       revision: this.readRevision(),
       vectorUsed: true,
-      poolCapped
+      poolCapped,
+      querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
     };
   }
 
@@ -21860,7 +22075,8 @@ function messageSearchQueryHash(
     filters.sessionStatus ?? null,
     filters.sessionActivityFrom ?? null,
     filters.messageCreatedFrom ?? null,
-    filters.messageCreatedBefore ?? null
+    filters.messageCreatedBefore ?? null,
+    { querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION }
   ]);
   return createHash("sha256")
     .update(`${scopeKind}\0${scopeId}\0${retrieval}\0${filterFingerprint}\0${query}`)
@@ -22074,8 +22290,38 @@ function messageSearchTokens(query: string): readonly string[] {
   return [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, MAX_MESSAGE_SEARCH_TOKENS);
 }
 
+function escapeFtsPhrase(token: string): string {
+  return `"${token.replaceAll('"', '""')}"`;
+}
+
 function messageSearchFtsMatch(tokens: readonly string[]): string {
-  return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ");
+  return tokens.map(escapeFtsPhrase).join(" OR ");
+}
+
+function isSqliteTrigramSafeChar(ch: string): boolean {
+  return ch.charCodeAt(0) <= 0x7f || ch.toLowerCase() === ch.toUpperCase();
+}
+
+function explicitTrigramSubtokens(termText: string): readonly string[] {
+  return [...new Set(termText.match(/[\p{L}\p{N}]+/gu) ?? [])]
+    .filter((sub) => [...sub].length >= 3 && [...sub].every(isSqliteTrigramSafeChar))
+    .slice(0, MAX_MESSAGE_SEARCH_TOKENS);
+}
+
+function explicitMessageSearchFtsMatch(parsed: ParsedConversationSearchQuery): string | undefined {
+  const termSubtokens = parsed.terms.map((term) => explicitTrigramSubtokens(term.text));
+  if (parsed.all) {
+    const required = [...new Set(termSubtokens.flat())].slice(0, MAX_MESSAGE_SEARCH_TOKENS);
+    return required.length === 0 ? undefined : required.map(escapeFtsPhrase).join(" AND ");
+  }
+  if (termSubtokens.some((subs) => subs.length === 0)) return undefined;
+  const totalSubtokens = termSubtokens.reduce((sum, subs) => sum + subs.length, 0);
+  if (totalSubtokens > MAX_MESSAGE_SEARCH_TOKENS) return undefined;
+  return termSubtokens
+    .map((subs) => subs.length === 1
+      ? escapeFtsPhrase(subs[0]!)
+      : `(${subs.map(escapeFtsPhrase).join(" AND ")})`)
+    .join(" OR ");
 }
 
 function makerMemoryKind(value: unknown): MakerMemoryKind {
@@ -22170,7 +22416,11 @@ function visibleMessageText(
   return visible === "" ? undefined : visible;
 }
 
-function visibleMessageSnippet(text: string, tokens: readonly string[]): string {
+function visibleMessageSnippet(
+  text: string,
+  tokens: readonly string[],
+  fallbackRange?: { readonly start: number; readonly end: number }
+): string {
   const visible = redactSecrets(text).replace(/\s+/gu, " ").trim();
   const folded = visible.toLocaleLowerCase("en");
   let match = -1;
@@ -22181,6 +22431,10 @@ function visibleMessageSnippet(text: string, tokens: readonly string[]): string 
       match = index;
       matchedLength = token.length;
     }
+  }
+  if (match < 0 && fallbackRange !== undefined) {
+    match = fallbackRange.start;
+    matchedLength = Math.max(0, fallbackRange.end - fallbackRange.start);
   }
   const start = Math.max(0, (match < 0 ? 0 : match) - Math.floor(MESSAGE_SEARCH_SNIPPET_LENGTH / 4));
   const end = Math.min(

@@ -353,7 +353,12 @@ interface JokoDesktopPartnerWindowOwner {
 }
 
 type JokoDesktopConversationDragTarget =
-  | { readonly profileId: string; readonly sessionId: string }
+  | {
+      readonly profileId: string;
+      readonly sessionId: string;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }
   | { readonly partnerWindow: JokoDesktopPartnerWindowOwner };
 
 type JokoDesktopSessionDragPreviewRequest = JokoDesktopConversationDragTarget & {
@@ -571,8 +576,19 @@ interface JokoDesktopApi {
     close(): Promise<void>;
   };
   readonly sessionWindows: {
-    open(owner: { readonly profileId: string; readonly sessionId: string }): Promise<{ readonly opened: true }>;
-    getOwner(): Promise<{ readonly profileId: string; readonly sessionId: string; readonly draftSlot: number }>;
+    open(owner: {
+      readonly profileId: string;
+      readonly sessionId: string;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }): Promise<{ readonly opened: true }>;
+    getOwner(): Promise<{
+      readonly profileId: string;
+      readonly sessionId: string;
+      readonly draftSlot: number;
+      readonly messageEventId?: string;
+      readonly messageId?: string;
+    }>;
     getPartnerOwner?(): Promise<JokoDesktopPartnerWindowOwner>;
     beginDragPreview(request: JokoDesktopSessionDragPreviewRequest): Promise<boolean>;
     endDragPreview(gestureId: string): Promise<boolean>;

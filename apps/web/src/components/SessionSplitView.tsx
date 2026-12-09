@@ -20,6 +20,7 @@ import {
 } from "../session-split-layout.js";
 import type { Translator } from "./types.js";
 import { IconButton, cx } from "./ui.js";
+import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
 
 export const SESSION_SPLIT_DRAG_TYPE = "application/x-joko-session";
@@ -249,7 +250,14 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
   readonly onDropSession: (sessionId: string, anchorSessionId: string, side: SessionSplitSide) => void;
   readonly children: ReactNode;
 }): JSX.Element {
+  const paneRef = useRef<HTMLElement>(null);
   const [dragActive, setDragActive] = useState(false);
+  const yieldsToComposer = (event: ReactDragEvent<HTMLElement>): boolean => {
+    const pane = paneRef.current;
+    return pane !== null
+      && hasDragMimeType(event.dataTransfer, SESSION_LINK_DRAG_MIME)
+      && pointerInsidePaneComposer(pane, event.clientX, event.clientY);
+  };
   const drop = (event: ReactDragEvent<HTMLElement>, side: SessionSplitSide): void => {
     event.preventDefault();
     event.stopPropagation();
@@ -258,24 +266,43 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
     if (droppedSessionId !== "") onDropSession(droppedSessionId, sessionId, side);
   };
   return <section
+    ref={paneRef}
     className={cx("session-split-pane", active && "is-focused", dragActive && "is-drag-target")}
     data-session-split-pane={sessionId}
     onPointerDown={() => onPreviewFocus?.(sessionId)}
     onDragEnter={(event) => {
-      if (event.dataTransfer.types.includes(SESSION_SPLIT_DRAG_TYPE)) {
-        event.preventDefault();
-        setDragActive(true);
+      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) return;
+      if (yieldsToComposer(event)) {
+        if (dragActive) setDragActive(false);
+        return;
       }
+      event.preventDefault();
+      setDragActive(true);
     }}
     onDragOver={(event) => {
-      if (!event.dataTransfer.types.includes(SESSION_SPLIT_DRAG_TYPE)) return;
+      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) return;
+      if (yieldsToComposer(event)) {
+        if (dragActive) setDragActive(false);
+        return;
+      }
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
+      if (!dragActive) setDragActive(true);
     }}
     onDragLeave={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragActive(false);
     }}
-    onDrop={(event) => drop(event, "right")}
+    onDrop={(event) => {
+      if (yieldsToComposer(event)) {
+        if (dragActive) setDragActive(false);
+        return;
+      }
+      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) {
+        if (dragActive) setDragActive(false);
+        return;
+      }
+      drop(event, "right");
+    }}
   >
     {!only && <header className="session-split-pane__header">
       <button type="button" className="session-split-pane__focus" onClick={() => onFocus(sessionId)} title={t("split.focusTask")}>
@@ -288,11 +315,43 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
       {(["left", "right", "top", "bottom"] as const).map((side) => <div
         key={side}
         className={`session-split-drop-zone is-${side}`}
-        onDragOver={(event) => event.preventDefault()}
-        onDrop={(event) => drop(event, side)}
+        onDragOver={(event) => {
+          if (yieldsToComposer(event)) {
+            setDragActive(false);
+            return;
+          }
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }}
+        onDrop={(event) => {
+          if (yieldsToComposer(event)) {
+            setDragActive(false);
+            return;
+          }
+          drop(event, side);
+        }}
       ><PanelBottomClose /></div>)}
     </div>}
   </section>;
+}
+
+function hasDragMimeType(dataTransfer: DataTransfer, type: string): boolean {
+  try {
+    return Array.from(dataTransfer.types ?? []).includes(type);
+  } catch {
+    return false;
+  }
+}
+
+function pointerInsidePaneComposer(pane: HTMLElement, clientX: number, clientY: number): boolean {
+  for (const composer of pane.querySelectorAll<HTMLElement>(".composer, .new-session-composer")) {
+    const rect = composer.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function ratioWithPixelMinimum(

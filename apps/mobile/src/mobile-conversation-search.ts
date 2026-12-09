@@ -1,3 +1,4 @@
+import { matchExplicitConversationSearchText, parseConversationSearchQuery } from "@joko/contracts";
 import type { TimelineRow } from "./timeline";
 import { isWorkGroup, type MobileWorkItem } from "./mobile-work-projection";
 
@@ -8,8 +9,17 @@ export interface MobileConversationSearchText extends MobileConversationSearchHi
  * visible parent; pending inputs and private hidden rows are never searched. */
 export function findMobileConversationSearchHits(items: readonly MobileWorkItem<TimelineRow>[], query: string,
   additional: readonly MobileConversationSearchText[] = []): MobileConversationSearchHit[] {
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit && parsed.terms.length === 0) return [];
   const normalized = normalizeSearchText(query);
   if (!normalized) return [];
+  const matchesText = (value: string): boolean => {
+    const candidate = normalizeSearchText(value);
+    if (!candidate) return false;
+    return parsed.explicit
+      ? matchExplicitConversationSearchText(candidate, parsed) !== null
+      : candidate.includes(normalized);
+  };
   const search = (item: MobileWorkItem<TimelineRow>, itemKey: string): MobileConversationSearchHit | undefined => {
     if (isWorkGroup(item)) {
       for (const child of item.children) { const found = search(child, itemKey); if (found) return found; }
@@ -21,10 +31,10 @@ export function findMobileConversationSearchHits(items: readonly MobileWorkItem<
       ...item.plan?.steps.flatMap((step) => [step.content, step.activeForm ?? "", step.state]) ?? [],
       ...item.images?.flatMap((image) => [image.title, image.mediaType]) ?? [],
       ...item.artifacts?.flatMap((artifact) => [artifact.title, artifact.mediaType]) ?? []].filter(Boolean).join("\n");
-    return normalizeSearchText(text).includes(normalized) ? { itemKey, sourceKey: item.id } : undefined;
+    return matchesText(text) ? { itemKey, sourceKey: item.id } : undefined;
   };
   return [...items.flatMap((item) => { const hit = search(item, item.id); return hit ? [hit] : []; }),
-    ...additional.flatMap((item) => normalizeSearchText(item.text).includes(normalized) ? [{ itemKey: item.itemKey, sourceKey: item.sourceKey }] : [])];
+    ...additional.flatMap((item) => matchesText(item.text) ? [{ itemKey: item.itemKey, sourceKey: item.sourceKey }] : [])];
 }
 
 export function normalizeConversationSearchIndex(hitCount: number, currentIndex: number): number {

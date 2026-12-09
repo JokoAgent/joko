@@ -1337,6 +1337,94 @@ describe("actual Home navigation hosts", () => {
     expect(searchHome).not.toHaveBeenCalled();
   });
 
+  it("hides partial-results disclosure while searching, shows it once settled when poolCapped, and clears via the clear button", async () => {
+    await render();
+    searchHome.mockClear();
+    expect(host.querySelector(`button[aria-label="${message("conversationSearch.clear")}"]`)).toBeNull();
+    expect(host.textContent).not.toContain(message("home.searchPartial"));
+
+    await type(message("home.search"), "+ alpha beta");
+    expect(host.querySelector(`button[aria-label="${message("conversationSearch.clear")}"]`)).not.toBeNull();
+    // Hidden while debouncing / searching even if a stale or in-flight state had homeSearchPoolCapped.
+    await render({ state: { ...state, homeSearchQuery: "+ alpha beta", homeSearchStatus: "searching", homeSearchPoolCapped: true } });
+    expect(host.textContent).not.toContain(message("home.searchPartial"));
+
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    expect(searchHome).toHaveBeenCalledWith("+ alpha beta", "active");
+
+    await render({
+      state: {
+        ...state,
+        homeSearchQuery: "+ alpha beta",
+        homeSearchStatus: "ready",
+        homeSearchPoolCapped: true,
+        homeSearchMatches: [{ sessionId: "other", eventId: "matching-message" }]
+      }
+    });
+    expect(host.textContent).toContain(message("home.searchPartial"));
+
+    await render({
+      state: {
+        ...state,
+        homeSearchQuery: "+ alpha beta",
+        homeSearchStatus: "ready",
+        homeSearchPoolCapped: false,
+        homeSearchMatches: [{ sessionId: "other", eventId: "matching-message" }]
+      }
+    });
+    expect(host.textContent).not.toContain(message("home.searchPartial"));
+
+    await render({
+      state: {
+        ...state,
+        homeSearchQuery: "+ alpha beta",
+        homeSearchStatus: "ready",
+        homeSearchPoolCapped: true,
+        homeSearchMatches: [{ sessionId: "other", eventId: "matching-message" }]
+      }
+    });
+    expect(host.textContent).toContain(message("home.searchPartial"));
+
+    await press(message("conversationSearch.clear"));
+    expect(viewState.search).toBe("");
+    expect(host.querySelector(`button[aria-label="${message("conversationSearch.clear")}"]`)).toBeNull();
+    expect(host.textContent).not.toContain(message("home.searchPartial"));
+  });
+
+  it("short-circuits empty explicit queries immediately and routes body-only explicit matches past matching project names", async () => {
+    const owner = create(SnapshotSchema, {
+      ...state.owner!,
+      targets: [create(TargetSchema, { targetId: "project", backendId: "backend", displayName: "Joko source", state: TargetState.ACTIVE })],
+      workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "project-workspace", targetId: "project", displayName: "Joko source", kind: WorkspaceKind.USER_PROJECT })],
+      sessions: [
+        create(SessionSchema, { sessionId: "body", targetId: "project", projectId: "project", backendId: "backend", displayName: "Unrelated title", state: SessionState.IDLE })
+      ]
+    });
+    const match = { sessionId: "body", eventId: "explicit-body-event" };
+    await render({ state: { ...state, owner, detail: owner }, runNavigation: undefined, host: "home" });
+    searchHome.mockClear();
+
+    await type(message("home.search"), "+");
+    expect(searchHome).toHaveBeenCalledExactlyOnceWith("+", "active");
+
+    await render({
+      state: {
+        ...state,
+        owner,
+        detail: owner,
+        homeSearchQuery: '"Joko source"',
+        homeSearchStatus: "ready",
+        homeSearchMatches: [match]
+      },
+      runNavigation: undefined,
+      host: "home"
+    });
+    await type(message("home.search"), '"Joko source"');
+    await press("Open task Unrelated title");
+    expect(select).toHaveBeenLastCalledWith("body");
+    expect(onSelect).toHaveBeenLastCalledWith(match);
+  });
+
   it("reopens Home with the saved archive filter and the current node's task list", async () => {
     const values = new Map<string, string>();
     const storage = {
