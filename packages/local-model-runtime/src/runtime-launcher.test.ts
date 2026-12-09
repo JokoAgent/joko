@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { runtimeManifestPath, runtimeRoot } from "./installer.js";
 import { LocalRuntimeError } from "./errors.js";
-import { OllamaRuntimeLauncher } from "./runtime-launcher.js";
+import {
+  OllamaRuntimeLauncher,
+  findLinuxOllamaCliBinary,
+  linuxOllamaCliCandidates,
+  type LinuxExecutableProbeFs
+} from "./runtime-launcher.js";
 
 function childProcess() {
   const child = new EventEmitter() as EventEmitter & { killed: boolean; kill: ReturnType<typeof vi.fn> };
@@ -155,5 +160,169 @@ describe("OllamaRuntimeLauncher", () => {
     await stopped;
     expect(version.mock.calls[1]?.[0]?.aborted).toBe(true);
     expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+  });
+
+  it("orders Linux user, standard system, and safe absolute PATH candidates while rejecting relative or traversal entries", () => {
+    const candidates = linuxOllamaCliCandidates({
+      HOME: "/home/tester",
+      PATH: ".:./bin:tools:/opt/../tmp:/opt/./skip:/opt/custom/bin:/usr/local/bin:/snap/bin"
+    });
+    expect(candidates).toEqual([
+      "/home/tester/.local/bin/ollama",
+      "/usr/local/bin/ollama",
+      "/usr/bin/ollama",
+      "/bin/ollama",
+      "/opt/custom/bin/ollama",
+      "/snap/bin/ollama"
+    ]);
+    expect(linuxOllamaCliCandidates({ HOME: "relative/home", PATH: ".:./local/bin" })).toEqual([
+      "/usr/local/bin/ollama",
+      "/usr/bin/ollama",
+      "/bin/ollama"
+    ]);
+  });
+
+  it("accepts safe Linux executables and symlinks while rejecting non-regular targets and world-writable directories", async () => {
+    interface MockNode {
+      readonly kind: "file" | "dir" | "device" | "symlink";
+      readonly mode: number;
+      readonly target?: string;
+    }
+    const makeProbeFs = (nodes: Readonly<Record<string, MockNode>>): LinuxExecutableProbeFs => {
+      const resolveReal = (current: string, depth = 0): string => {
+        if (depth > 8) throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
+        const node = nodes[current];
+        if (node === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        if (node.kind === "symlink") return resolveReal(node.target!, depth + 1);
+        return current;
+      };
+      return {
+        realpath: async (filePath) => resolveReal(filePath),
+        stat: async (filePath) => {
+          const resolved = resolveReal(filePath);
+          const node = nodes[resolved]!;
+          return {
+            isFile: () => node.kind === "file",
+            isDirectory: () => node.kind === "dir",
+            mode: node.mode
+          };
+        },
+        access: async (filePath) => {
+          const resolved = resolveReal(filePath);
+          const node = nodes[resolved]!;
+          if ((node.mode & 0o111) === 0) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        }
+      };
+    };
+
+    const fs = makeProbeFs({
+      "/home/tester/.local/bin": { kind: "dir", mode: 0o700 },
+      "/home/tester/.local/bin/ollama": { kind: "symlink", mode: 0o777, target: "/dev/null" },
+      "/dev": { kind: "dir", mode: 0o755 },
+      "/dev/null": { kind: "device", mode: 0o666 },
+      "/usr/local/bin": { kind: "dir", mode: 0o755 },
+      "/usr/local/bin/ollama": { kind: "file", mode: 0o644 },
+      "/usr/bin": { kind: "dir", mode: 0o755 },
+      "/usr/bin/ollama": { kind: "symlink", mode: 0o777, target: "/tmp/evil-ollama" },
+      "/tmp": { kind: "dir", mode: 0o1777 },
+      "/tmp/evil-ollama": { kind: "file", mode: 0o755 },
+      "/tmp/ollama": { kind: "file", mode: 0o755 },
+      "/opt/ollama/bin": { kind: "dir", mode: 0o755 },
+      "/opt/ollama/bin/ollama-bin": { kind: "file", mode: 0o755 },
+      "/opt/custom/bin": { kind: "dir", mode: 0o755 },
+      "/opt/custom/bin/ollama": { kind: "symlink", mode: 0o777, target: "/opt/ollama/bin/ollama-bin" }
+    });
+
+    await expect(findLinuxOllamaCliBinary(
+      { HOME: "/home/tester", PATH: "/tmp:/opt/custom/bin" },
+      { fs, enforcePosixModes: true }
+    )).resolves.toBe("/opt/custom/bin/ollama");
+  });
+
+  it("discovers and launches Linux ~/.local/bin/ollama and custom absolute PATH binaries, and marks absent Linux hosts installable", async () => {
+    for (const arch of ["x64", "arm64"] as const) {
+      const absentLauncher = new OllamaRuntimeLauncher({
+        client: { version: async () => Promise.reject(new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready")) },
+        dataRoot: "unused",
+        platform: "linux",
+        arch,
+        environment: { HOME: "/home/tester", PATH: "/usr/local/bin:/usr/bin" },
+        exists: () => false
+      });
+      await expect(absentLauncher.status()).resolves.toMatchObject({
+        state: "absent",
+        source: "none",
+        capabilities: expect.objectContaining({ canInstall: true, canStart: false })
+      });
+    }
+
+    let ready = false;
+    const child = childProcess();
+    const spawnProcess = vi.fn(() => {
+      ready = true;
+      return child;
+    }) as unknown as typeof spawn;
+    const launcher = new OllamaRuntimeLauncher({
+      client: { version: async () => ready ? "0.40.19" : Promise.reject(new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready")) },
+      dataRoot: "unused",
+      platform: "linux",
+      arch: "x64",
+      environment: { HOME: "/home/tester", PATH: ".:./bin:/opt/custom/bin" },
+      exists: (candidate) => candidate === "/home/tester/.local/bin/ollama",
+      spawnProcess,
+      sleep: async () => undefined
+    });
+    const owner = { ownerId: "owner-a", generation: 1 };
+    await expect(launcher.status(owner)).resolves.toMatchObject({
+      state: "stopped",
+      source: "cli",
+      capabilities: expect.objectContaining({ canStart: true })
+    });
+    await expect(launcher.start({ owner, currentOwner: () => owner })).resolves.toMatchObject({
+      state: "ready",
+      source: "cli",
+      version: "0.40.19"
+    });
+    expect(spawnProcess).toHaveBeenCalledWith(
+      "/home/tester/.local/bin/ollama",
+      ["serve"],
+      expect.objectContaining({
+        env: expect.objectContaining({
+          HOME: "/home/tester",
+          PATH: ".:./bin:/opt/custom/bin",
+          OLLAMA_HOST: "127.0.0.1:11434"
+        })
+      })
+    );
+    expect((spawnProcess as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[2]?.env?.OLLAMA_MODELS).toBeUndefined();
+  });
+
+  it("aborts without spawning a process when AbortSignal fires during Linux binary discovery", async () => {
+    const controller = new AbortController();
+    const spawnProcess = vi.fn(() => childProcess()) as unknown as typeof spawn;
+    let initialProbeFinished = false;
+    const launcher = new OllamaRuntimeLauncher({
+      client: {
+        version: async () => {
+          initialProbeFinished = true;
+          throw new LocalRuntimeError("RUNTIME_UNREACHABLE", "not ready");
+        }
+      },
+      dataRoot: "unused",
+      platform: "linux",
+      arch: "arm64",
+      environment: { HOME: "/home/tester", PATH: "/opt/custom/bin" },
+      exists: (candidate) => {
+        if (candidate !== "/opt/custom/bin/ollama") return false;
+        if (initialProbeFinished) controller.abort();
+        return true;
+      },
+      spawnProcess,
+      sleep: async () => undefined
+    });
+    const owner = { ownerId: "owner-a", generation: 1 };
+    await expect(launcher.start({ owner, currentOwner: () => owner, signal: controller.signal }))
+      .rejects.toMatchObject({ code: "OPERATION_CANCELLED" });
+    expect(spawnProcess).not.toHaveBeenCalled();
   });
 });

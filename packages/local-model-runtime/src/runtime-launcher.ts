@@ -1,6 +1,7 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { constants as fsConstants, existsSync } from "node:fs";
+import { access, realpath, stat } from "node:fs/promises";
+import { dirname, join, posix, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LocalRuntimeError } from "./errors.js";
@@ -14,6 +15,114 @@ const MAC_APPLICATION = "/Applications/Ollama.app";
 const MAC_OPEN = "/usr/bin/open";
 const START_TIMEOUT_MS = 15_000;
 const START_POLL_MS = 400;
+const LINUX_STANDARD_CLI_DIRS = ["/usr/local/bin", "/usr/bin", "/bin"] as const;
+const MAX_LINUX_PATH_ENTRIES = 64;
+
+export interface LinuxExecutableProbeFs {
+  realpath(path: string): Promise<string>;
+  stat(path: string): Promise<{ isFile(): boolean; isDirectory(): boolean; mode: number }>;
+  access(path: string, mode?: number): Promise<void>;
+}
+
+const DEFAULT_LINUX_PROBE_FS: LinuxExecutableProbeFs = {
+  realpath: (filePath) => realpath(filePath),
+  stat: (filePath) => stat(filePath),
+  access: (filePath, mode) => access(filePath, mode)
+};
+
+function isSafePosixDirectory(value: string): boolean {
+  if (value.length === 0 || value.includes("\0") || !posix.isAbsolute(value)) return false;
+  const segments = value.split("/");
+  return !segments.some((segment) => segment === "." || segment === "..");
+}
+
+export function linuxOllamaCliCandidates(environment: NodeJS.ProcessEnv = process.env): readonly string[] {
+  const directories: string[] = [];
+  const home = environment["HOME"]?.trim();
+  if (home !== undefined && isSafePosixDirectory(home)) {
+    directories.push(posix.join(home, ".local", "bin"));
+  }
+  directories.push(...LINUX_STANDARD_CLI_DIRS);
+  const pathValue = environment["PATH"];
+  if (pathValue !== undefined) {
+    let added = 0;
+    for (const entry of pathValue.split(":")) {
+      const trimmed = entry.trim();
+      if (!isSafePosixDirectory(trimmed)) continue;
+      directories.push(trimmed);
+      added += 1;
+      if (added >= MAX_LINUX_PATH_ENTRIES) break;
+    }
+  }
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  for (const directory of directories) {
+    const candidate = posix.join(directory, "ollama");
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    candidates.push(candidate);
+  }
+  return candidates;
+}
+
+async function isSafeLinuxExecutable(
+  filePath: string,
+  probeFs: LinuxExecutableProbeFs,
+  enforcePosixModes: boolean
+): Promise<boolean> {
+  try {
+    const candidateDir = filePath.includes("/") ? posix.dirname(filePath) : dirname(filePath);
+    if (enforcePosixModes) {
+      const candidateDirStat = await probeFs.stat(candidateDir);
+      if (!candidateDirStat.isDirectory() || (candidateDirStat.mode & 0o002) !== 0) return false;
+    }
+    const resolvedFile = await probeFs.realpath(filePath);
+    const targetStat = await probeFs.stat(resolvedFile);
+    if (!targetStat.isFile()) return false;
+    if (enforcePosixModes) {
+      if ((targetStat.mode & 0o111) === 0 || (targetStat.mode & 0o002) !== 0) return false;
+      const resolvedDir = resolvedFile.includes("/") ? posix.dirname(resolvedFile) : dirname(resolvedFile);
+      const resolvedDirStat = await probeFs.stat(resolvedDir);
+      if (!resolvedDirStat.isDirectory() || (resolvedDirStat.mode & 0o002) !== 0) return false;
+    }
+    await probeFs.access(resolvedFile, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findLinuxOllamaCliBinary(
+  environment: NodeJS.ProcessEnv = process.env,
+  options: {
+    readonly exists?: (path: string) => boolean;
+    readonly signal?: AbortSignal;
+    readonly fs?: LinuxExecutableProbeFs;
+    readonly enforcePosixModes?: boolean;
+  } = {}
+): Promise<string | undefined> {
+  if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+  const candidates = linuxOllamaCliCandidates(environment);
+  if (options.exists !== undefined) {
+    for (const candidate of candidates) {
+      if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+      if (options.exists(candidate)) {
+        if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+        return candidate;
+      }
+    }
+    return undefined;
+  }
+  const probeFs = options.fs ?? DEFAULT_LINUX_PROBE_FS;
+  const enforcePosixModes = options.enforcePosixModes ?? (process.platform !== "win32");
+  for (const candidate of candidates) {
+    if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+    const safe = await isSafeLinuxExecutable(candidate, probeFs, enforcePosixModes);
+    if (options.signal?.aborted) throw runtimeAbortReason(options.signal);
+    if (safe) return candidate;
+  }
+  return undefined;
+}
 
 export interface RuntimeLauncherOptions {
   readonly client: Pick<OllamaLoopbackClient, "version">;
@@ -93,7 +202,7 @@ export class OllamaRuntimeLauncher {
 
   async status(_owner?: RuntimeOwnerGeneration, signal?: AbortSignal): Promise<LocalRuntimeStatus> {
     if (signal?.aborted) throw runtimeAbortReason(signal);
-    const target = await this.discover();
+    const target = await this.discover(signal);
     const canInstall = supportsManagedRuntimeInstall(this.platform, this.arch) && target?.source !== "managed_sidecar";
     try {
       const version = await waitForRuntimeOperation(this.options.client.version(signal), signal);
@@ -149,7 +258,7 @@ export class OllamaRuntimeLauncher {
     const current = await waitForRuntimeOperation(this.status(input.owner, input.signal), input.signal);
     assertCurrent();
     if (current.state === "ready" || current.state === "port_conflict") return current;
-    const target = await this.discover();
+    const target = await this.discover(input.signal);
     assertCurrent();
     if (target === undefined) return current;
     let child: ManagedOllamaProcess | undefined;
@@ -243,11 +352,19 @@ export class OllamaRuntimeLauncher {
     if (!await settled(1_500)) throw new LocalRuntimeError("START_FAILED", "The original local runtime did not confirm shutdown.");
   }
 
-  private async discover(): Promise<RuntimeLaunchTarget | undefined> {
+  private async discover(signal?: AbortSignal): Promise<RuntimeLaunchTarget | undefined> {
+    if (signal?.aborted) throw runtimeAbortReason(signal);
     if (this.platform === "darwin" && this.exists(MAC_APPLICATION)) return { source: "application" };
-    const cli = fixedCliCandidates(this.platform, this.environment).find((candidate) => this.exists(candidate));
+    const cli = this.platform === "linux"
+      ? await findLinuxOllamaCliBinary(this.environment, {
+          ...(this.options.exists === undefined ? {} : { exists: this.options.exists }),
+          ...(signal === undefined ? {} : { signal })
+        })
+      : fixedCliCandidates(this.platform, this.environment).find((candidate) => this.exists(candidate));
+    if (signal?.aborted) throw runtimeAbortReason(signal);
     if (cli !== undefined) return { source: "cli", binary: cli };
     const managed = await managedRuntimeBinary(this.options.dataRoot);
+    if (signal?.aborted) throw runtimeAbortReason(signal);
     return managed === undefined ? undefined : { source: "managed_sidecar", binary: managed };
   }
 }

@@ -1,12 +1,13 @@
 import { randomUUID, createHash } from "node:crypto";
-import { execFile } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
-import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, statfs, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from "node:fs";
+import { access, chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import https from "node:https";
 import type { IncomingMessage } from "node:http";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createZstdDecompress } from "node:zlib";
 
 import { LocalRuntimeError } from "./errors.js";
 import { runtimeAbortReason } from "./runtime-wait.js";
@@ -16,18 +17,24 @@ import type { RuntimeInstallProgress, RuntimePreflight } from "./types.js";
 export const OFFICIAL_RELEASE_API = "https://api.github.com/repos/ollama/ollama/releases/latest";
 export const DOWNLOAD_TIMEOUT_MS = 60_000;
 export const EXTRACT_TIMEOUT_MS = 60_000;
+export const LARGE_ARCHIVE_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 export const MIN_RUNTIME_INSTALL_FREE_BYTES = 1536 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const MAX_ARCHIVE_ENTRIES = 8_192;
+const MAX_TAR_STDOUT_BYTES = 4 * 1024 * 1024;
+const MAX_TAR_STDERR_BYTES = 2_048;
+const MAX_DECOMPRESSED_ARCHIVE_BYTES = 16 * 1024 * 1024 * 1024;
+const LINUX_TAR_CANDIDATES = ["/usr/bin/tar", "/bin/tar"] as const;
 
-const ASSET_BY_TARGET = new Map<string, string>([
-  ["darwin-arm64", "ollama-darwin.tgz"],
-  ["darwin-x64", "ollama-darwin.tgz"],
-  ["win32-arm64", "ollama-windows-arm64.zip"],
-  ["win32-x64", "ollama-windows-amd64.zip"],
-  ["linux-arm64", "ollama-linux-arm64.tgz"],
-  ["linux-x64", "ollama-linux-amd64.tgz"]
+const ASSETS_BY_TARGET = new Map<string, readonly string[]>([
+  ["darwin-arm64", ["ollama-darwin.tgz"]],
+  ["darwin-x64", ["ollama-darwin.tgz"]],
+  ["win32-arm64", ["ollama-windows-arm64.zip"]],
+  ["win32-x64", ["ollama-windows-amd64.zip"]],
+  ["linux-arm64", ["ollama-linux-arm64.tar.zst", "ollama-linux-arm64.tgz"]],
+  ["linux-x64", ["ollama-linux-amd64.tar.zst", "ollama-linux-amd64.tgz"]]
 ]);
+const ALLOWED_ASSET_NAMES = new Set([...ASSETS_BY_TARGET.values()].flat());
 const DOWNLOAD_HOSTS = new Set([
   "github.com",
   "release-assets.githubusercontent.com",
@@ -52,8 +59,12 @@ export interface ManagedRuntimeManifest {
   readonly archiveSha256: string;
 }
 
+export function runtimeAssetCandidates(platform: NodeJS.Platform, arch: NodeJS.Architecture): readonly string[] {
+  return ASSETS_BY_TARGET.get(`${platform}-${arch}`) ?? [];
+}
+
 export function runtimeAssetName(platform: NodeJS.Platform, arch: NodeJS.Architecture): string | undefined {
-  return ASSET_BY_TARGET.get(`${platform}-${arch}`);
+  return runtimeAssetCandidates(platform, arch)[0];
 }
 
 export function supportsManagedRuntimeInstall(platform: NodeJS.Platform, arch: NodeJS.Architecture): boolean {
@@ -99,7 +110,7 @@ export function isAllowedDownloadUrl(value: string, expectedAssetName?: string, 
   if (url.protocol !== "https:" || url.port || url.username || url.password || !DOWNLOAD_HOSTS.has(url.hostname.toLowerCase())) return false;
   if (url.hostname.toLowerCase() !== "github.com") return true;
   const asset = /^\/ollama\/ollama\/releases\/download\/v(\d+\.\d+\.\d+)\/([A-Za-z0-9._-]+)$/u.exec(url.pathname);
-  return asset?.[2] !== undefined && [...ASSET_BY_TARGET.values()].includes(asset[2])
+  return asset?.[2] !== undefined && ALLOWED_ASSET_NAMES.has(asset[2])
     && (expectedAssetName === undefined || asset[2] === expectedAssetName)
     && (expectedVersion === undefined || asset[1] === expectedVersion);
 }
@@ -109,13 +120,24 @@ export function selectOfficialAsset(
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture
 ): OfficialRuntimeAsset | undefined {
-  const assetName = runtimeAssetName(platform, arch);
-  if (assetName === undefined || release === null || typeof release !== "object") return undefined;
+  const candidates = runtimeAssetCandidates(platform, arch);
+  if (candidates.length === 0 || release === null || typeof release !== "object") return undefined;
   const root = release as Record<string, unknown>;
   const match = typeof root["tag_name"] === "string" ? VERSION_RE.exec(root["tag_name"].trim()) : null;
   if (match?.[1] === undefined || !Array.isArray(root["assets"])) return undefined;
-  const found = root["assets"].find((value) => value !== null && typeof value === "object" && (value as Record<string, unknown>)["name"] === assetName);
-  if (found === undefined || found === null || typeof found !== "object") return undefined;
+  let assetName: string | undefined;
+  let found: unknown;
+  for (const candidate of candidates) {
+    const matched = root["assets"].find(
+      (value) => value !== null && typeof value === "object" && (value as Record<string, unknown>)["name"] === candidate
+    );
+    if (matched !== undefined) {
+      assetName = candidate;
+      found = matched;
+      break;
+    }
+  }
+  if (assetName === undefined || found === undefined || found === null || typeof found !== "object") return undefined;
   const item = found as Record<string, unknown>;
   const digest = typeof item["digest"] === "string" ? DIGEST_RE.exec(item["digest"].trim()) : null;
   const sizeBytes = item["size"];
@@ -273,8 +295,37 @@ function openDownloadResponse(url: string, get: typeof https.get, signal: AbortS
   });
 }
 
-function tarBinary(platform: NodeJS.Platform, environment: NodeJS.ProcessEnv): string {
-  if (platform === "win32") return join(environment["SystemRoot"] ?? environment["windir"] ?? "C:\\Windows", "System32", "tar.exe");
+async function isExecutableRegularFile(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile()) return false;
+    await access(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveLinuxTarBinary(
+  canExecute: (filePath: string) => Promise<boolean> = isExecutableRegularFile
+): Promise<string> {
+  for (const candidate of LINUX_TAR_CANDIDATES) {
+    if (await canExecute(candidate)) return candidate;
+  }
+  throw new LocalRuntimeError("ARCHIVE_REJECTED", "The system tar executable is not available.");
+}
+
+async function resolveTarBinary(
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+  canExecute?: (filePath: string) => Promise<boolean>
+): Promise<string> {
+  if (platform === "win32") {
+    return join(environment["SystemRoot"] ?? environment["windir"] ?? "C:\\Windows", "System32", "tar.exe");
+  }
+  if (platform === "linux") {
+    return resolveLinuxTarBinary(canExecute);
+  }
   return "/usr/bin/tar";
 }
 
@@ -290,7 +341,7 @@ function execFileText(binary: string, arguments_: readonly string[], timeoutMs: 
       else if (result.error !== null) reject(new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted."));
       else resolvePromise(result.stdout);
     };
-    const child = execFile(binary, [...arguments_], { timeout: timeoutMs, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+    const child = execFile(binary, [...arguments_], { timeout: timeoutMs, killSignal: "SIGKILL", encoding: "utf8", maxBuffer: MAX_TAR_STDOUT_BYTES },
       (error, stdout) => { result = { error, stdout }; finish(); });
     child.once("close", () => { closed = true; finish(); });
     const abort = () => {
@@ -301,16 +352,250 @@ function execFileText(binary: string, arguments_: readonly string[], timeoutMs: 
   });
 }
 
-async function validateExtractedTree(root: string, depth = 0): Promise<string[]> {
+async function runZstdTarText(input: {
+  readonly binary: string;
+  readonly archivePath: string;
+  readonly arguments_: readonly string[];
+  readonly timeoutMs: number;
+  readonly maxDecompressedBytes: number;
+  readonly signal?: AbortSignal;
+}): Promise<string> {
+  if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+  const controller = new AbortController();
+  let timedOut = false;
+  let stdoutOverflow = false;
+  let decompressedOverflow = false;
+  const onExternalAbort = () => controller.abort(runtimeAbortReason(input.signal!));
+  input.signal?.addEventListener("abort", onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, input.timeoutMs);
+
+  const child = spawn(input.binary, [...input.arguments_], {
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true
+  });
+
+  const killChild = () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill("SIGKILL"); } catch { /* The child close receipt still owns staging cleanup. */ }
+    }
+  };
+  controller.signal.addEventListener("abort", killChild, { once: true });
+
+  const stdoutChunks: Buffer[] = [];
+  let stdoutBytes = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdoutBytes += chunk.byteLength;
+    if (stdoutBytes > MAX_TAR_STDOUT_BYTES) {
+      stdoutOverflow = true;
+      controller.abort();
+      return;
+    }
+    stdoutChunks.push(chunk);
+  });
+
+  let stderrBytes = 0;
+  child.stderr.on("data", (chunk: Buffer) => {
+    if (stderrBytes < MAX_TAR_STDERR_BYTES) {
+      stderrBytes += chunk.byteLength;
+    }
+  });
+
+  let pipelineDone = false;
+  const childClosed = new Promise<void>((resolvePromise, reject) => {
+    let settled = false;
+    const settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (error !== undefined) {
+        if (!pipelineDone) controller.abort();
+        reject(error);
+      } else {
+        resolvePromise();
+      }
+    };
+    child.on("error", (error) => {
+      if (child.pid === undefined) settle(error);
+    });
+    child.once("close", (code, termSignal) => {
+      if (code === 0 && termSignal === null) {
+        settle();
+      } else {
+        settle(new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted."));
+      }
+    });
+  });
+
+  let decompressedBytes = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      if (controller.signal.aborted) {
+        callback(new LocalRuntimeError("OPERATION_CANCELLED", "The archive stream was aborted."));
+        return;
+      }
+      decompressedBytes += chunk.byteLength;
+      if (decompressedBytes > input.maxDecompressedBytes) {
+        decompressedOverflow = true;
+        callback(new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive exceeded the maximum decompressed size."));
+        return;
+      }
+      callback(null, chunk);
+    }
+  });
+
+  const pipePromise = pipeline(
+    createReadStream(input.archivePath),
+    createZstdDecompress(),
+    meter,
+    child.stdin,
+    { signal: controller.signal }
+  ).then(() => {
+    pipelineDone = true;
+  }).catch((error: unknown) => {
+    pipelineDone = true;
+    killChild();
+    throw error;
+  });
+
+  try {
+    const [pipeResult, childResult] = await Promise.allSettled([pipePromise, childClosed]);
+    if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+    if (decompressedOverflow) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive exceeded the maximum decompressed size.");
+    }
+    if (stdoutOverflow) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive listing is too large.");
+    }
+    if (timedOut) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted.");
+    }
+    if (pipeResult.status === "rejected" || childResult.status === "rejected") {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive could not be inspected or extracted.");
+    }
+    return Buffer.concat(stdoutChunks).toString("utf8");
+  } finally {
+    clearTimeout(timer);
+    input.signal?.removeEventListener("abort", onExternalAbort);
+    controller.signal.removeEventListener("abort", killChild);
+    killChild();
+  }
+}
+
+function canonicalArchivePath(name: string, platform: NodeJS.Platform): string {
+  const normalized = posix.normalize(name.replaceAll("\\", "/")).replace(/\/$/u, "");
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function validateRuntimeArchiveEntries(entries: readonly string[], listing: string, platform: NodeJS.Platform): void {
+  const names = new Set<string>();
+  const directories = new Set<string>();
+  for (const entry of entries) {
+    assertArchiveEntrySafe(entry);
+    if (/[\u0000-\u001f\u007f:]/u.test(entry)) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains an invalid entry.");
+    }
+    const name = canonicalArchivePath(entry, platform);
+    if (name === "." && (entry === "./" || entry === ".")) {
+      directories.add(".");
+      continue;
+    }
+    if (names.has(name)) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains duplicate paths.");
+    }
+    names.add(name);
+    if (entry.replaceAll("\\", "/").endsWith("/")) {
+      directories.add(name);
+    }
+  }
+  const links = new Map<string, string>();
+  for (const line of listing.split(/\r?\n/u).filter(Boolean)) {
+    if (/^[-d]/u.test(line)) continue;
+    const symbolic = line.startsWith("l");
+    const hard = line.startsWith("h");
+    const match = (
+      symbolic
+        ? /\s([A-Za-z0-9_./+-]+) -> ([A-Za-z0-9_./+-]+)$/u
+        : hard
+          ? /\s([A-Za-z0-9_./+-]+) link to ([A-Za-z0-9_./+-]+)$/u
+          : undefined
+    )?.exec(line);
+    if (!match) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains an unsupported entry or link.");
+    }
+    const name = canonicalArchivePath(match[1]!, platform);
+    const rawTarget = match[2]!;
+    if (posix.isAbsolute(rawTarget) || /[\u0000-\u001f\u007f:]/u.test(rawTarget)) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive link escapes its destination.");
+    }
+    const baseName = posix.basename(name);
+    if (baseName === "ollama" || baseName === "ollama.exe") {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime executable must not be a link.");
+    }
+    const destination = canonicalArchivePath(
+      symbolic ? posix.join(posix.dirname(name), rawTarget) : rawTarget,
+      platform
+    );
+    if (
+      !names.has(name) ||
+      links.has(name) ||
+      directories.has(name) ||
+      destination === "." ||
+      destination === ".." ||
+      destination.startsWith("../") ||
+      !names.has(destination) ||
+      directories.has(destination)
+    ) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive link escapes its owned files.");
+    }
+    links.set(name, destination);
+  }
+  for (const [name, target] of links) {
+    if ([...names].some((candidate) => candidate.startsWith(`${name}/`))) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive traverses a linked directory.");
+    }
+    const seen = new Set([name]);
+    let current = target;
+    while (links.has(current)) {
+      if (seen.has(current)) {
+        throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains a link cycle.");
+      }
+      seen.add(current);
+      current = links.get(current)!;
+    }
+    if (directories.has(current)) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains a directory link.");
+    }
+  }
+}
+
+async function validateExtractedTree(currentDir: string, realRoot: string, depth = 0): Promise<string[]> {
   if (depth > 8) throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive is nested too deeply.");
   const binaries: string[] = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    const candidate = join(root, entry.name);
-    assertPathWithin(root, candidate);
-    const stat = await lstat(candidate);
-    if (stat.isSymbolicLink()) throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains a symbolic link.");
-    if (stat.isDirectory()) binaries.push(...await validateExtractedTree(candidate, depth + 1));
-    else if (stat.isFile() && (entry.name === "ollama" || entry.name === "ollama.exe")) binaries.push(candidate);
+  for (const entry of await readdir(currentDir, { withFileTypes: true })) {
+    const candidate = join(currentDir, entry.name);
+    assertPathWithin(realRoot, candidate);
+    const entryStat = await lstat(candidate);
+    if (entryStat.isSymbolicLink()) {
+      if (entry.name === "ollama" || entry.name === "ollama.exe") {
+        throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime executable must not be a symbolic link.");
+      }
+      const target = await realpath(candidate);
+      assertPathWithin(realRoot, target);
+      const targetStat = await lstat(target);
+      if (!targetStat.isFile()) {
+        throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains an invalid symbolic link.");
+      }
+      continue;
+    }
+    if (entryStat.isDirectory()) {
+      binaries.push(...await validateExtractedTree(candidate, realRoot, depth + 1));
+    } else if (entryStat.isFile()) {
+      if (entry.name === "ollama" || entry.name === "ollama.exe") binaries.push(candidate);
+    } else {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains an unsupported entry.");
+    }
   }
   return binaries;
 }
@@ -321,24 +606,61 @@ export async function extractOfficialArchive(input: {
   readonly platform: NodeJS.Platform;
   readonly environment?: NodeJS.ProcessEnv;
   readonly signal?: AbortSignal;
+  readonly maxDecompressedBytes?: number;
+  readonly canExecuteTar?: (filePath: string) => Promise<boolean>;
 }): Promise<string> {
-  const tar = tarBinary(input.platform, input.environment ?? process.env);
-  const entries = (await execFileText(tar, ["-tf", input.archivePath], EXTRACT_TIMEOUT_MS, input.signal)).split(/\r?\n/u).filter(Boolean);
-  if (entries.length === 0 || entries.length > MAX_ARCHIVE_ENTRIES) throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive has an invalid entry count.");
-  for (const entry of entries) assertArchiveEntrySafe(entry);
-  const verbose = await execFileText(tar, ["-tvf", input.archivePath], EXTRACT_TIMEOUT_MS, input.signal);
-  if (verbose.split(/\r?\n/u).some((line) => /^[lh]/u.test(line))) {
-    throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive contains links.");
+  if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+  const tar = await resolveTarBinary(input.platform, input.environment ?? process.env, input.canExecuteTar);
+  if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+  const isZstd = input.archivePath.toLowerCase().endsWith(".tar.zst");
+  const timeoutMs = isZstd || input.platform === "linux" || input.platform === "win32"
+    ? LARGE_ARCHIVE_EXTRACT_TIMEOUT_MS
+    : EXTRACT_TIMEOUT_MS;
+  const maxDecompressedBytes = input.maxDecompressedBytes ?? MAX_DECOMPRESSED_ARCHIVE_BYTES;
+  const runTar = (zstdArguments: readonly string[], fileArguments: readonly string[]) =>
+    isZstd
+      ? runZstdTarText({
+          binary: tar,
+          archivePath: input.archivePath,
+          arguments_: zstdArguments,
+          timeoutMs,
+          maxDecompressedBytes,
+          ...(input.signal === undefined ? {} : { signal: input.signal })
+        })
+      : execFileText(tar, fileArguments, timeoutMs, input.signal);
+
+  const entries = (await runTar(["-tf", "-"], ["-tf", input.archivePath])).split(/\r?\n/u).filter(Boolean);
+  if (entries.length === 0 || entries.length > MAX_ARCHIVE_ENTRIES) {
+    throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive has an invalid entry count.");
   }
-  await mkdir(input.destination, { recursive: true, mode: 0o700 });
-  await execFileText(tar, ["-xf", input.archivePath, "-C", input.destination, "--no-same-owner", "--no-same-permissions"], EXTRACT_TIMEOUT_MS, input.signal);
-  const realDestination = await realpath(input.destination);
-  const binaries = await validateExtractedTree(realDestination);
-  if (binaries.length !== 1) throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive must contain exactly one executable.");
-  const binary = binaries[0]!;
-  assertPathWithin(realDestination, await realpath(binary));
-  if (input.platform !== "win32") await chmod(binary, 0o755);
-  return binary;
+  for (const entry of entries) assertArchiveEntrySafe(entry);
+  const verbose = await runTar(["-tvf", "-"], ["-tvf", input.archivePath]);
+  validateRuntimeArchiveEntries(entries, verbose, input.platform);
+
+  let createdDestination = false;
+  try {
+    await mkdir(input.destination, { recursive: true, mode: 0o700 });
+    createdDestination = true;
+    await runTar(
+      ["-xf", "-", "-C", input.destination, "--no-same-owner", "--no-same-permissions"],
+      ["-xf", input.archivePath, "-C", input.destination, "--no-same-owner", "--no-same-permissions"]
+    );
+    if (input.signal?.aborted) throw runtimeAbortReason(input.signal);
+    const realDestination = await realpath(input.destination);
+    const binaries = await validateExtractedTree(realDestination, realDestination);
+    if (binaries.length !== 1) {
+      throw new LocalRuntimeError("ARCHIVE_REJECTED", "The runtime archive must contain exactly one executable.");
+    }
+    const binary = binaries[0]!;
+    assertPathWithin(realDestination, await realpath(binary));
+    if (input.platform !== "win32") await chmod(binary, 0o755);
+    return binary;
+  } catch (error) {
+    if (createdDestination) {
+      await rm(input.destination, { recursive: true, force: true }).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 export function runtimeRoot(dataRoot: string): string {
@@ -400,7 +722,7 @@ export async function installManagedRuntime(input: {
   emit({ phase: "resolving", done: false });
   const asset = await (input.resolveAsset ?? resolveOfficialAsset)({ platform: input.platform, arch: input.arch, signal: input.signal });
   checkCancelled();
-  if (asset.assetName !== runtimeAssetName(input.platform, input.arch) || VERSION_RE.exec(asset.version)?.[1] !== asset.version) {
+  if (!runtimeAssetCandidates(input.platform, input.arch).includes(asset.assetName) || VERSION_RE.exec(asset.version)?.[1] !== asset.version) {
     throw new LocalRuntimeError("DOWNLOAD_REJECTED", "The verified runtime asset does not match the installation target.");
   }
   const root = runtimeRoot(input.dataRoot);
