@@ -3,6 +3,17 @@ import { automaticTaskProviderGroupPrefix, selectableTaskModelGroupConfig, type 
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
+import {
+  NewTaskWorktreeBar,
+  checkDraftBranchBeforeStart,
+  resolveNewTaskWorktreeMode,
+  type NewTaskWorktreeMode
+} from "./NewTaskWorktreeBar.js";
+import {
+  isWorktreeClutterSnoozed,
+  normalizeWorktreeProjectKey,
+  resolveProjectWorktreeEnabled
+} from "../local-state.js";
 import { ProvisionalDraftTask } from "../provisional-draft-task.js";
 import { previewProvisionalTask } from "../provisional-draft-preview.js";
 import { builtinSkillIntentForText } from "../builtin-skill-intent.js";
@@ -60,7 +71,9 @@ import type {
   PermissionMode,
   PendingExtensionSuggestionView,
   SessionView,
+  LinkedWorktreeSummaryView,
   TargetWorktreeProbeView,
+  TargetWorktreeWorkspaceSummaryView,
   WorktreeEligibilityView,
   WorktreeSourceView,
   WorkspaceEntryView
@@ -276,6 +289,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [worktreeError, setWorktreeError] = useState<string>();
   const [worktreeProbeRevision, setWorktreeProbeRevision] = useState(0);
   const [worktreePreferenceSaving, setWorktreePreferenceSaving] = useState(false);
+  const [worktreeSummary, setWorktreeSummary] = useState<TargetWorktreeWorkspaceSummaryView>();
+  const [wtExistingWorktree, setWtExistingWorktree] = useState<LinkedWorktreeSummaryView>();
+  const [wtOneOff, setWtOneOff] = useState(false);
+  const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
   const [text, setText] = useState("");
   const [editorDocument, setEditorDocument] = useState<JSONContent>(emptyComposerDocument);
   const [mentions, setMentions] = useState<readonly ComposerMentionDraft[]>([]);
@@ -908,25 +925,54 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const canSelectExtraDirectories = usableWorkspace !== undefined && directoryAccess.length > 0;
   const canUseAddMenu = goalCommandSupported || attachmentPolicy.images || attachmentPolicy.files || canMention || commandItems.length > 0
     || canSelectExtraDirectories && selectableExtraDirectories.length > 0;
+  const supportsWorktreeWorkspaceSummary = typeof controller.getTargetWorktreeWorkspaceSummary === "function";
   const worktreeApplicable = selected !== undefined && startKind === "fresh"
     && usableWorkspace?.kind === "userProject" && selected.remoteWorkspace === undefined;
   const currentWorktreeProbe = worktreeApplicable && worktreeProbe?.targetId === selected?.id
     ? worktreeProbe
     : undefined;
+  const currentWorktreeSummary = supportsWorktreeWorkspaceSummary && worktreeApplicable && worktreeSummary?.targetId === selected?.id
+    ? worktreeSummary
+    : undefined;
+  const projectWorktreeKey = worktreeApplicable
+    ? normalizeWorktreeProjectKey(currentWorktreeSummary?.repositoryRoot || usableWorkspace?.serverPath || selected?.id || "")
+    : "";
+  const resolvedProjectWorktreeEnabled = typeof controller.setProjectWorktreeEnabled === "function" && projectWorktreeKey !== ""
+    ? resolveProjectWorktreeEnabled(controller.state.preferences, projectWorktreeKey)
+    : controller.state.preferences.newSessionWorktreeEnabled;
   const worktreeEligible = currentWorktreeProbe?.eligibility === "eligible";
   const worktreeConfirmedIneligible = currentWorktreeProbe !== undefined
     && worktreeEligibilityConfirmsPlainTask(currentWorktreeProbe.eligibility);
   const worktreeProbeNeedsRetry = currentWorktreeProbe?.eligibility === "unsafe"
     || currentWorktreeProbe?.eligibility === "unavailable";
-  const worktreeRequested = worktreeApplicable && worktreeEnabled;
+  const worktreeMode: NewTaskWorktreeMode = supportsWorktreeWorkspaceSummary
+    ? resolveNewTaskWorktreeMode({
+        projectWorktreeEnabled: worktreeEnabled,
+        wtExistingWorktree,
+        wtOneOff,
+        wtUseMainOnce
+      })
+    : (worktreeEnabled ? "new" : "main");
+  const worktreeIsolationRequested = worktreeMode === "new" || worktreeMode === "oneoff";
+  const worktreeRequested = worktreeApplicable && worktreeIsolationRequested;
   const effectiveWorktreeEnabled = worktreeRequested && worktreeEligible;
   const worktreePreferenceRelevant = worktreeApplicable && !worktreeConfirmedIneligible;
-  const showWorktreeControls = worktreePreferenceRelevant && (worktreeEnabled || worktreeEligible);
+  const showWorktreeControls = supportsWorktreeWorkspaceSummary
+    ? worktreePreferenceRelevant && (
+        worktreeEligible
+        || worktreeEnabled
+        || wtOneOff
+        || wtExistingWorktree !== undefined
+        || worktreeError !== undefined
+        || worktreeProbeNeedsRetry
+      )
+    : worktreePreferenceRelevant && (worktreeEnabled || worktreeEligible);
+  const worktreeClutterSnoozed = selected !== undefined && isWorktreeClutterSnoozed(controller.state.preferences, selected.id);
 
   useEffect(() => {
     if (worktreePreferenceSavingRef.current) return;
-    setWorktreeEnabled(controller.state.preferences.newSessionWorktreeEnabled);
-  }, [controller.state.preferences.newSessionWorktreeEnabled, profileScope, worktreePreferenceSaving]);
+    setWorktreeEnabled(resolvedProjectWorktreeEnabled);
+  }, [resolvedProjectWorktreeEnabled, profileScope, worktreePreferenceSaving]);
   const inlineMentionPaletteScope = useMemo(() => ({}), [
     profileScope,
     selectionKey,
@@ -1474,10 +1520,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (authorityTargetId === undefined || previousAuthorityTargetId !== undefined && previousAuthorityTargetId !== authorityTargetId) {
       setWorktreeSourceRef(undefined);
       setRefreshWorktreeRemote(false);
+      setWtExistingWorktree(undefined);
+      setWtOneOff(false);
+      setWtUseMainOnce(false);
+      setWorktreeSummary(undefined);
     }
     if (authorityTargetId === undefined) {
       setWorktreeProbe(undefined);
       setWorktreeSources([]);
+      setWorktreeSummary(undefined);
       setWorktreeLoading(false);
       setWorktreeError(undefined);
       return;
@@ -1496,11 +1547,23 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!probe.canRefreshRemote) setRefreshWorktreeRemote(false);
       if (probe.eligibility !== "eligible") {
         setWorktreeSourceRef(undefined);
+        setWorktreeSummary(undefined);
         return;
       }
-      const sources = await controllerRef.current.listTargetWorktreeSources(authorityTargetId, abort.signal);
+      const [sources, summary] = await Promise.all([
+        controllerRef.current.listTargetWorktreeSources(authorityTargetId, abort.signal),
+        typeof controllerRef.current.getTargetWorktreeWorkspaceSummary === "function"
+          ? controllerRef.current.getTargetWorktreeWorkspaceSummary(authorityTargetId, abort.signal).catch(() => undefined)
+          : Promise.resolve(undefined)
+      ]);
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeSources(sources);
+      setWorktreeSummary(summary);
+      if (summary !== undefined) {
+        setWtExistingWorktree((current) => current === undefined
+          ? undefined
+          : summary.linkedWorktrees.find((candidate) => candidate.worktreeKey === current.worktreeKey));
+      }
       setWorktreeSourceRef((current) => sources.some((source) => source.ref === current)
         ? current
         : sources.find((source) => source.current)?.ref ?? sources[0]?.ref);
@@ -1573,7 +1636,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
   const worktreeDecisionReady = !worktreePreferenceRelevant || (
     !worktreePreferenceSaving
-    && (!worktreeEnabled || (!worktreeLoading && worktreeError === undefined && worktreeEligible))
+    && (!worktreeIsolationRequested || (!worktreeLoading && worktreeError === undefined && worktreeEligible))
+    && (worktreeMode !== "existing" || (!worktreeLoading && worktreeError === undefined))
   );
   const contactsReady = contactsDraft === undefined || (contactsOwnerCurrent && contactsDialogueRef.current !== undefined
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
@@ -1597,7 +1661,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && selectedGroupId === undefined
     && selected.remoteWorkspace === undefined && targetWorkspaceReady && startKind === "fresh"
     && backend?.capabilities.get("session.prewarm")?.supported === true && modelRouteReady && selectedModel !== undefined
-    && !effectiveWorktreeEnabled && (!worktreeRequested || worktreeConfirmedIneligible)
+    && !effectiveWorktreeEnabled && worktreeMode !== "existing" && (!worktreeRequested || worktreeConfirmedIneligible)
     && extraDirectoryIds.length === 0 && !personalDraft
     ? { targetId: selected.id, expectedTargetRevision: selected.revision, name: t("session.newName"), nativeStart: { kind: "fresh" },
       providerId: selectedModel.providerId, modelId: selectedModel.modelId,
@@ -1661,6 +1725,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     permissionMode,
     planMode,
     effectiveWorktreeEnabled,
+    worktreeMode,
+    wtExistingWorktree?.worktreeKey,
     worktreeSourceRef,
     refreshWorktreeRemote,
     controller.getArtifactUrl,
@@ -2192,7 +2258,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setWorktreePreferenceSaving(true);
     setDraftError(undefined);
     setWorktreeEnabled(enabled);
-    void controllerRef.current.setNewSessionWorktreeEnabled(enabled).then(() => {
+    const persistPromise = typeof controllerRef.current.setProjectWorktreeEnabled === "function" && projectWorktreeKey !== ""
+      ? controllerRef.current.setProjectWorktreeEnabled(projectWorktreeKey, enabled)
+      : controllerRef.current.setNewSessionWorktreeEnabled(enabled);
+    void persistPromise.then(() => {
       if (mountedRef.current) {
         worktreePreferenceSavingRef.current = false;
         setWorktreePreferenceSaving(false);
@@ -2459,7 +2528,31 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!capture && taskModelGroup !== undefined && !await provisionalTask.retire()) {
         throw new Error(t("newTask.projectConversion.preparationPending"));
       }
-      const prepared = capture || contactsDialogue !== undefined || taskModelGroup !== undefined ? {} : await provisionalTask.take({ targetId: selected?.id ?? "", expectedTargetRevision: selected?.revision,
+      let effectiveSelection: NewSessionDraftSelection = selection;
+      let effectiveExpectedRevision = selection.kind === "target" ? selected?.revision : undefined;
+      if (worktreeMode === "existing" && wtExistingWorktree !== undefined && selected !== undefined) {
+        if (!capture && !await provisionalTask.retire()) {
+          throw new Error(t("newTask.projectConversion.preparationPending"));
+        }
+        if (!owner.isCurrent()) return;
+        if (typeof controller.resolveTargetLinkedWorktree === "function") {
+          const branchCheck = await checkDraftBranchBeforeStart({
+            controller,
+            targetId: selected.id,
+            existingWorktree: wtExistingWorktree,
+            signal: owner.signal,
+            t
+          });
+          if (!owner.isCurrent()) return;
+          if (!branchCheck.ok) {
+            setWorktreeProbeRevision((value) => value + 1);
+            throw new Error(branchCheck.errorMessage);
+          }
+          effectiveSelection = { kind: "target", targetId: branchCheck.resolved.target.id };
+          effectiveExpectedRevision = branchCheck.resolved.target.revision;
+        }
+      }
+      const prepared = capture || contactsDialogue !== undefined || taskModelGroup !== undefined || worktreeMode === "existing" ? {} : await provisionalTask.take({ targetId: selected?.id ?? "", expectedTargetRevision: selected?.revision,
         name: t("session.newName"), nativeStart: selected !== undefined && startKind === "attach" && nativeSelectionReady
           ? { kind: "attach", reference: selectedNativeSession!.reference } : { kind: "fresh" }, providerId: selectedModel?.providerId ?? "", modelId: selectedModel?.modelId ?? "",
         ...(execution.effortSelectable && effort.length > 0 ? { effort } : {}), fastMode: execution.fastModeSelectable && fastMode,
@@ -2469,9 +2562,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       await onSubmit({
         ...prepared,
         ...(taskModelGroup === undefined ? {} : { taskModelGroup }),
-        selection,
-        ...(selection.kind === "target" && selected !== undefined
-          ? { expectedTargetRevision: selected.revision }
+        selection: effectiveSelection,
+        ...(effectiveSelection.kind === "target" && effectiveExpectedRevision !== undefined
+          ? { expectedTargetRevision: effectiveExpectedRevision }
           : {}),
         name: contactsDialogue?.name ?? t("session.newName"),
         nativeStart: !capture && selected !== undefined && startKind === "attach" && nativeSelectionReady
@@ -2884,7 +2977,53 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         {draftError !== undefined && <div className="new-task-warning" role="alert"><AlertTriangle aria-hidden="true" /><span>{draftError}</span></div>}
         {recommendationRetry && <Button disabled={recommendationBusy} onClick={() => { setRecommendationRetry(false); if (recommendationReturn === undefined) setRecommendationHydrationRetryRevision((value) => value + 1); else setRecommendationRetryRevision((value) => value + 1); }}>{t("common.retry")}</Button>}
         {projectBrowseError !== undefined && <div className="new-task-warning" role="alert"><AlertTriangle aria-hidden="true" /><span>{projectBrowseError}</span></div>}
-        {showWorktreeControls && <section className="new-task-worktree" aria-labelledby="new-task-worktree-title">
+        {showWorktreeControls && (supportsWorktreeWorkspaceSummary && selected !== undefined ? (
+          <NewTaskWorktreeBar
+            controller={controller}
+            targetId={selected.id}
+            ownerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.deviceId, controller.state.activeProfile?.endpointPublicKey, selected.revision?.toString()])}
+            probe={currentWorktreeProbe}
+            sources={worktreeSources}
+            summary={currentWorktreeSummary}
+            loading={worktreeLoading}
+            error={worktreeError}
+            probeNeedsRetry={worktreeProbeNeedsRetry}
+            eligibilityMessage={currentWorktreeProbe !== undefined && currentWorktreeProbe.eligibility !== "eligible" ? t(worktreeEligibilityMessage(currentWorktreeProbe.eligibility)) : undefined}
+            projectWorktreeEnabled={worktreeEnabled}
+            wtExistingWorktree={wtExistingWorktree}
+            wtOneOff={wtOneOff}
+            wtUseMainOnce={wtUseMainOnce}
+            worktreeSourceRef={worktreeSourceRef}
+            refreshWorktreeRemote={refreshWorktreeRemote}
+            clutterSnoozed={worktreeClutterSnoozed}
+            disabled={submitting || worktreePreferenceSaving}
+            t={t}
+            onRetryProbe={() => setWorktreeProbeRevision((value) => value + 1)}
+            onSetProjectWorktreeEnabled={updateWorktreeEnabled}
+            onSelectExistingWorktree={setWtExistingWorktree}
+            onSetOneOff={setWtOneOff}
+            onSetUseMainOnce={setWtUseMainOnce}
+            onSelectSourceRef={setWorktreeSourceRef}
+            onSetRefreshRemote={setRefreshWorktreeRemote}
+            onRefreshWorkspaceSummary={() => setWorktreeProbeRevision((value) => value + 1)}
+            onSnoozeClutter={() => {
+              if (typeof controller.snoozeWorktreeClutter === "function") {
+                void controller.snoozeWorktreeClutter(selected.id);
+              }
+            }}
+            onAskAiToClean={(prompt) => {
+              setWtExistingWorktree(undefined);
+              setWtOneOff(false);
+              setWtUseMainOnce(true);
+              const nextDoc = plainTextToComposerDocument(prompt);
+              editorDocumentRef.current = nextDoc;
+              textRef.current = prompt;
+              setEditorDocument(nextDoc);
+              setText(prompt);
+              window.requestAnimationFrame(() => richEditorRef.current?.focus("end"));
+            }}
+          />
+        ) : <section className="new-task-worktree" aria-labelledby="new-task-worktree-title">
           <header>
             <span><GitBranch aria-hidden="true" /><strong id="new-task-worktree-title">{t("worktree.title")}</strong></span>
             <label className="new-task-worktree__toggle">
@@ -2916,7 +3055,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               targetId={selected!.id} sourceRef={worktreeSourceRef} disabled={submitting} t={t}
               onUpdated={async signal => { const sources = await controller.listTargetWorktreeSources(selected!.id, signal); if (!signal.aborted) setWorktreeSources(sources); }} />}
           </div>}
-        </section>}
+        </section>)}
         {startKind === "attach" && selected !== undefined && <section className="native-session-picker new-task-native" aria-label={t("session.nativeSessions")}>
           {currentNativeLoading && <p className="muted">{t("common.loading")}</p>}
           {currentNativeError !== undefined && <div className="new-task-native__recovery" role="alert"><p className="inline-error">{currentNativeError}</p><button type="button" disabled={submitting || currentNativeLoading} onClick={() => setNativeDiscoveryRevision((value) => value + 1)}>{t("session.nativeRetry")}</button></div>}

@@ -1,4 +1,8 @@
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
+import { delimitedSeparatorForPath, isXlsxSpreadsheetPath } from "@joko/contracts";
+import { parseDelimitedPreview } from "../lib/csv-parser.js";
+import { SpreadsheetTable, SpreadsheetViewModeToggle } from "./SpreadsheetTable.js";
+import { XlsxPreview } from "./XlsxPreview.js";
 import { workspacePreviewConnectionFailure } from "../workspace-text-preview-cache.js";
 import { usePartnerConversation } from "./PartnerConversation.js";
 import { PartnerWorkbench, type PartnerWorkbenchDrafts } from "./PartnerWorkbench.js";
@@ -1113,6 +1117,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
             })()} />}
           {tab.kind === "branches" && canTree && <BranchesPanel controller={controller} backend={backend} session={session} t={t} runAction={runAction} />}
           {tab.kind === "files" && canFiles && <FilesPanel controller={controller} workspace={workspace} sessionId={session.id}
+            visible={open && tabActive}
             canWrite={canWriteFiles} t={t} onSelectionQuote={onSelectionQuote} leaveRef={filesLeaveRef} ownerDocument={ownerDocument}
             selection={fileSelectionOwner === undefined ? undefined : {
               path: storedBucket.fileSelection?.owner === fileSelectionOwner ? storedBucket.fileSelection.path : undefined,
@@ -1560,10 +1565,11 @@ interface FilesPanelLeaveHandle { requestClose(): Promise<boolean>; }
 type FilesPanelLeave = { readonly kind: "switch"; readonly path: string }
   | { readonly kind: "close"; readonly resolve: (allowed: boolean) => void };
 
-export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSelectionQuote, leaveRef, ownerDocument, selection }: {
+export function FilesPanel({ controller, workspace, sessionId, visible = true, canWrite, t, onSelectionQuote, leaveRef, ownerDocument, selection }: {
   readonly controller: AppController;
   readonly workspace?: WorkspaceView;
   readonly sessionId: string;
+  readonly visible?: boolean;
   readonly canWrite: boolean;
   readonly t: Translator;
   readonly onSelectionQuote: (sessionId: string, quote: ComposerFileSelectionQuoteDraft) => void;
@@ -1611,6 +1617,10 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
     : workspace && selectedPath ? controller.peekWorkspaceFile?.(workspace.id, selectedPath) : undefined;
   const draftBuffer = useMemo<WorkspaceFileReconnectDraft>(() => ({ current: undefined }), [filePreviewOwner, sessionId, selectedPath]);
   const [editorDirty, setEditorDirty] = useState(false);
+  const [csvMode, setCsvMode] = useState<"table" | "raw">("table");
+  useEffect(() => { setCsvMode("table"); }, [selectedPath]);
+  const inspectorDelimitedSep = selectedPath !== undefined ? delimitedSeparatorForPath(selectedPath) : null;
+  const inspectorIsXlsx = selectedPath !== undefined && isXlsxSpreadsheetPath(selectedPath);
   const editorPreview = canWrite && !previewCached && previewSource === filePreviewOwner
     ? workspaceFileEditorPreview(selectedPreview, editorDirty ? draftBuffer.current?.baseline : undefined)
     : undefined;
@@ -1798,6 +1808,45 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
           {previewLoading && selectedPreview === undefined && <Spinner label={t("workspace.loadingPreview")} />}
           {previewUnavailable && <p className="muted" role="status">{t("workspace.cachedPreviewUnavailable")}</p>}
           {previewError !== undefined && <p className="inline-error" role="alert">{previewError}</p>}
+          {inspectorIsXlsx && controller.readWorkspaceSpreadsheetPreview !== undefined && (
+            <div style={{ height: 360, minHeight: 240, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
+              <XlsxPreview
+                fileKey={JSON.stringify([workspace.id, selectedPath, selectedPreview?.revision ?? "", selectedPreview?.byteSize ?? 0])}
+                byteSize={selectedPreview?.byteSize}
+                visible={visible}
+                readSheet={(sheetIndex, signal) => controller.readWorkspaceSpreadsheetPreview(workspace.id, selectedPath!, { sheetIndex }, signal)}
+              />
+            </div>
+          )}
+          {!inspectorIsXlsx && inspectorDelimitedSep !== null && (editorPreview !== undefined || (selectedPreview?.kind === "text" && selectedPreview.text !== undefined)) && (
+            <>
+              <div style={{ marginBottom: 6 }}>
+                <SpreadsheetViewModeToggle
+                  mode={csvMode}
+                  onChange={setCsvMode}
+                  tableLabel={controller.state.effectiveLocale === "zh-CN" ? "表格" : "Table"}
+                  rawLabel={controller.state.effectiveLocale === "zh-CN" ? "源码" : "Source"}
+                />
+              </div>
+              {csvMode === "table" && (() => {
+                const parsed = parseDelimitedPreview(draftBuffer.current?.editorText ?? editorPreview?.text ?? selectedPreview?.text ?? "", inspectorDelimitedSep);
+                return (
+                  <div style={{ height: 340, minHeight: 220, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
+                    <SpreadsheetTable
+                      rows={parsed.rows}
+                      totalRows={parsed.totalRows}
+                      totalColumns={parsed.totalColumns}
+                      truncatedRows={parsed.truncatedRows}
+                      truncatedColumns={parsed.truncatedColumns}
+                      headerMode="first-row"
+                      visible={visible && csvMode === "table"}
+                    />
+                  </div>
+                );
+              })()}
+            </>
+          )}
+          <div hidden={inspectorIsXlsx || (inspectorDelimitedSep !== null && csvMode === "table")}>
           {editorPreview !== undefined
             ? <WorkspaceFileEditorPane
                 ref={editorRef}
@@ -1873,7 +1922,8 @@ export function FilesPanel({ controller, workspace, sessionId, canWrite, t, onSe
               />}
           {editorPreview !== undefined && selectedPreview?.kind !== "text" && <p role="status">{t("workspace.changedToBinary")}</p>}
           {selectedPreview?.kind === "image" && selectedPreview.blobId !== undefined && <AuthenticatedImage blobId={selectedPreview.blobId} getUrl={controller.acquireArtifactUrl} alt={selectedPreview.name} unavailableLabel={t("browser.screenshotUnavailable")} loadingLabel={t("workspace.loadingPreview")} />}
-          {(selectedPreview?.kind === "binary" || selectedPreview?.kind === "blob") && <p className="muted">{selectedPreview.summary || selectedPreview.mediaType || t("workspace.binary")}</p>}
+          </div>
+          {!inspectorIsXlsx && (selectedPreview?.kind === "binary" || selectedPreview?.kind === "blob") && <p className="muted">{selectedPreview.summary || selectedPreview.mediaType || t("workspace.binary")}</p>}
           {selectedPreview?.truncated === true && <Pill tone="warning">{t("workspace.previewTruncated")}</Pill>}
         </>}
       </section>

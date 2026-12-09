@@ -1,8 +1,17 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
+import type { TargetDescriptor } from "@joko/core";
+import {
+  isValidWorktreeIdleDays,
+  isWorktreeServiceError,
+  type MainBranchCheckoutStrategy,
+  type WorktreeAutoCleanupPolicy
+} from "@joko/worktree";
 import { createWorktreeBranchSyncService } from "./worktree-branch-sync-service.js";
 import { AuthorizationError, NotFoundError, StoreClosedError, type OperationalStore } from "@joko/store";
+import { toProtoTarget } from "./proto-mapper.js";
+import type { MainCheckoutStatusWithSessions } from "./session-worktree-cleanup.js";
 
 import {
   SessionWorktreeCoordinator,
@@ -14,12 +23,34 @@ import {
 const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
 
+export interface WorktreeConnectServiceOptions {
+  readonly validateTarget?: (descriptor: TargetDescriptor) => Promise<void>;
+}
+
 /** Authenticated capability and exact-record recycle controls. */
 export function createWorktreeConnectService(
   coordinator: SessionWorktreeCoordinator | undefined,
   store: OperationalStore,
-  authenticate: (context: HandlerContext) => unknown
+  authenticate: (context: HandlerContext) => unknown,
+  options?: WorktreeConnectServiceOptions
 ): ServiceImpl<typeof contract.WorktreeService> {
+  const requireOwnerFence = (
+    owner: { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined
+  ): (() => void) => {
+    if (!owner?.connectionId || !owner.authKeyDigest) {
+      throw new ConnectError("Authentication required.", Code.Unauthenticated);
+    }
+    const { connectionId, authKeyDigest } = owner;
+    return () => {
+      store.authorizeConnection(connectionId, authKeyDigest);
+    };
+  };
+
+  const requireConnectionFence = (context: HandlerContext): (() => void) => {
+    const owner = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
+    return requireOwnerFence(owner);
+  };
+
   return {
     ...createWorktreeBranchSyncService(coordinator, store, authenticate),
     probeTargetWorktree: async (request, context) => worktreeRpc(async () => {
@@ -92,9 +123,7 @@ export function createWorktreeConnectService(
         || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(request.generation)) {
         throw new ConnectError("Worktree recycle identity is invalid.", Code.InvalidArgument);
       }
-      if (!owner?.connectionId || !owner.authKeyDigest) throw new ConnectError("Authentication required.", Code.Unauthenticated);
-      const { connectionId, authKeyDigest } = owner;
-      const assertCurrent = () => { store.authorizeConnection(connectionId, authKeyDigest); };
+      const assertCurrent = requireOwnerFence(owner);
       const record = await requireCoordinator(coordinator).controlRecycle({
         id: request.id, generation: request.generation,
         action: request.action === contract.WorktreeRecycleAction.KEEP ? "keep" : "retry"
@@ -106,8 +135,282 @@ export function createWorktreeConnectService(
       return create(contract.ControlWorktreeRecycleResponseSchema, {
         ...(record === undefined ? {} : { record: toProtoRecycleRecord(record) })
       });
+    }),
+
+    getWorktreeAutoCleanupPolicy: async (_request, context) => worktreeRpc(async () => {
+      authenticate(context);
+      const policy = requireCoordinator(coordinator).getAutoCleanupPolicy();
+      return create(contract.GetWorktreeAutoCleanupPolicyResponseSchema, {
+        policy: toProtoAutoCleanupPolicy(policy)
+      });
+    }),
+
+    setWorktreeAutoCleanupPolicy: async (request, context) => worktreeRpc(async () => {
+      const assertCurrent = requireConnectionFence(context);
+      if (request.idleDays !== undefined && !isValidWorktreeIdleDays(request.idleDays)) {
+        throw new ConnectError("idle_days must be 7, 14, or 30.", Code.InvalidArgument);
+      }
+      assertCurrent();
+      const policy = requireCoordinator(coordinator).setAutoCleanupPolicy({
+        ...(request.enabled === undefined ? {} : { enabled: request.enabled }),
+        ...(request.idleDays === undefined ? {} : { idleDays: request.idleDays }),
+        ...(request.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: request.deleteMergedBranches })
+      });
+      assertCurrent();
+      return create(contract.SetWorktreeAutoCleanupPolicyResponseSchema, {
+        policy: toProtoAutoCleanupPolicy(policy)
+      });
+    }),
+
+    listWorktreeCleanupOverview: async (request, context) => worktreeRpc(async () => {
+      authenticate(context);
+      const targetIds = request.targetIds.map(publicTargetId);
+      const overview = await requireCoordinator(coordinator).listCleanupOverview({
+        ...(targetIds.length === 0 ? {} : { targetIds }),
+        signal: context.signal
+      });
+      authenticate(context);
+      context.signal.throwIfAborted();
+      return create(contract.ListWorktreeCleanupOverviewResponseSchema, {
+        policy: toProtoAutoCleanupPolicy(overview.policy),
+        repos: overview.repos.map((repo) => create(contract.RepoWorktreeCleanupOverviewSchema, {
+          repoKey: repo.repoKey,
+          repoDisplayName: repo.repoDisplayName,
+          repoPathDisplay: repo.repoPathDisplay,
+          targetIds: [...repo.targetIds],
+          candidates: repo.candidates.map((candidate) => create(contract.WorktreeCleanupCandidateSchema, {
+            cleanupId: candidate.cleanupId,
+            repoKey: repo.repoKey,
+            pathDisplay: candidate.path,
+            name: candidate.name,
+            branch: candidate.branch ?? "",
+            headCommit: candidate.headCommit,
+            managed: candidate.managed,
+            locked: candidate.locked,
+            hasKeepSentinel: candidate.hasKeepSentinel,
+            dirtyFiles: candidate.dirtyFiles,
+            dirtyFilesKnown: candidate.dirtyFilesKnown,
+            merged: candidate.merged,
+            unpushedCommits: candidate.unpushedCommits,
+            idleDays: candidate.idleDays,
+            estimatedBytes: BigInt(candidate.estimatedBytes),
+            estimatedBytesKnown: candidate.estimatedBytesKnown,
+            estimatedBytesApproximate: candidate.estimatedBytesApproximate,
+            category: candidate.category,
+            protectedReason: candidate.protectedReason ?? "",
+            activeSessions: candidate.activeSessions.map((session) => create(contract.WorktreeSessionRefSchema, {
+              sessionId: session.sessionId,
+              title: session.title,
+              running: session.running
+            }))
+          })),
+          safeCount: repo.safeCount,
+          cautionCount: repo.cautionCount,
+          protectedCount: repo.protectedCount,
+          safeReclaimableBytes: BigInt(repo.safeReclaimableBytes),
+          safeReclaimableApproximate: repo.safeReclaimableApproximate
+        })),
+        totalSafeCount: overview.totalSafeCount,
+        totalCautionCount: overview.totalCautionCount,
+        totalProtectedCount: overview.totalProtectedCount,
+        totalReclaimableBytes: BigInt(overview.totalReclaimableBytes),
+        totalReclaimableApproximate: overview.totalReclaimableApproximate,
+        isMacOs: overview.isMacOs,
+        scannedAtMs: BigInt(overview.scannedAtMs)
+      });
+    }),
+
+    cleanupIdleWorktrees: async (request, context) => worktreeRpc(async () => {
+      const assertCurrent = requireConnectionFence(context);
+      const result = await requireCoordinator(coordinator).cleanupIdleWorktrees({
+        cleanupIds: request.cleanupIds,
+        allowUnpushed: request.allowUnpushed,
+        ...(request.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: request.deleteMergedBranches })
+      }, { signal: context.signal, assertCurrent }).catch((error: unknown) => {
+        assertCurrent();
+        throw error;
+      });
+      assertCurrent();
+      return create(contract.CleanupIdleWorktreesResponseSchema, {
+        removedCleanupIds: [...result.removedCleanupIds],
+        skipped: result.skipped.map((item) => create(contract.WorktreeCleanupSkippedSchema, {
+          cleanupId: item.cleanupId,
+          pathDisplay: item.pathDisplay,
+          reason: item.reason,
+          message: item.message
+        })),
+        deletedBranches: [...result.deletedBranches],
+        recoverySnapshots: result.recoverySnapshots.map((snapshot) => create(contract.WorktreeRecoverySnapshotRefSchema, {
+          pathDisplay: snapshot.worktreePath,
+          branch: snapshot.branch ?? "",
+          ref: snapshot.ref,
+          commit: snapshot.commit
+        })),
+        reclaimedBytes: BigInt(result.reclaimedBytes)
+      });
+    }),
+
+    getTargetWorktreeWorkspaceSummary: async (request, context) => worktreeRpc(async () => {
+      authenticate(context);
+      const target = store.getTarget(publicTargetId(request.targetId));
+      const summary = await requireCoordinator(coordinator).getTargetWorkspaceSummary(target.descriptor, {
+        signal: context.signal
+      });
+      authenticate(context);
+      context.signal.throwIfAborted();
+      return create(contract.GetTargetWorktreeWorkspaceSummaryResponseSchema, {
+        targetId: summary.targetId,
+        eligibility: toProtoEligibility(summary.eligibility),
+        repositoryRootDisplay: summary.repositoryRootDisplay,
+        ...(summary.mainCheckout === undefined ? {} : { mainCheckout: toProtoMainCheckoutStatus(summary.mainCheckout) }),
+        linkedWorktrees: summary.linkedWorktrees.map((item) => create(contract.LinkedWorktreeSummarySchema, {
+          worktreeKey: item.worktreeKey,
+          pathDisplay: item.path,
+          name: item.name,
+          branch: item.branch,
+          headCommit: item.headCommit,
+          managed: item.managed,
+          locked: item.locked,
+          dirtyFiles: item.dirtyFiles,
+          sessions: item.sessions.map((session) => create(contract.WorktreeSessionRefSchema, {
+            sessionId: session.sessionId,
+            title: session.title,
+            running: session.running
+          }))
+        })),
+        ...(summary.clutter === undefined ? {} : {
+          clutter: create(contract.WorkspaceClutterSummarySchema, {
+            localBranchCount: summary.clutter.localBranchCount,
+            managedBranchCount: summary.clutter.managedBranchCount,
+            worktreeCount: summary.clutter.worktreeCount,
+            idleWorktreeCount: summary.clutter.idleWorktreeCount,
+            activeWorktreeCount: summary.clutter.activeWorktreeCount,
+            failedCleanupCount: summary.clutter.failedCleanupCount,
+            estimatedIdleBytes: BigInt(summary.clutter.estimatedIdleBytes),
+            estimatedIdleApproximate: summary.clutter.estimatedIdleApproximate,
+            tier: summary.clutter.tier,
+            protectedWorktreePaths: [...summary.clutter.protectedWorktreePaths]
+          })
+        }),
+        policy: toProtoAutoCleanupPolicy(summary.policy)
+      });
+    }),
+
+    resolveTargetLinkedWorktree: async (request, context) => worktreeRpc(async () => {
+      const assertCurrent = requireConnectionFence(context);
+      const target = store.getTarget(publicTargetId(request.targetId));
+      const resolved = await requireCoordinator(coordinator).resolveTargetLinkedWorktree(
+        target.descriptor,
+        request.worktreeKey,
+        {
+          signal: context.signal,
+          assertCurrent,
+          ...(options?.validateTarget === undefined ? {} : { validateTarget: options.validateTarget })
+        }
+      ).catch((error: unknown) => {
+        assertCurrent();
+        throw error;
+      });
+      assertCurrent();
+      return create(contract.ResolveTargetLinkedWorktreeResponseSchema, {
+        target: toProtoTarget(resolved.target),
+        branch: resolved.branch,
+        headCommit: resolved.headCommit,
+        busy: resolved.busy
+      });
+    }),
+
+    checkoutTargetBranch: async (request, context) => worktreeRpc(async () => {
+      const assertCurrent = requireConnectionFence(context);
+      const target = store.getTarget(publicTargetId(request.targetId));
+      const strategy = fromProtoCheckoutStrategy(request.strategy);
+      const branch = request.branch.trim();
+      if (branch === "" || branch.length > 1_024 || /[\0\r\n]/u.test(branch)) {
+        throw new ConnectError("branch is invalid.", Code.InvalidArgument);
+      }
+      const result = await requireCoordinator(coordinator).checkoutTargetMainBranch(target.descriptor, {
+        branch,
+        strategy,
+        signal: context.signal,
+        assertCurrent
+      }).catch((error: unknown) => {
+        assertCurrent();
+        throw error;
+      });
+      assertCurrent();
+      return create(contract.CheckoutTargetBranchResponseSchema, {
+        ok: result.ok,
+        status: toProtoMainCheckoutStatus(result.status),
+        conflictCode: result.conflictCode ?? "",
+        previousBranch: result.previousBranch ?? "",
+        stashCommit: result.stashCommit ?? "",
+        message: result.message ?? ""
+      });
+    }),
+
+    undoTargetBranchCheckout: async (request, context) => worktreeRpc(async () => {
+      const assertCurrent = requireConnectionFence(context);
+      const target = store.getTarget(publicTargetId(request.targetId));
+      const previousBranch = request.previousBranch.trim();
+      if (previousBranch === "" || previousBranch.length > 1_024 || /[\0\r\n]/u.test(previousBranch)) {
+        throw new ConnectError("previous_branch is invalid.", Code.InvalidArgument);
+      }
+      const result = await requireCoordinator(coordinator).undoTargetMainBranchCheckout(target.descriptor, {
+        previousBranch,
+        stashCommit: request.stashCommit,
+        signal: context.signal,
+        assertCurrent
+      }).catch((error: unknown) => {
+        assertCurrent();
+        throw error;
+      });
+      assertCurrent();
+      return create(contract.UndoTargetBranchCheckoutResponseSchema, {
+        ok: result.ok,
+        status: toProtoMainCheckoutStatus(result.status),
+        conflictCode: result.conflictCode ?? "",
+        message: result.message ?? ""
+      });
     })
   } satisfies ServiceImpl<typeof contract.WorktreeService>;
+}
+
+function toProtoAutoCleanupPolicy(policy: WorktreeAutoCleanupPolicy): contract.WorktreeAutoCleanupPolicy {
+  return create(contract.WorktreeAutoCleanupPolicySchema, {
+    enabled: policy.enabled,
+    idleDays: policy.idleDays,
+    deleteMergedBranches: policy.deleteMergedBranches,
+    customized: policy.customized
+  });
+}
+
+function toProtoMainCheckoutStatus(status: MainCheckoutStatusWithSessions): contract.MainCheckoutStatus {
+  return create(contract.MainCheckoutStatusSchema, {
+    branch: status.branch,
+    headCommit: status.headCommit,
+    dirtyFiles: status.dirtyFiles,
+    conflicts: status.conflicts,
+    gitOperation: status.gitOperation,
+    busy: status.busy,
+    sessions: status.sessions.map((session) => create(contract.WorktreeSessionRefSchema, {
+      sessionId: session.sessionId,
+      title: session.title,
+      running: session.running
+    }))
+  });
+}
+
+function fromProtoCheckoutStrategy(value: contract.TargetBranchCheckoutStrategy): MainBranchCheckoutStrategy {
+  switch (value) {
+    case contract.TargetBranchCheckoutStrategy.CLEAN:
+      return "clean";
+    case contract.TargetBranchCheckoutStrategy.CARRY:
+      return "carry";
+    case contract.TargetBranchCheckoutStrategy.STASH:
+      return "stash";
+    default:
+      throw new ConnectError("checkout strategy is invalid.", Code.InvalidArgument);
+  }
 }
 
 function toProtoRecycleRecord(record: SessionWorktreeRecycleRecord): contract.WorktreeRecycleRecord {
@@ -208,6 +511,16 @@ async function worktreeRpc<T>(callback: () => Promise<T>): Promise<T> {
     if (error instanceof AuthorizationError) throw new ConnectError("Authentication required.", Code.Unauthenticated);
     if (error instanceof NotFoundError) throw new ConnectError("The requested object was not found.", Code.NotFound);
     if (error instanceof StoreClosedError) throw new ConnectError("Worktree storage is unavailable.", Code.Unavailable);
+    if (isWorktreeServiceError(error)) {
+      if (error.code === "ABORTED") throw new ConnectError("The Worktree request was cancelled.", Code.Canceled);
+      if (error.code === "INVALID_ARGUMENT") throw new ConnectError(error.message, Code.InvalidArgument);
+      if (error.code === "SOURCE_NOT_FOUND") throw new ConnectError(error.message, Code.NotFound);
+      if (error.code === "OPERATION_TIMEOUT") throw new ConnectError(error.message, Code.DeadlineExceeded);
+      if (error.code === "GIT_NOT_FOUND" || error.code === "DISPOSED" || error.code === "NOT_INITIALIZED") {
+        throw new ConnectError("Worktree support is unavailable.", Code.Unavailable);
+      }
+      throw new ConnectError(error.message, Code.FailedPrecondition);
+    }
     if (error instanceof SessionWorktreeCoordinatorError) {
       if (error.code === "ABORTED") throw new ConnectError("The Worktree request was cancelled.", Code.Canceled);
       if (error.code === "INVALID_ARGUMENT") throw new ConnectError("The Worktree request is invalid.", Code.InvalidArgument);

@@ -82,7 +82,10 @@ import {
   type UiPreferences,
   type UiPreferencesMutation,
   personalizationPromptForOwner,
-  withPersonalizationPrompt
+  withPersonalizationPrompt,
+  withProjectWorktreeEnabled,
+  withWorktreeClutterSnoozedUntil,
+  WORKTREE_CLUTTER_SNOOZE_MS
 } from "./local-state.js";
 import { isLoopbackHostname, normalizeOrchestratorOrigin } from "./connection-origin.js";
 import { persistentWebSecretEncryptionAvailable, randomUuid, sha256Hex, sha256HexSync } from "./web-crypto.js";
@@ -436,6 +439,8 @@ export interface AppController extends OperationApi {
   resetStreamFadeEnabled(): Promise<void>;
   setSessionNotificationsEnabled(enabled: boolean): Promise<void>;
   setNewSessionWorktreeEnabled(enabled: boolean): Promise<void>;
+  setProjectWorktreeEnabled(projectKey: string, enabled: boolean): Promise<void>;
+  snoozeWorktreeClutter(targetKey: string, untilMs?: number): Promise<void>;
   openHttpLink(url: string, options?: HttpLinkOpenOptions & { readonly sessionId?: string }): Promise<void>;
   openWorkspaceHtml(sessionId: string, workspaceId: string, path: string, options?: HttpLinkOpenOptions): Promise<void>;
   setSidebarDisplayPreferences(patch: Partial<SidebarDisplayPreferences>): Promise<void>;
@@ -4713,6 +4718,10 @@ export function useAppController(): AppController {
     if (artifactGateway === undefined) throw new Error("Connect to Joko before reading a workspace file.");
     return artifactGateway.readWorkspaceFile(workspaceId, path);
   }, [artifactGateway]);
+  const readWorkspaceSpreadsheetPreview = useCallback<AppController["readWorkspaceSpreadsheetPreview"]>(async (workspaceId, relativePath, options, signal) => {
+    if (artifactGateway === undefined) throw new Error("Connect to Joko before reading a workspace spreadsheet.");
+    return artifactGateway.readWorkspaceSpreadsheetPreview(workspaceId, relativePath, options, signal);
+  }, [artifactGateway]);
   const downloadWorkspaceDirectory = useCallback<NonNullable<AppController["downloadWorkspaceDirectory"]>>((...args) => {
     if (artifactGateway?.downloadWorkspaceDirectory === undefined) {
       return Promise.reject(new Error("Workspace directory download is unavailable for this connection."));
@@ -5130,6 +5139,14 @@ export function useAppController(): AppController {
     resetStreamFadeEnabled: () => updatePreferences({ streamFadeEnabled: true }),
     setSessionNotificationsEnabled,
     setNewSessionWorktreeEnabled: (newSessionWorktreeEnabled) => updatePreferences({ newSessionWorktreeEnabled }),
+    setProjectWorktreeEnabled: (projectKey, enabled) => mutatePreferences((current) => ({
+      ...current,
+      worktreeEnabledByProject: withProjectWorktreeEnabled(current.worktreeEnabledByProject, projectKey, enabled)
+    })),
+    snoozeWorktreeClutter: (targetKey, untilMs = Date.now() + WORKTREE_CLUTTER_SNOOZE_MS) => mutatePreferences((current) => ({
+      ...current,
+      worktreeClutterSnoozedUntilByTarget: withWorktreeClutterSnoozedUntil(current.worktreeClutterSnoozedUntilByTarget, targetKey, untilMs)
+    })),
     openHttpLink,
     openWorkspaceHtml,
     setSidebarDisplayPreferences: (patch) => mutatePreferences((current) => ({
@@ -5272,6 +5289,14 @@ export function useAppController(): AppController {
     startPersonalDevelopmentTask: (draft, operationId, signal) => gateway().startPersonalDevelopmentTask(draft, operationId, signal),
     controlPersonalDevelopmentTask: (taskId, action, message, operationId, signal) => gateway().controlPersonalDevelopmentTask(taskId, action, message, operationId, signal),
     controlWorktreeRecycle: (record, action, signal) => gateway().controlWorktreeRecycle(record, action, signal),
+    getWorktreeAutoCleanupPolicy: (signal) => gateway().getWorktreeAutoCleanupPolicy(signal),
+    setWorktreeAutoCleanupPolicy: (patch, signal) => gateway().setWorktreeAutoCleanupPolicy(patch, signal),
+    listWorktreeCleanupOverview: (targetIds, signal) => gateway().listWorktreeCleanupOverview(targetIds, signal),
+    cleanupIdleWorktrees: (input, signal) => gateway().cleanupIdleWorktrees(input, signal),
+    getTargetWorktreeWorkspaceSummary: (targetId, signal) => gateway().getTargetWorktreeWorkspaceSummary(targetId, signal),
+    resolveTargetLinkedWorktree: (targetId, worktreeKey, signal) => gateway().resolveTargetLinkedWorktree(targetId, worktreeKey, signal),
+    checkoutTargetBranch: (targetId, branch, strategy, signal) => gateway().checkoutTargetBranch(targetId, branch, strategy, signal),
+    undoTargetBranchCheckout: (targetId, previousBranch, stashCommit, signal) => gateway().undoTargetBranchCheckout(targetId, previousBranch, stashCommit, signal),
     probeTargetWorktree: (targetId, signal) => gateway().probeTargetWorktree(targetId, signal),
     listTargetWorktreeSources: (targetId, signal) => gateway().listTargetWorktreeSources(targetId, signal),
     getTargetWorktreeBranchStatus: (targetId, sourceRef, signal) => gateway().getTargetWorktreeBranchStatus(targetId, sourceRef, signal),
@@ -5524,6 +5549,7 @@ export function useAppController(): AppController {
     listWorkspaceFiles: (workspaceId, signal) => gateway().listWorkspaceFiles(workspaceId, signal),
     watchWorkspaceFileChanges: (scope, signal) => gateway().watchWorkspaceFileChanges(scope, signal),
     readWorkspaceFile,
+    readWorkspaceSpreadsheetPreview,
     downloadWorkspaceDirectory: artifactGateway?.downloadWorkspaceDirectory === undefined ? undefined : downloadWorkspaceDirectory,
     peekWorkspaceFile: (workspaceId, path) => artifactGateway?.peekWorkspaceFile?.(workspaceId, path),
     readWorkspaceHtmlSnapshot,
@@ -5951,7 +5977,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

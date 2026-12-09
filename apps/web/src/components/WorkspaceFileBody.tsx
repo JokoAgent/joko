@@ -1,5 +1,9 @@
 import { ArtifactDownloadButton } from "./ArtifactDownloadButton.js";
-import { WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES } from "@joko/contracts";
+import {
+  delimitedSeparatorForPath,
+  isXlsxSpreadsheetPath,
+  WORKSPACE_PDF_PREVIEW_MAXIMUM_BYTES
+} from "@joko/contracts";
 import { Download, ExternalLink, File, FileCode2, FileImage, FileText, FolderOpen, ImageOff, Maximize2 } from "lucide-react";
 import {
   forwardRef,
@@ -64,13 +68,18 @@ import {
 } from "./workspace-markdown-images.js";
 import { isWorkspaceMarkdownPath } from "./workspace-file-types.js";
 import { materializeWorkspaceModelSource } from "./workspace-gltf-source.js";
+import { parseDelimitedPreview, type ParsedDelimitedTable } from "../lib/csv-parser.js";
+import { SpreadsheetTable, SpreadsheetViewModeToggle } from "./SpreadsheetTable.js";
+import { XlsxPreview } from "./XlsxPreview.js";
 import { Button, IconButton, Spinner, cx } from "./ui.js";
 import "./workspace-file-body.css";
 
 type WorkspaceFileBodyController = Pick<
   AppController,
   "state" | "writeWorkspaceTextFile" | "readWorkspaceFile" | "getArtifactUrl" | "releaseArtifactUrl" | "downloadArtifact"
->;
+> & {
+  readonly readWorkspaceSpreadsheetPreview?: AppController["readWorkspaceSpreadsheetPreview"];
+};
 
 export interface WorkspaceFileBodyLabels {
   readonly selectFile: string;
@@ -168,6 +177,8 @@ export interface WorkspaceFileBodyProps {
   readonly onSelectionQuote?: (quote: ComposerFileSelectionQuoteDraft) => void;
   /** Present only when the active task accepts image attachments. */
   readonly onImageToChat?: (file: File) => void | Promise<void>;
+  /** Whether the enclosing surface/tab is currently visible. */
+  readonly visible?: boolean;
   readonly labels?: Partial<WorkspaceFileBodyLabels>;
   readonly className?: string;
 }
@@ -208,6 +219,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   reconnectDraft,
   onSelectionQuote,
   onImageToChat,
+  visible = true,
   labels: labelOverrides,
   className
 }, forwardedRef) {
@@ -245,6 +257,14 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const [documentSearchOpen, setDocumentSearchOpen] = useState(false);
   const [documentSearchState, setDocumentSearchState] = useState<WorkspaceEditorSearchState>(EMPTY_DOCUMENT_SEARCH_STATE);
   const [dirty, setDirty] = useState(false);
+  const delimitedSeparator = path !== null && path !== undefined ? delimitedSeparatorForPath(path) : null;
+  const hasJumpTarget = (jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined);
+  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (hasJumpTarget ? "raw" : "table"));
+  const [csvParsedCache, setCsvParsedCache] = useState<{
+    readonly raw: string;
+    readonly separator: "," | "\t";
+    readonly parsed: ParsedDelimitedTable;
+  } | null>(null);
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
   const lastJumpKeyRef = useRef<string | undefined>(undefined);
@@ -261,6 +281,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     lastJumpKeyRef.current = undefined;
     setDocumentSearchOpen(false);
     setDocumentSearchState(EMPTY_DOCUMENT_SEARCH_STATE);
+    setCsvViewMode(((jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined)) ? "raw" : "table");
+    setCsvParsedCache(null);
   }, [path]);
 
   useEffect(() => () => onDirtyChangeRef.current?.(false), []);
@@ -480,13 +502,16 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   }, [editorMounted]);
 
   const openDocumentSearch = useCallback((query = documentSearchState.query, focusInput = true, targetLine?: number): void => {
+    if (delimitedSeparator !== null) {
+      setCsvViewMode("raw");
+    }
     setDocumentSearchOpen(true);
     setDocumentSearchState(readDocumentSearchState(query, targetLine));
     if (focusInput) window.requestAnimationFrame(() => {
       searchInputRef.current?.focus({ preventScroll: true });
       searchInputRef.current?.select();
     });
-  }, [documentSearchState.query, readDocumentSearchState]);
+  }, [delimitedSeparator, documentSearchState.query, readDocumentSearchState]);
 
   useImperativeHandle(forwardedRef, () => ({
     isDirty: () => editorRef.current?.isDirty() ?? false,
@@ -547,6 +572,9 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
     const jumpKey = JSON.stringify([textPreview.path, query, jumpLine ?? null]);
     if (lastJumpKeyRef.current === jumpKey) return;
+    if (delimitedSeparator !== null) {
+      setCsvViewMode("raw");
+    }
     if (query !== "") {
       setDocumentSearchState(readDocumentSearchState(query, jumpLine ?? undefined));
     }
@@ -558,11 +586,77 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     onSearchJumpConsumed?.();
   }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, textPreview?.path]);
 
+  const effectiveCsvText = delimitedSeparator !== null && textPreview !== undefined
+    ? (draftBuffer.current?.editorText ?? editorPreview?.text ?? textPreview.text ?? "")
+    : null;
+
+  useEffect(() => {
+    if (delimitedSeparator === null || effectiveCsvText === null || csvViewMode !== "table" || !visible) {
+      return;
+    }
+    if (csvParsedCache !== null && csvParsedCache.raw === effectiveCsvText && csvParsedCache.separator === delimitedSeparator) {
+      return;
+    }
+    setCsvParsedCache({
+      raw: effectiveCsvText,
+      separator: delimitedSeparator,
+      parsed: parseDelimitedPreview(effectiveCsvText, delimitedSeparator)
+    });
+  }, [csvParsedCache, csvViewMode, delimitedSeparator, effectiveCsvText, visible]);
+
+  const handleCsvViewModeChange = useCallback((nextMode: "table" | "raw"): void => {
+    if (nextMode === "table" && delimitedSeparator !== null) {
+      const latestText = draftBuffer.current?.editorText ?? editorPreview?.text ?? textPreview?.text ?? "";
+      if (csvParsedCache === null || csvParsedCache.raw !== latestText || csvParsedCache.separator !== delimitedSeparator) {
+        setCsvParsedCache({
+          raw: latestText,
+          separator: delimitedSeparator,
+          parsed: parseDelimitedPreview(latestText, delimitedSeparator)
+        });
+      }
+      if (documentSearchOpen) {
+        clearDocumentSearch();
+      }
+    }
+    setCsvViewMode(nextMode);
+  }, [clearDocumentSearch, csvParsedCache, delimitedSeparator, documentSearchOpen, draftBuffer, editorPreview?.text, textPreview?.text]);
+
   if (path === null || path === undefined || path === "") {
     return <BodyState className={className}>{labels.selectFile}</BodyState>;
   }
   if (error !== undefined) {
     return <BodyState className={className} error>{error}</BodyState>;
+  }
+  if (isXlsxSpreadsheetPath(path) && controller.readWorkspaceSpreadsheetPreview !== undefined) {
+    if (loading && activePreview === undefined) {
+      return <DelayedLoading className={className} label={labels.loading} />;
+    }
+    const isZh = controller.state.effectiveLocale === "zh-CN";
+    const fileKey = JSON.stringify([workspaceId, path, activePreview?.revision ?? "", activePreview?.byteSize ?? 0, activePreview?.modifiedAt ?? 0]);
+    return (
+      <section className={cx("workspace-file-body", className)} data-file-kind="spreadsheet" data-file-path={path}>
+        <XlsxPreview
+          fileKey={fileKey}
+          byteSize={activePreview?.byteSize}
+          visible={visible}
+          readSheet={(sheetIndex, signal) => controller.readWorkspaceSpreadsheetPreview!(workspaceId, path, { sheetIndex }, signal)}
+          labels={{
+            emptySheet: isZh ? "空白工作表" : "Empty sheet",
+            emptyFile: isZh ? "空白表格" : "Empty table",
+            emptyWorkbook: isZh ? "工作簿中没有工作表" : "Workbook has no sheets",
+            sheetListAria: isZh ? "工作表列表" : "Sheets",
+            loading: labels.loading,
+            tooLarge: isZh ? "表格文件超过 30 MB 预览上限。" : "Spreadsheet exceeds 30 MB preview limit.",
+            unavailable: labels.unavailable,
+            dimensions: (rows, cols) => isZh ? `${rows.toLocaleString()} 行 × ${cols.toLocaleString()} 列` : `${rows.toLocaleString()} rows × ${cols.toLocaleString()} cols`,
+            truncatedBoth: (sr, tr, sc, tc) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行，前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows and ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`,
+            truncatedRows: (sr, tr) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows`,
+            truncatedColumns: (sc, tc) => isZh ? `仅显示前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`
+          }}
+          fallbackActions={activePreview !== undefined ? <DownloadAction controller={controller} preview={activePreview} labels={labels} /> : undefined}
+        />
+      </section>
+    );
   }
   if (loading && activePreview === undefined) {
     return <DelayedLoading className={className} label={labels.loading} />;
@@ -602,10 +696,51 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       else readOnlyEditorRef.current?.revealLine(line);
     };
     const showOutline = outlineItems.length >= OUTLINE_TOGGLE_MIN_HEADINGS;
-    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
+    const isZh = controller.state.effectiveLocale === "zh-CN";
+    const csvTableData = delimitedSeparator !== null
+      ? (csvParsedCache !== null && csvParsedCache.separator === delimitedSeparator
+          ? csvParsedCache.parsed
+          : parseDelimitedPreview(effectiveCsvText ?? "", delimitedSeparator))
+      : null;
+    const showCsvTable = delimitedSeparator !== null && csvViewMode === "table" && csvTableData !== null;
+    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={delimitedSeparator !== null ? "spreadsheet" : markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
+      {delimitedSeparator !== null && (
+        <div className="workspace-file-body__csv-bar">
+          <SpreadsheetViewModeToggle
+            mode={csvViewMode}
+            onChange={handleCsvViewModeChange}
+            tableLabel={isZh ? "表格" : "Table"}
+            rawLabel={isZh ? "源码" : "Source"}
+            ariaLabel={isZh ? "表格与源码切换" : "Table and source view"}
+          />
+          {dirty ? <span className="workspace-file-body__meta">{labels.unsaved}</span> : null}
+        </div>
+      )}
       {diskText === undefined && <div className="workspace-file-body__truncated" role="status">{labels.changedToBinary}</div>}
       {diskText?.truncated && <div className="workspace-file-body__truncated" role="status">{labels.truncated}</div>}
-      <div className="workspace-file-body__text-stage">
+      {showCsvTable && (
+        <div className="workspace-file-body__csv-table-stage">
+          <SpreadsheetTable
+            rows={csvTableData.rows}
+            totalRows={csvTableData.totalRows}
+            totalColumns={csvTableData.totalColumns}
+            truncatedRows={csvTableData.truncatedRows}
+            truncatedColumns={csvTableData.truncatedColumns}
+            headerMode="first-row"
+            visible={visible && showCsvTable}
+            labels={{
+              emptySheet: isZh ? "空白工作表" : "Empty sheet",
+              emptyFile: isZh ? "空白表格" : "Empty table",
+              sheetListAria: isZh ? "工作表列表" : "Sheets",
+              dimensions: (rows, cols) => isZh ? `${rows.toLocaleString()} 行 × ${cols.toLocaleString()} 列` : `${rows.toLocaleString()} rows × ${cols.toLocaleString()} cols`,
+              truncatedBoth: (sr, tr, sc, tc) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行，前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows and ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`,
+              truncatedRows: (sr, tr) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows`,
+              truncatedColumns: (sc, tc) => isZh ? `仅显示前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`
+            }}
+          />
+        </div>
+      )}
+      <div className="workspace-file-body__text-stage" hidden={showCsvTable}>
         {showOutline && <WorkspaceMarkdownOutlinePanel
           filePath={path}
           items={outlineItems}
@@ -1176,8 +1311,9 @@ function useWorkspaceModelArtifactUrl(
   return source.status === "error" ? source : gltf.owner === owner ? gltf.value : { status: "loading" };
 }
 
-export function workspaceFileBodyKind(path: string, preview: WorkspaceFilePreviewView): "text" | "markdown" | "drawio" | "image" | "model" | "pdf" | "video" | "audio" | "binary" {
+export function workspaceFileBodyKind(path: string, preview: WorkspaceFilePreviewView): "text" | "markdown" | "drawio" | "spreadsheet" | "image" | "model" | "pdf" | "video" | "audio" | "binary" {
   if (isModelPath(path)) return "model";
+  if (isXlsxSpreadsheetPath(path) || delimitedSeparatorForPath(path) !== null) return "spreadsheet";
   if (preview.kind === "text") {
     if (isWorkspaceMarkdownPath(path)) return "markdown";
     if (isDrawioPath(path)) return "drawio";

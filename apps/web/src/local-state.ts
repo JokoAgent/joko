@@ -149,6 +149,10 @@ export interface UiPreferences extends AppearancePreferences {
   readonly sessionNotificationsEnabled: boolean;
   /** Default for fresh project tasks; eligibility still fails closed per Target. */
   readonly newSessionWorktreeEnabled: boolean;
+  /** Per-project worktree isolation overrides (max 200 normalized project keys); falls back to newSessionWorktreeEnabled when absent. */
+  readonly worktreeEnabledByProject: Readonly<Record<string, boolean>>;
+  /** Per-target 7-day snooze timestamps (Unix ms) for the urgent worktree clutter indicator. */
+  readonly worktreeClutterSnoozedUntilByTarget: Readonly<Record<string, number>>;
   /** The display strategy is local/global; only ordered identities are owner-scoped. */
   readonly sidebarDisplayPreferences: SidebarDisplayPreferences;
   /** Manual project/pinned order and collapsed projects are isolated per Orchestrator owner. */
@@ -179,6 +183,9 @@ export type UiPreferencesMutation = (current: UiPreferences) => UiPreferences;
 
 export const PERSONALIZATION_PROMPT_MAX_LENGTH = 8_000;
 export const PERSONALIZATION_PROMPT_MAX_OWNERS = 32;
+export const WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS = 200;
+export const WORKTREE_CLUTTER_SNOOZE_MAX_KEYS = 200;
+export const WORKTREE_CLUTTER_SNOOZE_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   ...DEFAULT_APPEARANCE_PREFERENCES,
@@ -199,6 +206,8 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   showPartnerReplyQuotes: true,
   sessionNotificationsEnabled: true,
   newSessionWorktreeEnabled: false,
+  worktreeEnabledByProject: {},
+  worktreeClutterSnoozedUntilByTarget: {},
   sidebarDisplayPreferences: DEFAULT_SIDEBAR_DISPLAY_PREFERENCES,
   sidebarOwnerLayouts: {},
   appShortcutOverrides: {},
@@ -224,6 +233,8 @@ const UI_PREFERENCE_KEYS = [
   "navigationOpen",
   "navigationWidth",
   "newSessionWorktreeEnabled",
+  "worktreeEnabledByProject",
+  "worktreeClutterSnoozedUntilByTarget",
   "personalizationPrompts",
   "sessionNotificationsEnabled",
   "sidebarDisplayPreferences",
@@ -252,6 +263,8 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
 
   const appearance = normalizeAppearancePreferences(record);
   const personalizationPrompts = normalizePersonalizationPrompts(record["personalizationPrompts"]);
+  const worktreeEnabledByProject = normalizeWorktreeEnabledByProject(record["worktreeEnabledByProject"]);
+  const worktreeClutterSnoozedUntilByTarget = normalizeWorktreeClutterSnoozedUntilByTarget(record["worktreeClutterSnoozedUntilByTarget"]);
   const sidebarDisplayPreferences = normalizeSidebarDisplayPreferences(record["sidebarDisplayPreferences"]);
   const sidebarOwnerLayouts = normalizeSidebarOwnerLayouts(record["sidebarOwnerLayouts"]);
   const appShortcutOverrides = normalizeAppShortcutOverrides(record["appShortcutOverrides"]);
@@ -289,6 +302,8 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || typeof record['showPartnerReplyQuotes'] !== 'boolean'
     || typeof record["sessionNotificationsEnabled"] !== "boolean"
     || typeof record["newSessionWorktreeEnabled"] !== "boolean"
+    || !samePersistedValue(worktreeEnabledByProject, record["worktreeEnabledByProject"])
+    || !samePersistedValue(worktreeClutterSnoozedUntilByTarget, record["worktreeClutterSnoozedUntilByTarget"])
     || !samePersistedValue(sidebarDisplayPreferences, record["sidebarDisplayPreferences"])
     || !samePersistedValue(sidebarOwnerLayouts, record["sidebarOwnerLayouts"])
     || !samePersistedValue(appShortcutOverrides, record["appShortcutOverrides"])
@@ -315,6 +330,8 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     showPartnerReplyQuotes: record['showPartnerReplyQuotes'],
     sessionNotificationsEnabled: record["sessionNotificationsEnabled"],
     newSessionWorktreeEnabled: record["newSessionWorktreeEnabled"],
+    worktreeEnabledByProject,
+    worktreeClutterSnoozedUntilByTarget,
     sidebarDisplayPreferences,
     sidebarOwnerLayouts,
     appShortcutOverrides,
@@ -453,6 +470,8 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.showPartnerReplyQuotes !== false) delete persisted.showPartnerReplyQuotes;
   if (value.sessionNotificationsEnabled) delete persisted.sessionNotificationsEnabled;
   if (!value.newSessionWorktreeEnabled) delete persisted.newSessionWorktreeEnabled;
+  if (Object.keys(value.worktreeEnabledByProject).length === 0) delete persisted.worktreeEnabledByProject;
+  if (Object.keys(value.worktreeClutterSnoozedUntilByTarget).length === 0) delete persisted.worktreeClutterSnoozedUntilByTarget;
   if (Object.keys(value.personalizationPrompts).length === 0) delete persisted.personalizationPrompts;
   if (value.automaticConnectionTarget === undefined) delete persisted.automaticConnectionTarget;
   if (value.machineSelection === "all") delete persisted.machineSelection;
@@ -1954,6 +1973,103 @@ function validPersonalizationOwnerId(value: string | undefined): value is string
     && value !== "__proto__"
     && value !== "constructor"
     && value !== "prototype";
+}
+
+export function normalizeWorktreeProjectKey(rawKey: string | null | undefined): string {
+  if (typeof rawKey !== "string") return "";
+  let normalized = rawKey.trim().replace(/\\/gu, "/");
+  if (normalized === "" || normalized.length > 1_024 || /[\u0000-\u001f\u007f]/u.test(normalized)) return "";
+  normalized = normalized.replace(/^[A-Z]:/u, (drive) => drive.toLowerCase());
+  if (normalized !== "/" && !/^[a-z]:\/$/u.test(normalized)) {
+    normalized = normalized.replace(/\/+$/u, "");
+  }
+  if (
+    normalized === ""
+    || normalized === "__proto__"
+    || normalized === "constructor"
+    || normalized === "prototype"
+  ) return "";
+  return normalized;
+}
+
+export function normalizeWorktreeEnabledByProject(value: unknown): Readonly<Record<string, boolean>> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries = new Map<string, boolean>();
+  for (const [rawKey, enabled] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof enabled !== "boolean") continue;
+    const key = normalizeWorktreeProjectKey(rawKey);
+    if (key === "") continue;
+    if (entries.has(key)) entries.delete(key);
+    entries.set(key, enabled);
+  }
+  return Object.fromEntries([...entries.entries()].slice(-WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS));
+}
+
+export function withProjectWorktreeEnabled(
+  current: Readonly<Record<string, boolean>> | undefined,
+  projectKey: string,
+  enabled: boolean
+): Readonly<Record<string, boolean>> {
+  const key = normalizeWorktreeProjectKey(projectKey);
+  if (key === "") throw new Error("A valid project key is required for worktree preferences.");
+  const entries = Object.entries(normalizeWorktreeEnabledByProject(current))
+    .filter(([candidate]) => candidate !== key);
+  entries.push([key, enabled]);
+  return Object.fromEntries(entries.slice(-WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS));
+}
+
+export function resolveProjectWorktreeEnabled(
+  preferences: {
+    readonly newSessionWorktreeEnabled?: boolean;
+    readonly worktreeEnabledByProject?: Readonly<Record<string, boolean>>;
+  } | undefined,
+  projectKey: string | null | undefined
+): boolean {
+  const key = normalizeWorktreeProjectKey(projectKey);
+  const map = preferences?.worktreeEnabledByProject;
+  if (key !== "" && map !== undefined && Object.hasOwn(map, key)) {
+    return Boolean(map[key]);
+  }
+  return Boolean(preferences?.newSessionWorktreeEnabled);
+}
+
+export function normalizeWorktreeClutterSnoozedUntilByTarget(value: unknown): Readonly<Record<string, number>> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries = new Map<string, number>();
+  for (const [rawKey, untilMs] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof untilMs !== "number" || !Number.isSafeInteger(untilMs) || untilMs <= 0) continue;
+    const key = normalizeWorktreeProjectKey(rawKey);
+    if (key === "") continue;
+    if (entries.has(key)) entries.delete(key);
+    entries.set(key, untilMs);
+  }
+  return Object.fromEntries([...entries.entries()].slice(-WORKTREE_CLUTTER_SNOOZE_MAX_KEYS));
+}
+
+export function withWorktreeClutterSnoozedUntil(
+  current: Readonly<Record<string, number>> | undefined,
+  targetKey: string,
+  untilMs: number
+): Readonly<Record<string, number>> {
+  const key = normalizeWorktreeProjectKey(targetKey);
+  if (key === "") throw new Error("A valid target key is required to snooze worktree clutter alerts.");
+  const entries = Object.entries(normalizeWorktreeClutterSnoozedUntilByTarget(current))
+    .filter(([candidate]) => candidate !== key);
+  if (Number.isSafeInteger(untilMs) && untilMs > 0) {
+    entries.push([key, untilMs]);
+  }
+  return Object.fromEntries(entries.slice(-WORKTREE_CLUTTER_SNOOZE_MAX_KEYS));
+}
+
+export function isWorktreeClutterSnoozed(
+  preferences: { readonly worktreeClutterSnoozedUntilByTarget?: Readonly<Record<string, number>> } | undefined,
+  targetKey: string | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  const key = normalizeWorktreeProjectKey(targetKey);
+  const map = preferences?.worktreeClutterSnoozedUntilByTarget;
+  if (key === "" || map === undefined || !Object.hasOwn(map, key)) return false;
+  return (map[key] ?? 0) > nowMs;
 }
 
 export function normalizeNewSessionLocalDraft(value: unknown): NewSessionLocalDraft | undefined {

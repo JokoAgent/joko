@@ -8,8 +8,13 @@ import { operationBodyHash, StoreError, type NativeSessionDerivationRecord, type
 import type { RemoteGitCheckoutInspection, RemoteGitCheckoutLease, RemoteGitCheckoutPlan } from "@joko/remote-ssh";
 import {
   EphemeralWorktreeService,
+  normalizeComparablePath,
   readWorktreeBranchStatus,
+  resolvePhysicalOrMissingPath,
   syncWorktreeBranch,
+  type MainBranchCheckoutStrategy,
+  type WorktreeAutoCleanupPolicy,
+  type WorktreeAutoCleanupPolicyPatch,
   type WorktreeBranchStatus,
   type WorktreeBranchSyncResult,
   type WorktreeCallOptions,
@@ -20,6 +25,17 @@ import {
   type WorktreeRecycleRecord,
   type WorktreeSourceOption
 } from "@joko/worktree";
+import { isTargetDeleted } from "@joko/store";
+import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
+import {
+  SessionWorktreeCleanupEngine,
+  type AutoCleanupMaintenanceOptions,
+  type CheckoutTargetMainBranchResult,
+  type DirectCleanupIdleWorktreesResult,
+  type TargetWorktreeWorkspaceSummaryResult,
+  type UndoTargetMainBranchCheckoutResult,
+  type WorktreeCleanupOverviewResult
+} from "./session-worktree-cleanup.js";
 
 import type { WorkspaceService } from "./workspace-service.js";
 import { matchesRemoteWorktreeTargetRevision } from "./ssh-worktree-rename-authority.js";
@@ -207,6 +223,8 @@ export class SessionWorktreeCoordinator {
   #recycleStopped = false;
   readonly #recycleAbort = new AbortController();
   readonly #recycleWake = new Set<string>();
+  readonly #reconciledRemovedRecycleIds = new Set<string>();
+  readonly #cleanup: SessionWorktreeCleanupEngine;
 
   constructor(options: {
     readonly store: OperationalStore;
@@ -219,6 +237,17 @@ export class SessionWorktreeCoordinator {
     this.#workspaces = options.workspaces;
     this.#service = options.service ?? new EphemeralWorktreeService({ storageRoot: options.storageRoot, recycle: true });
     this.#remoteOwner = options.remoteOwner;
+    this.#cleanup = new SessionWorktreeCleanupEngine({
+      store: options.store,
+      storageRoot: options.storageRoot,
+      service: this.#service,
+      isInitialized: () => this.#initialized,
+      isStopped: () => this.#recycleStopped,
+      activeBindings: () => this.#activeBindings,
+      probeTarget: (target) => this.probe(target),
+      notifyRecycleOpportunity: (sessionId) => this.notifyRecycleOpportunity(sessionId),
+      reconciledRemovedRecycleIds: this.#reconciledRemovedRecycleIds
+    });
   }
 
   async initialize(): Promise<void> {
@@ -754,6 +783,7 @@ export class SessionWorktreeCoordinator {
   listRecycleStatus(): readonly SessionWorktreeRecycleRecord[] {
     this.#requireInitialized();
     return this.#service.listRecycleStatus().flatMap(record => {
+      if (this.#reconciledRemovedRecycleIds.has(record.id)) return [];
       const session = this.#recycleSession(record);
       if (session === undefined) return [];
       return [{
@@ -763,6 +793,156 @@ export class SessionWorktreeCoordinator {
         nextAttemptAt: record.nextAttemptAt
       }];
     });
+  }
+
+  setSessionActivityProbe(probe: ((sessionId: string) => boolean) | undefined): void {
+    this.#cleanup.setSessionActivityProbe(probe);
+  }
+
+  startAutoCleanupMaintenance(options?: AutoCleanupMaintenanceOptions): void {
+    this.#requireInitialized();
+    this.#cleanup.startAutoCleanupMaintenance(options);
+  }
+
+  stopAutoCleanupMaintenance(): void {
+    this.#cleanup.stopAutoCleanupMaintenance();
+  }
+
+  runAutoCleanupSweep(): Promise<void> {
+    this.#requireInitialized();
+    return this.#cleanup.runAutoCleanupSweep();
+  }
+
+  getAutoCleanupPolicy(): WorktreeAutoCleanupPolicy {
+    return this.#cleanup.getAutoCleanupPolicy();
+  }
+
+  setAutoCleanupPolicy(patch: WorktreeAutoCleanupPolicyPatch): WorktreeAutoCleanupPolicy {
+    return this.#cleanup.setAutoCleanupPolicy(patch);
+  }
+
+  listCleanupOverview(options?: { readonly targetIds?: readonly string[]; readonly signal?: AbortSignal }): Promise<WorktreeCleanupOverviewResult> {
+    this.#requireInitialized();
+    return this.#cleanup.listCleanupOverview(options);
+  }
+
+  cleanupIdleWorktrees(
+    input: { readonly cleanupIds: readonly string[]; readonly allowUnpushed?: boolean; readonly deleteMergedBranches?: boolean },
+    options?: { readonly signal?: AbortSignal; readonly assertCurrent?: () => void }
+  ): Promise<DirectCleanupIdleWorktreesResult> {
+    this.#requireInitialized();
+    return this.#cleanup.cleanupIdleWorktrees(input, options);
+  }
+
+  getTargetWorkspaceSummary(
+    target: TargetDescriptor,
+    options?: { readonly signal?: AbortSignal }
+  ): Promise<TargetWorktreeWorkspaceSummaryResult> {
+    this.#requireInitialized();
+    return this.#cleanup.getTargetWorkspaceSummary(target, options);
+  }
+
+  async resolveTargetLinkedWorktree(
+    target: TargetDescriptor,
+    worktreeKey: string,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly assertCurrent?: () => void;
+      readonly validateTarget?: (descriptor: TargetDescriptor) => Promise<void>;
+    }
+  ): Promise<{ readonly target: StoredTarget; readonly branch: string; readonly headCommit: string; readonly busy: boolean }> {
+    this.#requireInitialized();
+    const resolved = await this.#cleanup.findTargetLinkedWorktree(target, worktreeKey, { signal: options?.signal });
+    const wtComparable = normalizeComparablePath(await resolvePhysicalOrMissingPath(resolved.worktree.path));
+    options?.assertCurrent?.();
+
+    for (const candidate of this.#store.listTargets()) {
+      if (isTargetDeleted(candidate) || candidate.descriptor.remoteWorkspace !== undefined) continue;
+      if (candidate.descriptor.backendId !== target.backendId || isPersonalDevelopmentTarget(candidate)) continue;
+      const candidateComparable = normalizeComparablePath(await resolvePhysicalOrMissingPath(candidate.descriptor.workspaceRoot));
+      if (candidateComparable === wtComparable) {
+        const meta = candidate.metadata && typeof candidate.metadata === "object" && !Array.isArray(candidate.metadata)
+          ? candidate.metadata as Record<string, unknown>
+          : {};
+        const workspaceId = typeof meta["workspaceId"] === "string" && meta["workspaceId"].length > 0
+          ? meta["workspaceId"]
+          : candidate.descriptor.id;
+        await this.#workspaces.register({
+          id: workspaceId,
+          root: candidate.descriptor.workspaceRoot,
+          displayName: candidate.descriptor.displayName,
+          trusted: candidate.descriptor.trusted
+        });
+        options?.assertCurrent?.();
+        return {
+          target: candidate,
+          branch: resolved.worktree.branch,
+          headCommit: resolved.worktree.headCommit,
+          busy: resolved.busy
+        };
+      }
+    }
+
+    const suffix = worktreeKey.slice(0, 24);
+    const id = `target-wt-${suffix}`;
+    const workspaceId = `workspace-wt-${suffix}`;
+    const displayName = `${target.displayName} · ${resolved.worktree.branch || resolved.worktree.name}`;
+    const descriptor: TargetDescriptor = {
+      id,
+      backendId: target.backendId,
+      displayName,
+      workspaceRoot: resolved.worktree.path,
+      managed: false,
+      trusted: target.trusted
+    };
+    if (options?.validateTarget !== undefined) {
+      await options.validateTarget(descriptor);
+    }
+    options?.assertCurrent?.();
+    this.#store.upsertTarget(descriptor, {
+      workspaceId,
+      linkedWorktreeOfTargetId: target.id
+    });
+    const stored = this.#store.getTarget(id);
+    await this.#workspaces.register({
+      id: workspaceId,
+      root: stored.descriptor.workspaceRoot,
+      displayName: stored.descriptor.displayName,
+      trusted: stored.descriptor.trusted
+    });
+    options?.assertCurrent?.();
+    return {
+      target: stored,
+      branch: resolved.worktree.branch,
+      headCommit: resolved.worktree.headCommit,
+      busy: resolved.busy
+    };
+  }
+
+  checkoutTargetMainBranch(
+    target: TargetDescriptor,
+    input: {
+      readonly branch: string;
+      readonly strategy: MainBranchCheckoutStrategy;
+      readonly signal?: AbortSignal;
+      readonly assertCurrent?: () => void;
+    }
+  ): Promise<CheckoutTargetMainBranchResult> {
+    this.#requireInitialized();
+    return this.#cleanup.checkoutTargetMainBranch(target, input);
+  }
+
+  undoTargetMainBranchCheckout(
+    target: TargetDescriptor,
+    input: {
+      readonly previousBranch: string;
+      readonly stashCommit?: string;
+      readonly signal?: AbortSignal;
+      readonly assertCurrent?: () => void;
+    }
+  ): Promise<UndoTargetMainBranchCheckoutResult> {
+    this.#requireInitialized();
+    return this.#cleanup.undoTargetMainBranchCheckout(target, input);
   }
 
   async controlRecycle(input: WorktreeRecycleControl, options?: WorktreeCallOptions, assertCurrent?: () => void): Promise<SessionWorktreeRecycleRecord | undefined> {
@@ -1261,6 +1441,7 @@ export class SessionWorktreeCoordinator {
 
   dispose(): void {
     this.#recycleStopped = true;
+    this.#cleanup.stopAutoCleanupMaintenance();
     this.#recycleAbort.abort();
     if (this.#recycleTimer !== undefined) clearTimeout(this.#recycleTimer);
     this.#service.dispose();

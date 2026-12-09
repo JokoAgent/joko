@@ -50,6 +50,13 @@ import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { workspaceMediaTypeForPath as mediaTypeForPath } from "./workspace-file-media.js";
+import {
+  readSpreadsheetPreviewFromBuffer,
+  SpreadsheetPreviewError,
+  SPREADSHEET_PREVIEW_MAX_COLUMNS,
+  SPREADSHEET_PREVIEW_MAX_FILE_BYTES,
+  SPREADSHEET_PREVIEW_MAX_ROWS
+} from "@joko/tool-document";
 import { listProjectDirectories } from "./project-directory-browser.js";
 import type { ExtensionProjectPolicies, ExtensionProject } from "./extension-project-policy.js";
 import { inspectRemoteHostDirectory, validateRemoteHostDirectoryPath } from "./remote-host-directory-browser.js";
@@ -1821,7 +1828,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
   const worktree = createWorktreeConnectService(
     dependencies.sessionWorktrees,
     dependencies.store,
-    (context) => { const connection = authenticate(context); return { connectionId: connection.id, authKeyDigest: connection.authKeyDigest }; }
+    (context) => { const connection = authenticate(context); return { connectionId: connection.id, authKeyDigest: connection.authKeyDigest }; },
+    { validateTarget: (descriptor) => dependencies.sessionHost.validateTarget(descriptor) }
   );
 
   const connection = {
@@ -4020,6 +4028,83 @@ export function createConnectServices(application: OrchestratorApplication, proj
         return { preview: result };
       } catch (error) { owner.assertCurrent(); throw error; }
       finally { owner.dispose(); }
+    },
+    readWorkspaceSpreadsheetPreview: async (request, context) => {
+      const connection = authenticate(context);
+      if (!request.workspaceId || request.workspaceId.trim() === "") {
+        throw invalidArgument("workspace_id is required.");
+      }
+      if (!contract.isXlsxSpreadsheetPath(request.relativePath)) {
+        throw invalidArgument("Spreadsheet preview requires an .xlsx file path.");
+      }
+      const sheetIndex = Math.max(0, Math.min(10_000, Math.trunc(request.sheetIndex || 0)));
+      const maxRows = request.maxRows > 0
+        ? Math.max(1, Math.min(5_000, Math.trunc(request.maxRows)))
+        : SPREADSHEET_PREVIEW_MAX_ROWS;
+      const maxColumns = request.maxColumns > 0
+        ? Math.max(1, Math.min(256, Math.trunc(request.maxColumns)))
+        : SPREADSHEET_PREVIEW_MAX_COLUMNS;
+      const owner = captureWorkspaceFileRequest(dependencies.connections, connection, context.signal);
+      try {
+        let preview: WorkspaceFilePreview;
+        try {
+          preview = await dependencies.workspaceService.preview(
+            request.workspaceId,
+            request.relativePath,
+            SPREADSHEET_PREVIEW_MAX_FILE_BYTES,
+            SPREADSHEET_PREVIEW_MAX_FILE_BYTES,
+            owner
+          );
+        } catch (error) {
+          owner.assertCurrent();
+          if (error instanceof WorkspaceFilePreviewError && error.kind === "unsupported") {
+            throw new ConnectError("Spreadsheet exceeds 30 MB preview limit.", Code.FailedPrecondition);
+          }
+          throw toConnectError(error);
+        }
+        owner.assertCurrent();
+        if (preview.entry.kind !== "file") {
+          throw new ConnectError("Spreadsheet preview requires a regular file.", Code.FailedPrecondition);
+        }
+        if (preview.truncated || preview.bytes === undefined || preview.entry.size > SPREADSHEET_PREVIEW_MAX_FILE_BYTES) {
+          throw new ConnectError("Spreadsheet exceeds 30 MB preview limit.", Code.FailedPrecondition);
+        }
+        let parsed;
+        try {
+          parsed = await readSpreadsheetPreviewFromBuffer(preview.bytes, {
+            sheetIndex,
+            maxRows,
+            maxColumns,
+            signal: owner.signal
+          });
+        } catch (error) {
+          owner.assertCurrent();
+          if (error instanceof SpreadsheetPreviewError) {
+            if (error.code === "BUSY") throw new ConnectError(error.message, Code.ResourceExhausted);
+            if (error.code === "TIMEOUT") throw new ConnectError(error.message, Code.DeadlineExceeded);
+            if (error.code === "ABORTED") throw new ConnectError(error.message, Code.Canceled);
+            throw new ConnectError(error.message, Code.FailedPrecondition);
+          }
+          throw error;
+        }
+        owner.assertCurrent();
+        return create(contract.ReadWorkspaceSpreadsheetPreviewResponseSchema, {
+          entry: mapWorkspaceEntry(request.workspaceId, preview.entry, preview.mediaType),
+          sheetNames: [...parsed.sheetNames],
+          sheetIndex: parsed.sheetIndex,
+          sheetName: parsed.sheetName,
+          rows: parsed.rows.map((cells) => create(contract.SpreadsheetPreviewRowSchema, { cells: [...cells] })),
+          totalRows: parsed.totalRows,
+          totalColumns: parsed.totalColumns,
+          truncatedRows: parsed.truncatedRows,
+          truncatedColumns: parsed.truncatedColumns
+        });
+      } catch (error) {
+        owner.assertCurrent();
+        throw error;
+      } finally {
+        owner.dispose();
+      }
     },
     prepareWorkspaceDirectoryDownload: async (request, context) => {
       const connection = authenticate(context);

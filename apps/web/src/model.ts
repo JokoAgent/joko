@@ -2638,6 +2638,22 @@ export interface WorkspaceFilePreviewView {
   readonly truncated: boolean;
 }
 
+export interface SpreadsheetSheetPreviewView {
+  readonly path: string;
+  readonly name: string;
+  readonly revision?: string;
+  readonly byteSize?: number;
+  readonly modifiedAt?: number;
+  readonly sheetNames: readonly string[];
+  readonly sheetIndex: number;
+  readonly sheetName: string;
+  readonly rows: readonly (readonly string[])[];
+  readonly totalRows: number;
+  readonly totalColumns: number;
+  readonly truncatedRows: boolean;
+  readonly truncatedColumns: boolean;
+}
+
 export interface WorkspaceTextFileWriteDraft {
   readonly operationId?: string;
   readonly path: string;
@@ -6313,6 +6329,171 @@ export interface WorktreeRecycleRecordView {
   readonly nextAttemptAt: number;
 }
 
+export type WorktreeAutoCleanupDays = 7 | 14 | 30;
+
+export interface WorktreeAutoCleanupPolicyView {
+  readonly enabled: boolean;
+  readonly idleDays: WorktreeAutoCleanupDays;
+  readonly deleteMergedBranches: boolean;
+  readonly customized: boolean;
+}
+
+export interface WorktreeSessionRefView {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly running: boolean;
+}
+
+export type WorktreeCleanupCandidateCategory = "safe" | "caution" | "protected";
+
+export interface WorktreeCleanupCandidateView {
+  readonly cleanupId: string;
+  readonly repoKey: string;
+  readonly pathDisplay: string;
+  readonly name: string;
+  readonly branch: string;
+  readonly headCommit: string;
+  readonly managed: boolean;
+  readonly locked: boolean;
+  readonly hasKeepSentinel: boolean;
+  readonly dirtyFiles: number;
+  readonly dirtyFilesKnown: boolean;
+  readonly merged: boolean;
+  readonly unpushedCommits: number;
+  readonly idleDays: number;
+  readonly estimatedBytes: number;
+  readonly estimatedBytesKnown: boolean;
+  readonly estimatedBytesApproximate: boolean;
+  readonly category: WorktreeCleanupCandidateCategory;
+  readonly protectedReason: string;
+  readonly activeSessions: readonly WorktreeSessionRefView[];
+}
+
+export interface RepoWorktreeCleanupOverviewView {
+  readonly repoKey: string;
+  readonly repoDisplayName: string;
+  readonly repoPathDisplay: string;
+  readonly targetIds: readonly string[];
+  readonly candidates: readonly WorktreeCleanupCandidateView[];
+  readonly safeCount: number;
+  readonly cautionCount: number;
+  readonly protectedCount: number;
+  readonly safeReclaimableBytes: number;
+  readonly safeReclaimableApproximate: boolean;
+}
+
+export interface WorktreeCleanupOverviewView {
+  readonly policy: WorktreeAutoCleanupPolicyView;
+  readonly repos: readonly RepoWorktreeCleanupOverviewView[];
+  readonly totalSafeCount: number;
+  readonly totalCautionCount: number;
+  readonly totalProtectedCount: number;
+  readonly totalReclaimableBytes: number;
+  readonly totalReclaimableApproximate: boolean;
+  readonly isMacOs: boolean;
+  readonly scannedAtMs: number;
+}
+
+export interface WorktreeCleanupSkippedView {
+  readonly cleanupId: string;
+  readonly pathDisplay: string;
+  readonly reason: string;
+  readonly message: string;
+}
+
+export interface WorktreeRecoverySnapshotRefView {
+  readonly pathDisplay: string;
+  readonly branch: string;
+  readonly ref: string;
+  readonly commit: string;
+}
+
+export interface CleanupIdleWorktreesInput {
+  readonly cleanupIds: readonly string[];
+  readonly allowUnpushed?: boolean;
+  readonly deleteMergedBranches?: boolean;
+}
+
+export interface CleanupIdleWorktreesResultView {
+  readonly removedCleanupIds: readonly string[];
+  readonly skipped: readonly WorktreeCleanupSkippedView[];
+  readonly deletedBranches: readonly string[];
+  readonly recoverySnapshots: readonly WorktreeRecoverySnapshotRefView[];
+  readonly reclaimedBytes: number;
+}
+
+export type WorkspaceClutterTier = "healthy" | "suggest" | "urgent";
+
+export interface WorkspaceClutterSummaryView {
+  readonly localBranchCount: number;
+  readonly managedBranchCount: number;
+  readonly worktreeCount: number;
+  readonly idleWorktreeCount: number;
+  readonly activeWorktreeCount: number;
+  readonly failedCleanupCount: number;
+  readonly estimatedIdleBytes: number;
+  readonly estimatedIdleApproximate: boolean;
+  readonly tier: WorkspaceClutterTier;
+  readonly protectedWorktreePaths: readonly string[];
+}
+
+export interface MainCheckoutStatusView {
+  readonly branch: string;
+  readonly headCommit: string;
+  readonly dirtyFiles: number;
+  readonly conflicts: number;
+  readonly gitOperation: string;
+  readonly busy: boolean;
+  readonly sessions: readonly WorktreeSessionRefView[];
+}
+
+export interface LinkedWorktreeSummaryView {
+  readonly worktreeKey: string;
+  readonly pathDisplay: string;
+  readonly name: string;
+  readonly branch: string;
+  readonly headCommit: string;
+  readonly managed: boolean;
+  readonly locked: boolean;
+  readonly dirtyFiles: number;
+  readonly sessions: readonly WorktreeSessionRefView[];
+}
+
+export interface TargetWorktreeWorkspaceSummaryView {
+  readonly targetId: string;
+  readonly eligibility: WorktreeEligibilityView;
+  readonly repositoryRoot?: string;
+  readonly mainCheckout?: MainCheckoutStatusView;
+  readonly linkedWorktrees: readonly LinkedWorktreeSummaryView[];
+  readonly clutter?: WorkspaceClutterSummaryView;
+  readonly policy?: WorktreeAutoCleanupPolicyView;
+}
+
+export interface ResolvedTargetLinkedWorktreeView {
+  readonly target: TargetView;
+  readonly branch: string;
+  readonly headCommit: string;
+  readonly busy: boolean;
+}
+
+export type TargetBranchCheckoutStrategyView = "clean" | "carry" | "stash";
+
+export interface CheckoutTargetBranchResultView {
+  readonly ok: boolean;
+  readonly status?: MainCheckoutStatusView;
+  readonly conflictCode: string;
+  readonly previousBranch: string;
+  readonly stashCommit: string;
+  readonly message: string;
+}
+
+export interface UndoTargetBranchCheckoutResultView {
+  readonly ok: boolean;
+  readonly status?: MainCheckoutStatusView;
+  readonly conflictCode: string;
+  readonly message: string;
+}
+
 export interface PortableReplacementCleanupView {
   readonly importedSessionId: string;
   readonly nativeState: "pending" | "dispatched" | "unknown" | "completed";
@@ -6586,6 +6767,14 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   createHelpFeedbackDraft(draft: HelpFeedbackDraftView, signal?: AbortSignal): Promise<string>;
   listWorktreeRecycleStatus(signal?: AbortSignal): Promise<readonly WorktreeRecycleRecordView[]>;
   controlWorktreeRecycle(record: Pick<WorktreeRecycleRecordView, "id" | "generation">, action: "retry" | "keep", signal?: AbortSignal): Promise<WorktreeRecycleRecordView | undefined>;
+  getWorktreeAutoCleanupPolicy(signal?: AbortSignal): Promise<WorktreeAutoCleanupPolicyView>;
+  setWorktreeAutoCleanupPolicy(patch: { readonly enabled?: boolean; readonly idleDays?: WorktreeAutoCleanupDays; readonly deleteMergedBranches?: boolean }, signal?: AbortSignal): Promise<WorktreeAutoCleanupPolicyView>;
+  listWorktreeCleanupOverview(targetIds?: readonly string[], signal?: AbortSignal): Promise<WorktreeCleanupOverviewView>;
+  cleanupIdleWorktrees(input: CleanupIdleWorktreesInput, signal?: AbortSignal): Promise<CleanupIdleWorktreesResultView>;
+  getTargetWorktreeWorkspaceSummary(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeWorkspaceSummaryView>;
+  resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView>;
+  checkoutTargetBranch(targetId: string, branch: string, strategy: TargetBranchCheckoutStrategyView, signal?: AbortSignal): Promise<CheckoutTargetBranchResultView>;
+  undoTargetBranchCheckout(targetId: string, previousBranch: string, stashCommit: string, signal?: AbortSignal): Promise<UndoTargetBranchCheckoutResultView>;
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
   getTargetWorktreeBranchStatus(targetId: string, sourceRef: string, signal?: AbortSignal): Promise<WorktreeBranchStatusView>;
@@ -6906,6 +7095,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   watchWorkspaceFileChanges(scope: WorkspaceFileChangeScopeView, signal?: AbortSignal): AsyncIterable<WorkspaceFileChangeView>;
   readWorkspaceHtmlSnapshot(sessionId: string, workspaceId: string, path: string, signal: AbortSignal): Promise<{ readonly file: { readonly workspaceId: string; readonly relativePath: string; readonly expectedRevision: string }; readonly html: string }>;
   readWorkspaceFile(workspaceId: string, path: string): Promise<WorkspaceFilePreviewView>;
+  readWorkspaceSpreadsheetPreview(workspaceId: string, relativePath: string, options?: { readonly sheetIndex?: number; readonly maxRows?: number; readonly maxColumns?: number }, signal?: AbortSignal): Promise<SpreadsheetSheetPreviewView>;
   downloadWorkspaceDirectory?(workspaceId: string, path: string, expectedRevision: string | undefined, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome>;
   /** Previous text for immediate display; a fresh read still verifies access. */
   peekWorkspaceFile?(workspaceId: string, path: string): WorkspaceFilePreviewView | undefined;

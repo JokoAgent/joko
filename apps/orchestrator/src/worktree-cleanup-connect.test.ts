@@ -1,0 +1,247 @@
+import { execFile } from "node:child_process";
+import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { create } from "@bufbuild/protobuf";
+import { Code, type HandlerContext } from "@connectrpc/connect";
+import * as contract from "@joko/contracts";
+import { OperationalStore } from "@joko/store";
+import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
+import { describe, expect, it } from "vitest";
+
+import { OperationalArtifactRepository } from "./artifact-repository.js";
+import { ArtifactStore } from "./artifact-store.js";
+import { SessionHost } from "./session-host.js";
+import { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { mkdtemp } from "./test-paths.js";
+import { createWorktreeConnectService } from "./worktree-connect-service.js";
+import { WorkspaceService } from "./workspace-service.js";
+
+const execFileAsync = promisify(execFile);
+
+async function git(cwd: string, args: readonly string[]): Promise<string> {
+  const { stdout } = await execFileAsync("git", [...args], { cwd });
+  return stdout.trim();
+}
+
+describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
+  it("persists 7/14/30d auto-cleanup policy, scans & cleans only registered cleanupIds, resolves linked Targets, and switches/undoes main branch checkout", { timeout: 30_000 }, async () => {
+    const baseDir = await mkdtemp(join(tmpdir(), "joko-wt-cleanup-connect-"));
+    const repoDir = join(baseDir, "repo");
+    const storageRoot = join(baseDir, "isolated");
+    const store = new OperationalStore(join(baseDir, "store.db"));
+    const artifacts = new ArtifactStore({
+      rootDirectory: join(baseDir, "artifacts"),
+      repository: new OperationalArtifactRepository(store),
+      ingestRoots: [baseDir]
+    });
+    const workspaceService = new WorkspaceService();
+    const coordinator = new SessionWorktreeCoordinator({
+      store,
+      workspaces: workspaceService,
+      storageRoot
+    });
+    const adapter = new FakeBackendAdapter(PI_LIKE_PROFILE);
+    const host = new SessionHost(store, artifacts, [adapter], { worktrees: coordinator });
+
+    try {
+      await execFileAsync("git", ["init", "-b", "main", repoDir]);
+      await git(repoDir, ["config", "user.email", "dev@example.com"]);
+      await git(repoDir, ["config", "user.name", "Dev"]);
+      await writeFile(join(repoDir, "README.md"), "# Main\n");
+      await git(repoDir, ["add", "README.md"]);
+      await git(repoDir, ["commit", "-m", "init"]);
+      await git(repoDir, ["branch", "feature/login"]);
+
+      await artifacts.initialize();
+      await coordinator.initialize();
+      await host.initialize();
+      await host.registerTarget({
+        id: "target-main",
+        backendId: adapter.id,
+        displayName: "Repo",
+        workspaceRoot: repoDir,
+        managed: false,
+        trusted: true
+      });
+      await workspaceService.register({
+        id: "target-main",
+        root: repoDir,
+        displayName: "Repo",
+        trusted: true
+      });
+
+      // Create one managed worktree under coordinator's storageRoot slot layout on an already-merged ephemeral branch and backdate its mtimes + reflogs
+      const repoSlotDir = join(storageRoot, "repo-0123456789abcdef0123");
+      const slotName = `wt-${"1".repeat(24)}`;
+      await mkdir(repoSlotDir, { recursive: true });
+      const safeWtPath = join(repoSlotDir, slotName);
+      await git(repoDir, ["worktree", "add", "-b", "joko/ephemeral/task-old", safeWtPath, "main"]);
+      const oldDate = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000);
+      await utimes(safeWtPath, oldDate, oldDate);
+      const gitCommonLogs = join(repoDir, ".git", "worktrees", slotName, "logs", "HEAD");
+      const branchLog = join(repoDir, ".git", "logs", "refs", "heads", "joko", "ephemeral", "task-old");
+      const oldEpochSec = Math.floor(oldDate.getTime() / 1000);
+      const headSha = await git(repoDir, ["rev-parse", "HEAD"]);
+      const backdatedReflog = `${"0".repeat(40)} ${headSha} Dev <dev@example.com> ${oldEpochSec} +0000\tworktree: add\n`;
+      await writeFile(gitCommonLogs, backdatedReflog);
+      await writeFile(branchLog, backdatedReflog);
+
+      // Create one active linked worktree on feature/topic for ResolveTargetLinkedWorktree
+      const topicWtPath = join(repoSlotDir, `wt-${"2".repeat(24)}`);
+      await git(repoDir, ["worktree", "add", "-b", "feature/topic", topicWtPath, "main"]);
+
+      const owner = store.createConnection({ id: "conn-1", name: "Test Client", authKeyDigest: "digest-1" });
+      const service = createWorktreeConnectService(coordinator, store, () => {
+        const current = store.authorizeConnection(owner.id, owner.authKeyDigest);
+        return { connectionId: current.id, authKeyDigest: current.authKeyDigest };
+      });
+      const ctx = { signal: new AbortController().signal } as HandlerContext;
+
+      // 1. Default policy & invalid threshold rejection
+      const initialPolicy = await service.getWorktreeAutoCleanupPolicy(
+        create(contract.GetWorktreeAutoCleanupPolicyRequestSchema),
+        ctx
+      );
+      expect(initialPolicy.policy).toMatchObject({
+        enabled: false,
+        idleDays: 14,
+        deleteMergedBranches: true,
+        customized: false
+      });
+
+      await expect(
+        service.setWorktreeAutoCleanupPolicy(
+          create(contract.SetWorktreeAutoCleanupPolicyRequestSchema, { idleDays: 10 }),
+          ctx
+        )
+      ).rejects.toMatchObject({ code: Code.InvalidArgument });
+
+      const updatedPolicy = await service.setWorktreeAutoCleanupPolicy(
+        create(contract.SetWorktreeAutoCleanupPolicyRequestSchema, {
+          enabled: false,
+          idleDays: 7,
+          deleteMergedBranches: true
+        }),
+        ctx
+      );
+      expect(updatedPolicy.policy).toMatchObject({
+        enabled: false,
+        idleDays: 7,
+        deleteMergedBranches: true,
+        customized: true
+      });
+
+      // 2. Overview scan & forged cleanupId protection
+      const overview = await service.listWorktreeCleanupOverview(
+        create(contract.ListWorktreeCleanupOverviewRequestSchema, { targetIds: ["target-main"] }),
+        ctx
+      );
+      const repos = overview.repos ?? [];
+      expect(repos).toHaveLength(1);
+      const safeCandidate = (repos[0]?.candidates ?? []).find((c) => c.branch === "joko/ephemeral/task-old");
+      expect(safeCandidate).toBeDefined();
+      expect(safeCandidate!.category).toBe("safe");
+      const safeCleanupId = safeCandidate!.cleanupId ?? "";
+      expect(safeCleanupId).toMatch(/^[a-f0-9]{64}$/u);
+
+      // Forged cleanupId is rejected/skipped without touching arbitrary paths
+      const forgedRes = await service.cleanupIdleWorktrees(
+        create(contract.CleanupIdleWorktreesRequestSchema, {
+          cleanupIds: ["f".repeat(64)],
+          allowUnpushed: false,
+          deleteMergedBranches: true
+        }),
+        ctx
+      );
+      expect(forgedRes.removedCleanupIds ?? []).toHaveLength(0);
+      expect((forgedRes.skipped ?? [])[0]?.reason).toBe("not-found");
+
+      // Valid registered cleanupId removes the idle worktree and merged ephemeral branch
+      const cleanRes = await service.cleanupIdleWorktrees(
+        create(contract.CleanupIdleWorktreesRequestSchema, {
+          cleanupIds: [safeCleanupId],
+          allowUnpushed: false,
+          deleteMergedBranches: true
+        }),
+        ctx
+      );
+      expect(cleanRes.removedCleanupIds).toEqual([safeCleanupId]);
+      expect(cleanRes.deletedBranches).toContain("joko/ephemeral/task-old");
+
+      // 3. Summary + ResolveTargetLinkedWorktree reuses Target on second call
+      const summary = await service.getTargetWorktreeWorkspaceSummary(
+        create(contract.GetTargetWorktreeWorkspaceSummaryRequestSchema, { targetId: "target-main" }),
+        ctx
+      );
+      expect(summary.mainCheckout?.branch).toBe("main");
+      const linkedTopic = (summary.linkedWorktrees ?? []).find((w) => w.branch === "feature/topic");
+      expect(linkedTopic).toBeDefined();
+
+      const resolved1 = await service.resolveTargetLinkedWorktree(
+        create(contract.ResolveTargetLinkedWorktreeRequestSchema, {
+          targetId: "target-main",
+          worktreeKey: linkedTopic!.worktreeKey ?? ""
+        }),
+        ctx
+      );
+      const resolved2 = await service.resolveTargetLinkedWorktree(
+        create(contract.ResolveTargetLinkedWorktreeRequestSchema, {
+          targetId: "target-main",
+          worktreeKey: linkedTopic!.worktreeKey ?? ""
+        }),
+        ctx
+      );
+      expect(resolved1.branch).toBe("feature/topic");
+      const resolvedTarget1 = resolved1.target as contract.Target | undefined;
+      const resolvedTarget2 = resolved2.target as contract.Target | undefined;
+      expect(resolvedTarget1?.targetId).toBeTruthy();
+      expect(resolvedTarget2?.targetId).toBe(resolvedTarget1?.targetId);
+
+      // 4. CheckoutTargetBranch (stash strategy on dirty main) + UndoTargetBranchCheckout
+      await writeFile(join(repoDir, "dirty.txt"), "local-draft\n");
+      const cleanAttempt = await service.checkoutTargetBranch(
+        create(contract.CheckoutTargetBranchRequestSchema, {
+          targetId: "target-main",
+          branch: "feature/login",
+          strategy: contract.TargetBranchCheckoutStrategy.CLEAN
+        }),
+        ctx
+      );
+      expect(cleanAttempt.ok).toBe(false);
+      expect(cleanAttempt.conflictCode).toBe("DIRTY_TREE");
+
+      const stashCheckout = await service.checkoutTargetBranch(
+        create(contract.CheckoutTargetBranchRequestSchema, {
+          targetId: "target-main",
+          branch: "feature/login",
+          strategy: contract.TargetBranchCheckoutStrategy.STASH
+        }),
+        ctx
+      );
+      expect(stashCheckout.ok).toBe(true);
+      expect(stashCheckout.previousBranch).toBe("main");
+      expect(stashCheckout.stashCommit).toMatch(/^[0-9a-f]{40}$/u);
+      expect(stashCheckout.status?.branch).toBe("feature/login");
+
+      const undone = await service.undoTargetBranchCheckout(
+        create(contract.UndoTargetBranchCheckoutRequestSchema, {
+          targetId: "target-main",
+          previousBranch: stashCheckout.previousBranch ?? "",
+          stashCommit: stashCheckout.stashCommit ?? ""
+        }),
+        ctx
+      );
+      expect(undone.ok).toBe(true);
+      expect(undone.status?.branch).toBe("main");
+      expect(undone.status?.dirtyFiles).toBeGreaterThanOrEqual(1);
+    } finally {
+      await host.dispose().catch(() => undefined);
+      coordinator.dispose();
+      await workspaceService.close();
+      store.close();
+      await rm(baseDir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  });
+});

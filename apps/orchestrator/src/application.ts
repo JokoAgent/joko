@@ -72,6 +72,7 @@ import { GitSafetyCoordinator, NodeGitCommandRunner, ProjectGitBootstrap } from 
 import { AndroidAutomationRuntimeFactory } from "@joko/tool-android";
 import { BrowserProvider, type BrowserActivity } from "@joko/tool-browser";
 import { TerminalProvider } from "@joko/tool-terminal";
+import { disposeSpreadsheetPreviewWorker } from "@joko/tool-document";
 import { RemoteTerminalRuntimeResolver } from "./remote-terminal-runtime.js";
 import { RemoteCodexRuntimeResolver } from "./remote-codex-read-runtime.js";
 import { CodexMcpBridgeManager } from "./remote-codex-mcp-bridge.js";
@@ -3074,7 +3075,11 @@ export async function createOrchestratorApplication(
     assertCurrent: item => extensionTargets.assertSteerFallbackCurrent(item)
   });
   sessionHost.setExtensionNativeToolAuthorization(sessionId => partnerNetwork?.nativeToolAuthorization(sessionId) ?? extensionTasks.nativeToolAuthorization(sessionId));
-  mcpRouter.setNativeToolAdmission((...args) => sessionHost.authorizeNativeBridgeTool(...args));
+  mcpRouter.setNativeToolAdmission(
+    (...args) => sessionHost.authorizeNativeBridgeTool(...args),
+    (_sessionId, _targetId, serverId, toolName) =>
+      serverId === COMPUTER_BRIDGE_PROVIDER_ID && toolName === "call_tool"
+  );
   piResources.setExtensionTaskRemoval((transaction, resourceId) => extensionTasks.uninstall(transaction, resourceId));
   piResources.setExtensionTaskPackageChange((transaction, resource) => extensionTasks.reconcilePackageTasks(transaction, [resource]));
   store.transaction(transaction => extensionTasks.reconcilePackageTasks(transaction, piResources.list({ kind: "package" })));
@@ -3325,7 +3330,8 @@ export async function createOrchestratorApplication(
   });
   const computerTools = new ComputerToolProvider({
     runtime: computerRuntime,
-    checkSecureInputTarget: (target, signal, assertCurrent) => nativeInputHandoff!.checkSecureInputTarget(target, signal, assertCurrent)
+    checkSecureInputTarget: (target, signal, assertCurrent) => nativeInputHandoff!.checkSecureInputTarget(target, signal, assertCurrent),
+    getSystemIdleTimeMs: (signal) => nativeInputHandoff!.getSystemIdleTimeMs(signal)
   });
   let androidAutomation: AndroidAutomationSettingsController | undefined;
   let androidBridge: AndroidToolBridgeProvider | undefined;
@@ -3667,7 +3673,9 @@ export async function createOrchestratorApplication(
       personalDevelopmentCoordinator!.notifyAvailability();
       if (personalDevelopmentNativeBroker!.metadata() !== undefined) void personalDevelopment!.refreshVersions().catch(() => undefined);
     });
+    sessionWorktrees.setSessionActivityProbe((sessionId) => sessionHost.isSessionActive(sessionId));
     await sessionWorktrees.startRecycleMaintenance(createWorktreeRecycleSafetyCheck({ store, sessionHost, terminals }));
+    sessionWorktrees.startAutoCleanupMaintenance();
     await partnerGroups.start();
     await networkHome.initialize();
     await partnerNetwork.start();
@@ -3971,6 +3979,7 @@ export async function createOrchestratorApplication(
     await attempt(() => backendLifecycleTail);
     await attempt(async () => { cleanupErrors.push(...await cleanupStartupBackendOwners()); });
     await attempt(() => sessionWorktrees.dispose());
+    await attempt(() => disposeSpreadsheetPreviewWorker());
     await attempt(() => generationGcTail);
     await attempt(() => providerAuth.close());
     await attempt(() => browserSettings?.setBackendHealth({
@@ -4325,6 +4334,7 @@ export async function createOrchestratorApplication(
         await attempt(() => backendInstances.disposeRetainedCleanups());
         await attempt(() => managedProviderProxy.close());
         await attempt(() => sessionWorktrees.dispose());
+    await attempt(() => disposeSpreadsheetPreviewWorker());
         await generationGcTail.catch(() => undefined);
         await attempt(() => providerAuth.close());
         await attempt(() => browserSettings?.setBackendHealth({ active: false, status: "unavailable", canRecover: false, reason: "disposing" }));

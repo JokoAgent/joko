@@ -1,11 +1,15 @@
 import { useArtifactDownload } from "./use-artifact-download.js";
+import { delimitedSeparatorForPath } from "@joko/contracts";
 import type { ArtifactDownloadContext } from "../model.js";
 import { AlertTriangle, Check, Clipboard, Download, FileText, X } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { writeClipboardText } from "../clipboard-action.js";
+import { parseDelimitedPreview } from "../lib/csv-parser.js";
 import { useClipboardAction } from "./use-clipboard-action.js";
+import { SpreadsheetTable, SpreadsheetViewModeToggle } from "./SpreadsheetTable.js";
 import { TimelineTextAttachmentBody } from "./TimelineTextAttachmentBody.js";
+import "./workspace-file-body.css";
 
 import type { ArtifactView } from "../model.js";
 import { IconButton, formatBytes } from "./ui.js";
@@ -70,6 +74,15 @@ export function TimelineTextAttachmentLightbox({
     : { phase: "loading" };
   const [preview, setPreview] = useState<{ readonly owner: object; readonly state: PreviewState }>();
   const state = preview?.owner === sourceOwner ? preview.state : initialState;
+  const delimitedSeparator = delimitedSeparatorForPath(artifact.fileName);
+  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
+  useEffect(() => {
+    setCsvViewMode("table");
+  }, [sourceOwner]);
+  const parsedCsv = useMemo(() => {
+    if (delimitedSeparator === null || state.phase !== "ready" || csvViewMode !== "table") return null;
+    return parseDelimitedPreview(state.text, delimitedSeparator);
+  }, [csvViewMode, delimitedSeparator, state]);
   const copy = useClipboardAction({
     ownerKey,
     sourceKey: JSON.stringify([artifact.blobId, artifact.fileName, artifact.byteSize]),
@@ -147,6 +160,10 @@ export function TimelineTextAttachmentLightbox({
         close();
         return;
       }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && delimitedSeparator !== null && csvViewMode === "table") {
+        setCsvViewMode("raw");
+        return;
+      }
       if (event.key !== "Tab") return;
       const dialog = dialogRef.current;
       if (dialog === null) return;
@@ -181,6 +198,14 @@ export function TimelineTextAttachmentLightbox({
           <span><strong id={titleId}>{artifact.title || artifact.fileName}</strong><small>{artifact.fileName} · {formatBytes(state.phase === "ready" || state.phase === "oversize" ? state.byteSize : artifact.byteSize)}</small></span>
         </button>
         <div className="text-attachment-lightbox__actions">
+          {state.phase === "ready" && delimitedSeparator !== null && (
+            <SpreadsheetViewModeToggle
+              mode={csvViewMode}
+              onChange={setCsvViewMode}
+              tableLabel="Table"
+              rawLabel="Source"
+            />
+          )}
           {toolbarActions}
           {state.phase === "ready" && <IconButton label={labels.copy} aria-disabled={copy.pending} aria-busy={copy.pending} onClick={(event) => { if (!closingRef.current) copy.run(event.currentTarget.ownerDocument, (context) => writeClipboardText(state.text, context)); }}><Clipboard aria-hidden="true" /></IconButton>}
           <IconButton label={labels.download} aria-disabled={download.pending} aria-busy={download.pending} onClick={(event) => download.run(event.currentTarget.ownerDocument, (context) => onDownload(artifact.blobId, artifact.fileName, context))}><Download aria-hidden="true" /></IconButton>
@@ -191,7 +216,19 @@ export function TimelineTextAttachmentLightbox({
         {state.phase === "loading" && <div className="text-attachment-lightbox__status" role="status"><span className="spinner" aria-hidden="true" /><strong>{labels.loading}</strong></div>}
         {state.phase === "error" && <div className="text-attachment-lightbox__status" role="alert"><AlertTriangle aria-hidden="true" /><strong>{labels.unavailable}</strong></div>}
         {state.phase === "oversize" && <div className="text-attachment-lightbox__status"><AlertTriangle aria-hidden="true" /><strong>{labels.tooLarge}</strong><span>{formatBytes(state.byteSize)} · {formatBytes(TIMELINE_TEXT_PREVIEW_LIMIT_BYTES)}</span><button type="button" aria-disabled={download.pending} aria-busy={download.pending} onClick={(event) => download.run(event.currentTarget.ownerDocument, (context) => onDownload(artifact.blobId, artifact.fileName, context))}><Download aria-hidden="true" />{labels.download}</button></div>}
-        {state.phase === "ready" && <TimelineTextAttachmentBody sourceKey={JSON.stringify([ownerKey, artifact.blobId, artifact.fileName, "text-preview"])} fileName={artifact.fileName} text={state.text} label={`${labels.preview}: ${artifact.fileName}`} />}
+        {state.phase === "ready" && delimitedSeparator !== null && csvViewMode === "table" && parsedCsv !== null && (
+          <SpreadsheetTable
+            rows={parsedCsv.rows}
+            totalRows={parsedCsv.totalRows}
+            totalColumns={parsedCsv.totalColumns}
+            truncatedRows={parsedCsv.truncatedRows}
+            truncatedColumns={parsedCsv.truncatedColumns}
+            headerMode="first-row"
+          />
+        )}
+        {state.phase === "ready" && (delimitedSeparator === null || csvViewMode === "raw") && (
+          <TimelineTextAttachmentBody sourceKey={JSON.stringify([ownerKey, artifact.blobId, artifact.fileName, "text-preview"])} fileName={artifact.fileName} text={state.text} label={`${labels.preview}: ${artifact.fileName}`} />
+        )}
       </main>
       {download.failed && <div className="text-attachment-lightbox__feedback" role="alert">{labels.unavailable}</div>}
       {(copy.state === "copied" || copy.state === "failed") && <div className="text-attachment-lightbox__feedback" role={copy.state === "failed" ? "alert" : "status"}><Check aria-hidden="true" />{copy.state === "failed" ? labels.copyFailed : labels.copied}</div>}

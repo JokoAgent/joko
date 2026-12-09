@@ -61,3 +61,18 @@ export function filePreviewExtension(value: string): string {
 export function fileNameSupportsTextPreview(value: string): boolean {
   return supportedExtensions.has(filePreviewExtension(value)) || supportedNames.has(fileBasename(value));
 }
+
+export const SPREADSHEET_PREVIEW_MAX_FILE_BYTES = 30 * 1024 * 1024;
+export const SPREADSHEET_PREVIEW_MAX_ROWS = 2_000;
+export const SPREADSHEET_PREVIEW_MAX_COLUMNS = 100;
+
+export function isXlsxSpreadsheetPath(value: string): boolean {
+  return filePreviewExtension(value) === ".xlsx";
+}
+
+export function delimitedSeparatorForPath(value: string): "," | "\t" | null {
+  const extension = filePreviewExtension(value);
+  if (extension === ".csv") return ",";
+  if (extension === ".tsv") return "\t";
+  return null;
+}

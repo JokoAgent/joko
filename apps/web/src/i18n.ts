@@ -6907,6 +6907,79 @@ const en = {
   ,"worktree.sessionBadge": "Isolated worktree branch {branch}"
   ,"worktree.preservedTitle": "Isolated worktree unavailable"
   ,"worktree.preservedDescription": "Branch {branch} was released or kept for recovery. The primary project will not be used as a fallback."
+  ,"worktreeCleanup.autoTitle": "Auto-clean idle worktrees"
+  ,"worktreeCleanup.autoDescription": "Automatically remove clean, merged, idle Joko worktrees in the background. Worktrees with uncommitted changes, unpushed commits, live tasks, locks, or .worktree-keep are never removed."
+  ,"worktreeCleanup.thresholdTitle": "Idle threshold"
+  ,"worktreeCleanup.thresholdDescription": "Minimum days without Git commits, branch checkouts, or active task sessions before auto-cleanup can reclaim a safe worktree."
+  ,"worktreeCleanup.days7": "7d"
+  ,"worktreeCleanup.days14Recommended": "14d (Recommended)"
+  ,"worktreeCleanup.days30": "30d"
+  ,"worktreeCleanup.deleteMergedTitle": "Delete merged joko/ephemeral/* branches"
+  ,"worktreeCleanup.deleteMergedDescription": "Clean up merged ephemeral task branches after their worktree is removed. User branches are never deleted."
+  ,"worktreeCleanup.summarySafe": "Safe: {count} ({size})"
+  ,"worktreeCleanup.summaryCaution": "Needs review: {count}"
+  ,"worktreeCleanup.summaryProtected": "Protected: {count}"
+  ,"worktreeCleanup.cleanAllSafe": "Clean all safe ({count})"
+  ,"worktreeCleanup.cleanRepoSafe": "Clean safe ({count})"
+  ,"worktreeCleanup.cleanSelectedUnpushed": "Clean selected unpushed ({count})"
+  ,"worktreeCleanup.macosApfsNote": "Sizes on macOS APFS may overlap shared extents across worktrees."
+  ,"worktreeCleanup.resultSummary": "Cleaned {removed} worktree(s), reclaimed {size}, deleted {branches} merged branch(es)."
+  ,"worktreeCleanup.repoCounts": "Safe {safe} ({size}) · Review {caution} · Protected {protectedCount}"
+  ,"worktreeCleanup.candidateMeta": "Idle {days}d · {size}"
+  ,"worktreeCleanup.unpushedSnapshotNote": "Git recovery snapshot saved before removal"
+  ,"worktreeCleanup.selectUnpushedAria": "Include unpushed worktree {branch} with recovery snapshot"
+  ,"worktreeCleanup.badge.safe": "SAFE"
+  ,"worktreeCleanup.badge.dirty": "DIRTY"
+  ,"worktreeCleanup.badge.dirtyCount": "DIRTY ({count})"
+  ,"worktreeCleanup.badge.unpushedCount": "UNPUSHED ({count})"
+  ,"worktreeCleanup.badge.unmanaged": "UNMANAGED"
+  ,"worktreeCleanup.badge.activeTask": "ACTIVE TASK"
+  ,"worktreeCleanup.badge.keep": "KEEP"
+  ,"worktreeCleanup.badge.locked": "LOCKED"
+  ,"worktreeCleanup.badge.protected": "PROTECTED"
+  ,"worktreeBar.popoverLabel": "Branch and worktree options"
+  ,"worktreeBar.modeExisting": "Existing worktree"
+  ,"worktreeBar.modeNew": "New worktree"
+  ,"worktreeBar.modeOneOff": "This task only"
+  ,"worktreeBar.returnToMain": "Return to main workspace"
+  ,"worktreeBar.urgentClutterTip": "Many idle worktrees or branches can be cleaned"
+  ,"worktreeBar.isolateToggle": "Isolate in new worktree"
+  ,"worktreeBar.isolateToggleHint": "Remembered per project"
+  ,"worktreeBar.oneOffBanner": "Isolated for this task only"
+  ,"worktreeBar.setAsDefault": "Set as default"
+  ,"worktreeBar.mainOnceBanner": "Running in main workspace for this task"
+  ,"worktreeBar.useNewWorktree": "Use new worktree"
+  ,"worktreeBar.dirtySourceWarning": "Existing worktree on {branch} has {count} uncommitted file(s) that won't be included in a new copy."
+  ,"worktreeBar.enterExistingWorktree": "Enter existing worktree"
+  ,"worktreeBar.switchedFromBranch": "Switched from {branch}"
+  ,"worktreeBar.undoSwitch": "Undo"
+  ,"worktreeBar.runningWorktreeTitle": "Worktree has a running task"
+  ,"worktreeBar.runningWorktreePrompt": "A task is currently running in the existing worktree on {branch}."
+  ,"worktreeBar.newCopyForTask": "New copy for this task"
+  ,"worktreeBar.enterAnyway": "Enter anyway"
+  ,"worktreeBar.busyMainCheckoutTitle": "Main workspace busy"
+  ,"worktreeBar.busyMainCheckoutPrompt": "The main workspace cannot switch to {branch} right now because a task or Git operation is active."
+  ,"worktreeBar.dirtyMainCheckoutTitle": "Uncommitted changes in main workspace"
+  ,"worktreeBar.dirtyMainCheckoutPrompt": "The main workspace has {count} uncommitted file(s) before switching to {branch}."
+  ,"worktreeBar.stashAndSwitch": "Stash & switch"
+  ,"worktreeBar.carryAndSwitch": "Carry changes & switch"
+  ,"worktreeBar.isolateThisTaskOnly": "Isolate for this task only"
+  ,"worktreeBar.checkoutFailed": "Could not switch the main workspace branch."
+  ,"worktreeBar.undoCheckoutFailed": "Could not undo the branch switch."
+  ,"worktreeBar.searchPlaceholder": "Filter branches and worktrees…"
+  ,"worktreeBar.linkedWorktreesHeading": "Existing worktrees"
+  ,"worktreeBar.branchesHeading": "Branches"
+  ,"worktreeBar.noMatchingBranches": "No matching branches"
+  ,"worktreeBar.runningBadge": "RUNNING"
+  ,"worktreeBar.activeBadge": "OPEN"
+  ,"worktreeBar.inWorktreeBadge": "IN WORKTREE"
+  ,"worktreeBar.manageWorktrees": "Manage worktrees…"
+  ,"worktreeBar.idleCountBadge": "{count} IDLE"
+  ,"worktreeBar.snooze7d": "Snooze 7d"
+  ,"worktreeBar.clutterCounts": "{branches} local branches · {worktrees} worktrees"
+  ,"worktreeBar.askAiToClean": "Ask AI to clean branches & worktrees"
+  ,"worktreeBar.branchDrifted": "The existing worktree switched from {expected} to {actual}. Review the refreshed branch before sending."
+  ,"worktreeBar.detachedHead": "detached HEAD"
   ,"modelPicker.title": "Choose a model"
   ,"modelPicker.search": "Search models and Providers"
   ,"modelPicker.filters": "Model filters"
@@ -11552,6 +11625,79 @@ const zhBase: Record<MessageKey, string> = {
   "worktree.sessionBadge": "隔离工作树分支 {branch}",
   "worktree.preservedTitle": "隔离工作树不可用",
   "worktree.preservedDescription": "分支 {branch} 已释放或保留供恢复；系统不会退回主项目继续执行。",
+  "worktreeCleanup.autoTitle": "自动清理闲置工作树",
+  "worktreeCleanup.autoDescription": "后台自动清理干净、已合并且长期闲置的 Joko 工作树。包含未提交修改、未推送提交、活动任务、Git 锁或 .worktree-keep 的工作树绝不会被移除。",
+  "worktreeCleanup.thresholdTitle": "闲置天数阈值",
+  "worktreeCleanup.thresholdDescription": "无 Git 提交、分支切换及活动任务的最少闲置天数，达到后方可自动回收安全工作树。",
+  "worktreeCleanup.days7": "7 天",
+  "worktreeCleanup.days14Recommended": "14 天（推荐）",
+  "worktreeCleanup.days30": "30 天",
+  "worktreeCleanup.deleteMergedTitle": "同时删除已合并的 joko/ephemeral/* 分支",
+  "worktreeCleanup.deleteMergedDescription": "移除工作树后一并清理已合并的临时任务分支；用户自建分支绝不会被删除。",
+  "worktreeCleanup.summarySafe": "可安全清理：{count}（{size}）",
+  "worktreeCleanup.summaryCaution": "需确认：{count}",
+  "worktreeCleanup.summaryProtected": "受保护：{count}",
+  "worktreeCleanup.cleanAllSafe": "清理全部安全项（{count}）",
+  "worktreeCleanup.cleanRepoSafe": "清理安全项（{count}）",
+  "worktreeCleanup.cleanSelectedUnpushed": "清理已选未推送项（{count}）",
+  "worktreeCleanup.macosApfsNote": "macOS APFS 上各工作树可能共享底层文件块，估算空间存在重叠。",
+  "worktreeCleanup.resultSummary": "已清理 {removed} 个工作树，释放 {size}，删除 {branches} 个已合并分支。",
+  "worktreeCleanup.repoCounts": "安全 {safe}（{size}）· 需确认 {caution} · 受保护 {protectedCount}",
+  "worktreeCleanup.candidateMeta": "闲置 {days} 天 · {size}",
+  "worktreeCleanup.unpushedSnapshotNote": "移除前将保存 Git 恢复快照引用",
+  "worktreeCleanup.selectUnpushedAria": "勾选包含未推送提交的工作树 {branch}（移除前保存恢复快照）",
+  "worktreeCleanup.badge.safe": "安全",
+  "worktreeCleanup.badge.dirty": "有未提交",
+  "worktreeCleanup.badge.dirtyCount": "未提交 ({count})",
+  "worktreeCleanup.badge.unpushedCount": "未推送 ({count})",
+  "worktreeCleanup.badge.unmanaged": "外部创建",
+  "worktreeCleanup.badge.activeTask": "任务占用",
+  "worktreeCleanup.badge.keep": "已保留",
+  "worktreeCleanup.badge.locked": "已锁定",
+  "worktreeCleanup.badge.protected": "受保护",
+  "worktreeBar.popoverLabel": "分支与工作树选项",
+  "worktreeBar.modeExisting": "已有工作树",
+  "worktreeBar.modeNew": "新建工作树",
+  "worktreeBar.modeOneOff": "仅限本任务",
+  "worktreeBar.returnToMain": "返回主工作区",
+  "worktreeBar.urgentClutterTip": "存在较多可清理的闲置工作树或分支",
+  "worktreeBar.isolateToggle": "在新建工作树中隔离执行",
+  "worktreeBar.isolateToggleHint": "按项目独立记忆",
+  "worktreeBar.oneOffBanner": "仅对本任务启用工作树隔离",
+  "worktreeBar.setAsDefault": "设为项目默认",
+  "worktreeBar.mainOnceBanner": "本任务临时在主工作区运行",
+  "worktreeBar.useNewWorktree": "使用新建工作树",
+  "worktreeBar.dirtySourceWarning": "分支 {branch} 的已有工作树中有 {count} 个未提交文件，新建副本不会包含这些修改。",
+  "worktreeBar.enterExistingWorktree": "进入已有工作树",
+  "worktreeBar.switchedFromBranch": "已从 {branch} 切换",
+  "worktreeBar.undoSwitch": "撤销",
+  "worktreeBar.runningWorktreeTitle": "工作树中有正在运行的任务",
+  "worktreeBar.runningWorktreePrompt": "分支 {branch} 的已有工作树中当前有任务正在运行。",
+  "worktreeBar.newCopyForTask": "为本任务新建副本",
+  "worktreeBar.enterAnyway": "仍然进入",
+  "worktreeBar.busyMainCheckoutTitle": "主工作区正忙",
+  "worktreeBar.busyMainCheckoutPrompt": "主工作区当前有活动任务或 Git 操作，暂时无法切换到 {branch}。",
+  "worktreeBar.dirtyMainCheckoutTitle": "主工作区有未提交修改",
+  "worktreeBar.dirtyMainCheckoutPrompt": "切换到 {branch} 前，主工作区有 {count} 个未提交文件。",
+  "worktreeBar.stashAndSwitch": "暂存并切换",
+  "worktreeBar.carryAndSwitch": "携带修改切换",
+  "worktreeBar.isolateThisTaskOnly": "仅为本任务隔离运行",
+  "worktreeBar.checkoutFailed": "无法切换主工作区分支。",
+  "worktreeBar.undoCheckoutFailed": "无法撤销分支切换。",
+  "worktreeBar.searchPlaceholder": "搜索分支与工作树…",
+  "worktreeBar.linkedWorktreesHeading": "已有工作树",
+  "worktreeBar.branchesHeading": "分支",
+  "worktreeBar.noMatchingBranches": "没有匹配的分支",
+  "worktreeBar.runningBadge": "运行中",
+  "worktreeBar.activeBadge": "已打开",
+  "worktreeBar.inWorktreeBadge": "位于工作树",
+  "worktreeBar.manageWorktrees": "管理工作树…",
+  "worktreeBar.idleCountBadge": "{count} 闲置",
+  "worktreeBar.snooze7d": "静默 7 天",
+  "worktreeBar.clutterCounts": "{branches} 个本地分支 · {worktrees} 个工作树",
+  "worktreeBar.askAiToClean": "让 AI 协助清理分支与工作树",
+  "worktreeBar.branchDrifted": "已有工作树的分支已从 {expected} 变为 {actual}，请确认刷新后的分支再发送。",
+  "worktreeBar.detachedHead": "分离头指针",
   "modelPicker.title": "选择模型",
   "modelPicker.search": "搜索模型与供应商",
   "modelPicker.filters": "模型筛选",

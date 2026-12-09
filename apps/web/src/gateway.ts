@@ -39,8 +39,48 @@ import { WorkspaceTextPreviewCache, workspacePreviewConnectionFailure } from "./
 import { isWorkspaceDirectoryArchiveName, WORKSPACE_DIRECTORY_ARCHIVE_MAXIMUM_BYTES, WORKSPACE_DIRECTORY_ARCHIVE_MEDIA_TYPE } from "@joko/contracts";
 import { hostedAgentSettingsMutation, projectHostedAgentCatalog, projectHostedAgentSettings, type HostedAgentSettingsUpdate,
   type HostedAgentSettingsView, type HostedAgentCatalogView } from "./hosted-agent-settings.js";
-import { HelpService, HelpRole, WorktreeRecycleAction, WorktreeRecycleState, WorktreeRecycleReason, type WorktreeRecycleRecord } from "@joko/contracts";
-import type { HelpMessageView, HelpAnswerView, HelpFeedbackDraftView, WorktreeRecycleRecordView } from "./model.js";
+import {
+  HelpService,
+  HelpRole,
+  TargetBranchCheckoutStrategy,
+  WorktreeRecycleAction,
+  WorktreeRecycleState,
+  WorktreeRecycleReason,
+  type LinkedWorktreeSummary,
+  type MainCheckoutStatus,
+  type ReadWorkspaceSpreadsheetPreviewResponse,
+  type RepoWorktreeCleanupOverview,
+  type WorktreeAutoCleanupPolicy,
+  type WorktreeCleanupCandidate,
+  type WorktreeRecycleRecord,
+  type WorktreeSessionRef,
+  type WorkspaceClutterSummary
+} from "@joko/contracts";
+import type {
+  CheckoutTargetBranchResultView,
+  CleanupIdleWorktreesInput,
+  CleanupIdleWorktreesResultView,
+  HelpMessageView,
+  HelpAnswerView,
+  HelpFeedbackDraftView,
+  LinkedWorktreeSummaryView,
+  MainCheckoutStatusView,
+  RepoWorktreeCleanupOverviewView,
+  ResolvedTargetLinkedWorktreeView,
+  SpreadsheetSheetPreviewView,
+  TargetBranchCheckoutStrategyView,
+  TargetWorktreeWorkspaceSummaryView,
+  UndoTargetBranchCheckoutResultView,
+  WorktreeAutoCleanupDays,
+  WorktreeAutoCleanupPolicyView,
+  WorktreeCleanupCandidateCategory,
+  WorktreeCleanupCandidateView,
+  WorktreeCleanupOverviewView,
+  WorktreeRecycleRecordView,
+  WorktreeSessionRefView,
+  WorkspaceClutterSummaryView,
+  WorkspaceClutterTier
+} from "./model.js";
 import type { AppDefaultModelUiPort } from "./app-default-model-ui.js";
 import { projectPartnerDeletion, type PartnerDeletionView, type PartnerDeletionResult } from "@joko/contracts";
 import { projectPartnerRestart, type PartnerRestartView, type PartnerRestartResult } from "@joko/contracts";
@@ -3994,6 +4034,181 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (response.record === undefined) return undefined;
     if (response.record.id !== record.id) throw new GatewayError("The worktree recovery receipt belongs to another record.");
     return mapWorktreeRecycleRecord(response.record);
+  }
+
+  async getWorktreeAutoCleanupPolicy(signal?: AbortSignal): Promise<WorktreeAutoCleanupPolicyView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).getWorktreeAutoCleanupPolicy({}, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapWorktreeAutoCleanupPolicy(response.policy);
+  }
+
+  async setWorktreeAutoCleanupPolicy(
+    patch: { readonly enabled?: boolean; readonly idleDays?: WorktreeAutoCleanupDays; readonly deleteMergedBranches?: boolean },
+    signal?: AbortSignal
+  ): Promise<WorktreeAutoCleanupPolicyView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).setWorktreeAutoCleanupPolicy({
+      ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
+      ...(patch.idleDays === undefined ? {} : { idleDays: patch.idleDays }),
+      ...(patch.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: patch.deleteMergedBranches })
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return mapWorktreeAutoCleanupPolicy(response.policy);
+  }
+
+  async listWorktreeCleanupOverview(targetIds?: readonly string[], signal?: AbortSignal): Promise<WorktreeCleanupOverviewView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).listWorktreeCleanupOverview({
+      targetIds: targetIds ? [...targetIds] : []
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return {
+      policy: mapWorktreeAutoCleanupPolicy(response.policy),
+      repos: response.repos.map(mapRepoWorktreeCleanupOverview),
+      totalSafeCount: Math.max(0, response.totalSafeCount),
+      totalCautionCount: Math.max(0, response.totalCautionCount),
+      totalProtectedCount: Math.max(0, response.totalProtectedCount),
+      totalReclaimableBytes: Math.max(0, Number(response.totalReclaimableBytes)),
+      totalReclaimableApproximate: response.totalReclaimableApproximate,
+      isMacOs: response.isMacOs,
+      scannedAtMs: Math.max(0, Number(response.scannedAtMs))
+    };
+  }
+
+  async cleanupIdleWorktrees(input: CleanupIdleWorktreesInput, signal?: AbortSignal): Promise<CleanupIdleWorktreesResultView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).cleanupIdleWorktrees({
+      cleanupIds: [...input.cleanupIds],
+      allowUnpushed: input.allowUnpushed === true,
+      ...(input.deleteMergedBranches === undefined ? {} : { deleteMergedBranches: input.deleteMergedBranches })
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return {
+      removedCleanupIds: [...response.removedCleanupIds],
+      skipped: response.skipped.map((entry) => ({
+        cleanupId: entry.cleanupId,
+        pathDisplay: entry.pathDisplay,
+        reason: entry.reason,
+        message: entry.message
+      })),
+      deletedBranches: [...response.deletedBranches],
+      recoverySnapshots: response.recoverySnapshots.map((snapshot) => ({
+        pathDisplay: snapshot.pathDisplay,
+        branch: snapshot.branch,
+        ref: snapshot.ref,
+        commit: snapshot.commit
+      })),
+      reclaimedBytes: Math.max(0, Number(response.reclaimedBytes))
+    };
+  }
+
+  async getTargetWorktreeWorkspaceSummary(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeWorkspaceSummaryView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).getTargetWorktreeWorkspaceSummary(
+      { targetId },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    if (response.targetId !== targetId) throw new GatewayError("Orchestrator returned a Worktree workspace summary for another Target.");
+    return {
+      targetId: response.targetId,
+      eligibility: mapWorktreeEligibility(response.eligibility),
+      ...(response.repositoryRootDisplay === "" ? {} : { repositoryRoot: response.repositoryRootDisplay }),
+      ...(response.mainCheckout === undefined ? {} : { mainCheckout: mapMainCheckoutStatus(response.mainCheckout) }),
+      linkedWorktrees: response.linkedWorktrees.map(mapLinkedWorktreeSummary),
+      ...(response.clutter === undefined ? {} : { clutter: mapWorkspaceClutterSummary(response.clutter) }),
+      ...(response.policy === undefined ? {} : { policy: mapWorktreeAutoCleanupPolicy(response.policy) })
+    };
+  }
+
+  async resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).resolveTargetLinkedWorktree(
+      { targetId, worktreeKey },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    const protoTarget = response.target;
+    const revision = protoTarget?.version?.revision?.value;
+    if (protoTarget === undefined || protoTarget.targetId === "" || revision === undefined || revision < 1n) {
+      throw new GatewayError("Orchestrator returned an incomplete linked Worktree Target.");
+    }
+    if (!this.#snapshot?.targets.some((candidate) => candidate.id === protoTarget.targetId)) {
+      await this.refresh().catch(() => undefined);
+      scope.signal.throwIfAborted();
+    }
+    const snapshotTarget = this.#snapshot?.targets.find((candidate) => candidate.id === protoTarget.targetId);
+    const existingWorkspace = this.#snapshot?.workspaces.find((candidate) => candidate.id === protoTarget.workspaceId);
+    const remoteWorkspace = mapRemoteWorkspaceLocation(protoTarget.location, "Target");
+    const target: TargetView = snapshotTarget ?? {
+      id: protoTarget.targetId,
+      revision,
+      backendId: protoTarget.backendId,
+      name: protoTarget.displayName,
+      workspaceId: protoTarget.workspaceId,
+      workspaceName: existingWorkspace?.name ?? (protoTarget.displayName || protoTarget.workspaceId),
+      trusted: existingWorkspace?.trusted ?? true,
+      pinned: protoTarget.pinned,
+      archived: protoTarget.state === 2,
+      projectArchivePreservesFiles: protoTarget.projectArchivePreservesFiles,
+      ...(remoteWorkspace === undefined ? {} : { remoteWorkspace }),
+      ...(protoTarget.sshWorktreeDerivationAllowed === undefined ? {} : { sshWorktreeDerivationAllowed: protoTarget.sshWorktreeDerivationAllowed }),
+      ...(protoTarget.error?.message ? { error: presentJokoServiceTerminology(protoTarget.error.message) } : {})
+    };
+    return {
+      target,
+      branch: response.branch,
+      headCommit: response.headCommit,
+      busy: response.busy
+    };
+  }
+
+  async checkoutTargetBranch(
+    targetId: string,
+    branch: string,
+    strategy: TargetBranchCheckoutStrategyView,
+    signal?: AbortSignal
+  ): Promise<CheckoutTargetBranchResultView> {
+    const scope = this.captureActionScope(signal);
+    const protoStrategy = strategy === "carry"
+      ? TargetBranchCheckoutStrategy.CARRY
+      : strategy === "stash"
+        ? TargetBranchCheckoutStrategy.STASH
+        : TargetBranchCheckoutStrategy.CLEAN;
+    const response = await createClient(WorktreeService, scope.transport).checkoutTargetBranch(
+      { targetId, branch, strategy: protoStrategy },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    return {
+      ok: response.ok,
+      ...(response.status === undefined ? {} : { status: mapMainCheckoutStatus(response.status) }),
+      conflictCode: response.conflictCode,
+      previousBranch: response.previousBranch,
+      stashCommit: response.stashCommit,
+      message: response.message
+    };
+  }
+
+  async undoTargetBranchCheckout(
+    targetId: string,
+    previousBranch: string,
+    stashCommit: string,
+    signal?: AbortSignal
+  ): Promise<UndoTargetBranchCheckoutResultView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(WorktreeService, scope.transport).undoTargetBranchCheckout(
+      { targetId, previousBranch, stashCommit },
+      { signal: scope.signal }
+    );
+    scope.signal.throwIfAborted();
+    return {
+      ok: response.ok,
+      ...(response.status === undefined ? {} : { status: mapMainCheckoutStatus(response.status) }),
+      conflictCode: response.conflictCode,
+      message: response.message
+    };
   }
 
   async probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView> {
@@ -8490,6 +8705,30 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (preview.path !== path) throw new GatewayError("Orchestrator returned a different workspace file.");
     if (identity !== undefined && cacheRevision === this.#workspaceTextPreviews.revision) this.#workspaceTextPreviews.set(identity, workspaceId, preview);
     return preview;
+  }
+
+  async readWorkspaceSpreadsheetPreview(
+    workspaceId: string,
+    relativePath: string,
+    options?: { readonly sheetIndex?: number; readonly maxRows?: number; readonly maxColumns?: number },
+    signal?: AbortSignal
+  ): Promise<SpreadsheetSheetPreviewView> {
+    const scope = this.captureActionScope(signal), identity = this.workspacePreviewScope(workspaceId);
+    const client = createClient(WorkspaceService, scope.transport);
+    const response = await client.readWorkspaceSpreadsheetPreview({
+      workspaceId,
+      relativePath,
+      sheetIndex: options?.sheetIndex ?? 0,
+      maxRows: options?.maxRows ?? 0,
+      maxColumns: options?.maxColumns ?? 0
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    if (this.requireTransport() !== scope.transport || this.workspacePreviewScope(workspaceId) !== identity) {
+      throw new GatewayError("The workspace spreadsheet source changed.");
+    }
+    const mapped = mapSpreadsheetPreview(response, relativePath);
+    if (mapped.path !== relativePath) throw new GatewayError("Orchestrator returned a different workspace spreadsheet.");
+    return mapped;
   }
 
   async downloadWorkspaceDirectory(workspaceId: string, path: string, expectedRevision: string | undefined, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome> {
@@ -16291,6 +16530,115 @@ function mapWorktreeRecycleRecord(record: WorktreeRecycleRecord): WorktreeRecycl
     pathDisplay: record.pathDisplay, state, reason, failures: record.failures, nextAttemptAt };
 }
 
+function mapWorktreeAutoCleanupPolicy(policy: WorktreeAutoCleanupPolicy | undefined): WorktreeAutoCleanupPolicyView {
+  const idleDays: WorktreeAutoCleanupDays = policy?.idleDays === 7 || policy?.idleDays === 30 ? policy.idleDays : 14;
+  return {
+    enabled: policy?.enabled === true,
+    idleDays,
+    deleteMergedBranches: policy?.deleteMergedBranches ?? true,
+    customized: policy?.customized === true
+  };
+}
+
+function mapWorktreeSessionRef(ref: WorktreeSessionRef): WorktreeSessionRefView {
+  return {
+    sessionId: ref.sessionId,
+    title: ref.title,
+    running: ref.running
+  };
+}
+
+function mapWorktreeCleanupCandidate(candidate: WorktreeCleanupCandidate): WorktreeCleanupCandidateView {
+  const category: WorktreeCleanupCandidateCategory = candidate.category === "safe"
+    ? "safe"
+    : candidate.category === "caution"
+      ? "caution"
+      : "protected";
+  return {
+    cleanupId: candidate.cleanupId,
+    repoKey: candidate.repoKey,
+    pathDisplay: candidate.pathDisplay,
+    name: candidate.name,
+    branch: candidate.branch,
+    headCommit: candidate.headCommit,
+    managed: candidate.managed,
+    locked: candidate.locked,
+    hasKeepSentinel: candidate.hasKeepSentinel,
+    dirtyFiles: Math.max(0, candidate.dirtyFiles),
+    dirtyFilesKnown: candidate.dirtyFilesKnown,
+    merged: candidate.merged,
+    unpushedCommits: Math.max(0, candidate.unpushedCommits),
+    idleDays: Math.max(0, candidate.idleDays),
+    estimatedBytes: Math.max(0, Number(candidate.estimatedBytes)),
+    estimatedBytesKnown: candidate.estimatedBytesKnown,
+    estimatedBytesApproximate: candidate.estimatedBytesApproximate,
+    category,
+    protectedReason: candidate.protectedReason,
+    activeSessions: candidate.activeSessions.map(mapWorktreeSessionRef)
+  };
+}
+
+function mapRepoWorktreeCleanupOverview(repo: RepoWorktreeCleanupOverview): RepoWorktreeCleanupOverviewView {
+  return {
+    repoKey: repo.repoKey,
+    repoDisplayName: repo.repoDisplayName,
+    repoPathDisplay: repo.repoPathDisplay,
+    targetIds: [...repo.targetIds],
+    candidates: repo.candidates.map(mapWorktreeCleanupCandidate),
+    safeCount: Math.max(0, repo.safeCount),
+    cautionCount: Math.max(0, repo.cautionCount),
+    protectedCount: Math.max(0, repo.protectedCount),
+    safeReclaimableBytes: Math.max(0, Number(repo.safeReclaimableBytes)),
+    safeReclaimableApproximate: repo.safeReclaimableApproximate
+  };
+}
+
+function mapMainCheckoutStatus(status: MainCheckoutStatus): MainCheckoutStatusView {
+  return {
+    branch: status.branch,
+    headCommit: status.headCommit,
+    dirtyFiles: Math.max(0, status.dirtyFiles),
+    conflicts: Math.max(0, status.conflicts),
+    gitOperation: status.gitOperation,
+    busy: status.busy,
+    sessions: status.sessions.map(mapWorktreeSessionRef)
+  };
+}
+
+function mapLinkedWorktreeSummary(worktree: LinkedWorktreeSummary): LinkedWorktreeSummaryView {
+  return {
+    worktreeKey: worktree.worktreeKey,
+    pathDisplay: worktree.pathDisplay,
+    name: worktree.name,
+    branch: worktree.branch,
+    headCommit: worktree.headCommit,
+    managed: worktree.managed,
+    locked: worktree.locked,
+    dirtyFiles: Math.max(0, worktree.dirtyFiles),
+    sessions: worktree.sessions.map(mapWorktreeSessionRef)
+  };
+}
+
+function mapWorkspaceClutterSummary(summary: WorkspaceClutterSummary): WorkspaceClutterSummaryView {
+  const tier: WorkspaceClutterTier = summary.tier === "urgent"
+    ? "urgent"
+    : summary.tier === "suggest"
+      ? "suggest"
+      : "healthy";
+  return {
+    localBranchCount: Math.max(0, summary.localBranchCount),
+    managedBranchCount: Math.max(0, summary.managedBranchCount),
+    worktreeCount: Math.max(0, summary.worktreeCount),
+    idleWorktreeCount: Math.max(0, summary.idleWorktreeCount),
+    activeWorktreeCount: Math.max(0, summary.activeWorktreeCount),
+    failedCleanupCount: Math.max(0, summary.failedCleanupCount),
+    estimatedIdleBytes: Math.max(0, Number(summary.estimatedIdleBytes)),
+    estimatedIdleApproximate: summary.estimatedIdleApproximate,
+    tier,
+    protectedWorktreePaths: [...summary.protectedWorktreePaths]
+  };
+}
+
 function mapWorktreeBranchStatus(value: import("@joko/contracts").WorktreeBranchStatus | undefined): WorktreeBranchStatusView {
   const blocked = ["no-remote", "missing-remote", "not-local", "multiple-checkouts", "diverged", "conflict", "changed"];
   if (!value || !value.branch || value.branch.length > 1_024 || !/^[a-f0-9]{64}$/u.test(value.revision)
@@ -17850,6 +18198,28 @@ function mapFilePreview(preview: FilePreview): WorkspaceFilePreviewView {
   if (preview.content.case === "blob") return { ...base, kind: "blob", blobId: preview.content.value.blobId, mediaType: preview.content.value.mediaType };
   if (preview.content.case === "binary") return { ...base, kind: "binary", mediaType: preview.content.value.mediaType, summary: preview.content.value.summary };
   return { ...base, kind: "unknown" };
+}
+
+function mapSpreadsheetPreview(
+  response: ReadWorkspaceSpreadsheetPreviewResponse,
+  fallbackPath: string
+): SpreadsheetSheetPreviewView {
+  const entry = response.entry;
+  return {
+    path: entry?.relativePath || fallbackPath,
+    name: entry?.displayName || entry?.relativePath || fallbackPath.split("/").at(-1) || "Spreadsheet",
+    ...(entry?.revision?.opaqueRevision ? { revision: entry.revision.opaqueRevision } : {}),
+    ...(entry?.revision?.byteSize === undefined ? {} : { byteSize: numberValue(entry.revision.byteSize) }),
+    ...(entry?.revision?.modifiedAt === undefined ? {} : { modifiedAt: timestampMs(entry.revision.modifiedAt) }),
+    sheetNames: [...response.sheetNames],
+    sheetIndex: Math.max(0, response.sheetIndex),
+    sheetName: response.sheetName,
+    rows: response.rows.map((row) => [...row.cells]),
+    totalRows: Math.max(0, response.totalRows),
+    totalColumns: Math.max(0, response.totalColumns),
+    truncatedRows: response.truncatedRows,
+    truncatedColumns: response.truncatedColumns
+  };
 }
 
 function mapWorkspaceSearchMatch(match: WorkspaceSearchMatch, pageToken?: string): WorkspaceSearchMatchView {

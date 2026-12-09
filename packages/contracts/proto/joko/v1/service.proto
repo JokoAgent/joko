@@ -239,6 +239,7 @@ service WorkspaceService {
   // Lazy filename index (`rg --files --hidden`, 30k cap).
   rpc ListWorkspaceFiles(ListWorkspaceFilesRequest) returns (ListWorkspaceFilesResponse);
   rpc ReadWorkspaceFile(ReadWorkspaceFileRequest) returns (ReadWorkspaceFileResponse);
+  rpc ReadWorkspaceSpreadsheetPreview(ReadWorkspaceSpreadsheetPreviewRequest) returns (ReadWorkspaceSpreadsheetPreviewResponse);
   rpc PrepareWorkspaceDirectoryDownload(PrepareWorkspaceDirectoryDownloadRequest) returns (PrepareWorkspaceDirectoryDownloadResponse);
   rpc ResolveWorkspaceFileSource(ResolveWorkspaceFileSourceRequest) returns (ResolveWorkspaceFileSourceResponse);
   rpc ReadWorkspaceHtmlSnapshot(ReadWorkspaceHtmlSnapshotRequest) returns (ReadWorkspaceHtmlSnapshotResponse);
@@ -533,6 +534,14 @@ service WorktreeService {
   rpc GetSessionWorktreeRemovalPreview(GetSessionWorktreeRemovalPreviewRequest) returns (GetSessionWorktreeRemovalPreviewResponse);
   rpc ListWorktreeRecycleStatus(ListWorktreeRecycleStatusRequest) returns (ListWorktreeRecycleStatusResponse);
   rpc ControlWorktreeRecycle(ControlWorktreeRecycleRequest) returns (ControlWorktreeRecycleResponse);
+  rpc GetWorktreeAutoCleanupPolicy(GetWorktreeAutoCleanupPolicyRequest) returns (GetWorktreeAutoCleanupPolicyResponse);
+  rpc SetWorktreeAutoCleanupPolicy(SetWorktreeAutoCleanupPolicyRequest) returns (SetWorktreeAutoCleanupPolicyResponse);
+  rpc ListWorktreeCleanupOverview(ListWorktreeCleanupOverviewRequest) returns (ListWorktreeCleanupOverviewResponse);
+  rpc CleanupIdleWorktrees(CleanupIdleWorktreesRequest) returns (CleanupIdleWorktreesResponse);
+  rpc GetTargetWorktreeWorkspaceSummary(GetTargetWorktreeWorkspaceSummaryRequest) returns (GetTargetWorktreeWorkspaceSummaryResponse);
+  rpc ResolveTargetLinkedWorktree(ResolveTargetLinkedWorktreeRequest) returns (ResolveTargetLinkedWorktreeResponse);
+  rpc CheckoutTargetBranch(CheckoutTargetBranchRequest) returns (CheckoutTargetBranchResponse);
+  rpc UndoTargetBranchCheckout(UndoTargetBranchCheckoutRequest) returns (UndoTargetBranchCheckoutResponse);
 }
 
 service ExtensionService {
@@ -1997,6 +2006,211 @@ message ControlWorktreeRecycleResponse {
   WorktreeRecycleRecord record = 1;
 }
 
+message WorktreeAutoCleanupPolicy {
+  bool enabled = 1;
+  int32 idle_days = 2;
+  bool delete_merged_branches = 3;
+  bool customized = 4;
+}
+
+message GetWorktreeAutoCleanupPolicyRequest {}
+
+message GetWorktreeAutoCleanupPolicyResponse {
+  WorktreeAutoCleanupPolicy policy = 1;
+}
+
+message SetWorktreeAutoCleanupPolicyRequest {
+  optional bool enabled = 1;
+  optional int32 idle_days = 2;
+  optional bool delete_merged_branches = 3;
+}
+
+message SetWorktreeAutoCleanupPolicyResponse {
+  WorktreeAutoCleanupPolicy policy = 1;
+}
+
+message WorktreeSessionRef {
+  string session_id = 1;
+  string title = 2;
+  bool running = 3;
+}
+
+message WorktreeCleanupCandidate {
+  string cleanup_id = 1;
+  string repo_key = 2;
+  string path_display = 3;
+  string name = 4;
+  string branch = 5;
+  string head_commit = 6;
+  bool managed = 7;
+  bool locked = 8;
+  bool has_keep_sentinel = 9;
+  int32 dirty_files = 10;
+  bool dirty_files_known = 11;
+  bool merged = 12;
+  int32 unpushed_commits = 13;
+  int32 idle_days = 14;
+  int64 estimated_bytes = 15;
+  bool estimated_bytes_known = 16;
+  bool estimated_bytes_approximate = 17;
+  string category = 18;
+  string protected_reason = 19;
+  repeated WorktreeSessionRef active_sessions = 20;
+}
+
+message RepoWorktreeCleanupOverview {
+  string repo_key = 1;
+  string repo_display_name = 2;
+  string repo_path_display = 3;
+  repeated string target_ids = 4;
+  repeated WorktreeCleanupCandidate candidates = 5;
+  int32 safe_count = 6;
+  int32 caution_count = 7;
+  int32 protected_count = 8;
+  int64 safe_reclaimable_bytes = 9;
+  bool safe_reclaimable_approximate = 10;
+}
+
+message ListWorktreeCleanupOverviewRequest {
+  repeated string target_ids = 1;
+}
+
+message ListWorktreeCleanupOverviewResponse {
+  WorktreeAutoCleanupPolicy policy = 1;
+  repeated RepoWorktreeCleanupOverview repos = 2;
+  int32 total_safe_count = 3;
+  int32 total_caution_count = 4;
+  int32 total_protected_count = 5;
+  int64 total_reclaimable_bytes = 6;
+  bool total_reclaimable_approximate = 7;
+  bool is_mac_os = 8;
+  int64 scanned_at_ms = 9;
+}
+
+message WorktreeCleanupSkipped {
+  string cleanup_id = 1;
+  string path_display = 2;
+  string reason = 3;
+  string message = 4;
+}
+
+message WorktreeRecoverySnapshotRef {
+  string path_display = 1;
+  string branch = 2;
+  string ref = 3;
+  string commit = 4;
+}
+
+message CleanupIdleWorktreesRequest {
+  repeated string cleanup_ids = 1;
+  bool allow_unpushed = 2;
+  optional bool delete_merged_branches = 3;
+}
+
+message CleanupIdleWorktreesResponse {
+  repeated string removed_cleanup_ids = 1;
+  repeated WorktreeCleanupSkipped skipped = 2;
+  repeated string deleted_branches = 3;
+  repeated WorktreeRecoverySnapshotRef recovery_snapshots = 4;
+  int64 reclaimed_bytes = 5;
+}
+
+message WorkspaceClutterSummary {
+  int32 local_branch_count = 1;
+  int32 managed_branch_count = 2;
+  int32 worktree_count = 3;
+  int32 idle_worktree_count = 4;
+  int32 active_worktree_count = 5;
+  int32 failed_cleanup_count = 6;
+  int64 estimated_idle_bytes = 7;
+  bool estimated_idle_approximate = 8;
+  string tier = 9;
+  repeated string protected_worktree_paths = 10;
+}
+
+message MainCheckoutStatus {
+  string branch = 1;
+  string head_commit = 2;
+  int32 dirty_files = 3;
+  int32 conflicts = 4;
+  string git_operation = 5;
+  bool busy = 6;
+  repeated WorktreeSessionRef sessions = 7;
+}
+
+message LinkedWorktreeSummary {
+  string worktree_key = 1;
+  string path_display = 2;
+  string name = 3;
+  string branch = 4;
+  string head_commit = 5;
+  bool managed = 6;
+  bool locked = 7;
+  int32 dirty_files = 8;
+  repeated WorktreeSessionRef sessions = 9;
+}
+
+message GetTargetWorktreeWorkspaceSummaryRequest {
+  string target_id = 1;
+}
+
+message GetTargetWorktreeWorkspaceSummaryResponse {
+  string target_id = 1;
+  WorktreeEligibility eligibility = 2;
+  string repository_root_display = 3;
+  MainCheckoutStatus main_checkout = 4;
+  repeated LinkedWorktreeSummary linked_worktrees = 5;
+  WorkspaceClutterSummary clutter = 6;
+  WorktreeAutoCleanupPolicy policy = 7;
+}
+
+message ResolveTargetLinkedWorktreeRequest {
+  string target_id = 1;
+  string worktree_key = 2;
+}
+
+message ResolveTargetLinkedWorktreeResponse {
+  Target target = 1;
+  string branch = 2;
+  string head_commit = 3;
+  bool busy = 4;
+}
+
+enum TargetBranchCheckoutStrategy {
+  TARGET_BRANCH_CHECKOUT_STRATEGY_UNSPECIFIED = 0;
+  TARGET_BRANCH_CHECKOUT_STRATEGY_CLEAN = 1;
+  TARGET_BRANCH_CHECKOUT_STRATEGY_CARRY = 2;
+  TARGET_BRANCH_CHECKOUT_STRATEGY_STASH = 3;
+}
+
+message CheckoutTargetBranchRequest {
+  string target_id = 1;
+  string branch = 2;
+  TargetBranchCheckoutStrategy strategy = 3;
+}
+
+message CheckoutTargetBranchResponse {
+  bool ok = 1;
+  MainCheckoutStatus status = 2;
+  string conflict_code = 3;
+  string previous_branch = 4;
+  string stash_commit = 5;
+  string message = 6;
+}
+
+message UndoTargetBranchCheckoutRequest {
+  string target_id = 1;
+  string previous_branch = 2;
+  string stash_commit = 3;
+}
+
+message UndoTargetBranchCheckoutResponse {
+  bool ok = 1;
+  MainCheckoutStatus status = 2;
+  string conflict_code = 3;
+  string message = 4;
+}
+
 message ListWorkspacesRequest {
   string target_id = 1;
   PageRequest page = 2;
@@ -2086,6 +2300,30 @@ message ReadWorkspaceFileRequest {
 
 message ReadWorkspaceFileResponse {
   FilePreview preview = 1;
+}
+
+message ReadWorkspaceSpreadsheetPreviewRequest {
+  string workspace_id = 1;
+  string relative_path = 2;
+  int32 sheet_index = 3;
+  int32 max_rows = 4;
+  int32 max_columns = 5;
+}
+
+message SpreadsheetPreviewRow {
+  repeated string cells = 1;
+}
+
+message ReadWorkspaceSpreadsheetPreviewResponse {
+  WorkspaceEntry entry = 1;
+  repeated string sheet_names = 2;
+  int32 sheet_index = 3;
+  string sheet_name = 4;
+  repeated SpreadsheetPreviewRow rows = 5;
+  int32 total_rows = 6;
+  int32 total_columns = 7;
+  bool truncated_rows = 8;
+  bool truncated_columns = 9;
 }
 
 // Materializes one named directory in a trusted registered remote workspace.
