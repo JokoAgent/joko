@@ -35,7 +35,7 @@ export function sourceTakeoverEnvironment(source: Pick<ImportSource, 'kind' | 'r
 /** Resolve the native executable and interpreter from host command directories. */
 export async function resolveSourceCli(source: ImportSource, home: string, host: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform): Promise<{ executable: string; interpreter?: string }> {
-  if (source.kind === 'package') throw new AgentImportError('SOURCE_COMMAND_UNAVAILABLE');
+  if (source.kind === 'package' || source.kind === 'grok-bot') throw new AgentImportError('SOURCE_COMMAND_UNAVAILABLE');
   const name = source.kind === 'hermes' ? 'hermes' : 'openclaw';
   const paths = platform === 'win32' ? path.win32 : path.posix;
   const env = sourceTakeoverEnvironment(source, host, platform);

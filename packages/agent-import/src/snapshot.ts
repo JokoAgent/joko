@@ -27,11 +27,20 @@ function nativePath(value: unknown): value is string { return typeof value === "
 export async function deserializeImportSnapshotAsync(text: string, assertOwner: () => void): Promise<ImportSnapshot> {
   assertOwner(); if (Buffer.byteLength(text) > 2 * MAX_SNAPSHOT_BYTES) fail();
   let value: unknown; try { value = await decodeEnvironment<unknown>(text, assertOwner); } catch { assertOwner(); fail(); }
-  if (!record(value) || !fields(value, ["version", "source", "items", "fingerprint"], ["avatarImageBase64", "publicationRedactions", "nativePackage"])
+  if (!record(value) || !fields(value, ["version", "source", "items", "fingerprint"], ["avatarImageBase64", "publicationRedactions", "nativePackage", "grokBotReview"])
     || value.version !== 1 || !Array.isArray(value.items) || typeof value.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.fingerprint)
-    || !record(value.source) || !fields(value.source, ["kind", "agentId", "name", "root", "workspace", "configFile"])
-    || !["hermes", "openclaw", "package"].includes(String(value.source.kind)) || typeof value.source.agentId !== "string" || typeof value.source.name !== "string"
+    || !record(value.source) || !fields(value.source, ["kind", "agentId", "name", "root", "workspace", "configFile"], ["grokBot"])
+    || !["hermes", "openclaw", "grok-bot", "package"].includes(String(value.source.kind)) || typeof value.source.agentId !== "string" || typeof value.source.name !== "string"
     || !nativePath(value.source.root) || !nativePath(value.source.workspace) || !nativePath(value.source.configFile)) fail();
+  if (value.source.grokBot !== undefined) {
+    if (value.source.kind !== "grok-bot" || !record(value.source.grokBot)
+      || !fields(value.source.grokBot, ["origin", "botIndex", "botKey"], ["filePath", "inlineText"])
+      || (value.source.grokBot.origin !== "file" && value.source.grokBot.origin !== "text")
+      || !Number.isSafeInteger(value.source.grokBot.botIndex) || Number(value.source.grokBot.botIndex) < 0
+      || typeof value.source.grokBot.botKey !== "string"
+      || (value.source.grokBot.filePath !== undefined && !nativePath(value.source.grokBot.filePath))
+      || (value.source.grokBot.inlineText !== undefined && typeof value.source.grokBot.inlineText !== "string")) fail();
+  }
   const budget = createImportBudget(MAX_SNAPSHOT_BYTES, assertOwner);
   if (value.nativePackage !== undefined) {
     validateNativePartnerPackage(value.nativePackage);

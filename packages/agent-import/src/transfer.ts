@@ -81,6 +81,9 @@ export function importSubmissionFingerprint(value: AgentImportSelection): string
 
 export function validateImportSelection(value: AgentImportSelection, snapshot: ImportSnapshot): ImportItem[] {
   validateSelectionShape(value);
+  if (snapshot.source.kind === 'grok-bot' && (value.takeover || value.takeoverBots)) {
+    throw new AgentImportError('INVALID_SELECTION');
+  }
   const selected = new Set(value.entryIds);
   let ranges: ReadonlyArray<readonly [number, number]> | undefined;
   if (value.entryRanges !== undefined) {

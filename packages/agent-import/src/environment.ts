@@ -21,10 +21,10 @@ export interface ImportedEnvironment {
   packageOwner?: { revision: string; profileVersion: number; profileFingerprint: string };
   profileUpdate?: { fromRevision: string; expectedFingerprint: string };
   contentRedactions: Record<string, string>;
-  sourceAutomations: Array<{ entryId: string; kind: "hermes" | "openclaw"; original: Record<string, unknown> }>;
+  sourceAutomations: Array<{ entryId: string; kind: "hermes" | "openclaw" | "grok-bot"; original: Record<string, unknown> }>;
   pendingImport?: { selection: AgentImportSelection; snapshotJson: string; creationJson: string };
   automations: Record<string, {
-    kind: "hermes" | "openclaw"; original: Record<string, unknown>; sourceRoot: string; sourceWorkspace: string; sourceId: string;
+    kind: "hermes" | "openclaw" | "grok-bot"; original: Record<string, unknown>; sourceRoot: string; sourceWorkspace: string; sourceId: string;
     handover: "pending" | "ready";
     issues: string[]; deliveries: ImportedDelivery[]; completed: number;
     lastRun?: string;
@@ -96,7 +96,7 @@ function stringMap(value: unknown): boolean { return record(value) && Object.val
 export function validateImportedEnvironment(value: unknown): asserts value is ImportedEnvironment {
   const fields = ["version", "source", "env", "mcp", "credentials", "files", "fileExecutables", "memoryFiles", "skillFiles", "documents", "appliedDocuments", "profileProjection", "contentRedactions", "sourceAutomations", "automations"];
   if (!record(value) || fields.some(key => !Object.hasOwn(value, key)) || Object.keys(value).some(key => !fields.includes(key) && !["pendingImport", "targetOwner", "packageOwner", "profileUpdate"].includes(key))
-    || value.version !== 1 || !record(value.source) || !["hermes", "openclaw", "package"].includes(String(value.source.kind))
+    || value.version !== 1 || !record(value.source) || !["hermes", "openclaw", "grok-bot", "package"].includes(String(value.source.kind))
     || ["agentId", "name", "root", "workspace", "configFile"].some(key => typeof (value.source as Record<string, unknown>)[key] !== "string")
     || !stringMap(value.env) || !stringMap(value.files) || !stringMap(value.memoryFiles) || !stringMap(value.documents) || !stringMap(value.contentRedactions)
     || !Array.isArray(value.appliedDocuments) || value.appliedDocuments.some(id => typeof id !== "string")

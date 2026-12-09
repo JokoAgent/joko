@@ -28,7 +28,7 @@ export async function takeOverImportedBot(input: {
 }): Promise<string | undefined> {
   const { source, item, readers, target, assertOwner } = input;
   const bot = item.bot;
-  if (!bot || source.kind === "package") return "IMPORT_IM_BOT_OWNER_MISSING";
+  if (!bot || source.kind === "package" || source.kind === "grok-bot") return "IMPORT_IM_BOT_OWNER_MISSING";
   let progress = input.progress;
   if (progress?.phase === "connected") return undefined;
   const save = async (next: ImportedBotProgress | undefined) => {

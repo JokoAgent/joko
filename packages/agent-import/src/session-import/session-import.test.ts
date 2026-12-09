@@ -1,0 +1,239 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  IMPORT_SOURCE_IDS,
+  SOURCE_ADAPTERS,
+  buildSessionHandoffContext,
+  collectParsedSessionMessages,
+  defaultClassifyEnv,
+  mergeScannedSessions,
+  readLines,
+  readZstdFrames,
+  repairImportedSessionTitle,
+  scanImportableSessions,
+  withSqliteSnapshot,
+} from './index.js';
+
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined);
+  }
+});
+
+async function makeTempDir(prefix = 'joko-session-import-'): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe('session-import 21-harness catalog, safety limits, and deduplication', () => {
+  it('registers all 21 supported external coding agent harnesses in canonical order', () => {
+    expect(IMPORT_SOURCE_IDS).toHaveLength(21);
+    expect(SOURCE_ADAPTERS.map((a) => a.id)).toEqual([...IMPORT_SOURCE_IDS]);
+  });
+
+  it('bounds long JSONL lines in readLinesBounded and streams concatenated Zstandard frames in readZstdFrames', async () => {
+    const dir = await makeTempDir();
+    const jsonlPath = join(dir, 'sample.jsonl');
+    await writeFile(jsonlPath, '{"id":1}\n{"id":2,"blob":"' + 'x'.repeat(2048) + '"}\n{"id":3}\n', 'utf8');
+
+    const lines: string[] = [];
+    for await (const line of readLines(jsonlPath, { maxLineBytes: 512 })) {
+      lines.push(line);
+    }
+    expect(lines).toEqual(['{"id":1}', '{"id":3}']);
+
+    // Multi-frame zstd stream (2 concatenated zstd frames)
+    const frame1 = zstdCompressSync(Buffer.from('{"type":"turn","n":1}\n', 'utf8'));
+    const frame2 = zstdCompressSync(Buffer.from('{"type":"turn","n":2}\n', 'utf8'));
+    const zstPath = join(dir, 'multi.jsonl.zst');
+    await writeFile(zstPath, Buffer.concat([frame1, frame2]));
+
+    const chunks: Buffer[] = [];
+    for await (const chunk of readZstdFrames(zstPath)) {
+      chunks.push(Buffer.from(chunk));
+    }
+    const decoded = Buffer.concat(chunks).toString('utf8');
+    expect(decoded).toBe('{"type":"turn","n":1}\n{"type":"turn","n":2}\n');
+  });
+
+  it('opens external SQLite databases strictly via read-only ephemeral snapshots without mutating source files', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = await makeTempDir();
+    const dbPath = join(dir, 'external.sqlite');
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE items (id TEXT PRIMARY KEY, title TEXT); INSERT INTO items VALUES ('1', 'Hello');");
+    db.close();
+
+    const result = await withSqliteSnapshot(dbPath, (roDb) => {
+      const rows = roDb.prepare('SELECT id, title FROM items').all() as Array<{ id: string; title: string }>;
+      expect(() => roDb.exec('DELETE FROM items')).toThrow();
+      return rows;
+    });
+    expect(result).toEqual([{ id: '1', title: 'Hello' }]);
+  });
+
+  it('deduplicates wrapper sessions (T3/Orca/Paseo) against underlying native keys and upgrades generic native titles', () => {
+    const env = defaultClassifyEnv({
+      homeDir: '/Users/dev',
+      appDataDir: '/Users/dev/Library/Application Support',
+      jokoPaths: { dataDirectories: ['/Users/dev/.joko'] },
+      platform: 'darwin',
+    });
+    env.exists = (p) => p === '/Users/dev/projects/app';
+
+    const merged = mergeScannedSessions({
+      classifyEnv: env,
+      importedKeys: new Set(['codex:already-imported']),
+      nativeDeletedKeys: new Set(['pi:deleted-in-joko']),
+      rawSessions: [
+        {
+          source: 'claude',
+          sourceSessionId: 'uuid-1',
+          title: 'Claude Code',
+          cwd: '/Users/dev/projects/app',
+          createdAt: 100,
+          updatedAt: 200,
+          archived: false,
+          sizeBytes: 1200,
+          locator: '/tmp/claude-1.jsonl',
+        },
+        {
+          source: 't3',
+          sourceSessionId: 't3-thread-1',
+          title: 'Implement OAuth PKCE flow',
+          cwd: '/Users/dev/projects/app',
+          createdAt: 100,
+          updatedAt: 210,
+          archived: false,
+          sizeBytes: 800,
+          locator: '/tmp/t3.sqlite',
+          underlyingNativeKey: 'claude:uuid-1',
+        },
+        {
+          source: 'orca',
+          sourceSessionId: 'orca-wrapped-imported',
+          title: 'Wrapped imported codex',
+          cwd: '/Users/dev/projects/app',
+          createdAt: 100,
+          updatedAt: 150,
+          archived: false,
+          sizeBytes: 500,
+          locator: '/tmp/orca.db',
+          underlyingNativeKey: 'codex:already-imported',
+        },
+        {
+          source: 'paseo',
+          sourceSessionId: 'paseo-deleted',
+          title: 'Deleted Pi wrapper',
+          cwd: '/Users/dev/projects/app',
+          createdAt: 100,
+          updatedAt: 150,
+          archived: false,
+          sizeBytes: 400,
+          locator: '/tmp/paseo.json',
+          underlyingNativeKey: 'pi:deleted-in-joko',
+        },
+        {
+          source: 'claude',
+          sourceSessionId: 'joko-internal',
+          title: 'Joko owned',
+          cwd: '/Users/dev/.joko/workspaces/w1',
+          createdAt: 100,
+          updatedAt: 180,
+          archived: false,
+          sizeBytes: 300,
+          locator: '/tmp/joko.jsonl',
+        },
+      ],
+    });
+
+    const visible = merged.candidates.filter((c) => c.hidden === null);
+    expect(visible).toHaveLength(1);
+    expect(visible[0]?.key).toBe('claude:uuid-1');
+    // Generic "Claude Code" title upgraded from T3 wrapper!
+    expect(visible[0]?.title).toBe('Implement OAuth PKCE flow');
+    expect(merged.hiddenCounts.imported).toBe(1);
+    expect(merged.hiddenCounts.joko).toBe(2);
+  });
+
+  it('scans and parses Claude Code JSONL transcripts while skipping Joko-injected sessions, repairs poisoned titles, and builds bounded handoff context', async () => {
+    const home = await makeTempDir();
+    const projectDir = join(home, 'workspace-alpha');
+    await mkdir(projectDir, { recursive: true });
+    const claudeSlugDir = join(home, '.claude', 'projects', 'workspace-alpha');
+    await mkdir(claudeSlugDir, { recursive: true });
+
+    const externalSessionPath = join(claudeSlugDir, '11111111-2222-4333-8444-555555555555.jsonl');
+    await writeFile(
+      externalSessionPath,
+      [
+        JSON.stringify({
+          type: 'user',
+          sessionId: '11111111-2222-4333-8444-555555555555',
+          cwd: projectDir,
+          timestamp: '2026-05-01T10:00:00.000Z',
+          message: { role: 'user', content: 'Refactor token refresh retry logic' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          sessionId: '11111111-2222-4333-8444-555555555555',
+          cwd: projectDir,
+          timestamp: '2026-05-01T10:00:05.000Z',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'Updated exponential backoff with jitter.' }] },
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const jokoInjectedPath = join(claudeSlugDir, '22222222-3333-4444-8555-666666666666.jsonl');
+    await writeFile(
+      jokoInjectedPath,
+      JSON.stringify({
+        type: 'user',
+        sessionId: '22222222-3333-4444-8555-666666666666',
+        cwd: projectDir,
+        timestamp: '2026-05-01T11:00:00.000Z',
+        message: { role: 'user', content: '<joko-skills>internal</joko-skills>\nRun task' },
+      }) + '\n',
+      'utf8',
+    );
+
+    const scan = await scanImportableSessions({
+      homeDir: home,
+      env: { HOME: home, USERPROFILE: home },
+      classifyEnv: {
+        ...defaultClassifyEnv({ homeDir: home }),
+        tempRoots: [],
+      },
+      force: true,
+    });
+
+    const claudeCandidates = scan.candidates.filter((c) => c.source === 'claude' && c.hidden === null);
+    expect(claudeCandidates).toHaveLength(1);
+    expect(claudeCandidates[0]?.title).toContain('Refactor token refresh retry logic');
+    expect(scan.hiddenCounts.joko).toBeGreaterThanOrEqual(1);
+
+    const record = scan.byKey.get(claudeCandidates[0]!.key)!;
+    const messages = await collectParsedSessionMessages(record.session);
+    expect(messages.map((m) => m.role)).toEqual(['user', 'assistant']);
+
+    const repaired = repairImportedSessionTitle('<system-reminder>ignore</system-reminder>', messages);
+    expect(repaired).toBe('Refactor token refresh retry logic');
+
+    const handoff = buildSessionHandoffContext(messages, {
+      sourceLabel: 'Claude Code',
+      title: repaired,
+      cwd: projectDir,
+      maxChars: 4000,
+    });
+    expect(handoff).toContain('[Session handoff · internal context]');
+    expect(handoff).toContain('Refactor token refresh retry logic');
+    expect(handoff).toContain('Updated exponential backoff with jitter.');
+  });
+});

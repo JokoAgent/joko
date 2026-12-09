@@ -7,6 +7,7 @@ import yaml from 'js-yaml';
 import { parse as parseEnv } from 'dotenv';
 import { createImportBudget, fingerprint, inside, optionalText, readImportFile, readImportTree, snapshotFingerprintAsync, type ImportReadBudget } from './files.js';
 import { discoverImportSkills } from './skills.js';
+import { discoverGrokBotSources, inspectGrokBotSource } from './grok-bot.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
 import { sniffImportedMediaMime } from './media.js';
@@ -121,6 +122,7 @@ export async function discoverImportSources(deps: SourceReaderDeps, reader = cre
         workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) });
     }
   }
+  results.push(...await discoverGrokBotSources(deps.home, createImportBudget(undefined, deps.assertOwner)));
   deps.assertOwner(); return results;
 }
 
@@ -207,7 +209,7 @@ function resolvedBotToken(value: unknown, env: Record<string, string>): string {
 async function nativeBots(source: ImportSource, values: Record<string, unknown>, env: Record<string, string>,
   deps: SourceReaderDeps, budget: ImportReadBudget, readText = optionalText): Promise<NativeBot[]> {
   const bots: NativeBot[] = [];
-  if (source.kind === "package") return bots;
+  if (source.kind === "package" || source.kind === "grok-bot") return bots;
   if (source.kind === "openclaw" && object(values.gateway).mode === "remote") return bots;
   for (const channel of ["telegram", "discord"] as const) {
     const variable = channel.toUpperCase();
@@ -432,6 +434,7 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
   };
   const readConfig = (root: string, file: string) => config(root, file, budget, [], readText, configs);
   const readRedactions = async (source: ImportSource): Promise<Record<string, string>> => {
+    if (source.kind === 'grok-bot') return {};
     const values = await readConfig(path.dirname(source.configFile), source.configFile);
     const items: ImportItem[] = [];
     // Skill credential settings live in config; no manifest/resource read is
@@ -452,6 +455,9 @@ export function createImportSourceReader(deps: SourceReaderDeps, budget = create
 /** Snapshot immutable bytes once, then give the client only a safe selection projection. */
 export async function inspectImportSource(source: ImportSource, deps: SourceReaderDeps, budget = createImportBudget(undefined, deps.assertOwner)): Promise<ImportSnapshot> {
   deps.assertOwner();
+  if (source.kind === 'grok-bot') {
+    return inspectGrokBotSource(source, { env: deps.env, budget, assertOwner: deps.assertOwner, parseRoutineInput: deps.parseRoutineInput });
+  }
   const values = await config(path.dirname(source.configFile), source.configFile, budget);
   const items: ImportItem[] = [];
   const workspace = source.workspace;

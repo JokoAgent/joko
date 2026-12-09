@@ -9,8 +9,14 @@ export const MAX_ITEM_BYTES = 128 * 1024 * 1024;
 export const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
 export const MAX_DISCOVERY_METADATA_BYTES = 4 * 1024 * 1024;
 
+export interface ImportReadBudget {
+  reserve(size: number): void;
+  reserveFile(size: number): void;
+  release?(size: number): void;
+}
+
 /** One shared budget is charged before every snapshot allocation. */
-export function createImportBudget(limit = MAX_SNAPSHOT_BYTES, assertOwner: () => void = () => {}) {
+export function createImportBudget(limit = MAX_SNAPSHOT_BYTES, assertOwner: () => void = () => {}): ImportReadBudget {
   if (!Number.isSafeInteger(limit) || limit < 0) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE");
   let remaining = limit;
   const reserve = (size: number): void => {
@@ -18,9 +24,25 @@ export function createImportBudget(limit = MAX_SNAPSHOT_BYTES, assertOwner: () =
     if (!Number.isSafeInteger(size) || size < 0 || size > remaining) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE");
     remaining -= size;
   };
-  return { reserve, reserveFile(size: number) { reserve(size + 256); } };
+  const release = (size: number): void => {
+    assertOwner();
+    if (!Number.isSafeInteger(size) || size < 0 || remaining + size > limit) throw new Error("Invalid import budget release");
+    remaining += size;
+  };
+  return { reserve, release, reserveFile(size: number) { reserve(size + 256); } };
 }
-export type ImportReadBudget = ReturnType<typeof createImportBudget>;
+
+export async function captureImportReads<T>(budget: ImportReadBudget | undefined, read: (scoped?: ImportReadBudget) => Promise<T>): Promise<T> {
+  if (!budget) return read();
+  let charged = 0;
+  const scoped: ImportReadBudget = {
+    reserve(size) { budget.reserve(size); charged += size; },
+    reserveFile(size) { scoped.reserve(size + 256); },
+    release(size) { budget.release?.(size); charged -= size; },
+  };
+  try { return await read(scoped); }
+  catch (error) { budget.release?.(charged); throw error; }
+}
 
 export function fingerprint(value: unknown): string { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); }
 /** Hash file bytes directly, with bounded metadata work between ownership checks. */
@@ -43,7 +65,7 @@ export function inside(root: string, candidate: string): boolean {
 
 /** Resolve native declarations on the host; callers never supply renderer paths. */
 export async function readImportFile(root: string, file: string, budget?: ImportReadBudget,
-  sharedDocumentRoots: readonly string[] = []): Promise<ImportFile> {
+  sharedDocumentRoots: readonly string[] = [], maxBytes = MAX_FILE_BYTES): Promise<ImportFile> {
   const realRoot = await fs.realpath(root); const realFile = await fs.realpath(file);
   if (!inside(realRoot, realFile)) {
     if (!sharedDocumentRoots.some(directory => inside(directory, realFile)) || !inside(path.resolve(root), path.resolve(file))
@@ -56,7 +78,7 @@ export async function readImportFile(root: string, file: string, budget?: Import
   try {
     const info = await handle.stat({ bigint: true });
     if (!info.isFile()) throw new AgentImportError("SOURCE_NOT_REGULAR_FILE");
-    if (info.size > MAX_FILE_BYTES) throw new AgentImportError("SOURCE_FILE_TOO_LARGE");
+    if (info.size > BigInt(maxBytes)) throw new AgentImportError("SOURCE_FILE_TOO_LARGE");
     const expectedSize = Number(info.size);
     budget?.reserveFile(expectedSize); budget?.reserve(Buffer.byteLength(path.relative(root, file)));
     const bytes = Buffer.alloc(expectedSize + 1); let size = 0;

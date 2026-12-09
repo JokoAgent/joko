@@ -1,5 +1,5 @@
 /** Native source identifiers are interoperability values, independent of a Backend. */
-export type AgentImportSourceKind = "hermes" | "openclaw" | "package";
+export type AgentImportSourceKind = "hermes" | "openclaw" | "grok-bot" | "package";
 export type AgentImportCategory = "personality" | "memory" | "skills" | "connections" | "automations" | "bots";
 
 /** Safe domain projections are mapped into generated contracts at the service boundary. */
@@ -58,6 +58,59 @@ export interface AgentImportResult {
   readonly savedEntryIds: readonly string[];
 }
 
+export interface GrokBotReviewMemory {
+  readonly entryId: string;
+  readonly content: string;
+  readonly role: "reference" | "user";
+  readonly topic?: string;
+  readonly dependsOnGrokBot?: boolean;
+}
+
+export interface GrokBotReviewRoutine {
+  readonly entryId: string;
+  readonly name: string;
+  readonly instruction: string;
+  readonly trigger: string;
+  readonly scheduleSummary?: string;
+  readonly timezone?: string;
+  readonly active?: boolean;
+  readonly contextNotes?: string;
+  readonly dependencies?: readonly string[];
+  readonly delivery?: string;
+}
+
+export interface GrokBotReviewApp {
+  readonly name: string;
+  readonly entryId?: string;
+  readonly url?: string;
+  readonly reviewAddress?: string;
+  readonly notes?: string;
+}
+
+export interface GrokBotReviewDraft {
+  readonly botName: string;
+  readonly exportedAt?: string;
+  readonly memories: readonly GrokBotReviewMemory[];
+  readonly routines: readonly GrokBotReviewRoutine[];
+  readonly apps: readonly GrokBotReviewApp[];
+  readonly workspaceFiles: readonly string[];
+}
+
+export interface GrokBotSourceRef {
+  readonly origin: "file" | "text";
+  readonly filePath?: string;
+  readonly inlineText?: string;
+  readonly botIndex: number;
+  readonly botKey: string;
+}
+
+export interface GrokBotImportGuide {
+  readonly installed: boolean;
+  readonly canOpenApp: boolean;
+  readonly webUrl: string;
+  readonly prompt: string;
+}
+
 /** Host-only paths and material. None of these shapes cross a public RPC boundary. */
 export interface ImportSource {
   kind: AgentImportSourceKind;
@@ -66,6 +119,7 @@ export interface ImportSource {
   root: string;
   workspace: string;
   configFile: string;
+  grokBot?: GrokBotSourceRef;
 }
 
 export interface ImportFile {
@@ -157,6 +211,7 @@ export interface ImportSnapshot {
   fingerprint: string;
   /** Private restart masks for values already embedded in selected source content. */
   publicationRedactions?: Record<string, string>;
+  grokBotReview?: GrokBotReviewDraft;
   nativePackage?: { packageId: string; packageVersion: string; packageHash: string; description: string; avatarPreset: "orbit" | "spark" | "leaf" | "wave"; locale?: string;
     opening: { welcome: string; capabilities: string[]; onboardingSkill?: string; starterOptions?: string[] } };
 }
