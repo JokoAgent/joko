@@ -33,11 +33,12 @@ export async function repairClaudeStoredTranscript(input: ClaudeTranscriptSource
   const path = await locateClaudeTranscript(input);
   if (path === undefined) return;
   const { bytes, identity } = await readTranscriptSnapshot(path);
-  const original = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  const repaired = repairClaudeTranscriptText(original);
-  if (repaired === original) return;
+  const decoded = decodeStoredTranscript(bytes);
+  const repaired = repairClaudeTranscriptText(decoded.text);
+  if (!decoded.truncatedInvalidUtf8Tail && repaired === decoded.text) return;
   if (Buffer.byteLength(repaired) > MAXIMUM_BYTES) throw invalidTranscript();
   const directory = dirname(path);
+  await ensureStoredTranscriptBackup(path, directory, bytes, identity, input.assertCurrent);
   const temporary = join(directory, `.${randomUUID()}.claude-resume.tmp`);
   input.assertCurrent();
   const handle = await open(temporary, "wx", 0o600);
@@ -54,6 +55,91 @@ export async function repairClaudeStoredTranscript(input: ClaudeTranscriptSource
     input.assertCurrent();
   } finally {
     await unlink(temporary).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+  }
+}
+
+function decodeStoredTranscript(bytes: Buffer): { readonly text: string; readonly truncatedInvalidUtf8Tail: boolean } {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  try {
+    return { text: decoder.decode(bytes), truncatedInvalidUtf8Tail: false };
+  } catch (decodeError) {
+    const lastNewline = bytes.lastIndexOf(0x0a);
+    if (lastNewline < 0 || lastNewline === bytes.byteLength - 1) throw decodeError;
+    return {
+      text: decoder.decode(bytes.subarray(0, lastNewline + 1)),
+      truncatedInvalidUtf8Tail: true
+    };
+  }
+}
+
+async function ensureStoredTranscriptBackup(
+  path: string,
+  directory: string,
+  bytes: Buffer,
+  identity: Stats,
+  assertCurrent: () => void
+): Promise<string> {
+  await assertDirectory(directory);
+  const key = createHash("sha256").update(bytes).digest("base64url").slice(0, 18);
+  let target = `${path}.bak.${key}`;
+  for (let slot = 0; slot < 64; slot += 1) {
+    const suffix = slot === 0 ? "" : `-${slot}`;
+    target = `${path}.bak.${key.slice(0, key.length - suffix.length)}${suffix}`;
+    const existing = await optionalStat(target);
+    if (existing === undefined) break;
+    if (await backupMatchesBytes(target, existing, bytes)) return target;
+    if (slot === 63) throw invalidTranscript();
+  }
+  const temporary = join(directory, `.${randomUUID()}.claude-backup.tmp`);
+  assertCurrent();
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.writeFile(bytes);
+      if (process.platform !== "win32") await handle.chmod(identity.mode & 0o777);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await assertDirectory(directory);
+    assertCurrent();
+    try {
+      await rename(temporary, target);
+    } catch (renameError) {
+      const existing = await optionalStat(target);
+      if (existing === undefined || !(await backupMatchesBytes(target, existing, bytes))) {
+        throw renameError;
+      }
+    }
+    return target;
+  } finally {
+    await unlink(temporary).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
+  }
+}
+
+async function backupMatchesBytes(path: string, observed: Stats, expected: Buffer): Promise<boolean> {
+  if (!observed.isFile() || observed.isSymbolicLink() || observed.nlink !== 1 || observed.size !== expected.byteLength) {
+    return false;
+  }
+  if (await realpath(path).catch(() => undefined) !== resolve(path)) return false;
+  const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const handle = await open(path, flags).catch(() => undefined);
+  if (handle === undefined) return false;
+  try {
+    const before = await handle.stat();
+    if (!sameFile(observed, before)) return false;
+    const actual = Buffer.allocUnsafe(before.size);
+    let offset = 0;
+    while (offset < actual.length) {
+      const { bytesRead } = await handle.read(actual, offset, actual.length - offset, offset);
+      if (bytesRead === 0) return false;
+      offset += bytesRead;
+    }
+    return sameFile(before, await handle.stat()) && actual.equals(expected);
+  } finally {
+    await handle.close().catch(() => undefined);
   }
 }
 

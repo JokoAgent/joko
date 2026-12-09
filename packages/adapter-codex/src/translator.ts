@@ -86,6 +86,7 @@ export interface TranslatorState {
   usage?: { readonly snapshot: UsageSnapshot; readonly threadId?: string; readonly turnId?: string };
   observedFastMode?: boolean | "ultrafast";
   readonly itemNames: Map<string, string>;
+  readonly itemInputs: Map<string, string>;
   readonly samplingItems: Map<string, string>;
   readonly terminalTurnIds: Set<string>;
 }
@@ -94,6 +95,7 @@ export function createTranslatorState(threadId?: string): TranslatorState {
   return {
     ...(threadId === undefined ? {} : { threadId }),
     itemNames: new Map(),
+    itemInputs: new Map(),
     samplingItems: new Map(),
     terminalTurnIds: new Set()
   };
@@ -519,6 +521,11 @@ export class CodexEventTranslator {
         return state.nativeReconnect && events.some(event => event.type === "tool_start")
           ? [...finishCodexReconnectForOutput(state, params), ...events] : events;
       }
+      case "item/updated": {
+        const events = this.#itemUpdated(params, state);
+        return state.nativeReconnect && events.some(event => event.type === "tool_start")
+          ? [...finishCodexReconnectForOutput(state, params), ...events] : events;
+      }
       case "item/completed": {
         const events = this.#itemCompleted(params, state);
         return state.nativeReconnect && events.some(event => event.type === "message_complete" && event.role === "assistant" || event.type === "tool_result")
@@ -581,6 +588,9 @@ export class CodexEventTranslator {
         state: "started"
       }];
     }
+    if (item.type === "sleep") {
+      return this.#sleepProgress(item, state);
+    }
     const tool = toolIdentity(item);
     if (tool === undefined) return [];
     rememberItemName(state.itemNames, item.id, tool.name);
@@ -590,6 +600,40 @@ export class CodexEventTranslator {
       name: tool.name,
       input: tool.input
     }];
+  }
+
+  #itemUpdated(params: JsonValue, state: TranslatorState): readonly EventPayload[] {
+    const item = itemFromNotification(params);
+    if (item.type === "sleep") {
+      return this.#sleepProgress(item, state);
+    }
+    return [];
+  }
+
+  #sleepProgress(item: NativeThreadItem, state: TranslatorState): readonly EventPayload[] {
+    const identity = toolIdentity(item)!;
+    if (!state.itemNames.has(item.id)) {
+      rememberItemName(state.itemNames, item.id, identity.name);
+      rememberItemName(state.itemInputs, item.id, identity.input);
+      return [{
+        type: "tool_start",
+        callId: item.id,
+        name: identity.name,
+        input: identity.input
+      }];
+    }
+    if (identity.input !== "Wait" && state.itemInputs.get(item.id) !== identity.input) {
+      rememberItemName(state.itemInputs, item.id, identity.input);
+      return [{
+        type: "tool_update",
+        callId: item.id,
+        name: identity.name,
+        output: "",
+        outputMode: "replace",
+        input: identity.input
+      }];
+    }
+    return [];
   }
 
   #itemCompleted(params: JsonValue, state: TranslatorState): readonly EventPayload[] {
@@ -642,6 +686,35 @@ export class CodexEventTranslator {
       }
       case "collabAgentToolCall":
         return [toolResult(item, state, safeText(String(item["status"] ?? "completed"), 256), item["status"] === "failed")];
+      case "sleep": {
+        const identity = toolIdentity(item)!;
+        const started = state.itemNames.has(item.id);
+        const previousInput = state.itemInputs.get(item.id);
+        state.itemInputs.delete(item.id);
+        if (!started) {
+          rememberItemName(state.itemNames, item.id, identity.name);
+          return [
+            {
+              type: "tool_start",
+              callId: item.id,
+              name: identity.name,
+              input: identity.input
+            },
+            toolResult(item, state, "Wait completed.", false)
+          ];
+        }
+        const update = identity.input !== "Wait" && identity.input !== previousInput
+          ? [{
+              type: "tool_update" as const,
+              callId: item.id,
+              name: identity.name,
+              output: "",
+              outputMode: "replace" as const,
+              input: identity.input
+            }]
+          : [];
+        return [...update, toolResult(item, state, "Wait completed.", false)];
+      }
       case "contextCompaction":
         return [{
           type: "compaction",
@@ -875,14 +948,24 @@ export function toolIdentity(item: NativeThreadItem): { readonly name: string; r
     }
     case "collabAgentToolCall":
       return { name: "collaboration", input: safeText(typeof item["prompt"] === "string" ? item["prompt"] : "Agent collaboration", 8_192) };
+    case "sleep":
+      return { name: "sleep", input: sleepDurationText(item) };
     default:
       return undefined;
   }
 }
 
+function sleepDurationText(item: NativeThreadItem): string {
+  const value = item["durationMs"] ?? item["duration_ms"];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? `${Math.trunc(value)} ms`
+    : "Wait";
+}
+
 function toolResult(item: NativeThreadItem, state: TranslatorState, output: string, isError: boolean): EventPayload {
   const name = state.itemNames.get(item.id) ?? toolIdentity(item)?.name ?? "tool";
   state.itemNames.delete(item.id);
+  state.itemInputs.delete(item.id);
   return {
     type: "tool_result",
     callId: item.id,

@@ -29,9 +29,12 @@ import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import {
   constants,
   chmodSync,
+  closeSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -871,11 +874,24 @@ function atomicWritePrivateJson(path, value) {
   const parent = dirname(path);
   if (!samePath(realpathSync(parent), parent)) throw new Error("managed run write parent path alias denied");
   const temporary = path + ".tmp-" + process.pid + "-" + randomUUID();
-  writeFileSync(temporary, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o600 });
-  chmodSync(temporary, 0o600);
+  let fd = null;
   try {
+    fd = openSync(temporary, "wx", 0o600);
+    writeFileSync(fd, JSON.stringify(value) + "\n", "utf8");
+    try {
+      fsyncSync(fd);
+    } catch (syncError) {
+      const code = syncError && syncError.code;
+      if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EROFS") throw syncError;
+    }
+    closeSync(fd);
+    fd = null;
+    chmodSync(temporary, 0o600);
     renameSync(temporary, path);
   } catch (error) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
     try { rmSync(temporary, { force: true }); } catch {}
     throw error;
   }

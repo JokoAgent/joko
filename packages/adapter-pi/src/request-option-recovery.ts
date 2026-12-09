@@ -19,11 +19,20 @@ import { isUnsupportedCacheOptionError } from "./joko-managed-cache-option-error
 type Model = { api?: string; provider?: string; id?: string; baseUrl?: string };
 type Context = { model?: Model; hasUI: boolean; ui: { input(title: string, placeholder: string): Promise<string | undefined> } };
 type RequestState = { model: Model; context: Context; epoch: number };
-type InstalledState = { originalFetch: typeof globalThis.fetch; requests: Map<string, RequestState>; epoch: number };
+type StrictTrial = { routeKey: string; fingerprint: string; epoch: number };
+type InstalledState = {
+  originalFetch: typeof globalThis.fetch;
+  requests: Map<string, RequestState>;
+  mixedStrictRoutes: Set<string>;
+  turnRecovered: boolean;
+  strictTrial?: StrictTrial;
+  epoch: number;
+};
 const INSTALLED = Symbol.for("joko.request-option-recovery.fetch.v1");
 const MARKER = "x-joko-cache-compatibility-request";
 const PREFIX = "joko:cache-compatibility/v1/";
 const MAX_ERROR_BYTES = 64 * 1024;
+const MAX_MIXED_STRICT_ROUTES = 128;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -38,6 +47,47 @@ function route(model: Model) {
     return { providerId: model.provider, wireModelId: model.id,
       routeKey: createHash("sha256").update(JSON.stringify(["pi-cache-v1", model.api, url.href])).digest("hex") };
   } catch { return undefined; }
+}
+
+function mixedStrictIdentity(receipt: NonNullable<ReturnType<typeof route>>, headers: Headers): string {
+  const auth = createHash("sha256").update(JSON.stringify([
+    headers.get("authorization") ?? "",
+    headers.get("api-key") ?? "",
+    headers.get("x-api-key") ?? ""
+  ])).digest("hex");
+  return JSON.stringify([receipt.providerId, receipt.wireModelId, receipt.routeKey, auth]);
+}
+
+function payloadFingerprint(payload: Record<string, unknown>): string {
+  return createHash("sha256").update(JSON.stringify(payload, (_key, value) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, (value as Record<string, unknown>)[key]]))
+      : value)).digest("hex");
+}
+
+function hasMixedStrictTools(payload: Record<string, unknown>): boolean {
+  return Array.isArray(payload.tools)
+    && payload.tools.some(tool => isRecord(tool) && tool.type === "function" && isRecord(tool.function) && tool.function.strict === true)
+    && payload.tools.some(tool => isRecord(tool) && tool.type === "function" && (!isRecord(tool.function) || tool.function.strict !== true));
+}
+
+function isMixedStrictToolError(message: string): boolean {
+  if (typeof message !== "string" || message.length === 0 || message.length > MAX_ERROR_BYTES) return false;
+  const status = /^\s*(\d{3})\s*:/.exec(message)
+    ?? /^\s*[^\r\n{]*?\bAPI error\s*\(?(\d{3})\)?\s*:/i.exec(message);
+  if (status && status[1] !== "400") return false;
+  const jsonStart = message.indexOf("{");
+  if (jsonStart >= 0) {
+    try {
+      const data: unknown = JSON.parse(message.slice(jsonStart));
+      if (!isRecord(data)) return false;
+      const error = isRecord(data.error) ? data.error : data;
+      return (error.param == null || error.param === "" || error.param === "tools")
+        && (error.type === undefined || error.type === "invalid_request_error")
+        && error.message === "Cannot use strict tool with non-strict tool in the same request";
+    } catch { return false; }
+  }
+  return /^\s*(?:\d{3}\s*:\s*)?Cannot use strict tool with non-strict tool in the same request\s*$/.test(message);
 }
 
 function exactRequest(request: Request, model: Model): boolean {
@@ -65,13 +115,77 @@ async function privateRequest(context: Context, value: Record<string, unknown>):
   } catch { return {}; }
 }
 
-function withPayload(request: Request, payload: Record<string, unknown>): Request {
+function withAdjustedPayload(
+  request: Request,
+  payload: Record<string, unknown>,
+  options: { readonly stripCache: boolean; readonly stripStrict: boolean }
+): Request {
   const headers = new Headers(request.headers);
   headers.delete("content-length");
-  const next = { ...payload };
-  delete next.prompt_cache_key;
-  delete next.prompt_cache_retention;
+  const next: Record<string, unknown> = { ...payload };
+  if (options.stripCache) {
+    delete next.prompt_cache_key;
+    delete next.prompt_cache_retention;
+  }
+  if (options.stripStrict && hasMixedStrictTools(next)) {
+    next.tools = (next.tools as unknown[]).map(tool => {
+      if (!isRecord(tool) || tool.type !== "function" || !isRecord(tool.function) || !Object.hasOwn(tool.function, "strict")) return tool;
+      const { strict: _strict, ...definition } = tool.function;
+      return { ...tool, function: definition };
+    });
+  }
   return new Request(request, { headers, body: JSON.stringify(next) });
+}
+
+function observeConfirmedResponse(
+  response: Response,
+  signal: AbortSignal,
+  onConfirmed: () => void
+): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  const isEventStream = (response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream");
+  const decoder = isEventStream ? new TextDecoder() : undefined;
+  let sseTail = "";
+  let sawBytes = false;
+  let sawSseError = false;
+  const inspectSse = (text: string) => {
+    const frames = text.split(/\r?\n\r?\n/);
+    sseTail = frames.pop() ?? "";
+    for (const frame of frames) {
+      for (const line of frame.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) continue;
+        const raw = line.slice(5).trim();
+        if (!raw || raw === "[DONE]") continue;
+        try {
+          const parsed: unknown = JSON.parse(raw);
+          if (isRecord(parsed) && parsed.error != null) sawSseError = true;
+        } catch {}
+      }
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const part = await reader.read();
+      if (part.done) {
+        if (decoder) inspectSse(sseTail + decoder.decode() + "\n\n");
+        if (sawBytes && !signal.aborted && !sawSseError) onConfirmed();
+        controller.close();
+        return;
+      }
+      if (part.value.byteLength > 0) sawBytes = true;
+      if (decoder) inspectSse(sseTail + decoder.decode(part.value, { stream: true }));
+      controller.enqueue(part.value);
+    },
+    async cancel(reason) {
+      await reader.cancel(reason);
+    }
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers
+  });
 }
 
 async function errorText(response: Response, signal: AbortSignal): Promise<string | undefined> {
@@ -100,16 +214,47 @@ export default function install(pi: { on(event: string, handler: (...args: any[]
   if (typeof globalThis.fetch !== "function"
     || process.env.JOKO_PI_REQUEST_OPTION_RECOVERY !== "1") return;
   const existing = global[INSTALLED];
-  const installed = existing ?? { originalFetch: globalThis.fetch.bind(globalThis), requests: new Map<string, RequestState>(), epoch: 0 };
+  const installed: InstalledState = existing ?? {
+    originalFetch: globalThis.fetch.bind(globalThis),
+    requests: new Map<string, RequestState>(),
+    mixedStrictRoutes: new Set<string>(),
+    turnRecovered: false,
+    epoch: 0
+  };
   global[INSTALLED] = installed;
   const { originalFetch, requests } = installed;
+  const rememberMixedStrictRoute = (routeKey: string) => {
+    if (installed.mixedStrictRoutes.size >= MAX_MIXED_STRICT_ROUTES && !installed.mixedStrictRoutes.has(routeKey)) {
+      installed.mixedStrictRoutes.delete(installed.mixedStrictRoutes.values().next().value!);
+    }
+    installed.mixedStrictRoutes.add(routeKey);
+  };
   // Native model/configuration reloads initialize a fresh extension runner.
   // Rebind its handlers while retaining the one installed transport wrapper.
   installed.epoch++;
+  installed.turnRecovered = false;
+  installed.strictTrial = undefined;
   requests.clear();
   for (const event of ["model_select", "session_switch", "before_agent_start"]) {
-    pi.on(event, () => { installed.epoch++; requests.clear(); });
+    pi.on(event, () => {
+      installed.epoch++;
+      installed.turnRecovered = false;
+      installed.strictTrial = undefined;
+      requests.clear();
+    });
   }
+  pi.on("agent_end", () => {
+    installed.turnRecovered = false;
+    installed.strictTrial = undefined;
+  });
+  pi.on("message_end", (event: { message?: unknown }) => {
+    const trial = installed.strictTrial;
+    if (!trial || trial.epoch !== installed.epoch || !isRecord(event?.message)) return;
+    if (event.message.role === "assistant" && (event.message.stopReason === "stop" || event.message.stopReason === "toolUse")) {
+      rememberMixedStrictRoute(trial.routeKey);
+      installed.strictTrial = undefined;
+    }
+  });
   pi.on("before_provider_headers", (event: { headers: Record<string, string | null> }, context: Context) => {
     if (!context.model || !route(context.model)) return;
     const token = randomUUID();
@@ -142,24 +287,70 @@ export default function install(pi: { on(event: string, handler: (...args: any[]
     const receipt = route(state.model);
     if (!receipt) return fetchRequest(request);
     const hasCacheOptions = Object.hasOwn(payload, "prompt_cache_key") || Object.hasOwn(payload, "prompt_cache_retention");
+    const hasMixedStrict = hasMixedStrictTools(payload);
+    const strictRouteKey = mixedStrictIdentity(receipt, request.headers);
+    const fingerprint = hasMixedStrict ? payloadFingerprint(payload) : "";
+    const activeStrictTrial = hasMixedStrict
+      && installed.strictTrial?.epoch === state.epoch
+      && installed.strictTrial.routeKey === strictRouteKey
+      && installed.strictTrial.fingerprint === fingerprint;
+    const strictApplied = hasMixedStrict && (installed.mixedStrictRoutes.has(strictRouteKey) || activeStrictTrial);
     const prepared = await privateRequest(state.context, { action: "prepare", route: receipt, hasCacheOptions });
     signal.throwIfAborted();
     if (state.epoch !== installed.epoch || prepared.current !== true) throw new DOMException("Provider request ownership changed", "AbortError");
-    const first = await fetchRequest(prepared.applied === true ? withPayload(request, payload) : request);
+    const stripCache = prepared.applied === true;
+    const initialRequest = stripCache || strictApplied
+      ? withAdjustedPayload(request, payload, { stripCache, stripStrict: strictApplied })
+      : request;
+    const first = await fetchRequest(initialRequest);
+    if (activeStrictTrial && first.ok) {
+      return observeConfirmedResponse(first, signal, () => {
+        if (state.epoch === installed.epoch) {
+          rememberMixedStrictRoute(strictRouteKey);
+          if (installed.strictTrial?.routeKey === strictRouteKey) installed.strictTrial = undefined;
+        }
+      });
+    }
+    const canRecoverCache = !stripCache && hasCacheOptions && typeof prepared.lease === "string";
+    const canRecoverStrict = !strictApplied && hasMixedStrict;
     // A rule already applied to this wire request never authorizes another replay.
-    if (first.status !== 400 || prepared.applied === true || !hasCacheOptions || typeof prepared.lease !== "string") return first;
+    if (first.status !== 400 || installed.turnRecovered || (!canRecoverCache && !canRecoverStrict)) return first;
     signal.throwIfAborted();
     let text: string | undefined;
     try { text = await errorText(first, signal); } catch {
       signal.throwIfAborted(); return first;
     }
-    if (text === undefined || !isUnsupportedCacheOptionError(text)) return first;
+    if (text === undefined) return first;
+    if (canRecoverStrict && isMixedStrictToolError(text)) {
+      const stillCurrent = await privateRequest(state.context, { action: "prepare", route: receipt, hasCacheOptions: false });
+      signal.throwIfAborted();
+      if (state.epoch !== installed.epoch || stillCurrent.current !== true) return first;
+      installed.turnRecovered = true;
+      installed.strictTrial = { routeKey: strictRouteKey, fingerprint, epoch: state.epoch };
+      void first.body?.cancel().catch(() => undefined);
+      const retried = await fetchRequest(withAdjustedPayload(request, payload, {
+        stripCache: stripCache || stillCurrent.applied === true,
+        stripStrict: true
+      }));
+      if (!retried.ok) {
+        if (installed.strictTrial?.routeKey === strictRouteKey) installed.strictTrial = undefined;
+        return retried;
+      }
+      return observeConfirmedResponse(retried, signal, () => {
+        if (state.epoch === installed.epoch) {
+          rememberMixedStrictRoute(strictRouteKey);
+          if (installed.strictTrial?.routeKey === strictRouteKey) installed.strictTrial = undefined;
+        }
+      });
+    }
+    if (!canRecoverCache || !isUnsupportedCacheOptionError(text)) return first;
     const learned = await privateRequest(state.context, { action: "learn", lease: prepared.lease });
     signal.throwIfAborted();
     if (state.epoch !== installed.epoch || learned.replay !== true || learned.applied !== true) return first;
+    installed.turnRecovered = true;
     void first.body?.cancel().catch(() => undefined);
     // Reuse the exact accepted HTTP body and signal. No second native user turn.
-    return fetchRequest(withPayload(request, payload));
+    return fetchRequest(withAdjustedPayload(request, payload, { stripCache: true, stripStrict: strictApplied }));
   };
 }
 `;

@@ -260,4 +260,88 @@ describe("native Query accounting", () => {
     expect(query.observeResult({ modelUsage: {}, usage: { input_tokens: 10, output_tokens: 5 }, total_cost_usd: 2 }))
       .toMatchObject({ totalTokens: 15, cost: 0, nativeAccounting: { tokensComplete: false, costComplete: false } });
   });
+
+  it.each([
+    { label: "omits ephemeral_1h_input_tokens", deltaCache: { ephemeral_5m_input_tokens: 50 } },
+    { label: "zeros ephemeral_1h_input_tokens and ephemeral_5m_input_tokens", deltaCache: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 } },
+    { label: "sends an empty cache_creation object", deltaCache: {} }
+  ])("preserves ephemeral_1h_input_tokens across SSE message_delta when delta $label", ({ deltaCache }) => {
+    const query = new NativeQueryUsage(true);
+    const context = { fastMode: false, requestedAt: () => 100 };
+    query.observeStream({
+      event: {
+        type: "message_start",
+        message: {
+          id: "req-1h",
+          model: "root",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 0,
+            cache_read_input_tokens: 100,
+            cache_creation_input_tokens: 250,
+            cache_creation: {
+              ephemeral_1h_input_tokens: 200,
+              ephemeral_5m_input_tokens: 50
+            }
+          }
+        }
+      }
+    }, context);
+    query.observeStream({
+      event: {
+        type: "message_delta",
+        usage: {
+          output_tokens: 12,
+          cache_creation: deltaCache
+        }
+      }
+    }, context);
+    query.observeStream({ event: { type: "message_stop" } }, context);
+    const result = query.observeResult({
+      modelUsage: {
+        root: { ...model(10, 12, 0), cacheReadInputTokens: 100, cacheCreationInputTokens: 250 }
+      },
+      total_cost_usd: 0
+    })!;
+    expect(result.nativeAccounting?.requests).toEqual([
+      expect.objectContaining({
+        requestId: "req-1h",
+        cacheWriteTokens: 250,
+        cacheWrite1hTokens: 200
+      })
+    ]);
+  });
+
+  it("rejects malformed cache_creation subfields from reference pricing", () => {
+    const query = new NativeQueryUsage(true);
+    const context = { fastMode: false, requestedAt: () => 100 };
+    query.observeStream({
+      event: {
+        type: "message_start",
+        message: {
+          id: "req-bad-cache",
+          model: "root",
+          usage: {
+            input_tokens: 10,
+            output_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 10,
+            cache_creation: { ephemeral_1h_input_tokens: 10, ephemeral_5m_input_tokens: 0 }
+          }
+        }
+      }
+    }, context);
+    query.observeStream({
+      event: {
+        type: "message_delta",
+        usage: { output_tokens: 5, cache_creation: { ephemeral_1h_input_tokens: -1 } }
+      }
+    }, context);
+    query.observeStream({ event: { type: "message_stop" } }, context);
+    const result = query.observeResult({
+      modelUsage: { root: { ...model(10, 5, 0), cacheCreationInputTokens: 10 } },
+      total_cost_usd: 0
+    });
+    expect(result?.nativeAccounting?.requests).toBeUndefined();
+  });
 });

@@ -6,10 +6,13 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import {
   piModelOutputTokenLimit,
+  piProviderModel,
   provisionManagedCatalog,
+  rootForV1Endpoint,
   supportedPiThinkingLevels,
   writeMcpDescriptor
 } from "./config.js";
+import { copilotModelsUrl } from "./copilot-account.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("managed Pi catalog", () => {
@@ -387,5 +390,153 @@ describe("managed Pi catalog", () => {
       await mkdtemp(join(tmpdir(), "joko-pi-remote-https-secret-")),
       [{ ...credentialed, baseUrl: "https://models.example.test/v1" }]
     )).resolves.toMatchObject({ secretEnvironmentNames: ["REMOTE_API_KEY"] });
+  });
+
+  it("normalizes inherited /v1 gateway endpoints for native Gemini and Anthropic Messages models", async () => {
+    expect(rootForV1Endpoint("https://gateway.example/proxy/v1/")).toBe("https://gateway.example/proxy");
+    expect(rootForV1Endpoint("http://127.0.0.1:8080/v1")).toBe("http://127.0.0.1:8080");
+    expect(rootForV1Endpoint("https://gateway.example/v1beta")).toBeUndefined();
+    expect(rootForV1Endpoint("https://gateway.example/v1?tenant=one")).toBeUndefined();
+    expect(rootForV1Endpoint("https://user:pass@gateway.example/v1")).toBeUndefined();
+
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-mixed-v1-gateway-"));
+    await provisionManagedCatalog(home, [
+      {
+        id: "mixed-gateway",
+        api: "openai-completions",
+        baseUrl: "https://gateway.example/proxy/v1/",
+        keyless: true,
+        models: [
+          { id: "native-gemini", api: "google-generative-ai" },
+          { id: "native-claude", api: "anthropic-messages" },
+          { id: "chat-default" },
+          { id: "explicit-gemini", api: "google-generative-ai", baseUrl: "https://gateway.example/custom/v1" }
+        ]
+      },
+      {
+        id: "google-openai",
+        api: "openai-completions",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        keyless: true,
+        models: [{ id: "gemini-2.5-pro", api: "google-generative-ai" }]
+      },
+      {
+        id: "google-v1",
+        api: "openai-completions",
+        baseUrl: "https://generativelanguage.googleapis.com/v1",
+        keyless: true,
+        models: [{ id: "gemini-2.5-pro", api: "google-generative-ai" }]
+      },
+      {
+        id: "custom-path-gateway",
+        api: "openai-completions",
+        baseUrl: "https://gateway.example/v1",
+        requestPath: "/custom",
+        keyless: true,
+        models: [
+          { id: "gemini", api: "google-generative-ai" },
+          { id: "claude", api: "anthropic-messages" }
+        ]
+      }
+    ]);
+    const { providers } = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
+    expect(providers["mixed-gateway"].models[0].baseUrl).toBe("https://gateway.example/proxy/v1beta");
+    expect(providers["mixed-gateway"].models[1].baseUrl).toBe("https://gateway.example/proxy");
+    expect(providers["mixed-gateway"].models[2].baseUrl).toBeUndefined();
+    expect(providers["mixed-gateway"].models[3].baseUrl).toBe("https://gateway.example/custom/v1");
+    expect(providers["google-openai"].models[0].baseUrl).toBe("https://generativelanguage.googleapis.com/v1beta");
+    expect(providers["google-v1"].models[0].baseUrl).toBeUndefined();
+    expect(providers["custom-path-gateway"].models[0].baseUrl).toBeUndefined();
+    expect(providers["custom-path-gateway"].models[1].baseUrl).toBeUndefined();
+  });
+
+  it("derives Copilot model discovery URLs and client headers for GitHub Enterprise tenants", async () => {
+    expect(copilotModelsUrl("https://copilot-api.acme.ghe.com")?.href).toBe("https://copilot-api.acme.ghe.com/models");
+    expect(copilotModelsUrl("https://COPILOT-API.acme-corp-1.ghe.com/v1/")?.href).toBe("https://copilot-api.acme-corp-1.ghe.com/models");
+    expect(copilotModelsUrl("https://api.individual.githubcopilot.com")?.href).toBe("https://api.individual.githubcopilot.com/models");
+    for (const invalid of [
+      "https://copilot-api.acme.ghe.com.evil.test",
+      "https://copilot-api.a.b.ghe.com",
+      "https://copilot-api.-acme.ghe.com",
+      "http://copilot-api.acme.ghe.com",
+      "https://copilot-api.acme.ghe.com:8443",
+      "https://copilot-api.acme.ghe.com/custom"
+    ]) {
+      expect(copilotModelsUrl(invalid)).toBeUndefined();
+    }
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-ghe-copilot-"));
+    await provisionManagedCatalog(home, [{
+      id: "ghe-copilot",
+      api: "openai-completions",
+      baseUrl: "https://copilot-api.acme.ghe.com",
+      keyless: true,
+      models: [{ id: "gpt-test" }]
+    }]);
+    const { providers } = JSON.parse(await readFile(join(home, "models.json"), "utf8"));
+    expect(providers["ghe-copilot"].models[0].headers).toMatchObject({ "copilot-integration-id": "vscode-chat" });
+  });
+
+  it("projects discovered tokenQuote rates for Codex and Claude Code including loopback HTTP gateways while rejecting non-loopback HTTP quotes", async () => {
+    const claudeProvider = {
+      id: "openrouter-claude",
+      api: "anthropic-messages" as const,
+      baseUrl: "https://openrouter.ai/api",
+      apiKeyEnv: "JOKO_TEST_KEY",
+      models: [{
+        id: "custom/unlisted-sonnet",
+        metadataOverrides: [],
+        discoveredMetadata: {
+          tokenQuote: {
+            baseUrl: "https://openrouter.ai/api/v1/",
+            prices: { input: 2.5, output: 12.5, cacheRead: 0.25 }
+          }
+        }
+      }]
+    };
+    const projectedClaude = piProviderModel(claudeProvider, claudeProvider.models[0]!, "anthropic-messages");
+    expect(projectedClaude).toMatchObject({
+      cost: { input: 2.5, output: 12.5, cacheRead: 0.25 },
+      pricing: { source: "upstream", currencyCode: "USD", cacheReadAvailable: true, cacheWriteAvailable: false }
+    });
+    expect(piProviderModel(claudeProvider, claudeProvider.models[0]!)).toMatchObject({
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    });
+
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-loopback-quote-"));
+    await expect(provisionManagedCatalog(home, [{
+      id: "magpie-local",
+      api: "openai-responses",
+      baseUrl: "http://127.0.0.1:8080/v1",
+      keyless: true,
+      models: [{
+        id: "magpie-chat",
+        metadataOverrides: [],
+        discoveredMetadata: {
+          tokenQuote: {
+            baseUrl: "http://127.0.0.1:8080/v1/",
+            prices: { input: 1, output: 4 }
+          }
+        }
+      }]
+    }])).resolves.toMatchObject({
+      models: [expect.objectContaining({ modelId: "magpie-chat" })]
+    });
+
+    await expect(provisionManagedCatalog(home, [{
+      id: "remote-http-invalid",
+      api: "openai-responses",
+      baseUrl: "https://gateway.example.test/v1",
+      keyless: true,
+      models: [{
+        id: "bad-quote",
+        metadataOverrides: [],
+        discoveredMetadata: {
+          tokenQuote: {
+            baseUrl: "http://gateway.example.test/v1/",
+            prices: { input: 1, output: 4 }
+          }
+        }
+      }]
+    }])).rejects.toThrow(/invalid discovery metadata/i);
   });
 });

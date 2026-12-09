@@ -224,7 +224,7 @@ function projectItem(
     case "imageView":
       return standaloneToolProjections(item, "image_view", safePathValue(item["path"], "Image"), "Image inspected.");
     case "sleep":
-      return standaloneToolProjections(item, "sleep", durationText(item["durationMs"]), "Wait completed.");
+      return standaloneToolProjections(item, "sleep", durationText(item["durationMs"] ?? item["duration_ms"]), "Wait completed.");
     case "imageGeneration":
       return standaloneToolProjections(
         item,

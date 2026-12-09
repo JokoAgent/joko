@@ -33,6 +33,13 @@ interface DurableRunStatus {
   readonly error?: string;
 }
 
+interface CorruptDeadRunRecovery {
+  readonly statusPath: string;
+  readonly corruptBytes: Buffer;
+  readonly corruptStat: import("node:fs").Stats;
+  readonly failedStatus: DurableRunStatus;
+}
+
 interface ValidatedDurableRun {
   readonly directory: string;
   readonly status: DurableRunStatus;
@@ -42,6 +49,7 @@ interface ValidatedDurableRun {
   readonly hasRunnerClaim: boolean;
   /** In-memory proof from this pass's uncached OS inventory; never persisted. */
   readonly processExitVerified?: true;
+  readonly pendingCorruptRecovery?: CorruptDeadRunRecovery;
 }
 
 export interface ManagedSubagentRecoveryRunInput {
@@ -563,15 +571,40 @@ async function readRunStatuses(
     if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await realpath(directory), directory)) {
       throw piError("PI_SUBAGENT_RUN_DIRECTORY_UNSAFE", "Managed background run storage contains a path alias", "session");
     }
-    const candidate = await readStatusCandidate(join(directory, "status.json"));
+    const statusPath = join(directory, "status.json");
+    const candidate = await readStatusCandidate(statusPath);
     const config = await readBoundedJson(join(directory, "config.json"));
     const owner = await readBoundedJson(join(directory, "owner.json"));
     const claim = await readRunnerClaim(join(directory, "runner.claim.json"));
     const runnerScript = join(directory, "joko-managed-subagent-runner.cjs");
     const recovered = !isDurableRunStatus(candidate, entry.name, productSessionId);
-    const status = recovered
-      ? await terminalStatusFromReceipt(directory, entry.name, productSessionId, config, owner, claim)
-      : candidate;
+    let pendingCorruptRecovery: CorruptDeadRunRecovery | undefined;
+    let status: DurableRunStatus | undefined;
+    if (!recovered) {
+      status = candidate;
+    } else {
+      const receiptExists = await lstat(join(directory, "result.json")).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return false;
+          throw error;
+        }
+      );
+      if (receiptExists) {
+        status = await terminalStatusFromReceipt(directory, entry.name, productSessionId, config, owner, claim);
+      } else {
+        pendingCorruptRecovery = await inspectCorruptDeadRunWithoutReceipt(
+          directory,
+          statusPath,
+          entry.name,
+          productSessionId,
+          config,
+          owner,
+          claim
+        );
+        status = pendingCorruptRecovery?.failedStatus;
+      }
+    }
     if (status === undefined || !isDurableRunStatus(status, entry.name, productSessionId)) {
       throw invalidTerminalRecovery();
     }
@@ -587,6 +620,14 @@ async function readRunStatuses(
         || !isRunnerClaim(claim, status, runnerScriptSha256, owner)) {
       throw piError("PI_SUBAGENT_RUNNER_IDENTITY_INVALID", "Managed background runner identity failed its content or process claim", "session");
     }
+    const claimPid = claim !== null && typeof claim === "object" && !Array.isArray(claim)
+      && Number.isSafeInteger((claim as Record<string, unknown>)["runnerPid"])
+      ? Number((claim as Record<string, unknown>)["runnerPid"])
+      : undefined;
+    if (pendingCorruptRecovery !== undefined) {
+      const observedPid = status.runnerPid > 0 ? status.runnerPid : claimPid;
+      if (processIsAlive(observedPid ?? 0)) throw invalidTerminalRecovery();
+    }
     const configRecord = config as Record<string, unknown>;
     const route = configRecord["route"];
     const providerId = currentProviderId(route);
@@ -597,10 +638,8 @@ async function readRunStatuses(
       ...(providerId === undefined ? {} : { providerId }),
       hasRunnerClaim: claim !== undefined,
       ...(recovered ? { processExitVerified: true as const } : {}),
-      ...((claim !== null && typeof claim === "object" && !Array.isArray(claim)
-        && Number.isSafeInteger((claim as Record<string, unknown>)["runnerPid"]))
-        ? { claimPid: Number((claim as Record<string, unknown>)["runnerPid"]) }
-        : {})
+      ...(pendingCorruptRecovery === undefined ? {} : { pendingCorruptRecovery }),
+      ...(claimPid === undefined ? {} : { claimPid })
     });
   }
   const recovered = values.filter(value => value.processExitVerified);
@@ -609,12 +648,21 @@ async function readRunStatuses(
     // table could miss a newly launched child carrying a later receipt's ID.
     const commands = await readManagedSubagentRecoveryInventory(deadline);
     if (commands === undefined || recovered.some(value => {
-      const nativeSessionId = String(value.config["nativeSessionId"]).toLowerCase();
-      return commands.some(command => command.toLowerCase().includes(value.status.runId.toLowerCase())
-        || command.toLowerCase().includes(nativeSessionId));
+      const nativeSessionId = typeof value.config["nativeSessionId"] === "string" && value.config["nativeSessionId"].length > 0
+        ? value.config["nativeSessionId"].toLowerCase()
+        : undefined;
+      return commands.some(command => {
+        const normalized = command.toLowerCase();
+        return normalized.includes(value.status.runId.toLowerCase())
+          || (nativeSessionId !== undefined && normalized.includes(nativeSessionId));
+      });
     })) throw invalidTerminalRecovery();
+    for (const value of recovered) {
+      if (value.pendingCorruptRecovery === undefined) continue;
+      await settleCorruptDeadRunStatus(value, value.pendingCorruptRecovery);
+    }
   }
-  return values;
+  return values.map(({ pendingCorruptRecovery: _settled, ...entry }) => entry);
 }
 
 async function readStatusCandidate(path: string): Promise<unknown> {
@@ -631,6 +679,93 @@ function invalidTerminalRecovery(): Error {
   return piError("PI_SUBAGENT_STATUS_INVALID", "Managed background status has no verified terminal recovery", "session", {
     recovery: "Keep the original run intact until its exact terminal receipt and complete process-exit inventory can be verified. No disk PID was signalled."
   });
+}
+
+async function inspectCorruptDeadRunWithoutReceipt(
+  directory: string,
+  statusPath: string,
+  runId: string,
+  productSessionId: string,
+  configValue: unknown,
+  ownerValue: unknown,
+  claimValue: unknown
+): Promise<CorruptDeadRunRecovery | undefined> {
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+  const config = record(configValue);
+  const owner = record(ownerValue);
+  if (!config || !owner) return undefined;
+  if (config["runDir"] !== undefined && config["runDir"] !== directory) return undefined;
+  if (config["nativeSessionId"] !== undefined && !UUID_PATTERN.test(String(config["nativeSessionId"]))) return undefined;
+  let corruptStat: import("node:fs").Stats;
+  try {
+    corruptStat = await lstat(statusPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const corruptBytes = await readBoundedPrivateFile(statusPath, MAX_STATUS_BYTES, () =>
+    piError("PI_SUBAGENT_STATUS_UNSAFE", "Managed background status is linked, oversized, or unavailable", "session"));
+  const afterStat = await lstat(statusPath).catch(() => undefined);
+  if (afterStat === undefined || !sameOpenedFile(corruptStat, afterStat)) return undefined;
+  const ownerState = owner["state"];
+  const runnerPid = ownerState === "reserved"
+    ? 0
+    : (Number.isSafeInteger(owner["runnerPid"]) && Number(owner["runnerPid"]) > 0 ? Number(owner["runnerPid"]) : -1);
+  if (runnerPid < 0) return undefined;
+  const runnerInstanceId = typeof owner["runnerInstanceId"] === "string" && owner["runnerInstanceId"].length > 0
+    ? owner["runnerInstanceId"]
+    : (typeof config["runnerInstanceId"] === "string" ? config["runnerInstanceId"] : "");
+  const now = Date.now();
+  const failedStatusCandidate: Record<string, unknown> = {
+    format: config["format"],
+    runId,
+    launchToken: config["launchToken"],
+    productSessionId,
+    taskId: config["taskId"],
+    state: "failed",
+    runnerPid,
+    runnerInstanceId,
+    runnerScript: config["runnerScript"],
+    runnerScriptSha256: config["runnerScriptSha256"],
+    heartbeatAt: now,
+    error: "Managed background status file was damaged after an unexpected interruption and backed up because no matching runner or child process was running.",
+    ...(typeof config["runnerPublicKeyDigest"] === "string" ? { runnerPublicKeyDigest: config["runnerPublicKeyDigest"] } : {}),
+    ...(typeof config["nativeAuthReservationId"] === "string" ? { nativeAuthReservationId: config["nativeAuthReservationId"] } : {})
+  };
+  if (!isDurableRunStatus(failedStatusCandidate, runId, productSessionId)
+      || !isRunManifest(config, failedStatusCandidate, join(directory, "joko-managed-subagent-runner.cjs"))
+      || !isRunOwnerManifest(owner, failedStatusCandidate, failedStatusCandidate.runnerScript)
+      || !isRunnerClaim(claimValue, failedStatusCandidate, failedStatusCandidate.runnerScriptSha256, owner)) {
+    return undefined;
+  }
+  return {
+    statusPath,
+    corruptBytes,
+    corruptStat,
+    failedStatus: failedStatusCandidate
+  };
+}
+
+async function settleCorruptDeadRunStatus(entry: ValidatedDurableRun, recovery: CorruptDeadRunRecovery): Promise<void> {
+  const verifyCorruptSnapshotUnchanged = async (): Promise<void> => {
+    const currentStat = await lstat(recovery.statusPath).catch(() => undefined);
+    if (currentStat === undefined || !sameOpenedFile(recovery.corruptStat, currentStat)) {
+      throw invalidTerminalRecovery();
+    }
+    const currentBytes = await readBoundedPrivateFile(recovery.statusPath, MAX_STATUS_BYTES, () => invalidTerminalRecovery());
+    if (!currentBytes.equals(recovery.corruptBytes)) {
+      throw invalidTerminalRecovery();
+    }
+  };
+  await verifyCorruptSnapshotUnchanged();
+  const backupPath = join(entry.directory, `status.json.corrupt-${Date.now()}-${randomUUID().slice(0, 8)}`);
+  await atomicWriteBytes(backupPath, recovery.corruptBytes, MAX_STATUS_BYTES);
+  if (entry.config["childSessionDir"] !== undefined) {
+    await removeDeadRunNativeSessions(entry);
+  }
+  const replacementBytes = Buffer.from(`${JSON.stringify(recovery.failedStatus)}\n`, "utf8");
+  await atomicWriteBytes(recovery.statusPath, replacementBytes, MAX_STATUS_BYTES, verifyCorruptSnapshotUnchanged);
 }
 
 async function terminalStatusFromReceipt(directory: string, runId: string, productSessionId: string,
@@ -982,26 +1117,51 @@ function isRunOwnerManifest(value: unknown, status: DurableRunStatus, runnerScri
     ));
 }
 
-async function atomicWriteJson(path: string, value: unknown, maximumBytes = MAX_CONTROL_BYTES): Promise<void> {
+async function fsyncFileHandle(handle: Awaited<ReturnType<typeof open>>): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EROFS") throw error;
+  }
+}
+
+async function atomicWriteBytes(
+  path: string,
+  bytes: Buffer,
+  maximumBytes = MAX_CONTROL_BYTES,
+  beforePublish?: () => Promise<void>
+): Promise<void> {
   const parent = resolve(path, "..");
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const canonicalParent = await realpath(parent);
   if (!samePath(canonicalParent, parent)) {
     throw piError("PI_SUBAGENT_CONTROL_PARENT_ALIAS_DENIED", "Managed background control parent contains a path alias", "session");
   }
-  const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
   if (bytes.byteLength > maximumBytes) {
     throw piError("PI_SUBAGENT_CONTROL_TOO_LARGE", "Managed background control exceeds its private mailbox bound", "session");
   }
   const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  await writeFile(temporary, bytes, { flag: "wx", mode: 0o600 });
-  await chmod(temporary, 0o600);
+  const handle = await open(temporary, "wx", 0o600);
   try {
+    try {
+      await handle.writeFile(bytes);
+      await fsyncFileHandle(handle);
+    } finally {
+      await handle.close();
+    }
+    await chmod(temporary, 0o600);
+    await beforePublish?.();
     await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+async function atomicWriteJson(path: string, value: unknown, maximumBytes = MAX_CONTROL_BYTES): Promise<void> {
+  const bytes = Buffer.from(`${JSON.stringify(value)}\n`, "utf8");
+  await atomicWriteBytes(path, bytes, maximumBytes);
 }
 
 function assertContained(root: string, candidate: string): void {

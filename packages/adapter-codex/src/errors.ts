@@ -20,6 +20,23 @@ export function adapterError(input: {
   });
 }
 
+const MAXIMUM_ERROR_CLASSIFY_CHARS = 32_768;
+
+const STREAM_INTERRUPTED_MESSAGE_RE =
+  /^\s*(?:(?:stream disconnected before completion:\s*)?stream closed before response\.completed|The request failed during streaming\.?)\s*$/iu;
+
+const CONTEXT_OVERFLOW_MESSAGE_RE =
+  /prompt is too long|input is too long for requested model|exceeds the context window|input token count.*exceeds the maximum|maximum prompt length is \d+|reduce the length of the messages|maximum context length is \d+ tokens|exceeds the limit of \d+|exceeds the available context size|greater than the context length|context window exceeds limit|exceeded model token limit|context[_ ]length[_ ]exceeded|\bexceed_context_size_error\b|[{,]\s*"(?:code|type)"\s*:\s*"context_length"/iu;
+
+const LEGACY_CAPACITY_MESSAGE_RE =
+  /^(?:Selected model is at capacity(?:\. Please try a different model)?\.?|(?:rate limit exceeded:\s*)?The engine is currently overloaded\.?|(?:(?:rate limit exceeded|upstream error|api error|error)\s*:\s*)?(?:server_overloaded(?:\s*[:.-]\s*[^\r\n]+)?|(?:the\s+)?server(?:\s+is)?\s+overloaded(?:[.,!:-]\s*[^\r\n]*)?)\.?)$/iu;
+
+const STRUCTURED_SERVER_OVERLOADED_RE =
+  /[{,]\s*"(?:code|type)"\s*:\s*"server_overloaded"/iu;
+
+const STREAM_SERVER_OVERLOADED_RE =
+  /[{,]\s*"(?:code|type)"\s*:\s*"server_overloaded"|\bserver_overloaded\b|\bserver overloaded\b/iu;
+
 /** Only the category crosses the public boundary, including the untagged rejection from older servers. */
 export function publicNativeTurnError(error: unknown): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
@@ -30,14 +47,15 @@ export function publicNativeTurnError(error: unknown): PublicError {
   const status = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
   const code = tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
-    : tag === "contextWindowExceeded" ? "CONTEXT_OVERFLOW"
+    : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
     : tag === "badRequest" || status === 400 || status === 413 || status === 422 ? "INVALID_REQUEST"
     : tag === "cyberPolicy" ? "CONTENT_POLICY"
     : tag === "sandboxError" ? "SANDBOX_ERROR"
     : tag === "unauthorized" || status === 401 || status === 403 ? "AUTH_REQUIRED"
-    : isCodexCapacityRejection(error) || status === 529 ? "UPSTREAM_OVERLOADED"
+    : isCodexCapacityRejection(error) || isCodexStreamOverloaded(tag, networkTag, status, record) || status === 529 ? "UPSTREAM_OVERLOADED"
     : status === 402 ? "BILLING_ERROR"
     : status === 429 ? "RATE_LIMITED"
+    : isCodexStreamInterrupted(tag, status, record) ? "UPSTREAM_STREAM_INTERRUPTED"
     : networkTag ? "NETWORK_ERROR"
     : "CODEX_TURN_FAILED";
   const messages: Record<typeof code, string> = {
@@ -51,6 +69,7 @@ export function publicNativeTurnError(error: unknown): PublicError {
     BILLING_ERROR: "The Codex account requires billing attention.",
     RATE_LIMITED: "The Codex provider temporarily limited requests.",
     UPSTREAM_OVERLOADED: "The Codex model service is temporarily busy.",
+    UPSTREAM_STREAM_INTERRUPTED: "The model stream ended before the response completed.",
     NETWORK_ERROR: "Codex could not maintain its provider connection.",
     CODEX_TURN_FAILED: "The Codex turn failed."
   };
@@ -74,9 +93,59 @@ export function nativeTurnErrorTag(error: unknown): string | undefined {
 
 export function isCodexCapacityRejection(error: unknown): boolean {
   const record = objectRecord(error), tag = nativeTurnErrorTag(error);
-  if (tag === "serverOverloaded") return true;
+  if (tag === "serverOverloaded" || tag === "server_overloaded") return true;
   if (!record || record["codexErrorInfo"] != null && tag !== "other" || typeof record["message"] !== "string") return false;
-  return /^(?:Selected model is at capacity(?:\. Please try a different model)?\.?|(?:rate limit exceeded:\s*)?The engine is currently overloaded\.?)$/iu.test(record["message"].trim());
+  const message = record["message"].trim();
+  if (message.length > MAXIMUM_ERROR_CLASSIFY_CHARS) return false;
+  if (LEGACY_CAPACITY_MESSAGE_RE.test(message) || STRUCTURED_SERVER_OVERLOADED_RE.test(message)) return true;
+  const details = record["additionalDetails"];
+  return typeof details === "string" && details.length <= MAXIMUM_ERROR_CLASSIFY_CHARS
+    && STRUCTURED_SERVER_OVERLOADED_RE.test(details);
+}
+
+function isCodexStreamInterrupted(
+  tag: string | undefined,
+  status: number | undefined,
+  record: Record<string, unknown> | undefined
+): boolean {
+  if (tag !== "responseStreamDisconnected" || status !== undefined) return false;
+  const message = record?.["message"];
+  return typeof message === "string"
+    && message.length <= MAXIMUM_ERROR_CLASSIFY_CHARS
+    && STREAM_INTERRUPTED_MESSAGE_RE.test(message);
+}
+
+function isCodexContextOverflow(
+  tag: string | undefined,
+  status: number | undefined,
+  record: Record<string, unknown> | undefined
+): boolean {
+  if (tag !== "badRequest" && status !== 400) return false;
+  return [record?.["message"], record?.["additionalDetails"]].some(
+    (value) => typeof value === "string"
+      && value.length <= MAXIMUM_ERROR_CLASSIFY_CHARS
+      && CONTEXT_OVERFLOW_MESSAGE_RE.test(value)
+  );
+}
+
+function isCodexStreamOverloaded(
+  tag: string | undefined,
+  networkTag: boolean,
+  status: number | undefined,
+  record: Record<string, unknown> | undefined
+): boolean {
+  if (!(networkTag || tag === "responseTooManyFailedAttempts") || (status !== undefined && status < 500)) {
+    return false;
+  }
+  const message = record?.["message"];
+  if (typeof message === "string" && /^\s*Reconnecting(?:\.{3}|…)\s*\d+\s*\/\s*\d+/iu.test(message)) {
+    return false;
+  }
+  return [message, record?.["additionalDetails"]].some(
+    (value) => typeof value === "string"
+      && value.length <= MAXIMUM_ERROR_CLASSIFY_CHARS
+      && STREAM_SERVER_OVERLOADED_RE.test(value)
+  );
 }
 
 function objectRecord(value: unknown): Record<string, unknown> | undefined {

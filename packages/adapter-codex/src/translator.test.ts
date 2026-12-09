@@ -622,4 +622,117 @@ describe("Codex interaction translation", () => {
     expect(state.itemNames.has("command-0")).toBe(false);
     expect(state.itemNames.get("command-2049")).toBe("command");
   });
+
+  it("projects live sleep items across started, updated, and completed without duplicate tool starts", () => {
+    const translator = new CodexEventTranslator();
+    const state = createTranslatorState("thread-one");
+
+    expect(translator.translate("item/started", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep" }
+    }, state)).toEqual([{
+      type: "tool_start",
+      callId: "sleep-1",
+      name: "sleep",
+      input: "Wait"
+    }]);
+
+    expect(translator.translate("item/started", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep" }
+    }, state)).toEqual([]);
+
+    expect(translator.translate("item/updated", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep", durationMs: 2_500 }
+    }, state)).toEqual([{
+      type: "tool_update",
+      callId: "sleep-1",
+      name: "sleep",
+      output: "",
+      outputMode: "replace",
+      input: "2500 ms"
+    }]);
+
+    expect(translator.translate("item/updated", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep", durationMs: 2_500 }
+    }, state)).toEqual([]);
+
+    expect(translator.translate("item/updated", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep" }
+    }, state)).toEqual([]);
+
+    expect(translator.translate("item/completed", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-1", type: "sleep", durationMs: 2_500 }
+    }, state)).toEqual([{
+      type: "tool_result",
+      callId: "sleep-1",
+      name: "sleep",
+      output: "Wait completed.",
+      isError: false
+    }]);
+    expect(state.itemNames.has("sleep-1")).toBe(false);
+    expect(state.itemInputs.has("sleep-1")).toBe(false);
+
+    expect(translator.translate("item/started", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-late", type: "sleep" }
+    }, state)).toEqual([{
+      type: "tool_start",
+      callId: "sleep-late",
+      name: "sleep",
+      input: "Wait"
+    }]);
+    expect(translator.translate("item/completed", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-late", type: "sleep", duration_ms: 1_250 }
+    }, state)).toEqual([
+      {
+        type: "tool_update",
+        callId: "sleep-late",
+        name: "sleep",
+        output: "",
+        outputMode: "replace",
+        input: "1250 ms"
+      },
+      {
+        type: "tool_result",
+        callId: "sleep-late",
+        name: "sleep",
+        output: "Wait completed.",
+        isError: false
+      }
+    ]);
+
+    expect(translator.translate("item/completed", {
+      threadId: "thread-one",
+      turnId: "turn-one",
+      item: { id: "sleep-only", type: "sleep", durationMs: 500 }
+    }, state)).toEqual([
+      {
+        type: "tool_start",
+        callId: "sleep-only",
+        name: "sleep",
+        input: "500 ms"
+      },
+      {
+        type: "tool_result",
+        callId: "sleep-only",
+        name: "sleep",
+        output: "Wait completed.",
+        isError: false
+      }
+    ]);
+  });
 });

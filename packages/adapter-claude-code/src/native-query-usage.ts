@@ -113,8 +113,16 @@ export class NativeQueryUsage {
       if (existing?.requestId === requestId) return;
       const requestedAt = context.requestedAt();
       if (counter(requestedAt) === undefined || requestedAt > 8_640_000_000_000_000) return;
-      this.#streams.set(scope, { requestId, modelId, usage: { ...usage }, epoch: this.#epoch,
-        fastMode: context.fastMode, requestedAt, invalid: false });
+      const startCache = mergeCacheCreation(undefined, usage["cache_creation"]);
+      this.#streams.set(scope, {
+        requestId,
+        modelId,
+        usage: { ...usage, ...(startCache.value === undefined ? {} : { cache_creation: startCache.value }) },
+        epoch: this.#epoch,
+        fastMode: context.fastMode,
+        requestedAt,
+        invalid: startCache.invalid
+      });
       return;
     }
     const request = this.#streams.get(scope);
@@ -126,7 +134,13 @@ export class NativeQueryUsage {
         if (usage[key] !== undefined && usage[key] !== null && (counter(usage[key]) === undefined
           || counter(request.usage[key]) !== undefined && (usage[key] as number) < (request.usage[key] as number))) request.invalid = true;
       }
-      request.usage = { ...request.usage, ...Object.fromEntries(Object.entries(usage).filter(([, value]) => value != null)) };
+      const mergedCache = mergeCacheCreation(request.usage["cache_creation"], usage["cache_creation"]);
+      if (mergedCache.invalid) request.invalid = true;
+      request.usage = {
+        ...request.usage,
+        ...Object.fromEntries(Object.entries(usage).filter(([key, value]) => key !== "cache_creation" && value != null)),
+        ...(mergedCache.value === undefined ? {} : { cache_creation: mergedCache.value })
+      };
       return;
     }
     if (event["type"] !== "message_stop") return;
@@ -407,6 +421,38 @@ function add(left: Tokens, right: Tokens): Tokens {
 
 function totalTokens(tokens: Tokens): number {
   return tokenKeys.reduce((sum, key) => safeAdd(sum, tokens[key]), 0);
+}
+
+function mergeCacheCreation(
+  previousRaw: unknown,
+  nextRaw: unknown
+): { readonly value: Record<string, unknown> | undefined; readonly invalid: boolean } {
+  let invalid = false;
+  if (previousRaw !== undefined && previousRaw !== null && record(previousRaw) === undefined) invalid = true;
+  if (nextRaw !== undefined && nextRaw !== null && record(nextRaw) === undefined) invalid = true;
+  const previous = record(previousRaw);
+  const next = record(nextRaw);
+  if (previous === undefined && next === undefined) return { value: undefined, invalid };
+  const merged: Record<string, unknown> = {
+    ...previous,
+    ...(next === undefined ? {} : Object.fromEntries(Object.entries(next).filter(([, value]) => value != null)))
+  };
+  for (const field of ["ephemeral_1h_input_tokens", "ephemeral_5m_input_tokens"] as const) {
+    const prevValue = previous?.[field];
+    const nextValue = next?.[field];
+    if (prevValue !== undefined && prevValue !== null && counter(prevValue) === undefined) invalid = true;
+    if (nextValue !== undefined && nextValue !== null && counter(nextValue) === undefined) invalid = true;
+    const prevCount = counter(prevValue);
+    const nextCount = counter(nextValue);
+    if (prevCount !== undefined && nextCount !== undefined) {
+      merged[field] = Math.max(prevCount, nextCount);
+    } else if (prevCount !== undefined) {
+      merged[field] = prevCount;
+    } else if (nextCount !== undefined) {
+      merged[field] = nextCount;
+    }
+  }
+  return { value: merged, invalid };
 }
 
 function safeAdd(left: number, right: number): number {

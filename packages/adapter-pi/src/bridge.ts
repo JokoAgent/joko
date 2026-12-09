@@ -637,6 +637,138 @@ function learnedCachePayload(payload: unknown, model: { api?: string; provider?:
   } catch { return payload; }
 }
 
+function completeChatToolHistory(payload: unknown, model: { api?: string } | undefined): unknown {
+  if (model?.api !== "openai-completions" || !payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.messages)) return payload;
+  const nonempty = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
+  let changed = false;
+  let resultOccurrences = new Map<unknown, { keep: boolean[]; next: number }>();
+  const messages: unknown[] = [];
+  for (const rawMessage of record.messages) {
+    const message = rawMessage && typeof rawMessage === "object" && !Array.isArray(rawMessage)
+      ? rawMessage as Record<string, unknown>
+      : undefined;
+    if (message?.role === "assistant") {
+      resultOccurrences = new Map();
+      if (Array.isArray(message.tool_calls)) {
+        const removedIds = new Set<unknown>();
+        const kept = message.tool_calls.filter((rawCall) => {
+          const call = rawCall && typeof rawCall === "object" && !Array.isArray(rawCall)
+            ? rawCall as Record<string, unknown>
+            : undefined;
+          if (call?.type !== "function") return true;
+          const fn = call.function && typeof call.function === "object" && !Array.isArray(call.function)
+            ? call.function as Record<string, unknown>
+            : undefined;
+          if (nonempty(call.id) && nonempty(fn?.name)) return true;
+          removedIds.add(call.id);
+          return false;
+        });
+        if (kept.length !== message.tool_calls.length) {
+          for (const rawCall of message.tool_calls) {
+            const call = rawCall && typeof rawCall === "object" && !Array.isArray(rawCall)
+              ? rawCall as Record<string, unknown>
+              : undefined;
+            if (!removedIds.has(call?.id)) continue;
+            let occurrences = resultOccurrences.get(call?.id);
+            if (!occurrences) {
+              occurrences = { keep: [], next: 0 };
+              resultOccurrences.set(call?.id, occurrences);
+            }
+            const fn = call?.function && typeof call.function === "object" && !Array.isArray(call.function)
+              ? call.function as Record<string, unknown>
+              : undefined;
+            occurrences.keep.push(call?.type !== "function" || (nonempty(call.id) && nonempty(fn?.name)));
+          }
+          changed = true;
+          const next = { ...message };
+          if (kept.length > 0) next.tool_calls = kept;
+          else {
+            delete next.tool_calls;
+            if (next.content == null || next.content === ""
+              || (Array.isArray(next.content) && next.content.length === 0)) continue;
+          }
+          messages.push(next);
+          continue;
+        }
+      }
+    } else if (message?.role === "tool") {
+      const occurrences = resultOccurrences.get(message.tool_call_id);
+      if (!nonempty(message.tool_call_id)
+        || (occurrences !== undefined && occurrences.keep[occurrences.next++] !== true)) {
+        changed = true;
+        continue;
+      }
+    } else {
+      resultOccurrences = new Map();
+    }
+    messages.push(rawMessage);
+  }
+  return changed ? { ...record, messages } : payload;
+}
+
+function boundedChatToolIds(payload: unknown, model: { api?: string } | undefined): unknown {
+  if (model?.api !== "openai-completions" || !payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.messages)) return payload;
+  const ids = new Set<string>();
+  for (const rawMessage of record.messages) {
+    if (!rawMessage || typeof rawMessage !== "object" || Array.isArray(rawMessage)) continue;
+    const message = rawMessage as Record<string, unknown>;
+    if (typeof message.tool_call_id === "string") ids.add(message.tool_call_id);
+    if (Array.isArray(message.tool_calls)) {
+      for (const rawCall of message.tool_calls) {
+        if (rawCall && typeof rawCall === "object" && !Array.isArray(rawCall) && typeof (rawCall as Record<string, unknown>).id === "string") {
+          ids.add((rawCall as Record<string, unknown>).id as string);
+        }
+      }
+    }
+  }
+  const mapped = new Map<string, string>();
+  const reserved = new Set([...ids].filter((id) => id.length <= 64));
+  for (const id of ids) {
+    if (id.length <= 64) continue;
+    let salt = 0;
+    let candidate: string;
+    do {
+      candidate = "call_" + createHash("sha256").update(salt ? id + ":" + String(salt) : id).digest("hex").slice(0, 48);
+      salt += 1;
+    } while (reserved.has(candidate));
+    reserved.add(candidate);
+    mapped.set(id, candidate);
+  }
+  if (mapped.size === 0) return payload;
+  return {
+    ...record,
+    messages: record.messages.map((rawMessage) => {
+      if (!rawMessage || typeof rawMessage !== "object" || Array.isArray(rawMessage)) return rawMessage;
+      const message = rawMessage as Record<string, unknown>;
+      let next = message;
+      if (typeof message.tool_call_id === "string" && mapped.has(message.tool_call_id)) {
+        next = { ...next, tool_call_id: mapped.get(message.tool_call_id) };
+      }
+      if (Array.isArray(message.tool_calls) && message.tool_calls.some((call) => call && typeof call === "object" && mapped.has((call as Record<string, unknown>).id as string))) {
+        next = {
+          ...next,
+          tool_calls: message.tool_calls.map((call) => {
+            if (!call || typeof call !== "object" || Array.isArray(call)) return call;
+            const callRecord = call as Record<string, unknown>;
+            return typeof callRecord.id === "string" && mapped.has(callRecord.id)
+              ? { ...callRecord, id: mapped.get(callRecord.id) }
+              : call;
+          })
+        };
+      }
+      return next;
+    })
+  };
+}
+
+function sanitizeChatToolHistory(payload: unknown, model: { api?: string } | undefined): unknown {
+  return boundedChatToolIds(completeChatToolHistory(payload, model), model);
+}
+
 function readMcpDescriptor(): McpDescriptor | undefined {
   if (!mcpDescriptorPath || !mcpToken) return undefined;
   const descriptor = JSON.parse(readFileSync(mcpDescriptorPath, "utf8")) as McpDescriptor;
@@ -740,7 +872,8 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
   pi.on("before_provider_request", (event, ctx) => {
     hostedExecutor?.assertModel(ctx.model?.provider, ctx.model?.id);
     const fastMode = fastModeForModel(readControl(), ctx.model, Number(process.env.JOKO_PI_SUBAGENT_DEPTH) > 0);
-    return learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, fastMode) ?? event.payload, ctx.model);
+    const prepared = learnedCachePayload(modelCatalog.prepareProviderPayload(ctx.model, event.payload, fastMode) ?? event.payload, ctx.model);
+    return sanitizeChatToolHistory(prepared, ctx.model);
   });
 
   // Override model and direct-user bash execution so provider/MCP credentials

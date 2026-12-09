@@ -73,3 +73,95 @@ it("loads the provisioned native hook and removes only the two cache fields on o
   expect(bodies).toEqual([{ model: "model", messages: [{ role: "user", content: "same input" }], prompt_cache_key: "key", prompt_cache_retention: "24h" },
     { model: "model", messages: [{ role: "user", content: "same input" }] }]);
 });
+
+it("recovers once from a 400 mixed-strict tool rejection by stripping strict and caches the route only after confirmed completion", async () => {
+  const root = await mkdtemp(join(tmpdir(), "joko-mixed-strict-hook-"));
+  const path = await provisionManagedRequestOptionRecovery(root);
+  const bodies: Array<Record<string, unknown>> = [];
+  const actions: string[] = [];
+  let nextResponse = (): Response => new Response(
+    JSON.stringify({ error: { type: "invalid_request_error", param: "tools", message: "Cannot use strict tool with non-strict tool in the same request" } }),
+    { status: 400 }
+  );
+  globalThis.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const body = await request.json() as Record<string, unknown>;
+    bodies.push(body);
+    return nextResponse();
+  };
+  process.env.JOKO_PI_REQUEST_OPTION_RECOVERY = "1";
+  const module = await import(/* @vite-ignore */ pathToFileURL(path).href) as { default(pi: { on(event: string, handler: (...args: any[]) => unknown): void }): void };
+  const handlers = new Map<string, (...args: any[]) => unknown>();
+  module.default({ on: (event, handler) => { handlers.set(event, handler); } });
+  const context = {
+    hasUI: true,
+    model: { api: "openai-completions", provider: "local", id: "strict-model", baseUrl: "https://local.test/v1" },
+    ui: {
+      input: async (title: string) => {
+        const request = JSON.parse(Buffer.from(title.slice("joko:cache-compatibility/v1/".length), "base64url").toString("utf8"));
+        actions.push(request.action);
+        return JSON.stringify({ current: true, applied: false, lease: "lease-1" });
+      }
+    }
+  };
+  const mixedPayload = {
+    model: "strict-model",
+    messages: [{ role: "user", content: "run tools" }],
+    tools: [
+      { type: "function", function: { name: "strict_tool", strict: true, parameters: { type: "object" } } },
+      { type: "function", function: { name: "plain_tool", parameters: { type: "object" } } }
+    ]
+  };
+
+  // Turn 1: retry also fails -> bounded to 1 retry (2 requests total) and route is NOT cached.
+  const event1 = { headers: {} };
+  handlers.get("before_provider_headers")!(event1, context);
+  const failedRetry = await fetch("https://local.test/v1/chat/completions", {
+    method: "POST",
+    headers: { ...event1.headers, "content-type": "application/json", authorization: "Bearer token-a" },
+    body: JSON.stringify(mixedPayload)
+  });
+  expect(failedRetry.status).toBe(400);
+  expect(bodies).toHaveLength(2);
+  expect((bodies[0]!.tools as any[])[0].function).toHaveProperty("strict", true);
+  expect((bodies[1]!.tools as any[])[0].function).not.toHaveProperty("strict");
+  expect(actions).not.toContain("learn");
+
+  // Turn 2: first attempt rejects with 400 mixed-strict (proving failed retry did not cache), retry succeeds and completes.
+  handlers.get("agent_end")!();
+  bodies.length = 0;
+  let callsInTurn2 = 0;
+  nextResponse = () => ++callsInTurn2 === 1
+    ? new Response(JSON.stringify({ error: { type: "invalid_request_error", param: "tools", message: "Cannot use strict tool with non-strict tool in the same request" } }), { status: 400 })
+    : new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', {
+      status: 200,
+      headers: { "content-type": "text/event-stream" }
+    });
+  const event2 = { headers: {} };
+  handlers.get("before_provider_headers")!(event2, context);
+  const recovered = await fetch("https://local.test/v1/chat/completions", {
+    method: "POST",
+    headers: { ...event2.headers, "content-type": "application/json", authorization: "Bearer token-a" },
+    body: JSON.stringify(mixedPayload)
+  });
+  expect(recovered.status).toBe(200);
+  expect(await recovered.text()).toContain("ok");
+  expect(bodies).toHaveLength(2);
+  expect((bodies[0]!.tools as any[])[0].function).toHaveProperty("strict", true);
+  expect((bodies[1]!.tools as any[])[0].function).not.toHaveProperty("strict");
+
+  // Turn 3: route-local cache strips strict upfront on the first request without another 400.
+  handlers.get("agent_end")!();
+  bodies.length = 0;
+  nextResponse = () => new Response('{"choices":[]}', { status: 200 });
+  const event3 = { headers: {} };
+  handlers.get("before_provider_headers")!(event3, context);
+  const cached = await fetch("https://local.test/v1/chat/completions", {
+    method: "POST",
+    headers: { ...event3.headers, "content-type": "application/json", authorization: "Bearer token-a" },
+    body: JSON.stringify(mixedPayload)
+  });
+  expect(cached.status).toBe(200);
+  expect(bodies).toHaveLength(1);
+  expect((bodies[0]!.tools as any[])[0].function).not.toHaveProperty("strict");
+});

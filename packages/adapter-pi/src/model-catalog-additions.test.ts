@@ -416,6 +416,37 @@ describe("Pi model catalog additions", () => {
     });
     expect(payload.input[0]!.content[1]).toEqual({ type: "input_image", image_url: `data:image/png;base64,${okPng}` });
   });
+
+  it("projects MiniMax-M4 with adaptive required thinking on built-in minimax and minimax-cn OAuth catalogs", async () => {
+    const runtime = await nativeRuntime();
+    const additions = createPiModelCatalogAdditions();
+    for (const [providerId, baseUrl, expectedMaxTokens] of [
+      ["minimax", "https://api.minimax.io/anthropic", 524_288],
+      ["minimax-cn", "https://api.minimaxi.com/anthropic", 262_144]
+    ] as const) {
+      const native = runtime.getProvider(providerId)!;
+      const extended = additions.extendProvider(native);
+      const m4 = extended.getModels().find((model) => model.id === "MiniMax-M4");
+      expect(m4).toMatchObject({
+        id: "MiniMax-M4",
+        name: "MiniMax M4",
+        provider: providerId,
+        api: "anthropic-messages",
+        baseUrl,
+        contextWindow: 1_000_000,
+        maxTokens: expectedMaxTokens,
+        reasoning: true,
+        input: ["text", "image"],
+        compat: { forceAdaptiveThinking: true },
+        thinkingLevelMap: {
+          off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max"
+        }
+      });
+      expect(additions.referenceCatalogMetadata(m4!)).toEqual({ cost: {}, defaultEffort: "max" });
+      const custom = { ...native, baseUrl: "https://relay.example.test/anthropic" };
+      expect(additions.extendProvider(custom)).toBe(custom);
+    }
+  });
 });
 
 function testSubscriptionToken(): string {

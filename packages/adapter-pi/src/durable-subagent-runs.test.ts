@@ -157,4 +157,56 @@ describe("private background run status snapshots", () => {
     await expect(stopAndRemoveManagedSubagentRuns(run.root, run.productSessionId, 1000)).rejects.toMatchObject({ publicError: { code: "PI_SUBAGENT_STATUS_UNSAFE" } });
     expect((await original.lstat(run.directory)).isDirectory()).toBe(true);
   });
+
+  it.each(["zero-filled", "truncated-json", "invalid-schema"] as const)(
+    "backs up a %s status.json without result.json and settles a terminal failed status when no runner or child is alive",
+    async (corruption) => {
+      const run = await receiptedRun();
+      await original.rm(join(run.directory, "result.json"));
+      const damagedBytes = corruption === "zero-filled"
+        ? Buffer.alloc(64, 0)
+        : corruption === "truncated-json"
+          ? Buffer.from('{"format":1,"state":"runn', "utf8")
+          : Buffer.from('{"format":1,"unexpected":true}', "utf8");
+      await original.writeFile(run.statusPath, damagedBytes);
+
+      await stopManagedSubagentRunsByProvider(run.root, "provider", 1000);
+      expect(recovery.inventory).toHaveBeenCalled();
+
+      const entries = await original.readdir(run.directory);
+      const backups = entries.filter((name) => name.startsWith("status.json.corrupt-"));
+      expect(backups).toHaveLength(1);
+      expect(await original.readFile(join(run.directory, backups[0]!))).toEqual(damagedBytes);
+
+      const settled = JSON.parse(await original.readFile(run.statusPath, "utf8")) as Record<string, unknown>;
+      expect(settled).toMatchObject({
+        format: 1,
+        runId: run.config.runId,
+        productSessionId: run.productSessionId,
+        state: "failed"
+      });
+
+      // Parent session deletion now succeeds cleanly without throwing PI_SUBAGENT_STATUS_INVALID.
+      await stopAndRemoveManagedSubagentRuns(run.root, run.productSessionId, 1000);
+      await expect(original.lstat(run.directory)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+  );
+
+  it.each(["runner", "child", "unreadable"] as const)(
+    "fails closed without backing up or overwriting corrupt status.json when %s process inventory is not proven absent",
+    async (kind) => {
+      const run = await receiptedRun();
+      await original.rm(join(run.directory, "result.json"));
+      await original.writeFile(run.statusPath, "{ damaged without receipt");
+      recovery.inventory.mockResolvedValue(kind === "unreadable"
+        ? undefined
+        : [`node ${kind === "runner" ? run.config.runId : run.config.nativeSessionId}`]);
+
+      await expect(stopManagedSubagentRunsByProvider(run.root, "provider", 1000))
+        .rejects.toMatchObject({ publicError: { code: "PI_SUBAGENT_STATUS_INVALID" } });
+      expect(await original.readFile(run.statusPath, "utf8")).toBe("{ damaged without receipt");
+      const entries = await original.readdir(run.directory);
+      expect(entries.filter((name) => name.startsWith("status.json.corrupt-"))).toHaveLength(0);
+    }
+  );
 });

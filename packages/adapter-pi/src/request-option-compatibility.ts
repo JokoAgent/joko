@@ -24,7 +24,8 @@ export function piCacheRouteKey(endpoint: string, api: string): string | undefin
 /** Closure-free so the managed native extension uses the same closed parser. */
 export function isUnsupportedCacheOptionError(message: string): boolean {
   if (typeof message !== "string" || message.length === 0 || message.length > 64 * 1024) return false;
-  const status = /^\s*(\d{3})\s*:/.exec(message);
+  const status = /^\s*(\d{3})\s*:/.exec(message)
+    ?? /^\s*[^\r\n{]*?\bAPI error\s*\(?(\d{3})\)?\s*:/i.exec(message);
   if (status && status[1] !== "400") return false;
   let text = message;
   const jsonStart = message.indexOf("{");
@@ -32,20 +33,40 @@ export function isUnsupportedCacheOptionError(message: string): boolean {
     try {
       let value: unknown = JSON.parse(message.slice(jsonStart));
       let foundMessage = false;
+      let unknownFieldNamed = false;
       for (let depth = 0; depth < 3; depth++) {
         if (!value || typeof value !== "object" || Array.isArray(value)) return false;
         const error = value as Record<string, unknown>;
-        if (Object.hasOwn(error, "param") && !["prompt_cache_retention", "prompt_cache_key"].includes(String(error.param))) return false;
-        if (error.type !== undefined && !["invalid_request_error", "unsupported_parameter"].includes(String(error.type))) return false;
+        if (Object.hasOwn(error, "param") && error.param !== null && error.param !== ""
+          && !["prompt_cache_retention", "prompt_cache_key"].includes(String(error.param))) return false;
+        const data = error.data && typeof error.data === "object" && !Array.isArray(error.data)
+          ? error.data as Record<string, unknown>
+          : undefined;
+        if (data && Object.hasOwn(data, "field") && data.field !== null && data.field !== ""
+          && !["prompt_cache_retention", "prompt_cache_key"].includes(String(data.field))) return false;
+        if (Object.hasOwn(error, "field") && error.field !== null && error.field !== ""
+          && !["prompt_cache_retention", "prompt_cache_key"].includes(String(error.field))) return false;
+        if (error.type !== undefined
+          && !["invalid_request_error", "unsupported_parameter", "UNKNOWN_FIELD"].includes(String(error.type))) return false;
+        if (error.code === "UNKNOWN_FIELD" || error.type === "UNKNOWN_FIELD") {
+          const named = data?.field ?? error.field ?? error.param;
+          if (named !== undefined && named !== null && named !== "") {
+            if (!["prompt_cache_retention", "prompt_cache_key"].includes(String(named))) return false;
+            unknownFieldNamed = true;
+          }
+        }
         if (typeof error.message === "string") { text = error.message; foundMessage = true; break; }
+        if (unknownFieldNamed && (error.error === undefined || error.error === null)) break;
         value = error.error;
       }
+      if (unknownFieldNamed && !foundMessage) return true;
       if (!foundMessage) return false;
+      if (unknownFieldNamed) return true;
     } catch { return false; }
   }
   // Require the field and rejection to be related in the same short clause.
   return /\bprompt_cache_(?:retention|key)\b/i.test(text)
-    && /(?:unsupported\s+(?:request\s+)?parameters?(?:\(s\))?\s*:\s*[\x60"'\\\s]*(prompt_cache_(?:retention|key))\b|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*(?:is\s+(?:not\s+supported|unsupported)|isn't\s+supported))/i.test(text);
+    && /(?:unsupported\s+(?:request\s+)?parameters?(?:\(s\))?\s*:\s*[\x60"'\\\s]*(prompt_cache_(?:retention|key))\b|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*(?:is\s+(?:not\s+supported|unsupported)|isn't\s+supported)|\b(prompt_cache_(?:retention|key))\b[\x60"'\\\s]*:?\s*requires\s+(?:a\s+)?native\s+responses\s+target\b|未知请求字段\s*[:：]\s*[\x60"'\\\s]*(prompt_cache_(?:retention|key))\b)/i.test(text);
 }
 
 export const PI_CACHE_COMPATIBILITY_REQUEST_PREFIX = "joko:cache-compatibility/v1/";

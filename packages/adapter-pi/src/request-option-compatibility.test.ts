@@ -17,7 +17,11 @@ describe("optional cache parameter compatibility", () => {
     '400: {"error":{"type":"invalid_request_error","param":"prompt_cache_key","message":"Validation: Unsupported parameter(s): `prompt_cache_key`"}}',
     '"prompt_cache_retention" is not supported by this endpoint; use "prompt_cache_options"',
     "400: Unsupported request parameter: prompt_cache_key",
-    '400: {"type":"unsupported_parameter","message":"prompt_cache_retention is unsupported"}'
+    '400: {"type":"unsupported_parameter","message":"prompt_cache_retention is unsupported"}',
+    'opencode-go API error (400): {"type":"invalid_request_error","message":"prompt_cache_retention: requires a native Responses target; portable routing requires the full conversation in input"}',
+    '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention","data":{"field":"prompt_cache_retention"}}',
+    '400: {"code":"UNKNOWN_FIELD","data":{"field":"prompt_cache_key"}}',
+    "400: 未知请求字段: prompt_cache_key"
   ])("recognizes the exact deterministic rejection: %s", message => {
     expect(isUnsupportedCacheOptionError(message)).toBe(true);
   });
@@ -25,6 +29,9 @@ describe("optional cache parameter compatibility", () => {
   it.each([
     "401: Unsupported parameter: prompt_cache_key",
     "429: prompt_cache_retention is not supported",
+    'opencode-go API error (500): {"type":"invalid_request_error","message":"prompt_cache_retention: requires a native Responses target"}',
+    'opencode-go API error 429: {"type":"invalid_request_error","message":"Unsupported parameter(s): prompt_cache_key"}',
+    '400: {"code":"UNKNOWN_FIELD","message":"Unknown field","data":{"field":"temperature"}}',
     "400: Unsupported parameter: prompt_cache_keyword",
     "400: prompt_cache_retention_policy is not supported",
     "400: prompt_cache_key is invalid",

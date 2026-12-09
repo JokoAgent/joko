@@ -161,4 +161,103 @@ describe("native failure signals at the public event boundary", () => {
     expect(code).toBe(typeof codexErrorInfo === "object" && codexErrorInfo !== null && !Array.isArray(codexErrorInfo) && "httpConnectionFailed" in codexErrorInfo ? "NETWORK_ERROR" : "CODEX_TURN_FAILED");
     expect(JSON.stringify(result)).not.toContain("private");
   });
+
+  it("maps exact stream-closed and in-stream failures without HTTP status to retryable UPSTREAM_STREAM_INTERRUPTED", () => {
+    const translator = new CodexEventTranslator();
+    for (const message of [
+      "stream closed before response.completed",
+      "stream disconnected before completion: stream closed before response.completed",
+      "The request failed during streaming.",
+      "  The request failed during streaming  "
+    ]) {
+      const events = translator.translate("error", {
+        error: { codexErrorInfo: { responseStreamDisconnected: {} }, message }
+      }, createTranslatorState());
+      expect(events).toMatchObject([{
+        type: "error",
+        terminal: false,
+        error: { code: "UPSTREAM_STREAM_INTERRUPTED", retryable: true }
+      }]);
+    }
+
+    const withGatewayStatus = translator.translate("error", {
+      error: {
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
+        message: "The request failed during streaming."
+      }
+    }, createTranslatorState());
+    expect(withGatewayStatus).toMatchObject([{
+      type: "error",
+      error: { code: "NETWORK_ERROR", retryable: true }
+    }]);
+  });
+
+  it("classifies 400 and badRequest context-length and llama.cpp context overflow errors as CONTEXT_OVERFLOW", () => {
+    const translator = new CodexEventTranslator();
+    const overflowErrors: readonly JsonObject[] = [
+      {
+        codexErrorInfo: "badRequest",
+        message: "{\"error\":{\"code\":\"context_length\",\"message\":\"Input exceeds model window\"}}"
+      },
+      {
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 400 } },
+        message: "{\"error\":{\"type\":\"context_length\",\"message\":\"Context window exceeded\"}}"
+      },
+      {
+        codexErrorInfo: "badRequest",
+        message: "{\"error\":{\"type\":\"exceed_context_size_error\",\"message\":\"request (12400 tokens) exceeds the available context size (8192 tokens)\"}}"
+      },
+      {
+        codexErrorInfo: "badRequest",
+        message: "Invalid request",
+        additionalDetails: "request (9000 tokens) exceeds the available context size (4096 tokens)"
+      }
+    ];
+    for (const error of overflowErrors) {
+      expect(translator.translate("error", { error }, createTranslatorState())).toMatchObject([{
+        type: "error",
+        error: { code: "CONTEXT_OVERFLOW", retryable: false }
+      }]);
+    }
+
+    expect(translator.translate("error", {
+      error: {
+        codexErrorInfo: "badRequest",
+        message: "{\"error\":{\"param\":\"context_length\",\"message\":\"Unknown parameter\"}}"
+      }
+    }, createTranslatorState())).toMatchObject([{
+      type: "error",
+      error: { code: "INVALID_REQUEST", retryable: false }
+    }]);
+  });
+
+  it("recognizes server_overloaded and server overloaded signals without matching tool output diagnostics", () => {
+    const translator = new CodexEventTranslator();
+    const capacityRejections: readonly JsonObject[] = [
+      { codexErrorInfo: "server_overloaded", message: "Upstream busy" },
+      { codexErrorInfo: { server_overloaded: {} }, message: "Upstream busy" },
+      { message: "Server overloaded" },
+      { codexErrorInfo: "other", message: "rate limit exceeded: SERVER OVERLOADED." },
+      { codexErrorInfo: "other", message: "{\"error\":{\"code\":\"server_overloaded\",\"message\":\"Try again\"}}" }
+    ];
+    for (const error of capacityRejections) {
+      expect(codexRejectedTurnKind(error)).toBe("capacity");
+      expect(translator.translate("error", { error }, createTranslatorState())).toMatchObject([{
+        type: "error",
+        error: { code: "UPSTREAM_OVERLOADED", retryable: true }
+      }]);
+    }
+
+    expect(translator.translate("error", {
+      error: {
+        codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 503 } },
+        message: "Upstream error: server overloaded"
+      }
+    }, createTranslatorState())).toMatchObject([{
+      type: "error",
+      error: { code: "UPSTREAM_OVERLOADED", retryable: true }
+    }]);
+
+    expect(codexRejectedTurnKind({ message: "Tool printed: Server overloaded" })).toBeUndefined();
+  });
 });

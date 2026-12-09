@@ -107,12 +107,34 @@ function readJson(file, maximum) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
+function fsyncTempFd(fd) {
+  try {
+    fs.fsyncSync(fd);
+  } catch (error) {
+    const code = error && error.code;
+    if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "ENOSYS" && code !== "EROFS") throw error;
+  }
+}
+
 function atomicWriteText(file, text) {
   const parent = path.dirname(file);
   const canonicalParent = fs.realpathSync(parent);
   if (!samePath(canonicalParent, parent)) throw new Error("atomic write parent path alias denied");
   const temporary = file + ".tmp-" + process.pid + "-" + randomUUID();
-  fs.writeFileSync(temporary, text, { encoding: "utf8", mode: 0o600, flag: "wx" });
+  let fd = null;
+  try {
+    fd = fs.openSync(temporary, "wx", 0o600);
+    fs.writeFileSync(fd, text, "utf8");
+    fsyncTempFd(fd);
+    fs.closeSync(fd);
+    fd = null;
+  } catch (error) {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+    try { fs.rmSync(temporary, { force: true }); } catch (_) {}
+    throw error;
+  }
   fs.chmodSync(temporary, 0o600);
   let lastError;
   for (let attempt = 0; attempt < 8; attempt += 1) {

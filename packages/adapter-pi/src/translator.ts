@@ -25,7 +25,7 @@ import { projectPiSubagentActivity, type ProjectedPiSubagentActivity } from "./s
 
 const INLINE_OUTPUT_LIMIT = 256 * 1024;
 
-type ProviderFailureKind = "context_overflow" | "stream_interrupted" | "upstream_overload" | "generic";
+type ProviderFailureKind = "context_overflow" | "stream_interrupted" | "upstream_overload" | "tls_certificate_error" | "generic";
 
 const COMPACTION_IDENTITY_STATUS_KEY = "joko-compaction-identity/v1";
 
@@ -1145,11 +1145,51 @@ function redactAdapterMetadata(metadata: AdapterEventMetadata, secrets: readonly
 }
 
 const CONTEXT_OVERFLOW_PROVIDER_ERROR_RE =
-  /prompt is too long|maximum (?:context|prompt) length|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)|context_length_exceeded/iu;
+  /prompt is too long|maximum (?:context|prompt) length|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)|context_length_exceeded|[{,]\s*"(?:code|type)"\s*:\s*"context_length"|\bexceed_context_size_error\b|\brequest \(\d+ tokens\) exceeds the available context size \(\d+ tokens\)/iu;
 
 /** Closed provider-error classifier. Generic token/rate-limit failures do not qualify. */
 export function isContextOverflowProviderError(message: string): boolean {
   return CONTEXT_OVERFLOW_PROVIDER_ERROR_RE.test(message);
+}
+
+const TLS_CERTIFICATE_CODES = [
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REJECTED",
+  "CERT_REVOKED",
+  "CERT_CHAIN_TOO_LONG",
+  "CERT_SIGNATURE_FAILURE",
+  "CRL_HAS_EXPIRED",
+  "CRL_NOT_YET_VALID",
+  "CRL_SIGNATURE_FAILURE",
+  "ERROR_IN_CERT_NOT_AFTER_FIELD",
+  "ERROR_IN_CERT_NOT_BEFORE_FIELD",
+  "ERROR_IN_CRL_LAST_UPDATE_FIELD",
+  "ERROR_IN_CRL_NEXT_UPDATE_FIELD",
+  "HOSTNAME_MISMATCH",
+  "INVALID_CA",
+  "INVALID_PURPOSE",
+  "PATH_LENGTH_EXCEEDED",
+  "UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY",
+  "UNABLE_TO_DECRYPT_CERT_SIGNATURE",
+  "UNABLE_TO_DECRYPT_CRL_SIGNATURE",
+  "UNABLE_TO_GET_CRL",
+  "CERT_UNTRUSTED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+] as const;
+
+const TLS_CERTIFICATE_PROVIDER_ERROR_RE = new RegExp(
+  `\\b(?:${TLS_CERTIFICATE_CODES.join("|")}|unable to get local issuer certificate)\\b`,
+  "iu"
+);
+
+export function isTlsCertificateProviderError(message: string): boolean {
+  return TLS_CERTIFICATE_PROVIDER_ERROR_RE.test(message);
 }
 
 const RESPONSE_STREAM_INTERRUPTED_RE = /Response API in-stream error/iu;
@@ -1159,6 +1199,7 @@ function classifyProviderFailure(message: string): ProviderFailureKind {
   if (isContextOverflowProviderError(message)) return "context_overflow";
   if (RESPONSE_STREAM_INTERRUPTED_RE.test(message)) return "stream_interrupted";
   if (UPSTREAM_OVERLOAD_RE.test(message)) return "upstream_overload";
+  if (isTlsCertificateProviderError(message)) return "tls_certificate_error";
   return "generic";
 }
 
@@ -1581,13 +1622,21 @@ function classifiedProviderError(
       ? "UPSTREAM_STREAM_INTERRUPTED"
       : kind === "upstream_overload"
         ? "UPSTREAM_OVERLOAD"
-        : genericCode;
+        : kind === "tls_certificate_error"
+          ? "TLS_CERTIFICATE_ERROR"
+          : genericCode;
   const error = publicError(
     code,
     message,
     phase,
-    kind === "context_overflow" || kind === "stream_interrupted" ? false : retryable
+    kind === "context_overflow" || kind === "stream_interrupted" || kind === "tls_certificate_error" ? false : retryable
   );
+  if (kind === "tls_certificate_error") {
+    return {
+      ...error,
+      recovery: "Verify the upstream TLS certificate and system trust store before retrying."
+    };
+  }
   if (kind === "stream_interrupted") {
     return {
       ...error,

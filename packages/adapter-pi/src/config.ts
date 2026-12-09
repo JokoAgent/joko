@@ -648,11 +648,20 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
   });
   const quote = model.discoveredMetadata?.tokenQuote;
   const base = (model.baseUrl ?? provider.baseUrl)?.replace(/\/*$/u, "/");
-  const wirePath = api === "openai-responses" ? "responses" : api === "openai-completions" ? "chat/completions" : undefined;
+  const wirePath = api === "openai-responses"
+    ? "responses"
+    : api === "openai-completions"
+      ? "chat/completions"
+      : api === "anthropic-messages"
+        ? (base?.endsWith("/v1/") ? "messages" : "v1/messages")
+        : undefined;
+  const quoteMatchesRoute = quote !== undefined && base !== undefined
+    && (quote.baseUrl === base || (api === "anthropic-messages" && !base.endsWith("/v1/") && quote.baseUrl === `${base}v1/`));
   const selectedOverride = provider.modelOverrides?.[model.id];
-  const discovered = referencePricing === undefined && quote && isManagedChatModel(model) && clientProtocol === "openai-responses" && wirePath
-    && quote.baseUrl === base && selectedOverride?.["baseUrl"] === undefined && selectedOverride?.["api"] === undefined
-    && (provider.requestPath === undefined || provider.requestPath === new URL(wirePath, base).pathname)
+  const discovered = referencePricing === undefined && quote && isManagedChatModel(model)
+    && (clientProtocol === "openai-responses" || clientProtocol === "anthropic-messages") && wirePath
+    && quoteMatchesRoute && selectedOverride?.["baseUrl"] === undefined && selectedOverride?.["api"] === undefined
+    && (provider.requestPath === undefined || provider.requestPath === new URL(wirePath, base!).pathname)
     && quote.prices.input !== undefined && quote.prices.output !== undefined ? quote.prices : undefined;
   const pricing = referencePricing ?? (discovered && { source: "upstream" as const, currencyCode: "USD",
     cacheReadAvailable: discovered.cacheRead !== undefined, cacheWriteAvailable: discovered.cacheWrite !== undefined });
@@ -700,6 +709,49 @@ export function piProviderModel(provider: PiManagedProvider, model: PiManagedMod
   };
 }
 
+export function rootForV1Endpoint(baseUrl: string): string | undefined {
+  try {
+    const url = new URL(baseUrl);
+    if ((url.protocol !== "http:" && url.protocol !== "https:")
+      || !/\/v1\/?$/u.test(url.pathname) || url.search || url.hash || url.username || url.password) {
+      return undefined;
+    }
+    return url.origin + url.pathname.replace(/\/v1\/?$/u, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function managedPiModelBaseUrl(provider: PiManagedProvider, model: PiManagedModel): string | undefined {
+  const api = model.api ?? provider.api ?? "openai-completions";
+  const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
+  if (provider.requestPath !== undefined) return model.baseUrl;
+  if (endpoint !== undefined && model.id === "step-5" && api === "anthropic-messages"
+    && /^https:\/\/api\.stepfun\.com(?:\/step_plan)?(?:\/v1)?$/u.test(endpoint)) {
+    // The published Anthropic client appends /v1/messages to the model base.
+    return endpoint.replace(/\/v1$/u, "");
+  }
+  if (model.baseUrl === undefined && provider.baseUrl !== undefined) {
+    if (api === "anthropic-messages") {
+      const root = rootForV1Endpoint(provider.baseUrl);
+      if (root !== undefined) return root;
+    } else if (api === "google-generative-ai") {
+      if (endpoint !== undefined && /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/openai$/u.test(endpoint)) {
+        return endpoint.replace(/\/openai$/u, "");
+      }
+      if (provider.api === undefined || provider.api === "openai-completions" || provider.api === "openai-responses") {
+        const root = rootForV1Endpoint(provider.baseUrl);
+        if (root !== undefined && root !== "https://generativelanguage.googleapis.com") return `${root}/v1beta`;
+      }
+    }
+  }
+  return model.baseUrl;
+}
+
+export function effectiveManagedPiModelBaseUrl(provider: PiManagedProvider, model: PiManagedModel): string | undefined {
+  return managedPiModelBaseUrl(provider, piMessagesModel(provider, model)) ?? provider.baseUrl;
+}
+
 /** Keep Joko-only capability metadata out of Pi's models.json schema. */
 function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManagedModel): Record<string, unknown> {
   model = piMessagesModel(provider, model);
@@ -724,11 +776,11 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
   } = model;
   const api = model.api ?? provider.api ?? "openai-completions";
   const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
+  const resolvedBaseUrl = managedPiModelBaseUrl(provider, model);
+  if (resolvedBaseUrl !== undefined) piModel.baseUrl = resolvedBaseUrl;
   if (provider.requestPath === undefined && endpoint !== undefined) {
     if (model.id === "step-5" && api === "anthropic-messages"
       && /^https:\/\/api\.stepfun\.com(?:\/step_plan)?(?:\/v1)?$/u.test(endpoint)) {
-      // The published Anthropic client appends /v1/messages to the model base.
-      piModel.baseUrl = endpoint.replace(/\/v1$/u, "");
       piModel.compat = { forceAdaptiveThinking: true, ...provider.compat, ...model.compat };
       if (piModel.compat.forceAdaptiveThinking === true && model.thinkingLevelMap) {
         const levels = model.thinkingLevelMap;
@@ -783,7 +835,8 @@ function validateModelDiscoveryMetadata(model: PiManagedModel): void {
   if (quote !== undefined) {
     if (!hasPlainObjectPrototype(quote) || typeof quote.baseUrl !== "string" || !URL.canParse(quote.baseUrl)) invalid();
     const url = new URL(quote.baseUrl);
-    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
+    const allowedProtocol = url.protocol === "https:" || (url.protocol === "http:" && isLoopbackHostname(url.hostname));
+    if (!allowedProtocol || url.username || url.password || url.search || url.hash
       || !url.pathname.endsWith("/") || !hasPlainObjectPrototype(quote.prices) || !Object.keys(quote.prices).length
       || Object.entries(quote.prices).some(([field, amount]) => !["input", "output", "cacheRead", "cacheWrite"].includes(field)
         || typeof amount !== "number" || amount < 0 || !Number.isSafeInteger(Math.round(amount * 1_000_000)))) invalid();

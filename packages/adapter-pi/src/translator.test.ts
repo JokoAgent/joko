@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PiRpcEvent } from "./protocol.js";
 import { JOKO_SUBAGENT_ACTIVITY_MARKER } from "./subagent-progress.js";
 import { projectPiNativeHistory } from "./native-history.js";
-import { PiEventTranslator } from "./translator.js";
+import { isContextOverflowProviderError, isTlsCertificateProviderError, PiEventTranslator } from "./translator.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("PiEventTranslator", () => {
@@ -897,6 +897,48 @@ describe("PiEventTranslator", () => {
     expect(events.filter((event) => event.type === "error").at(-1)).toMatchObject({
       type: "error",
       error: { code: "PI_PROVIDER_RESPONSE_FAILED" },
+      terminal: true
+    });
+
+    for (const overflow of [
+      '400: {"error":{"code":"context_length","message":"Invalid input"}}',
+      '400: {"type":"context_length","message":"Rejected"}',
+      '400: {"error":{"type":"exceed_context_size_error","n_prompt_tokens":9000,"n_ctx":8192}}',
+      "request (9000 tokens) exceeds the available context size (8192 tokens)"
+    ]) {
+      expect(isContextOverflowProviderError(overflow)).toBe(true);
+    }
+    expect(isContextOverflowProviderError('400: {"error":{"param":"context_length","message":"Invalid value"}}')).toBe(false);
+
+    for (const certError of [
+      "Connection error.: UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+      "Connection error.: CERT_HAS_EXPIRED",
+      "Connection error.: SELF_SIGNED_CERT_IN_CHAIN",
+      "Connection error.: DEPTH_ZERO_SELF_SIGNED_CERT",
+      "Connection error.: ERR_TLS_CERT_ALTNAME_INVALID",
+      "Connection error.: INVALID_CA",
+      "Connection error.: CERT_REVOKED",
+      "Connection error.: INVALID_PURPOSE",
+      "Connection error.: unable to get local issuer certificate"
+    ]) {
+      expect(isTlsCertificateProviderError(certError)).toBe(true);
+    }
+    expect(isTlsCertificateProviderError("Connection error.: EPROTO")).toBe(false);
+
+    await translator.translate({ type: "agent_start" } as PiRpcEvent);
+    await translator.translate({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)"
+      }
+    } as unknown as PiRpcEvent);
+    await translator.translate({ type: "agent_settled" } as PiRpcEvent);
+    expect(events.filter((event) => event.type === "error").at(-1)).toMatchObject({
+      type: "error",
+      error: { code: "TLS_CERTIFICATE_ERROR", retryable: false },
       terminal: true
     });
   });

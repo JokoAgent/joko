@@ -83,6 +83,8 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
     xai: { baseUrl: "https://api.x.ai/v1" },
     deepseek: { baseUrl: "https://api.deepseek.com" },
     "kimi-coding": { baseUrl: "https://api.kimi.com/coding" },
+    minimax: { baseUrl: "https://api.minimax.io/anthropic" },
+    "minimax-cn": { baseUrl: "https://api.minimaxi.com/anthropic" },
     moonshotai: { baseUrl: "https://api.moonshot.ai/v1" },
     "moonshotai-cn": { baseUrl: "https://api.moonshot.cn/v1" },
     xiaomi: { baseUrl: "https://api.xiaomimimo.com/v1" },
@@ -145,6 +147,34 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
       thinkingLevelMap: {
         off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max"
       }
+    });
+  }
+
+  function minimaxM4Model(
+    providerId: "minimax" | "minimax-cn",
+    seed?: NativeModel,
+    limitsSeed?: NativeModel
+  ): NativeModel {
+    const inputLimits = (seed as { readonly inputLimits?: unknown } | undefined)?.inputLimits
+      ?? (limitsSeed as { readonly inputLimits?: unknown } | undefined)?.inputLimits;
+    return exactModel(seed ?? ({ id: "MiniMax-M4" } as NativeModel), {
+      id: "MiniMax-M4",
+      name: "MiniMax M4",
+      provider: providerId,
+      api: "anthropic-messages",
+      baseUrl: routes[providerId].baseUrl,
+      contextWindow: 1_000_000,
+      maxTokens: providerId === "minimax-cn"
+        ? (seed?.maxTokens === undefined ? 262_144 : Math.min(seed.maxTokens, 262_144))
+        : (seed?.maxTokens ?? 524_288),
+      reasoning: true,
+      input: ["text", "image"],
+      cost: seed?.cost ?? zeroCost(),
+      compat: { ...seed?.compat, forceAdaptiveThinking: true },
+      thinkingLevelMap: {
+        off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max"
+      },
+      ...(inputLimits === undefined ? {} : { inputLimits } as Partial<NativeModel>)
     });
   }
 
@@ -255,6 +285,14 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
           off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max"
         }
       }) : model);
+    }
+    if (provider.id === "minimax" || provider.id === "minimax-cn") {
+      const existing = native.find((model) => model.id === "MiniMax-M4");
+      const limitsSeed = native.find((model) => model.id === "MiniMax-M3.1-Flash" || model.id === "MiniMax-M3");
+      const m4 = minimaxM4Model(provider.id, existing, limitsSeed);
+      return existing
+        ? native.map((model) => model.id === "MiniMax-M4" ? m4 : model)
+        : [m4, ...native];
     }
     if (provider.id === "moonshotai" || provider.id === "moonshotai-cn") {
       return native.map((model) => model.id === "kimi-k3" ? exactModel(model, {
@@ -486,6 +524,7 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
       ) };
     }
     if (provider === "kimi-coding" && model.id === "kimi-for-coding") return { cost: {}, defaultEffort: "max" };
+    if ((provider === "minimax" || provider === "minimax-cn") && model.id === "MiniMax-M4") return { cost: {}, defaultEffort: "max" };
     if (provider === "opencode-go" && model.id === "deepseek-v4.1-flash") return { defaultEffort: "high" };
     if (provider === "openrouter" && ["deepseek/deepseek-v4-flash", "deepseek/deepseek-v4-pro"].includes(model.id)) return { defaultEffort: "high" };
     if (provider === "xai" && model.id === "grok-build-0.1") return { defaultVisible: false };

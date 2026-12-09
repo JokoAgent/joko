@@ -177,7 +177,7 @@ export class SafeProjection {
     return { toolResults };
   }
 
-  result(message: unknown, nativeUsage: UsageSnapshot | undefined, assistantError?: string): ResultProjection {
+  result(message: unknown, nativeUsage: UsageSnapshot | undefined, assistantError?: string, assistantErrorText?: string): ResultProjection {
     const value = record(message) ?? {};
     const subtype = stringValue(value["subtype"]);
     const terminalReason = stringValue(value["terminal_reason"]);
@@ -196,7 +196,7 @@ export class SafeProjection {
     if (!failed) return { outcome: "completed", usage, messageUsage, durationMs, fallbackText };
     return {
       outcome: "failed",
-      error: classifyFailure(subtype, terminalReason, assistantError, value["api_error_status"]),
+      error: classifyFailure(subtype, terminalReason, assistantError, value["api_error_status"], collectFailureTexts(value, assistantErrorText)),
       usage,
       messageUsage,
       durationMs
@@ -468,9 +468,80 @@ function usageFromNative(value: unknown, cost: number): UsageSnapshot {
   };
 }
 
-function classifyFailure(subtype: string | undefined, terminalReason: string | undefined, assistantError: string | undefined, apiErrorStatus: unknown): PublicError {
+const MAX_ERROR_CLASSIFY_CHARS = 32_768;
+
+const CLAUDE_CONTEXT_OVERFLOW_RE =
+  /prompt is too long|input is too long for requested model|exceeds the context window|input token count.*exceeds the maximum|maximum (?:context|prompt) length|reduce the length of the messages|context.{0,20}(?:length|window).{0,40}(?:exceed|too)|(?:input|request|message).{0,20}exceeds?.{0,40}context.{0,20}(?:length|window)|exceeds the limit of \d+|exceeds the available context size|greater than the context length|context window exceeds limit|exceeded model token limit|context[_ ]length[_ ]exceeded|\bexceed_context_size_error\b|[{,]\s*"(?:code|type)"\s*:\s*"context_length"/iu;
+
+const CLAUDE_API_ERROR_400_RE = /^\s*API Error:\s*400(?=$|[\s:{])/u;
+
+export function extractClaudeMessageErrorText(nativeMessage: unknown): string | undefined {
+  const message = record(nativeMessage);
+  const content = message?.["content"];
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    return trimmed.length === 0 ? undefined : trimmed.slice(0, MAX_ERROR_CLASSIFY_CHARS);
+  }
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  let total = 0;
+  for (const rawPart of content.slice(0, 16)) {
+    const part = record(rawPart);
+    if (part?.["type"] !== "text" || typeof part["text"] !== "string" || part["text"].length === 0) continue;
+    const slice = part["text"].slice(0, Math.max(0, MAX_ERROR_CLASSIFY_CHARS - total));
+    if (slice.length === 0) break;
+    parts.push(slice);
+    total += slice.length;
+    if (total >= MAX_ERROR_CLASSIFY_CHARS) break;
+  }
+  const joined = parts.join("\n").trim();
+  return joined.length === 0 ? undefined : joined;
+}
+
+function collectFailureTexts(value: Record<string, unknown>, assistantErrorText: string | undefined): readonly string[] {
+  const texts: string[] = [];
+  const push = (candidate: unknown): void => {
+    if (typeof candidate !== "string") return;
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0) return;
+    texts.push(trimmed.slice(0, MAX_ERROR_CLASSIFY_CHARS));
+  };
+  push(value["result"]);
+  if (typeof value["error"] === "string") push(value["error"]);
+  else push(record(value["error"])?.["message"]);
+  if (Array.isArray(value["errors"])) {
+    for (const item of value["errors"].slice(0, 16)) {
+      if (typeof item === "string") push(item);
+      else push(record(item)?.["message"]);
+    }
+  }
+  push(assistantErrorText);
+  return texts;
+}
+
+function isClaudeContextOverflowMessage(text: string): boolean {
+  if (/\bmax_output_tokens\b/iu.test(text) && !/\b(?:prompt is too long|context_length_exceeded|exceed_context_size_error|available context size)\b/iu.test(text)) {
+    return false;
+  }
+  return CLAUDE_CONTEXT_OVERFLOW_RE.test(text);
+}
+
+function classifyFailure(
+  subtype: string | undefined,
+  terminalReason: string | undefined,
+  assistantError: string | undefined,
+  apiErrorStatus: unknown,
+  errorTexts: readonly string[] = []
+): PublicError {
   const category = assistantError ?? terminalReason ?? subtype ?? "unknown";
-  if (category === "invalid_request" || apiErrorStatus === 400 && (assistantError === undefined || assistantError === "unknown" || assistantError === "api_error")) {
+  if (category === "max_output_tokens" || category === "error_max_output_tokens") {
+    return publicFailure("OUTPUT_LIMIT", "Claude Code reached the model output limit. The response may be incomplete.", false, "Continue in a follow-up turn or narrow the requested output.");
+  }
+  if (category === "prompt_too_long" || errorTexts.some(isClaudeContextOverflowMessage)) {
+    return publicFailure("CLAUDE_CODE_CONTEXT_LIMIT", "The request exceeded the model context limit.", false, "Reduce the input or start a fresh native session.");
+  }
+  const genericCategory = assistantError === undefined || assistantError === "unknown" || assistantError === "api_error";
+  if (category === "invalid_request" || (apiErrorStatus === 400 && genericCategory) || (genericCategory && errorTexts.some((text) => CLAUDE_API_ERROR_400_RE.test(text)))) {
     return publicFailure("INVALID_REQUEST", "The model service rejected the request as invalid.", false, "Correct the request before retrying.");
   }
   if (category === "authentication_failed" || category === "oauth_org_not_allowed") {
@@ -484,9 +555,6 @@ function classifyFailure(subtype: string | undefined, terminalReason: string | u
   }
   if (category === "model_not_found") {
     return publicFailure("CLAUDE_CODE_MODEL_UNAVAILABLE", "The selected model is unavailable.", false, "Refresh the model catalog and select an available model.");
-  }
-  if (category === "prompt_too_long" || category === "max_output_tokens") {
-    return publicFailure("CLAUDE_CODE_CONTEXT_LIMIT", "The request exceeded a model context or output limit.", false, "Reduce the input or start a fresh native session.");
   }
   if (category === "max_turns" || category === "error_max_turns") {
     return publicFailure("CLAUDE_CODE_TURN_LIMIT", "The native turn limit was reached.", false, "Start a new turn with a narrower request.");

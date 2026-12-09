@@ -101,7 +101,18 @@ class ScriptedPiProcess extends EventEmitter {
   contextUsageUnknown = false;
   omitModelFromState = false;
   contextRebuildHandoff: string | undefined;
-  model = {
+  thinkingLevel = "medium";
+  model: Record<string, unknown> & {
+    provider: string;
+    id: string;
+    name: string;
+    api: string;
+    reasoning: boolean;
+    input: string[];
+    contextWindow: number;
+    maxTokens: number;
+    cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  } = {
     provider: "local",
     id: "test-model",
     name: "Test Model",
@@ -273,7 +284,7 @@ class ScriptedPiProcess extends EventEmitter {
         }
         this.#success(command, {
           model: this.omitModelFromState ? undefined : this.model,
-          thinkingLevel: "medium",
+          thinkingLevel: this.thinkingLevel,
           isStreaming: this.isStreaming,
           isCompacting: this.isCompacting,
           steeringMode: "one-at-a-time",
@@ -389,15 +400,25 @@ class ScriptedPiProcess extends EventEmitter {
         this.#send({ type: "agent_end", messages: [], willRetry: false });
         this.#send({ type: "agent_settled" });
         return;
-      case "set_model":
+      case "set_model": {
+        const declared = this.options.availableModels?.find(
+          (candidate) => candidate.provider === String(command.provider) && candidate.id === String(command.modelId)
+        );
         this.model = {
           ...this.model,
+          ...(declared ?? {}),
           provider: String(command.provider),
           id: String(command.modelId),
-          input: [...(this.options.modelInputs?.[String(command.modelId)] ?? this.model.input)],
-          contextWindow: this.options.modelContextWindows?.[String(command.modelId)] ?? this.model.contextWindow
+          input: [...(this.options.modelInputs?.[String(command.modelId)] ?? (Array.isArray(declared?.input) ? declared.input as string[] : this.model.input))],
+          contextWindow: this.options.modelContextWindows?.[String(command.modelId)]
+            ?? (typeof declared?.contextWindow === "number" ? declared.contextWindow : this.model.contextWindow)
         };
         this.#success(command, this.model);
+        return;
+      }
+      case "set_thinking_level":
+        if (typeof command.level === "string") this.thinkingLevel = command.level;
+        this.#success(command);
         return;
       case "get_available_models":
         this.#success(command, { models: this.options.availableModels ?? [this.model] });
@@ -8649,6 +8670,115 @@ describe("managed resource precedence", () => {
       expect(first.capabilities.get("input.text")).toMatchObject({ supported: true });
       expect(second.capabilities.get("session.tree")).toEqual(first.capabilities.get("session.tree"));
       expect((await readFile(marker, "utf8")).trim().split(/\r?\n/u)).toHaveLength(1);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
+  it("reconciles required-thinking model switches to defaultEffort when current effort is off or unset", async () => {
+    const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-required-thinking-home-"));
+    const workspace = await mkdtemp(join(tmpdir(), "joko-pi-required-thinking-workspace-"));
+    const processes: ScriptedPiProcess[] = [];
+    const m4Model = {
+      provider: "minimax",
+      id: "MiniMax-M4",
+      name: "MiniMax M4",
+      api: "anthropic-messages",
+      baseUrl: "https://api.minimax.io/anthropic",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+      maxTokens: 524_288,
+      thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    };
+    const m3Model = {
+      provider: "minimax",
+      id: "MiniMax-M3",
+      name: "MiniMax-M3",
+      api: "anthropic-messages",
+      baseUrl: "https://api.minimax.io/anthropic",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+      maxTokens: 524_288,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    };
+    let activeLevels: readonly string[] = ["off", "minimal", "low", "medium", "high"];
+    const adapter = createPiAdapter({
+      agentHome,
+      sessionRoot: agentHome,
+      nativeAuthProviderIds: ["minimax"],
+      nativeAuthenticatedProviderIds: ["minimax"],
+      loadNativeAuth: () => ({ catalogGeneration: 1, credentials: { minimax: { type: "api_key", key: "fixture" } } }),
+      catalogGeneration: 1,
+      versionProbe: async () => "pi 99.99.99-required-thinking-test",
+      processFactory: (spec) => {
+        const proc = new ScriptedPiProcess(spec, {
+          availableModels: [m3Model, m4Model],
+          get availableThinkingLevels() {
+            return activeLevels;
+          }
+        });
+        proc.thinkingLevel = "low";
+        processes.push(proc);
+        return proc;
+      }
+    });
+    const target: TargetDescriptor = {
+      id: "required-thinking-target",
+      backendId: "pi",
+      displayName: "Required thinking fixture",
+      workspaceRoot: workspace,
+      managed: true,
+      trusted: false
+    };
+    const context = makeContext(target, []);
+    try {
+      const binding = await adapter.createSession({
+        target,
+        providerId: "minimax",
+        modelId: "MiniMax-M3",
+        fastMode: false,
+        permissionMode: "ask"
+      }, context);
+      const bound = { ...context, binding };
+
+      // Unset initial effort -> switches to MiniMax-M4 and reconciles to defaultEffort ("max").
+      const sessionProcess = processes.at(-1)!;
+      activeLevels = ["low", "medium", "high", "xhigh", "max"];
+      const switchedFromUnset = await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(switchedFromUnset).toMatchObject({ defaultEffort: "max", thinkingLevels: ["low", "medium", "high", "xhigh", "max"] });
+      expect(sessionProcess.thinkingLevel).toBe("max");
+      expect(sessionProcess.commands.filter((c) => c.type === "set_thinking_level").at(-1)).toMatchObject({ level: "max" });
+
+      // Switch back to M3, explicitly set effort to "off", then switch to M4 -> reconciles to "max".
+      activeLevels = ["off", "minimal", "low", "medium", "high"];
+      await adapter.setModel("minimax", "MiniMax-M3", bound);
+      await adapter.setEffort("off", bound);
+      expect(sessionProcess.thinkingLevel).toBe("off");
+      activeLevels = ["low", "medium", "high", "xhigh", "max"];
+      sessionProcess.thinkingLevel = "low"; // Simulate Pi clamping "off" -> "low" during set_model.
+      await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(sessionProcess.thinkingLevel).toBe("max");
+
+      // Explicit supported effort ("xhigh") is preserved across M4 selection.
+      await adapter.setEffort("xhigh", bound);
+      const countBeforeSupported = sessionProcess.commands.filter((c) => c.type === "set_thinking_level").length;
+      await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(sessionProcess.thinkingLevel).toBe("xhigh");
+      expect(sessionProcess.commands.filter((c) => c.type === "set_thinking_level")).toHaveLength(countBeforeSupported);
+
+      // Explicit unsupported effort ("minimal") on M3 clamped to "low" by Pi is not overridden to "max".
+      activeLevels = ["off", "minimal", "low", "medium", "high"];
+      await adapter.setModel("minimax", "MiniMax-M3", bound);
+      await adapter.setEffort("minimal", bound);
+      const countBeforeUnsupported = sessionProcess.commands.filter((c) => c.type === "set_thinking_level").length;
+      activeLevels = ["low", "medium", "high", "xhigh", "max"];
+      sessionProcess.thinkingLevel = "low";
+      await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(sessionProcess.thinkingLevel).toBe("low");
+      expect(sessionProcess.commands.filter((c) => c.type === "set_thinking_level")).toHaveLength(countBeforeUnsupported);
     } finally {
       await adapter.dispose();
     }

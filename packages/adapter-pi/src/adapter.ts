@@ -115,6 +115,7 @@ import {
   atomicWriteFile,
   atomicWriteJson,
   canonicalPiThinkingLevels,
+  effectiveManagedPiModelBaseUrl,
   PI_AUTO_COMPACTION_THRESHOLD_PERCENT_DEFAULT,
   PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MAXIMUM,
   PI_AUTO_COMPACTION_THRESHOLD_PERCENT_MINIMUM,
@@ -2301,13 +2302,16 @@ export class PiBackendAdapter implements
 
       let response: Awaited<ReturnType<PiRpcTransport["request"]>>;
       let accepted = false;
+      const previousProfile = this.#spawnProfiles.get(context.sessionId);
+      const previousEffort = previousProfile?.effort;
       try {
         response = await runtime.transport.request(
           { type: "set_model", provider: providerId, modelId },
           { signal: context.signal, stateMayHaveChanged: true }
         );
         accepted = true;
-        const identity = piRpcModelIdentity(responseData(response));
+        const rpcModel = responseData(response) as PiRpcModel;
+        const identity = piRpcModelIdentity(rpcModel);
         if (identity === undefined || identity.provider !== providerId || identity.id !== modelId) {
           throw piError(
             "PI_MODEL_SWITCH_INVALID_RESPONSE",
@@ -2318,9 +2322,41 @@ export class PiBackendAdapter implements
         }
         await this.#advanceRuntimePolicy(runtime, identity);
         const levels = await this.getAvailableThinkingLevels(context);
-        const projected = this.#projectRuntimeModel(runtime, responseData(response) as PiRpcModel, levels, supportsFastMode);
-        const profile = this.#spawnProfiles.get(context.sessionId);
-        if (profile) this.#spawnProfiles.set(context.sessionId, { ...profile, providerId, modelId });
+        const projected = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
+        const thinkingLevelMap = isRecord(rpcModel.thinkingLevelMap) ? rpcModel.thinkingLevelMap : undefined;
+        const requiresThinking = projected.thinkingLevels.length > 0
+          && (thinkingLevelMap?.off === null || !projected.thinkingLevels.includes("off"));
+        let nextEffort = projected.thinkingLevels.length === 0 ? "off" : previousEffort;
+        if (requiresThinking) {
+          const state = await this.#requestState(runtime, context);
+          const currentEffort = state.thinkingLevel;
+          const explicitUnsupported = previousEffort !== undefined
+            && previousEffort !== "off"
+            && !projected.thinkingLevels.includes(previousEffort);
+          if (!explicitUnsupported
+            && (previousEffort === undefined || previousEffort === "off"
+              || currentEffort === undefined || currentEffort === "off"
+              || !projected.thinkingLevels.includes(currentEffort))) {
+            const reconciled = projected.defaultEffort ?? projected.thinkingLevels[0]!;
+            if (currentEffort !== reconciled) {
+              await runtime.transport.request(
+                { type: "set_thinking_level", level: reconciled as "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" },
+                { signal: context.signal, stateMayHaveChanged: true }
+              );
+            }
+            nextEffort = reconciled;
+          } else if (currentEffort !== undefined) {
+            nextEffort = currentEffort;
+          }
+        }
+        if (previousProfile) {
+          this.#spawnProfiles.set(context.sessionId, {
+            ...previousProfile,
+            providerId,
+            modelId,
+            ...(nextEffort === undefined ? {} : { effort: nextEffort })
+          });
+        }
         return projected;
       } catch (error) {
         if (accepted || isUnconfirmedSessionMutationError(error)) {
@@ -5120,7 +5156,7 @@ export class PiBackendAdapter implements
       return value.slice(0, end);
     };
     if (provider === undefined || configured === undefined || typeof model["baseUrl"] !== "string"
-      || stripTrailingSlash(model["baseUrl"]) !== stripTrailingSlash(configured.baseUrl ?? provider.baseUrl)
+      || stripTrailingSlash(model["baseUrl"]) !== stripTrailingSlash(effectiveManagedPiModelBaseUrl(provider, configured))
       || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projected;
     const declared = piProviderModel(provider, configured);
     const { defaultWorkingContextTokens: _projectedDefault, ...restProjected } = projected;
@@ -9428,7 +9464,8 @@ function providerAuthenticationRouteExists(options: PiAdapterOptions, providerId
 function managedMessagesEndpoint(providers: readonly PiManagedProvider[] | undefined, providerId: string, modelId: string): string | undefined {
   const provider = providers?.find(candidate => candidate.id === providerId);
   const model = provider?.models.find(candidate => candidate.id === modelId);
-  return model !== undefined && (model.api ?? provider?.api) === "anthropic-messages" ? model.baseUrl ?? provider?.baseUrl : undefined;
+  return provider !== undefined && model !== undefined && (model.api ?? provider.api) === "anthropic-messages"
+    ? effectiveManagedPiModelBaseUrl(provider, model) : undefined;
 }
 
 function providerRequiresAuthentication(options: PiAdapterOptions, providerId: string): boolean {

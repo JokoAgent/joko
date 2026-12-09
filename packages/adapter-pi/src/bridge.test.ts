@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
 
@@ -152,7 +153,90 @@ describe("managed Pi bridge boundaries", () => {
     expect(parse(JSON.stringify({ answers: { q1: "q1-option-1" } }))).toBeUndefined();
     expect(parse(JSON.stringify({ answers: {}, legacy: true }))).toBeUndefined();
   });
+
+  it("sanitizes incomplete Chat tool_calls by occurrence and deterministically bounds > 64-char tool IDs", () => {
+    const sanitize = managedChatToolHistorySanitizer();
+    const model = { api: "openai-completions" };
+    const call = (id: unknown, name: unknown) => ({ id, type: "function", function: { name, arguments: "{}" } });
+    for (const [id, name] of [["", ""], ["call_bad", ""], ["", "read"], [undefined, "read"], ["call_bad", undefined], ["  ", "read"]] as const) {
+      const valid = call("call_good", "read");
+      const messages = [
+        { role: "user", content: "preserve user text" },
+        { role: "assistant", content: "preserve assistant text", tool_calls: [call(id, name), valid] },
+        { role: "tool", tool_call_id: id, content: "invalid identity result" },
+        { role: "tool", tool_call_id: "call_good", content: "successful result" },
+        { role: "assistant", content: null, tool_calls: [call("call_bad", "read")] },
+        { role: "tool", tool_call_id: "call_bad", content: "later valid reuse" }
+      ];
+      const request = { messages, tools: [{ type: "function", function: { name: "read" } }] };
+      const before = JSON.stringify(request);
+      const result = sanitize(request, model) as { messages: unknown[]; tools: unknown };
+      expect(result.messages).toEqual([
+        messages[0],
+        { ...messages[1], tool_calls: [valid] },
+        messages[3],
+        messages[4],
+        messages[5]
+      ]);
+      expect(result.tools).toBe(request.tools);
+      expect(JSON.stringify(request)).toBe(before);
+      expect(sanitize(request, { api: "openai-responses" })).toBe(request);
+    }
+
+    // Duplicate sibling IDs with one malformed and one valid call pair by occurrence in either order.
+    for (const invalidFirst of [true, false]) {
+      const calls = [call("same", ""), call("same", "read")];
+      const results = [
+        { role: "tool", tool_call_id: "same", content: "invalid call error" },
+        { role: "tool", tool_call_id: "same", content: "valid sibling result" }
+      ];
+      const validResult = results[1];
+      if (!invalidFirst) {
+        calls.reverse();
+        results.reverse();
+      }
+      const duplicate = { messages: [{ role: "assistant", tool_calls: calls }, ...results] };
+      expect((sanitize(duplicate, model) as { messages: unknown[] }).messages).toEqual([
+        { role: "assistant", tool_calls: [call("same", "read")] },
+        validResult
+      ]);
+    }
+
+    // > 64-char tool IDs are deterministically bounded to <= 64 chars without colliding with reserved short IDs.
+    const longId = "call_thought_sig_" + "g".repeat(120);
+    const collidingShort = "call_" + createHash("sha256").update(longId).digest("hex").slice(0, 48);
+    const longPayload = {
+      messages: [
+        { role: "assistant", content: null, tool_calls: [call(collidingShort, "read"), call(longId, "grep")] },
+        { role: "tool", tool_call_id: collidingShort, content: "short result" },
+        { role: "tool", tool_call_id: longId, content: "long result" }
+      ]
+    };
+    const bounded = sanitize(longPayload, model) as { messages: Array<Record<string, any>> };
+    const rewrittenId = bounded.messages[0]!.tool_calls[1].id as string;
+    expect(rewrittenId.length).toBeLessThanOrEqual(64);
+    expect(rewrittenId).not.toBe(collidingShort);
+    expect(bounded.messages[0]!.tool_calls[0].id).toBe(collidingShort);
+    expect(bounded.messages[2]!.tool_call_id).toBe(rewrittenId);
+    expect((sanitize(longPayload, model) as { messages: Array<Record<string, any>> }).messages[2]!.tool_call_id).toBe(rewrittenId);
+  });
 });
+
+function managedChatToolHistorySanitizer(): (payload: unknown, model: { api?: string } | undefined) => unknown {
+  const start = MANAGED_BRIDGE_SOURCE.indexOf("function completeChatToolHistory(");
+  const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction readMcpDescriptor(", start);
+  if (start < 0 || end < 0) throw new Error("Managed Chat tool history sanitizer source is unavailable");
+  const output = ts.transpileModule(MANAGED_BRIDGE_SOURCE.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+    reportDiagnostics: true
+  });
+  const syntaxErrors = output.diagnostics?.filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error) ?? [];
+  if (syntaxErrors.length > 0) throw new Error("Managed Chat tool history sanitizer is invalid TypeScript");
+  return Function("createHash", `${output.outputText}\nreturn sanitizeChatToolHistory;`)(createHash) as (
+    payload: unknown,
+    model: { api?: string } | undefined
+  ) => unknown;
+}
 
 function managedQuestionResponseParser(): (
   value: string | undefined

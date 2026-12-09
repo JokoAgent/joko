@@ -6,7 +6,7 @@ export function copilotModelsUrl(value: string | URL | undefined): URL | undefin
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.port || url.username || url.password || url.hash
-      || !/^api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com$/u.test(url.hostname)
+      || !/^(?:api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com|copilot-api\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/iu.test(url.hostname)
       || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/u.test(url.pathname)) return undefined;
     url.pathname = "/models";
     return url;
