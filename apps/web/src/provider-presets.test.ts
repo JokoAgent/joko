@@ -163,3 +163,30 @@ it("uses declared capabilities and advisory defaults without inferring an unrela
   expect(publicModelNativeApi("arbitrary-proxy", "openai/gpt-unlisted")).toBeUndefined();
   expect(publicModelRecommendedBackend("openrouter", "qwen/qwen3.8-flash")).toBe("claude-code");
 });
+
+it("omits hardcoded client_version modelsUrl from Sub2API and clears legacy 0.147.0 catalog overrides when editing endpoints", () => {
+  const sub2api = providerPresets.find(item => item.id === "sub2api")!;
+  for (const backend of [claude, codex, pi]) {
+    const enabled: BackendView = {
+      ...backend,
+      providerRuntimeSupport: { ...backend.providerRuntimeSupport!, fields: [...backend.providerRuntimeSupport!.fields, "modelsEndpoint"] }
+    };
+    const runtime = providerPresetRuntime(sub2api, enabled)!;
+    expect(runtime.modelsEndpoint).toBeUndefined();
+    const updated = updateProviderPresetEndpoint(sub2api, runtime, enabled, "https://relay.example.test/team");
+    expect(updated.modelsEndpoint).toBeUndefined();
+    const legacy = {
+      ...runtime,
+      endpoint: "https://old.example.test/v1",
+      modelsEndpoint: "https://old.example.test/v1/models?client_version=0.147.0"
+    };
+    expect(updateProviderPresetEndpoint(sub2api, legacy, enabled, "https://new.example.test/v1").modelsEndpoint).toBeUndefined();
+    const custom = {
+      ...runtime,
+      endpoint: "https://old.example.test/v1",
+      modelsEndpoint: "https://old.example.test/v1/models?scope=custom"
+    };
+    expect(updateProviderPresetEndpoint(sub2api, custom, enabled, "https://new.example.test/v1").modelsEndpoint)
+      .toBe("https://old.example.test/v1/models?scope=custom");
+  }
+});

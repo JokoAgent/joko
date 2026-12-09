@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type TextareaHTMLAttributes } from "react";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Trash2 } from "lucide-react";
 import {
@@ -102,6 +102,44 @@ export function ExtensionFormDialog({ spec, extensionName, answer, t }: { spec: 
   </Modal>;
 }
 
+const FORM_TEXTAREA_MAX_HEIGHT = 240;
+
+function FormTextarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const autoHeight = useRef("");
+  useLayoutEffect(() => {
+    const input = ref.current;
+    if (!input) return;
+    const dragged = () => autoHeight.current !== "" && input.style.height !== autoHeight.current;
+    const fit = () => {
+      if (dragged()) {
+        input.style.overflowY = "auto";
+        return;
+      }
+      if (!input.clientWidth) return;
+      input.style.height = "auto";
+      const natural = input.scrollHeight + 2;
+      autoHeight.current = `${Math.min(natural, FORM_TEXTAREA_MAX_HEIGHT)}px`;
+      input.style.height = autoHeight.current;
+      input.style.overflowY = natural > FORM_TEXTAREA_MAX_HEIGHT ? "auto" : "hidden";
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (dragged()) {
+        fit();
+      } else if (input.clientWidth !== width) {
+        width = input.clientWidth;
+        fit();
+      }
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [props.value]);
+  return <textarea ref={ref} rows={2} {...props} />;
+}
+
 function FormLeaf({ field, value, change }: { field: ExtensionFormField; value: ExtensionFormInput[string] | undefined; change: (value: string | boolean) => void }) {
   const group = useId();
   const text = typeof value === "string" ? value : "";
@@ -111,7 +149,7 @@ function FormLeaf({ field, value, change }: { field: ExtensionFormField; value: 
     {field.type === "switch" ? <input type="checkbox" checked={value === true} onChange={event => change(event.target.checked)} />
       : field.type === "select" ? <select required={field.required} value={text} onChange={event => change(event.target.value)}>
         <option value="">{field.placeholder}</option>{field.options.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}</select>
-      : field.type === "textarea" ? <textarea value={text} maxLength={field.maxLength} required={field.required} placeholder={field.placeholder} onChange={event => change(event.target.value)} />
+      : field.type === "textarea" ? <FormTextarea value={text} maxLength={field.maxLength} required={field.required} placeholder={field.placeholder} onChange={event => change(event.target.value)} />
       : <input value={text} maxLength={field.maxLength} required={field.required} placeholder={field.placeholder} onChange={event => change(event.target.value)} />}
     {field.hint && <small>{field.hint}</small>}
   </label>;

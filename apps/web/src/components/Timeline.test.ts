@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { translate } from "../i18n.js";
 import type { TimelineItemView } from "../model.js";
 import { AutomationOriginBadge, CollapsibleUserMessageContent, ObjectiveLifecycleBlock, compactionTimelineCopy, windowedTextRows } from "./Timeline.js";
-import { TimelineViewportStore, countUnreadTimelineItems, maximumTimelineSequence, mergeTimelineWindows, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds } from "./timeline-behavior.js";
+import { TIMELINE_NEAR_BOTTOM_THRESHOLD_PX, TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, mergeTimelineWindows, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds } from "./timeline-behavior.js";
 import { projectTimelineRenderItems } from "./timeline-render-items.js";
 
 describe("timeline following", () => {
@@ -66,18 +66,28 @@ describe("timeline following", () => {
     expect(countUnreadTimelineItems(previous, 2n, [timelineItem("history", 0n), baseline[1]!, timelineItem("tail", 20n)], false)).toBe(1);
     expect(countUnreadTimelineItems(timelineUnreadItemIds([...baseline, ...arrivals]), 18n, [...baseline, ...arrivals, { ...timelineItem("two-complete", 19n), messageId: "two" }], false)).toBe(0);
   });
-  it("restores A after A→B→A with its stable anchor and background unread growth", () => {
+  it("restores a detached anchor when history is unchanged, but lands at latest when new messages arrived or saved near bottom", () => {
+    expect(isTimelineNearBottom(TIMELINE_NEAR_BOTTOM_THRESHOLD_PX)).toBe(true);
+    expect(isTimelineNearBottom(TIMELINE_NEAR_BOTTOM_THRESHOLD_PX + 1)).toBe(false);
+
     const store = new TimelineViewportStore();
     const firstA = [timelineItem("a-1", 1n), timelineItem("a-2", 2n)];
     store.restore("session-a", firstA);
-    store.save("session-a", { anchorItemId: "a-1", anchorOffset: -18, following: false, unreadCount: 1 }, firstA);
+    store.save("session-a", { anchorItemId: "a-1", anchorOffset: -18, following: false, nearBottom: false, unreadCount: 1 }, firstA);
     store.restore("session-b", [timelineItem("b-1", 1n)]);
-    store.save("session-b", { anchorItemId: "b-1", anchorOffset: 0, following: true, unreadCount: 0 }, [timelineItem("b-1", 1n)]);
+    store.save("session-b", { anchorItemId: "b-1", anchorOffset: 0, following: false, nearBottom: true, unreadCount: 0 }, [timelineItem("b-1", 1n)]);
 
-    const restoredA = store.restore("session-a", [...firstA, timelineItem("a-3", 3n), timelineItem("historical", 0n)]);
-    expect(restoredA).toMatchObject({ anchorItemId: "a-1", anchorOffset: -18, following: false, unreadCount: 2 });
-    expect(restoredA.knownItemIds).toEqual(new Set(["a-1", "a-2", "a-3", "historical"]));
-    expect(store.restore("session-b", [timelineItem("b-1", 1n), timelineItem("b-2", 2n)])).toMatchObject({ following: true, unreadCount: 0 });
+    const unchangedWithHistorical = store.restore("session-a", [timelineItem("historical", 0n), ...firstA]);
+    expect(unchangedWithHistorical).toMatchObject({ anchorItemId: "a-1", anchorOffset: -18, following: false, unreadCount: 1 });
+    expect(unchangedWithHistorical.knownItemIds).toEqual(new Set(["historical", "a-1", "a-2"]));
+
+    store.save("session-a", { anchorItemId: "a-1", anchorOffset: -18, following: false, nearBottom: false, unreadCount: 1 }, [timelineItem("historical", 0n), ...firstA]);
+    const withNewArrival = store.restore("session-a", [timelineItem("historical", 0n), ...firstA, timelineItem("a-3", 3n)]);
+    expect(withNewArrival).toMatchObject({ anchorOffset: 0, following: true, nearBottom: true, unreadCount: 0 });
+    expect(withNewArrival.anchorItemId).toBeUndefined();
+    expect(withNewArrival.knownItemIds).toEqual(new Set(["historical", "a-1", "a-2", "a-3"]));
+
+    expect(store.restore("session-b", [timelineItem("b-1", 1n)])).toMatchObject({ following: true, nearBottom: true, unreadCount: 0 });
   });
 
   it("merges a historical search window with recent live rows by stable identity and sequence", () => {

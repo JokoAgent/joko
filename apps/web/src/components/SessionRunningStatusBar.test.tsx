@@ -112,6 +112,41 @@ describe("session running status background popover", () => {
     act(() => inspectBtn.click());
     expect(onInspect).toHaveBeenCalledTimes(1);
   });
+
+  it("toggles the background popover open and closed when clicking the background status text", () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    act(() => root.render(
+      <SessionRunningStatusBar
+        session={{ ...runningSession(), state: "idle", activeRunId: undefined }}
+        items={[]}
+        backgroundTaskIds={["task-1"]}
+        backgroundTaskHistory={[{ id: "task-1", backendId: "pi", targetId: "target-1", sessionId: "session-1", state: "running", title: "pnpm dev", createdAt: 1, updatedAt: 2, revision: 1n }]}
+        canStopBackgroundTasks
+        backgroundStopping={false}
+        t={t}
+        onStopBackgroundTasks={vi.fn()}
+      />
+    ));
+    const leading = host.querySelector<HTMLElement>(".session-running-status__leading")!;
+    expect(leading.getAttribute("role")).toBe("button");
+    expect(leading.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => {
+      leading.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      leading.click();
+    });
+    expect(leading.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector(".session-running-status__bg-popover")?.textContent).toContain("pnpm dev");
+
+    act(() => {
+      leading.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      leading.click();
+    });
+    expect(leading.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".session-running-status__bg-popover")).toBeNull();
+  });
 });
 
 function mount(input: Partial<Parameters<typeof node>[0]> = {}): { readonly host: HTMLDivElement; readonly root: Root } {

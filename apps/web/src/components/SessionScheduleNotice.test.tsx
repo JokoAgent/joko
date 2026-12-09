@@ -134,6 +134,62 @@ describe("session automation history attention", () => {
     expect(markRead).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain("Scheduled command failed");
   });
+
+  it("auto-retires a failed or interrupted banner when a newer occurrence completes or the bound session completes a newer clean turn", async () => {
+    const markRead = vi.fn(async () => undefined);
+    const failed = run("failure-1", { finishedAt: 10, error: "Expired route unavailable" });
+
+    // Newer completed occurrence of that schedule retires the failed banner
+    await render("owner-auto-retire", [failed, run("ok-2", { state: "completed", finishedAt: 15, error: undefined })], markRead);
+    expect(host.textContent).not.toContain("Expired route unavailable");
+
+    // In-progress or errored session turn after failure does NOT retire the banner
+    await act(async () => root.render(<SessionScheduleNotice
+      ownerId="owner-auto-retire"
+      sessionId="task"
+      schedules={[schedule("schedule", [failed])]}
+      session={{ state: "running", activeRunId: "run-2", activeRunStartedAt: 12 }}
+      timeline={[
+        { kind: "user", runId: "run-2", createdAt: 12 },
+        { kind: "assistant", runId: "run-2", createdAt: 14, streaming: true }
+      ]}
+      markRead={markRead}
+      t={(key, values) => translate("en", key, values)}
+    />));
+    expect(host.textContent).toContain("Expired route unavailable");
+
+    // Active error tail does NOT retire the banner
+    await act(async () => root.render(<SessionScheduleNotice
+      ownerId="owner-auto-retire"
+      sessionId="task"
+      schedules={[schedule("schedule", [failed])]}
+      session={{ state: "idle" }}
+      hasErrorTail
+      timeline={[
+        { kind: "user", runId: "run-2", createdAt: 12 },
+        { kind: "assistant", runId: "run-2", createdAt: 18 }
+      ]}
+      markRead={markRead}
+      t={(key, values) => translate("en", key, values)}
+    />));
+    expect(host.textContent).toContain("Expired route unavailable");
+
+    // Completed clean turn after failure finished retires the banner
+    await act(async () => root.render(<SessionScheduleNotice
+      ownerId="owner-auto-retire"
+      sessionId="task"
+      schedules={[schedule("schedule", [failed])]}
+      session={{ state: "idle" }}
+      timeline={[
+        { kind: "user", runId: "run-2", createdAt: 12 },
+        { kind: "assistant", runId: "run-2", createdAt: 18, streaming: false },
+        { kind: "status", runId: "run-2", runTerminal: "completed", createdAt: 19 }
+      ]}
+      markRead={markRead}
+      t={(key, values) => translate("en", key, values)}
+    />));
+    expect(host.textContent).not.toContain("Expired route unavailable");
+  });
 });
 
 async function render(ownerId: string, history: readonly ScheduleRunHistoryView[], markRead: (scheduleId: string, triggerId: string) => Promise<void>): Promise<void> {

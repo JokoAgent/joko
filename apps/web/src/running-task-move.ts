@@ -3,6 +3,9 @@ import { sameSessionProjectPlacement, sessionProjectMoveBlock, type SessionProje
 
 export type RunningTaskMoveMode = "afterTurn" | "stopNow";
 
+export const RUNNING_TASK_MOVE_SETTLE_MS = 500;
+export const RUNNING_TASK_MOVE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000] as const;
+
 export interface PendingRunningTaskMove {
   readonly owner: string | undefined;
   readonly sessionId: string;
@@ -11,6 +14,7 @@ export interface PendingRunningTaskMove {
   readonly destinationName: string;
   readonly mode: RunningTaskMoveMode;
   readonly teamSessionIds: readonly string[];
+  readonly retryCount?: number;
 }
 
 export interface CollaborationTeamReader {
@@ -74,4 +78,26 @@ export function resolvePendingRunningTaskMove(
   if (block !== undefined && block !== "busy") return "cancel";
   if (busyTeamSessionsForMove(session, pending.teamSessionIds, sessions).length > 0) return "wait";
   return "dispatch";
+}
+
+export function runningTaskMoveDelayMs(pending: Pick<PendingRunningTaskMove, "retryCount">): number {
+  const retryCount = pending.retryCount ?? 0;
+  if (retryCount <= 0) return RUNNING_TASK_MOVE_SETTLE_MS;
+  return RUNNING_TASK_MOVE_RETRY_DELAYS_MS[Math.min(retryCount - 1, RUNNING_TASK_MOVE_RETRY_DELAYS_MS.length - 1)]!;
+}
+
+/**
+ * Determines whether a failed move dispatched from `pendingRunningMoves` should
+ * re-enter the waiting/retry queue instead of dropping on a turn-end race.
+ */
+export function nextRunningTaskMoveRetry(
+  pending: PendingRunningTaskMove,
+  sessions: readonly SessionView[]
+): PendingRunningTaskMove | undefined {
+  const outcome = resolvePendingRunningTaskMove(pending, sessions);
+  if (outcome === "cancel") return undefined;
+  if (outcome === "wait") return { ...pending, retryCount: 0 };
+  const retryCount = (pending.retryCount ?? 0) + 1;
+  if (retryCount > RUNNING_TASK_MOVE_RETRY_DELAYS_MS.length) return undefined;
+  return { ...pending, retryCount };
 }

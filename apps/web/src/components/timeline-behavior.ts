@@ -3,11 +3,18 @@ import { isInternalContinuationTimelineItem } from "../runtime-recovery.js";
 
 const FENCE_LINE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
+export const TIMELINE_NEAR_BOTTOM_THRESHOLD_PX = 100;
+
+export function isTimelineNearBottom(distanceFromEnd: number, threshold = TIMELINE_NEAR_BOTTOM_THRESHOLD_PX): boolean {
+  return Number.isFinite(distanceFromEnd) && distanceFromEnd <= threshold;
+}
+
 export interface TimelineViewportState {
   readonly anchorItemId?: string;
   readonly anchorOffset: number;
   readonly historyOwnerKey?: string;
   readonly following: boolean;
+  readonly nearBottom?: boolean;
   readonly unreadCount: number;
   readonly knownItemIds: ReadonlySet<string>;
   readonly knownUnreadItemIds: ReadonlySet<string>;
@@ -41,16 +48,18 @@ export class TimelineViewportStore {
 
     const added = countUnreadTimelineItems(stored.knownUnreadItemIds, stored.maximumSequence, items, stored.following);
     const maximumSequence = maximumBigInt(stored.maximumSequence, currentMaximum);
-    const loadingSameHistory = loadingHistoryOwnerKey !== undefined && loadingHistoryOwnerKey === stored.historyOwnerKey;
-    const anchorItemId = stored.anchorItemId !== undefined && (items.length === 0 || currentIds.has(stored.anchorItemId) || loadingSameHistory)
+    const landAtLatest = stored.following || stored.nearBottom === true || added > 0;
+    const loadingSameHistory = !landAtLatest && loadingHistoryOwnerKey !== undefined && loadingHistoryOwnerKey === stored.historyOwnerKey;
+    const anchorItemId = !landAtLatest && stored.anchorItemId !== undefined && (items.length === 0 || currentIds.has(stored.anchorItemId) || loadingSameHistory)
       ? stored.anchorItemId
       : undefined;
     const restored: TimelineViewportState = {
       ...(anchorItemId === undefined ? {} : { anchorItemId }),
       anchorOffset: anchorItemId === undefined ? 0 : stored.anchorOffset,
       historyOwnerKey: stored.historyOwnerKey,
-      following: stored.following,
-      unreadCount: stored.following ? 0 : stored.unreadCount + added,
+      following: landAtLatest,
+      nearBottom: landAtLatest,
+      unreadCount: landAtLatest ? 0 : stored.unreadCount,
       knownItemIds: currentIds,
       knownUnreadItemIds: currentUnreadIds,
       ...(maximumSequence === undefined ? {} : { maximumSequence })
@@ -59,15 +68,17 @@ export class TimelineViewportStore {
     return cloneTimelineViewportState(restored);
   }
 
-  save(ownerKey: string, viewport: Pick<TimelineViewportState, "anchorItemId" | "anchorOffset" | "historyOwnerKey" | "following" | "unreadCount">, items: readonly TimelineItemView[]): void {
+  save(ownerKey: string, viewport: Pick<TimelineViewportState, "anchorItemId" | "anchorOffset" | "historyOwnerKey" | "following" | "nearBottom" | "unreadCount">, items: readonly TimelineItemView[]): void {
     const previous = this.#states.get(ownerKey);
     const currentMaximum = maximumTimelineSequence(items);
     const maximumSequence = maximumBigInt(previous?.maximumSequence, currentMaximum);
+    const nearBottom = viewport.following || viewport.nearBottom === true;
     this.#states.set(ownerKey, {
       ...(viewport.anchorItemId === undefined ? {} : { anchorItemId: viewport.anchorItemId }),
       anchorOffset: viewport.anchorOffset,
       historyOwnerKey: viewport.historyOwnerKey,
       following: viewport.following,
+      nearBottom,
       unreadCount: viewport.following ? 0 : viewport.unreadCount,
       knownItemIds: new Set(items.map((item) => item.id)),
       knownUnreadItemIds: timelineUnreadItemIds(items),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractMarkdownOutline } from "./workspace-markdown-outline.js";
+import { OUTLINE_TOGGLE_MIN_HEADINGS, extractMarkdownOutline, stripInlineMarkdown } from "./workspace-markdown-outline.js";
 
 describe("extractMarkdownOutline", () => {
   it("extracts ATX headings with line numbers and cleans inline formatting", () => {
@@ -10,6 +10,7 @@ describe("extractMarkdownOutline", () => {
       "### **Deep** Dive",
       "####Not a heading"
     ].join("\n");
+    expect(OUTLINE_TOGGLE_MIN_HEADINGS).toBe(2);
     expect(extractMarkdownOutline(md).map(({ level, text, line }) => ({ level, text, line }))).toEqual([
       { level: 1, text: "Introduction", line: 1 },
       { level: 2, text: "Getting Started with Joko", line: 3 },
@@ -17,7 +18,28 @@ describe("extractMarkdownOutline", () => {
     ]);
   });
 
-  it("ignores headings inside fenced code blocks, list/blockquote fences, and HTML comments", () => {
+  it("skips leading YAML frontmatter closed by --- or ... without swallowing headings after a horizontal rule", () => {
+    const md = [
+      "---",
+      "title: Example",
+      "# YAML comment inside frontmatter",
+      "---",
+      "# First Visible Heading",
+      "---",
+      "## After Horizontal Rule"
+    ].join("\n");
+    expect(extractMarkdownOutline(md).map(({ level, text, line }) => ({ level, text, line }))).toEqual([
+      { level: 1, text: "First Visible Heading", line: 5 },
+      { level: 2, text: "After Horizontal Rule", line: 7 }
+    ]);
+
+    const dotClosed = ["---", "# Ignored in frontmatter", "...", "# Visible"].join("\n");
+    expect(extractMarkdownOutline(dotClosed).map(({ level, text, line }) => ({ level, text, line }))).toEqual([
+      { level: 1, text: "Visible", line: 4 }
+    ]);
+  });
+
+  it("ignores headings inside fenced code blocks, 4+ space indented list fences, unclosed list fences, blockquote fences, and HTML comments", () => {
     const md = [
       "# Top",
       "```md",
@@ -34,6 +56,15 @@ describe("extractMarkdownOutline", () => {
       "- ```md",
       "  ### Inside List Fence",
       "  ```",
+      "10. ```md",
+      "    ### Inside 4-Space Ordered List Fence",
+      "    ```",
+      "  - ```sh",
+      "    ### Inside 4-Space Nested List Fence",
+      "    ```",
+      "- ```sh",
+      "  ### Inside Unclosed List Fence",
+      "## After Leaving Unclosed List Fence",
       "> ```md",
       "> ### Inside Quote Fence",
       "## After Quote Exit"
@@ -41,8 +72,15 @@ describe("extractMarkdownOutline", () => {
     expect(extractMarkdownOutline(md).map(({ level, text, line }) => ({ level, text, line }))).toEqual([
       { level: 1, text: "Top", line: 1 },
       { level: 2, text: "After Comment", line: 12 },
-      { level: 2, text: "After Quote Exit", line: 18 }
+      { level: 2, text: "After Leaving Unclosed List Fence", line: 24 },
+      { level: 2, text: "After Quote Exit", line: 27 }
     ]);
+  });
+
+  it("preserves intraword underscores, inline code spans, and math comparisons while stripping HTML tags and emphasis", () => {
+    expect(stripInlineMarkdown("foo_bar_baz and _italic_ with `x_y * <z>` and a < b > c <span>tag</span>")).toBe(
+      "foo_bar_baz and italic with x_y * <z> and a < b > c tag"
+    );
   });
 
   it("stays linear on pathological repeated backticks and line separators", () => {

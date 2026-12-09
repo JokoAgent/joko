@@ -28,7 +28,18 @@ interface QueueAttachmentDraft extends QueueItemAttachmentEditView {
 
 export interface QueueStripActions { steerSole(): boolean }
 
-export function QueueStrip({ sessionId, items, control, supportedDispositions, steerSupported, attachmentPolicy, directoryWorkspace, controller, runAction, t, expanded, onExpandedChange, actionsRef }: { readonly sessionId: string; readonly items: readonly QueueItemView[]; readonly control?: QueueControlView; readonly supportedDispositions: readonly DeliveryMode[]; readonly steerSupported: boolean; readonly attachmentPolicy?: ComposerAttachmentPolicy; readonly directoryWorkspace?: WorkspaceView; readonly controller: AppController; readonly runAction: RunAction; readonly t: Translator; readonly expanded: boolean; readonly onExpandedChange: (expanded: boolean) => void; readonly actionsRef?: Ref<QueueStripActions> }): JSX.Element {
+export function isHiddenSystemQueueItem(item: QueueItemView): boolean {
+  return item.source === "backend"
+    && item.editLocked
+    && item.text.trim().length === 0
+    && (item.attachments === undefined || item.attachments.length === 0)
+    && (item.inputMentions === undefined || item.inputMentions.length === 0)
+    && item.replyQuote === undefined
+    && item.todoQuote === undefined
+    && item.retryRunId === undefined;
+}
+
+export function QueueStrip({ sessionId, items, control, supportedDispositions, steerSupported, attachmentPolicy, directoryWorkspace, controller, runAction, t, expanded, onExpandedChange, actionsRef }: { readonly sessionId: string; readonly items: readonly QueueItemView[]; readonly control?: QueueControlView; readonly supportedDispositions: readonly DeliveryMode[]; readonly steerSupported: boolean; readonly attachmentPolicy?: ComposerAttachmentPolicy; readonly directoryWorkspace?: WorkspaceView; readonly controller: AppController; readonly runAction: RunAction; readonly t: Translator; readonly expanded: boolean; readonly onExpandedChange: (expanded: boolean) => void; readonly actionsRef?: Ref<QueueStripActions> }): JSX.Element | null {
   const [editingId, setEditingId] = useState<string>();
   const [editingDraft, setEditingDraft] = useState<QueueItemTextEditView>(() => ({
     text: "",
@@ -70,7 +81,8 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
     target?: { readonly id: string; readonly placement: "before" | "after" };
   } | undefined>(undefined);
   const queueItemsId = useId();
-  const ordered = [...items].sort((left, right) => left.ordinal - right.ordinal || left.createdAt - right.createdAt);
+  const visibleItems = items.filter((item) => !isHiddenSystemQueueItem(item));
+  const ordered = [...visibleItems].sort((left, right) => left.ordinal - right.ordinal || left.createdAt - right.createdAt);
   const sessionAccess = controller.state.sessionAccess;
   const latest = useRef({ ordered, runAction, attachmentPolicy, supportedDispositions, sessionAccess });
   latest.current = { ordered, runAction, attachmentPolicy, supportedDispositions, sessionAccess };
@@ -400,6 +412,7 @@ export function QueueStrip({ sessionId, items, control, supportedDispositions, s
       return true;
     }
   }));
+  if (ordered.length === 0 && !paused) return null;
   return (
     <div ref={queueRootRef} className={cx("queue-strip", unknown && "queue-strip--warning", paused && "queue-strip--paused")} aria-label={t("context.queue")}>
       <div className="queue-strip__title">{unknown ? <AlertTriangle aria-hidden="true" /> : paused ? <Pause aria-hidden="true" /> : <Clock3 aria-hidden="true" />}<strong>{t("composer.queueCount", { count: ordered.length })}</strong>{paused && <Pill tone="warning">{t("queue.paused")}</Pill>}{interactionLocked && <Pill tone="warning">{t("queue.interactionLocked")}</Pill>}{(!guest || paused) && <IconButton label={paused ? t("queue.resume") : t("queue.pause")} disabled={queueControlPending} onClick={() => {

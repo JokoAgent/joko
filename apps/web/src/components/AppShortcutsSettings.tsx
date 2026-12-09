@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Pencil, RotateCcw, Search, Trash2 } from "lucide-react";
 
 import {
+  SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
   createAppShortcutComboFromEvent,
   currentAppShortcutPlatform,
   effectiveAppShortcutCombos,
   formatAppShortcutCombo,
   getAppShortcutDefinition,
-  visibleAppShortcutDefinitions,
+  isAppShortcutAvailableOnPlatform,
+  matchesAppShortcutSearch,
+  tokenizeAppShortcutCombo,
   validateAppShortcutCombo,
+  visibleAppShortcutDefinitions,
   type AppShortcutCombo,
+  type AppShortcutDefinition,
   type AppShortcutId,
   type AppShortcutOverrideValue,
   type AppShortcutOverrides,
@@ -21,11 +26,48 @@ import {
 import type { AppController } from "../controller.js";
 import { readVoiceInputPreferences, type VoiceInputShortcutPreference } from "../voice-input-preferences.js";
 import type { Translator } from "./types.js";
-import { Button, IconButton } from "./ui.js";
+import { Button, IconButton, SegmentedControl } from "./ui.js";
 
 interface RecordingError {
   readonly id: AppShortcutId;
   readonly message: string;
+}
+
+export type AppShortcutFilterMode = "all" | "customized" | "unset";
+
+function ShortcutComboKeycaps({
+  combos,
+  platform,
+  separator = "/"
+}: {
+  readonly combos: readonly AppShortcutCombo[];
+  readonly platform: AppShortcutPlatform;
+  readonly separator?: "/" | "–";
+}): JSX.Element {
+  return (
+    <span className="shortcut-settings__binding">
+      {combos.map((comboValue, comboIndex) => {
+        const tokens = tokenizeAppShortcutCombo(comboValue, platform);
+        const label = formatAppShortcutCombo(comboValue, platform);
+        return (
+          <Fragment key={`${comboValue.code}:${comboIndex}`}>
+            {comboIndex > 0 && (
+              <span className="shortcut-combo-separator" aria-hidden="true">
+                {separator}
+              </span>
+            )}
+            <span className="shortcut-combo-group" aria-label={label}>
+              {tokens.map((token, tokenIndex) => (
+                <kbd className="shortcut-keycap" key={`${token.id}:${tokenIndex}`}>
+                  {token.label}
+                </kbd>
+              ))}
+            </span>
+          </Fragment>
+        );
+      })}
+    </span>
+  );
 }
 
 /**
@@ -46,20 +88,37 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
     if (item.id === "session-history-back" || item.id === "session-history-forward") return window.jokoDesktop !== undefined;
     return true;
   });
+  const quickSwitchDefinitions = SWITCH_SESSION_SHORTCUT_IDS
+    .map((id) => getAppShortcutDefinition(id))
+    .filter((item) => isAppShortcutAvailableOnPlatform(item.id, platform));
+
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
   const [savingId, setSavingId] = useState<AppShortcutId | "all" | null>(null);
   const [error, setError] = useState<RecordingError | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<AppShortcutFilterMode>("all");
+  const [confirmingResetAll, setConfirmingResetAll] = useState(false);
+  const [quickSwitchExpanded, setQuickSwitchExpanded] = useState(false);
+
   const mutationRequestIdRef = useRef(0);
   const editButtonsRef = useRef(new Map<AppShortcutId, HTMLButtonElement>());
   const latest = useRef({ controller, overrides, t });
   latest.current = { controller, overrides, t };
+
+  const customizedCount = Object.keys(overrides).length;
+  const hasAnyOverride = customizedCount > 0;
+
+  useEffect(() => {
+    if (!hasAnyOverride && confirmingResetAll) setConfirmingResetAll(false);
+  }, [confirmingResetAll, hasAnyOverride]);
 
   const beginShortcutAction = useCallback((): number => {
     const requestId = ++mutationRequestIdRef.current;
     setError(null);
     setGlobalError(null);
     setSavingId(null);
+    setConfirmingResetAll(false);
     return requestId;
   }, []);
 
@@ -142,7 +201,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
     };
   }, [beginShortcutAction, persistOverride, platform, recordingId, stopRecording]);
 
-  const resetAll = (): void => {
+  const executeResetAll = (): void => {
     const requestId = beginShortcutAction();
     setRecordingId(null);
     setSavingId("all");
@@ -159,7 +218,110 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
     });
   };
 
-  const hasAnyOverride = Object.keys(overrides).length > 0;
+  const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
+  const isFiltering = normalizedQuery.length > 0 || filterMode !== "all";
+
+  const matchesDefinitionFilter = (definition: AppShortcutDefinition): boolean => {
+    const customized = Object.prototype.hasOwnProperty.call(overrides, definition.id);
+    const combos = effectiveAppShortcutCombos(definition.id, overrides, platform);
+    if (filterMode === "customized" && !customized) return false;
+    if (filterMode === "unset" && combos.length > 0) return false;
+    if (normalizedQuery.length === 0) return true;
+    return matchesAppShortcutSearch({
+      label: t(definition.labelKey),
+      description: t(definition.descriptionKey),
+      combos,
+      platform,
+      query: searchQuery
+    });
+  };
+
+  const filteredDefinitions = definitions.filter(matchesDefinitionFilter);
+  const matchedQuickSwitchDefs = quickSwitchDefinitions.filter(matchesDefinitionFilter);
+  const quickSwitchRangeLabel = t("settings.shortcuts.quickSwitchRange.label");
+  const quickSwitchRangeDescription = t("settings.shortcuts.quickSwitchRange.description");
+  const matchesQuickSwitchRange = filterMode === "all"
+    && normalizedQuery.length > 0
+    && `${quickSwitchRangeLabel} ${quickSwitchRangeDescription} quick switch 1-9 1–9`
+      .toLocaleLowerCase()
+      .includes(normalizedQuery);
+  const quickSwitchSlots = matchedQuickSwitchDefs.length === 0 && matchesQuickSwitchRange
+    ? quickSwitchDefinitions
+    : matchedQuickSwitchDefs;
+  const showQuickSwitchRow = quickSwitchSlots.length > 0;
+  const recordingQuickSwitch = recordingId !== null && (SWITCH_SESSION_SHORTCUT_IDS as readonly string[]).includes(recordingId);
+  const quickSwitchOpen = quickSwitchExpanded || (isFiltering && matchedQuickSwitchDefs.length > 0) || recordingQuickSwitch;
+  const quickSwitchCustomized = quickSwitchDefinitions.some((item) => Object.prototype.hasOwnProperty.call(overrides, item.id));
+
+  const renderBindingDisplay = (isRecording: boolean, combos: readonly AppShortcutCombo[]): JSX.Element => {
+    if (isRecording) {
+      return <kbd className="shortcut-keycap is-recording">{t("settings.shortcuts.recording")}</kbd>;
+    }
+    if (combos.length === 0) {
+      return <kbd className="shortcut-keycap is-empty">{t("settings.shortcuts.none")}</kbd>;
+    }
+    return <ShortcutComboKeycaps combos={combos} platform={platform} />;
+  };
+
+  const renderActions = (definition: AppShortcutDefinition, isRecording: boolean, combos: readonly AppShortcutCombo[], customized: boolean): JSX.Element => {
+    if (isRecording) {
+      return (
+        <button type="button" className="shortcut-settings__cancel" onClick={() => stopRecording(true)}>
+          {t("settings.shortcuts.cancel")}
+        </button>
+      );
+    }
+    const label = t(definition.labelKey);
+    return (
+      <div className="shortcut-settings__actions">
+        <IconButton
+          className="shortcut-settings__icon"
+          disabled={!definition.rebindable}
+          disabledReason={!definition.rebindable ? t("settings.shortcuts.edit") : undefined}
+          buttonRef={(element) => {
+            if (element === null) editButtonsRef.current.delete(definition.id);
+            else editButtonsRef.current.set(definition.id, element);
+          }}
+          label={t("settings.shortcuts.editAria", { name: label })}
+          tip={t("settings.shortcuts.edit")}
+          onClick={() => {
+            beginShortcutAction();
+            setRecordingId(definition.id);
+          }}
+        >
+          <Pencil aria-hidden="true" />
+        </IconButton>
+        {combos.length > 0 && (
+          <IconButton
+            className="shortcut-settings__icon"
+            disabled={!definition.rebindable}
+            disabledReason={!definition.rebindable ? t("settings.shortcuts.delete") : undefined}
+            label={t("settings.shortcuts.deleteAria", { name: label })}
+            tip={t("settings.shortcuts.delete")}
+            onClick={() => persistOverride(definition.id, null)}
+          >
+            <Trash2 aria-hidden="true" />
+          </IconButton>
+        )}
+        {customized && (
+          <IconButton
+            className="shortcut-settings__icon"
+            label={t("settings.shortcuts.resetAria", { name: label })}
+            tip={t("settings.shortcuts.reset")}
+            onClick={() => persistOverride(definition.id, undefined)}
+          >
+            <RotateCcw aria-hidden="true" />
+          </IconButton>
+        )}
+      </div>
+    );
+  };
+
+  const firstQuickCombo = effectiveAppShortcutCombos("switch-session-1", overrides, platform)[0]
+    ?? getAppShortcutDefinition("switch-session-1").defaultCombos(platform)[0];
+  const lastQuickCombo = effectiveAppShortcutCombos("switch-session-9", overrides, platform)[0]
+    ?? getAppShortcutDefinition("switch-session-9").defaultCombos(platform)[0];
+
   return (
     <div className="shortcut-settings">
       <header className="settings-heading shortcut-settings__heading">
@@ -167,12 +329,56 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
           <h2>{t("settings.shortcuts.title")}</h2>
           <p>{t("settings.shortcuts.body")}</p>
         </div>
-        {hasAnyOverride && (
-          <button type="button" className="shortcut-settings__reset-all" onClick={resetAll}>
+        {hasAnyOverride && !confirmingResetAll && (
+          <button
+            type="button"
+            className="shortcut-settings__reset-all"
+            onClick={() => setConfirmingResetAll(true)}
+          >
             {t("settings.shortcuts.resetAll")}
           </button>
         )}
       </header>
+      {hasAnyOverride && confirmingResetAll && (
+        <div
+          className="shortcut-settings__reset-confirm"
+          role="region"
+          aria-label={t("settings.shortcuts.resetAll")}
+          data-shortcut-reset-confirm
+        >
+          <span>{t("settings.shortcuts.resetAllConfirmPrompt", { count: customizedCount })}</span>
+          <div className="shortcut-settings__reset-confirm-actions">
+            <Button onClick={() => setConfirmingResetAll(false)}>
+              {t("settings.shortcuts.cancel")}
+            </Button>
+            <Button tone="danger" onClick={executeResetAll}>
+              {t("settings.shortcuts.resetAllConfirm")}
+            </Button>
+          </div>
+        </div>
+      )}
+      <div className="shortcut-settings__toolbar" data-settings-sticky-header>
+        <label className="shortcut-settings__search">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            value={searchQuery}
+            placeholder={t("settings.shortcuts.searchPlaceholder")}
+            aria-label={t("settings.shortcuts.searchPlaceholder")}
+            onChange={(event) => setSearchQuery(event.target.value)}
+          />
+        </label>
+        <SegmentedControl
+          label={t("settings.shortcuts.filterLabel")}
+          value={filterMode}
+          onChange={setFilterMode}
+          options={[
+            { value: "all", label: t("settings.shortcuts.filter.all") },
+            { value: "customized", label: t("settings.shortcuts.filter.customized") },
+            { value: "unset", label: t("settings.shortcuts.filter.unset") }
+          ]}
+        />
+      </div>
       <div className="shortcut-settings__live sr-only" role="status" aria-live="polite">
         {recordingId !== null
           ? t("settings.shortcuts.recording")
@@ -182,78 +388,92 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
       </div>
       {globalError !== null && <p className="shortcut-settings__global-error" role="alert">{globalError}</p>}
       <section className="settings-card shortcut-settings__card" aria-label={t("settings.shortcuts.title")} aria-busy={savingId !== null}>
-        {definitions.map((definition) => {
+        {filteredDefinitions.map((definition) => {
           const isRecording = recordingId === definition.id;
           const customized = Object.prototype.hasOwnProperty.call(overrides, definition.id);
           const combos = effectiveAppShortcutCombos(definition.id, overrides, platform);
           const rowError = error?.id === definition.id ? error.message : null;
           return (
-            <div className="shortcut-settings__row" key={definition.id} data-shortcut-id={definition.id}>
+            <div className="shortcut-settings__row" key={definition.id} id={`settings-shortcut-${definition.id}`} data-shortcut-id={definition.id}>
               <div className="shortcut-settings__copy">
-                <strong>{t(definition.labelKey)}</strong>
+                <div className="shortcut-settings__title-line">
+                  <strong>{t(definition.labelKey)}</strong>
+                  {customized && <span className="shortcut-settings__customized-badge">{t("settings.shortcuts.customizedBadge")}</span>}
+                </div>
                 <span>{t(definition.descriptionKey)}</span>
                 {definition.id === "capture-region" && capture && <Button onClick={() => {
                   void capture.start().catch(() => setError({ id: definition.id, message: t("settings.shortcuts.errors.saveFailed") }));
                 }}>{t("settings.shortcuts.captureRegionNow")}</Button>}
                 {rowError !== null && !isRecording && <small className="shortcut-settings__error" role="alert">{rowError}</small>}
               </div>
-              <kbd className={isRecording ? "is-recording" : combos.length === 0 ? "is-empty" : undefined}>
-                {isRecording
-                  ? t("settings.shortcuts.recording")
-                  : combos.length === 0
-                    ? t("settings.shortcuts.none")
-                    : combos.map((combo) => formatAppShortcutCombo(combo, platform)).join(" / ")}
-              </kbd>
-              {isRecording ? (
-                <button type="button" className="shortcut-settings__cancel" onClick={() => stopRecording(true)}>
-                  {t("settings.shortcuts.cancel")}
-                </button>
-              ) : (
-                <div className="shortcut-settings__actions">
-                  <IconButton
-                    className="shortcut-settings__icon"
-                    disabled={!definition.rebindable}
-                    disabledReason={!definition.rebindable ? t("settings.shortcuts.edit") : undefined}
-                    buttonRef={(element) => {
-                      if (element === null) editButtonsRef.current.delete(definition.id);
-                      else editButtonsRef.current.set(definition.id, element);
-                    }}
-                    label={t("settings.shortcuts.editAria", { name: t(definition.labelKey) })}
-                    tip={t("settings.shortcuts.edit")}
-                    onClick={() => {
-                      beginShortcutAction();
-                      setRecordingId(definition.id);
-                    }}
-                  >
-                    <Pencil aria-hidden="true" />
-                  </IconButton>
-                  {combos.length > 0 && (
-                    <IconButton
-                      className="shortcut-settings__icon"
-                      disabled={!definition.rebindable}
-                      disabledReason={!definition.rebindable ? t("settings.shortcuts.delete") : undefined}
-                      label={t("settings.shortcuts.deleteAria", { name: t(definition.labelKey) })}
-                      tip={t("settings.shortcuts.delete")}
-                      onClick={() => persistOverride(definition.id, null)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </IconButton>
-                  )}
-                  {customized && (
-                    <IconButton
-                      className="shortcut-settings__icon"
-                      label={t("settings.shortcuts.resetAria", { name: t(definition.labelKey) })}
-                      tip={t("settings.shortcuts.reset")}
-                      onClick={() => persistOverride(definition.id, undefined)}
-                    >
-                      <RotateCcw aria-hidden="true" />
-                    </IconButton>
-                  )}
-                </div>
-              )}
+              {renderBindingDisplay(isRecording, combos)}
+              {renderActions(definition, isRecording, combos, customized)}
             </div>
           );
         })}
+        {showQuickSwitchRow && (
+          <div className="shortcut-settings__range" data-shortcut-quick-switch-range>
+            <button
+              type="button"
+              className="shortcut-settings__range-toggle"
+              aria-expanded={quickSwitchOpen}
+              aria-label={t(quickSwitchOpen ? "settings.shortcuts.quickSwitchRange.collapse" : "settings.shortcuts.quickSwitchRange.expand")}
+              onClick={() => setQuickSwitchExpanded((current) => !current)}
+            >
+              <div className="shortcut-settings__copy">
+                <div className="shortcut-settings__title-line">
+                  <strong>{quickSwitchRangeLabel}</strong>
+                  {quickSwitchCustomized && <span className="shortcut-settings__customized-badge">{t("settings.shortcuts.customizedBadge")}</span>}
+                </div>
+                <span>{quickSwitchRangeDescription}</span>
+              </div>
+              {firstQuickCombo !== undefined && lastQuickCombo !== undefined && (
+                <ShortcutComboKeycaps combos={[firstQuickCombo, lastQuickCombo]} platform={platform} separator="–" />
+              )}
+              <span className="shortcut-settings__range-chevron" aria-hidden="true">
+                {quickSwitchOpen ? <ChevronDown /> : <ChevronRight />}
+              </span>
+            </button>
+            {quickSwitchOpen && (
+              <div className="shortcut-settings__range-grid">
+                {quickSwitchSlots.map((slotDef) => {
+                  const isRecording = recordingId === slotDef.id;
+                  const customized = Object.prototype.hasOwnProperty.call(overrides, slotDef.id);
+                  const combos = effectiveAppShortcutCombos(slotDef.id, overrides, platform);
+                  const rowError = error?.id === slotDef.id ? error.message : null;
+                  return (
+                    <div
+                      className="shortcut-settings__slot"
+                      key={slotDef.id}
+                      id={`settings-shortcut-${slotDef.id}`}
+                      data-shortcut-id={slotDef.id}
+                    >
+                      <div className="shortcut-settings__copy">
+                        <div className="shortcut-settings__title-line">
+                          <strong>{t(slotDef.labelKey)}</strong>
+                          {customized && <span className="shortcut-settings__customized-badge">{t("settings.shortcuts.customizedBadge")}</span>}
+                        </div>
+                        {rowError !== null && !isRecording && <small className="shortcut-settings__error" role="alert">{rowError}</small>}
+                      </div>
+                      {renderBindingDisplay(isRecording, combos)}
+                      {renderActions(slotDef, isRecording, combos, customized)}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {filteredDefinitions.length === 0 && !showQuickSwitchRow && (
+          <div className="shortcut-settings__empty" role="status">
+            <span>{t("settings.shortcuts.emptyFilter")}</span>
+            {isFiltering && (
+              <Button onClick={() => { setSearchQuery(""); setFilterMode("all"); }}>
+                {t("settings.shortcuts.emptyFilterReset")}
+              </Button>
+            )}
+          </div>
+        )}
       </section>
     </div>
   );

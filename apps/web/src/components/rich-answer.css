@@ -37,9 +37,69 @@
 .rich-answer-send > button {
   margin-top: auto;
 }
+.rich-answer-send[data-choice] {
+  gap: 4px;
+}
+.rich-answer-send[data-choice] > button {
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  text-align: start;
+  text-wrap: pretty;
+}
+.rich-answer-send[data-choice] > button svg {
+  flex-shrink: 0;
+  color: var(--text-soft);
+}
+.rich-answer-choice-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-inline: 4px;
+}
+.rich-answer-choice-details:empty {
+  display: none;
+}
 .rich-answer-send-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   max-width: 100%;
   overflow-wrap: anywhere;
+}
+.rich-answer-send-preview > .rich-answer-caption {
+  margin: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rich-answer-send-preview > .rich-answer-caption[data-folded] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+}
+.rich-answer-more {
+  align-self: flex-start;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font-size: var(--text-12);
+  font-weight: 500;
+  cursor: pointer;
+}
+.rich-answer-more:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rich-answer-more:focus-visible {
+  outline: 2px solid var(--accent-edge);
+  outline-offset: 2px;
 }
 .rich-answer-choices.rich-answer-row > * {
   flex: 1 1 min(220px, 100%);
@@ -66,6 +126,28 @@
 }
 .rich-answer-aside {
   grid-template-columns: var(--rich-ratio, minmax(100px, 0.7fr) minmax(0, 1.8fr));
+}
+@container (width > 600px) {
+  .rich-answer-grid[data-choice-layout="fixed"] > * {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+  }
+  [data-choice-layout="flow"] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rich-gap, 12px);
+  }
+  [data-choice-layout="flow"] > .rich-answer-send {
+    flex: 1 1 max-content;
+    max-width: 100%;
+  }
+  .rich-answer-grid[data-choice-layout="flow"] > .rich-answer-send {
+    min-width: calc((100% + var(--rich-gap, 12px)) / var(--rich-columns, 2) - var(--rich-gap, 12px));
+  }
+  [data-choice-layout="flow"] > .rich-answer-send > .rich-answer-choice-details {
+    contain: inline-size;
+  }
 }
 .rich-answer-content {
   min-width: 0;

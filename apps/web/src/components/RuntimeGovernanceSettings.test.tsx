@@ -130,6 +130,81 @@ describe("RuntimeGovernanceSettings", () => {
     await clickButton(compaction, "Restore default"); expect(setClaudeCompactionPreference).toHaveBeenLastCalledWith();
     await act(async () => Promise.all(pending));
   });
+
+  it("rolls back rejected numeric onBlur and submit drafts to the authoritative snapshot values", async () => {
+    const updateAgentResourceSettings = vi.fn(async () => { throw new Error("agent resource rejected"); });
+    const updateCollaborationSettings = vi.fn(async () => { throw new Error("collaboration rejected"); });
+    const updateGoalSettings = vi.fn(async () => { throw new Error("goal rejected"); });
+    const setClaudeCompactionPreference = vi.fn(async () => { throw new Error("compaction rejected"); });
+    const controller = {
+      state: { activeProfile: { id: "owner" } },
+      updateGoalSettings,
+      setClaudeCompactionPreference,
+      updateAgentResourceSettings,
+      updateCollaborationSettings,
+      updateGitSafetySettings: vi.fn(async () => undefined),
+      cleanupGitSafetySavepoints: vi.fn(async () => undefined)
+    } as unknown as AppController;
+    const snapshot = emptySnapshot();
+    const configured = {
+      ...snapshot,
+      settings: {
+        ...snapshot.settings,
+        objectiveDefaults: { maximumTurns: 7, tokenBudget: 600_000 },
+        claudeCompactionPreference: { pct: 75, defaultPct: 90, customized: true },
+        agentResource: {
+          maxConcurrentCommands: 6,
+          processPriority: "normal" as const,
+          capToolchainThreads: false,
+          customized: false,
+          revision: 1n
+        },
+        collaboration: {
+          workerSoftLimit: 3,
+          workerHardLimit: 8,
+          workerIdleReleaseMinutes: 0,
+          customized: false,
+          revision: 1n
+        }
+      }
+    };
+    const caught: unknown[] = [];
+    const pending: Promise<void>[] = [];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<RuntimeGovernanceSettings
+      controller={controller}
+      snapshot={configured}
+      runAction={(_key, action) => { pending.push(action().catch((err) => { caught.push(err); })); }}
+      t={(key, values) => translate("en", key, values)}
+    />));
+
+    const commandLimit = inputFor(container, "Concurrent Command Limit");
+    await changeAndBlur(commandLimit, "12");
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(commandLimit.value).toBe("6");
+
+    const softLimit = inputFor(container, "Worker Soft Limit");
+    await changeAndBlur(softLimit, "5");
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(softLimit.value).toBe("3");
+
+    const goalSection = container.querySelector<HTMLElement>('section[aria-labelledby="goal-default-settings-heading"]')!;
+    const turns = inputFor(goalSection, "Maximum turns");
+    await changeAndBlur(turns, "15");
+    await clickButton(turns.closest("form")!, "Save");
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(turns.value).toBe("7");
+
+    const compaction = container.querySelector<HTMLElement>('section[aria-labelledby="saved-claude-compaction"]')!;
+    const pct = inputFor(compaction, "Saved threshold (%)");
+    await changeAndBlur(pct, "82");
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(pct.value).toBe("75");
+    expect(caught).toHaveLength(4);
+  });
 });
 
 function inputFor(container: HTMLElement, text: string): HTMLInputElement {

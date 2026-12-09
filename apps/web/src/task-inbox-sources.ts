@@ -1,10 +1,11 @@
 import type { AppSnapshot, ConnectionProfile, InboxTaskSource, MachineCacheView, SessionView } from "./model.js";
+import { liveAwaitingSessionIds } from "./sidebar-layout.js";
 
 export function liveInboxSources(snapshot: AppSnapshot): InboxTaskSource<SessionView>[] {
   const enabled = snapshot.schedules.filter(schedule => schedule.enabled);
   const followed = new Set(enabled.flatMap(schedule => schedule.sessionId === undefined ? [] : [schedule.sessionId]));
   const enabledIds = new Set(enabled.map(schedule => schedule.id));
-  const awaiting = new Set(snapshot.interactions.map(interaction => interaction.sessionId));
+  const awaiting = liveAwaitingSessionIds(snapshot);
   const unreadRunTimes = new Map<string, number>();
   for (const schedule of snapshot.schedules) {
     for (const run of schedule.history) {

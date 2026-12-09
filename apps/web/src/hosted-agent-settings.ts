@@ -1,4 +1,4 @@
-import { readRemoteModelAccess, toRemoteModelAccess, type GetHostedAgentCatalogResponse, type HostedAgentSettings, type UpdateHostedAgentSettingsRequest } from "@joko/contracts";
+import { CapabilitySupport, readRemoteModelAccess, toRemoteModelAccess, type GetHostedAgentCatalogResponse, type HostedAgentSettings, type UpdateHostedAgentSettingsRequest } from "@joko/contracts";
 
 export interface HostedAgentSettingsView {
   readonly revision: bigint;
@@ -12,7 +12,9 @@ export interface HostedAgentSettingsView {
 }
 export interface HostedAgentCatalogView {
   readonly backends: readonly { readonly backendId: string; readonly displayName: string;
+    readonly nativeAdapterKind?: string; readonly hasEngineAccounts?: boolean;
     readonly providers: readonly { readonly providerId: string; readonly displayName: string; readonly connected: boolean; readonly modelCount: number;
+      readonly accessKind?: string;
       readonly models?: readonly { readonly id: string; readonly name: string }[] }[] }[];
 }
 export type HostedAgentSettingsUpdate =
@@ -48,16 +50,30 @@ export function projectHostedAgentCatalog(value: GetHostedAgentCatalogResponse):
   return { backends: value.backends.map(backend => {
     identity(backend.backendId); if (backendIds.has(backend.backendId)) throw new Error("Invalid hosted Agent catalog."); backendIds.add(backend.backendId);
     const providerIds = new Set<string>();
-    return { backendId: backend.backendId, displayName: backend.displayName || backend.backendId, providers: backend.providers.map(provider => {
-      identity(provider.providerId); if (providerIds.has(provider.providerId)) throw new Error("Invalid hosted Agent catalog."); providerIds.add(provider.providerId);
-      const models = new Set<string>(), available = provider.manageableModels.length ? provider.manageableModels : provider.models;
-      for (const model of available) {
-        if (model.backendId !== backend.backendId || model.key?.providerId !== provider.providerId) throw new Error("Hosted Agent model ownership changed.");
-        identity(model.key.modelId); if (models.has(model.key.modelId)) throw new Error("Invalid hosted Agent catalog."); models.add(model.key.modelId);
-      }
-      return { providerId: provider.providerId, displayName: provider.displayName || provider.providerId, connected: provider.connected, modelCount: provider.models.length,
-        models: available.map(model => ({ id: model.key!.modelId, name: model.displayName || model.key!.modelId })) };
-    }) };
+    return {
+      backendId: backend.backendId,
+      displayName: backend.displayName || backend.backendId,
+      ...(backend.nativeAdapterKind ? { nativeAdapterKind: backend.nativeAdapterKind } : {}),
+      ...(backend.capabilities.some((capability) => capability.name === "provider.engine_accounts" && capability.support === CapabilitySupport.SUPPORTED)
+        ? { hasEngineAccounts: true }
+        : {}),
+      providers: backend.providers.map(provider => {
+        identity(provider.providerId); if (providerIds.has(provider.providerId)) throw new Error("Invalid hosted Agent catalog."); providerIds.add(provider.providerId);
+        const models = new Set<string>(), available = provider.manageableModels.length ? provider.manageableModels : provider.models;
+        for (const model of available) {
+          if (model.backendId !== backend.backendId || model.key?.providerId !== provider.providerId) throw new Error("Hosted Agent model ownership changed.");
+          identity(model.key.modelId); if (models.has(model.key.modelId)) throw new Error("Invalid hosted Agent catalog."); models.add(model.key.modelId);
+        }
+        return {
+          providerId: provider.providerId,
+          displayName: provider.displayName || provider.providerId,
+          connected: provider.connected,
+          modelCount: provider.models.length,
+          ...(provider.accessKind ? { accessKind: provider.accessKind } : {}),
+          models: available.map(model => ({ id: model.key!.modelId, name: model.displayName || model.key!.modelId }))
+        };
+      })
+    };
   }) };
 }
 export function hostedAgentSettingsMutation(update: HostedAgentSettingsUpdate): UpdateHostedAgentSettingsRequest["update"] {

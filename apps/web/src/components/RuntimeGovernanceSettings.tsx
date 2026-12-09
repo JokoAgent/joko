@@ -5,7 +5,7 @@ import type { AppController } from "../controller.js";
 import { remoteMachineProfileKey } from "../machine-federation.js";
 import type { AgentResourceSettingsView, AppSnapshot, CollaborationSettingsView, GitSafetySettingsView } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
-import { Button, Pill, cx, CheckboxControl, SwitchControl, SegmentedControl } from "./ui.js";
+import { Button, Pill, cx, SwitchControl, SegmentedControl } from "./ui.js";
 
 type AgentPreset = "full" | "balanced" | "background";
 
@@ -21,16 +21,25 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
   const defaults = snapshot.settings.objectiveDefaults, goal = snapshot.settings.setupOverrides?.goal;
   const compaction = snapshot.settings.claudeCompactionPreference;
 
+  const commitWithRollback = (key: string, action: () => Promise<void>, rollback: () => void): void => {
+    runAction(key, () => Promise.resolve().then(action).catch((error: unknown) => {
+      rollback();
+      throw error;
+    }));
+  };
+
   return <>
     <CollaborationSettings
       controller={controller}
       settings={collaboration}
+      commitWithRollback={commitWithRollback}
       runAction={runAction}
       t={t}
     />
     <AgentResourceSettings
       controller={controller}
       settings={agent}
+      commitWithRollback={commitWithRollback}
       runAction={runAction}
       t={t}
     />
@@ -41,17 +50,18 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
         onReset={() => runAction("goal-default-reset", () => controller.updateGoalSettings({ resetAll: true }))} t={t} />
       <div className="settings-card runtime-governance-card">
         {([["maximumTurns", "objective.maximumTurns", 10_000], ["tokenBudget", "objective.tokenBudget", Number.MAX_SAFE_INTEGER],
-          ["noProgressTurnLimit", "objective.noProgressTurnLimit", 1_000]] as const).map(([field, label, maximum]) =>
-          <form className="setting-row" key={JSON.stringify([controller.state.activeProfile?.id, field, defaults[field]])} onSubmit={event => {
-            event.preventDefault();
-            const input = event.currentTarget.elements.namedItem("limit") as HTMLInputElement;
-            const value = input.value === "" ? null : input.valueAsNumber;
-            runAction(`goal-default-${field}`, () => controller.updateGoalSettings({ [field]: value }));
-          }}>
-            <label>{t(label)} <input name="limit" type="number" step={1} min={1} max={maximum}
-              placeholder={t("objective.unlimited")} defaultValue={defaults[field] ?? ""} /></label>
-            <Button type="submit">{t("common.save")}</Button>
-          </form>)}
+          ["noProgressTurnLimit", "objective.noProgressTurnLimit", 1_000]] as const).map(([field, label, maximum]) => (
+            <GoalDefaultLimitRow
+              key={JSON.stringify([controller.state.activeProfile?.id, field])}
+              field={field}
+              label={t(label)}
+              placeholder={t("objective.unlimited")}
+              saveLabel={t("common.save")}
+              value={defaults[field]}
+              maximum={maximum}
+              onSave={(value, rollback) => commitWithRollback(`goal-default-${field}`, () => controller.updateGoalSettings({ [field]: value }), rollback)}
+            />
+          ))}
       </div>
     </section>}
     {compaction && <section className="runtime-governance-section" aria-labelledby="saved-claude-compaction"
@@ -61,15 +71,57 @@ export function RuntimeGovernanceSettings({ controller, snapshot, runAction, t }
       <div className="settings-card runtime-governance-card">
         <BoundedNumberSetting title={t("settings.claudeCompaction.threshold")} body={t("settings.claudeCompaction.description", { pct: compaction.defaultPct })}
           value={compaction.pct} minimum={50} maximum={95}
-          onCommit={pct => runAction("save-claude-compaction", () => controller.setClaudeCompactionPreference(pct))} />
+          onCommit={(pct, rollback) => commitWithRollback("save-claude-compaction", () => controller.setClaudeCompactionPreference(pct), rollback)} />
       </div>
     </section>}
   </>;
 }
 
-function AgentResourceSettings({ controller, settings, runAction, t }: {
+function GoalDefaultLimitRow({ field, label, placeholder, saveLabel, value, maximum, onSave }: {
+  readonly field: string;
+  readonly label: string;
+  readonly placeholder: string;
+  readonly saveLabel: string;
+  readonly value: number | undefined;
+  readonly maximum: number;
+  readonly onSave: (value: number | null, rollback: () => void) => void;
+}): JSX.Element {
+  const authoritative = value === undefined ? "" : String(value);
+  const [draft, setDraft] = useState(authoritative);
+  useEffect(() => setDraft(authoritative), [authoritative]);
+
+  const parseGoalLimit = (raw: string): number | null | undefined => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    return integerDraft(trimmed, 1, maximum);
+  };
+
+  return <form className="setting-row" data-goal-field={field} onSubmit={event => {
+    event.preventDefault();
+    const parsed = parseGoalLimit(draft);
+    if (parsed === undefined) {
+      setDraft(authoritative);
+      return;
+    }
+    onSave(parsed, () => setDraft(authoritative));
+  }}>
+    <label>{label} <input name="limit" type="number" step={1} min={1} max={maximum}
+      placeholder={placeholder} value={draft}
+      onChange={event => setDraft(event.target.value)}
+      onBlur={() => {
+        if (parseGoalLimit(draft) === undefined) setDraft(authoritative);
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape") setDraft(authoritative);
+      }} /></label>
+    <Button type="submit">{saveLabel}</Button>
+  </form>;
+}
+
+function AgentResourceSettings({ controller, settings, commitWithRollback, runAction, t }: {
   readonly controller: AppController;
   readonly settings: AgentResourceSettingsView;
+  readonly commitWithRollback: (key: string, action: () => Promise<void>, rollback: () => void) => void;
   readonly runAction: RunAction;
   readonly t: Translator;
 }): JSX.Element {
@@ -83,9 +135,12 @@ function AgentResourceSettings({ controller, settings, runAction, t }: {
       setMaxDraft(String(settings.maxConcurrentCommands));
       return;
     }
-    runAction("agent-resource-max-concurrent", () => controller.updateAgentResourceSettings({
-      maxConcurrentCommands: normalized
-    }));
+    const previous = String(settings.maxConcurrentCommands);
+    commitWithRollback(
+      "agent-resource-max-concurrent",
+      () => controller.updateAgentResourceSettings({ maxConcurrentCommands: normalized }),
+      () => setMaxDraft(previous)
+    );
   };
 
   return <section className="runtime-governance-section" aria-labelledby="agent-resource-settings-heading">
@@ -154,9 +209,10 @@ function AgentResourceSettings({ controller, settings, runAction, t }: {
   </section>;
 }
 
-function CollaborationSettings({ controller, settings, runAction, t }: {
+function CollaborationSettings({ controller, settings, commitWithRollback, runAction, t }: {
   readonly controller: AppController;
   readonly settings: CollaborationSettingsView;
+  readonly commitWithRollback: (key: string, action: () => Promise<void>, rollback: () => void) => void;
   readonly runAction: RunAction;
   readonly t: Translator;
 }): JSX.Element {
@@ -175,8 +231,8 @@ function CollaborationSettings({ controller, settings, runAction, t }: {
         value={settings.workerSoftLimit}
         minimum={1}
         maximum={settings.workerHardLimit}
-        onCommit={(workerSoftLimit) => runAction("collaboration-soft-limit", () =>
-          controller.updateCollaborationSettings({ workerSoftLimit }))}
+        onCommit={(workerSoftLimit, rollback) => commitWithRollback("collaboration-soft-limit", () =>
+          controller.updateCollaborationSettings({ workerSoftLimit }), rollback)}
       />
       <BoundedNumberSetting
         title={t("settings.collaboration.workerHardLimit")}
@@ -184,8 +240,8 @@ function CollaborationSettings({ controller, settings, runAction, t }: {
         value={settings.workerHardLimit}
         minimum={settings.workerSoftLimit}
         maximum={20}
-        onCommit={(workerHardLimit) => runAction("collaboration-hard-limit", () =>
-          controller.updateCollaborationSettings({ workerHardLimit }))}
+        onCommit={(workerHardLimit, rollback) => commitWithRollback("collaboration-hard-limit", () =>
+          controller.updateCollaborationSettings({ workerHardLimit }), rollback)}
       />
       <BoundedNumberSetting
         title={t("settings.collaboration.idleRelease")}
@@ -193,8 +249,8 @@ function CollaborationSettings({ controller, settings, runAction, t }: {
         value={settings.workerIdleReleaseMinutes}
         minimum={0}
         maximum={120}
-        onCommit={(workerIdleReleaseMinutes) => runAction("collaboration-idle-release", () =>
-          controller.updateCollaborationSettings({ workerIdleReleaseMinutes }))}
+        onCommit={(workerIdleReleaseMinutes, rollback) => commitWithRollback("collaboration-idle-release", () =>
+          controller.updateCollaborationSettings({ workerIdleReleaseMinutes }), rollback)}
       />
     </div>
   </section>;
@@ -271,7 +327,7 @@ function BoundedNumberSetting({ title, body, value, minimum, maximum, onCommit }
   readonly value: number;
   readonly minimum: number;
   readonly maximum: number;
-  readonly onCommit: (value: number) => void;
+  readonly onCommit: (value: number, rollback: () => void) => void;
 }): JSX.Element {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
@@ -281,7 +337,8 @@ function BoundedNumberSetting({ title, body, value, minimum, maximum, onCommit }
       setDraft(String(value));
       return;
     }
-    onCommit(normalized);
+    const previous = String(value);
+    onCommit(normalized, () => setDraft(previous));
   };
   return <label className="setting-row">
     <SettingCopy title={title} body={body} />

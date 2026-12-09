@@ -692,6 +692,71 @@ describe("InteractionDialog portal ownership", () => {
     await act(async () => { toggle.click(); press(view.window, toggle, "Enter"); });
     expect(resolveInteraction).not.toHaveBeenCalled();
   });
+
+  it("renders a neutral recommended badge while submitting the original choice ID and preserves JSON-array free-text answers", async () => {
+    const resolveInteraction = vi.fn(async () => undefined);
+    const recommendedAndJson: InteractionView = {
+      ...question,
+      id: "recommended-and-json-array",
+      fields: [
+        {
+          id: "strategy",
+          label: "Strategy",
+          required: true,
+          kind: "single",
+          options: [
+            { id: "Option A (Recommended)", label: "Option A (Recommended)" },
+            { id: "opt-b", label: "（推荐）选项 B" },
+            { id: "opt-c", label: "Manual fallback" }
+          ],
+          multiline: false,
+          minimumSelections: 0,
+          allowOther: false
+        },
+        {
+          id: "payload",
+          label: "JSON payload",
+          required: true,
+          kind: "text",
+          options: [],
+          defaultValue: "[1, 2]",
+          multiline: false,
+          minimumSelections: 0,
+          allowOther: false
+        }
+      ]
+    };
+    const view = await mountPortal(recommendedAndJson, { resolveInteraction, dismissInteraction: vi.fn(async () => undefined) });
+    vi.useFakeTimers();
+    try {
+      const headings = [...view.document.querySelectorAll<HTMLElement>(".question-option-heading")];
+      expect(headings).toHaveLength(3);
+      expect(headings[0]?.querySelector("span")?.textContent).toBe("Option A");
+      expect(headings[0]?.querySelector(".pill.question-option-recommended")?.textContent).toBe("interaction.recommended");
+      expect(headings[1]?.querySelector("span")?.textContent).toBe("选项 B");
+      expect(headings[1]?.querySelector(".pill.question-option-recommended")?.textContent).toBe("interaction.recommended");
+      expect(headings[2]?.querySelector(".question-option-recommended")).toBeNull();
+
+      const firstRadio = view.document.querySelector<HTMLButtonElement>('.question-field button[role="radio"]')!;
+      await act(async () => { firstRadio.click(); await vi.advanceTimersByTimeAsync(200); });
+      await view.flushAnimationFrames();
+
+      const textInput = view.document.querySelector<HTMLInputElement>(".question-field input")!;
+      expect(textInput.value).toBe("[1, 2]");
+      await act(async () => { press(view.window, textInput, "Enter"); });
+      await Promise.all(view.pending);
+
+      expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(recommendedAndJson, {
+        kind: "question",
+        answers: {
+          strategy: { kind: "single", selection: { kind: "choice", choiceId: "Option A (Recommended)" } },
+          payload: { kind: "text", value: "[1, 2]" }
+        }
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 async function mountPortal(

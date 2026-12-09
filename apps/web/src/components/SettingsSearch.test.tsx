@@ -166,6 +166,58 @@ describe("settings search", () => {
     expect(row.hasAttribute("tabindex")).toBe(false); expect(frames.size).toBe(1);
     await act(async () => root.render(<></>)); expect(frames.size).toBe(0);
   });
+
+  it("accounts for [data-settings-sticky-header] height when scrolling to a targeted setting", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const entry = required(buildSettingsSearchDocuments(t, context).find(({ entry }) => entry.titleKey === "settings.locale")).entry;
+    function StickyTarget(): JSX.Element {
+      const ref = useRef<HTMLDivElement>(null);
+      useSettingsSearchTarget(entry, ref, "sticky", t);
+      return (
+        <div ref={ref}>
+          <div data-settings-sticky-header />
+          <section id={entry.fallbackTargetId}><div className="setting-row"><strong>Language</strong></div></section>
+        </div>
+      );
+    }
+    const container = await mount(<StickyTarget />);
+    const scrollRoot = required(container.firstElementChild as HTMLElement);
+    const sticky = required(container.querySelector<HTMLElement>("[data-settings-sticky-header]"));
+    const row = required(container.querySelector<HTMLElement>(".setting-row"));
+    vi.spyOn(scrollRoot, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 600, 400));
+    vi.spyOn(sticky, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 600, 52));
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 300, 600, 72));
+    await flushFrames();
+    expect(scroll).toHaveBeenLastCalledWith({ top: 140, behavior: "auto" });
+  });
+
+  it("preserves window.history.state across subsection and provider navigation and returns to the opening route on leave", async () => {
+    window.history.replaceState({ owner: "settings", returnTo: "#/partners/p-alpha" }, "", "/#/settings/providers");
+    const controller = controllerFixture();
+    const container = await mount(<SettingsPage controller={controller} snapshot={emptySnapshot()} locale="en" runAction={(_key, action) => { void action(); }} t={t} />);
+    await act(async () => required([...container.querySelectorAll<HTMLButtonElement>(".provider-master-row")]
+      .find((row) => row.textContent?.includes(t("usage.title")))).click());
+    expect(window.history.state).toEqual({ owner: "settings", returnTo: "#/partners/p-alpha" });
+    await act(async () => required(container.querySelector<HTMLButtonElement>("#settings-tab-general")).click());
+    expect(window.history.state).toEqual({ owner: "settings", returnTo: "#/partners/p-alpha" });
+    // Even if history.state is subsequently mutated after consuming a deep link, the captured initial returnTo wins
+    window.history.replaceState({ owner: "consumed" }, "", "/#/settings/general");
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".settings-back")).click());
+    expect(controller.navigate).toHaveBeenCalledWith({ kind: "partners", partnerId: "p-alpha" });
+
+    for (const [returnRoute, expected] of [
+      [{ kind: "newSession" as const, targetId: "target-1" }, { kind: "newSession", targetId: "target-1" }],
+      [{ kind: "schedules" as const, scheduleId: "sch-1" }, { kind: "schedules", scheduleId: "sch-1" }],
+      [{ kind: "files" as const, sessionId: "s-1", file: "README.md" }, { kind: "files", sessionId: "s-1", file: "README.md" }],
+      [{ kind: "session" as const, sessionId: "s-exact" }, { kind: "session", sessionId: "s-exact" }]
+    ] as const) {
+      window.history.replaceState(null, "", "/#/settings/general");
+      const nextController = controllerFixture();
+      const view = await mount(<SettingsPage controller={nextController} snapshot={emptySnapshot()} returnRoute={returnRoute} locale="en" runAction={(_key, action) => { void action(); }} t={t} />);
+      await act(async () => required(view.querySelector<HTMLButtonElement>(".settings-back")).click());
+      expect(nextController.navigate).toHaveBeenCalledWith(expected);
+    }
+  });
 });
 
 function controllerFixture(): AppController {

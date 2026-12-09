@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "rea
 import { Code, ConnectError } from "@connectrpc/connect";
 import type { AppController } from "../controller.js";
 import type { HostedAgentSettingsApi, HostedAgentCatalogView, HostedAgentSettingsUpdate, HostedAgentSettingsView } from "../hosted-agent-settings.js";
+import type { AppSnapshot } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Pill, SwitchControl } from "./ui.js";
 import { RemoteModelAccessEditor } from "./RemoteModelAccessEditor.js";
@@ -71,7 +72,14 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
     } finally { if (live()) { owner.writing = false; setView(previous => ({ ...previous, pending: false })); } }
   };
   const settings = active.settings;
-  if (active.catalog?.backends.length === 0) return null;
+  const visibleBackends = useMemo(() => active.catalog?.backends.flatMap((backend) => {
+    const providers = backend.providers.filter((provider) => !isHiddenHostedPluginHarnessProvider(backend, provider, controller.state.snapshot));
+    if (providers.length === 0 && (backend.providers.length > 0 || backend.nativeAdapterKind === "plugin-acp" || backend.backendId.startsWith("plugin-acp-"))) {
+      return [];
+    }
+    return [{ ...backend, providers }];
+  }), [active.catalog, controller.state.snapshot]);
+  if (visibleBackends?.length === 0) return null;
   const busy = active.pending || active.loading;
   const perDevice = parseLimit(fields.perDevice), total = parseLimit(fields.total);
   const invalid = perDevice === undefined || total === undefined;
@@ -95,7 +103,7 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
         <SwitchControl checked={settings.remoteControlEnabled} disabled={busy} aria-label={t("settings.hostedAgents.allow")}
           onChange={event => { void change({ kind: "remoteControl", enabled: event.target.checked }); }} />
       </div></div>
-      {active.catalog?.backends.map(backend => <div className="settings-card" key={backend.backendId}>
+      {visibleBackends?.map(backend => <div className="settings-card" key={backend.backendId}>
         <div className="setting-row"><div><strong>{backend.displayName}</strong><span>{t("settings.hostedAgents.providersBody")}</span></div></div>
         {backend.providers.map(provider => {
           const permission = settings.providers.find(permission => permission.backendId === backend.backendId && permission.providerId === provider.providerId), allowed = permission?.enabled === true;
@@ -136,6 +144,28 @@ function HostedAgentSettingsPanel({ controller, nodeName, t }: { readonly contro
 }
 function parseLimit(value: string): number | undefined { const number = Number(value); return /^\d+$/u.test(value) && Number.isSafeInteger(number) && number >= 1 && number <= 1000 ? number : undefined; }
 
+function isHiddenHostedPluginHarnessProvider(
+  backend: HostedAgentCatalogView["backends"][number],
+  provider: HostedAgentCatalogView["backends"][number]["providers"][number],
+  snapshot: AppSnapshot | undefined
+): boolean {
+  const snapshotBackend = snapshot?.backends.find((candidate) => candidate.id === backend.backendId);
+  const snapshotRuntime = snapshot?.providers.find((candidate) => candidate.backendId === backend.backendId && candidate.id === provider.providerId);
+  const hasAccounts = backend.hasEngineAccounts === true
+    || snapshotBackend?.capabilities.get("provider.engine_accounts")?.supported === true
+    || snapshotRuntime?.capabilities.has("provider.engine_accounts") === true;
+  if (hasAccounts) return false;
+  if (snapshotRuntime !== undefined) {
+    return !snapshotRuntime.ownerManaged
+      && snapshotRuntime.kind === "localKeyless"
+      && snapshotRuntime.credentialSurfaces.length === 0
+      && !snapshotRuntime.supportsLogin
+      && !snapshotRuntime.supportsLogout;
+  }
+  return provider.accessKind === "localKeyless"
+    && (backend.nativeAdapterKind === "plugin-acp" || backend.backendId.startsWith("plugin-acp-") || provider.providerId === backend.backendId);
+}
+
 function HostedAgentIdleRelease({ minutes, provider = false, busy, t, save }: { readonly minutes: number; readonly provider?: boolean; readonly busy: boolean; readonly t: Translator;
   readonly save: (minutes: number) => Promise<void> }): JSX.Element {
   const [draft, setDraft] = useState(String(minutes));
@@ -148,6 +178,8 @@ function HostedAgentIdleRelease({ minutes, provider = false, busy, t, save }: { 
         onChange={event => setDraft(event.target.value)} /></label>
     {!valid && <p role="alert" className="hosted-agent-settings__error">{t(provider ? "settings.hostedAgents.invalidProviderIdle" : "settings.hostedAgents.invalidIdleRelease")}</p>}
     <div className="hosted-agent-settings__actions"><Button type="submit" disabled={busy || !valid || value === minutes}>{t("common.save")}</Button>
-      {provider && <Button disabled={busy || minutes === 30} onClick={() => { void save(30); }}>{t("settings.hostedAgents.resetProviderIdle")}</Button>}</div>
+      {provider
+        ? <Button disabled={busy || minutes === 30} onClick={() => { void save(30); }}>{t("settings.hostedAgents.resetProviderIdle")}</Button>
+        : <Button disabled={busy || minutes === 0} onClick={() => { void save(0); }}>{t("settings.hostedAgents.resetIdleRelease")}</Button>}</div>
   </form>;
 }

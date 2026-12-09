@@ -44,6 +44,9 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
   const passiveWaitCount = (rows?.length ?? 0) - actionableRows.length;
   const retryableRows = useMemo(() => actionableRows.filter((row) => row.state !== "kept"), [actionableRows]);
   const hasAttentionTone = actionableRows.some((row) => row.state === "paused" || row.reason === "failed" || row.reason === "integrity" || row.reason === "storage" || row.reason === "identity");
+  useEffect(() => {
+    if (actionableRows.length === 0) setDetailsOpen(false);
+  }, [actionableRows.length]);
 
   const control = async (row: WorktreeRecycleRecordView, action: "retry" | "keep"): Promise<void> => {
     const signal = scope.current?.signal;
@@ -110,7 +113,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
                     : t("worktreeRecycle.passiveOnlySummary", { count: passiveWaitCount })}</strong>
                   {actionableRows.length > 0 && passiveWaitCount > 0 && <span>{t("worktreeRecycle.passiveWaitNote", { count: passiveWaitCount })}</span>}
                 </div>
-                <Button
+                {actionableRows.length > 0 && <Button
                   tone="ghost"
                   aria-expanded={detailsOpen}
                   aria-controls={detailsId}
@@ -118,9 +121,9 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
                 >
                   <span>{t(detailsOpen ? "worktreeRecycle.hideDetails" : "worktreeRecycle.showDetails")}</span>
                   <ChevronDown className={cx("worktree-recycle__chevron", detailsOpen && "is-open")} aria-hidden="true" />
-                </Button>
+                </Button>}
               </div>
-              {detailsOpen && <ul id={detailsId} className="worktree-recycle-list">{rows.map((row) => <li className="setting-row worktree-recycle-item" key={`${row.id}:${row.generation}`}>
+              {detailsOpen && actionableRows.length > 0 && <ul id={detailsId} className="worktree-recycle-list">{actionableRows.map((row) => <li className="setting-row worktree-recycle-item" key={`${row.id}:${row.generation}`}>
                 <div className="worktree-recycle-item__copy">
                   <div className="worktree-recycle-item__heading">
                     <strong>{row.displayName || row.sessionId}</strong>

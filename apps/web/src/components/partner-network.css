@@ -1,4 +1,5 @@
 .partner-network-section > header > div { display: flex; gap: 12px; flex-wrap: wrap; }
+.partner-network-section .partner-group-directory .partner-group-pin-row { gap: 6px; }
 .partner-network-section > input { width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
 .partner-network-page time { font-size: var(--text-11); color: var(--text-faint); margin-left: auto; }
 .partner-network-message-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--text-soft); font-size: var(--text-12); }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
 import { AlertTriangle, X } from "lucide-react";
-import type { ScheduleRunHistoryView, ScheduleView } from "../model.js";
+import type { ScheduleRunHistoryView, ScheduleView, SessionView, TimelineItemView } from "../model.js";
 import {
   compareScheduleFailureDismissals,
   dismissScheduleFailure,
@@ -12,12 +12,33 @@ import type { Translator } from "./types.js";
 import { Button, IconButton } from "./ui.js";
 import { isUnreadScheduleHistoryRun } from "./ScheduleRunHistoryCard.js";
 
-export function SessionScheduleNotice({ ownerId, profileId, serverId, sessionId, schedules, markRead, t }: {
+export type SessionScheduleTurnTimelineItem = Pick<
+  TimelineItemView,
+  "kind" | "runId" | "runTerminal" | "createdAt" | "streaming" | "samplingInterrupted"
+>;
+
+export function SessionScheduleNotice({
+  ownerId,
+  profileId,
+  serverId,
+  sessionId,
+  schedules,
+  session,
+  timeline,
+  hasErrorTail = false,
+  latestCleanTurnAt,
+  markRead,
+  t
+}: {
   readonly ownerId: string;
   readonly profileId?: string;
   readonly serverId?: string;
   readonly sessionId: string;
   readonly schedules: readonly ScheduleView[];
+  readonly session?: Pick<SessionView, "state" | "activeRunId" | "activeRunStartedAt" | "lastUserInputAt">;
+  readonly timeline?: readonly SessionScheduleTurnTimelineItem[];
+  readonly hasErrorTail?: boolean;
+  readonly latestCleanTurnAt?: number;
   readonly markRead: (scheduleId: string, triggerId: string) => Promise<void>;
   readonly t: Translator;
 }): JSX.Element | null {
@@ -37,13 +58,14 @@ export function SessionScheduleNotice({ ownerId, profileId, serverId, sessionId,
   const records = useMemo(() => schedules.flatMap((schedule) => schedule.history
     .filter((run) => run.sessionId === sessionId && run.state !== "running" && run.state !== "skipped")
     .map((run) => ({ schedule, run, key: JSON.stringify([ownerId, sessionId, schedule.id, run.id, run.finishedAt]) }))), [ownerId, schedules, sessionId]);
-  const latest = records.reduce<(typeof records)[number] | undefined>((current, candidate) => {
+  const latest = useMemo(() => records.reduce<(typeof records)[number] | undefined>((current, candidate) => {
     if (candidate.run.state !== "failed" && candidate.run.state !== "interrupted") return current;
+    if (isScheduleFailureAutoRetired(candidate, { session, timeline, hasErrorTail, latestCleanTurnAt })) return current;
     if (current === undefined) return candidate;
     return compareScheduleFailureDismissals(failureIdentity(candidate), failureIdentity(current)) > 0
       ? candidate
       : current;
-  }, undefined);
+  }, undefined), [hasErrorTail, latestCleanTurnAt, records, session, timeline]);
   const latestFailure = latest === undefined ? undefined : failureIdentity(latest);
   const dismissedFailure = dismissed?.prefix === dismissalPrefix ? dismissed.failure : null;
   const visible = latestFailure !== undefined
@@ -176,4 +198,59 @@ function failureIdentity(record: {
     runId: record.run.runId,
     triggerId: record.run.id
   };
+}
+
+function isScheduleFailureAutoRetired(
+  record: { readonly schedule: ScheduleView; readonly run: ScheduleRunHistoryView },
+  context: {
+    readonly session?: Pick<SessionView, "state" | "activeRunId" | "activeRunStartedAt" | "lastUserInputAt">;
+    readonly timeline?: readonly SessionScheduleTurnTimelineItem[];
+    readonly hasErrorTail: boolean;
+    readonly latestCleanTurnAt?: number;
+  }
+): boolean {
+  const candidateIdentity = failureIdentity(record);
+  const newerCompletedOccurrence = record.schedule.history.some((other) =>
+    other.state === "completed"
+    && compareScheduleFailureDismissals(failureIdentity({ schedule: record.schedule, run: other }), candidateIdentity) > 0);
+  if (newerCompletedOccurrence) return true;
+
+  if (context.hasErrorTail || context.session?.state === "error") return false;
+  const failureEnd = finishedAt(record.run);
+  if (context.latestCleanTurnAt !== undefined && context.latestCleanTurnAt > failureEnd) return true;
+  if (!context.timeline || context.timeline.length === 0) return false;
+  return hasNewerCleanTurnAfter(context.timeline, record.run.runId, failureEnd, context.session?.activeRunId);
+}
+
+function hasNewerCleanTurnAfter(
+  timeline: readonly SessionScheduleTurnTimelineItem[],
+  failedRunId: string,
+  failureEnd: number,
+  activeRunId: string | undefined
+): boolean {
+  const runStarts = new Map<string, number>();
+  for (const item of timeline) {
+    if (!item.runId) continue;
+    const previous = runStarts.get(item.runId);
+    if (previous === undefined || item.createdAt < previous) runStarts.set(item.runId, item.createdAt);
+  }
+  for (let index = 0; index < timeline.length; index += 1) {
+    const item = timeline[index]!;
+    if (item.runId === failedRunId || (activeRunId !== undefined && item.runId === activeRunId)) continue;
+    const isCompletedRunTerminal = item.runTerminal === "completed";
+    const isCompletedAssistantReply = item.kind === "assistant" && !item.streaming && !item.samplingInterrupted;
+    if (!isCompletedRunTerminal && !isCompletedAssistantReply) continue;
+    if (item.createdAt <= failureEnd) continue;
+    if (item.runId !== undefined) {
+      const startedAt = runStarts.get(item.runId) ?? item.createdAt;
+      if (startedAt <= failureEnd) continue;
+    }
+    const followedByFailure = timeline.slice(index).some((later) =>
+      later.kind === "error"
+      || later.runTerminal === "failed"
+      || later.runTerminal === "aborted"
+      || (item.runId !== undefined && later.runId === item.runId && (later.streaming || later.samplingInterrupted)));
+    if (!followedByFailure) return true;
+  }
+  return false;
 }

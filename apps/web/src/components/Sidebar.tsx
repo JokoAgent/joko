@@ -87,6 +87,7 @@ import {
   createSidebarViewedPriorityState,
   filterSidebarSessions,
   holdSidebarViewedPriorityRank,
+  liveAwaitingSessionIds,
   manualSidebarOrderAfterVisibleReorder,
   normalizeManualSidebarOrder,
   promoteNewPinnedSidebarIds,
@@ -609,13 +610,19 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     snapshot.sessions,
     sidebarMonotonicNowMs()
   );
+  const awaitingSessionIds = useMemo(
+    () => liveAwaitingSessionIds(snapshot),
+    [snapshot.sessions, snapshot.interactions, snapshot.inputHandoffs]
+  );
   const priorityCaptureContext = {
-    visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys
-  } satisfies Pick<SidebarPriorityContext, "visibleDoneAttentionKeys">;
+    visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys,
+    awaitingSessionIds
+  } satisfies Pick<SidebarPriorityContext, "visibleDoneAttentionKeys" | "awaitingSessionIds">;
   advanceSidebarViewedPriority(priorityStateRef.current, activeSession, Date.now(), priorityCaptureContext);
   const priorityContext: SidebarPriorityContext = {
     viewedSessionId: activeSession?.id,
     visibleDoneAttentionKeys: attentionVisibility.visibleAttentionKeys,
+    awaitingSessionIds,
     activeCollaborationLeadSessionIds,
     heldPriorityRanks: priorityStateRef.current.heldPriorityRanks,
     recentlyViewedAtMs: priorityStateRef.current.recentlyViewedAtMs

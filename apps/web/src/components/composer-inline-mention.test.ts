@@ -9,6 +9,7 @@ import {
   composerCaretTextOffset,
   composerDirectoryQueryToken,
   composerMentionCatalog,
+  composerMentionNeedsTrailingSeparator,
   composerMentionsFromRanges,
   detectComposerInlineMention,
   firstEnabledComposerMentionIndex,
@@ -31,7 +32,7 @@ describe("inline composer mention syntax", () => {
     expect(detectComposerInlineMention("prefix(@src", 11, [])).toBeNull();
     expect(detectComposerInlineMention("check @src/main.ts later", 10, [])).toEqual({
       from: 6,
-      to: 18,
+      to: 10,
       query: "src",
       quoted: false
     });
@@ -80,6 +81,26 @@ describe("inline composer mention syntax", () => {
     expect(serializeComposerMentionPath('C:\\Users\\My Documents\\a"b.md')).toBe('@"C:\\Users\\My Documents\\a\\"b.md"');
     expect(composerDirectoryQueryToken("src\\nested\\")).toBe("@src\\nested/");
     expect(composerDirectoryQueryToken("My Documents")).toBe('@"My Documents/');
+  });
+
+  it("bounds @ replacement end to the caret so unspaced CJK and punctuation suffixes survive completion", () => {
+    const withComma = "@rea，然后修改";
+    const matchComma = detectComposerInlineMention(withComma, 4, []);
+    expect(matchComma).toEqual({ from: 0, to: 4, query: "rea", quoted: false });
+    const suffixComma = withComma.slice(matchComma!.to);
+    expect(composerMentionNeedsTrailingSeparator(suffixComma)).toBe(false);
+    const commaDoc: JSONContent = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: withComma }] }] };
+    const replacedComma = replaceComposerDocumentTextRange(commaDoc, matchComma!.from, matchComma!.to, "@README.md");
+    expect(replacedComma?.content?.[0]?.content?.[0]?.text).toBe("@README.md，然后修改");
+
+    const unspacedCjk = "@rea然后修改";
+    const matchCjk = detectComposerInlineMention(unspacedCjk, 4, []);
+    expect(matchCjk).toEqual({ from: 0, to: 4, query: "rea", quoted: false });
+    const suffixCjk = unspacedCjk.slice(matchCjk!.to);
+    expect(composerMentionNeedsTrailingSeparator(suffixCjk)).toBe(true);
+    const cjkDoc: JSONContent = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: unspacedCjk }] }] };
+    const replacedCjk = replaceComposerDocumentTextRange(cjkDoc, matchCjk!.from, matchCjk!.to, "@README.md ");
+    expect(replacedCjk?.content?.[0]?.content?.[0]?.text).toBe("@README.md 然后修改");
   });
 });
 

@@ -95,3 +95,37 @@ it("applies rich-answer-button wrapping and choice-group word breaks to long sen
   expect(buttons).toHaveLength(2);
   expect(buttons[0]?.querySelectorAll("wbr").length).toBeGreaterThan(0);
 });
+
+it("activates choice group only for >1 send buttons, folds preview below choice button, and preserves button label while sending/sent", async () => {
+  const singleRow = line(1, { op: "create", id: "single", kind: "row", props: {} })
+    + line(2, { op: "create", id: "only", kind: "button", parent: "single", props: { label: "SingleAction", send: "Payload" } });
+  await act(async () => root.render(<RichAnswer source={singleRow} complete stateKey="send/single-row" locale="en" renderMarkdown={text => text} onSend={vi.fn(async () => true)} />));
+  expect(host.querySelector('[data-rich-node="single"]')?.classList.contains("rich-answer-choices")).toBe(false);
+  expect(host.querySelector(".rich-answer-choice-details")).toBeNull();
+
+  let resolveSend!: (ok: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>((resolve) => { resolveSend = resolve; }));
+  const multiRow = line(1, { op: "create", id: "multi", kind: "row", props: {} })
+    + line(2, { op: "create", id: "a", kind: "button", parent: "multi", props: { label: "PickAlpha", send: "Line 1\nLine 2\nLine 3\nLine 4\nLine 5" } })
+    + line(3, { op: "create", id: "b", kind: "button", parent: "multi", props: { label: "PickBeta", send: "Short B" } });
+  await act(async () => root.render(<RichAnswer source={multiRow} complete stateKey="send/multi-choice" locale="en" renderMarkdown={text => text} onSend={send} />));
+
+  const firstChoice = host.querySelectorAll(".rich-answer-send[data-choice]")[0]!;
+  const btn = firstChoice.querySelector<HTMLButtonElement>("button.rich-answer-button")!;
+  const details = firstChoice.querySelector(".rich-answer-choice-details")!;
+  // Preview lives inside details BELOW the button and is linked via aria-describedby
+  expect(btn.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const previewParagraph = details.querySelector<HTMLParagraphElement>(".rich-answer-send-preview > p")!;
+  expect(previewParagraph.getAttribute("data-folded")).toBe("");
+  expect(btn.getAttribute("aria-describedby")).toBe(previewParagraph.id);
+
+  await act(async () => btn.click());
+  expect(btn.getAttribute("aria-busy")).toBe("true");
+  expect(btn.querySelector(".rich-answer-choice-label")?.textContent).toBe("PickAlpha");
+  expect(btn.querySelector(".sr-only")?.textContent).toBe("Sending…");
+
+  await act(async () => resolveSend(true));
+  expect(btn.getAttribute("aria-busy")).toBeNull();
+  expect(btn.querySelector(".rich-answer-choice-label")?.textContent).toBe("PickAlpha");
+  expect(btn.querySelector(".sr-only")?.textContent).toBe("Sent");
+});

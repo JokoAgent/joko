@@ -327,8 +327,15 @@ export function updateProviderPresetEndpoint(
   }
   if (!supportsCatalog) return { ...runtime, endpoint };
   const previous = selfHostedRoute(runtime.endpoint, candidate.modelsUrl);
-  if (runtime.modelsEndpoint !== previous.modelsEndpoint) return { ...runtime, endpoint };
+  const legacySub2apiCatalog = preset.id === "sub2api" && isLegacySub2apiModelsEndpoint(runtime.endpoint, runtime.modelsEndpoint);
+  if (runtime.modelsEndpoint !== previous.modelsEndpoint && !legacySub2apiCatalog) return { ...runtime, endpoint };
   return { ...runtime, endpoint, modelsEndpoint: selfHostedRoute(endpoint, candidate.modelsUrl).modelsEndpoint };
+}
+
+function isLegacySub2apiModelsEndpoint(endpoint: string, modelsEndpoint: string | undefined): boolean {
+  if (modelsEndpoint === undefined || providerEndpointOrigin(endpoint) === undefined) return false;
+  const base = selfHostedRoute(endpoint, undefined).endpoint.replace(/\/+$/u, "");
+  return modelsEndpoint.trim() === `${base}/models?client_version=0.147.0`;
 }
 
 export function finalizeProviderPresetEndpoint(preset: ProviderPreset, runtime: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView {

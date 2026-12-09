@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Code, ConnectError } from "@connectrpc/connect";
 
-import type { SessionView, TargetView } from "./model.js";
+import { emptySnapshot, type InteractionView, type SessionView, type TargetView } from "./model.js";
+import { liveInboxSources } from "./task-inbox-sources.js";
 import {
   DEFAULT_SIDEBAR_OWNER_LAYOUT,
   SIDEBAR_DIALOGUE_FILTER_ID,
@@ -10,6 +11,7 @@ import {
   createSidebarViewedPriorityState,
   filterSidebarSessions,
   holdSidebarViewedPriorityRank,
+  liveAwaitingSessionIds,
   manualSidebarOrderAfterVisibleReorder,
   normalizeManualSidebarOrder,
   normalizeSidebarOwnerLayouts,
@@ -485,6 +487,91 @@ describe("sidebar task sorting", () => {
     expect(restarted.nextRevealDelayMs).toBe(500);
     expect(reconcileSidebarDoneAttentionVisibility(stableSubjectState, [newerDone], 50_500).visibleAttentionKeys.size).toBe(1);
     expect(reconcileSidebarDoneAttentionVisibility(stableSubjectState, [newerDone], 500_000).nextRevealDelayMs).toBeUndefined();
+  });
+
+  it("keeps tasks with live unanswered interactions or active input handoffs awaiting in sidebar and inbox even after being viewed", () => {
+    const viewedInteractionTask: SessionView = {
+      ...session("task-question", "idle", 100),
+      generation: 3n,
+      attention: attention("awaiting", false, 80n)
+    };
+    const viewedHandoffTask: SessionView = {
+      ...session("task-handoff", "running", 110),
+      generation: 5n,
+      attention: attention("done", false, 81n)
+    };
+    const staleGenerationTask: SessionView = {
+      ...session("task-stale", "idle", 120),
+      generation: 4n,
+      attention: attention("awaiting", false, 82n)
+    };
+    const liveQuestion: InteractionView = {
+      id: "ask-1",
+      sessionId: viewedInteractionTask.id,
+      generation: 3n,
+      kind: "question",
+      title: "Question",
+      message: "Pick one",
+      options: [],
+      fields: [],
+      planSteps: [],
+      createdAt: 100
+    };
+    const staleQuestion: InteractionView = {
+      ...liveQuestion,
+      id: "ask-stale",
+      sessionId: staleGenerationTask.id,
+      generation: 2n
+    };
+    const snapshot = {
+      ...emptySnapshot(),
+      sessions: [viewedInteractionTask, viewedHandoffTask, staleGenerationTask],
+      interactions: [liveQuestion, staleQuestion],
+      inputHandoffs: [
+        {
+          requestId: "handoff-live",
+          sessionId: viewedHandoffTask.id,
+          generation: 5,
+          stepNumber: 1
+        },
+        {
+          requestId: "handoff-stale",
+          sessionId: staleGenerationTask.id,
+          generation: 2,
+          stepNumber: 1
+        }
+      ]
+    };
+
+    const awaitingIds = liveAwaitingSessionIds(snapshot);
+    expect(awaitingIds).toEqual(new Set(["task-question", "task-handoff"]));
+    expect(sidebarSessionNaturalPriority(viewedInteractionTask, {
+      viewedSessionId: viewedInteractionTask.id,
+      awaitingSessionIds: awaitingIds
+    })).toBe(0);
+    expect(sidebarSessionIndicatorState(viewedInteractionTask, {
+      viewedSessionId: viewedInteractionTask.id,
+      awaitingSessionIds: awaitingIds
+    })).toBe("awaiting");
+    expect(sidebarSessionNaturalPriority(viewedHandoffTask, {
+      viewedSessionId: viewedHandoffTask.id,
+      awaitingSessionIds: awaitingIds
+    })).toBe(0);
+    expect(sidebarSessionIndicatorState(viewedHandoffTask, {
+      viewedSessionId: viewedHandoffTask.id,
+      awaitingSessionIds: awaitingIds
+    })).toBe("awaiting");
+    expect(sidebarSessionNaturalPriority(staleGenerationTask, {
+      viewedSessionId: staleGenerationTask.id,
+      awaitingSessionIds: awaitingIds
+    })).toBe(3);
+
+    const inboxSources = liveInboxSources(snapshot);
+    expect(inboxSources.map((entry) => [entry.session.id, entry.awaiting])).toEqual([
+      ["task-question", true],
+      ["task-handoff", true],
+      ["task-stale", false]
+    ]);
   });
 });
 

@@ -130,6 +130,14 @@ it("uses the current card's declared picker and clears without sending a route o
   await act(async () => releasePreview(groupPreview));
   expect(document.querySelector(".model-picker-trigger")).toBeNull();
   expect(api.dispatch).toHaveBeenCalledTimes(3);
+
+  // Empty/unavailable model group sets failed alert cleanly without unhandled rejection
+  preview.mockResolvedValueOnce({ selected: { available: false, source: saved }, effortId: "" });
+  await open(); await act(async () => document.querySelector<HTMLButtonElement>(".model-picker-trigger")!.click());
+  await selectGroup(document.querySelector<HTMLSelectElement>(".model-picker__task-groups")!);
+  expect(document.querySelector(".model-picker-trigger")).toBeNull();
+  expect(f.element.querySelector('[role="alert"]')).not.toBeNull();
+  expect(api.dispatch).toHaveBeenCalledTimes(3);
 });
 it("keeps host account authorization in Desktop controls and exposes an explicit cancel while authorizing", async () => {
   const f = mount(), api = apiFixture(), hostCard = create(ExtensionCardSchema, { cardId: "host-authorization", sessionId: "task", extensionName: "Mail", html: '<p>Connect account</p><button data-joko-action="host:connect-account">Connect account</button>' });

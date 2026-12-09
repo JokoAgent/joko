@@ -94,7 +94,7 @@ describe("ProviderSettings model visibility", () => {
     await setControlValue(endpoint(), "https://gateway.example.test/custom");
     await setControlValue(required(document.body.querySelector<HTMLInputElement>('.provider-editor input[type="password"]')), "test-provider-key");
     const catalog = required(document.body.querySelector<HTMLInputElement>('.provider-editor [role="tabpanel"] input[inputmode="url"]'));
-    expect(catalog.value).toBe("https://gateway.example.test/custom/v1/models?client_version=0.147.0");
+    expect(catalog.value).toBe("");
     const list = required(document.body.querySelector<HTMLButtonElement>(".provider-model-preview > button"));
     await setControlValue(catalog, "https://other.example.test/custom/v1/models?scope=approved");
     expect(list.disabled).toBe(true);
@@ -210,6 +210,49 @@ describe("ProviderSettings model visibility", () => {
     expect(catalog.configured).toEqual([]);
     expect(catalog.available).toHaveLength(1);
     expect(catalog.detected).toEqual([]);
+  });
+
+  it("retires detected local CLI suggestion rows from the left rail while keeping CLI setup in + Add Provider and hiding accountless localKeyless ACP harnesses", async () => {
+    const base = emptySnapshot();
+    const cliConfig = provider("codex-cli", "Codex CLI", { kind: "subscription", enabled: false, runtimes: [runtimeConfiguration({ keyless: false })] });
+    const pureHarnessConfig = provider("plugin-acp-pure", "Pure ACP Harness", { kind: "localKeyless", runtimes: [runtimeConfiguration({ keyless: true })] });
+    const accountEngineConfig = provider("plugin-acp-gemini", "Google Gemini Engine", { kind: "localKeyless", runtimes: [runtimeConfiguration({ keyless: true })] });
+    const snapshot = {
+      ...base,
+      backends: [
+        { id: "codex", name: "Codex", version: "1", health: "healthy" as const, installationState: "installed" as const, authenticationState: "signedOut" as const, capabilities: new Map() },
+        { id: "plugin-acp-pure", name: "Pure ACP Harness", version: "1", health: "healthy" as const, installationState: "installed" as const, authenticationState: "notRequired" as const, capabilities: new Map() },
+        { id: "plugin-acp-gemini", name: "Google Gemini Engine", version: "1", health: "healthy" as const, installationState: "installed" as const, authenticationState: "notRequired" as const,
+          capabilities: new Map([["provider.engine_accounts", { name: "provider.engine_accounts", supported: true, options: [] }]]) }
+      ],
+      providers: [
+        providerRuntime(cliConfig, { backendId: "codex", ownerManaged: false, authenticationState: "signedOut", supportsLogin: true, loginMethods: ["subscription"] }),
+        providerRuntime(pureHarnessConfig, { backendId: "plugin-acp-pure", ownerManaged: false, authenticationState: "notRequired", supportsLogin: false, loginMethods: [] }),
+        providerRuntime(accountEngineConfig, { backendId: "plugin-acp-gemini", ownerManaged: false, authenticationState: "notRequired", supportsLogin: false, loginMethods: [], capabilities: new Set(["provider.engine_accounts"]) })
+      ]
+    };
+    const catalog = providerSettingsEntries(snapshot);
+    expect(catalog.detected).toEqual([]);
+    expect(catalog.configured.map((entry) => entry.provider.name)).toEqual(["Google Gemini Engine"]);
+    expect(catalog.available.map((entry) => entry.provider.name)).toEqual(["Codex CLI"]);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderSettings
+      controller={controllerFor(snapshot)}
+      snapshot={snapshot}
+      runAction={() => undefined}
+      t={(key, values) => translate("en", key, values)}
+    />));
+    const railText = container.querySelector(".provider-master")?.textContent ?? "";
+    expect(railText).toContain("Google Gemini Engine");
+    expect(railText).not.toContain("Pure ACP Harness");
+    expect(railText).not.toContain("Codex CLI");
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-master__footer button")).click());
+    expect(document.body.querySelector(".provider-add-wizard")?.textContent).toContain("Codex CLI");
+    expect(document.body.querySelector(".provider-add-wizard")?.textContent).not.toContain("Pure ACP Harness");
   });
 
   it("keeps signed-out managed catalog models in the add flow instead of treating their catalog as configuration", () => {

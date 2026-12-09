@@ -200,7 +200,7 @@ export function SessionPane(props: Parameters<typeof SessionPaneContent>[0]): JS
   </PartnerConversationProvider>;
 }
 
-function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, latestNavigation, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow }: {
+function SessionPaneContent({ controller, session, target, backend, reviewReadOnly = false, presentation = "standard", composerAutoFocus = true, allowSplitMessageDelete = false, onSplitMessageForkOpened, models, timeline, timelineUnloadedGapBefore, timelineHasEarlier, timelineHistoryLoading, timelineHistoryError, onLoadEarlierTimeline, timelineFocusRequest, latestNavigation, extensionWidgets, extensionStatuses, queue, queueControl, workspace, extraDirectories, resources, commandRefreshSignal, interaction, remainingInteractions, navigationOpen, inspectorOpen, inspectorAvailable = true, selectionQuoteInsertion, onSelectionQuoteInsertionApplied, attachmentInsertion, objectiveDialogHandoff, onObjectiveDialogHandoffHandled, t, runAction, onOpenNavigation, onOpenInspector, onOpenSubagent, onOpenTurnReview, onRename, onManageTaskTags = () => undefined, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject = false, onCopyTaskLink, onExportPortableSession, onSplitSession, onSideChatOpened, onOpenSessionWindow }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly target?: TargetView;
@@ -250,6 +250,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   readonly onPrefetchRemoval?: () => void;
   readonly onDelete: () => void;
   readonly onMoveSessionProject?: (placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: () => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly movingSessionProject?: boolean;
   readonly onCopyTaskLink?: () => void;
   readonly onExportPortableSession?: () => void;
@@ -2530,7 +2532,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         taskGroups={pickerGroups}
         onOpen={() => Promise.allSettled([controller.refreshProviderModels(session.backendId, undefined, true), refreshTaskProviderGroupUsage(),
           refreshPickerRuntime(true)]).then(() => undefined)}
-        onConnectSource={guest ? undefined : () => { window.location.hash = "#/settings/providers"; }}
+        onConnectSource={guest ? undefined : (destination = "#/settings/providers") => { window.location.hash = destination; }}
         onSelect={async (selection) => {
           if (selection === undefined) return;
           const model = unifiedSessionModels.find((candidate) => candidate.backendId === selection.backendId
@@ -2649,6 +2651,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
             onPrefetchRemoval={onPrefetchRemoval}
             onDelete={onDelete}
             onMoveSessionProject={onMoveSessionProject}
+            onCopyToAnotherNode={!reviewReadOnly ? onCopyToAnotherNode : undefined}
+            onOpenProjectSettings={!reviewReadOnly ? onOpenProjectSettings : undefined}
             onCopyTaskLink={onCopyTaskLink}
             onCopyConversationMarkdown={gamepadConnected ? copyConversationMarkdown : undefined}
             onExportPortableSession={canExportPortable ? onExportPortableSession : undefined}
@@ -2899,6 +2903,9 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         serverId={controller.state.activeProfile?.serverId}
         sessionId={session.id}
         schedules={controller.state.snapshot.schedules}
+        session={session}
+        timeline={recoveryPresentationTimeline}
+        hasErrorTail={errorTailProjection !== undefined}
         markRead={controller.markScheduleRunRead}
         t={t}
       />}

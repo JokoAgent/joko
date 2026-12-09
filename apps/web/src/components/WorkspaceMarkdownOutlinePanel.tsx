@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { ListTree, X } from "lucide-react";
 
-import type { MarkdownOutlineItem } from "./workspace-markdown-outline.js";
+import { OUTLINE_TOGGLE_MIN_HEADINGS, type MarkdownOutlineItem } from "./workspace-markdown-outline.js";
 import { IconButton } from "./ui.js";
 
-export function WorkspaceMarkdownOutlinePanel({ items, label, closeLabel, onSelectLine }: {
+export function WorkspaceMarkdownOutlinePanel({ filePath, items, label, closeLabel, onSelectLine }: {
+  readonly filePath?: string;
   readonly items: readonly MarkdownOutlineItem[];
   readonly label: string;
   readonly closeLabel: string;
@@ -15,6 +16,11 @@ export function WorkspaceMarkdownOutlinePanel({ items, label, closeLabel, onSele
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
+
+  useEffect(() => {
+    setOpen(false);
+    setActiveLine(undefined);
+  }, [filePath]);
 
   useEffect(() => {
     if (!open) return;
@@ -42,7 +48,7 @@ export function WorkspaceMarkdownOutlinePanel({ items, label, closeLabel, onSele
     };
   }, [open]);
 
-  if (items.length === 0) return null;
+  if (items.length < OUTLINE_TOGGLE_MIN_HEADINGS) return null;
   const minLevel = Math.min(...items.map((item) => item.level));
 
   return <div ref={rootRef} className="workspace-markdown-outline">
@@ -64,21 +70,26 @@ export function WorkspaceMarkdownOutlinePanel({ items, label, closeLabel, onSele
         </IconButton>
       </header>
       <ul className="workspace-markdown-outline__list">
-        {items.map((item) => (
-          <li key={item.id} style={{ paddingLeft: `${Math.max(0, item.level - minLevel) * 12}px` }}>
-            <button
-              type="button"
-              className={activeLine === item.line ? "is-active" : undefined}
-              onClick={() => {
-                setActiveLine(item.line);
-                onSelectLine(item.line);
-                setOpen(false);
-              }}
-            >
-              <span>{item.text}</span>
-            </button>
-          </li>
-        ))}
+        {items.map((item) => {
+          const isActive = activeLine === item.line;
+          return (
+            <li key={item.id} style={{ paddingLeft: `${Math.max(0, item.level - minLevel) * 12}px` }}>
+              <button
+                type="button"
+                title={item.text}
+                aria-current={isActive ? "location" : undefined}
+                className={isActive ? "is-active" : undefined}
+                onClick={() => {
+                  setActiveLine(item.line);
+                  onSelectLine(item.line);
+                  setOpen(false);
+                }}
+              >
+                <span>{item.text}</span>
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </nav>}
   </div>;

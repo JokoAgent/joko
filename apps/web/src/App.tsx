@@ -7,7 +7,7 @@ import { taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useWallpaperSettings } from "./wallpaper-settings.js";
-import type { AppController, ControllerState } from "./controller.js";
+import type { AppController, AppRoute, ControllerState } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
 import type { ComposerDraft, ComposerFileSelectionQuoteDraft, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
@@ -109,7 +109,9 @@ import { Button, EmptyState, ErrorBanner, IconButton, Modal, Spinner, cx } from 
 import {
   busyTeamSessionsForMove,
   discoverActiveCollaborationWorkerSessionIds,
+  nextRunningTaskMoveRetry,
   resolvePendingRunningTaskMove,
+  runningTaskMoveDelayMs,
   type PendingRunningTaskMove,
   type RunningTaskMoveMode
 } from "./running-task-move.js";
@@ -1089,14 +1091,29 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [state.snapshot.sessions]);
   const placementOwnerId = state.activeProfile?.serverId;
   const placementOwnerIdRef = useRef<string | undefined>(placementOwnerId);
+  const sessionsSnapshotRef = useRef(state.snapshot.sessions);
+  sessionsSnapshotRef.current = state.snapshot.sessions;
+  const pendingRunningMovesRef = useRef(pendingRunningMoves);
+  pendingRunningMovesRef.current = pendingRunningMoves;
+  const runningMoveTimersRef = useRef(new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly retryCount: number }>());
+  const stoppedRunningMoveMembersRef = useRef(new Map<string, Set<string>>());
   const executeMoveTaskToProjectRef = useRef<((
     authoritative: SessionView,
     placement: SessionProjectNavigationPlacement,
-    destinationName?: string
+    destinationName?: string,
+    fromPending?: PendingRunningTaskMove
   ) => void) | undefined>(undefined);
+  useEffect(() => () => {
+    for (const scheduled of runningMoveTimersRef.current.values()) clearTimeout(scheduled.timer);
+    runningMoveTimersRef.current.clear();
+    stoppedRunningMoveMembersRef.current.clear();
+  }, []);
   useEffect(() => {
     if (placementOwnerIdRef.current === placementOwnerId) return;
     placementOwnerIdRef.current = placementOwnerId;
+    for (const scheduled of runningMoveTimersRef.current.values()) clearTimeout(scheduled.timer);
+    runningMoveTimersRef.current.clear();
+    stoppedRunningMoveMembersRef.current.clear();
     setSessionProjectOverrides(new Map());
     setMovingSessionProjectIds(new Set());
     setRunningMoveDialog(undefined);
@@ -1104,33 +1121,93 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     runningMoveRequestSeqRef.current += 1;
   }, [placementOwnerId]);
   useEffect(() => {
+    for (const [sessionId, scheduled] of runningMoveTimersRef.current) {
+      if (!pendingRunningMoves.has(sessionId)) {
+        clearTimeout(scheduled.timer);
+        runningMoveTimersRef.current.delete(sessionId);
+      }
+    }
+    for (const sessionId of stoppedRunningMoveMembersRef.current.keys()) {
+      if (!pendingRunningMoves.has(sessionId)) stoppedRunningMoveMembersRef.current.delete(sessionId);
+    }
     if (pendingRunningMoves.size === 0) return;
+    const cancelScheduled = (sessionId: string): void => {
+      const existing = runningMoveTimersRef.current.get(sessionId);
+      if (existing !== undefined) {
+        clearTimeout(existing.timer);
+        runningMoveTimersRef.current.delete(sessionId);
+      }
+    };
     const toRemove: string[] = [];
-    const toDispatch: Array<{ readonly session: SessionView; readonly pending: PendingRunningTaskMove }> = [];
+    const toResetRetries: PendingRunningTaskMove[] = [];
     for (const pending of pendingRunningMoves.values()) {
       if (pending.owner !== placementOwnerId) {
+        cancelScheduled(pending.sessionId);
         toRemove.push(pending.sessionId);
         continue;
       }
       const outcome = resolvePendingRunningTaskMove(pending, state.snapshot.sessions);
       if (outcome === "cancel") {
+        cancelScheduled(pending.sessionId);
         toRemove.push(pending.sessionId);
+      } else if (outcome === "wait") {
+        cancelScheduled(pending.sessionId);
+        if ((pending.retryCount ?? 0) > 0) toResetRetries.push({ ...pending, retryCount: 0 });
+        if (pending.mode === "stopNow") {
+          const targetSession = state.snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
+          if (targetSession !== undefined) {
+            let stopped = stoppedRunningMoveMembersRef.current.get(pending.sessionId);
+            if (stopped === undefined) {
+              stopped = new Set<string>();
+              stoppedRunningMoveMembersRef.current.set(pending.sessionId, stopped);
+            }
+            for (const member of busyTeamSessionsForMove(targetSession, pending.teamSessionIds, state.snapshot.sessions)) {
+              if (stopped.has(member.id)) continue;
+              stopped.add(member.id);
+              void controller.pauseQueue(member.id, "moving task").catch(() => undefined);
+              if (member.activeRunId !== undefined) void controller.abort(member.activeRunId).catch(() => undefined);
+            }
+          }
+        }
       } else if (outcome === "dispatch") {
-        const targetSession = state.snapshot.sessions.find((candidate) => candidate.id === pending.sessionId);
-        toRemove.push(pending.sessionId);
-        if (targetSession !== undefined) toDispatch.push({ session: targetSession, pending });
+        if (movingSessionProjectIdsRef.current.has(pending.sessionId)) continue;
+        const retryCount = pending.retryCount ?? 0;
+        const scheduled = runningMoveTimersRef.current.get(pending.sessionId);
+        if (scheduled !== undefined && scheduled.retryCount === retryCount) continue;
+        cancelScheduled(pending.sessionId);
+        const timer = setTimeout(() => {
+          runningMoveTimersRef.current.delete(pending.sessionId);
+          const latestPending = pendingRunningMovesRef.current.get(pending.sessionId);
+          if (latestPending === undefined || latestPending.owner !== placementOwnerIdRef.current) return;
+          const latestOutcome = resolvePendingRunningTaskMove(latestPending, sessionsSnapshotRef.current);
+          if (latestOutcome === "cancel") {
+            setPendingRunningMoves((current) => {
+              if (!current.has(latestPending.sessionId)) return current;
+              const next = new Map(current);
+              next.delete(latestPending.sessionId);
+              return next;
+            });
+            return;
+          }
+          if (latestOutcome === "wait" || movingSessionProjectIdsRef.current.has(latestPending.sessionId)) return;
+          const targetSession = sessionsSnapshotRef.current.find((candidate) => candidate.id === latestPending.sessionId);
+          if (targetSession === undefined) return;
+          executeMoveTaskToProjectRef.current?.(targetSession, latestPending.placement, latestPending.destinationName, latestPending);
+        }, runningTaskMoveDelayMs(pending));
+        runningMoveTimersRef.current.set(pending.sessionId, { timer, retryCount });
       }
     }
-    if (toRemove.length === 0) return;
-    setPendingRunningMoves((current) => {
-      const next = new Map(current);
-      for (const id of toRemove) next.delete(id);
-      return next;
-    });
-    for (const { session: targetSession, pending } of toDispatch) {
-      executeMoveTaskToProjectRef.current?.(targetSession, pending.placement, pending.destinationName);
+    if (toRemove.length > 0 || toResetRetries.length > 0) {
+      setPendingRunningMoves((current) => {
+        const next = new Map(current);
+        for (const id of toRemove) next.delete(id);
+        for (const updated of toResetRetries) {
+          if (next.has(updated.sessionId)) next.set(updated.sessionId, updated);
+        }
+        return next;
+      });
     }
-  }, [pendingRunningMoves, placementOwnerId, state.snapshot.sessions]);
+  }, [controller, pendingRunningMoves, placementOwnerId, state.snapshot.sessions]);
   const splitOwnerId = state.activeProfile?.serverId;
   const splitOwnerRef = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1252,7 +1329,13 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   }, [activeSession?.id]);
   const activeTarget = activeSession === undefined ? undefined : state.snapshot.targets.find((target) => target.id === activeSession.targetId);
   const settingsTargetIdRef = useRef<string | undefined>(activeTarget?.id);
-  if (state.route.kind !== "settings") settingsTargetIdRef.current = activeTarget?.id;
+  const settingsReturnRouteRef = useRef<AppRoute | undefined>(undefined);
+  if (state.route.kind !== "settings") {
+    settingsTargetIdRef.current = activeTarget?.id;
+    settingsReturnRouteRef.current = state.route.kind === "session" && state.route.sessionId === undefined && activeSession !== undefined
+      ? { ...state.route, sessionId: activeSession.id }
+      : state.route;
+  }
   const activeBackend = activeSession === undefined ? undefined : state.snapshot.backends.find((backend) => backend.id === activeSession.backendId);
   const activeObjectiveDialogHandoff = objectiveDialogHandoff !== undefined
     && activeSession !== undefined
@@ -2307,6 +2390,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       onPrefetchRemoval={() => prefetchRemoval(activeSession)}
       onDelete={() => requestDeleteSessions([activeSession])}
       onMoveSessionProject={directedBackgroundTask ? undefined : (placement) => moveTaskToProject(activeSession, placement)}
+      onCopyToAnotherNode={directedBackgroundTask || controller.taskCopy === undefined || !taskCopySourceSupported(activeSession, state.snapshot) ? undefined : () => {
+        setTaskCopyRequest({ owner: controller.taskCopy!.owner, session: activeSession });
+      }}
+      onOpenProjectSettings={directedBackgroundTask ? undefined : (projectId) => controller.navigate({ kind: "projects", projectId })}
       movingSessionProject={movingSessionProjectIds.has(activeSession.id)}
       onCopyTaskLink={directedBackgroundTask ? undefined : () => copyTaskLink(activeSession)}
       onExportPortableSession={() => setPortableExportSession(activeSession)}
@@ -2583,13 +2670,28 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const executeMoveTaskToProject = (
     authoritative: SessionView,
     placement: SessionProjectNavigationPlacement,
-    destinationName?: string
+    destinationName?: string,
+    fromPending?: PendingRunningTaskMove
   ): void => {
-    if (sameSessionProjectPlacement(authoritative, placement) || movingSessionProjectIdsRef.current.has(authoritative.id)) return;
+    const clearPending = (): void => {
+      if (fromPending === undefined) return;
+      setPendingRunningMoves((current) => {
+        if (!current.has(authoritative.id)) return current;
+        const next = new Map(current);
+        next.delete(authoritative.id);
+        return next;
+      });
+    };
+    if (sameSessionProjectPlacement(authoritative, placement)) {
+      clearPending();
+      return;
+    }
+    if (movingSessionProjectIdsRef.current.has(authoritative.id)) return;
     const resolvedDestination = placement.kind === "project"
       ? state.snapshot.targets.find((target) => target.id === placement.projectId && !target.archived && target.remoteWorkspace === undefined)
       : undefined;
     if (placement.kind === "project" && resolvedDestination === undefined) {
+      clearPending();
       setLayoutNotice(t("session.moveProjectUnavailable"));
       return;
     }
@@ -2611,6 +2713,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       authoritative.id,
       placement.kind === "project" ? placement.projectId : undefined
     ).then(() => {
+      clearPending();
       setLayoutNotice(placement.kind === "project"
         ? t("session.moveProjectSuccess", { project: destinationName ?? resolvedDestination!.name })
         : t("session.moveDialogueSuccess"));
@@ -2619,6 +2722,14 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         return rollbackSessionProjectOverride(current, authoritative.id, placement);
       });
       if (destinationWasCollapsed) void setDestinationCollapsed(true).catch(() => undefined);
+      if (fromPending !== undefined && fromPending.owner === placementOwnerIdRef.current) {
+        const retryPending = nextRunningTaskMoveRetry(fromPending, sessionsSnapshotRef.current);
+        if (retryPending !== undefined) {
+          setPendingRunningMoves((current) => current.has(authoritative.id) ? new Map(current).set(authoritative.id, retryPending) : current);
+          return;
+        }
+      }
+      clearPending();
       setLayoutNotice(t("session.moveProjectFailed"));
       setActionError(messageOf(error, t("error.unexpected")));
     }).finally(() => {
@@ -2730,6 +2841,12 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       onPrefetchRemoval={prefetchRemoval}
       onDelete={(session) => requestDeleteSessions([session])}
       onMoveSessionProject={moveTaskToProject}
+      onCopyToAnotherNode={controller.taskCopy ? (session) => {
+        if (taskCopySourceSupported(session, state.snapshot)) {
+          setTaskCopyRequest({ owner: controller.taskCopy!.owner, session });
+        }
+      } : undefined}
+      onOpenProjectSettings={(projectId) => controller.navigate({ kind: "projects", projectId })}
       movingSessionProject={movingSessionProjectIds.has(sessionId)}
       onCopyTaskLink={copyTaskLink}
       onExportPortableSession={setPortableExportSession}
@@ -3101,7 +3218,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
               openInspectorExtension(extensionId, "window", inspectorLayoutOwner(controller.state.activeProfile));
             }}
           />)}
-          {state.route.kind === "settings" && <SettingsPage controller={controller} snapshot={state.snapshot} activeTargetId={settingsTargetIdRef.current} locale={state.effectiveLocale} t={t} runAction={runAction} onImportPortableSession={portableImportTargets.length === 0 ? undefined : () => { void choosePortableSessionImport(); }} />}
+          {state.route.kind === "settings" && <SettingsPage controller={controller} snapshot={state.snapshot} activeTargetId={settingsTargetIdRef.current} returnRoute={settingsReturnRouteRef.current} locale={state.effectiveLocale} t={t} runAction={runAction} onImportPortableSession={portableImportTargets.length === 0 ? undefined : () => { void choosePortableSessionImport(); }} />}
           </>}
           </Suspense>
         </AppErrorBoundary>
@@ -3295,7 +3412,7 @@ function sessionForTaskRoute(state: ControllerState, sessionId: string): Session
   return scoped.session;
 }
 
-function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, onSplitMessageForkOpened, navigationOpen, t, runAction, onOpenNavigation, onRename, onManageTaskTags, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, movingSessionProject, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, onOpenTurnReview }: {
+function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, onSplitMessageForkOpened, navigationOpen, t, runAction, onOpenNavigation, onRename, onManageTaskTags, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, onOpenTurnReview }: {
   readonly controller: AppController;
   readonly sessionId: string;
   readonly allowSplitMessageDelete: boolean;
@@ -3311,6 +3428,8 @@ function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, 
   readonly onPrefetchRemoval: (session: SessionView) => void;
   readonly onDelete: (session: SessionView) => void;
   readonly onMoveSessionProject: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: (session: SessionView) => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly movingSessionProject: boolean;
   readonly onCopyTaskLink: (session: SessionView) => void;
   readonly onExportPortableSession: (session: SessionView) => void;
@@ -3418,6 +3537,8 @@ function SplitSessionPaneHost({ controller, sessionId, allowSplitMessageDelete, 
     onPrefetchRemoval={() => onPrefetchRemoval(session)}
     onDelete={() => onDelete(session)}
     onMoveSessionProject={(placement) => onMoveSessionProject(session, placement)}
+    onCopyToAnotherNode={onCopyToAnotherNode === undefined || !taskCopySourceSupported(session, snapshot) ? undefined : () => onCopyToAnotherNode(session)}
+    onOpenProjectSettings={onOpenProjectSettings}
     movingSessionProject={movingSessionProject}
     onCopyTaskLink={() => onCopyTaskLink(session)}
     onExportPortableSession={() => onExportPortableSession(session)}

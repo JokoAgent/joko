@@ -23,7 +23,7 @@ afterEach(async () => {
 });
 
 describe("application shortcut settings", () => {
-  it("renders accessible editors for executable shortcuts while keeping delegated actions hidden", async () => {
+  it("renders accessible editors with tokenized physical <kbd> keycaps while keeping delegated actions hidden", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -47,6 +47,10 @@ describe("application shortcut settings", () => {
     expect(container.textContent).toContain("Reload page");
     expect(container.textContent).not.toContain("Save file");
     expect(container.textContent).not.toContain("Open settings");
+
+    const newSessionRow = required(container.querySelector<HTMLElement>('[data-shortcut-id="new-maker"]'));
+    const keycaps = [...newSessionRow.querySelectorAll("kbd.shortcut-keycap")].map((el) => el.textContent);
+    expect(keycaps).toEqual(["Ctrl", "N"]);
   });
 
   it("models wait, unchanged, validation, conflict, and commit recording outcomes", () => {
@@ -97,7 +101,7 @@ describe("application shortcut settings", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it("restores keyboard focus after per-item and whole-page defaults remove their action buttons", async () => {
+  it("requires two-step confirmation before Reset all and restores keyboard focus after per-item and whole-page defaults", async () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
       callback(0);
       return 1;
@@ -114,12 +118,68 @@ describe("application shortcut settings", () => {
     expect(container.querySelector('[aria-label="Restore default shortcut for Find in page"]')).toBeNull();
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Edit shortcut for Find in page");
 
+    // Step 1: clicking Restore all defaults opens inline confirmation without resetting yet
     const resetAll = [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((button) => button.textContent === "Restore all defaults");
-    required(resetAll).focus();
     await act(async () => required(resetAll).click());
+    expect(container.querySelector("[data-shortcut-reset-confirm]")?.textContent).toContain("Restore 1 customized shortcuts to defaults?");
+    expect(container.querySelector('[aria-label="Restore default shortcut for Search in project"]')).not.toBeNull();
+
+    // Cancel leaves customized overrides intact
+    const cancelBtn = [...container.querySelectorAll<HTMLButtonElement>("[data-shortcut-reset-confirm] button")]
+      .find((button) => button.textContent === "Cancel");
+    await act(async () => required(cancelBtn).click());
+    expect(container.querySelector("[data-shortcut-reset-confirm]")).toBeNull();
+    expect(container.querySelector('[aria-label="Restore default shortcut for Search in project"]')).not.toBeNull();
+
+    // Step 2: confirm restores all defaults and moves focus to first editable button
+    const reopenResetAll = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent === "Restore all defaults");
+    await act(async () => required(reopenResetAll).click());
+    const confirmBtn = [...container.querySelectorAll<HTMLButtonElement>("[data-shortcut-reset-confirm] button")]
+      .find((button) => button.textContent === "Confirm restore");
+    await act(async () => required(confirmBtn).click());
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Restore all defaults")).toBe(false);
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Edit shortcut for New session");
+  });
+
+  it("filters by All / Customized / Unset and expands all 1-9 quick-switch slots on range search", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ShortcutHarness />));
+
+    const search = required(container.querySelector<HTMLInputElement>('input[type="search"]'));
+    const slots = () => container.querySelectorAll('[id^="settings-shortcut-switch-session-"]');
+    expect(slots()).toHaveLength(0);
+
+    // Searching "quick switch" matches the range row; expanding shows all 9 slots (cf. d61ffdefe3)
+    await setSearchValue(search, "quick switch");
+    expect(container.querySelector("[data-shortcut-quick-switch-range]")).not.toBeNull();
+    expect(slots()).toHaveLength(0);
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".shortcut-settings__range-toggle")).click());
+    expect(slots()).toHaveLength(9);
+
+    // Narrowing to a specific slot shows only that slot
+    await setSearchValue(search, "Go to session 3");
+    expect(slots()).toHaveLength(1);
+    expect(slots()[0]?.id).toBe("settings-shortcut-switch-session-3");
+
+    // Customized & Unset filters
+    await setSearchValue(search, "");
+    const customizedRadio = required([...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((button) => button.textContent === "Customized"));
+    await act(async () => customizedRadio.click());
+    expect([...container.querySelectorAll<HTMLElement>(".shortcut-settings__row")].map((row) => row.dataset.shortcutId))
+      .toEqual(["find-in-page", "search-in-project"]);
+
+    const unsetRadio = required([...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find((button) => button.textContent === "Unset"));
+    await act(async () => unsetRadio.click());
+    expect([...container.querySelectorAll<HTMLElement>(".shortcut-settings__row")].map((row) => row.dataset.shortcutId))
+      .toEqual(["copy-conversation-markdown"]);
+    expect(container.querySelector("[data-shortcut-quick-switch-range]")).toBeNull();
   });
 });
 
@@ -145,6 +205,13 @@ function ShortcutHarness(): JSX.Element {
     platform="win32"
     t={(key, values) => translate("en", key, values)}
   />;
+}
+
+async function setSearchValue(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 function combo(code: string, key: string) {

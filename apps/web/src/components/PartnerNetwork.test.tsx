@@ -441,6 +441,39 @@ describe("Shared conversation UI receipts", () => {
     f.api.readPartnerNetworkFailures.mockImplementation(async () => create(wire.ReadPartnerNetworkFailuresResponseSchema));
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); }); expect(view.element.querySelector('[data-network-execution-failure]')).toBeNull();
   });
+  it.each([
+    ["dissolved", { ...room, state: "dissolved" }],
+    ["archived", { ...room, state: "archived" }],
+    ["denied", { ...room, availability: "denied" }]
+  ] as const)("stops the 2-second open-room refresh interval when the room becomes %s", async (_label, inactiveRoom) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const f = setup();
+      f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: inactiveRoom, messages: [] } }));
+      await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+      const afterOpen = f.api.getPartnerNetwork.mock.calls.length;
+      expect(afterOpen).toBe(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(f.api.getPartnerNetwork).toHaveBeenCalledTimes(afterOpen);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("orders and toggles pinned rooms in PartnerNetworkSection directory", async () => {
+    const f = setup();
+    const alpha = create(wire.PartnerNetworkRoomSchema, { ...room, id: "alpha", name: "Alpha Room" });
+    const beta = create(wire.PartnerNetworkRoomSchema, { ...room, id: "beta", name: "Beta Room" });
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [alpha, beta] }));
+    const view = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    const names = () => [...view.element.querySelectorAll(".partner-group-directory-row strong")].map((node) => node.textContent);
+    expect(names()).toEqual(["Alpha Room", "Beta Room"]);
+
+    const pinBeta = view.element.querySelector<HTMLButtonElement>('button[aria-label="Pin Beta Room"]')!;
+    expect(pinBeta).not.toBeNull();
+    await act(async () => { pinBeta.click(); await settle(); });
+    expect(names()).toEqual(["Beta Room", "Alpha Room"]);
+    expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 async function editNetworkDraftImage(parent: ParentNode, draw: boolean): Promise<void> {

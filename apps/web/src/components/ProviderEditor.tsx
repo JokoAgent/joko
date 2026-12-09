@@ -4,7 +4,7 @@ import { capabilityNames, isGeminiChatEndpoint } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
 import { emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
-import { discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
+import { discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl, ErrorBanner, IconButton, Modal, SelectControl, SwitchControl, cx } from "./ui.js";
@@ -67,8 +67,12 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
   }, [open, provider?.id, preset?.definition.id]);
   const backend = available.find((item) => item.id === activeId);
   const runtime = draft.runtimes.find((item) => item.backendId === activeId);
-  const prepareRuntime = (value: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView =>
-    preset === undefined ? value : finalizeProviderPresetEndpoint(preset.definition, value);
+  const presetForRuntime = (value: ProviderRuntimeConfigurationView): ProviderPreset | undefined =>
+    preset?.definition ?? (value.catalogPresetId === undefined ? undefined : providerPresets.find((item) => item.id === value.catalogPresetId));
+  const prepareRuntime = (value: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView => {
+    const matched = presetForRuntime(value);
+    return matched === undefined ? value : finalizeProviderPresetEndpoint(matched, value);
+  };
   const eligibleImageBackend = draft.runtimes.find(item => item.backendId === imageBackend && geminiImageRouteEligible(item))?.backendId;
   const updateRuntime: Dispatch<SetStateAction<ProviderRuntimeConfigurationView>> = (update) => setDraft((current) => ({ ...current,
     runtimes: current.runtimes.map((value) => value.backendId === activeId ? typeof update === "function" ? update(value) : update : value) }));
@@ -159,7 +163,10 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
               authHeader: supportsProviderField(backend, "authHeader") && event.target.value !== "anthropic" }))}>{providerCompatibilityOptions(backend)}</SelectControl></label>
             <label className="field"><span>{t("settings.customProvider.baseUrl")}</span><input required type="url" value={runtime.endpoint} onChange={(event) => {
               const endpoint = event.target.value;
-              updateRuntime((value) => preset === undefined ? { ...value, endpoint } : updateProviderPresetEndpoint(preset.definition, value, backend, endpoint));
+              updateRuntime((value) => {
+                const matched = presetForRuntime(value);
+                return matched === undefined ? { ...value, endpoint } : updateProviderPresetEndpoint(matched, value, backend, endpoint);
+              });
             }} placeholder="https://api.example.com/v1" /><small>{t("settings.endpointSafety")}</small></label>
             {supportsProviderField(backend, "requestPath") && <label className="field"><span>{t("settings.runtimeEditor.requestPath")}</span><input value={runtime.requestPath ?? ""} placeholder="/responses" onChange={(event) => updateRuntime((value) => ({ ...value, requestPath: event.target.value || undefined }))} /></label>}
             {supportsProviderField(backend, "modelsEndpoint") && <label className="field"><span>{t("settings.runtimeEditor.modelsEndpoint")}</span><input inputMode="url" value={runtime.modelsEndpoint ?? ""} onChange={(event) => updateRuntime((value) => ({ ...value, modelsEndpoint: event.target.value || undefined }))} /><small>{t("settings.runtimeEditor.sameOrigin")}</small></label>}
@@ -188,7 +195,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
             {supportsProviderField(backend, "headers") && <ProviderHeaderFields runtime={runtime} credentials={credentials} setRuntime={updateRuntime} t={t} />}
             {open && previewProviderModels !== undefined && <ProviderModelPreview key={activeId} backend={backend}
               runtime={prepareRuntime(runtime)}
-              catalogId={preset?.definition.id} secret={secrets[activeId]?.trim() ?? ""}
+              catalogId={preset?.definition.id ?? runtime.catalogPresetId} secret={secrets[activeId]?.trim() ?? ""}
               preview={previewProviderModels} updateRuntime={updateRuntime} t={t} />}
             <ProviderRuntimeModels draft={runtime} setDraft={updateRuntime} backend={backend} t={t} />
           </section>}

@@ -8,6 +8,7 @@ import {
   Clock,
   MapPin,
   Coffee,
+  CornerDownLeft,
   Image,
   Users,
   Star,
@@ -20,6 +21,7 @@ import {
   isValidElement,
   type ReactElement,
   useContext,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -93,6 +95,50 @@ const memory = new RichInteractionMemory({
 });
 const submissions = new RichSubmissionController(memory);
 
+/** Long messages (annotation coordinates, pasted lists) fold to four lines; the full
+ * text stays one click away, so the user still sees exactly what will be sent. */
+function RichSendPreview({ text, id, language }: {
+  readonly text: string;
+  readonly id?: string;
+  readonly language: "en" | "zh-CN" | "en-XA";
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const [open, setOpen] = useState(false);
+  const [foldable, setFoldable] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element || open) return;
+    const measure = () => setFoldable(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [text, open]);
+  return <div className="rich-answer-send-preview">
+    <p id={id} ref={ref} className="rich-answer-caption" data-folded={open ? undefined : ''}>{text}</p>
+    {(foldable || open) && <button type="button" className="rich-answer-more" aria-expanded={open}
+      onClick={() => setOpen(value => !value)}>
+      {translate(language, open ? 'richAnswer.showLess' : 'richAnswer.showMore')}
+    </button>}
+  </div>;
+}
+
 const SendChoiceGroup = createContext(false);
 
 function ChoiceLabel({ text }: { readonly text: string }) {
@@ -108,21 +154,41 @@ function RichSendAction({ node, text, receiptKey, ready, locale, onSend }: {
   readonly locale: string; readonly onSend?: (text: string, receiptKey: string) => Promise<boolean>;
 }) {
   const choice = useContext(SendChoiceGroup);
+  const previewId = useId();
   const status = useSyncExternalStore(submissions.subscribe, () => submissions.status(receiptKey, text));
   const disabled = !ready || !onSend || !text || status === 'sending' || status === 'sent';
   const language = locale === 'en-XA' ? locale : locale.startsWith('zh') ? 'zh-CN' : 'en';
   const label = richString(node, 'label', richString(node, 'text')) || translate(language, 'richAnswer.send');
-  const buttonText = status === 'sending'
+  const feedback = status === 'sending'
     ? translate(language, 'richAnswer.sending')
     : status === 'sent'
       ? translate(language, 'richAnswer.sent')
-      : label;
-  return <div className={`rich-answer-layout rich-answer-stack rich-answer-send${choice ? ' rich-answer-send--choice' : ''}`}>
-    {text && <p className="rich-answer-caption rich-answer-send-preview" style={{ whiteSpace: 'pre-wrap' }}>{text}</p>}
-    <Button type="button" tone="ghost" className="rich-answer-button" disabled={disabled} onClick={() => {
-      if (!disabled) void submissions.submit(receiptKey, text, value => onSend(value, receiptKey));
-    }}>{choice ? <ChoiceLabel text={buttonText} /> : buttonText}</Button>
-    {status === 'failed' && <p className="rich-answer-caption" role="alert">{translate(language, 'richAnswer.sendUnconfirmed')}</p>}
+      : '';
+  const preview = text ? <RichSendPreview text={text} id={previewId} language={language} /> : null;
+  const messages = status === 'failed'
+    ? <p className="rich-answer-caption" role="alert">{translate(language, 'richAnswer.sendUnconfirmed')}</p>
+    : null;
+  return <div
+    className={`rich-answer-layout rich-answer-stack rich-answer-send${choice ? ' rich-answer-send--choice' : ''}`}
+    data-choice={choice || undefined}
+  >
+    {!choice && preview}
+    <Button
+      type="button"
+      tone="ghost"
+      className="rich-answer-button"
+      disabled={disabled}
+      aria-busy={status === 'sending' || undefined}
+      aria-describedby={choice && text ? previewId : undefined}
+      onClick={() => {
+        if (!disabled) void submissions.submit(receiptKey, text, value => onSend(value, receiptKey));
+      }}
+    >
+      {choice ? <ChoiceLabel text={label} /> : (feedback || label)}
+      {choice && (status === 'sent' ? <Check size={14} aria-hidden="true" /> : <CornerDownLeft size={14} aria-hidden="true" />)}
+      {choice && feedback && <span className="sr-only">{feedback}</span>}
+    </Button>
+    {choice ? <div className="rich-answer-choice-details">{preview}{messages}</div> : messages}
   </div>;
 }
 interface RichAnswerProps {
@@ -264,14 +330,17 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
       case 'grid':
       case 'group': {
         const isChoiceGroup = (node.kind === 'row' || node.kind === 'grid')
-          && node.children.length > 0
+          && node.children.length > 1
           && node.children.every((childId) => {
             const child = doc.nodes.get(childId);
-            return child?.kind === 'button' && child.props.send !== undefined;
+            return child?.kind === 'button'
+              && child.props.send !== undefined
+              && !('open' in child.props || 'call' in child.props);
           });
         const container = (
           <div
             data-rich-node={id}
+            data-choice-layout={isChoiceGroup ? (node.props.weights || node.props.layout === 'aside' ? 'fixed' : 'flow') : undefined}
             className={`rich-answer-layout rich-answer-${node.kind}${Array.isArray(node.props.weights) ? ' rich-answer-grid' : ''}${richString(node, 'layout') === 'aside' ? ' rich-answer-aside' : ''}${isChoiceGroup ? ' rich-answer-choices' : ''}`}
             style={
               {
@@ -286,10 +355,10 @@ function RichAnswerDocument({ source, complete, stateKey, locale, renderMarkdown
               } as CSSProperties
             }
           >
-            {children}
+            <SendChoiceGroup.Provider value={isChoiceGroup}>{children}</SendChoiceGroup.Provider>
           </div>
         );
-        return isChoiceGroup ? <SendChoiceGroup.Provider value={true}>{container}</SendChoiceGroup.Provider> : container;
+        return container;
       }
       case 'stat':
         return (

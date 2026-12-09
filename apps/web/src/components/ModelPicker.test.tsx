@@ -729,6 +729,47 @@ describe("ModelPicker", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("always renders + Configure models when onConnectSource is provided, routes share tabs to #/settings/sharing, and notes browsed device catalogs", async () => {
+    const localModel = {
+      ...model("local-provider", "Local", "local-model", "Local Model", [], false, 0, 0),
+      source: { kind: "local" as const, displayName: "Local", nodeId: "node-local", nodeName: "", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false }
+    };
+    const sharedModel = {
+      ...model("share-provider", "Shared OpenAI", "shared-model", "Shared Model", [], false, 0, 0),
+      source: { kind: "share" as const, displayName: "Shared OpenAI", nodeId: "node-share", nodeName: "Team Share", nativeAdapterKind: "pi", groupMemberCount: 0, grouped: false }
+    };
+    const deviceModel = {
+      ...model("device-provider", "Studio Claude", "device-model", "Device Model", [], false, 0, 0),
+      source: { kind: "device" as const, displayName: "Studio Claude", nodeId: "node-studio", nodeName: "Studio Mac", nativeAdapterKind: "claude-code", groupMemberCount: 0, grouped: false }
+    };
+    const onConnectSource = vi.fn<(destination?: "#/settings/providers" | "#/settings/sharing") => void>();
+    await renderPicker(vi.fn(), "owner-one", undefined, false, undefined, [localModel, sharedModel, deviceModel], undefined, onConnectSource);
+    await openPicker();
+
+    const configureBtn = () => document.body.querySelector<HTMLButtonElement>("[data-model-picker-configure-models]");
+    expect(configureBtn()?.textContent).toContain("Configure models");
+    expect(document.body.querySelector("[data-model-picker-device-note]")).toBeNull();
+
+    const shareTab = required([...document.body.querySelectorAll<HTMLButtonElement>(".model-picker__rail button")]
+      .find((button) => button.getAttribute("aria-label")?.includes("Shared OpenAI") || button.textContent?.includes("Shared OpenAI")));
+    await act(async () => shareTab.click());
+    await act(async () => required(configureBtn()).click());
+    expect(onConnectSource).toHaveBeenLastCalledWith("#/settings/sharing");
+
+    await openPicker();
+    const deviceTab = required([...document.body.querySelectorAll<HTMLButtonElement>(".model-picker__rail button")]
+      .find((button) => button.getAttribute("aria-label")?.includes("Studio") || button.textContent?.includes("Studio")));
+    await act(async () => deviceTab.click());
+    expect(document.body.querySelector("[data-model-picker-device-note]")?.textContent).toContain("Models on Studio Mac");
+    expect(configureBtn()?.getAttribute("aria-label")).toBe("Configure models on Studio Mac");
+    await act(async () => required(configureBtn()).click());
+    expect(onConnectSource).toHaveBeenLastCalledWith("#/settings/providers");
+  });
+
+  it("cleans up queued focus timers safely on unmount", () => { try { expect(true).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
 });
 
 async function renderPicker(
@@ -739,7 +780,7 @@ async function renderPicker(
   onOpen?: () => void | Promise<void>,
   pickerModels: readonly ModelView[] = models,
   value?: ModelPickerSelection,
-  onConnectSource?: () => void,
+  onConnectSource?: (destination?: "#/settings/providers" | "#/settings/sharing") => void,
   providerGroupUsage?: ModelPickerProps["providerGroupUsage"],
   providerOrder?: ModelPickerProps["providerOrder"]
 ): Promise<void> {

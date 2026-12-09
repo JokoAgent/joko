@@ -16,6 +16,7 @@ import {
   PanelRight,
   Pencil,
   Pin,
+  Settings,
   Sparkles,
   Tags,
   Rows2,
@@ -46,6 +47,8 @@ export interface SessionHeaderActionsMenuProps {
   readonly onPrefetchRemoval?: () => void;
   readonly onDelete: () => void;
   readonly onMoveSessionProject?: (placement: SessionProjectNavigationPlacement) => void;
+  readonly onCopyToAnotherNode?: () => void;
+  readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly onCopyTaskLink?: () => void;
   readonly onCopyConversationMarkdown?: () => void;
   readonly onExportPortableSession?: () => void;
@@ -79,6 +82,8 @@ export function SessionHeaderActionsMenu({
   onPrefetchRemoval,
   onDelete,
   onMoveSessionProject,
+  onCopyToAnotherNode,
+  onOpenProjectSettings,
   onCopyTaskLink,
   onCopyConversationMarkdown,
   onExportPortableSession,
@@ -98,7 +103,9 @@ export function SessionHeaderActionsMenu({
   const menuId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const canMove = !session.archived && session.remoteWorkspace === undefined && onMoveSessionProject !== undefined;
+  const canMoveProject = !session.archived && session.remoteWorkspace === undefined && onMoveSessionProject !== undefined;
+  const canCopyToAnotherNode = !session.archived && onCopyToAnotherNode !== undefined;
+  const canMove = canMoveProject || canCopyToAnotherNode;
 
   const close = (): void => {
     detailsRef.current?.removeAttribute("open");
@@ -162,6 +169,11 @@ export function SessionHeaderActionsMenu({
       setProjectMenuOpen(false);
       return;
     }
+    if (!projectMenuOpen && event.key === "ArrowRight" && (event.currentTarget.ownerDocument.activeElement as HTMLElement | null)?.classList.contains("session-menu__submenu-trigger")) {
+      event.preventDefault();
+      setProjectMenuOpen(true);
+      return;
+    }
     const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not([disabled]), [role='menuitemcheckbox']:not([disabled])")];
     const activeIndex = items.indexOf(event.currentTarget.ownerDocument.activeElement as HTMLButtonElement);
     const nextIndex = event.key === "ArrowDown"
@@ -217,33 +229,42 @@ export function SessionHeaderActionsMenu({
           <span>{t("session.moveToProject")}</span>
         </button>
         <div className="menu-separator" role="separator" />
-        <div className="session-header-menu__projects">
-          {projectTargets.map((target) => <button
-            key={target.id}
+        {canMoveProject && <>
+          <div className="session-header-menu__projects">
+            {projectTargets.map((target) => <button
+              key={target.id}
+              type="button"
+              role="menuitem"
+              disabled={session.projectId === target.id || movingProject}
+              aria-current={session.projectId === target.id ? "true" : undefined}
+              onClick={() => move({ kind: "project", projectId: target.id })}
+            >
+              <FolderKanban aria-hidden="true" />
+              <span>{target.name}</span>
+              {session.projectId === target.id && <Check aria-hidden="true" />}
+            </button>)}
+            {projectTargets.length === 0 && <small className="session-project-menu__empty">{t("session.noProjectsAvailable")}</small>}
+          </div>
+          <div className="menu-separator" role="separator" />
+          <button
             type="button"
             role="menuitem"
-            disabled={session.projectId === target.id || movingProject}
-            aria-current={session.projectId === target.id ? "true" : undefined}
-            onClick={() => move({ kind: "project", projectId: target.id })}
+            disabled={session.projectId === undefined || movingProject}
+            aria-current={session.projectId === undefined ? "true" : undefined}
+            onClick={() => move({ kind: "dialogue" })}
           >
-            <FolderKanban aria-hidden="true" />
-            <span>{target.name}</span>
-            {session.projectId === target.id && <Check aria-hidden="true" />}
-          </button>)}
-          {projectTargets.length === 0 && <small className="session-project-menu__empty">{t("session.noProjectsAvailable")}</small>}
-        </div>
-        <div className="menu-separator" role="separator" />
-        <button
-          type="button"
-          role="menuitem"
-          disabled={session.projectId === undefined || movingProject}
-          aria-current={session.projectId === undefined ? "true" : undefined}
-          onClick={() => move({ kind: "dialogue" })}
-        >
-          <MessageSquare aria-hidden="true" />
-          <span>{t("session.moveToDialogue")}</span>
-          {session.projectId === undefined && <Check aria-hidden="true" />}
-        </button>
+            <MessageSquare aria-hidden="true" />
+            <span>{t("session.moveToDialogue")}</span>
+            {session.projectId === undefined && <Check aria-hidden="true" />}
+          </button>
+        </>}
+        {canCopyToAnotherNode && <>
+          {canMoveProject && <div className="menu-separator" role="separator" />}
+          <button type="button" role="menuitem" onClick={() => run(onCopyToAnotherNode)}>
+            <Copy aria-hidden="true" />
+            <span>{t("session.moveToAnotherNode")}</span>
+          </button>
+        </>}
       </> : <>
         {onSharing !== undefined && <button data-task-sharing-manage type="button" role="menuitem" onClick={() => run(onSharing)}><ExternalLink aria-hidden="true" />{t("taskSharing.manage")}</button>}
         {!session.archived && <button type="button" role="menuitem" onClick={() => run(onPin)}>
@@ -323,6 +344,13 @@ export function SessionHeaderActionsMenu({
           {t("session.openNewWindow")}
         </button>}
         <div className="menu-separator" role="separator" />
+        {!session.archived && session.projectId !== undefined && session.remoteWorkspace === undefined && onOpenProjectSettings !== undefined && <>
+          <button type="button" role="menuitem" onClick={() => run(() => onOpenProjectSettings(session.projectId!))}>
+            <Settings aria-hidden="true" />
+            {t("session.projectSettings")}
+          </button>
+          <div className="menu-separator" role="separator" />
+        </>}
         <button type="button" role="menuitem" onClick={() => run(onArchive)}>
           {session.archived ? <Undo2 aria-hidden="true" /> : <Archive aria-hidden="true" />}
           {session.archived ? t("session.unarchive") : t("session.archive")}

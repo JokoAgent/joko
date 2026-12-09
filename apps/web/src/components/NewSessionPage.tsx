@@ -135,6 +135,7 @@ import {
   composerCaretTextOffset,
   composerDirectoryQueryToken,
   composerMentionCatalog,
+  composerMentionNeedsTrailingSeparator,
   composerMentionsFromRanges,
   composerSelectionTextRange,
   detectComposerInlineMention,
@@ -1906,8 +1907,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (mention.kind === "workspace"
         && (mention.workspaceId !== usableWorkspace?.id || (selectedItem.kind === "directory") !== (mention.directory === true))) return;
     }
-    const existingSeparator = /\s/u.test(textRef.current[activation.to] ?? "");
-    const replacement = directoryToken ?? `${mention!.token}${existingSeparator ? "" : " "}`;
+    const trailingChar = textRef.current[activation.to];
+    const needsSeparator = composerMentionNeedsTrailingSeparator(trailingChar);
+    const hasLeadingWhitespace = trailingChar !== undefined && /\s/u.test(trailingChar);
+    const replacement = directoryToken ?? `${mention!.token}${needsSeparator ? " " : ""}`;
     const nextDocument = replaceComposerDocumentTextRange(
       editorDocumentRef.current,
       activation.from,
@@ -1950,7 +1953,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       ...composerMentionsFromRanges(mentionsRef.current, mappedRanges).filter((candidate) => candidate.id !== mention!.id),
       mention!
     ], nextRanges);
-    const caret = activation.from + mention!.token.length + (existingSeparator ? 1 : 0);
+    const caret = activation.from + mention!.token.length + (needsSeparator || hasLeadingWhitespace ? 1 : 0);
     closePalette();
     focusComposerAt(Math.min(caret, nextText.length));
   };
@@ -3209,7 +3212,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                   fastEnabled
                   t={t}
                   onOpen={() => backend === undefined ? undefined : controller.refreshProviderModels(backend.id, undefined, true).then(() => undefined, () => undefined)}
-                  onConnectSource={() => { window.location.hash = "#/settings/providers"; }}
+                  onConnectSource={(destination = "#/settings/providers") => { window.location.hash = destination; }}
                   onSelect={async (modelChoice) => {
                     if (modelChoice === undefined) {
                       setTaskModelGroupId(undefined);

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "../controller.js";
 import type { QueueControlView, QueueItemView } from "../model.js";
 import { SELECTION_QUOTE_BLOCK_MARKER_LINE } from "../selection-quote.js";
-import { QueueStrip, type QueueStripActions } from "./QueueStrip.js";
+import { isHiddenSystemQueueItem, QueueStrip, type QueueStripActions } from "./QueueStrip.js";
 import type { RunAction } from "./types.js";
 
 let root: Root | undefined;
@@ -348,4 +348,51 @@ it("cancels pointer capture and prevents a drop after the interaction lease cann
   await act(async () => pointer(handle, "pointerup", 70));
   expect(f.controller.reorderQueueItem).not.toHaveBeenCalled();
   expect(f.controller.setQueueInteractionLock.mock.calls.map((call) => call[2])).toEqual([true, true, false]);
+});
+
+it("hides system backgroundCommandContinuation wakeup items from visible queue rows, count, and sole-steer", async () => {
+  const f = await fixture();
+  const wakeup: QueueItemView = {
+    ...item("wakeup", 0),
+    source: "backend",
+    editLocked: true,
+    text: ""
+  };
+  const visibleUser = item("user-next", 1);
+  expect(isHiddenSystemQueueItem(wakeup)).toBe(true);
+  expect(isHiddenSystemQueueItem(visibleUser)).toBe(false);
+  expect(isHiddenSystemQueueItem({ ...wakeup, text: "Visible backend note" })).toBe(false);
+
+  const singleControl: QueueControlView = {
+    sessionId: "task",
+    revision: 2n,
+    generation: 1n,
+    state: "active",
+    interactionLocked: false,
+    queuedItemCount: 1
+  };
+  await f.render([wakeup], f.controller, singleControl);
+  expect(f.host.querySelector(".queue-strip")).toBeNull();
+  expect(f.actions.current?.steerSole()).toBe(false);
+
+  const mixedControl: QueueControlView = { ...singleControl, queuedItemCount: 2 };
+  const MixedHost = () => <QueueStrip
+    sessionId="task"
+    items={[wakeup, visibleUser]}
+    control={mixedControl}
+    controller={f.controller as unknown as AppController}
+    supportedDispositions={["prompt", "followUp", "steer"]}
+    steerSupported={true}
+    runAction={(_key, action) => { void action(); }}
+    t={(key, values) => values === undefined ? key : `${key}:${JSON.stringify(values)}`}
+    expanded={false}
+    onExpandedChange={vi.fn()}
+    actionsRef={f.actions}
+  />;
+  await act(async () => root!.render(<MixedHost />));
+  expect([...f.host.querySelectorAll<HTMLElement>("[data-queue-item-id]")].map((node) => node.dataset.queueItemId)).toEqual(["user-next"]);
+  expect(f.host.querySelector(".queue-strip__title")?.textContent).toContain('composer.queueCount:{"count":1}');
+  expect(f.actions.current?.steerSole()).toBe(true);
+  await act(async () => Promise.resolve());
+  expect(f.controller.steerQueueItemNow).toHaveBeenCalledWith("user-next", expect.any(String));
 });

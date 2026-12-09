@@ -67,6 +67,7 @@ describe("BackgroundTasksPanel cancellation", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".background-task-output button")!.click());
     expect(container.querySelector(".background-task-output")?.textContent).toContain("No output yet");
   });
+
   it("shows a real Stop action only for active tasks when the capability is advertised", async () => {
     let resolvePending!: () => void;
     const pending = new Promise<void>((resolve) => { resolvePending = resolve; });
@@ -99,6 +100,54 @@ describe("BackgroundTasksPanel cancellation", () => {
     });
     await act(async () => failed.querySelector<HTMLButtonElement>('button[aria-label="Stop Active"]')?.click());
     expect(failed.querySelector('[role="alert"]')?.textContent).toContain("owned runtime rejected the request");
+  });
+
+  it("stops the 2-second output polling timer once taskState reaches a terminal state", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async (backgroundTaskId: string) => create(BackgroundTaskOutputSchema, {
+        sessionId: "session",
+        backgroundTaskId,
+        state: BackgroundTaskOutputState.AVAILABLE,
+        text: "Final output",
+        capturedAtMs: BigInt(Date.now())
+      }));
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+
+      const renderWithState = async (state: "running" | "completed") => act(async () => root.render(
+        <BackgroundTasksPanel
+          timeline={[task("active", "Active", state, 1n)]}
+          history={[]}
+          historyState="ready"
+          onRefresh={vi.fn()}
+          canCancel={false}
+          onCancel={vi.fn(async () => undefined)}
+          onReadOutput={read}
+          outputOwner="source"
+          locale="en"
+          t={(key, values) => translate("en", key, values)}
+        />
+      ));
+
+      await renderWithState("running");
+      await act(async () => container.querySelector<HTMLButtonElement>(".background-task-row__select")!.click());
+      expect(read).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(read).toHaveBeenCalledTimes(2);
+
+      // Transition to completed: captures final output once, then stops polling
+      await renderWithState("completed");
+      expect(read).toHaveBeenCalledTimes(3);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

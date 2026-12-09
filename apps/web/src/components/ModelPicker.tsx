@@ -2,6 +2,7 @@ import {
   Bot,
   Check,
   ChevronDown,
+  Plus,
   Search,
   SlidersHorizontal,
   Star,
@@ -72,8 +73,8 @@ export interface ModelPickerProps {
   /** Called after a committed selection so an adjacent composer can reclaim focus. */
   readonly onSelectionFocus?: (canRestoreFocus: () => boolean) => void;
   readonly onOpen?: () => void | Promise<void>;
-  /** Opens the capability-owned Provider recovery surface when no route remains. */
-  readonly onConnectSource?: () => void;
+  /** Opens the capability-owned Provider configuration or recovery surface. */
+  readonly onConnectSource?: (destination?: "#/settings/providers" | "#/settings/sharing") => void;
   readonly disabled?: boolean;
   readonly disabledReason?: string;
   readonly allowDefault?: boolean;
@@ -599,6 +600,29 @@ export function ModelPicker({
     ? effortLabel(selectedModel, value.effort, t)
     : undefined;
   const selectedGroupUsage = value === undefined ? undefined : groupUsageText(value, providerGroupUsage, t);
+  const activeRailGroup = rail.startsWith("provider:")
+    ? providerGroups.find((group) => group.id === rail.slice("provider:".length))
+    : undefined;
+  const activeSource = activeRailGroup?.models.find((model) => model.source !== undefined)?.source;
+  const uniformDeviceSource = rail === "all"
+    && visibleModels.length > 0
+    && visibleModels.every((model) => model.source?.kind === "device"
+      && (model.source.nodeId || model.source.nodeName || model.source.displayName)
+        === (visibleModels[0]!.source?.nodeId || visibleModels[0]!.source?.nodeName || visibleModels[0]!.source?.displayName))
+    ? visibleModels[0]!.source
+    : undefined;
+  const browsedDeviceSource = activeSource?.kind === "device" ? activeSource : uniformDeviceSource;
+  const browsedDeviceName = browsedDeviceSource !== undefined
+    ? (browsedDeviceSource.nodeName || browsedDeviceSource.displayName)
+    : undefined;
+  const configureDestination: "#/settings/providers" | "#/settings/sharing" = activeSource?.kind === "share"
+    ? "#/settings/sharing"
+    : "#/settings/providers";
+  const openConfigureModels = (): void => {
+    if (onConnectSource === undefined) return;
+    close(false);
+    onConnectSource(configureDestination);
+  };
   const panelContents = <>
       <header className="model-picker__header">
         <Search aria-hidden="true" />
@@ -669,13 +693,47 @@ export function ModelPicker({
               providerGroupUsage={providerGroupUsage}
             />
             {filteredRows.length === 0 && (routableModels.length === 0 && onConnectSource !== undefined
-              ? <div className="model-picker__empty"><Unplug aria-hidden="true" /><strong>{t("modelPicker.noSources")}</strong><span>{t("modelPicker.noSourcesBody")}</span><Button tone="primary" onClick={() => { close(false); onConnectSource(); }}>{t("modelPicker.connectSource")}</Button></div>
+              ? <div className="model-picker__empty"><Unplug aria-hidden="true" /><strong>{t("modelPicker.noSources")}</strong><span>{t("modelPicker.noSourcesBody")}</span><Button tone="primary" onClick={openConfigureModels}>{t("modelPicker.connectSource")}</Button></div>
               : <div className="model-picker__empty"><Search aria-hidden="true" /><strong>{t("modelPicker.empty")}</strong><span>{t("modelPicker.emptyBody")}</span></div>)}
           </div>
         </div>
       </div>
       <footer className="model-picker__footer">
-        <span>{t("modelPicker.keyboardHint")}</span>
+        {onConnectSource !== undefined || browsedDeviceName !== undefined ? (
+          <div className="model-picker__footer-leading">
+            {browsedDeviceName !== undefined && (
+              <span
+                className="model-picker__device-note"
+                data-model-picker-device-note
+                title={t("modelPicker.deviceCatalog", { device: browsedDeviceName })}
+              >
+                {t("modelPicker.deviceCatalog", { device: browsedDeviceName })}
+              </span>
+            )}
+            {browsedDeviceName !== undefined && onConnectSource !== undefined && (
+              <span className="model-picker__footer-divider" aria-hidden="true" />
+            )}
+            {onConnectSource !== undefined && (
+              <button
+                type="button"
+                className="model-picker__configure-models"
+                data-model-picker-configure-models
+                aria-label={browsedDeviceName === undefined
+                  ? undefined
+                  : t("modelPicker.configureDeviceModelsAria", { device: browsedDeviceName })}
+                title={browsedDeviceName === undefined
+                  ? undefined
+                  : t("modelPicker.configureDeviceModelsAria", { device: browsedDeviceName })}
+                onClick={openConfigureModels}
+              >
+                <Plus aria-hidden="true" />
+                <span>{t("modelPicker.configureModels")}</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <span>{t("modelPicker.keyboardHint")}</span>
+        )}
         <div>{layout === "original"
           ? <button type="button" onClick={() => setModelPickerLayout("classic")}>{t("modelPicker.tryNew")}</button>
           : <>

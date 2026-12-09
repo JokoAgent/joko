@@ -1,5 +1,5 @@
 import { Code } from "@connectrpc/connect";
-import type { SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
+import type { InteractionView, SessionView, TargetView, TimelineHistoryCursorView } from "./model.js";
 
 export type SidebarGroupBy = "project" | "flat";
 export type SidebarTaskSort = "recency" | "created" | "priority";
@@ -48,6 +48,9 @@ export type SidebarLayout = SidebarDisplayPreferences & SidebarOwnerLayout;
 
 export interface SidebarPriorityContext {
   readonly activeCollaborationLeadSessionIds?: ReadonlySet<string>;
+  /** Live unanswered interactions (matching session.generation) or active inputHandoffs.
+   * These remain awaiting/Pending even while or after the task is viewed. */
+  readonly awaitingSessionIds?: ReadonlySet<string>;
   readonly heldPriorityRanks?: ReadonlyMap<string, number>;
   readonly recentlyViewedAtMs?: ReadonlyMap<string, number>;
   /** The active task consumes normal done/awaiting attention immediately.
@@ -549,13 +552,46 @@ export function sortSidebarTargets(
   });
 }
 
+export function liveAwaitingSessionIds(snapshot: {
+  readonly sessions: readonly Pick<SessionView, "id" | "generation">[];
+  readonly interactions: readonly Pick<InteractionView, "sessionId" | "generation">[];
+  readonly inputHandoffs?: readonly { readonly sessionId: string; readonly requestId: string; readonly generation: number; readonly stepNumber: number }[];
+}): ReadonlySet<string> {
+  const generations = new Map(snapshot.sessions.map((session) => [session.id, session.generation] as const));
+  const awaiting = new Set<string>();
+  for (const interaction of snapshot.interactions) {
+    if (generations.get(interaction.sessionId) === interaction.generation) {
+      awaiting.add(interaction.sessionId);
+    }
+  }
+  for (const handoff of snapshot.inputHandoffs ?? []) {
+    const sessionGeneration = generations.get(handoff.sessionId);
+    if (
+      sessionGeneration !== undefined &&
+      Number.isSafeInteger(handoff.generation) &&
+      handoff.generation > 0 &&
+      BigInt(handoff.generation) === sessionGeneration &&
+      typeof handoff.requestId === "string" &&
+      handoff.requestId.length > 0 &&
+      handoff.requestId.length <= 128 &&
+      Number.isSafeInteger(handoff.stepNumber) &&
+      handoff.stepNumber > 0
+    ) {
+      awaiting.add(handoff.sessionId);
+    }
+  }
+  return awaiting;
+}
+
 export function sidebarSessionNaturalPriority(
   session: SessionView,
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "awaitingSessionIds"> = {}
 ): number {
   const attention = visibleSidebarAttention(session, context);
-  if (attention?.unread === true &&
-    (attention.kind === "awaiting" || attention.kind === "error")) return 0;
+  if (
+    (!session.archived && context.awaitingSessionIds?.has(session.id) === true) ||
+    (attention?.unread === true && (attention.kind === "awaiting" || attention.kind === "error"))
+  ) return 0;
   if (attention?.kind === "done" && attention.unread) return 1;
   if (session.state === "running" || session.state === "retrying") return 2;
   return 3;
@@ -585,7 +621,7 @@ export function createSidebarViewedPriorityState(): SidebarViewedPriorityState {
 export function holdSidebarViewedPriorityRank(
   state: SidebarViewedPriorityState,
   session: SessionView,
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "awaitingSessionIds"> = {}
 ): void {
   const natural = sidebarSessionNaturalPriority(session, context);
   const held = state.heldPriorityRanks.get(session.id);
@@ -596,7 +632,7 @@ export function advanceSidebarViewedPriority(
   state: SidebarViewedPriorityState,
   viewedSession: SessionView | undefined,
   nowMs: number,
-  context: Pick<SidebarPriorityContext, "visibleDoneAttentionKeys"> = {}
+  context: Pick<SidebarPriorityContext, "visibleDoneAttentionKeys" | "awaitingSessionIds"> = {}
 ): SidebarViewedPriorityState {
   const newlyViewed = viewedSession !== undefined && state.prevViewedId !== viewedSession.id;
   if (state.prevViewedId !== undefined && state.prevViewedId !== viewedSession?.id) {
@@ -680,11 +716,11 @@ export function visibleSidebarAttention(
 
 export function sidebarSessionIndicatorState(
   session: SessionView,
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds" | "awaitingSessionIds"> = {}
 ): SidebarRightStatus | undefined {
   const attention = visibleSidebarAttention(session, context);
   if (attention?.kind === "error") return "error";
-  if (attention?.kind === "awaiting") return "awaiting";
+  if (attention?.kind === "awaiting" || (!session.archived && context.awaitingSessionIds?.has(session.id) === true)) return "awaiting";
   // Right-slot status is intentionally independent from sort rank: a live
   // run outranks a delayed/stale completion on the same transient projection.
   if (session.state === "running" || session.state === "retrying"
@@ -695,7 +731,7 @@ export function sidebarSessionIndicatorState(
 
 export function sidebarGroupIndicatorState(
   sessions: readonly SessionView[],
-  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds"> = {}
+  context: Pick<SidebarPriorityContext, "viewedSessionId" | "visibleDoneAttentionKeys" | "activeCollaborationLeadSessionIds" | "awaitingSessionIds"> = {}
 ): SidebarRightStatus | undefined {
   const rank: Readonly<Record<SidebarRightStatus, number>> = {
     error: 0,

@@ -43,7 +43,14 @@ export function useSettingsSearchTarget(
       target = resolveSettingsSearchTarget(container, entry, t);
       if (target === null) return;
       const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
-      container.scrollTo?.({ top: Math.max(0, top - 8), behavior: typeof window.matchMedia === "function"
+      const stickyHeader = container.querySelector<HTMLElement>("[data-settings-sticky-header]");
+      const stickyHeight = stickyHeader !== null && displayed(stickyHeader, container)
+        ? stickyHeader.getBoundingClientRect().height
+        : 0;
+      const stickyOffset = stickyHeight > 0 ? stickyHeight + 8 : 0;
+      const scrollMarginTop = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop) || 0;
+      const desiredTop = Math.max(0, top - Math.max(8, scrollMarginTop, stickyOffset));
+      container.scrollTo?.({ top: desiredTop, behavior: typeof window.matchMedia === "function"
         && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       priorTabIndex = target.getAttribute("tabindex");
       if (priorTabIndex === null) target.setAttribute("tabindex", "-1");

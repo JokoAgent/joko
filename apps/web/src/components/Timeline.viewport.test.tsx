@@ -722,6 +722,43 @@ it("sends a Partner opening option only on a click and hides starters after admi
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it("lands at the latest message on reopen when unmounted near the bottom or when new messages arrived", async () => {
+  extent = 1_080;
+  await render({ messageNavRailEnabled: false });
+  await flushFrames();
+  const nearBottomViewport = timeline();
+  await wheel(nearBottomViewport, -40);
+  await act(async () => {
+    nearBottomViewport.scrollTop = extent - nearBottomViewport.clientHeight - 40;
+    nearBottomViewport.dispatchEvent(new Event("scroll"));
+  });
+  expect(jumpLatest()).not.toBeNull();
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render({ messageNavRailEnabled: false });
+  await flushFrames();
+  expect(timeline().scrollTop).toBe(extent - timeline().clientHeight);
+  expect(jumpLatest()).toBeNull();
+
+  const detachedViewport = timeline();
+  await act(async () => {
+    detachedViewport.focus();
+    detachedViewport.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    detachedViewport.dispatchEvent(new Event("scroll"));
+  });
+  await flushFrames();
+  expect(detachedViewport.scrollTop).toBe(0);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  extent = 1_160;
+  await render({ messageNavRailEnabled: false, items: [...props.items, item("arrived-while-away", 99, "assistant")] });
+  await flushFrames();
+  expect(timeline().scrollTop).toBe(extent - timeline().clientHeight);
+  expect(jumpLatest()).toBeNull();
+});
+
 async function render(update: Partial<TimelineProps> = {}): Promise<void> {
   props = { ...props, ...update };
   await act(async () => root.render(<Timeline {...props} />));

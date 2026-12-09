@@ -43,7 +43,7 @@ import { WorkspaceImageLightbox, type WorkspaceImageLightboxLabels } from "./Wor
 import { WorkspaceModelLightbox, type WorkspaceModelLightboxLabels } from "./WorkspaceModelLightbox.js";
 import { WorkspaceModelViewer } from "./WorkspaceModelViewer.js";
 import { WorkspaceMarkdownImageHost } from "./WorkspaceMarkdownImageHost.js";
-import { extractMarkdownOutline } from "./workspace-markdown-outline.js";
+import { OUTLINE_TOGGLE_MIN_HEADINGS, extractMarkdownOutline } from "./workspace-markdown-outline.js";
 import { WorkspaceMarkdownOutlinePanel } from "./WorkspaceMarkdownOutlinePanel.js";
 import { WorkspaceMermaidHosts, type WorkspaceMermaidHostLabels } from "./WorkspaceMermaidHosts.js";
 import { WorkspacePdfCanvas } from "./WorkspacePdfCanvas.js";
@@ -601,11 +601,13 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       if (editorRef.current !== null) editorRef.current.revealLine(line);
       else readOnlyEditorRef.current?.revealLine(line);
     };
-    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={outlineItems.length > 0 ? "true" : undefined}>
+    const showOutline = outlineItems.length >= OUTLINE_TOGGLE_MIN_HEADINGS;
+    return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
       {diskText === undefined && <div className="workspace-file-body__truncated" role="status">{labels.changedToBinary}</div>}
       {diskText?.truncated && <div className="workspace-file-body__truncated" role="status">{labels.truncated}</div>}
       <div className="workspace-file-body__text-stage">
-        {outlineItems.length > 0 && <WorkspaceMarkdownOutlinePanel
+        {showOutline && <WorkspaceMarkdownOutlinePanel
+          filePath={path}
           items={outlineItems}
           label={translate(controller.state.effectiveLocale, "workspace.outline")}
           closeLabel={labels.close}

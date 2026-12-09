@@ -27,7 +27,7 @@ interface InboxProps<T extends InboxTaskView> {
 }
 
 export function TaskInboxPage({ snapshot, ...props }: InboxProps<SessionView> & { readonly snapshot: AppSnapshot }): JSX.Element {
-  const sources = useMemo(() => liveInboxSources(snapshot), [snapshot.sessions, snapshot.schedules, snapshot.interactions]);
+  const sources = useMemo(() => liveInboxSources(snapshot), [snapshot.sessions, snapshot.schedules, snapshot.interactions, snapshot.inputHandoffs]);
   return <InboxContent {...props} sources={sources} />;
 }
 

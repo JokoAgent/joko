@@ -50,7 +50,7 @@ import {
   Wrench,
   X
 } from "lucide-react";
-import type { AppController } from "../controller.js";
+import { routeFromHash, type AppController, type AppRoute } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES, LINK_OPEN_DEFAULTS, type LinkOpenKind, type LinkOpenPreference } from "../local-state.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
 import { translate } from "../i18n.js";
@@ -195,15 +195,17 @@ const SETTINGS_SUBSECTION_PARENTS: Readonly<Record<SettingsSubsection, SettingsS
 };
 const SETTINGS_SUBSECTIONS = new Set<string>(Object.keys(SETTINGS_SUBSECTION_PARENTS));
 
-export function SettingsPage({ controller, snapshot, activeTargetId, locale, t, runAction, onImportPortableSession }: {
+export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute, locale, t, runAction, onImportPortableSession }: {
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
   readonly activeTargetId?: string;
+  readonly returnRoute?: AppRoute;
   readonly locale: Locale;
   readonly t: Translator;
   readonly runAction: RunAction;
   readonly onImportPortableSession?: () => void;
 }): JSX.Element {
+  const [initialReturnRoute] = useState<AppRoute>(() => resolveInitialSettingsReturnRoute(returnRoute, controller.state));
   const nativeTaskStatusVisible = typeof window !== "undefined" && window.jokoDesktop?.capabilities.includes("native.taskStatus") === true;
   const dedicatedHardwareBridge = typeof window !== "undefined"
     && window.jokoDesktop?.capabilities.includes("hardware.dedicatedInput") === true
@@ -253,13 +255,13 @@ export function SettingsPage({ controller, snapshot, activeTargetId, locale, t, 
     setLocation({ section: parent, subsection: next });
     const hash = `#/settings/${parent}/${next}`;
     setNavigationHash(hash);
-    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+    if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
   const closeNestedSettings = (): void => {
     setLocation({ section: "general" });
     const hash = "#/settings/general";
     setNavigationHash(hash);
-    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+    if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
   const showSuccess = useCallback((text: string): void => {
     successNoticeIdRef.current += 1;
@@ -322,10 +324,10 @@ export function SettingsPage({ controller, snapshot, activeTargetId, locale, t, 
     if (compactSettings && !mobileIndexOpen) {
       setMobileIndexOpen(true);
       setNavigationHash("#/settings");
-      window.history.replaceState(null, "", "#/settings");
+      window.history.replaceState(window.history.state, "", "#/settings");
       return;
     }
-    controller.navigate({ kind: "session" });
+    controller.navigate(initialReturnRoute);
   };
   return (
     <main className={cx("route-page", "settings-page", compactSettings && (mobileIndexOpen ? "settings-page--mobile-index" : "settings-page--mobile-detail"))} data-mobile-mode={compactSettings ? mobileIndexOpen ? "index" : "detail" : undefined}>
@@ -382,6 +384,33 @@ function SettingsPageSection({ id, children }: {
   readonly children: ReactNode;
 }): JSX.Element {
   return <div className="settings-page-section" id={`settings-subsection-${id}`}>{children}</div>;
+}
+
+function resolveInitialSettingsReturnRoute(
+  returnRoute: AppRoute | undefined,
+  state: AppController["state"] | undefined
+): AppRoute {
+  if (typeof window !== "undefined") {
+    const historyState = window.history.state as { readonly returnTo?: unknown } | null;
+    const rawReturnTo = historyState !== null && typeof historyState === "object" ? historyState.returnTo : undefined;
+    if (typeof rawReturnTo === "string" && rawReturnTo.startsWith("#/")) {
+      const parsed = routeFromHash(rawReturnTo);
+      if (parsed.kind !== "settings") return parsed;
+    } else if (rawReturnTo !== null && typeof rawReturnTo === "object" && "kind" in rawReturnTo) {
+      const candidate = rawReturnTo as AppRoute;
+      if (typeof candidate.kind === "string" && candidate.kind !== "settings") return candidate;
+    }
+  }
+  if (returnRoute !== undefined && returnRoute.kind !== "settings") return returnRoute;
+  const controllerRoute = state?.route;
+  const fallbackSessionId = state?.snapshot?.sessions?.find((session) => !session.archived)?.id;
+  if (controllerRoute !== undefined && controllerRoute.kind !== "settings") {
+    return controllerRoute.kind === "session" && controllerRoute.sessionId === undefined && fallbackSessionId !== undefined
+      ? { ...controllerRoute, sessionId: fallbackSessionId }
+      : controllerRoute;
+  }
+  if (fallbackSessionId !== undefined) return { kind: "session", sessionId: fallbackSessionId };
+  return { kind: "session" };
 }
 
 function SettingsNestedBack({ label, onClick }: { readonly label: string; readonly onClick: () => void }): JSX.Element {
@@ -801,14 +830,27 @@ export function AppearanceSettings({ controller, locale, theme, onSuccess, onOpe
         />
       </section>
       <section className="settings-card">
-        <label className="setting-row"><strong>{t("settings.chatLayout")}</strong>
-          <select aria-label={t("settings.chatLayout")} value={appearance.chatLayout} disabled={layoutSave.pending}
-            onChange={event => void setChatWidth(event.target.value === "wide" ? "wide" : "standard", appearance.chatWidthPercent)}>
-            <option value="standard">{t("settings.standard")}</option><option value="wide">{t("settings.chatWide")}</option>
-          </select>
-        </label>
+        <div className="setting-row">
+          <div><strong>{t("settings.chatLayout")}</strong>{layoutSave.pending && <span role="status">{t("common.working")}</span>}</div>
+          <div className="composer-send-shortcut-actions">
+            <DefaultOverrideControls
+              customized={appearance.chatLayout !== DEFAULT_UI_PREFERENCES.chatLayout || appearance.chatWidthPercent !== DEFAULT_UI_PREFERENCES.chatWidthPercent}
+              disabled={layoutSave.pending}
+              busy={layoutSave.pending}
+              t={t}
+              onReset={() => void layoutSave.commit(
+                () => controller.setChatLayout(DEFAULT_UI_PREFERENCES.chatLayout, DEFAULT_UI_PREFERENCES.chatWidthPercent),
+                { success: t("settings.defaults.restored"), failure: t("settings.chatLayoutFailed") }
+              )}
+            />
+            <select aria-label={t("settings.chatLayout")} value={appearance.chatLayout} disabled={layoutSave.pending} aria-busy={layoutSave.pending}
+              onChange={event => void setChatWidth(event.target.value === "wide" ? "wide" : "standard", appearance.chatWidthPercent)}>
+              <option value="standard">{t("settings.standard")}</option><option value="wide">{t("settings.chatWide")}</option>
+            </select>
+          </div>
+        </div>
         {appearance.chatLayout === "wide" && <label className="setting-row"><strong>{t("settings.chatWidth")}</strong>
-          <span><input type="range" aria-label={t("settings.chatWidth")} min="50" max="100" step="5" value={appearance.chatWidthPercent} aria-valuetext={`${appearance.chatWidthPercent}%`}
+          <span><input type="range" aria-label={t("settings.chatWidth")} min="50" max="100" step="5" value={appearance.chatWidthPercent} disabled={layoutSave.pending} aria-valuetext={`${appearance.chatWidthPercent}%`}
             onChange={event => void setChatWidth("wide", Number(event.target.value))} /> {appearance.chatWidthPercent}%</span>
         </label>}
         {layoutSave.error && <ErrorBanner message={layoutSave.error} dismissLabel={t("common.dismiss")} onClose={layoutSave.dismissError} />}
@@ -1145,6 +1187,20 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
   const shortcutError = shortcutFeedback.owner === shortcutOwner ? shortcutFeedback.error : undefined;
   const shortcutCustomized = controller.state.preferences.composerSendShortcut !== DEFAULT_UI_PREFERENCES.composerSendShortcut
     || (shortcutPending && shortcutFeedback.preserveCustomized);
+  const controllerFollowUpAction = controller.setComposerFollowUpBehavior;
+  const followUpOwner = useMemo(() => ({ action: controllerFollowUpAction }), [controllerFollowUpAction]);
+  const committedFollowUpOwnerRef = useRef<typeof followUpOwner | undefined>(undefined);
+  const followUpFlightRef = useRef<typeof followUpOwner | undefined>(undefined);
+  const [followUpFeedback, setFollowUpFeedback] = useState<{
+    readonly owner: typeof followUpOwner;
+    readonly pending: boolean;
+    readonly preserveCustomized: boolean;
+    readonly error?: string;
+  }>({ owner: followUpOwner, pending: false, preserveCustomized: false });
+  const followUpPending = followUpFeedback.owner === followUpOwner && followUpFeedback.pending;
+  const followUpError = followUpFeedback.owner === followUpOwner ? followUpFeedback.error : undefined;
+  const followUpCustomized = controller.state.preferences.composerFollowUpBehavior !== DEFAULT_UI_PREFERENCES.composerFollowUpBehavior
+    || (followUpPending && followUpFeedback.preserveCustomized);
 
   useLayoutEffect(() => {
     committedNotificationOwnerRef.current = notificationOwner;
@@ -1173,6 +1229,14 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
       if (shortcutFlightRef.current === shortcutOwner) shortcutFlightRef.current = undefined;
     };
   }, [shortcutOwner]);
+
+  useLayoutEffect(() => {
+    committedFollowUpOwnerRef.current = followUpOwner;
+    return () => {
+      if (committedFollowUpOwnerRef.current === followUpOwner) committedFollowUpOwnerRef.current = undefined;
+      if (followUpFlightRef.current === followUpOwner) followUpFlightRef.current = undefined;
+    };
+  }, [followUpOwner]);
 
   const changeNotifications = (enabled: boolean, reset = false): void => {
     if (!notificationAvailable || notificationFlightRef.current?.owner === notificationOwner) return;
@@ -1273,12 +1337,50 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
     })();
   };
 
+  const changeComposerFollowUpBehavior = (
+    behavior: "queue" | "steer",
+    reset = false
+  ): void => {
+    if (followUpFlightRef.current === followUpOwner) return;
+    const flight = followUpOwner;
+    followUpFlightRef.current = flight;
+    setFollowUpFeedback({
+      owner: flight,
+      pending: true,
+      preserveCustomized: controller.state.preferences.composerFollowUpBehavior !== DEFAULT_UI_PREFERENCES.composerFollowUpBehavior
+        || behavior !== DEFAULT_UI_PREFERENCES.composerFollowUpBehavior
+    });
+    const current = (): boolean => committedFollowUpOwnerRef.current === flight && followUpFlightRef.current === flight;
+    void (async () => {
+      try {
+        await flight.action(behavior);
+      } catch {
+        if (!current()) return;
+        followUpFlightRef.current = undefined;
+        setFollowUpFeedback({
+          owner: flight,
+          pending: false,
+          preserveCustomized: false,
+          error: t("settings.composerFollowUpFailed")
+        });
+        return;
+      }
+      if (!current()) return;
+      followUpFlightRef.current = undefined;
+      setFollowUpFeedback({ owner: flight, pending: false, preserveCustomized: false });
+      onSuccess(t(reset ? "settings.defaults.restored" : "settings.saved"));
+    })();
+  };
+
   return <>
     {showHeading && <SettingsHeading title={t("settings.general")} body={t("settings.generalBody")} />}
     {notificationError !== undefined && <ErrorBanner message={notificationError} onClose={() => setNotificationFeedback((current) => current.owner === notificationOwner
       ? { ...current, error: undefined }
       : current)} />}
     {shortcutError !== undefined && <ErrorBanner message={shortcutError} onClose={() => setShortcutFeedback((current) => current.owner === shortcutOwner
+      ? { ...current, error: undefined }
+      : current)} />}
+    {followUpError !== undefined && <ErrorBanner message={followUpError} onClose={() => setFollowUpFeedback((current) => current.owner === followUpOwner
       ? { ...current, error: undefined }
       : current)} />}
     {keepAwake.error !== undefined && <ErrorBanner
@@ -1368,15 +1470,26 @@ export function GeneralSettings({ controller, snapshot, runAction, onSuccess, sh
         </div>
       </div>
       <div className="setting-row">
-        <div><strong>{t("settings.composerFollowUp")}</strong><span>{t("settings.composerFollowUpBody")}</span></div>
-        <SelectControl value={controller.state.preferences.composerFollowUpBehavior}
-          aria-label={t("settings.composerFollowUp")} onChange={event => {
-            const behavior = event.target.value === "steer" ? "steer" : "queue";
-            runAction("composer-follow-up-default", () => controller.setComposerFollowUpBehavior(behavior));
-          }}>
-          <option value="queue">{t("composer.followUp")}</option>
-          <option value="steer">{t("composer.steer")}</option>
-        </SelectControl>
+        <div><strong>{t("settings.composerFollowUp")}</strong><span>{t("settings.composerFollowUpBody")}</span>{followUpPending && <span role="status">{t("common.working")}</span>}</div>
+        <div className="composer-send-shortcut-actions">
+          <DefaultOverrideControls
+            customized={followUpCustomized}
+            disabled={followUpPending}
+            busy={followUpPending}
+            t={t}
+            onReset={() => changeComposerFollowUpBehavior(DEFAULT_UI_PREFERENCES.composerFollowUpBehavior, true)}
+          />
+          <SelectControl
+            value={controller.state.preferences.composerFollowUpBehavior}
+            disabled={followUpPending}
+            aria-busy={followUpPending}
+            aria-label={t("settings.composerFollowUp")}
+            onChange={event => changeComposerFollowUpBehavior(event.target.value === "steer" ? "steer" : "queue")}
+          >
+            <option value="queue">{t("composer.followUp")}</option>
+            <option value="steer">{t("composer.steer")}</option>
+          </SelectControl>
+        </div>
       </div>
     </section>
     <RuntimeGovernanceSettings controller={controller} snapshot={snapshot} runAction={runAction} t={t} />
@@ -3379,7 +3492,8 @@ function personalizationSuccessMessage(action: string, t: Translator): string | 
     || action === "prompt-recommendation:reset"
     || action === "message-search-semantic-index:reset"
     || action === "silent-encrypted-retry-reset"
-    || action === "session-runtime-fallback-reset") return t("settings.defaults.restored");
+    || action === "session-runtime-fallback-reset"
+    || action === "diagnostics-retention:reset") return t("settings.defaults.restored");
   if (action.startsWith("vision-bridge-")) return t("settings.visionBridge.toast.saved");
   if (action === "message-search-semantic-index:enabled") return t("settings.chatEmbedding.toast.enabled");
   if (action === "message-search-semantic-index:disabled") return t("settings.chatEmbedding.toast.disabled");
@@ -3647,7 +3761,6 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
   const providerCatalog = useMemo(() => providerSettingsEntries(snapshot), [snapshot]);
   const configuredProviders = providerCatalog.configured;
   const availableProviders = providerCatalog.available;
-  const detectedProviders = providerCatalog.detected;
   const availablePresets = useMemo(
     () => providerPresets.filter(preset => snapshot.backends.some(backend => supportsProviderPreset(preset, backend))),
     [snapshot.backends]
@@ -3733,12 +3846,12 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
     setSelectedItem(value);
     setMobileDetailOpen(true);
     const hash = value === "credentials" ? "#/settings/providers/credentials" : "#/settings/providers";
-    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+    if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
   const closeMobileProviderDetail = (): void => {
     setMobileDetailOpen(false);
     const hash = "#/settings/providers";
-    if (window.location.hash !== hash) window.history.replaceState(null, "", hash);
+    if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
   useEffect(() => {
     const observationOwner = JSON.stringify([pickerOwnerId, controller.state.activeProfile?.id, savedProviderOrder?.revision.toString()]);
@@ -3921,25 +4034,13 @@ function ProviderSettingsForConnection({ controller, snapshot, runAction, onSucc
               </button>;
             }}
           />}
-          {detectedProviders.length > 0 && <p className="provider-master__group-label">{t("settings.detectedCli")}</p>}
-          {detectedProviders.map((entry) => <button
-            type="button"
-            className="provider-master-row"
-            key={`detected:${entry.id}`}
-            onClick={() => {
-              if (entry.runtime?.supportsLogin === true && entry.runtime.loginMethods.length > 0) {
-                setLoginFromAddWizard(true);
-                setLoginTarget(entry);
-              }
-            }}
-          ><span className="provider-master-row__icon" aria-hidden="true"><ProviderMark providerId={entry.provider.id} name={entry.provider.name} /></span><span className="provider-master-row__copy"><strong>{entry.provider.name}</strong></span><span className="provider-master-row__action">{t("settings.authorizeProvider")}</span></button>)}
           {(snapshot.settings.credentials.length > 0 || selectedItem === "credentials") && <>
             <p className="provider-master__group-label">{t("settings.credentials")}</p>
             <button type="button" className={cx("provider-master-row", selectedItem === "credentials" && "is-active")} aria-current={selectedItem === "credentials" ? "true" : undefined} onClick={() => selectProviderItem("credentials")}><span className="provider-master-row__icon"><KeyRound aria-hidden="true" /></span><span><strong>{t("settings.credentials")}</strong><small>{t("settings.credentialCount", { count: snapshot.settings.credentials.length })}</small></span><ChevronRight aria-hidden="true" /></button>
           </>}
           <button type="button" className={cx("provider-master-row", selectedItem === "usage" && "is-active")} aria-current={selectedItem === "usage" ? "true" : undefined} onClick={() => selectProviderItem("usage")}><span className="provider-master-row__icon"><Database aria-hidden="true" /></span><span><strong>{t("usage.title")}</strong></span><ChevronRight aria-hidden="true" /></button>
           {hasTaskModelGroups && <button type="button" className={cx("provider-master-row", selectedItem === "taskModelGroups" && "is-active")} aria-current={selectedItem === "taskModelGroups" ? "true" : undefined} onClick={() => selectProviderItem("taskModelGroups")}><span className="provider-master-row__icon"><Settings2 aria-hidden="true" /></span><span><strong>{t("modelGroups.title")}</strong></span><ChevronRight aria-hidden="true" /></button>}
-          {orderedProviders.length === 0 && detectedProviders.length === 0 && <p className="provider-master__empty">{t("settings.noProviders")}</p>}
+          {orderedProviders.length === 0 && <p className="provider-master__empty">{t("settings.noProviders")}</p>}
         </div>
         {orderedProviders.length > 0 && pickerOwnerId === undefined && <p className="provider-master__warning" role="status">{t("settings.providerOrderUnavailable")}</p>}
         {orderFeedback === "failed" && <p className="provider-master__warning" role="alert">{t("settings.providerOrderSaveFailed")}</p>}
@@ -4238,7 +4339,6 @@ export function providerSettingsEntries(snapshot: AppSnapshot): {
   readonly supplemental: readonly ProviderSettingsEntry[];
 } {
   const backendNames = new Map(snapshot.backends.map((backend) => [backend.id, backend.name] as const));
-  const backendInstallations = new Map(snapshot.backends.map((backend) => [backend.id, backend.installationState] as const));
   const entries: ProviderSettingsEntry[] = [];
   for (const provider of snapshot.settings.providers) {
     const runtimes = snapshot.providers.filter((runtime) => runtime.ownerManaged && runtime.id === provider.id);
@@ -4249,26 +4349,31 @@ export function providerSettingsEntries(snapshot: AppSnapshot): {
     for (const runtime of runtimes) entries.push(providerSettingsEntry(provider, runtime, backendNames.get(runtime.backendId)));
   }
   for (const runtime of snapshot.providers) {
-    if (runtime.ownerManaged) continue;
+    if (runtime.ownerManaged || isAccountlessLocalKeylessPluginHarness(runtime, snapshot.backends)) continue;
     entries.push(providerSettingsEntry(nativeProviderConfiguration(runtime, snapshot.models), runtime, backendNames.get(runtime.backendId)));
   }
   const primaryEntries = entries;
   const configured = deduplicateConfiguredProviderEntries(primaryEntries.filter(providerSettingsEntryConfigured));
-  const unconfigured = primaryEntries.filter((entry) => !providerSettingsEntryConfigured(entry));
   return {
     configured,
     available: primaryEntries.filter((entry) => !providerSettingsEntryConfigured(entry)
       && entry.runtime?.supportsLogin === true
       && entry.runtime.loginMethods.length > 0),
-    detected: unconfigured.filter((entry) => {
-      const installation = entry.runtime === undefined ? undefined : backendInstallations.get(entry.runtime.backendId);
-      return entry.runtime?.ownerManaged === false
-        && entry.runtime.supportsLogin
-        && entry.runtime.loginMethods.length > 0
-        && (installation === "installed" || installation === "updateAvailable");
-    }),
+    detected: [],
     supplemental: []
   };
+}
+
+export function isAccountlessLocalKeylessPluginHarness(
+  runtime: Pick<ProviderRuntimeView, "backendId" | "kind" | "ownerManaged" | "capabilities" | "credentialSurfaces" | "supportsLogin" | "supportsLogout">,
+  backends?: readonly Pick<BackendView, "id" | "capabilities">[]
+): boolean {
+  if (runtime.ownerManaged || runtime.kind !== "localKeyless") return false;
+  if (runtime.capabilities.has("provider.engine_accounts")) return false;
+  if (backends?.find((backend) => backend.id === runtime.backendId)?.capabilities.get("provider.engine_accounts")?.supported === true) {
+    return false;
+  }
+  return runtime.credentialSurfaces.length === 0 && !runtime.supportsLogin && !runtime.supportsLogout;
 }
 
 function deduplicateConfiguredProviderEntries(entries: readonly ProviderSettingsEntry[]): ProviderSettingsEntry[] {
@@ -4391,7 +4496,7 @@ function nativeProviderConfiguration(runtime: ProviderRuntimeView, models: reado
 function providerSettingsEntryConfigured(entry: ProviderSettingsEntry): boolean {
   if (entry.runtime?.ownerManaged !== false) return providerConfiguredForSettings(entry.provider, entry.runtime);
   return entry.runtime.credentialSurfaces.length > 0
-    || entry.runtime.authenticationState === "notRequired"
+    || (entry.runtime.authenticationState === "notRequired" && !isAccountlessLocalKeylessPluginHarness(entry.runtime))
     || entry.runtime.authenticationState === "authenticated"
     || nativeProviderAuthorizationRemovable(entry.provider, entry.runtime);
 }
@@ -5038,13 +5143,85 @@ function emptyResourceDraft(backendId: string, kind: ResourceDraft["kind"] = "sk
   return { backendId, kind, scope: "managed", source: emptyResourceAcquisitionDraft("local"), name: "", version: "" };
 }
 
-function DiagnosticSettings({ controller, snapshot, runAction, showHeading = true, t }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction; readonly showHeading?: boolean; readonly t: Translator }): JSX.Element {
+export const DEFAULT_DIAGNOSTIC_RETENTION_SECONDS = 604_800;
+
+export function DiagnosticSettings({ controller, snapshot, runAction, showHeading = true, t }: { readonly controller: AppController; readonly snapshot: AppSnapshot; readonly runAction: RunAction; readonly showHeading?: boolean; readonly t: Translator }): JSX.Element {
   const settings = snapshot.settings.diagnostics;
+  const [retentionDraft, setRetentionDraft] = useState(String(settings.retentionSeconds));
+  const [retentionPending, setRetentionPending] = useState(false);
+  const authoritativeRetentionRef = useRef(settings.retentionSeconds);
+  authoritativeRetentionRef.current = settings.retentionSeconds;
+
+  useEffect(() => {
+    setRetentionDraft(String(settings.retentionSeconds));
+  }, [settings.retentionSeconds]);
+
+  const commitRetention = (nextSeconds: number, reset = false): void => {
+    if (retentionPending) return;
+    setRetentionPending(true);
+    setRetentionDraft(String(nextSeconds));
+    runAction(reset ? "diagnostics-retention:reset" : "diagnostics-retention", async () => {
+      try {
+        await controller.updateDiagnostics({ retentionSeconds: nextSeconds });
+      } catch (error) {
+        setRetentionDraft(String(authoritativeRetentionRef.current));
+        throw error;
+      } finally {
+        setRetentionPending(false);
+      }
+    });
+  };
+
+  const flushRetentionDraft = (): void => {
+    const trimmed = retentionDraft.trim();
+    const parsed = /^\d+$/u.test(trimmed) ? Number(trimmed) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      setRetentionDraft(String(settings.retentionSeconds));
+      return;
+    }
+    if (parsed === settings.retentionSeconds) {
+      if (retentionDraft !== String(parsed)) setRetentionDraft(String(parsed));
+      return;
+    }
+    commitRetention(parsed, false);
+  };
+
   return <>
     {showHeading && <SettingsSectionHeading title={t("settings.diagnostics")} body={t("settings.diagnosticsHint")} actions={<ArtifactDownloadButton tone="primary" ownerKey="diagnostics" connectionOwner={controller.downloadArtifact} label={t("settings.createBundle")} errorLabel={t("workspace.downloadUnavailable")} action={async (context) => { const artifact = await controller.createDiagnosticsBundle(); context.signal.throwIfAborted(); return controller.downloadArtifact(artifact.blobId, artifact.fileName, context); }}>{t("settings.createBundle")}</ArtifactDownloadButton>} />}
     <section className="settings-card">
       <div className="setting-row"><div><strong>{t("settings.diagnosticLevel")}</strong><span>{t("settings.diagnosticLevelBody")}</span></div><SelectControl value={settings.level} onChange={(event) => runAction("diagnostics-level", () => controller.updateDiagnostics({ level: event.target.value as typeof settings.level }))}><option value="errors">{t("settings.errorsOnly")}</option><option value="standard">{t("settings.standard")}</option><option value="verbose">{t("settings.verbose")}</option></SelectControl></div>
-      <div className="setting-row"><div><strong>{t("settings.retention")}</strong><span>{t("settings.retentionBody")}</span></div><input type="number" min={0} value={settings.retentionSeconds} onChange={(event) => runAction("diagnostics-retention", () => controller.updateDiagnostics({ retentionSeconds: Number(event.target.value) }))} /></div>
+      <div className="setting-row">
+        <div><strong>{t("settings.retention")}</strong><span>{t("settings.retentionBody")}</span></div>
+        <div className="composer-send-shortcut-actions">
+          <DefaultOverrideControls
+            customized={settings.retentionSeconds !== DEFAULT_DIAGNOSTIC_RETENTION_SECONDS}
+            disabled={retentionPending}
+            busy={retentionPending}
+            t={t}
+            onReset={() => commitRetention(DEFAULT_DIAGNOSTIC_RETENTION_SECONDS, true)}
+          />
+          <input
+            type="number"
+            min={0}
+            aria-label={t("settings.retention")}
+            disabled={retentionPending}
+            aria-busy={retentionPending}
+            value={retentionDraft}
+            onChange={(event) => setRetentionDraft(event.target.value)}
+            onBlur={flushRetentionDraft}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.preventDefault();
+                setRetentionDraft(String(settings.retentionSeconds));
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                flushRetentionDraft();
+              }
+            }}
+          />
+        </div>
+      </div>
       <div className="setting-row"><div><strong>{t("settings.performanceMetrics")}</strong><span>{t("settings.performanceMetricsBody")}</span></div><SwitchControl aria-label={t("settings.performanceMetrics")} checked={settings.includePerformanceMetrics} onChange={(event) => runAction("diagnostics-metrics", () => controller.updateDiagnostics({ includePerformanceMetrics: event.target.checked }))} /></div>
       <div className="setting-row"><div><strong>{t("settings.backendPayloads")}</strong><span>{t("settings.backendPayloadsBody")}</span></div><SwitchControl aria-label={t("settings.backendPayloads")} checked={settings.includeSanitizedBackendPayloads} onChange={(event) => runAction("diagnostics-payloads", () => controller.updateDiagnostics({ includeSanitizedBackendPayloads: event.target.checked }))} /></div>
     </section>

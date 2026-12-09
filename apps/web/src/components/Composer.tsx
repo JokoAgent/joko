@@ -40,13 +40,13 @@ import { TaskInputDelivery } from "./TaskInputDelivery.js";
 import { promptRecommendationStore } from "../prompt-recommendation-store.js";
 import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
 import { ComposerRunningSendButton } from "./ComposerRunningSendButton.js";
-import { QueueStrip, deliveryLabel, type QueueStripActions } from "./QueueStrip.js";
+import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActions } from "./QueueStrip.js";
 import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
 import { ComposerAttachmentTray } from "./ComposerAttachmentTray.js";
 import { editImageAttachment } from "../image-attachment.js";
-import { composerCaretTextOffset, composerDirectoryQueryToken, composerMentionCatalog, composerMentionsFromRanges, composerSelectionTextRange, detectComposerInlineMention, firstEnabledComposerMentionIndex, remapComposerInlineMentionRanges, replaceComposerDocumentTextRange, resolveComposerInlineMentionKey, resolveComposerMentionResults, restoreComposerInlineMentionRanges, setComposerCaretTextOffset, type ComposerInlineMentionActivation, type ComposerInlineMentionRange, type ComposerMentionCatalogItem, type ComposerMentionProviderState } from "./composer-inline-mention.js";
+import { composerCaretTextOffset, composerDirectoryQueryToken, composerMentionCatalog, composerMentionNeedsTrailingSeparator, composerMentionsFromRanges, composerSelectionTextRange, detectComposerInlineMention, firstEnabledComposerMentionIndex, remapComposerInlineMentionRanges, replaceComposerDocumentTextRange, resolveComposerInlineMentionKey, resolveComposerMentionResults, restoreComposerInlineMentionRanges, setComposerCaretTextOffset, type ComposerInlineMentionActivation, type ComposerInlineMentionRange, type ComposerMentionCatalogItem, type ComposerMentionProviderState } from "./composer-inline-mention.js";
 import { composerMentionsAllowed, resolveComposerMentionPolicy } from "../composer-mention-policy.js";
 import { ContextCapacityRing } from "./ContextCapacityRing.js";
 import { SessionUsageChip } from "./SessionUsageChip.js";
@@ -2410,8 +2410,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     const mention = item.mention;
     if (directoryToken !== undefined ? !workspaceMentionsAvailable : mention !== undefined && !composerMentionsAllowed([mention], mentionPolicy, resources)) return;
     if (directoryToken === undefined && mention === undefined) return;
-    const existingSeparator = /\s/u.test(textRef.current[activation.to] ?? "");
-    const replacement = directoryToken ?? `${mention!.token}${existingSeparator ? "" : " "}`;
+    const trailingChar = textRef.current[activation.to];
+    const needsSeparator = composerMentionNeedsTrailingSeparator(trailingChar);
+    const hasLeadingWhitespace = trailingChar !== undefined && /\s/u.test(trailingChar);
+    const replacement = directoryToken ?? `${mention!.token}${needsSeparator ? " " : ""}`;
     const nextDocument = replaceComposerDocumentTextRange(editorDocument, activation.from, activation.to, replacement);
     if (nextDocument === undefined) return;
     markDraftEdited(session.id);
@@ -2449,7 +2451,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       ...composerMentionsFromRanges(current, mappedRanges).filter((candidate) => candidate.id !== mention!.id),
       mention!
     ]);
-    const mentionCaret = activation.from + mention!.token.length + (existingSeparator ? 1 : 0);
+    const mentionCaret = activation.from + mention!.token.length + (needsSeparator || hasLeadingWhitespace ? 1 : 0);
     lastComposerCaretRef.current = mentionCaret;
     closePalette();
     focusComposerAt(mentionCaret);
@@ -2602,7 +2604,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   };
 
   const sessionQueue = queue.filter((item) => item.sessionId === session.id && !["completed", "cancelled"].includes(item.state));
-  const showQueue = !readOnly && (sessionQueue.length > 0 || queueControl?.state === "paused");
+  const visibleSessionQueue = sessionQueue.filter((item) => !isHiddenSystemQueueItem(item));
+  const showQueue = !readOnly && (visibleSessionQueue.length > 0 || queueControl?.state === "paused");
   const queueExpanded = queueExpandedSessionId === session.id;
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
   const shortcutLabel = getComposerSendShortcutLabel(sendShortcut, composerPlatform);

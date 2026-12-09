@@ -78,7 +78,7 @@ import { RENDERED_SHARE_CONTENT_PENDING_ATTRIBUTE, RENDERED_SHARE_EXCLUDE_ATTRIB
 import { projectInlinePlanTimeline, projectPinnedPlan } from "./pinned-plan-behavior.js";
 import { collectTimelineGalleryImages, moveTimelineGalleryIndex, timelineArtifactGalleryId, timelineMessageAttachmentGalleryId, type TimelineGalleryImage } from "./timeline-image-gallery.js";
 import { findTimelineRenderItemIndex, insertTimelineDerivationOrigin, projectTimelineRenderItems, timelineRenderChildIndex, type TimelineRenderItem, type TimelineWorkRenderItem } from "./timeline-render-items.js";
-import { TimelineViewportStore, countUnreadTimelineItems, maximumTimelineSequence, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds, type TimelineViewportState } from "./timeline-behavior.js";
+import { TimelineViewportStore, countUnreadTimelineItems, isTimelineNearBottom, maximumTimelineSequence, repairStreamingMarkdown, resolveTimelineFollowingOnScroll, resolveTimelineResizeScrollTop, shouldLoadEarlierTimeline, streamingMarkdownRenderValue, streamingMarkdownThrottleDelay, timelineJumpBehavior, timelineUnreadItemIds, type TimelineViewportState } from "./timeline-behavior.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, Spinner, Tip, TipSummary, cx, formatBytes, formatDateTime } from "./ui.js";
 import { UserMessageEditBox, type ControlledUserMessageEditDraft, type UserMessageEditDraft } from "./UserMessageEditBox.js";
@@ -407,6 +407,7 @@ export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSe
   const [focusedItemId, setFocusedItemId] = useState<string>();
   const [nearHistoryStart, setNearHistoryStart] = useState(true);
   const followingRef = useRef(restoredViewport.following);
+  const nearBottomRef = useRef(restoredViewport.following || restoredViewport.nearBottom === true);
   const unreadCountRef = useRef(restoredViewport.unreadCount);
   const knownUnreadItemIdsRef = useRef<ReadonlySet<string>>(restoredViewport.knownUnreadItemIds);
   const maximumSequenceRef = useRef<bigint | undefined>(restoredViewport.maximumSequence);
@@ -422,6 +423,7 @@ export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSe
   if (viewportOwnerRef.current !== viewportOwnerKey) {
     viewportOwnerRef.current = viewportOwnerKey;
     followingRef.current = restoredViewport.following;
+    nearBottomRef.current = restoredViewport.following || restoredViewport.nearBottom === true;
     unreadCountRef.current = restoredViewport.unreadCount;
     knownUnreadItemIdsRef.current = restoredViewport.knownUnreadItemIds;
     maximumSequenceRef.current = restoredViewport.maximumSequence;
@@ -745,11 +747,19 @@ export function Timeline({ ownerKey, viewportOwnerKey, answerStateOwnerKey, onSe
     const reconciledUnreadCount = nextFollowing ? 0 : nextUnreadCount + added;
     unreadCountRef.current = reconciledUnreadCount;
     const anchor = restoreAnchorRef.current ?? viewportAnchorRef.current;
+    const node = scrollRef.current;
+    if (nextFollowing) {
+      nearBottomRef.current = true;
+    } else if (node !== null && node.clientHeight > 0) {
+      nearBottomRef.current = isTimelineNearBottom(node.scrollHeight - node.scrollTop - node.clientHeight);
+    }
+    const nearBottom = nearBottomRef.current;
     timelineViewports.save(viewportOwnerKey, {
       ...(anchor === undefined ? {} : { anchorItemId: anchor.itemId }),
       anchorOffset: anchor?.offset ?? 0,
       historyOwnerKey: restoreAnchorRef.current?.historyOwnerKey ?? historyOwnerKeyRef.current,
       following: nextFollowing,
+      nearBottom,
       unreadCount: reconciledUnreadCount
     }, currentItems);
   }, [viewportOwnerKey]);

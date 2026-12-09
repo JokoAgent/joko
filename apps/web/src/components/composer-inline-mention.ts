@@ -66,8 +66,7 @@ export function detectComposerInlineMention(
     if (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to) || range.from < 0
       || range.to <= range.from || range.to > text.length || caret < range.from || caret > range.to
       || text[range.from] !== "@") return false;
-    const queryStart = Math.min(text.length, range.from + (text[range.from + 1] === '"' ? 2 : 1));
-    return parseMentionRun(text, range.from, queryStart)?.to === range.to;
+    return isConfirmedMentionRangeIntact(text, range.from, range.to);
   })) return null;
   let candidate = text.lastIndexOf("@", Math.max(0, caret - 1));
   while (candidate >= 0) {
@@ -477,25 +476,39 @@ export function setComposerCaretTextOffset(root: HTMLElement | null, selection: 
   return true;
 }
 
+function isUnquotedMentionContinuationChar(ch: string): boolean {
+  return /[A-Za-z0-9._\-/\\~]/u.test(ch);
+}
+
+function isConfirmedMentionRangeIntact(text: string, from: number, to: number): boolean {
+  if (text[from + 1] === '"') {
+    if (to - from < 3 || text[to - 1] !== '"' || text[to - 2] === "\\") return false;
+    for (let idx = from + 2; idx < to - 1; idx += 1) {
+      if (text[idx] === '"' && text[idx - 1] !== "\\") return false;
+    }
+    return to >= text.length || !isUnquotedMentionContinuationChar(text[to]!);
+  }
+  const body = text.slice(from + 1, to);
+  if (body.length === 0 || /\s/u.test(body)) return false;
+  return to >= text.length || !isUnquotedMentionContinuationChar(text[to]!);
+}
+
+export function composerMentionNeedsTrailingSeparator(nextChar: string | undefined): boolean {
+  if (nextChar === undefined || nextChar.length === 0) return true;
+  if (/\s/u.test(nextChar)) return false;
+  return !/^[,，。、；;：:！!？?)）\]】}」』》〉]/u.test(nextChar);
+}
+
 function parseMentionRun(text: string, from: number, caret: number): ComposerInlineMentionActivation | null {
   const afterAt = text.slice(from + 1, caret);
   if (afterAt.startsWith('"')) {
     const query = afterAt.slice(1);
     if (hasUnescapedQuote(query)) return null;
-    let to = caret;
-    while (to < text.length) {
-      if (text[to] === '"' && text[to - 1] !== "\\") {
-        to += 1;
-        break;
-      }
-      to += 1;
-    }
+    const to = text[caret] === '"' && text[caret - 1] !== "\\" ? caret + 1 : caret;
     return { from, to, query: query.replace(/\\"/gu, '"'), quoted: true };
   }
   if (/\s/u.test(afterAt)) return null;
-  let to = caret;
-  while (to < text.length && !/\s/u.test(text[to] ?? "")) to += 1;
-  return { from, to, query: afterAt, quoted: false };
+  return { from, to: caret, query: afterAt, quoted: false };
 }
 
 function directoryMention(path: string, label: string, workspaceId: string | undefined): ComposerTokenMentionDraft {

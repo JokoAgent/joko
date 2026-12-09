@@ -14,6 +14,8 @@ import { writeVoiceInputPreferences } from "../voice-input-preferences.js";
 import { createUnavailableDedicatedHardwareSnapshot, type DedicatedHardwareBridge } from "../dedicated-hardware.js";
 import {
   AppearanceSettings,
+  DEFAULT_DIAGNOSTIC_RETENTION_SECONDS,
+  DiagnosticSettings,
   GeneralSettings,
   SettingsPage
 } from "./SettingsPage.js";
@@ -510,6 +512,123 @@ describe("shared settings interactions", () => {
     await vi.waitFor(() => expect(bridge.getDedicatedHardwareState).toHaveBeenCalled());
     expect(container.textContent).not.toContain("Dedicated hardware is available in Joko Desktop.");
     expect(container.textContent).toContain("The skill catalog is not available in this settings view.");
+  });
+
+  it("restores chat layout and width defaults from AppearanceSettings", async () => {
+    const setChatLayout = vi.fn(async () => undefined);
+    const base = controllerFixture();
+    const controller = {
+      ...base,
+      state: {
+        ...base.state,
+        preferences: { ...base.state.preferences, chatLayout: "wide" as const, chatWidthPercent: 90 }
+      },
+      setChatLayout
+    } as unknown as AppController;
+    const onSuccess = vi.fn();
+    const container = await renderAppearance(controller, onSuccess);
+    const select = required(container.querySelector<HTMLSelectElement>('select[aria-label="Conversation layout"]'));
+    const resetBtn = required(select.closest(".setting-row")?.querySelector<HTMLButtonElement>('button[aria-label="Restore default"]'));
+
+    await act(async () => resetBtn.click());
+    expect(setChatLayout).toHaveBeenCalledWith(DEFAULT_UI_PREFERENCES.chatLayout, DEFAULT_UI_PREFERENCES.chatWidthPercent);
+    expect(onSuccess).toHaveBeenCalledWith("Restored default settings");
+  });
+
+  it("exposes pending, failure, and restore-default controls for composerFollowUpBehavior", async () => {
+    const failed = deferred<void>();
+    const base = controllerFixture();
+    const setComposerFollowUpBehavior = vi.fn()
+      .mockImplementationOnce(() => failed.promise)
+      .mockResolvedValueOnce(undefined);
+    const controller = {
+      ...base,
+      state: {
+        ...base.state,
+        preferences: { ...base.state.preferences, composerFollowUpBehavior: "steer" as const }
+      },
+      setComposerFollowUpBehavior
+    } as unknown as AppController;
+    const onSuccess = vi.fn();
+    const container = await renderGeneral(controller, onSuccess);
+    const followUpSelect = required(container.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Messages sent during a run"]'));
+    const resetBtn = required(followUpSelect.closest(".setting-row")?.querySelector<HTMLButtonElement>('button[aria-label="Restore default"]'));
+
+    await act(async () => resetBtn.click());
+    expect(followUpSelect.disabled).toBe(true);
+    expect(followUpSelect.getAttribute("aria-busy")).toBe("true");
+    await act(async () => failed.reject(new Error("save failed")));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not save the follow-up behavior.");
+
+    const retryResetBtn = required(followUpSelect.closest(".setting-row")?.querySelector<HTMLButtonElement>('button[aria-label="Restore default"]'));
+    await act(async () => retryResetBtn.click());
+    expect(setComposerFollowUpBehavior).toHaveBeenLastCalledWith(DEFAULT_UI_PREFERENCES.composerFollowUpBehavior);
+    expect(onSuccess).toHaveBeenCalledWith("Restored default settings");
+  });
+
+  it("commits DiagnosticSettings retentionSeconds on blur, rolls back rejected values, and restores the 7-day default", async () => {
+    const updateDiagnostics = vi.fn()
+      .mockRejectedValueOnce(new Error("rejected retention"))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+    const controller = {
+      ...controllerFixture(),
+      updateDiagnostics,
+      downloadArtifact: vi.fn(),
+      createDiagnosticsBundle: vi.fn()
+    } as unknown as AppController;
+    const baseSnapshot = emptySnapshot();
+    const customSnapshot = {
+      ...baseSnapshot,
+      settings: {
+        ...baseSnapshot.settings,
+        diagnostics: { ...baseSnapshot.settings.diagnostics, retentionSeconds: 86_400 }
+      }
+    };
+    const actions: string[] = [];
+    const pending: Promise<void>[] = [];
+    const container = await render(<DiagnosticSettings
+      controller={controller}
+      snapshot={customSnapshot}
+      runAction={(key, action) => {
+        actions.push(key);
+        pending.push(action().catch(() => undefined));
+      }}
+      t={(key, values) => translate("en", key, values)}
+    />);
+    const input = required(container.querySelector<HTMLInputElement>('input[type="number"][aria-label="Retention"]'));
+    expect(input.value).toBe("86400");
+
+    // Typing alone does not dispatch updateDiagnostics until blur.
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "3600");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(updateDiagnostics).not.toHaveBeenCalled();
+
+    // First blur rejects -> rolls back to authoritative 86400.
+    await act(async () => { input.blur(); });
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(updateDiagnostics).toHaveBeenCalledWith({ retentionSeconds: 3600 });
+    expect(input.value).toBe("86400");
+
+    // Invalid empty draft rolls back on blur without calling updateDiagnostics.
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.blur(); });
+    expect(updateDiagnostics).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("86400");
+
+    // Restore default commits DEFAULT_DIAGNOSTIC_RETENTION_SECONDS (604800).
+    const resetBtn = required(input.closest(".setting-row")?.querySelector<HTMLButtonElement>('button[aria-label="Restore default"]'));
+    await act(async () => resetBtn.click());
+    await act(async () => Promise.all(pending.splice(0)));
+    expect(updateDiagnostics).toHaveBeenLastCalledWith({ retentionSeconds: DEFAULT_DIAGNOSTIC_RETENTION_SECONDS });
+    expect(actions.at(-1)).toBe("diagnostics-retention:reset");
   });
 });
 

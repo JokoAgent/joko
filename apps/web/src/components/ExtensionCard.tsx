@@ -168,16 +168,28 @@ function CardBody({ card, actions, api, t }: { card: Card; actions: Actions; api
     } catch { if (!lifetime.current.signal.aborted) setFailed(true); }
     finally { authorizationOperation.current = undefined; if (!lifetime.current.signal.aborted) setBusy(false); }
   };
-  const commitGroup = async (groupId: string) => {
+  const commitGroup = async (groupId: string): Promise<void> => {
     if (!activePicker || !groupApi || !pickerGroups?.groups.some(group => group.groupId === groupId)) return;
-    const group = { groupId, expectedRevision: pickerGroups.revision };
-    const preview = await groupApi.preview({ ...group, hasImages: false }, lifetime.current.signal);
-    if (pickerRef.current !== activePicker || actions.taskModels?.() !== groupApi || lifetime.current.signal.aborted) return;
-    const source = preview?.selected?.source;
-    const model = source && preview?.selected?.available ? { backendId: source.backendId, providerId: source.providerId,
-      modelId: source.modelId, effort: preview.effortId, fastMode: false } : undefined;
-    if (!model) throw new Error("The card model group has no available model.");
-    setPicker(undefined); await act(activePicker.actionId, "", { picker: activePicker, model, group });
+    try {
+      const group = { groupId, expectedRevision: pickerGroups.revision };
+      const preview = await groupApi.preview({ ...group, hasImages: false }, lifetime.current.signal);
+      if (pickerRef.current !== activePicker || actions.taskModels?.() !== groupApi || lifetime.current.signal.aborted) return;
+      const source = preview?.selected?.source;
+      const model = source && preview?.selected?.available ? { backendId: source.backendId, providerId: source.providerId,
+        modelId: source.modelId, effort: preview.effortId, fastMode: false } : undefined;
+      if (!model) {
+        setPicker(undefined);
+        setFailed(true);
+        return;
+      }
+      setPicker(undefined);
+      await act(activePicker.actionId, "", { picker: activePicker, model, group });
+    } catch {
+      if (!lifetime.current.signal.aborted) {
+        setPicker(undefined);
+        setFailed(true);
+      }
+    }
   };
   const attach = (file: File, inline: boolean): void => {
     if (!api || !scope || !mail || readOnly || busy) return;

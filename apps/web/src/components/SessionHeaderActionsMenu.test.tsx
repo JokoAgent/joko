@@ -99,7 +99,7 @@ describe("SessionHeaderActionsMenu", () => {
     expect(callbacks.onOpenCodeHostPullRequest).toHaveBeenCalledWith("https://code.example/acme/widgets/pull/42");
   });
 
-  it("exposes the complete applicable task action surface", async () => {
+  it("exposes the complete applicable task action surface including projectSettings above archive/delete", async () => {
     const callbacks = callbackProps();
     const container = await renderMenu(callbacks);
 
@@ -115,9 +115,15 @@ describe("SessionHeaderActionsMenu", () => {
       "session.splitRight",
       "session.splitDown",
       "session.openNewWindow",
+      "session.projectSettings",
       "session.archive",
       "session.delete"
     ]));
+    expect(labels(container).slice(-3)).toEqual([
+      "session.projectSettings",
+      "session.archive",
+      "session.delete"
+    ]);
 
     await click(button(container, "session.copyTaskLink"));
     await click(button(container, "session.copyConversationMarkdown"));
@@ -127,6 +133,7 @@ describe("SessionHeaderActionsMenu", () => {
     await click(button(container, "session.splitRight"));
     await click(button(container, "session.splitDown"));
     await click(button(container, "session.openNewWindow"));
+    await click(button(container, "session.projectSettings"));
 
     expect(callbacks.onCopyTaskLink).toHaveBeenCalledOnce();
     expect(callbacks.onCopyConversationMarkdown).toHaveBeenCalledOnce();
@@ -136,21 +143,34 @@ describe("SessionHeaderActionsMenu", () => {
     expect(callbacks.onSplitSession).toHaveBeenNthCalledWith(1, "right");
     expect(callbacks.onSplitSession).toHaveBeenNthCalledWith(2, "bottom");
     expect(callbacks.onOpenSessionWindow).toHaveBeenCalledOnce();
+    expect(callbacks.onOpenProjectSettings).toHaveBeenCalledWith("project-1");
   });
 
-  it("moves through the project picker and reports the selected placement", async () => {
+  it("moves through the project picker, exposes Continue on another node inside Move submenu, and reports selected actions", async () => {
     const callbacks = callbackProps();
     const container = await renderMenu(callbacks);
 
+    // Continue on another node is inside Move submenu, not at top level
+    expect(labels(container)).not.toContain("session.moveToAnotherNode");
+
     await click(button(container, "session.moveToProject"));
-    expect(labels(container)).toEqual(expect.arrayContaining(["session.moveToProject", "Two", "session.moveToDialogue"]));
+    expect(labels(container)).toEqual(expect.arrayContaining([
+      "session.moveToProject",
+      "Two",
+      "session.moveToDialogue",
+      "session.moveToAnotherNode"
+    ]));
     expect(button(container, "One").disabled).toBe(true);
 
+    await click(button(container, "session.moveToAnotherNode"));
+    expect(callbacks.onCopyToAnotherNode).toHaveBeenCalledOnce();
+
+    await click(button(container, "session.moveToProject"));
     await click(button(container, "Two"));
     expect(callbacks.onMoveSessionProject).toHaveBeenCalledWith({ kind: "project", projectId: "project-2" });
   });
 
-  it("uses the archived variant and omits actions that cannot apply", async () => {
+  it("uses the archived variant and omits actions that cannot apply (including dialogue projectSettings)", async () => {
     const callbacks = callbackProps();
     const container = await renderMenu({ ...callbacks, session: { ...session, archived: true } as SessionView });
     const visibleLabels = labels(container);
@@ -158,9 +178,13 @@ describe("SessionHeaderActionsMenu", () => {
     expect(visibleLabels).toContain("session.unarchive");
     expect(visibleLabels).not.toContain("session.pin");
     expect(visibleLabels).not.toContain("session.moveToProject");
+    expect(visibleLabels).not.toContain("session.projectSettings");
     expect(visibleLabels).not.toContain("session.splitRight");
     expect(visibleLabels).not.toContain("session.splitDown");
     expect(visibleLabels).not.toContain("session.openNewWindow");
+
+    const dialogue = await renderMenu({ ...callbacks, session: { ...session, projectId: undefined } as SessionView });
+    expect(labels(dialogue)).not.toContain("session.projectSettings");
   });
 });
 
@@ -174,6 +198,8 @@ function callbackProps() {
     onArchive: vi.fn<() => void>(),
     onDelete: vi.fn<() => void>(),
     onMoveSessionProject: vi.fn<(placement: SessionProjectNavigationPlacement) => void>(),
+    onCopyToAnotherNode: vi.fn<() => void>(),
+    onOpenProjectSettings: vi.fn<(projectId: string) => void>(),
     onCopyTaskLink: vi.fn<() => void>(),
     onCopyConversationMarkdown: vi.fn<() => void>(),
     onExportPortableSession: vi.fn<() => void>(),

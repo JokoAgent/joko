@@ -68,11 +68,16 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
 }
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
+  const pins = useGroupPins(controller.state.activeProfile);
   const [dialog, setDialog] = useState<"create" | "join">(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
   if (!api) return null;
   const profile = controller.state.connectionState === "connected" && directory.error === undefined ? controller.state.activeProfile : undefined;
+  const pinProfile = (controller.state.connectionState === "connected" || controller.state.connectionState === undefined) && directory.error === undefined
+    ? controller.state.activeProfile
+    : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
-  const rooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
+  const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
+  const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
     <header><h2><Users aria-hidden="true" />{m.title}</h2><div><Button onClick={() => setDialog("create")}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog("join")}>{m.join}</Button></div></header>
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
@@ -80,10 +85,15 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
     {!directory.rooms && !directory.error && <Spinner />}
     {rooms?.length === 0 && <p>{m.empty}</p>}
-    <div className="partner-group-directory">{rooms?.map(room => <button type="button" key={`${room.hostServerId}:${room.id}`} className="partner-group-directory-row"
-      {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
-      onClick={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
-      <Users aria-hidden="true" /><span><strong>{room.name}</strong><small>{room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>)}</div>
+    <div className="partner-group-directory">{rooms?.map(room => <div className="partner-group-pin-row" key={networkPinId(room)}>
+      <button type="button" className="partner-group-directory-row"
+        {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
+        onClick={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
+        <Users aria-hidden="true" /><span><strong>{room.name}</strong><small>{room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>{room.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+      {(room.state === "active" || pins.has(networkPinId(room))) && (
+        <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
+      )}
+    </div>)}</div>
     {dialog && <NetworkEntry api={api} m={m} kind={dialog} partners={partners} owner={JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId])} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}
   </section>;
 }
@@ -172,7 +182,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     (key, update) => withLocalReceiptLock(window, key, update)), []);
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
+  const [accessDenied, setAccessDenied] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
+  const pollingStopped = accessDenied || room?.state === "dissolved" || room?.state === "archived" || room?.availability === "denied";
   const allowedRef = useRef(allowed); allowedRef.current = allowed;
   const [, refreshReactions] = useState(0);
   const recentScope = JSON.stringify([profile?.serverId, profile?.id, profile?.deviceId]);
@@ -188,7 +200,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     return () => window.removeEventListener("storage", load);
   }, [reactionPicker, recents]);
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
-  const failures = usePartnerNetworkFailures(api, target, messages, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
+  const failures = usePartnerNetworkFailures(api, target, messages, () => { setAccessDenied(true); setMessages([]); setSnapshot(undefined); setError(m.denied); }, pollingStopped);
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: wire.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const editor = useRef<HTMLTextAreaElement>(null);
   const [caret, setCaret] = useState<number>();
@@ -257,22 +269,37 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         ...(older ? snapshot?.plans ?? [] : []), ...result.snapshot.plans, ...pages.flatMap(page => page.snapshot?.plans ?? [])
       ]);
       setSnapshot(create(wire.PartnerNetworkSnapshotSchema, { ...result.snapshot, hasMore, plans }));
+      setAccessDenied(false);
       setMessages(previous => [...new Map([...older ? previous : [], ...readMessages].map(message => [message.id, message])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1)); setError(undefined);
       const ids = new Set(readMessages.map(message => message.id)); await journal.displayed(ids); if (signal.aborted || activeRead.current !== flight) return;
       setPending(previous => previous.filter(item => (!item.messageId || !ids.has(item.messageId)) &&
         (item.status !== "failed" || journal.has(item.request.operationId))));
-    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(errorText(reason, m)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setMessages([]); setSnapshot(undefined); } } }
+    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(errorText(reason, m)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setAccessDenied(true); setMessages([]); setSnapshot(undefined); } } }
     finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { const signal = lifetime.current.signal; void controller.listPartners(undefined, signal).then(result => { if (!signal.aborted) setPartners([...result.partners]); }).catch(() => {});
     void journal.initialize().then(entries => { if (!signal.aborted) { setPending(entries.map(entry => ({ ...entry, status: entry.messageId ? "sending" : "failed" }))); setJournalReady(true); } }).catch(() => { if (!signal.aborted) setError(m.unavailable); });
     return () => lifetime.current.abort(); }, []);
-  useEffect(() => { loadedBefore.current = []; setMessages([]); setSnapshot(undefined); const scope = new AbortController();
+  const pollingScope = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    loadedBefore.current = []; setMessages([]); setSnapshot(undefined); setAccessDenied(false);
+    const scope = new AbortController();
+    pollingScope.current = scope;
+    if (document.visibilityState !== "hidden") void read(false, scope.signal);
+    return () => { scope.abort(); if (pollingScope.current === scope) pollingScope.current = undefined; };
+  }, [thread]);
+  useEffect(() => {
+    if (pollingStopped) return;
     const update = () => {
-      if (document.visibilityState !== "hidden" && (!activeRead.current || activeRead.current.signal.aborted)) void read(false, scope.signal);
+      const scope = pollingScope.current;
+      if (scope && !scope.signal.aborted && document.visibilityState !== "hidden" && (!activeRead.current || activeRead.current.signal.aborted)) {
+        void read(false, scope.signal);
+      }
     };
-    update(); const timer = setInterval(update, 2_000); document.addEventListener("visibilitychange", update);
-    return () => { scope.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", update); }; }, [thread]);
+    const timer = setInterval(update, 2_000);
+    document.addEventListener("visibilitychange", update);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", update); };
+  }, [pollingStopped, thread]);
   const markVisible = () => {
     const element = list.current, through = messages.at(-1)?.sequence;
     if (!element || document.visibilityState === "hidden" || !document.hasFocus() || element.scrollHeight - element.scrollTop - element.clientHeight > 48 || !through || through <= lastRead.current || !room) return;

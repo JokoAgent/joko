@@ -148,29 +148,71 @@ function BackgroundTaskDetail({ task, canCancel, cancelling, cancelError, locale
   </div>;
 }
 
+function isTerminalBackgroundTaskState(state: string): boolean {
+  return state === "completed" || state === "failed" || state === "aborted";
+}
+
 function BackgroundTaskRecentOutput({ taskId, taskState, owner, read, locale, t }: {
   readonly taskId: string; readonly taskState: string; readonly owner?: string;
   readonly read: (taskId: string, signal: AbortSignal) => Promise<BackgroundTaskOutput>;
   readonly locale: Locale; readonly t: Translator;
 }): JSX.Element {
   const reader = useRef(read); reader.current = read;
+  const terminal = isTerminalBackgroundTaskState(taskState);
+  const terminalRef = useRef(terminal); terminalRef.current = terminal;
+  const wasTerminalRef = useRef(terminal);
   const [value, setValue] = useState<BackgroundTaskOutput>(), [error, setError] = useState(false), [loading, setLoading] = useState(true);
   const refresh = useRef<() => void>(() => undefined);
+  const clearPollTimer = useRef<() => void>(() => undefined);
   useEffect(() => {
-    const abort = new AbortController(); let flight = false, request: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    wasTerminalRef.current = terminalRef.current;
+    const abort = new AbortController();
+    let flight = false, finalReloadQueued = false, request: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+    const clearScheduledTimer = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
     const load = async (): Promise<void> => {
-      if (abort.signal.aborted || flight || document.visibilityState === "hidden") return;
-      if (timer) clearTimeout(timer); flight = true; setLoading(true); request = new AbortController();
+      if (abort.signal.aborted || document.visibilityState === "hidden") return;
+      if (flight) {
+        if (terminalRef.current) finalReloadQueued = true;
+        return;
+      }
+      clearScheduledTimer(); flight = true; setLoading(true); request = new AbortController();
       const signal = AbortSignal.any([abort.signal, request.signal]);
       try { const output = await reader.current(taskId, signal); if (!signal.aborted) { setValue(output); setError(false); } }
       catch { if (!signal.aborted) setError(true); }
-      finally { flight = false; if (!abort.signal.aborted) { setLoading(false); timer = setTimeout(() => { void load(); }, 2_000); } }
+      finally {
+        flight = false;
+        if (!abort.signal.aborted) {
+          setLoading(false);
+          if (finalReloadQueued) {
+            finalReloadQueued = false;
+            void load();
+          } else if (!terminalRef.current) {
+            timer = setTimeout(() => { timer = undefined; void load(); }, 2_000);
+          }
+        }
+      }
     };
     const changed = (): void => { if (document.visibilityState === "hidden") request?.abort(); else void load(); };
     const retired = (): void => abort.abort();
-    refresh.current = () => { void load(); }; document.addEventListener("visibilitychange", changed); window.addEventListener("pagehide", retired); void load();
-    return () => { abort.abort(); if (timer) clearTimeout(timer); document.removeEventListener("visibilitychange", changed); window.removeEventListener("pagehide", retired); };
+    refresh.current = () => { void load(); };
+    clearPollTimer.current = clearScheduledTimer;
+    document.addEventListener("visibilitychange", changed); window.addEventListener("pagehide", retired); void load();
+    return () => { abort.abort(); clearScheduledTimer(); document.removeEventListener("visibilitychange", changed); window.removeEventListener("pagehide", retired); };
   }, [taskId, owner]);
+  useEffect(() => {
+    if (!wasTerminalRef.current && terminal) {
+      wasTerminalRef.current = true;
+      clearPollTimer.current();
+      refresh.current();
+    } else if (!terminal) {
+      wasTerminalRef.current = false;
+    }
+  }, [terminal]);
   return <section className="background-task-output" aria-label={t("background.output")}>
     <header><h3>{t("background.output")}</h3><Button disabled={loading} onClick={() => refresh.current()}>{t("common.refresh")}</Button></header>
     {loading && !value && <p role="status">{t("common.loading")}</p>}

@@ -50,6 +50,7 @@ export function SessionRunningStatusBar({
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [loadedHistory, setLoadedHistory] = useState<readonly BackgroundTaskHistoryView[]>([]);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const leadingRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
   const reducedMotion = useReducedMotionPreference();
   useEffect(() => {
@@ -77,7 +78,7 @@ export function SessionRunningStatusBar({
     const ownerDocument = popoverRef.current?.ownerDocument ?? document;
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
-      if (target instanceof Node && popoverRef.current?.contains(target)) return;
+      if (target instanceof Node && (popoverRef.current?.contains(target) || leadingRef.current?.contains(target))) return;
       setPopoverOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -174,7 +175,19 @@ export function SessionRunningStatusBar({
   return <div className="session-running-status" style={style} role="status" aria-live="polite" data-running-status="true">
     <div
       key={shimmerCycle}
-      className={cx("session-running-status__leading", visible && !reducedMotion && "is-shimmering", done && "is-done")}
+      ref={leadingRef}
+      className={cx("session-running-status__leading", backgroundMode && "is-clickable", visible && !reducedMotion && "is-shimmering", done && "is-done")}
+      role={backgroundMode ? "button" : undefined}
+      tabIndex={backgroundMode ? 0 : undefined}
+      aria-expanded={backgroundMode ? popoverOpen : undefined}
+      aria-controls={backgroundMode && popoverOpen ? popoverId : undefined}
+      onClick={backgroundMode ? () => setPopoverOpen((current) => !current) : undefined}
+      onKeyDown={backgroundMode ? (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          setPopoverOpen((current) => !current);
+        }
+      } : undefined}
       onAnimationEnd={onShimmerEnd}
     >
       {done ? <Check aria-hidden="true" /> : backgroundMode ? <Activity aria-hidden="true" /> : session.compacting === true ? <Layers aria-hidden="true" /> : <Sparkles aria-hidden="true" />}

@@ -129,6 +129,33 @@ describe("application shortcut registry", () => {
     )).toBeNull();
   });
 
+  it("tokenizes physical keycaps per platform and matches combo search queries cleanly", async () => {
+    const { tokenizeAppShortcutCombo, matchesAppShortcutSearch } = await import("./app-shortcuts.js");
+    expect(tokenizeAppShortcutCombo({ code: "KeyF", meta: false, ctrl: true, alt: false, shift: true }, "win32")).toEqual([
+      { id: "ctrl", label: "Ctrl" },
+      { id: "shift", label: "Shift" },
+      { id: "KeyF", label: "F" }
+    ]);
+    expect(tokenizeAppShortcutCombo({ code: "KeyB", meta: true, ctrl: false, alt: false, shift: false }, "darwin")).toEqual([
+      { id: "meta", label: "⌘" },
+      { id: "KeyB", label: "B" }
+    ]);
+    expect(matchesAppShortcutSearch({
+      label: "Toggle sidebar",
+      description: "Collapse or expand the session list sidebar.",
+      combos: [{ code: "KeyB", meta: true, ctrl: false, alt: false, shift: false }],
+      platform: "darwin",
+      query: "cmd b"
+    })).toBe(true);
+    expect(matchesAppShortcutSearch({
+      label: "Toggle sidebar",
+      description: "Collapse or expand the session list sidebar.",
+      combos: [{ code: "KeyB", meta: true, ctrl: false, alt: false, shift: false }],
+      platform: "darwin",
+      query: "cmd m"
+    })).toBe(false);
+  });
+
   it("derives platform availability and the settings surface from executable definitions", () => {
     expect(APP_SHORTCUT_DEFINITION_LIST.find((definition) => definition.id === "new-maker")?.menuBacked).toBe(true);
     expect(APP_SHORTCUT_DEFINITION_LIST.find((definition) => definition.id === "open-settings")?.menuBacked).toBe(true);

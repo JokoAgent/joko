@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionView } from "./model.js";
 import {
+  RUNNING_TASK_MOVE_RETRY_DELAYS_MS,
+  RUNNING_TASK_MOVE_SETTLE_MS,
   busyTeamSessionsForMove,
   discoverActiveCollaborationWorkerSessionIds,
+  nextRunningTaskMoveRetry,
   resolvePendingRunningTaskMove,
+  runningTaskMoveDelayMs,
   type PendingRunningTaskMove
 } from "./running-task-move.js";
 
@@ -60,5 +64,41 @@ describe("running task move orchestration", () => {
     expect(resolvePendingRunningTaskMove(pending, [leadIdle, workerIdle])).toBe("dispatch");
     expect(resolvePendingRunningTaskMove(pending, [session("lead", { archived: true }), workerIdle])).toBe("cancel");
     expect(resolvePendingRunningTaskMove(pending, [session("lead", { projectId: "project-b" }), workerIdle])).toBe("cancel");
+  });
+
+  it("applies settle delay before initial dispatch and bounded backoff retries across turn-end races", () => {
+    const base: PendingRunningTaskMove = {
+      owner: "owner-1",
+      sessionId: "lead",
+      sessionName: "Lead",
+      placement: { kind: "project", projectId: "project-b" },
+      destinationName: "Project B",
+      mode: "afterTurn",
+      teamSessionIds: []
+    };
+    expect(runningTaskMoveDelayMs(base)).toBe(RUNNING_TASK_MOVE_SETTLE_MS);
+
+    const idle = [session("lead", { state: "idle" })];
+    const retry1 = nextRunningTaskMoveRetry(base, idle)!;
+    expect(retry1.retryCount).toBe(1);
+    expect(runningTaskMoveDelayMs(retry1)).toBe(RUNNING_TASK_MOVE_RETRY_DELAYS_MS[0]);
+
+    const retry2 = nextRunningTaskMoveRetry(retry1, idle)!;
+    expect(retry2.retryCount).toBe(2);
+    expect(runningTaskMoveDelayMs(retry2)).toBe(RUNNING_TASK_MOVE_RETRY_DELAYS_MS[1]);
+
+    // If the session resumed another turn mid-race, keep waiting and reset retryCount to 0
+    const resumed = nextRunningTaskMoveRetry(retry2, [session("lead", { state: "running", activeRunId: "run-9" })])!;
+    expect(resumed.retryCount).toBe(0);
+    expect(runningTaskMoveDelayMs(resumed)).toBe(RUNNING_TASK_MOVE_SETTLE_MS);
+
+    const retry3 = nextRunningTaskMoveRetry(retry2, idle)!;
+    expect(retry3.retryCount).toBe(3);
+    expect(runningTaskMoveDelayMs(retry3)).toBe(RUNNING_TASK_MOVE_RETRY_DELAYS_MS[2]);
+
+    // Exhausted after 3 bounded retries
+    expect(nextRunningTaskMoveRetry(retry3, idle)).toBeUndefined();
+    // Never retries when cancelled (e.g. archived)
+    expect(nextRunningTaskMoveRetry(base, [session("lead", { archived: true })])).toBeUndefined();
   });
 });

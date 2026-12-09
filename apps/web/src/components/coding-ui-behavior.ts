@@ -248,6 +248,150 @@ function emptyQuestionAnswer(field: QuestionFieldView): QuestionAnswerDraft {
   return { kind: "single", selection: { kind: "other", text: "" } };
 }
 
+const RECOMMENDATION_WORD_RE = /recommended|推荐|推薦/i;
+const RECOMMENDATION_PREFIX_RE = /^(?:\s*(?:recommended|推荐|推薦)\s*(?:[:：—–]|-[ \t]))+\s*/i;
+const RECOMMENDATION_SUFFIX_RE = /(?:[ \t]-[ \t]+|[–—·]\s*)(?:recommended|推荐|推薦)\s*$/i;
+const RECOMMENDATION_BRACKETS: Readonly<Record<string, string>> = {
+  "(": ")",
+  "（": "）",
+  "[": "]",
+  "【": "】",
+  "{": "}"
+};
+const BRACKETED_RECOMMENDATION_RE = /([ \t]?)([([（【{])\s*(?:recommended|推荐|推薦)\s*(?:([)\]）】}])([ \t]?)|[,，、:：—–-][ \t]*)/gi;
+
+function findInlineCodeRanges(text: string): ReadonlyArray<readonly [number, number]> {
+  const ranges: Array<readonly [number, number]> = [];
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== "`") {
+      index += 1;
+      continue;
+    }
+    let fenceEnd = index + 1;
+    while (fenceEnd < text.length && text[fenceEnd] === "`") fenceEnd += 1;
+    const fenceLength = fenceEnd - index;
+    let cursor = fenceEnd;
+    let closedAt = -1;
+    while (cursor < text.length) {
+      if (text[cursor] !== "`") {
+        cursor += 1;
+        continue;
+      }
+      let closeEnd = cursor + 1;
+      while (closeEnd < text.length && text[closeEnd] === "`") closeEnd += 1;
+      if (closeEnd - cursor === fenceLength) {
+        closedAt = closeEnd;
+        break;
+      }
+      cursor = closeEnd;
+    }
+    if (closedAt >= 0) {
+      ranges.push([index, closedAt]);
+      index = closedAt;
+    } else {
+      index = fenceEnd;
+    }
+  }
+  return ranges;
+}
+
+function optionBracketPairs(label: string): ReadonlySet<number> {
+  const pairs = new Set<number>();
+  const stack: number[] = [];
+  const codeRanges = findInlineCodeRanges(label);
+  let rangeIndex = 0;
+  for (const match of label.matchAll(/[()[\]{}（）【】]/g)) {
+    const bracket = match[0];
+    const index = match.index;
+    if (index === undefined) continue;
+    while (rangeIndex < codeRanges.length && codeRanges[rangeIndex]![1] <= index) rangeIndex += 1;
+    if ((codeRanges[rangeIndex]?.[0] ?? Number.POSITIVE_INFINITY) <= index) continue;
+    if (RECOMMENDATION_BRACKETS[bracket] !== undefined) {
+      stack.push(index);
+    } else {
+      const open = stack.at(-1);
+      if (open !== undefined && RECOMMENDATION_BRACKETS[label[open]!] === bracket) {
+        pairs.add(open);
+        stack.pop();
+      }
+    }
+  }
+  return pairs;
+}
+
+export function parseRecommendedQuestionOptionLabel(
+  label: string,
+  explicitRecommended = false
+): { readonly displayLabel: string; readonly recommended: boolean } {
+  if (!RECOMMENDATION_WORD_RE.test(label)) {
+    return { displayLabel: label, recommended: explicitRecommended === true };
+  }
+  const pairs = optionBracketPairs(label);
+  const stripped = label.replace(BRACKETED_RECOMMENDATION_RE, (
+    match,
+    left: string,
+    open: string,
+    close: string | undefined,
+    right: string | undefined,
+    offset: number
+  ) => {
+    if (!pairs.has(offset + left.length) || (close !== undefined && close !== RECOMMENDATION_BRACKETS[open])) {
+      return match;
+    }
+    if (close === undefined) return left + open;
+    const before = label[offset - 1] ?? "";
+    const after = label[offset + match.length] ?? "";
+    if (before === "" || after === "" || /^[：:，,.。;；!?！？)）]/.test(after)) return "";
+    const joinsWords = /[a-z0-9]/i.test(before) && /[a-z0-9]/i.test(after);
+    return left !== "" || (right ?? "") !== "" || joinsWords ? " " : "";
+  });
+  const cleaned = stripped.replace(RECOMMENDATION_PREFIX_RE, "").replace(RECOMMENDATION_SUFFIX_RE, "");
+  const detected = cleaned !== label;
+  return {
+    displayLabel: detected ? cleaned.trim() || label : label,
+    recommended: detected || explicitRecommended === true
+  };
+}
+
+function isFreeTextQuestionOptionLabel(label: string): boolean {
+  const normalized = label.trim().toLowerCase();
+  if (normalized === "") return false;
+  return /^(?:其他(?:答案|选项)?|其它(?:答案|选项)?|other|others|something else|その他|기타)(?=$|\s*[（(【[：:，,、.。\-—－…])/.test(normalized);
+}
+
+function visibleQuestionOptions<T extends { readonly label: string }>(options: readonly T[] | undefined): readonly T[] {
+  return (options ?? []).filter((option) => !isFreeTextQuestionOptionLabel(option.label));
+}
+
+export function parseQuestionAnswerItems(
+  answer: string,
+  question?: { readonly multiSelect?: boolean; readonly options?: readonly { readonly label: string }[] }
+): readonly string[] {
+  const trimmed = answer.trim();
+  if (trimmed === "") return [];
+  if (!trimmed.startsWith("[")) return [answer];
+  const visibleOptions = question?.options !== undefined
+    ? visibleQuestionOptions(question.options)
+    : question !== undefined && !question.multiSelect
+      ? []
+      : undefined;
+  if (visibleOptions !== undefined && visibleOptions.length === 0) return [answer];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) {
+      if (visibleOptions !== undefined && !question?.multiSelect) {
+        const offered = (value: unknown): boolean => visibleOptions.some(({ label }) => label === value);
+        if (offered(answer) || parsed.length !== 2 || !offered(parsed[0])) return [answer];
+      }
+      return parsed.map(String).filter((item) => item.trim() !== "");
+    }
+  } catch {
+    // Keep malformed JSON-like input as a literal single answer.
+  }
+  return [answer];
+}
+
 export function clampQuestionStep(step: number, fieldCount: number): number {
   return Math.max(0, Math.min(Math.max(0, fieldCount - 1), Number.isFinite(step) ? Math.trunc(step) : 0));
 }

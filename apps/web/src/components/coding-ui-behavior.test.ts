@@ -11,6 +11,8 @@ import {
   hasQuestionAnswer,
   initialQuestionAnswers,
   nextPermissionMode,
+  parseQuestionAnswerItems,
+  parseRecommendedQuestionOptionLabel,
   questionOtherAnswer,
   recoverySettingsHash,
   replaceQuestionOtherAnswer,
@@ -203,6 +205,46 @@ describe("typed error recovery", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("question recommended labels and JSON-array free-text preservation", () => {
+  it("strips leading and trailing (Recommended) / （推荐） markers while keeping inline code untouched", () => {
+    expect(parseRecommendedQuestionOptionLabel("Option A (Recommended)")).toEqual({
+      displayLabel: "Option A",
+      recommended: true
+    });
+    expect(parseRecommendedQuestionOptionLabel("选项 A（推荐）")).toEqual({
+      displayLabel: "选项 A",
+      recommended: true
+    });
+    expect(parseRecommendedQuestionOptionLabel("(Recommended) Use existing config")).toEqual({
+      displayLabel: "Use existing config",
+      recommended: true
+    });
+    expect(parseRecommendedQuestionOptionLabel("（推荐）沿用当前配置")).toEqual({
+      displayLabel: "沿用当前配置",
+      recommended: true
+    });
+    expect(parseRecommendedQuestionOptionLabel("Use `foo (Recommended)` flag")).toEqual({
+      displayLabel: "Use `foo (Recommended)` flag",
+      recommended: false
+    });
+    expect(parseRecommendedQuestionOptionLabel("Plain option", true)).toEqual({
+      displayLabel: "Plain option",
+      recommended: true
+    });
+  });
+
+  it("preserves JSON-array-shaped answers on free-text questions instead of splitting them as multi-select arrays", () => {
+    expect(parseQuestionAnswerItems("[1, 2]", { options: [] })).toEqual(["[1, 2]"]);
+    expect(parseQuestionAnswerItems('["alpha", "beta"]', { multiSelect: true, options: [] })).toEqual(['["alpha", "beta"]']);
+    expect(parseQuestionAnswerItems("[]", {})).toEqual(["[]"]);
+    expect(parseQuestionAnswerItems('["Other", "details"]', { options: [{ label: "Other" }] })).toEqual(['["Other", "details"]']);
+    expect(parseQuestionAnswerItems('["Option A", "Option B"]', {
+      multiSelect: true,
+      options: [{ label: "Option A" }, { label: "Option B" }]
+    })).toEqual(["Option A", "Option B"]);
   });
 });
 

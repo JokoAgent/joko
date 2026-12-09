@@ -441,6 +441,72 @@ export function comboToElectronAccelerator(
 }
 
 /** Cross-platform label for a physical-key shortcut. */
+export interface ShortcutKeyToken {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** Structured physical keycap tokens for rendering individual <kbd> keycaps. */
+export function tokenizeAppShortcutCombo(
+  comboValue: AppShortcutCombo,
+  platform: AppShortcutPlatform
+): readonly ShortcutKeyToken[] {
+  const keyLabel = displayKeyForCode(comboValue.code, comboValue.key);
+  const tokens: ShortcutKeyToken[] = [];
+  if (platform === "darwin") {
+    if (comboValue.ctrl) tokens.push({ id: "ctrl", label: "⌃" });
+    if (comboValue.alt) tokens.push({ id: "alt", label: "⌥" });
+    if (comboValue.shift) tokens.push({ id: "shift", label: "⇧" });
+    if (comboValue.meta) tokens.push({ id: "meta", label: "⌘" });
+  } else {
+    if (comboValue.ctrl) tokens.push({ id: "ctrl", label: "Ctrl" });
+    if (comboValue.alt) tokens.push({ id: "alt", label: "Alt" });
+    if (comboValue.shift) tokens.push({ id: "shift", label: "Shift" });
+    if (comboValue.meta) tokens.push({ id: "meta", label: "Meta" });
+  }
+  tokens.push({ id: comboValue.code, label: keyLabel });
+  return tokens;
+}
+
+const MODIFIER_SEARCH_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  ctrl: ["ctrl", "control", "⌃"],
+  alt: ["alt", "opt", "option", "⌥"],
+  shift: ["shift", "⇧"],
+  meta: ["meta", "cmd", "command", "win", "super", "⌘"]
+};
+
+export function matchesAppShortcutComboQuery(
+  comboValue: AppShortcutCombo,
+  queryTokens: readonly string[],
+  platform: AppShortcutPlatform
+): boolean {
+  if (queryTokens.length === 0) return true;
+  const comboTokens = tokenizeAppShortcutCombo(comboValue, platform);
+  const searchable = comboTokens.map((token) => {
+    const aliases = MODIFIER_SEARCH_ALIASES[token.id];
+    if (aliases !== undefined) return aliases;
+    return [token.label.toLocaleLowerCase(), token.id.toLocaleLowerCase(), token.id.replace(/^(?:Key|Digit)/u, "").toLocaleLowerCase()];
+  });
+  return queryTokens.every((term) => searchable.some((candidates) => candidates.some((candidate) => candidate === term || (term.length >= 2 && candidate.includes(term)))));
+}
+
+export function matchesAppShortcutSearch(options: {
+  readonly label: string;
+  readonly description: string;
+  readonly combos: readonly AppShortcutCombo[];
+  readonly platform: AppShortcutPlatform;
+  readonly query: string;
+}): boolean {
+  const normalized = options.query.trim().toLocaleLowerCase();
+  if (normalized.length === 0) return true;
+  const haystack = `${options.label} ${options.description}`.toLocaleLowerCase();
+  const textTerms = normalized.split(/\s+/u).filter(Boolean);
+  if (textTerms.every((term) => haystack.includes(term))) return true;
+  const comboTerms = normalized.split(/[\s+/]+/u).filter(Boolean);
+  return options.combos.some((comboValue) => matchesAppShortcutComboQuery(comboValue, comboTerms, options.platform)
+    || formatAppShortcutCombo(comboValue, options.platform).toLocaleLowerCase().includes(normalized));
+}
+
 export function formatAppShortcutCombo(comboValue: AppShortcutCombo, platform: AppShortcutPlatform): string {
   const keyLabel = displayKeyForCode(comboValue.code, comboValue.key);
   if (platform === "darwin") {

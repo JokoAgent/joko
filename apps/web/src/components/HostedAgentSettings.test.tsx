@@ -94,3 +94,62 @@ it("retires pending reads when the selected node changes and hides owner control
   const guest = { ...next.controller, state: { ...next.controller.state, sessionAccess: { role: "guest" } } } as unknown as AppController;
   await act(async () => root.render(<HostedAgentSettings controller={guest} t={t} />)); expect(container.textContent).toBe("");
 });
+
+it("hides accountless localKeyless ACP plugin harnesses from Hosted Agent toggles while keeping account-backed plugin engines", async () => {
+  const f = fixture();
+  const controller = {
+    ...f.controller,
+    getHostedAgentCatalog: vi.fn(async () => ({
+      backends: [
+        {
+          backendId: "plugin-acp-pure",
+          displayName: "Pure ACP Harness",
+          nativeAdapterKind: "plugin-acp",
+          providers: [{ providerId: "plugin-acp-pure", displayName: "Pure ACP Harness", accessKind: "localKeyless", connected: true, modelCount: 1 }]
+        },
+        {
+          backendId: "plugin-acp-gemini",
+          displayName: "Google Gemini Engine",
+          nativeAdapterKind: "plugin-acp",
+          providers: [{ providerId: "plugin-acp-gemini", displayName: "Google Gemini Accounts", accessKind: "localKeyless", connected: true, modelCount: 2 }]
+        }
+      ]
+    })),
+    state: {
+      ...f.controller.state,
+      snapshot: {
+        backends: [
+          { id: "plugin-acp-pure", capabilities: new Map() },
+          { id: "plugin-acp-gemini", capabilities: new Map([["provider.engine_accounts", { name: "provider.engine_accounts", supported: true, options: [] }]]) }
+        ],
+        providers: []
+      }
+    }
+  } as unknown as AppController;
+  const { container } = await mount(controller);
+  expect(container.textContent).toContain("Google Gemini Engine");
+  expect(container.textContent).toContain("Google Gemini Accounts");
+  expect(container.textContent).not.toContain("Pure ACP Harness");
+});
+
+it("edits and resets idleReleaseMinutes back to the 0-minute default", async () => {
+  const f = fixture(), { container } = await mount(f.controller);
+  const idleReleaseInput = container.querySelector<HTMLInputElement>('input[max="120"]')!;
+  const idleReleaseForm = idleReleaseInput.closest("form")!;
+  expect(idleReleaseInput.value).toBe("0");
+  expect(button(idleReleaseForm, "恢复默认 0 分钟").disabled).toBe(true);
+
+  await change(idleReleaseInput, "45");
+  await act(async () => button(idleReleaseForm, "保存").click());
+  expect(f.value().idleReleaseMinutes).toBe(45);
+
+  const resetBtn = button(idleReleaseForm, "恢复默认 0 分钟");
+  expect(resetBtn.disabled).toBe(false);
+  await act(async () => resetBtn.click());
+  expect(f.value().idleReleaseMinutes).toBe(0);
+  expect(idleReleaseInput.value).toBe("0");
+  expect(f.updateHostedAgentSettings.mock.calls.map(([update]) => update)).toEqual([
+    { kind: "idleRelease", minutes: 45 },
+    { kind: "idleRelease", minutes: 0 }
+  ]);
+});

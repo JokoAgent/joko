@@ -5,7 +5,7 @@ import { AlertTriangle, ArrowRight, Check, Clock3, CornerDownLeft, FileText, Hel
 import type { AppController } from "../controller.js";
 import type { InteractionResolutionDraft, InteractionView, PermissionArgumentView, PermissionSubjectView, QuestionAnswerDraft, QuestionFieldView } from "../model.js";
 import { formatCommand } from "../permission-format.js";
-import { QuestionWizardDraftStore, clampQuestionStep, hasQuestionAnswer, initialQuestionAnswers, questionOtherAnswer, replaceQuestionOtherAnswer, resolveQuestionWizardKey, toggleQuestionOptionAnswer, validQuestionAnswer, type QuestionWizardDraft } from "./coding-ui-behavior.js";
+import { QuestionWizardDraftStore, clampQuestionStep, hasQuestionAnswer, initialQuestionAnswers, parseQuestionAnswerItems, parseRecommendedQuestionOptionLabel, questionOtherAnswer, replaceQuestionOtherAnswer, resolveQuestionWizardKey, toggleQuestionOptionAnswer, validQuestionAnswer, type QuestionWizardDraft } from "./coding-ui-behavior.js";
 import { StreamingMarkdown } from "./Timeline.js";
 import type { RunAction, Translator } from "./types.js";
 import { useGamepadActions } from "../gamepad-actions.js";
@@ -303,7 +303,7 @@ export function InteractionDialog({ controller, interaction, remaining, inline =
         {(interaction.kind === "question" || interaction.kind === "permission") && !ownsInteraction && <div className="interaction-ownership" role="status"><p>{ownershipStatus === "unavailable" ? t("interaction.ownershipUnavailable") : ownershipStatus === "observer" ? t("interaction.ownershipElsewhere") : ownershipStatus === "handoff" ? t("interaction.ownershipHandoff") : ownershipStatus === "settled" ? t("interaction.ownershipSettled") : t("interaction.ownershipClaiming")}</p>{ownershipStatus === "observer" && <Button onClick={continueHere}>{t("interaction.ownershipContinueHere")}</Button>}</div>}
         {interaction.kind === "permission" && <PermissionDecision disabled={!ownsInteraction || settling} interaction={interaction} onResolve={(decisionId) => resolve({ kind: "permission", decisionId })} t={t} />}
         {interaction.kind === "question" && <QuestionDecision controller={controller} ownerKey={`${actionScope}:${renderedOwnerToken}`} runId={interaction.runId} workspaceRoot={workspaceRoot} sessionId={interaction.sessionId} disabled={!ownsQuestionDraft || settling} fields={interaction.fields} answers={visibleAnswers} otherText={visibleOtherText} currentIndex={visibleQuestionIndex} onCurrentIndexChange={(currentIndex) => updateQuestionDraft((draft) => ({ ...draft, currentIndex }))} onChange={(answers) => updateQuestionDraft((draft) => ({ ...draft, answers }))} onOtherTextChange={(otherText) => updateQuestionDraft((draft) => ({ ...draft, otherText }))} onMinimize={() => updateQuestionDraft((draft) => ({ ...draft, minimized: true }))} onResolve={(submittedAnswers) => resolve({ kind: "question", answers: submittedAnswers })} t={t} />}
-        {interaction.kind === "select" && <OptionDecision interaction={interaction} onResolve={(value) => resolve({ kind: "extension", value })} />}
+    { interaction.kind === "select" && <OptionDecision interaction={interaction} onResolve={(value) => resolve({ kind: "extension", value })} t={t} /> }
         {(interaction.kind === "input" || interaction.kind === "editor") && <TextDecision interaction={interaction} value={extensionValue} onChange={setExtensionValue} onResolve={() => resolve({ kind: "extension", value: extensionValue })} onDismiss={dismiss} t={t} />}
         {interaction.kind === "confirm" && <ConfirmDecision onResolve={(value) => resolve({ kind: "extension", value })} t={t} />}
         {interaction.kind === "plan" && <PlanDecision interaction={interaction} feedback={planFeedback} disabled={settling} onFeedback={setPlanFeedback} onResolve={(decisionId, submittedFeedback) => resolve({ kind: "plan", decisionId, feedback: submittedFeedback ?? planFeedback.trim() })} onDismiss={dismiss} t={t} />}
@@ -550,7 +550,11 @@ function QuestionDecision({ controller, ownerKey, runId, sessionId, workspaceRoo
   voiceHandler.current = (text): void => {
     if (disabled || slideDirection !== undefined || !field) return;
     const labels = field.kind === "boolean" ? [t("common.yes"), t("common.no")] : field.options.map(option => option.label);
-    const parsed = parseVoiceQuestionSelection(text, labels);
+    let parsed = parseVoiceQuestionSelection(text, labels);
+    if (parsed.kind === "unknown" && (field.kind === "single" || field.kind === "multiple") && field.options.length > 0) {
+      const strippedLabels = field.options.map((option) => parseRecommendedQuestionOptionLabel(option.label).displayLabel);
+      parsed = parseVoiceQuestionSelection(text, strippedLabels);
+    }
     if (parsed.kind === "cancel") {
       const next = { ...answers }; delete next[field.id]; onChange(next);
       onOtherTextChange({ ...otherText, [field.id]: "" }); setVoiceFeedback("cancelled"); return;
@@ -660,11 +664,12 @@ function QuestionField({ controller, ownerKey, sessionId, workspaceRoot, disable
   const references: TimelineReferenceActions = { ownerKey, sessionId, t,
     onOpenHttpLink: (url, options) => controller.openHttpLink(url, { ...options, sessionId }) };
   const referenceText = (text: string) => <QuestionReferenceText text={text} workspaceRoot={workspaceRoot} actions={references} />;
+  const freeTextChoiceField = field.options.length === 0 && field.allowOther && (field.kind === "single" || field.kind === "multiple");
   const hasOtherAnswer = field.allowOther && (field.kind === "single" || field.kind === "multiple") && (otherText.trim() !== "" || questionOtherAnswer(field, value) !== "");
-  const [otherExpanded, setOtherExpanded] = useState(hasOtherAnswer);
+  const [otherExpanded, setOtherExpanded] = useState(hasOtherAnswer || freeTextChoiceField);
   useEffect(() => {
-    if (hasOtherAnswer) setOtherExpanded(true);
-  }, [field.id, hasOtherAnswer]);
+    if (hasOtherAnswer || freeTextChoiceField) setOtherExpanded(true);
+  }, [field.id, freeTextChoiceField, hasOtherAnswer]);
   const openOther = (): void => {
     setOtherExpanded(true);
     requestOwnerAnimationFrame(ownerRoot.current, (ownerDocument) => {
@@ -715,8 +720,9 @@ function QuestionField({ controller, ownerKey, sessionId, workspaceRoot, disable
   };
   const legend = <><strong>{referenceText(field.label)}</strong>{field.required && <span aria-label={t("interaction.required")}> *</span>}{field.description !== undefined && <small>{referenceText(field.description)}</small>}</>;
   if (field.kind === "text") {
-    const text = value?.kind === "text" ? value.value : "";
-    return <div className="interaction-input question-field"><span>{legend}</span><QuestionTextInput controller={controller} ownerKey={`${ownerKey}:${field.id}`} enabled={!disabled} label={field.label} value={text} multiline={field.multiline} autoFocus={autoFocus} placeholder={field.placeholder} onKeyDown={handleTextKeyDown} onChange={next => onChange({ kind: "text", value: next })} t={t} /></div>;
+    const rawText = value?.kind === "text" ? value.value : "";
+    const [preservedText = ""] = rawText === "" ? [""] : parseQuestionAnswerItems(rawText, { options: field.options });
+    return <div className="interaction-input question-field"><span>{legend}</span><QuestionTextInput controller={controller} ownerKey={`${ownerKey}:${field.id}`} enabled={!disabled} label={field.label} value={preservedText} multiline={field.multiline} autoFocus={autoFocus} placeholder={field.placeholder} onKeyDown={handleTextKeyDown} onChange={next => onChange({ kind: "text", value: next })} t={t} /></div>;
   }
   if (field.kind === "boolean") {
     const selected = value?.kind === "boolean" ? value.value : undefined;
@@ -726,10 +732,13 @@ function QuestionField({ controller, ownerKey, sessionId, workspaceRoot, disable
     const selected = value?.kind === "single" && value.selection.kind === "choice" ? value.selection.choiceId : "";
     const custom = questionOtherAnswer(field, value);
     return <fieldset className="question-field"><legend>{legend}</legend><div className="question-choice-grid">
-      {field.options.map((option, index) => <label key={option.id}>
-        <RadioControl autoFocus={autoFocus && index === 0} name={field.id} checked={selected === option.id} onChange={() => onSingleChoice(option.id)} />
-        <span><strong>{referenceText(option.label)}</strong>{option.description !== undefined && <small>{referenceText(option.description)}</small>}</span><kbd aria-hidden="true">{index + 1}</kbd>
-      </label>)}
+      {field.options.map((option, index) => {
+        const parsedOption = parseRecommendedQuestionOptionLabel(option.label);
+        return <label key={option.id}>
+          <RadioControl autoFocus={autoFocus && index === 0} name={field.id} checked={selected === option.id} onChange={() => onSingleChoice(option.id)} />
+          <span><strong className="question-option-heading"><span>{referenceText(parsedOption.displayLabel)}</span>{parsedOption.recommended && <Pill tone="neutral" className="question-option-recommended">{t("interaction.recommended")}</Pill>}</strong>{option.description !== undefined && <small>{referenceText(option.description)}</small>}</span><kbd aria-hidden="true">{index + 1}</kbd>
+        </label>;
+      })}
       {field.allowOther && <div className={cx("question-choice-other", custom !== "" && "is-selected", otherExpanded && "is-expanded")}>
         {otherExpanded ? <div className="question-choice-other__editor">
           <QuestionTextInput controller={controller} ownerKey={`${ownerKey}:${field.id}:other`} enabled={!disabled} label={t("interaction.other")} otherFieldId={field.id}
@@ -750,10 +759,13 @@ function QuestionField({ controller, ownerKey, sessionId, workspaceRoot, disable
   const atMaximum = field.maximumSelections !== undefined && selected.length + (custom === "" ? 0 : 1) >= field.maximumSelections;
   const otherDisabled = custom === "" && atMaximum;
   return <fieldset className="question-field"><legend>{legend}</legend><div className="question-choice-grid">
-    {field.options.map((option, index) => <label key={option.id}>
-      <CheckboxControl autoFocus={autoFocus && index === 0} checked={selected.includes(option.id)} disabled={!selected.includes(option.id) && atMaximum} onChange={() => onChange(toggleQuestionOptionAnswer(field, value, option.id))} />
-      <span><strong>{referenceText(option.label)}</strong>{option.description !== undefined && <small>{referenceText(option.description)}</small>}</span><kbd aria-hidden="true">{index + 1}</kbd>
-    </label>)}
+    {field.options.map((option, index) => {
+      const parsedOption = parseRecommendedQuestionOptionLabel(option.label);
+      return <label key={option.id}>
+        <CheckboxControl autoFocus={autoFocus && index === 0} checked={selected.includes(option.id)} disabled={!selected.includes(option.id) && atMaximum} onChange={() => onChange(toggleQuestionOptionAnswer(field, value, option.id))} />
+        <span><strong className="question-option-heading"><span>{referenceText(parsedOption.displayLabel)}</span>{parsedOption.recommended && <Pill tone="neutral" className="question-option-recommended">{t("interaction.recommended")}</Pill>}</strong>{option.description !== undefined && <small>{referenceText(option.description)}</small>}</span><kbd aria-hidden="true">{index + 1}</kbd>
+      </label>;
+    })}
     {field.allowOther && <div className={cx("question-choice-other", custom !== "" && "is-selected", otherExpanded && "is-expanded")}>
       {otherExpanded ? <div className="question-choice-other__editor">
         <CheckboxControl className="question-choice-other__check" checked={custom !== ""} readOnly tabIndex={-1} aria-hidden="true" />
@@ -784,8 +796,11 @@ function isQuestionTextEntryTarget(target: EventTarget): boolean {
   return !["button", "checkbox", "radio", "submit", "reset"].includes(element.type);
 }
 
-function OptionDecision({ interaction, onResolve }: { readonly interaction: InteractionView; readonly onResolve: (value: string) => void }): JSX.Element {
-  return <div className="decision-options">{interaction.options.map((option, index) => <button type="button" className="decision-option" key={option.id} onClick={() => onResolve(option.id)}><span><Check aria-hidden="true" /></span><div><strong>{option.label}</strong>{option.description !== undefined && <p>{option.description}</p>}</div><kbd aria-hidden="true">{index + 1}</kbd></button>)}</div>;
+function OptionDecision({ interaction, onResolve, t }: { readonly interaction: InteractionView; readonly onResolve: (value: string) => void; readonly t: Translator }): JSX.Element {
+  return <div className="decision-options">{interaction.options.map((option, index) => {
+    const parsedOption = parseRecommendedQuestionOptionLabel(option.label);
+    return <button type="button" className="decision-option" key={option.id} onClick={() => onResolve(option.id)}><span><Check aria-hidden="true" /></span><div><strong className="question-option-heading"><span>{parsedOption.displayLabel}</span>{parsedOption.recommended && <Pill tone="neutral" className="question-option-recommended">{t("interaction.recommended")}</Pill>}</strong>{option.description !== undefined && <p>{option.description}</p>}</div><kbd aria-hidden="true">{index + 1}</kbd></button>;
+  })}</div>;
 }
 
 function TextDecision({ interaction, value, onChange, onResolve, onDismiss, t }: { readonly interaction: InteractionView; readonly value: string; readonly onChange: (value: string) => void; readonly onResolve: () => void; readonly onDismiss: () => void; readonly t: Translator }): JSX.Element {

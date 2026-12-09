@@ -79,3 +79,69 @@ it("uses the installed name, editable list values, required fields and a separat
     expect(answer).toHaveBeenCalledExactlyOnceWith("action");
   } finally { await act(async () => root.unmount()); node.remove(); }
 });
+
+it("auto-grows textarea fields from 2 rows up to 240px, scrolls beyond 240px, preserves user-dragged height, and disconnects ResizeObserver", async () => {
+  const observers: FakeResizeObserver[] = [];
+  class FakeResizeObserver {
+    readonly disconnect = vi.fn();
+    constructor(readonly callback: () => void) { observers.push(this); }
+    observe() {}
+    unobserve() {}
+  }
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+  let natural = 46;
+  let width = 320;
+  const proto = HTMLTextAreaElement.prototype;
+  Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => natural });
+  Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => width });
+  const spec = parseExtensionForm({
+    title: "Feedback",
+    fields: [{ type: "textarea", key: "notes", label: "Notes", maxLength: 800 }],
+    values: { notes: "Initial two-line note" }
+  });
+  const node = document.createElement("div"); document.body.appendChild(node);
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(<ExtensionFormDialog spec={spec} extensionName="Installed" answer={vi.fn()} t={(key, data) => translate("en", key, data)} />));
+    const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(textarea.rows).toBe(2);
+    expect(textarea.style.height).toBe("48px");
+    expect(textarea.style.overflowY).toBe("hidden");
+
+    // Grows with content up to 240px cap, then switches to inner scroll
+    natural = 300;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(textarea, "Longer content\n".repeat(15));
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(textarea.style.height).toBe("240px");
+    expect(textarea.style.overflowY).toBe("auto");
+
+    // Narrower container re-measures when not dragged
+    natural = 110;
+    width = 200;
+    await act(async () => observers.at(-1)!.callback());
+    expect(textarea.style.height).toBe("112px");
+    expect(textarea.style.overflowY).toBe("hidden");
+
+    // User-dragged height is preserved across further edits
+    textarea.style.height = "360px";
+    await act(async () => observers.at(-1)!.callback());
+    expect(textarea.style.overflowY).toBe("auto");
+    natural = 500;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(textarea, "Dragged and still typing");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(textarea.style.height).toBe("360px");
+    expect(textarea.style.overflowY).toBe("auto");
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    expect(observers.length).toBeGreaterThan(0);
+    expect(observers.every((observer) => observer.disconnect.mock.calls.length > 0)).toBe(true);
+    Reflect.deleteProperty(proto, "scrollHeight");
+    Reflect.deleteProperty(proto, "clientWidth");
+    vi.unstubAllGlobals();
+  }
+});
