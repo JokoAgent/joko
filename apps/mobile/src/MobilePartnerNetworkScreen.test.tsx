@@ -9,7 +9,8 @@ import type { MobilePartnerNetworkApi } from "./mobile-partner-network";
 const native = vi.hoisted(() => ({ id: 0, openURL: vi.fn(async () => undefined) }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 vi.mock("./MobileImageLightbox", () => ({ MobileImageLightbox: () => null }));
-vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text }: { text: string }) => createElement("p", {}, text) }));
+vi.mock("./MobileMarkdownMessage", () => ({ MobileMarkdownMessage: ({ text, answerStateKey, messageId }: { text: string; answerStateKey?: string; messageId?: string }) =>
+  createElement("p", { "data-answer-state-key": answerStateKey, "data-message-id": messageId }, text) }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children?: ReactNode }) => createElement("div", {}, children),
   useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("./MobileKeyboardAvoidingView", () => ({
@@ -242,6 +243,7 @@ it("opens files using only a current short-lived download URL and never hands a 
   const authorize = vi.fn(f.api.mediaPartnerNetwork);
   await mount(f, { ...f.api, mediaPartnerNetwork: authorize }); await click("Shared room"); await click("report.txt");
   expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ action: "authorize", mediaId: "file" }), expect.anything());
+  expect(document.querySelector('[data-message-id="file-message"]')?.getAttribute("data-answer-state-key")).toBe(JSON.stringify(["authority:browser:1", "room", "file-message"]));
   expect(native.openURL).toHaveBeenCalledExactlyOnceWith("https://authority.test/v1/blobs/download/ticket/short-secret");
   expect(authorize.mock.calls[0]![1]?.signal?.aborted).toBe(true);
 });
@@ -334,4 +336,26 @@ it("projects localized failures next to old loaded sources using complete bounde
   for (let index = 0; index < 131; index++) f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: `source-${index}`, text: `Old message ${index}`, sequence: BigInt(index + 1) }));
   await mount(f, { ...f.api, readPartnerNetworkFailures: query }); await click("Shared room"); await act(async () => pause());
   expect(query.mock.calls.map(call => call[0].sourceMessageIds?.length)).toEqual([100, 31]); expect(document.body.textContent).toContain("Sign in or update credentials on the companion's home computer");
+});
+
+it.each(["dissolved", "archived", "denied"] as const)("stops 2s room polling when the room becomes %s", async reason => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = fixture();
+    const read = vi.fn(async () => {
+      if (reason === "denied") throw new ConnectError("Access denied", Code.PermissionDenied);
+      return create(contract.GetPartnerNetworkResponseSchema, {
+        snapshot: { room: create(contract.PartnerNetworkRoomSchema, { ...f.room, state: reason }), messages: [] }
+      });
+    });
+    await mount(f, { ...f.api, getPartnerNetwork: read });
+    await click("Shared room");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const afterInitial = read.mock.calls.length;
+    expect(afterInitial).toBeGreaterThanOrEqual(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+    expect(read.mock.calls.length).toBe(afterInitial);
+  } finally {
+    vi.useRealTimers();
+  }
 });

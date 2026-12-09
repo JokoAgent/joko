@@ -295,4 +295,21 @@ describe("MobilePartnersScreen", () => {
     await act(async () => { done[1]?.(); await Promise.resolve(); });
     expect(native.pulling).toBe(false);
   });
+
+  it("surfaces explicit missing-model setup guidance instead of a generic initialization error", () => {
+    const missingModelPartner = {
+      partnerId: "no-model",
+      revision: 1n,
+      displayName: "NoModelAda",
+      avatar: "orbit" as const,
+      lifecycle: "active" as const,
+      initializationState: "error" as const,
+      missingModel: true,
+      profileVersion: 1
+    };
+    render(state({ partners: [missingModelPartner] }));
+    expect(container.textContent).toContain("NoModelAda");
+    expect(container.textContent).toContain("No model configured");
+    expect(container.textContent).not.toContain("Initialization failed");
+  });
 });

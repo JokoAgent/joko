@@ -141,19 +141,23 @@ function Centered({ text, colors, loading = false }: {
 }
 
 function PartnerRow({ partner, selected, colors, locale, onPress }: {
-  readonly partner: MobilePartner;
+  readonly partner: MobilePartner & { readonly capabilities?: { readonly modelChain: readonly unknown[] } };
   readonly selected: boolean;
   readonly colors: MobilePartnersColors;
   readonly locale: MobileSupportedLocale;
   readonly onPress: () => void;
 }) {
+  const missingModel = partner.missingModel === true
+    || (partner.capabilities !== undefined && partner.capabilities.modelChain.length === 0);
   const state = partner.lifecycle !== "active"
     ? mobileMessage(locale, partner.lifecycle === "archived" ? "partner.lifecycle.archived" : "partner.lifecycle.paused")
-    : partner.initializationState === "pending"
-      ? mobileMessage(locale, "partner.initialization.pending")
-      : partner.initializationState === "error"
-        ? mobileMessage(locale, "partner.initialization.error")
-        : mobileMessage(locale, "partner.lifecycle.active");
+    : missingModel
+      ? mobileMessage(locale, "partner.missingModelGuidance")
+      : partner.initializationState === "pending"
+        ? mobileMessage(locale, "partner.initialization.pending")
+        : partner.initializationState === "error"
+          ? mobileMessage(locale, "partner.initialization.error")
+          : mobileMessage(locale, "partner.lifecycle.active");
   return <Pressable accessibilityRole="button"
     accessibilityLabel={mobileMessage(locale, "partner.openPartnerAccessibility", { name: partner.displayName })}
     accessibilityState={{ selected }} onPress={onPress}
@@ -162,7 +166,7 @@ function PartnerRow({ partner, selected, colors, locale, onPress }: {
       backgroundColor: selected ? colors.brandBackground : colors.surface
     }]}>
     <Text style={[styles.label, { color: colors.ink }]} numberOfLines={2}>{partner.displayName}</Text>
-    <Text style={[styles.caption, { color: colors.muted }]}>{state}</Text>
+    <Text style={[styles.caption, { color: missingModel && partner.lifecycle === "active" ? colors.accent : colors.muted }]}>{state}</Text>
   </Pressable>;
 }
 

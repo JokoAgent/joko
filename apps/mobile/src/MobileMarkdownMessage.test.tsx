@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { create } from "@bufbuild/protobuf";
+import { EventSchema, MessageRole } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
+import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileMarkdownResourceClient } from "./use-mobile-markdown-resources";
 
 vi.mock("./MobileSelectableMessageText", () => ({ MobileSelectableMessageText: () => null }));
@@ -81,7 +84,9 @@ vi.mock("react-native", () => {
     Pressable: ({ onPress, children, accessibilityRole, accessibilityLabel, disabled }: { onPress: () => void; children?: ReactNode;
       accessibilityRole?: string; accessibilityLabel?: string; disabled?: boolean }) =>
       createElement("button", { onClick: onPress, role: accessibilityRole, disabled, "aria-label": accessibilityLabel }, children),
-    StyleSheet: { create: (value: unknown) => value }, Linking: { openURL: openUrl },
+    FlatList: ({ data, renderItem }: { data?: readonly unknown[]; renderItem: (value: { item: unknown; index: number }) => ReactNode }) =>
+      createElement("div", {}, data?.map((item, index) => createElement("div", { key: index }, renderItem({ item, index })))),
+    StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1 }, Linking: { openURL: openUrl },
     AppState: { currentState: "active", addEventListener: (_kind: string, listener: (state: string) => void) => {
       appStateListeners.add(listener); return { remove: () => appStateListeners.delete(listener) };
     } }
@@ -497,6 +502,64 @@ describe("native message Markdown", () => {
       expect(copied()).toBe(true);
     } finally {
       finish?.();
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("renders joko-ui tables in offline Partner / group conversation messages via deterministic answerStateKey with whole-table TSV copy", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33", brandBackground: "#ffe" };
+    const richTableText = [
+      "```joko-ui",
+      JSON.stringify({
+        seq: 1,
+        op: "create",
+        id: "t1",
+        kind: "markdown",
+        props: { text: "| Name | Score |\n| --- | --- |\n| Ada | 98 |" }
+      }),
+      "```"
+    ].join("\n");
+    const event = create(EventSchema, {
+      eventId: "event-1",
+      identity: { sessionId: "session-1" },
+      cursor: { generation: 1n, sequence: 1n },
+      payload: {
+        kind: {
+          case: "messageCompleted",
+          value: {
+            messageId: "msg-1",
+            role: MessageRole.ASSISTANT,
+            blocks: [{ content: { case: "text", value: richTableText } }]
+          }
+        }
+      }
+    });
+    copy.mockClear();
+    try {
+      await act(async () => {
+        root.render(
+          <MobilePartnerOfflineConversationScreen
+            conversation={{
+              sourceKey: "node-1",
+              partnerId: "ada",
+              displayName: "Ada",
+              sessionId: "session-1",
+              savedAt: 1_700_000_000_000,
+              events: [event]
+            }}
+            colors={colors}
+            locale="en"
+            onBack={() => undefined}
+          />
+        );
+      });
+      const copyTableButton = container.querySelector<HTMLButtonElement>('button[aria-label="Copy table"]');
+      expect(copyTableButton).not.toBeNull();
+      await act(async () => copyTableButton!.click());
+      expect(copy).toHaveBeenCalledWith("Name\tScore\nAda\t98");
+    } finally {
       await act(async () => root.unmount());
     }
   });

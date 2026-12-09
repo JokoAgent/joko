@@ -159,7 +159,18 @@ describe("mobile Workspace mention ownership", () => {
     expect(assertMobileWorkspaceMentionCandidate(controls, directory.entries[1]!)).toEqual(directory.entries[1]);
     const index = projectMobileWorkspaceMentionFileIndex(controls, ["src/main.ts", "README.md"], "index-r1", true);
     expect(filterMobileWorkspaceMentionCandidates(controls, directory, index, "main")).toMatchObject({
-      items: [{ relativePath: "src/main.ts", directory: false }], truncated: true
+      items: [{ relativePath: "src/main.ts", directory: false }], truncated: true, indexTruncated: true, indexedCount: 2
+    });
+    const unicodeIndex = projectMobileWorkspaceMentionFileIndex(
+      controls,
+      ["docs/caf\u0065\u0301-guide.md"],
+      "index-nfc",
+      true
+    );
+    expect(filterMobileWorkspaceMentionCandidates(controls, directory, unicodeIndex, "caf\u00e9")).toMatchObject({
+      items: [{ relativePath: "docs/caf\u0065\u0301-guide.md", directory: false }],
+      indexTruncated: true,
+      indexedCount: 1
     });
 
     expect(() => projectMobileWorkspaceMentionDirectory(controls, "", [create(WorkspaceEntrySchema, {

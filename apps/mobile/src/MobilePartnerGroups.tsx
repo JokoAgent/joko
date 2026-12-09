@@ -35,11 +35,16 @@ export function useMobilePartnerGroups(api: wire.PartnerGroupApi | undefined, sc
   const retained = previous.current?.api;
   const view = useMemo(() => retained ? new wire.PartnerGroupViewController(retained) : undefined, [retained?.ownerKey]);
   const state = useSyncExternalStore(view?.subscribe ?? subscribeOffline, () => view?.state ?? offline);
+  const active = useMemo(() => {
+    if (!api) return false;
+    if (state.status === "error" && /\b(permission|denied|unauthenticated)\b/iu.test(state.error ?? "")) return false;
+    return true;
+  }, [api, state.status, state.error]);
   useEffect(() => {
-    if (!view) return; view.setActive(!!api && AppState.currentState === "active");
-    const subscription = AppState.addEventListener("change", value => view.setActive(!!api && value === "active"));
+    if (!view) return; view.setActive(active && AppState.currentState === "active");
+    const subscription = AppState.addEventListener("change", value => view.setActive(active && value === "active"));
     return () => { subscription.remove(); view.setActive(false); };
-  }, [view, api?.ownerKey]);
+  }, [view, api?.ownerKey, active]);
   useEffect(() => { view?.select(selectedId); }, [view, selectedId]);
   return { view, state };
 }
@@ -59,16 +64,21 @@ function GroupAvatars({ group, partners, colors }: { group: wire.PartnerGroupSum
     return <View key={member.partnerId} style={styles.avatar}><MobilePartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} colors={colors} size={26} /></View>;
   })}</View>;
 }
-export function MobilePartnerGroupRow({ group, partners, colors, locale, onOpen, disabled }: {
-  group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; onOpen(): void; disabled: boolean;
+export function MobilePartnerGroupRow({ group, partners, colors, locale, onOpen, disabled, pinned = false, onTogglePin }: {
+  group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; onOpen(): void; disabled: boolean; pinned?: boolean; onTogglePin?(): void;
 }) {
   const m = wire.partnerGroupMessages(locale);
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} · ${m.groups}${group.unread ? ` · ${m.unread}` : ""}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onOpen}
-    testID={`partnerGroups.item.${group.id}`} style={[styles.directoryRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-    <GroupAvatars group={group} partners={partners} colors={colors} /><View style={styles.grow}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{group.name}</Text>
-      <Text style={{ color: colors.muted }} numberOfLines={1}>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</Text></View>
-    {group.unread && <View style={[styles.unread, { backgroundColor: colors.accent }]} />}
-  </Pressable>;
+  const pinLabel = mobileMessage(locale, pinned ? "common.unpin" : "common.pin");
+  return <View style={[styles.directoryRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} · ${m.groups}${pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}${group.unread ? ` · ${m.unread}` : ""}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onOpen}
+      testID={`partnerGroups.item.${group.id}`} style={[styles.directoryRowMain, styles.grow]}>
+      <GroupAvatars group={group} partners={partners} colors={colors} /><View style={styles.grow}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{group.name}</Text>
+        <Text style={{ color: colors.muted }} numberOfLines={1}>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</Text></View>
+      {pinned && <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale, "common.pinned")}</Text>}
+      {group.unread && <View style={[styles.unread, { backgroundColor: colors.accent }]} />}
+    </Pressable>
+    {onTogglePin && <MobileGroupAction label={pinLabel} compact colors={colors} selected={pinned} onPress={onTogglePin} testID={`partnerGroups.pin.${group.id}`} />}
+  </View>;
 }
 export function MobilePartnerGroupCreateSheet({ view, partners, colors, locale, storage, receiptScope, onClose, onCreated }: {
   view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale;
@@ -99,8 +109,8 @@ export function MobilePartnerGroupCreateSheet({ view, partners, colors, locale, 
       </ScrollView></MobileKeyboardAvoidingView></SafeAreaView>
   </Modal>;
 }
-export function MobilePartnerGroupChat({ view, partners, colors, locale, attachments, onBack }: {
-  view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; attachments?: MobileGroupAttachmentTransport; onBack(): void;
+export function MobilePartnerGroupChat({ view, partners, colors, locale, attachments, onBack, onDeleted }: {
+  view: GroupView; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; attachments?: MobileGroupAttachmentTransport; onBack(): void; onDeleted?(groupId: string): void;
 }) {
   const state = useSyncExternalStore(view.subscribe, () => view.state), m = wire.partnerGroupMessages(locale), group = state.detail?.detail?.group, detail = state.detail?.detail;
   const timeGroups = useMemo(() => wire.collectPartnerGroupMessageTimeGroups(detail?.messages ?? []), [detail?.messages]);
@@ -114,27 +124,29 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const visible = useRef(({ viewableItems }: { viewableItems: ViewToken<wire.PartnerGroupMessage>[] }) => {
     if (AppState.currentState === "active") { const sequence = viewableItems.reduce((last, item) => item.isViewable && item.item.sequence > last ? item.item.sequence : last, 0n); viewRef.current.markVisible(sequence); }
   }).current;
+  const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
+  const readingPill = colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 2 } : undefined;
   const interactions = state.detail?.interactions.flatMap(context => context.interactions) ?? [];
   const act = (label: string, run: (signal: AbortSignal) => Promise<unknown>) => <MobileGroupAction label={label} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => void view.action(run)} />;
-  return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
-    <View style={[styles.header, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} /><View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
+  return <SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
+    <View style={[styles.header, readingSurface, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} /><View style={styles.grow}><Text accessibilityRole="header" style={[styles.chatTitle, { color: colors.ink }]}>{group?.name ?? m.groups}</Text><Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{group?.members.map(member => member.name).join(" · ")}</Text></View>
       <GroupIconAction name="settings" label={m.settings} colors={colors} disabled={!group || state.busy} onPress={() => setSettings(true)} /></View>
-    {(state.error || localError) && <View style={styles.notice}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{state.error || localError}</Text><MobileGroupAction label={m.refresh} colors={colors} onPress={() => { setLocalError(undefined); view.setActive(true); }} /></View>}
-    {!detail ? <View style={styles.center}>{state.status === "loading" && <ActivityIndicator color={colors.accent} />}<Text style={{ color: colors.muted }}>{state.status === "loading" ? m.loading : m.unavailable}</Text></View>
+    {(state.error || localError) && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{state.error || localError}</Text><MobileGroupAction label={m.refresh} colors={colors} onPress={() => { setLocalError(undefined); view.setActive(true); }} /></View>}
+    {!detail ? <View style={styles.center}>{state.status === "loading" && <ActivityIndicator color={colors.accent} />}<Text style={[readingPill, { color: colors.muted }]}>{state.status === "loading" ? m.loading : m.unavailable}</Text></View>
       : <><FlatList ref={list} data={detail.messages} keyExtractor={message => message.id} testID="partnerGroups.messages" keyboardShouldPersistTaps="handled"
         onViewableItemsChanged={visible} viewabilityConfig={{ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }} maintainVisibleContentPosition={{ minIndexForVisible: 0 }} contentContainerStyle={styles.timeline}
         onScroll={event => { const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent; following.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 48; }}
         onContentSizeChange={() => { if (following.current) list.current?.scrollToEnd({ animated: false }); }}
         ListHeaderComponent={detail.hasMoreBefore ? <MobileGroupAction label={m.older} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => { following.current = false; void view.older(); }} /> : undefined}
-        ListEmptyComponent={<Text style={{ color: colors.muted }}>{m.empty}</Text>}
+        ListEmptyComponent={<Text style={[readingPill, { color: colors.muted }]}>{m.empty}</Text>}
         ListFooterComponent={<View style={styles.timelineFooter}>{group!.speakers.map(speaker => { const partner = partners.find(item => item.partnerId === speaker.partnerId); return <View key={speaker.partnerId} style={styles.partnerMessage}>
-          <MobilePartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} colors={colors} size={28} /><View style={styles.partnerBody}><Text style={[styles.authorName, { color: colors.ink }]}>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</Text>
+          <MobilePartnerAvatar preset={partner?.avatar ?? "orbit"} partner={partner} colors={colors} size={28} /><View style={[styles.partnerBody, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 6 }]}><Text style={[styles.authorName, { color: colors.ink }]}>{group!.members.find(member => member.partnerId === speaker.partnerId)?.name}</Text>
             <Text style={[styles.body, { color: colors.muted }]}>{speaker.activity === wire.PartnerGroupSpeakerActivity.PLANNING ? m.planning : speaker.activity === wire.PartnerGroupSpeakerActivity.STEP ? m.running : m.replying}</Text></View></View>; })}
           {detail.plans.filter(plan => plan.status === wire.PartnerGroupPlanStatus.WAITING && plan.id === (group!.openPlan?.id ?? detail.plans.at(-1)?.id)).map(plan => <View key={plan.id} style={styles.indented}><MobileGroupPlanFollowUp plan={plan} view={view} group={group!} partners={partners} colors={colors} locale={locale} /></View>)}
-          {detail.canContinue && <View style={styles.dividerRow}><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /><Text style={[styles.caption, { color: colors.muted }]}>{m.roundEnd}</Text>{act(m.continue, signal => view.api.continue(group!.id, signal))}<View style={[styles.dividerLine, { backgroundColor: colors.border }]} /></View>}
+          {detail.canContinue && <View style={styles.dividerRow}><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /><Text style={[styles.caption, readingPill, { color: colors.muted }]}>{m.roundEnd}</Text>{act(m.continue, signal => view.api.continue(group!.id, signal))}<View style={[styles.dividerLine, { backgroundColor: colors.border }]} /></View>}
         </View>}
         renderItem={({ item, index }) => { const previous = detail.messages[index - 1], continued = !timeGroups.has(item.id) && item.kind === wire.PartnerGroupMessageKind.MESSAGE && item.authorKind === wire.PartnerGroupAuthorKind.PARTNER && previous?.kind === wire.PartnerGroupMessageKind.MESSAGE && previous.authorKind === wire.PartnerGroupAuthorKind.PARTNER && previous.authorPartnerId === item.authorPartnerId;
-          return <View style={styles.timelineItem}>{timeGroups.has(item.id) && <Text style={[styles.time, { color: colors.muted }]}>{wire.formatPartnerGroupMessageTime(timeGroups.get(item.id)!, locale)}</Text>}
+          return <View style={styles.timelineItem}>{timeGroups.has(item.id) && <Text style={[styles.time, readingPill, { alignSelf: "center", color: colors.muted }]}>{wire.formatPartnerGroupMessageTime(timeGroups.get(item.id)!, locale)}</Text>}
             {!(detail.canContinue && item.id === detail.messages.at(-1)?.id && item.kind === wire.PartnerGroupMessageKind.ROUND_END) && <MobileGroupMessage message={item} plans={detail.plans} view={view} group={group!} partners={partners} colors={colors} locale={locale} attachments={attachments} onMention={state.status === "ready" && !settings && !decision ? id => composer.current?.mentionPartner(id) : undefined} continued={continued} />}
           </View>; }} />
         {interactions.length > 0 && <MobileGroupAction label={`${m.decision} · ${interactions.length}`} colors={colors} onPress={() => setDecision(interactions[0]!.interactionId)} />}
@@ -144,7 +156,7 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
       onSent={() => { following.current = true; list.current?.scrollToEnd({ animated: false }); }} />}
     {settings && group && <Modal visible animationType="slide" presentationStyle="pageSheet" allowSwipeDismissal={false} onRequestClose={() => setSettings(false)}>
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} behavior="height">
-        <MobilePartnerGroupSettings view={view} group={group} partners={partners} colors={colors} locale={locale} onBack={() => setSettings(false)} onDeleted={onBack} />
+        <MobilePartnerGroupSettings view={view} group={group} partners={partners} colors={colors} locale={locale} onBack={() => setSettings(false)} onDeleted={() => { onDeleted?.(group.id); onBack(); }} />
       </MobileKeyboardAvoidingView></SafeAreaView></Modal>}
     <MobileInteractionSheet visible={!!decision && interactions.length > 0} profileId={retainedProfile.current} interactions={interactions} selectedId={decision} busy={state.busy || state.status !== "ready"} colors={colors} locale={locale}
       onSelect={setDecision} onMinimize={() => setDecision(undefined)} onError={setLocalError}
@@ -164,9 +176,10 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
   const author = partners.find(item => item.partnerId === authorId);
   const member = group.members.find(item => item.partnerId === authorId);
   const notices = ["", m.memberFailed, m.memberTimeout, m.memberUnavailable, m.planFailed, m.planStopped, m.workdirUnavailable];
+  const readingPill = colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 2 } : undefined;
   if (!isPlan && (message.kind === wire.PartnerGroupMessageKind.ROUND_END || message.kind === wire.PartnerGroupMessageKind.PLAN_END))
-    return <View style={styles.dividerRow}><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /><Text style={[styles.caption, { color: colors.muted }]}>{message.kind === wire.PartnerGroupMessageKind.ROUND_END ? m.roundEnd : m.planEnd}</Text><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /></View>;
-  if (!isPlan && (message.kind === wire.PartnerGroupMessageKind.NOTICE || message.authorKind === wire.PartnerGroupAuthorKind.SYSTEM)) return <Text style={[styles.groupNotice, { color: colors.muted }]}>{notices[message.noticeCode] || message.content}</Text>;
+    return <View style={styles.dividerRow}><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /><Text style={[styles.caption, readingPill, { color: colors.muted }]}>{message.kind === wire.PartnerGroupMessageKind.ROUND_END ? m.roundEnd : m.planEnd}</Text><View style={[styles.dividerLine, { backgroundColor: colors.border }]} /></View>;
+  if (!isPlan && (message.kind === wire.PartnerGroupMessageKind.NOTICE || message.authorKind === wire.PartnerGroupAuthorKind.SYSTEM)) return <Text style={[styles.groupNotice, readingPill, { alignSelf: "center", color: colors.muted }]}>{notices[message.noticeCode] || message.content}</Text>;
   if (message.authorKind === wire.PartnerGroupAuthorKind.USER) return <View style={styles.userMessage}><View style={styles.userColumn}>
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
     {!!message.content && <View style={[styles.userBubble, { borderColor: colors.border, backgroundColor: colors.surface }]}><Text selectable style={[styles.body, { color: colors.ink }]}>{wire.splitPartnerGroupMentionSegments(message.content, ["all", "所有人", ...group.members.map(member => member.name)]).map((segment, index) => segment.mention ? <Text key={index} style={{ backgroundColor: colors.brandBackground, fontWeight: "500" }}>{segment.text}</Text> : segment.text)}</Text></View>}
@@ -175,9 +188,9 @@ function MobileGroupMessage({ message, plans, view, group, partners, colors, loc
   const mention = member && onMention ? () => onMention(member.partnerId) : undefined;
   return <View style={[styles.partnerMessage, continued && styles.partnerContinued]}>{continued ? <View style={styles.avatarSpacer} /> : mention ? <Pressable accessibilityRole="button" accessibilityLabel={`@${member!.name}`} hitSlop={8}
       accessibilityActions={[{ name: "activate", label: `@${member!.name}` }]} onLongPress={mention}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") mention(); }}>{avatar}</Pressable> : avatar}<View style={styles.partnerBody}>
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") mention(); }}>{avatar}</Pressable> : avatar}<View style={[styles.partnerBody, !isPlan && colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 6 }]}>
     {!continued && <View style={styles.authorRow}><Text style={[styles.authorName, { color: colors.ink }]}>{isPlan ? plan!.organizerName : message.authorName}</Text>{isPlan && <View style={[styles.organizerBadge, { backgroundColor: colors.brandBackground }]}><Text style={[styles.organizerText, { color: colors.muted }]}>{m.organizer}</Text></View>}</View>}
-    {isPlan ? <MobileGroupPlan plan={plan!} view={view} group={group} partners={partners} colors={colors} locale={locale} /> : !!message.content && <MobileMarkdownMessage text={message.content} colors={colors} locale={locale} ownerKey={`${view.api.ownerKey}:${group.id}`} messageId={message.id} />}
+    {isPlan ? <MobileGroupPlan plan={plan!} view={view} group={group} partners={partners} colors={colors} locale={locale} /> : !!message.content && <MobileMarkdownMessage text={message.content} colors={colors} locale={locale} ownerKey={`${view.api.ownerKey}:${group.id}`} messageId={message.id} answerStateKey={`${view.api.ownerKey}:${group.id}:${message.id}`} />}
     {message.attachments.length > 0 && <MobileGroupAttachments key={view.api.ownerKey} group={group} message={message} transport={attachments} colors={colors} locale={locale} />}
     {message.files.length > 0 && <View style={styles.choices}>{message.files.map(path => <Pressable key={path} accessibilityRole="button" accessibilityLabel={path} onPress={() => Alert.alert(path, m.readOnlyFiles)} style={[styles.fileChip, { borderColor: colors.border, backgroundColor: colors.surface }]}><MobileGroupIcon name="file" color={colors.muted} size={13} /><Text numberOfLines={1} style={[styles.caption, { color: colors.ink }]}>{path.split(/[\\/]/u).at(-1)}</Text></Pressable>)}</View>}
     </View>
@@ -274,7 +287,7 @@ function MobileGroupComposer({ view, group, colors, locale, transport, running, 
       insertMention(base, { start: base.length, end: base.length }, member.name.trim(), id);
     }
   }));
-  return <View style={[styles.composer, { backgroundColor: colors.background }]}>
+  return <View style={[styles.composer, { backgroundColor: colors.canvas ?? colors.background }]}>
     {division && <View style={styles.divisionTagRow}><View style={[styles.divisionTag, { backgroundColor: colors.brandBackground }]}><Text style={[styles.caption, { color: colors.ink }]}>{m.divisionTag}</Text><GroupIconAction label={m.removeDivision} name="close" colors={colors} disabled={disabled} onPress={() => { setDivision(false); input.current?.focus(); }} /></View></View>}
     {files.length > 0 && <ScrollView horizontal keyboardShouldPersistTaps="handled"><View style={styles.choices}>{files.map(file => <View key={file.attachmentId} style={styles.choices}>
       {file.kind === "image" && transport && <MobileGroupAction label={file.fileName} colors={colors} disabled={disabled} onPress={() => void view.action(async signal => { const session = await transport.prepareImage(group, file, signal); setImage({ session, attachment: file, transport }); }, false)} />}
@@ -337,7 +350,7 @@ function MobilePartnerGroupSettings({ view, group, partners, colors, locale, onB
 const styles = StyleSheet.create({
   screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth }, title: { fontSize: 18, lineHeight: 26, fontWeight: "600" }, grow: { flex: 1, minWidth: 0 }, content: { padding: 16, gap: 12 },
   action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, justifyContent: "center" }, actionText: { fontSize: 15, lineHeight: 20 }, compactAction: { minHeight: 44, paddingVertical: 8, borderRadius: mobileRadius.control, alignItems: "center" }, iconAction: { width: 44, height: 44, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" }, disabled: { opacity: .45 }, choices: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
-  input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, minHeight: 44, padding: 12, fontSize: 16 }, composerInput: { maxHeight: 180 }, directoryRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, minHeight: 44, padding: 12, fontSize: 16 }, composerInput: { maxHeight: 180 }, directoryRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, directoryRowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
   avatars: { width: 60, height: 56, flexDirection: "row", flexWrap: "wrap" }, avatar: { width: 30, height: 28 }, unread: { width: 8, height: 8, borderRadius: mobileRadius.pip },
   field: { gap: 8 }, notice: { padding: 12, gap: 8 }, center: { flex: 1, justifyContent: "center", alignItems: "center", gap: 12 },
   chatTitle: { fontSize: 16, lineHeight: 22, fontWeight: "500" }, caption: { fontSize: 12, lineHeight: 18 }, body: { fontSize: 17, lineHeight: 26 },

@@ -775,4 +775,86 @@ describe("durable ordinary mobile task inputs", () => {
     expect(read).toHaveBeenCalledOnce(); expect(confirm).toHaveBeenCalledOnce();
     expect(f.network.submit.mock.calls.map(call => call[1])).toEqual(["first-unknown", "second-confirmed"]);
   });
+
+  it("settles an aged-out accepted outbox entry once it leaves queueItems behind a truncated tail timeline window", async () => {
+    const f = await fixture(), first = f.makeClient();
+    await first.client.start();
+    const operationId = "aged-out-accepted";
+    await first.client.send(plainTextMobileComposerDraft("Sent before long stream"), { operationId });
+    f.publishHistory(false);
+    f.online();
+    await first.client.refresh();
+    expect(first.client.taskOutboxItems()[0]).toMatchObject({
+      state: "accepted",
+      operationId,
+      queueReceipt: { queueItemId: `queue-${operationId}`, runId: `run-${operationId}`, acceptedSequence: "10" }
+    });
+    first.client.dispose();
+
+    const tailInput = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Later turn" } }] });
+    f.detail.queueItems = [];
+    f.detail.scope = create(SnapshotScopeSchema, {
+      kind: { case: "session", value: { sessionId: "session", recentTimelineItems: 3 } }
+    });
+    f.detail.timeline = [
+      acceptedHistory("later-1", tailInput, 200),
+      acceptedHistory("later-2", tailInput, 201),
+      acceptedHistory("later-3", tailInput, 202)
+    ];
+    f.detail.resumeCursor = create(EventCursorSchema, { opaqueToken: "event-202", generation: serviceEpoch, sequence: 202n });
+
+    const reopened = f.makeClient();
+    await reopened.client.start();
+    expect(reopened.client.taskOutboxItems()).toEqual([]);
+    expect(projectMobilePendingOutboxRows(timelineRows(reopened.client.state.detail!.timeline), reopened.client.taskOutboxItems(), true))
+      .toHaveLength(3);
+    const store = new MobileTaskOutboxStore(f.plain);
+    await store.load();
+    expect(store.records).toEqual([]);
+    expect(f.network.getOperation).not.toHaveBeenCalled();
+  });
+
+  it("self-heals a legacy accepted outbox record without a persisted sequence via getOperation once aged out of queueItems", async () => {
+    const f = await fixture();
+    const operationId = "legacy-accepted";
+    const store = new MobileTaskOutboxStore(f.plain);
+    await store.add({
+      id: operationId,
+      operationId,
+      owner: profileFromCredential(credential),
+      sessionId: "session",
+      backendId: "backend",
+      targetId: "target",
+      runtimeGeneration: nativeGeneration.toString(),
+      createdAt: 1_000,
+      deliveryMode: QueueDeliveryMode.PROMPT,
+      permissionMode: PermissionMode.ASK,
+      planMode: false,
+      input: plainTextMobileComposerDraft("Legacy accepted send"),
+      storageIds: [],
+      state: "accepted",
+      attempted: true,
+      queueReceipt: { queueItemId: `queue-${operationId}`, runId: `run-${operationId}` }
+    });
+    const tailInput = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Newer turn" } }] });
+    f.detail.queueItems = [];
+    f.detail.scope = create(SnapshotScopeSchema, {
+      kind: { case: "session", value: { sessionId: "session", recentTimelineItems: 2 } }
+    });
+    f.detail.timeline = [
+      acceptedHistory("later-a", tailInput, 150),
+      acceptedHistory("later-b", tailInput, 151)
+    ];
+    f.detail.resumeCursor = create(EventCursorSchema, { opaqueToken: "event-151", generation: serviceEpoch, sequence: 151n });
+    f.network.getOperation.mockResolvedValueOnce(receipt(operationId, OperationState.SUCCEEDED, tailInput));
+    f.online();
+
+    const { client } = f.makeClient();
+    await client.start();
+    expect(f.network.getOperation).toHaveBeenCalledWith(credential, operationId, expect.any(AbortSignal));
+    expect(client.taskOutboxItems()).toEqual([]);
+    const reloaded = new MobileTaskOutboxStore(f.plain);
+    await reloaded.load();
+    expect(reloaded.records).toEqual([]);
+  });
 });

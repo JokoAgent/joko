@@ -238,6 +238,7 @@ export async function sendShortcutPartnerMessage(input: {
   readonly partnerId?: string;
   readonly message: string;
   readonly attachments: readonly ShortcutStagedAttachment[];
+  readonly signal?: AbortSignal;
 }): Promise<{
   readonly ok: boolean;
   readonly sessionId?: string;
@@ -245,7 +246,12 @@ export async function sendShortcutPartnerMessage(input: {
   readonly errorCode?: string;
   readonly errorMessage?: string;
 }> {
-  const signal = AbortSignal.timeout(8_000);
+  if (input.signal?.aborted) {
+    return { ok: false, errorCode: "cancelled" };
+  }
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(8_000)])
+    : AbortSignal.timeout(8_000);
   const directory = input.client.partnerDirectoryTransport?.();
   let chosen: { readonly partnerId: string; readonly displayName: string; readonly sessionId: string } | undefined;
   if (directory) {
@@ -292,7 +298,13 @@ export async function sendShortcutPartnerMessage(input: {
   if (!ownerSession) {
     return { ok: false, errorCode: "partner_unavailable" };
   }
+  if (input.signal?.aborted) {
+    return { ok: false, errorCode: "cancelled" };
+  }
   await input.client.select(chosen.sessionId);
+  if (input.signal?.aborted) {
+    return { ok: false, errorCode: "cancelled" };
+  }
   const loadedSession = input.client.state.detail?.sessions.find(session => session.sessionId === chosen.sessionId);
   if (input.client.state.selectedId !== chosen.sessionId || !loadedSession) {
     return { ok: false, errorCode: "partner_unavailable", errorMessage: "Partner task could not be opened." };
@@ -305,6 +317,9 @@ export async function sendShortcutPartnerMessage(input: {
     newId: input.newId,
     attachments: input.attachments,
   });
+  if (input.signal?.aborted) {
+    return { ok: false, errorCode: "cancelled" };
+  }
   const base = emptyMobileComposerDraft();
   const draft: MobileComposerDraft = {
     ...base,
@@ -322,12 +337,31 @@ export async function sendShortcutPartnerMessage(input: {
   };
 }
 
+export interface ShortcutBackgroundExecutionOptions {
+  readonly signal?: AbortSignal;
+  readonly isRequestPending?: () => boolean;
+}
+
+class ShortcutRequestCancelledError extends Error {
+  constructor() {
+    super("Shortcut request was cancelled.");
+  }
+}
+
 export async function executeShortcutBackgroundRequest(
   request: ShortcutBackgroundRequest,
   runtime: ShortcutBackgroundRuntime,
+  options?: ShortcutBackgroundExecutionOptions,
 ): Promise<ShortcutBackgroundResult> {
+  const assertActive = () => {
+    if (options?.signal?.aborted || (options?.isRequestPending && !options.isRequestPending())) {
+      throw new ShortcutRequestCancelledError();
+    }
+  };
   try {
+    assertActive();
     const unlocked = await runtime.isProtectedDataAvailable();
+    assertActive();
     if (!unlocked) {
       return { ok: false, errorCode: "device_locked" };
     }
@@ -350,6 +384,7 @@ export async function executeShortcutBackgroundRequest(
           return { ok: false, errorCode: "empty_input" };
         }
         const connected = await ensureConnectedProfile(runtime.snapshot, runtime.connectProfile, request.profileId);
+        assertActive();
         if (!connected.ok) {
           return {
             ok: false,
@@ -366,6 +401,7 @@ export async function executeShortcutBackgroundRequest(
         const stagedAttachments = attachments.length > 0 && runtime.stageAttachments
           ? await runtime.stageAttachments(attachments, targetId)
           : [];
+        assertActive();
         const draft: MobileComposerDraft = {
           ...base,
           text: prompt,
@@ -398,6 +434,7 @@ export async function executeShortcutBackgroundRequest(
           return { ok: false, errorCode: "partner_unavailable" };
         }
         const connected = await ensureConnectedProfile(runtime.snapshot, runtime.connectProfile, request.profileId);
+        assertActive();
         if (!connected.ok) {
           return {
             ok: false,
@@ -429,6 +466,7 @@ export async function executeShortcutBackgroundRequest(
       }
 
       case "get_task_status": {
+        assertActive();
         const state = runtime.snapshot();
         const summary = summarizeShortcutTasks(state);
         const activeNode = state.saved.find(item => item.profileId === state.activeProfileId);
@@ -444,16 +482,29 @@ export async function executeShortcutBackgroundRequest(
       }
 
       case "get_quota_summary": {
+        const connected = await ensureConnectedProfile(runtime.snapshot, runtime.connectProfile, request.profileId);
+        assertActive();
+        if (!connected.ok) {
+          return {
+            ok: false,
+            errorCode: connected.errorCode,
+            ...(connected.nodeName ? { nodeName: connected.nodeName } : {}),
+          };
+        }
         const source = runtime.readQuotaSource?.();
         const state = runtime.snapshot();
         const owner = homeSurfaceOwner(state);
         if (!source || !owner) {
-          return { ok: false, errorCode: "node_offline" };
+          return { ok: false, errorCode: "node_offline", nodeName: connected.nodeName };
         }
         const locale = runtime.locale() === "zh-CN" ? "zh-CN" : "en";
-        const projection = await readHomeSurfaceUsage(source, owner, locale, AbortSignal.timeout(10_000));
-        const activeNode = state.saved.find(item => item.profileId === state.activeProfileId);
-        const nodeName = activeNode?.displayName || activeNode?.profileId || "Joko";
+        const signal = options?.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(10_000)])
+          : AbortSignal.timeout(10_000);
+        const projection = await readHomeSurfaceUsage(source, owner, locale, signal);
+        assertActive();
+        const activeNode = state.saved.find(item => item.profileId === connected.profileId);
+        const nodeName = activeNode?.displayName || connected.nodeName || "Joko";
         const parts = projection.quotas.slice(0, 4).map(row => `${row.title} ${row.remaining}%`);
         const totalTokens = projection.usage ? Number(projection.usage.totalTokens) : undefined;
         const todayTokens = totalTokens !== undefined && Number.isFinite(totalTokens)
@@ -470,6 +521,7 @@ export async function executeShortcutBackgroundRequest(
           : (locale === "zh-CN" ? "暂无额度数据。" : "No quota data available yet.");
         return {
           ok: true,
+          profileId: connected.profileId,
           nodeName,
           summary,
           ...(lowestRemainingPercent !== undefined ? { lowestRemainingPercent } : {}),
@@ -480,6 +532,9 @@ export async function executeShortcutBackgroundRequest(
         return { ok: false, errorCode: "failed", errorMessage: "Unsupported shortcut request." };
     }
   } catch (error) {
+    if (error instanceof ShortcutRequestCancelledError || options?.signal?.aborted) {
+      return { ok: false, errorCode: "cancelled" };
+    }
     return {
       ok: false,
       errorCode: "failed",

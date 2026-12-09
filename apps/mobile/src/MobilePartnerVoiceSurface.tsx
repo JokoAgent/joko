@@ -15,7 +15,11 @@ import { mobileSpeakerMessage } from "./speaker-filter/messages";
 import { mobileWatchVoice } from "./watch-voice/native";
 import { MobilePartnerWatch } from "./watch-voice/watch-partner-bridge";
 
-const Context = createContext<{ open(id: string): void; active: boolean } | undefined>(undefined);
+export interface MobilePartnerVoiceContextValue {
+  open(id: string, options?: { readonly autoStart?: boolean }): Promise<void>;
+  readonly active: boolean;
+}
+const Context = createContext<MobilePartnerVoiceContextValue | undefined>(undefined);
 export const useMobilePartnerVoice = () => useContext(Context);
 const openAiVoices = ["marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"] as const;
 
@@ -83,8 +87,33 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
     };
   }, [client, connected, enabled, scope, voice]);
 
-  const open = async (id: string) => {
-    if (!enabled || AppState.currentState !== "active") return;
+  const open = async (id: string, options?: { readonly autoStart?: boolean }) => {
+    if (!enabled) return;
+    if (AppState.currentState !== "active") {
+      if (!options?.autoStart) return;
+      request.current?.abort();
+      const waiting = new AbortController();
+      request.current = waiting;
+      const foregrounded = await new Promise<boolean>(resolve => {
+        if (AppState.currentState === "active") {
+          resolve(true);
+          return;
+        }
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          sub.remove();
+          waiting.signal.removeEventListener("abort", onAbort);
+          resolve(ok);
+        };
+        const onAbort = () => finish(false);
+        const timer = setTimeout(() => finish(AppState.currentState === "active"), 3_000);
+        const sub = AppState.addEventListener("change", next => {
+          if (next === "active") finish(true);
+        });
+        waiting.signal.addEventListener("abort", onAbort, { once: true });
+      });
+      if (!foregrounded || waiting.signal.aborted) return;
+    }
     const transport = client.partnerVoiceTransport(connected);
     if (!transport) return;
     setVisible(true); setError("");
@@ -96,6 +125,10 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
       loading.signal.throwIfAborted(); transport.assertCurrent();
       if (!partner) throw new Error(labels.error);
       await voice.prepare(transport, partner);
+      loading.signal.throwIfAborted(); transport.assertCurrent();
+      if (options?.autoStart && !voice.active && voice.state.phase === "ready") {
+        await voice.start(false);
+      }
     } catch (failure) { if (!loading.signal.aborted) setError(failure instanceof Error ? failure.message : labels.error); }
     finally { if (request.current === loading) setWorking(false); }
   };
@@ -115,7 +148,7 @@ export function MobilePartnerVoiceSurface({ client, colors, locale, enabled, chi
     && model.modelId === state.selection.modelId);
   const protocol = state.selection?.protocol;
   const voices = protocol === "glm-realtime" ? GLM_REALTIME_VOICES : protocol === "openai-realtime" ? openAiVoices : [];
-  return <Context.Provider value={{ open: id => { void open(id); }, active: voice.active }}>
+  return <Context.Provider value={{ open: (id, options) => open(id, options), active: voice.active }}>
     {children}
     {enabled && voice.active && !visible && <Pressable accessibilityRole="button" onPress={() => setVisible(true)}
       style={[styles.banner, { backgroundColor: colors.surface, borderColor: colors.accent, paddingBottom: 8 + bottom, minHeight: 44 + bottom }]}>

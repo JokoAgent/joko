@@ -1,14 +1,16 @@
 import { create } from "@bufbuild/protobuf";
-import { ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
+import { ScheduleSchema, ScheduleState, SessionDerivationKind, SessionDerivationOriginSchema, SessionSchema, SessionSnoozeSchema, SessionState, SnapshotSchema, TargetState, WorkspaceKind } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import {
+  DEFAULT_MOBILE_HOME_DISPLAY,
   FULL_SWIPE_RATIO,
   WIDE_SESSION_NAV_MIN_WIDTH,
   buildMobileHomeSections,
   buildMobileHomeNavigationLayout,
   buildWideSessionNavLayout,
   createSwipeRowRegistry,
+  previewMobileHomeProject,
   resolveSwipeRelease,
   shouldClaimHorizontalSwipe,
   shouldCloseDrawer
@@ -52,6 +54,43 @@ describe("mobile Home presentation", () => {
     ]);
     expect(working.find(section => section.key === "archived")?.items[0]?.workerRunning).toBeUndefined();
     expect(buildMobileHomeSections(options).find(section => section.key === "working")?.items ?? []).toEqual([]);
+
+    const prioritized = buildMobileHomeSections({
+      snapshot,
+      statusFilter: "active",
+      query: "",
+      labels,
+      display: { ...DEFAULT_MOBILE_HOME_DISPLAY, sortBy: "priority" },
+      activeCollaborationLeadSessionIds: new Set(["same-a"])
+    });
+    const projectIds = prioritized.find(section => section.key === "project:project")?.items.map(item => item.session.sessionId);
+    expect(projectIds?.[0]).toBe("same-a");
+    const extraIdle = Array.from({ length: 6 }, (_, index) => ({
+      session: create(SessionSchema, {
+        sessionId: `idle-${index}`,
+        backendId: "backend",
+        targetId: "project",
+        state: SessionState.IDLE,
+        lastActivityAt: { seconds: 1n }
+      }),
+      navigationName: "Joko source",
+      groupKind: "project" as const,
+      groupKey: "project:project",
+      groupTitle: "Joko source"
+    }));
+    const workerLead = {
+      ...extraIdle[0]!,
+      session: create(SessionSchema, {
+        sessionId: "worker-lead",
+        backendId: "backend",
+        targetId: "project",
+        state: SessionState.IDLE,
+        lastActivityAt: { seconds: 1n }
+      }),
+      workerRunning: true as const
+    };
+    const preview = previewMobileHomeProject([...extraIdle, workerLead], new Set(), 1_000_000_000);
+    expect(preview.some(item => item.session.sessionId === "worker-lead")).toBe(true);
   });
 
   it("places snoozes before activity and keeps a subscribed task working after its result has been read", () => {

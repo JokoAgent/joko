@@ -90,7 +90,20 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><View style={styles.header}><Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{name} · {m.glance}</Text>{action(m.close, onClose)}</View>
         <ScrollView contentContainerStyle={styles.content}>
           <Text accessibilityRole="header" style={{ color: colors.muted }}>{m.computers}</Text>
-          {home?.home ? <View><Text style={{ color: colors.ink }}>{home.home.deviceName}</Text><Text style={{ color: colors.muted }}>{m.here} · {home.home.available ? m.online : m.offline}</Text></View> : <Text style={{ color: colors.muted }}>{homeApi ? m.loading : m.here}</Text>}
+          {home?.home ? <View style={styles.section}>
+            <View><Text style={{ color: colors.ink }}>{home.home.deviceName}</Text><Text style={{ color: colors.muted }}>{m.here} · {home.home.available ? m.online : m.offline}</Text></View>
+            {(home.targets ?? []).filter(target => {
+              const loc = target.destination?.location;
+              if (!loc?.case) return false;
+              if (home.home!.serviceNode && loc.case === "serviceNode") return false;
+              if (!home.home!.serviceNode && loc.case === "peer" && loc.value.targetDeviceId === home.home!.deviceId) return false;
+              return true;
+            }).map((target) => {
+              const loc = target.destination!.location;
+              const key = loc.case === "peer" ? `peer:${loc.value.targetDeviceId}` : "serviceNode";
+              return <View key={key}><Text style={{ color: colors.ink }}>{target.deviceName}</Text><Text style={{ color: colors.muted }}>{target.available ? m.online : m.offline}</Text></View>;
+            })}
+          </View> : <Text style={{ color: colors.muted }}>{homeApi ? m.loading : m.here}</Text>}
           {homeFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.computersFailed}</Text>}{homeFailed && action(m.refresh, () => setRefresh(value => value + 1))}
           {home?.home?.available && action(partnerHomeMessages(locale).change, () => afterClose(() => current.current.onHomeSettings()))}
           {failed && <View><Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.failed}</Text>{action(m.refresh, () => setRefresh(value => value + 1))}</View>}
@@ -108,7 +121,10 @@ export function MobilePartnerGlanceSheet({ api, homeApi, partnerId, name, visibl
             {linkFailed && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.openFailed}</Text>}</View>}
           {(files.length > 0 || outputFailed) && <View style={styles.section}><Text accessibilityRole="header" style={{ color: colors.muted }}>{m.outputs}</Text>
             {outputFailed && action(`${m.failed} ${m.refresh}`, () => setRefresh(value => value + 1))}
-            {files.slice(0, all ? 30 : 3).map(({ output, file }) => <View key={`${output.sourceId}:${file.path}`}>{action(`${file.path.split('/').at(-1)} · ${output.title}`, () => void openOutput(output, file.path))}</View>)}
+            {files.slice(0, all ? 30 : 3).map(({ output, file }) => {
+              const fileName = file.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? file.path;
+              return <View key={`${output.sourceId}:${file.path}`}>{action(`${fileName} · ${output.title}`, () => void openOutput(output, file.path))}</View>;
+            })}
             {files.length > 3 && action(`${all ? m.less : m.more} (${files.length})`, () => setAll(value => !value))}</View>}
         </ScrollView>
       </SafeAreaView>

@@ -39,22 +39,25 @@ export function MobileVoiceDictionaryReadOnlyScreen(props: {
     style={[styles.button, { backgroundColor: colors.surface, borderColor: colors.border }, disabled && styles.disabled]}>
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
-  const note = (text: string, failed = false) => <Text accessibilityRole={failed ? "alert" : "text"}
-    style={[styles.note, { color: failed ? colors.negative : colors.muted }]}>{text}</Text>;
-  return <FlatList contentContainerStyle={[styles.screen, { backgroundColor: colors.background }]}
+  const readingBlock = colors.canvas
+    ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 6 }
+    : undefined;
+  const note = (text: string, failed = false, onCard = false) => <Text accessibilityRole={failed ? "alert" : "text"}
+    style={[styles.note, !onCard && readingBlock, { color: failed ? colors.negative : colors.muted }]}>{text}</Text>;
+  return <FlatList contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}
     data={entries} keyExtractor={(entry) => entry.key}
     ListHeaderComponent={<>
       {action(t("common.backTo", { label: props.backLabel ?? t("settings.title") }), props.onBack)}
-      <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{t("settings.voiceReadonly.title")}</Text>
+      <Text accessibilityRole="header" style={[styles.title, readingBlock, { color: colors.ink }]}>{t("settings.voiceReadonly.title")}</Text>
       {note(t("settings.voiceReadonly.description"))}
       {!props.foreground && note(t("settings.voiceReadonly.foreground"))}
       {state.hosts.length === 0 && note(t("settings.voiceReadonly.noNodes"))}
       {state.hosts.map((host) => <View key={mobileReadOnlyDictionaryScope(host.profile)}
         style={[styles.host, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <Text style={{ color: colors.ink }}>{host.profile.displayName}</Text>
-        {note(t(`settings.voiceReadonly.${host.status}`), host.status === "error")}
+        {note(t(`settings.voiceReadonly.${host.status}`), host.status === "error", true)}
         {host.cacheError && <>
-          {note(t("settings.voiceReadonly.cacheError"), true)}
+          {note(t("settings.voiceReadonly.cacheError"), true, true)}
           {action(t("settings.voiceReadonly.rebuild", { node: host.profile.displayName }), () => {
             const occurrence = lease.current;
             const scope = mobileReadOnlyDictionaryScope(host.profile);
@@ -82,8 +85,8 @@ export function MobileVoiceDictionaryReadOnlyScreen(props: {
     ListEmptyComponent={note(t("settings.voiceReadonly.empty"))}
     renderItem={({ item }) => <View style={[styles.entry, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.term, { color: colors.ink }]}>{item.text}</Text>
-      {note(t("settings.voice.frequency", { count: item.frequency }))}
-      {item.aliases.length > 0 && note(`${t("settings.voice.aliases")}: ${item.aliases.join(" · ")}`)}
+      {note(t("settings.voice.frequency", { count: item.frequency }), false, true)}
+      {item.aliases.length > 0 && note(`${t("settings.voice.aliases")}: ${item.aliases.join(" · ")}`, false, true)}
     </View>} />;
 }
 

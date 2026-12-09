@@ -205,8 +205,8 @@ export function previewMobileHomeProject(
   items: readonly MobileHomeSessionItem[], pendingInteractions: ReadonlySet<string>, now: number
 ): readonly MobileHomeSessionItem[] {
   if (items.length <= MOBILE_HOME_PROJECT_PREVIEW_LIMIT) return items;
-  return items.filter(({ session }, index) => index < MOBILE_HOME_PROJECT_PREVIEW_LIMIT
-    || sessionActivityMillis(session) >= now - 86_400_000 || homeTaskPriority(session) < 3
+  return items.filter(({ session, workerRunning }, index) => index < MOBILE_HOME_PROJECT_PREVIEW_LIMIT
+    || sessionActivityMillis(session) >= now - 86_400_000 || homeTaskPriority(session, workerRunning) < 3
     || pendingInteractions.has(session.sessionId));
 }
 
@@ -230,15 +230,15 @@ function sortHomeItems(items: readonly MobileHomeSessionItem[], sortBy: MobileHo
   return [...items].sort((left, right) => {
     const byRecency = compareHomeItems(right, left);
     const comparison = sortBy === "created" ? compareTimestamps(right.session.createdAt, left.session.createdAt)
-      : sortBy === "priority" ? homeTaskPriority(left.session) - homeTaskPriority(right.session) || byRecency : byRecency;
+      : sortBy === "priority" ? homeTaskPriority(left.session, left.workerRunning) - homeTaskPriority(right.session, right.workerRunning) || byRecency : byRecency;
     return comparison || left.session.sessionId.localeCompare(right.session.sessionId);
   });
 }
 
-function homeTaskPriority(session: Session): number {
+function homeTaskPriority(session: Session, workerRunning = false): number {
   if (session.state === SessionState.WAITING || session.attention?.unread
     && (session.attention.kind === SessionAttentionKind.AWAITING || session.attention.kind === SessionAttentionKind.ERROR)) return 0;
-  if (session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING) return 2;
+  if (workerRunning || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING) return 2;
   if (session.attention?.unread) return 1;
   return 3;
 }

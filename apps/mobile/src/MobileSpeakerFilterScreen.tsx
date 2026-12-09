@@ -136,18 +136,21 @@ export function MobileSpeakerFilterScreen({ owner, colors, locale, foreground, o
   };
 
   const disabled = busy !== undefined || recording || !foreground;
+  const readingBlock = colors.canvas
+    ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 6 }
+    : undefined;
   const button = (label: string, onPress: () => void, unavailable = disabled, selected?: boolean) =>
     <Pressable key={label} accessibilityRole="button" accessibilityState={{ disabled: unavailable, selected }}
-      disabled={unavailable} onPress={onPress} style={{ padding: 11, borderWidth: 1, borderRadius: mobileRadius.control,
-        borderColor: selected ? colors.accent : colors.border, opacity: unavailable ? 0.55 : 1 }}>
+      disabled={unavailable} onPress={onPress} style={{ minHeight: 44, justifyContent: "center", padding: 11, borderWidth: 1, borderRadius: mobileRadius.control,
+        backgroundColor: colors.surface, borderColor: selected ? colors.accent : colors.border, opacity: unavailable ? 0.55 : 1 }}>
       <Text style={{ color: colors.ink }}>{label}</Text>
     </Pressable>;
-  return <ScrollView contentContainerStyle={{ padding: 18, gap: 14, backgroundColor: colors.background, flexGrow: 1 }}>
+  return <ScrollView contentContainerStyle={{ padding: 18, gap: 14, backgroundColor: colors.canvas ?? colors.background, flexGrow: 1 }}>
     <View style={{ alignItems: "flex-start" }}>{button(locale === "zh-CN" ? "‹ 设置" : "‹ Settings", onBack, false)}</View>
-    <Text accessibilityRole="header" style={{ fontSize: 24, fontWeight: "700", color: colors.ink }}>{t("title")}</Text>
-    <Text style={{ color: colors.muted }}>{t("description")}</Text>
-    {!supported && <Text accessibilityRole="alert" style={{ color: colors.muted }}>{t("unsupported")}</Text>}
-    {error !== "" && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
+    <Text accessibilityRole="header" style={{ fontSize: 24, fontWeight: "700", color: colors.ink, ...readingBlock }}>{t("title")}</Text>
+    <Text style={{ color: colors.muted, ...readingBlock }}>{t("description")}</Text>
+    {!supported && <Text accessibilityRole="alert" style={{ color: colors.muted, ...readingBlock }}>{t("unsupported")}</Text>}
+    {error !== "" && <Text accessibilityRole="alert" style={{ color: colors.negative, ...readingBlock }}>{error}</Text>}
     {supported && !models && busy !== "download" && button(t("download", SPEAKER_DOWNLOAD_MB), () => run("download", async signal => {
       setDownloaded(0);
       await downloadMobileSpeakerModels(signal, bytes => { if (!signal.aborted) setDownloaded(bytes); });
@@ -155,20 +158,20 @@ export function MobileSpeakerFilterScreen({ owner, colors, locale, foreground, o
     }))}
     {busy === "download" && <>
       <Text accessibilityRole="progressbar" accessibilityLabel={t("downloading")}
-        accessibilityValue={{ min: 0, max: SPEAKER_DOWNLOAD_BYTES, now: downloaded }} style={{ color: colors.ink }}>
+        accessibilityValue={{ min: 0, max: SPEAKER_DOWNLOAD_BYTES, now: downloaded }} style={{ color: colors.ink, ...readingBlock }}>
         {t("downloading")} {downloadProgress(downloaded, locale)}
       </Text>
       {button(t("cancelDownload"), () => active.current?.abort(), false)}
     </>}
     {settings?.enrolled && <>
-      <Text style={{ color: colors.muted }}>{t("enrolled")}</Text>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+      <Text style={{ color: colors.muted, ...readingBlock }}>{t("enrolled")}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: mobileRadius.panel, padding: 12 }}>
         <Text style={{ color: colors.ink }}>{t("enabled")}</Text>
         <Switch accessibilityLabel={t("enabled")} value={settings.enabled} disabled={disabled || replacing || !settings.enabled && (!models || !supported)}
           trackColor={{ false: colors.border, true: colors.accent }} thumbColor={colors.surface}
           onValueChange={enabled => changeSettings({ enabled })} />
       </View>
-      <Text style={{ color: colors.muted }}>{t("strength")}</Text>
+      <Text style={{ color: colors.muted, ...readingBlock }}>{t("strength")}</Text>
         <View style={{ gap: 8, flexDirection: "row", flexWrap: "wrap" }}>
           {button(t("useDefault", t(DEFAULT_SPEAKER_GATE_STRICTNESS)), () => changeSettings({ strictness: null }), disabled || replacing, settings.strictnessOverride === undefined)}
           {SPEAKER_GATE_STRICTNESS_VALUES.map(strictness => button(t(strictness), () => changeSettings({ strictness }),
@@ -178,7 +181,7 @@ export function MobileSpeakerFilterScreen({ owner, colors, locale, foreground, o
       {!replacing && button(t("remove"), confirmRemoval)}
     </>}
     {settings !== undefined && (!settings.enrolled || replacing) && supported && models && <>
-      <Text style={{ color: colors.muted }}>{t("instruction")}</Text>
+      <Text style={{ color: colors.muted, ...readingBlock }}>{t("instruction")}</Text>
       {recording ? button(t("finish"), finish, false) : clipCount < SPEAKER_ENROLLMENT_CLIP_COUNT
         ? button(t("record", clipCount + 1), record) : button(t("enroll"), enroll)}
       {(replacing || recording || clipCount > 0) && button(t(replacing ? "cancelReplacement" : "discard"), discard, !foreground)}

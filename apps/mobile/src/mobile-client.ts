@@ -1926,7 +1926,7 @@ export class MobileClient {
         check(retiring);
         if (this.#credential && (this.#credential.authKey !== credential.authKey
           || this.#partnerPrivateAuthorityKey(this.#state, true) !== ownerKey)) throw new CredentialIdentityError();
-      }, carConnected);
+      }, carConnected, node.displayName);
     } catch (error) {
       loading();
       if (error instanceof MobileCredentialStorageError && error.failure === "unavailable") {
@@ -1938,10 +1938,18 @@ export class MobileClient {
   }
 
   #partnerVoicePort(credential: PairedCredential, ownerKey: string, snapshot: () => MobileState["owner"],
-    check: (retiring: boolean) => void, carConnected: () => boolean): MobilePartnerVoiceTransport | undefined {
+    check: (retiring: boolean) => void, carConnected: () => boolean, explicitHostName?: string): MobilePartnerVoiceTransport | undefined {
     const control = this.network.controlPartnerVoice, list = this.network.listPartnerCatalog;
     if (!control || !list) return undefined;
     const assertCurrent = () => check(false);
+    const resolveHostName = () => {
+      const candidate = explicitHostName
+        ?? (this.#state.node?.serverId === credential.serverId ? this.#state.node.displayName : undefined)
+        ?? this.#profiles.find(item => item.profileId === credential.profileId)?.displayName
+        ?? credential.displayName;
+      const trimmed = candidate?.trim();
+      return trimmed ? trimmed : undefined;
+    };
     const invoke = async <T>(effect: () => Promise<T>, signal?: AbortSignal, retiring = false): Promise<T> => {
       try { return await effect(); }
       catch (error) {
@@ -1951,7 +1959,7 @@ export class MobileClient {
         throw error;
       }
     };
-    return { ownerKey, profileId: credential.profileId, newId: () => this.newId(), assertCurrent, assertPaired: () => check(true),
+    return { ownerKey, profileId: credential.profileId, get hostName() { return resolveHostName(); }, newId: () => this.newId(), assertCurrent, assertPaired: () => check(true),
       waitForForeground: async signal => {
         signal.throwIfAborted(); check(true);
         if (this.#foreground) return;
@@ -1973,12 +1981,20 @@ export class MobileClient {
         assertCurrent();
         const catalog = await invoke(() => list.call(this.network, credential, signal), signal);
         assertCurrent();
+        const hostName = resolveHostName();
         return catalog.partners.flatMap(partner => {
           if (partner.lifecycle !== "active" || partner.initializationState !== "ready" || !partner.canonicalSessionId || partner.pauseCleanupPending) return [];
           const session = snapshot()?.sessions.find(row => row.sessionId === partner.canonicalSessionId);
           const generation = session?.nativeBinding?.runtimeGeneration;
           if (!session || !generation || session.archived) return [];
-          return [{ id: partner.partnerId, name: partner.displayName, sessionId: partner.canonicalSessionId, generation }];
+          return [{
+            id: partner.partnerId,
+            name: partner.displayName,
+            sessionId: partner.canonicalSessionId,
+            generation,
+            ...(hostName ? { hostName } : {}),
+            hostOnline: true,
+          }];
         });
       },
       control: async (target, request, signal) => {
@@ -12048,9 +12064,14 @@ export class MobileClient {
     if (detail?.sessions.some(item => item.sessionId === record.sessionId && !mobileTaskOutboxSessionMatches(record, item))
       || detail?.timeline.some(event => mobileTaskOutboxHistoryDeleted(record, event))
       || live.some(event => mobileTaskOutboxHistoryDeleted(record, event))) return false;
+    const hasHistory = detail?.timeline.some(event => mobileTaskOutboxHistoryMatches(record, event)) === true
+      || live.some(event => mobileTaskOutboxHistoryMatches(record, event));
     const item = uniqueValue(detail?.queueItems ?? [], queue => mobileTaskOutboxQueueMatches(record, queue));
     if (item?.state === QueueItemState.ACCEPTED) return false;
-    return !item || !retiredTaskOutboxQueue(record, item) || detail?.timeline.some(event => mobileTaskOutboxHistoryMatches(record, event)) === true;
+    if (!hasHistory && detail?.scope?.kind.case === "session" && detail.scope.kind.value.sessionId === record.sessionId
+      && !activeTaskOutboxQueueItem(item)
+      && (item?.state === QueueItemState.COMPLETED || taskOutboxAgedOutOfTimeline(record, detail))) return false;
+    return !item || !retiredTaskOutboxQueue(record, item) || hasHistory;
   }
 
   async retryTaskOutbox(id: string): Promise<void> {
@@ -12252,16 +12273,26 @@ export class MobileClient {
         const taskDetail = detail?.scope?.kind.case === "session" && detail.scope.kind.value.sessionId === record.sessionId
           && detail.server?.serverId === profile.serverId && detail.generation === owner.generation
           && detail.sessions.length === 1 && mobileTaskOutboxSessionMatches(record, detail.sessions[0]!) ? detail : undefined;
-        const history = taskDetail?.timeline.find(event => mobileTaskOutboxHistoryMatches(record, event));
+        const history = taskDetail?.timeline.find(event => mobileTaskOutboxHistoryMatches(record, event))
+          ?? live.find(event => mobileTaskOutboxHistoryMatches(record, event));
         const item = uniqueValue((taskDetail ?? owner).queueItems, queue => mobileTaskOutboxQueueMatches(record, queue));
+        const durableReady = taskDetail !== undefined && (durableDetail !== undefined || !this.offlineCache);
+        const agedOut = durableReady && !history && !activeTaskOutboxQueueItem(item)
+          && await this.#confirmAgedOutAcceptedTaskOutbox(record, taskDetail, item, current);
+        if (!current()) return;
         if (taskDetail?.timeline.some(event => mobileTaskOutboxHistoryDeleted(record, event))
           || live.some(event => mobileTaskOutboxHistoryDeleted(record, event))
           || taskDetail && durableDetail?.timeline.some(event => mobileTaskOutboxHistoryMatches(record, event))
-          || !history && item && retiredTaskOutboxQueue(record, item)) {
+          || !history && item && retiredTaskOutboxQueue(record, item)
+          || agedOut) {
           await this.#settleAcceptedTaskOutbox(record);
-        } else if (history && history.eventId !== receipt.historyEventId) {
-          await store.update(record, { queueReceipt: { ...receipt, historyEventId: history.eventId } });
-          changed = true;
+        } else if (history) {
+          const historySeq = taskOutboxEventSequence(history, taskDetail?.generation)?.toString();
+          if (history.eventId !== receipt.historyEventId || (historySeq !== undefined && historySeq !== receipt.historySequence)) {
+            await store.update(record, { queueReceipt: { ...receipt, historyEventId: history.eventId,
+              ...(historySeq === undefined ? {} : { historySequence: historySeq }) } });
+            changed = true;
+          }
         }
       } catch (error) {
         if (current() && store.records.some(item => item.id === record.id)) {
@@ -12269,6 +12300,68 @@ export class MobileClient {
         }
       } finally { if (changed) this.#publishTaskOutbox(); }
     }
+  }
+
+  async #confirmAgedOutAcceptedTaskOutbox(
+    record: MobileTaskOutboxRecord,
+    taskDetail: Snapshot,
+    item: QueueItem | undefined,
+    current: () => boolean
+  ): Promise<boolean> {
+    if (item !== undefined) {
+      return item.state === QueueItemState.COMPLETED
+        || ((item.state === QueueItemState.CANCELLED || item.state === QueueItemState.FAILED) && isTruncatedSessionTimeline(taskDetail));
+    }
+    if (taskOutboxAgedOutOfTimeline(record, taskDetail)) return true;
+    const receipt = record.queueReceipt;
+    const run = receipt ? uniqueValue(taskDetail.runs, candidate => candidate.runId === receipt.runId && candidate.sessionId === record.sessionId) : undefined;
+    if (run && ![RunState.UNSPECIFIED, RunState.ACCEPTED, RunState.QUEUED, RunState.DISPATCHING,
+      RunState.DISPATCH_UNKNOWN, RunState.RUNNING, RunState.WAITING, RunState.RETRYING].includes(run.state)) {
+      return true;
+    }
+    const snapshotOp = uniqueValue(taskDetail.operations, candidate => candidate.operationId === record.operationId);
+    if (snapshotOp && isTerminal(snapshotOp.state)) return true;
+    const credential = this.#credential;
+    const signal = this.#abort?.signal;
+    if (!credential || signal?.aborted || !mobileTaskOutboxOwnerMatches(record.owner, credential)) return false;
+    if (receipt?.historyEventId && typeof this.network.readAround === "function") {
+      try {
+        const around = await this.network.readAround(credential, record.sessionId, receipt.historyEventId, signal);
+        if (!current()) return false;
+        if (around.some(event => mobileTaskOutboxHistoryMatches(record, event) || mobileTaskOutboxHistoryDeleted(record, event))) {
+          return true;
+        }
+      } catch {
+        if (!current()) return false;
+      }
+    }
+    if (isTruncatedSessionTimeline(taskDetail) && typeof this.network.readHistory === "function") {
+      let before = taskDetail.timeline[0]?.cursor;
+      for (let pageIndex = 0; pageIndex < 2 && before?.opaqueToken && before.sequence > 0n; pageIndex += 1) {
+        try {
+          const page = await this.network.readHistory(credential, record.sessionId, before, signal);
+          if (!current()) return false;
+          if (page.events.some(event => mobileTaskOutboxHistoryMatches(record, event) || mobileTaskOutboxHistoryDeleted(record, event))) {
+            return true;
+          }
+          before = page.before;
+        } catch {
+          if (!current()) return false;
+          break;
+        }
+      }
+    }
+    if (typeof this.network.getOperation === "function") {
+      try {
+        const operation = await this.network.getOperation(credential, record.operationId, signal);
+        if (!current()) return false;
+        if (operation !== undefined && isTerminal(operation.state)) return true;
+        if (operation === undefined && isTruncatedSessionTimeline(taskDetail)) return true;
+      } catch {
+        if (!current()) return false;
+      }
+    }
+    return false;
   }
 
   #drainTaskOutbox(epoch: number): Promise<void> {
@@ -12307,6 +12400,7 @@ export class MobileClient {
             record = await this.#finishTaskOutboxHandoff(record);
           }
           let operation: Operation | undefined;
+          let preparedSequence: bigint | undefined;
           if (record.state === "confirming") {
             operation = await this.network.getOperation(credential, record.operationId, signal);
             assert();
@@ -12322,9 +12416,12 @@ export class MobileClient {
             }
             // An uncertain earlier request can still arrive. A retry must keep
             // its exact mutation, including Blob identities and preconditions.
-            const input = record.attempted ? record.input : await this.#prepareTaskOutbox(record, credential, signal, assert, async (input, uploadAttachmentId) => {
-              assert(); record = await store.update(record, { input, uploadAttachmentId }); this.#publishTaskOutbox(); assert();
-            });
+            const prepared = record.attempted ? { input: record.input, acceptedSequence: undefined }
+              : await this.#prepareTaskOutbox(record, credential, signal, assert, async (input, uploadAttachmentId) => {
+                assert(); record = await store.update(record, { input, uploadAttachmentId }); this.#publishTaskOutbox(); assert();
+              });
+            const input = prepared.input;
+            preparedSequence = prepared.acceptedSequence;
             assert();
             const cardEdits = pendingExtensionCardFormDelivery(extensionCardFormDeliveryScope(credential, record.sessionId));
             if (cardEdits && !await cardEdits) throw new Error("The card edits could not be saved. Retry the card edit before sending.");
@@ -12371,8 +12468,18 @@ export class MobileClient {
             record = await store.update(record, { state: "settled" });
             await this.#cleanupTaskOutbox(record);
           } else {
+            const stateCursor = this.#state.detail?.scope?.kind.case === "session"
+              && this.#state.detail.scope.kind.value.sessionId === record.sessionId
+              ? this.#state.detail.resumeCursor?.sequence
+              : this.#state.owner?.resumeCursor?.sequence;
+            const acceptedSequence = preparedSequence && preparedSequence > 0n
+              ? preparedSequence.toString()
+              : stateCursor && stateCursor > 0n
+                ? stateCursor.toString()
+                : undefined;
             record = await store.update(record, { state: "accepted", queueReceipt: {
-              queueItemId: queued.queueItemId, runId: queued.runId, inputKey: taskOutboxQueueInputKey(queued)
+              queueItemId: queued.queueItemId, runId: queued.runId, inputKey: taskOutboxQueueInputKey(queued),
+              ...(acceptedSequence === undefined ? {} : { acceptedSequence })
             } });
           }
         } catch (error) {
@@ -12397,7 +12504,7 @@ export class MobileClient {
     signal: AbortSignal,
     assertCurrent: () => void,
     uploaded: (input: MobileComposerDraft, attachmentId: string | undefined) => Promise<void>
-  ): Promise<MobileComposerDraft> {
+  ): Promise<{ readonly input: MobileComposerDraft; readonly acceptedSequence: bigint | undefined }> {
     const read = async () => {
       assertCurrent();
       const observed = await this.network.readOwner(credential, this.deviceNameSource(), signal);
@@ -12496,7 +12603,10 @@ export class MobileClient {
     }
     if (pathAtoms.length) assertMobileWorkspacePathPasteResolutions(after.paths!, input, resolutions);
     if (catalog) assertMobileCatalogMentionDraftCatalog(after.catalog, catalog, input);
-    return input;
+    const detailCursor = final.detail.resumeCursor?.sequence;
+    const ownerCursor = final.owner.resumeCursor?.sequence;
+    const acceptedSequence = detailCursor && detailCursor > 0n ? detailCursor : ownerCursor && ownerCursor > 0n ? ownerCursor : undefined;
+    return { input, acceptedSequence };
   }
 
   async #uploadTaskAttachments(
@@ -19853,6 +19963,40 @@ function timelineGalleryPagesForSelection(
 function timelineGalleryGroupKey(events: readonly Event[], pages: readonly MobileImageGalleryPage[]): string {
   const sources = new Set(pages.flatMap(page => "eventId" in page.source ? [page.source.eventId] : []));
   return mobileTimelineGalleryWindowKey(events.filter(event => sources.has(event.eventId)));
+}
+
+function taskOutboxEventSequence(event: Event | undefined, serviceGeneration?: bigint): bigint | undefined {
+  if (!event) return undefined;
+  if (event.cursor && event.cursor.sequence > 0n
+    && (serviceGeneration === undefined || serviceGeneration === 0n || event.cursor.generation === serviceGeneration)) {
+    return event.cursor.sequence;
+  }
+  if (event.identity && event.identity.sequence > 0n) return event.identity.sequence;
+  return undefined;
+}
+
+function isTruncatedSessionTimeline(detail: Snapshot | undefined): boolean {
+  return detail?.scope?.kind.case === "session"
+    && detail.scope.kind.value.recentTimelineItems > 0
+    && detail.timeline.length >= detail.scope.kind.value.recentTimelineItems;
+}
+
+function activeTaskOutboxQueueItem(item: QueueItem | undefined): boolean {
+  return item !== undefined && [
+    QueueItemState.ACCEPTED,
+    QueueItemState.DISPATCHING,
+    QueueItemState.BACKEND_ACCEPTED,
+    QueueItemState.DISPATCH_UNKNOWN
+  ].includes(item.state);
+}
+
+function taskOutboxAgedOutOfTimeline(record: MobileTaskOutboxRecord, detail: Snapshot): boolean {
+  if (!isTruncatedSessionTimeline(detail)) return false;
+  const receipt = record.queueReceipt;
+  const rawSequence = receipt?.historySequence ?? receipt?.acceptedSequence;
+  if (!rawSequence) return false;
+  const earliest = taskOutboxEventSequence(detail.timeline[0], detail.generation);
+  return earliest !== undefined && BigInt(rawSequence) < earliest;
 }
 
 function retiredTaskOutboxQueue(record: MobileTaskOutboxRecord, item: QueueItem): boolean {

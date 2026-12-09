@@ -391,6 +391,7 @@ import type { MobileFilesPreferences } from "./mobile-files-presentation";
 import { MobileSettingsScreen } from "./MobileSettingsScreen";
 import { MobileAndroidUpdateSheet } from "./MobileAndroidUpdateSheet";
 import { MobileTaskSharingScreen, mobileTaskSharingCopy, MobileSharedTaskEntries } from "./MobileTaskSharingScreen";
+import { MobileTaskPullRequestStrip } from "./MobileTaskPullRequestStrip";
 import { parseTaskShareInvitation } from "@joko/contracts";
 import { parseDeviceLink, type DeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationReview';
@@ -1734,7 +1735,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     : inboxDisposition(session, () => archiveMobileSession(client, session.sessionId, locale, () => foreground && mountedRef.current && AppState.currentState === "active")));
   };
   const completeInboxTask = (item: MobileHomeSessionItem, keepActive: boolean): void => {
-    if (mobileHomeSourceKey(client.state) !== homeScopeKey || client.state.owner?.generation !== state.owner?.generation) return;
+    if (item.workerRunning || mobileHomeSourceKey(client.state) !== homeScopeKey || client.state.owner?.generation !== state.owner?.generation) return;
     const session = item.session, generation = session.nativeBinding?.runtimeGeneration;
     if (offlineInboxAvailable) runMutation(() => client.queueOfflineInbox(session.sessionId, generation, "complete"), true);
     else if (keepActive) runMutation(() => inboxDisposition(session, () => client.completeRetainedInboxTask(session.sessionId, generation, inboxCompletionTime(session, item.unreadRunAt))));
@@ -1998,7 +1999,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               }} style={styles.sessionRowBody}>
               <View style={styles.fill}><View style={styles.statusTitle}>
                 {attention !== undefined && <View accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
-                <Text style={[styles.label, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
+                <Text style={[styles.label, styles.homeTaskTitle, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
                   || mobileMessage(locale, "home.untitledTask")}</Text>
                 <MobileTaskTagDots tags={item.session.taskTags} locale={locale} dark={colors.dark} />
                 {workerSource && <Text style={[styles.badge, { color: colors.muted }]} numberOfLines={1}>{workerSource}</Text>}
@@ -2013,7 +2014,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               <View key={row.operationId}><Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "taskInbox.pending")}</Text>
                 {!row.sent && <Action colors={colors} compact label={mobileMessage(locale, "common.cancel")}
                   onPress={() => runMutation(() => client.cancelOfflineInbox(row.operationId), true)} />}</View>)}
-            {section.kind === "taskInbox" && section.key !== "working" && !item.session.archived && item.session.inboxSnoozeAllowed && <Action
+            {section.kind === "taskInbox" && section.key !== "working" && !item.workerRunning && !item.session.archived && item.session.inboxSnoozeAllowed && <Action
               colors={colors} compact label={mobileMessage(locale, "taskInbox.done")}
               disabled={state.status !== "connected" && !offlineInboxAvailable || keepActive && !item.session.attention?.unread && item.unreadRunAt === undefined
                 || item.session.state === SessionState.RUNNING || item.session.state === SessionState.RECOVERING}
@@ -2151,12 +2152,15 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   const { key, title } = section;
   const registerHeading = useCallback((view: View | null) => register(key, view), [key, register]);
   const drop = marker?.drop?.key === key ? marker.drop : undefined;
+  const collapsedRunning = !expanded && section.items.some(item => item.workerRunning === true
+    || item.session.state === SessionState.RUNNING || item.session.state === SessionState.RECOVERING);
   return <View ref={reorderable ? registerHeading : undefined} collapsable={false} testID={`home-project-heading:${key}`}
     style={[styles.homeProjectHeading, colors.canvas && { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8 }, { borderTopColor: drop?.after === false ? colors.accent : "transparent",
       borderBottomColor: drop?.after === true ? colors.accent : "transparent", opacity: marker?.sourceKey === key ? 0.65 : 1 }]}>
     <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ expanded }} disabled={marker !== undefined}
       onPress={onToggle} style={[styles.homeProjectHeader, styles.fill]}>
-      <Text style={[styles.listSectionTitle, styles.fill, { color: colors.muted }]}>{title}</Text>
+      <Text style={[styles.listSectionTitle, styles.fill, { color: colors.muted }]} numberOfLines={1}>{title}</Text>
+      {collapsedRunning && <View accessible={false} testID={`home-project-running:${key}`} style={[styles.statusDot, { backgroundColor: colors.accent, marginRight: 8 }]} />}
       <View accessible={false} style={[styles.homeProjectChevron, { borderColor: colors.muted,
         transform: [{ rotate: expanded ? "45deg" : "-45deg" }] }]} />
     </Pressable>
@@ -4501,6 +4505,30 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           if (taskMetadataOccurrence.current === occurrence) mutateTaskMetadata(key, () => client.deleteSession(sessionId));
         } }
       ], { cancelable: true, onDismiss: () => { if (taskMetadataOccurrence.current === occurrence) taskMetadataOccurrence.current++; } });
+  };
+  const confirmCancelTaskOutbox = (outboxId: string): void => {
+    const profileId = client.state.activeProfileId, sessionId = client.state.selectedId;
+    if (!profileId || !sessionId) return;
+    if (!client.taskOutboxItems().some(candidate => candidate.id === outboxId)) return;
+    Alert.alert(mobileMessage(locale, "task.outboxRemoveTitle"), mobileMessage(locale, "task.outboxRemoveBody"), [
+      { text: mobileMessage(locale, "common.cancel"), style: "cancel" },
+      { text: mobileMessage(locale, "common.remove"), style: "destructive", onPress: () => {
+        if (client.state.activeProfileId !== profileId || client.state.selectedId !== sessionId) return;
+        const latest = client.taskOutboxItems().find(candidate => candidate.id === outboxId);
+        if (!latest || latest.state === "accepted" || latest.state === "restoring") return;
+        void client.cancelTaskOutbox(latest.id).catch(error => setLocalError(errorText(error)));
+      } }
+    ]);
+  };
+  const confirmDismissOptimisticUserRow = (targetSessionId: string, operationId: string): void => {
+    const profileId = client.state.activeProfileId;
+    Alert.alert(mobileMessage(locale, "task.outboxRemoveTitle"), mobileMessage(locale, "task.outboxRemoveBody"), [
+      { text: mobileMessage(locale, "common.cancel"), style: "cancel" },
+      { text: mobileMessage(locale, "common.remove"), style: "destructive", onPress: () => {
+        if (client.state.activeProfileId !== profileId || client.state.selectedId !== targetSessionId) return;
+        setOptimisticUserRows(rows => retireMobileOptimisticUserRow(rows, targetSessionId, operationId));
+      } }
+    ]);
   };
   useEffect(() => {
     taskMetadataOccurrence.current++; setRenameTask(undefined);
@@ -7444,12 +7472,12 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
             {(record.state === "queued" || record.state === "failed") && <Action label={mobileMessage(locale, "common.edit")} colors={colors} compact disabled={state.busy || voice.busy || attachmentBusy || queueEdit !== undefined}
               onPress={() => void client.editTaskOutbox(record.id).catch(error => setLocalError(errorText(error)))} />}
             {record.state !== "restoring" && <Action label={mobileMessage(locale, "common.remove")} colors={colors} compact disabled={state.busy || voice.busy || attachmentBusy}
-              onPress={() => void client.cancelTaskOutbox(record.id).catch(error => setLocalError(errorText(error)))} />}
+              onPress={() => confirmCancelTaskOutbox(record.id)} />}
           </>}
         </View> : item.pendingSend.phase === "unknown" ? <Action label={mobileMessage(locale, "receipt.check")} colors={colors} compact disabled={state.status !== "connected" || state.busy}
           onPress={() => void client.reconcile().catch(error => setLocalError(errorText(error)))} /> : item.pendingSend.phase === "failed" ? <View style={styles.queueActions}>
           <Action label={mobileMessage(locale, "common.edit")} colors={colors} compact onPress={() => composerInputRef.current?.focus()} />
-          <Action label={mobileMessage(locale, "common.close")} colors={colors} compact onPress={() => setOptimisticUserRows(rows => retireMobileOptimisticUserRow(rows, state.selectedId!, item.operationId!))} />
+          <Action label={mobileMessage(locale, "common.close")} colors={colors} compact onPress={() => confirmDismissOptimisticUserRow(state.selectedId!, item.operationId!)} />
         </View> : undefined}
       </MobilePendingSendBubble>;
     }
@@ -8013,7 +8041,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
                 onPress={() => void client.editTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
               {item.state !== "restoring" && (!item.attempted || item.failureKind === "rejected") && <Action label={mobileMessage(locale, "common.remove")} colors={colors} compact
                 disabled={state.busy || voice.busy || attachmentBusy}
-                onPress={() => void client.cancelTaskOutbox(item.id).catch((error) => setLocalError(errorText(error)))} />}
+                onPress={() => confirmCancelTaskOutbox(item.id)} />}
             </>}
           </View>
         </View>)}
@@ -8120,6 +8148,8 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           partner={partnerRead.partner} locale={locale} colors={colors} />
       </View>}
     {state.taskSource?.kind !== "joined" && <MobileTaskActivityBanner sessionId={state.selectedId} />}
+    {!conversationShare.active && interactions.length === 0 && <MobileTaskPullRequestStrip pullRequests={session?.codeHostPullRequests}
+      colors={colors} locale={locale} onOpenError={failure => setLocalError(errorText(failure))} />}
     {conversationShare.active ? <MobileConversationShareBar count={conversationShare.selectedIds.length}
       allSelected={conversationShare.allSelected} busy={conversationShare.busy} locale={locale} colors={colors}
       screenshotTriggered={conversationShare.screenshotTriggered}
@@ -8944,13 +8974,15 @@ export function FilesScreen({ colors, state, locale, onBack, onAdded, initialSou
           <Text style={[styles.section, { color: colors.muted }]}>{mobileMessage(locale,
             mode === "name" ? "files.nameScope" : "files.contentScope", { workspace: files.workspace?.displayName || mobileMessage(locale, "files.workspaceRoot") })}</Text>
           {currentSearch && files.searchStatus === "ready" && files.searchResults.length === 0
-            && <Text style={[styles.description, { color: colors.muted }]}>{mobileMessage(locale, "files.noMatches")}</Text>}
+            && <Text style={[styles.description, { color: colors.muted }]}>{mode === "name" && files.searchTruncated
+              ? mobileMessage(locale, "files.noMatchesPartialIndex", { count: files.fileIndex.length })
+              : mobileMessage(locale, "files.noMatches")}</Text>}
           {currentSearch && files.searchResults.map((result, index) => <FileSearchResultRow key={fileSearchResultKey(result, index)}
             result={result} colors={colors} locale={locale} disabled={!connected || filesBusy} onPress={() => openResult(result)}
             shareDisabled={!shareableFileSearchResult(result)}
             onShare={() => shareFile({ kind: "search-result", result })}
             onAdd={() => addToComposer({ kind: "search-result", result })} />)}
-          {currentSearch && files.searchStatus === "ready" && <Text style={[styles.caption, { color: colors.muted }]}>
+          {currentSearch && files.searchStatus === "ready" && !(mode === "name" && files.searchTruncated && files.searchResults.length === 0) && <Text style={[styles.caption, { color: colors.muted }]}>
             {mode === "content"
               ? mobileMessage(locale, files.searchTotalFiles === 1 ? "files.resultAcrossOne" : "files.resultAcrossMany", {
                 results: files.searchResults.length,
@@ -9833,6 +9865,7 @@ const styles = StyleSheet.create({
   modeTabText: { fontSize: 14, fontWeight: "700" },
   sectionHeader: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
   statusTitle: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  homeTaskTitle: { flex: 1, minWidth: 0 },
   taskUnreadDot: { width: 7, height: 7, borderRadius: mobileRadius.pip },
   badge: { borderRadius: 0, overflow: "hidden", paddingHorizontal: 9, paddingVertical: 4, fontSize: 11, fontWeight: "700" },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 6 },

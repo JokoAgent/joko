@@ -18,6 +18,8 @@ import type { MobileComposerImageEditorSession } from "./mobile-composer-image-e
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobilePartnerDirectoryProfile, MobilePartnerDirectoryTransport } from "./mobile-partner-directory";
 import { useMobilePartnerNetworkFailures } from "./use-mobile-partner-network-failures";
+import { mobileMessage } from "./mobile-messages";
+import { federatedPartnerNetworkPinId, orderMobilePinnedGroups, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
 import { mobileRadius } from "./mobile-surface-style";
 type MobileNetworkDraft = { text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
@@ -29,7 +31,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const keyboard = useMobileKeyboardState();
   const { bottom } = useSafeAreaInsets();
   const m = contract.partnerNetworkMessages(locale), [rooms, setRooms] = useState<contract.PartnerNetworkRoom[]>(), [selected, setSelected] = useState<contract.PartnerNetworkRoom>();
-  const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
+  const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
   const [name, setName] = useState(""), [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
   const [quoteId, setQuoteId] = useState("");
@@ -61,6 +63,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
   const [, refreshReactions] = useState(0), [reactionPicker, setReactionPicker] = useState("");
   const recentScope = api?.ownerKey.replace(/:\d+$/u, "");
+  const pins = useMobileGroupPins(storage, recentScope);
   const recents = useMemo(() => recentScope ? new contract.PartnerReactionRecents(storage, recentScope, () => refreshReactions(value => value + 1)) : undefined, [storage, recentScope]);
   const [fullPicker, setFullPicker] = useState(false);
   useEffect(() => { setFullPicker(false); if (reactionPicker) void recents?.load(); }, [reactionPicker, recents]);
@@ -68,7 +71,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     [api?.ownerKey, room?.id, room?.joinId, room?.selfId, recents]);
   const reactionOwner = useRef({ api, foreground, canSend }); reactionOwner.current = { api, foreground, canSend };
   useEffect(() => reactions.reconcile(messages), [messages, reactions]);
-  const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, () => { setMessages([]); setSnapshot(undefined); setError(m.denied); });
+  const failures = useMobilePartnerNetworkFailures(api, target, messages, foreground, () => { setDenied(true); setMessages([]); setSnapshot(undefined); setError(m.denied); });
   const mentionMembers = room?.members.filter(actor => actor.state === "joined" && actor.id !== room.selfId).map(actor => ({ actorId: actor.id, name: contract.partnerNetworkActorName(actor, room), displayName: actor.name, nickname: actor.nickname })) ?? [];
   const mentionInput = { members: mentionMembers, allLabels: [m.everyone, "all", "everyone", "所有人"], allPartnerLabels: [m.allPartners, "All companions", "所有伙伴"], tracked: trackedMentions.current };
   const mentionQuery = caret === undefined ? null : contract.findNetworkMentionQuery(draft, caret, mentionMembers);
@@ -122,7 +125,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false);
     lastRead.current = 0n;
     following.current = true;
-    setBusy(false); setError(undefined); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
+    setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
     setCaret(undefined); setForcedSelection(undefined); setMemberQuery("");
     setReactionPicker("");
     setSnapshot(undefined); setMessages([]); setSelected(next);
@@ -132,7 +135,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     const flight = { signal };
     activeRead.current = flight;
     try {
-      if (!selected) { const response = await current.listPartnerNetwork({}, { signal }); if (!signal.aborted && activeRead.current === flight) { setRooms(response.rooms); setError(undefined); } return; }
+      if (!selected) { const response = await current.listPartnerNetwork({}, { signal }); if (!signal.aborted && activeRead.current === flight) { setRooms(response.rooms); setError(undefined); setDenied(false); } return; }
       const key = { roomId: selected.id, joinId: selected.joinId }, before = older ? messages.find(message => message.threadRootId === thread)?.sequence : undefined;
       const response = await current.getPartnerNetwork({ ...key, threadRootId: thread, ...(before ? { beforeSequence: before } : {}) }, { signal });
       if (signal.aborted || activeRead.current !== flight || !response.snapshot?.room) return;
@@ -146,9 +149,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       ]);
       setSnapshot(create(contract.PartnerNetworkSnapshotSchema, { ...response.snapshot, plans, hasMore: prior.at(-1)?.snapshot?.hasMore ?? response.snapshot.hasMore }));
       setMessages(previous => [...new Map([...older ? previous : [], ...rows].map(row => [row.id, row])).values()].sort((a, b) => a.sequence < b.sequence ? -1 : 1));
-      setError(undefined); await journal?.displayed(new Set(rows.map(row => row.id)), key);
+      setError(undefined); setDenied(false); await journal?.displayed(new Set(rows.map(row => row.id)), key);
       if (!signal.aborted && !roomSignal.aborted && activeRead.current === flight) setRetained(journal?.list() ?? []);
-    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(failure(reason)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setMessages([]); setSnapshot(undefined); } } }
+    } catch (reason) { if (!signal.aborted && activeRead.current === flight) { setError(failure(reason)); if (reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code)) { setDenied(true); setMessages([]); setSnapshot(undefined); } } }
     finally { if (activeRead.current === flight) activeRead.current = undefined; }
   };
   useEffect(() => { let active = true; setJournalReady(false); void journal?.initialize().then(entries => { if (active) { setRetained(entries); setJournalReady(true); } }).catch(() => { if (active) setError(m.unavailable); });
@@ -157,14 +160,32 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   useEffect(() => { if (!members || !foreground || !directory) return; const scope = new AbortController();
     void directory.list(scope.signal).then(result => { if (!scope.signal.aborted) setOwned(result.partners); }).catch(() => { if (!scope.signal.aborted) setOwned([]); });
     return () => scope.abort(); }, [members, foreground, directory?.ownerKey]);
-  useEffect(() => { if (!foreground || !api) return; const scope = new AbortController();
+  const selectedPollingStopped = !!selected && (
+    denied
+    || room?.state === "dissolved"
+    || room?.state === "archived"
+    || (room?.state !== undefined && room.state !== "active")
+    || (self?.state !== undefined && self.state !== "joined")
+  );
+  useEffect(() => {
+    if (!foreground || !api) return;
+    const scope = new AbortController();
     const refresh = () => { if (!activeRead.current || activeRead.current.signal.aborted) void load(false, scope.signal); };
-    refresh(); const timer = setInterval(refresh, selected ? 2_000 : 5_000);
-    return () => { scope.abort(); clearInterval(timer); }; }, [api?.ownerKey, roomSignal, foreground]);
+    if (!selectedPollingStopped) {
+      refresh();
+      const timer = setInterval(refresh, selected ? 2_000 : 5_000);
+      return () => { scope.abort(); clearInterval(timer); };
+    }
+    if (!snapshot && !denied) refresh();
+    return () => scope.abort();
+  }, [api?.ownerKey, roomSignal, foreground, Boolean(selected), selectedPollingStopped]);
   const action = async (type: string, actorId = "", value = "") => {
     if (!api || !target || !room || busy || roomSignal.aborted) return; setBusy(true);
     try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}) }, { signal: roomSignal });
       if (!roomSignal.aborted && response.room) {
+        if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
+          void setMobileGroupPinned(storage, recentScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
+        }
         if (["leave", "remove-list", "archive"].includes(type)) selectRoom();
         else { setSelected(response.room); await load(); }
       } }
@@ -270,12 +291,28 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const firstReply = thread ? messages.findIndex(message => message.threadRootId === thread) : -1;
   const unreadIndex = thread && openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread
     && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
+  const visibleRooms = useMemo(() => {
+    const filtered = rooms?.filter(item => !item.removedFromList && (history || item.state === "active"));
+    return filtered ? orderMobilePinnedGroups(filtered, pins, federatedPartnerNetworkPinId) : undefined;
+  }, [rooms, history, pins]);
   return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={styles.header}>{button(m.back, () => { if (thread && room) selectRoom(room); else if (selected) selectRoom(); else onBack(); })}<Text style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, { color: colors.muted }]}>{m.unavailable}</Text>}
-    {!selected ? <><View style={styles.header}>{button(m.showArchived, () => setHistory(value => !value))}</View><FlatList data={rooms?.filter(item => !item.removedFromList && (history || item.state === "active"))} keyExtractor={item => `${item.hostServerId}:${item.id}`} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
-      renderItem={({ item }) => <Pressable accessibilityRole="button" onPress={() => selectRoom(item)} style={[styles.row, { borderColor: colors.border }]}><Text style={[styles.title, { color: colors.ink }]}>{item.name}{item.unread ? ` · ${m.unread}` : ""}</Text><Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></Pressable>} /></>
+    {!selected ? <><View style={styles.header}>{button(m.showArchived, () => setHistory(value => !value))}</View><FlatList data={visibleRooms} keyExtractor={item => `${item.hostServerId}:${item.id}`} ListEmptyComponent={!rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={{ color: colors.muted }}>{m.empty}</Text>}
+      renderItem={({ item }) => {
+        const pinId = federatedPartnerNetworkPinId(item);
+        const pinned = pins.has(pinId);
+        return <View style={[styles.row, styles.roomRow, { borderColor: colors.border }]}>
+          <Pressable accessibilityRole="button" onPress={() => selectRoom(item)} style={styles.roomRowMain}>
+            <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{item.unread ? ` · ${m.unread}` : ""}</Text>
+            <Text style={{ color: colors.muted }}>{item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text>
+          </Pressable>
+          {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
+            void setMobileGroupPinned(storage, recentScope, pinId, !pinned).catch(() => setError(m.unavailable));
+          }, !recentScope)}
+        </View>;
+      }} /></>
       : <>{thread ? snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)
           : !!snapshot?.threads.length && button(m.threadList, () => setThreadList(value => !value))}
         {threadList && !thread && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 220 }}>{snapshot?.threads.map(topic => <View key={topic.rootId}>
@@ -291,7 +328,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
           {item.kind === "member-joined" ? <Text style={{ color: colors.muted }}>{room?.members.find(actor => actor.id === item.eventActorId)?.name ?? item.authorName} {m.joinedEvent}</Text>
             : item.kind === "plan" ? <MobileNetworkPlan plan={snapshot?.plans.find(plan => plan.id === item.planId)} colors={colors} locale={locale} room={room!} busy={busy || !canSend} action={(...args) => { void actPlan(...args); }} />
-            : <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item, locale)} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} />}
+            : <MobileMarkdownMessage text={contract.partnerNetworkMessageBody(item, locale)} colors={colors} locale={locale} ownerKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} messageId={item.id} answerStateKey={JSON.stringify([api?.ownerKey, room?.id, item.id])} />}
           {item.task && <View><Text style={{ color: colors.ink }}>{item.task.title}</Text><Text style={{ color: colors.muted }}>{contract.partnerNetworkTaskStatus(item.task.status, locale)}</Text>{!!item.task.question && <Text style={{ color: colors.muted }}>{item.task.question}</Text>}</View>}
           {item.quoteId && <Text style={{ color: colors.muted }}>{messages.find(message => message.id === item.quoteId && !message.deleted)?.text.slice(0, 240) ?? m.sourceUnavailable}</Text>}
           {item.attachments.map(attachment => <View key={attachment.id}>{button(attachment.name, () => { void media(attachment); }, busy)}</View>)}
@@ -354,4 +391,4 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
     {manager && plan && <View style={styles.actions}>{plan.status === "proposed" && <>{control(m.start, "start")}{control(m.dismiss, "dismiss")}</>}{plan.status === "waiting" && <>{control(plan.steps[plan.currentStep]?.status === "failed" ? m.retry : talk ? n.nextSpeaker : m.next, plan.steps[plan.currentStep]?.status === "failed" ? "retry" : "continue")}{control(talk ? n.endQueue : m.stop, "stop")}</>}</View>}
   </View>;
 }
-const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });
+const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });

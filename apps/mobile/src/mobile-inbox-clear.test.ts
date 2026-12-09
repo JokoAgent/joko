@@ -14,8 +14,8 @@ it("waits for the final successful disposition when the inbox projection arrives
 it("excludes external departures, cancellations, expired actions, reappearing rows and a retired screen", async () => {
   let now = 0;
   const cleared = vi.fn(), tracker = new MobileInboxClear(cleared, () => now);
-  tracker.observe([]); tracker.observe(["external", "manual"]); tracker.observe(["manual"]);
-  await tracker.act("manual", async () => true); tracker.observe([]);
+  tracker.observe([]); tracker.observe(["external"]); tracker.observe([]);
+  tracker.observe(["external", "manual"]); await tracker.act("manual", async () => true); tracker.observe([]);
   tracker.observe(["cancelled"]); await tracker.act("cancelled", async () => false); tracker.observe([]);
   tracker.observe(["old"]); await tracker.act("old", async () => true); now += 30_001; tracker.observe([]);
   tracker.observe(["back", "other"]); await tracker.act("back", async () => true); tracker.observe(["other"]);
@@ -23,4 +23,16 @@ it("excludes external departures, cancellations, expired actions, reappearing ro
   tracker.observe(["retired"]); const retired = tracker.act("retired", async () => true);
   tracker.observe([]); tracker.reset(); await retired;
   expect(cleared).not.toHaveBeenCalled();
+});
+
+it("prunes an earlier external departure while other pending items remain so clearing the final item locally still celebrates", async () => {
+  const cleared = vi.fn(), tracker = new MobileInboxClear(cleared);
+  tracker.observe(["external-first", "local-final"]);
+  // "external-first" departs externally while "local-final" still remains in pending
+  tracker.observe(["local-final"]);
+  expect(cleared).not.toHaveBeenCalled();
+  // User locally clears the final remaining item
+  await tracker.act("local-final", async () => true);
+  tracker.observe([]);
+  expect(cleared).toHaveBeenCalledOnce();
 });

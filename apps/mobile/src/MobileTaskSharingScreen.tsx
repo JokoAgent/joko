@@ -180,8 +180,9 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
       if (result.operationId !== operationId) throw new Error("The leave receipt belongs to another action.");
     }));
   }, [leaveJoinId, actionsLoaded, actions.length, catalog, ownerKey]);
+  const readingBlock = colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4 } : undefined;
   const button = (label: string, action: () => void, disabled = busy) => <Pressable accessibilityRole="button" accessibilityState={{ disabled }}
-    disabled={disabled} onPress={action} style={{ minHeight: 44, justifyContent: "center", paddingVertical: 12, paddingHorizontal: 8, opacity: disabled ? 0.5 : 1 }}>
+    disabled={disabled} onPress={action} style={{ minHeight: 44, justifyContent: "center", paddingVertical: 12, paddingHorizontal: 8, opacity: disabled ? 0.5 : 1, ...(colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control } : {}) }}>
     <Text style={{ color: colors.accent }}>{label}</Text></Pressable>;
   const lookup = async (action: Action) => {
     if (!api || currentOwner.current !== ownerKey || !controller.current || busy) return;
@@ -274,22 +275,23 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
       void openJoined(accepted);
     });
   };
-  const inputStyle = { color: colors.ink, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 };
-  return <MobileKeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.background }} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
+  const inputStyle = { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12 };
+  const cardStyle = { backgroundColor: colors.surface, borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 };
+  return <MobileKeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.canvas ?? colors.background }} keyboard={keyboard} consumedBottomInset={bottom} behavior="height">
   <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
-    {button(t.back, onBack, false)}<Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 24 }}>{t.title}</Text>
-    {!api ? <Text style={{ color: colors.muted }}>{t.connect}</Text> : <>
-      <View style={{ flexDirection: "row", flexWrap: "wrap" }}>{button(`${tab === "owned" ? "✓ " : ""}${t.owned}`, () => setTab("owned"), false)}
+    {button(t.back, onBack, false)}<Text accessibilityRole="header" style={[{ color: colors.ink, fontSize: 24 }, readingBlock]}>{t.title}</Text>
+    {!api ? <Text style={[{ color: colors.muted }, readingBlock]}>{t.connect}</Text> : <>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>{button(`${tab === "owned" ? "✓ " : ""}${t.owned}`, () => setTab("owned"), false)}
         {button(`${tab === "joined" ? "✓ " : ""}${t.joined}`, () => setTab("joined"), false)}{button(t.retry, () => void refresh.current())}</View>
       {tab === "owned" ? <>
-        <Text style={{ color: colors.muted }}>{t.choose}</Text>
+        <Text style={[{ color: colors.muted }, readingBlock]}>{t.choose}</Text>
         {(state.owner?.sessions ?? []).filter(session => !session.archived).map(session => <View key={session.sessionId}>
           {button(`${selectedId === session.sessionId ? "✓ " : ""}${session.displayName || session.sessionId}`, () => setSelectedId(session.sessionId))}</View>)}
         {button(t.share, () => confirm(t.share, () => void run("create", async (service, operationId, signal) => {
           const result = await service.create(operationId, selectedId!, signal);
           if (result.operationId !== operationId) throw new Error("The sharing receipt belongs to another action.");
         })), busy || !selectedId)}
-        {(catalog?.owned ?? []).map(share => <View key={share.shareId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 }}>
+        {(catalog?.owned ?? []).map(share => <View key={share.shareId} style={cardStyle}>
           <Text style={{ color: colors.ink }}>{share.title || share.sessionId} · {share.status === "active" ? t.active : t.ended}</Text>
           {button(t.open, () => void client.select(share.sessionId).then(onOpenTask).catch(failure => setError(errorText(failure))))}
           {share.status === "active" && <>
@@ -317,7 +319,7 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
             if (result.failedShareIds.length) setError(`${t.failed}: ${result.failedShareIds.length}`);
           })); }, busy || !(catalog?.owned.some(item => item.status === "active")))}
       </> : <>
-        {(catalog?.joined ?? []).map(joined => <View key={joined.joinId} style={{ borderColor: colors.border, borderWidth: 1, borderRadius: mobileRadius.panel, padding: 12 }}>
+        {(catalog?.joined ?? []).map(joined => <View key={joined.joinId} style={cardStyle}>
           <Text style={{ color: colors.ink }}>{joined.share?.title || joined.share?.sessionId} · {joined.status === "active" ? t.active : joined.status === "disconnected" ? t.reconnect : t.ended}</Text>
           {button(joined.status === "active" ? t.open : t.reconnect, () => void openJoined(joined), busy || !["active", "disconnected"].includes(joined.status))}
           {button(t.leave, () => confirm(t.leave, () => void run("leave", async (service, operationId, signal) => {
@@ -325,22 +327,22 @@ export function MobileTaskSharingScreen({ client, state, colors, locale, foregro
           })), busy || joined.status === "left")}
         </View>)}
       </>}
-      {catalog && !(tab === "owned" ? catalog.owned : catalog.joined).length && <Text style={{ color: colors.muted }}>{t.empty}</Text>}
-      <Text accessibilityRole="header" style={{ color: colors.ink, fontSize: 20 }}>{t.join}</Text>
+      {catalog && !(tab === "owned" ? catalog.owned : catalog.joined).length && <Text style={[{ color: colors.muted }, readingBlock]}>{t.empty}</Text>}
+      <Text accessibilityRole="header" style={[{ color: colors.ink, fontSize: 20 }, readingBlock]}>{t.join}</Text>
       <TextInput accessibilityLabel={t.invitation} value={invitation.value} onChangeText={replaceInvitation}
         maxLength={8192} autoCapitalize="none" autoCorrect={false} style={inputStyle} editable={!busy} />
       {button(t.paste, pasteInvitation)}
       <TextInput accessibilityLabel={t.name} placeholder={t.name} placeholderTextColor={colors.muted} value={displayName} onChangeText={setDisplayName} maxLength={120} style={inputStyle} editable={!busy} />
       {button(t.preview, readInvitationPreview, busy || !invitation.value)}
-      {confirmedPreview && <><Text style={{ color: colors.ink }}>{confirmedPreview.share.title || confirmedPreview.share.sessionId} · {confirmedPreview.share.hostOrigin}</Text>
+      {confirmedPreview && <View style={readingBlock}><Text style={{ color: colors.ink }}>{confirmedPreview.share.title || confirmedPreview.share.sessionId} · {confirmedPreview.share.hostOrigin}</Text>
         <Text style={{ color: colors.muted }}>{t.warning}</Text>
-        {button(t.join, () => joinInvitation(confirmedPreview), busy || !displayName.trim())}</>}
-      {!!actions.length && <Text style={{ color: colors.ink }}>{t.pending}</Text>}
-      {actions.map(action => <View key={action.operationId}><Text selectable style={{ color: colors.muted }}>{action.operationId}</Text>{button(t.check, () => void lookup(action))}</View>)}
+        {button(t.join, () => joinInvitation(confirmedPreview), busy || !displayName.trim())}</View>}
+      {!!actions.length && <Text style={[{ color: colors.ink }, readingBlock]}>{t.pending}</Text>}
+      {actions.map(action => <View key={action.operationId} style={readingBlock}><Text selectable style={{ color: colors.muted }}>{action.operationId}</Text>{button(t.check, () => void lookup(action))}</View>)}
     </>}
-    {busy && <Text style={{ color: colors.muted }}>{t.creating}</Text>}
-    {!!notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{notice}</Text>}
-    {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
+    {busy && <Text style={[{ color: colors.muted }, readingBlock]}>{t.creating}</Text>}
+    {!!notice && <Text accessibilityLiveRegion="polite" style={[{ color: colors.ink }, readingBlock]}>{notice}</Text>}
+    {!!error && <Text accessibilityRole="alert" style={[{ color: colors.negative }, readingBlock]}>{error}</Text>}
   </ScrollView></MobileKeyboardAvoidingView>;
 }
 
@@ -364,7 +366,7 @@ export function MobileSharedTaskEntries({ client, colors, locale, foreground, on
     void read(); return () => { abort.abort(); if (timer) clearTimeout(timer); };
   }, [owner, foreground]);
   if (!joined.length && !error) return null;
-  return <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+  return <View style={{ paddingHorizontal: 16, paddingVertical: 8, ...(colors.canvas ? { backgroundColor: colors.surface } : {}) }}>
     <Text style={{ color: colors.muted }}>{t.joined}</Text>
     {joined.map(item => <Pressable key={item.joinId} accessibilityRole="button" onPress={() => {
       if (currentOwner.current !== owner) return;

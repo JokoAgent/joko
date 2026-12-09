@@ -16,6 +16,11 @@ describe("mobile markdown path anchor and Windows file:// resolution", () => {
 
   it("strips extra leading slashes on Windows file:////C:/... only when host workdir is Windows", () => {
     expect(resolveChatAbsPath("file:////C:/Users/dev/app.ts", "C:\\Users\\dev")).toBe("C:/Users/dev/app.ts");
+    expect(resolveChatAbsPath("file:////C:", "C:\\Users\\dev")).toBe("C:/");
+    expect(resolveChatAbsPath("file://localhost/C:/Users/dev/app.ts", "C:\\Users\\dev")).toBe("C:/Users/dev/app.ts");
+    expect(resolveChatAbsPath("file://localhost/etc/hosts", "/home/dev")).toBe("/etc/hosts");
+    expect(resolveChatAbsPath("/C:/Users/dev/app.ts", "C:\\Users\\dev")).toBe("C:/Users/dev/app.ts");
+    expect(resolveChatAbsPath("/C:", "C:\\Users\\dev")).toBe("C:/");
     expect(resolveChatAbsPath("file://///D:/repo/a.md", "D:\\repo")).toBe("D:/repo/a.md");
     expect(resolveChatAbsPath("file:///C:/Users/dev/app.ts", "/home/dev")).toBe("C:/Users/dev/app.ts");
     expect(resolveChatAbsPath("file:////C:/Users/dev/app.ts", "/home/dev")).toBe("//C:/Users/dev/app.ts");

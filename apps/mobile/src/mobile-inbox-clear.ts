@@ -26,9 +26,19 @@ export class MobileInboxClear {
   #evaluate(): void {
     let waiting = false, invalid = false;
     for (const [id, attempt] of this.#departures) {
-      if (!attempt || this.#actions.get(id) !== attempt || this.now() - attempt.at > 30_000) invalid = true;
-      else if (!attempt.accepted) waiting = true;
-      else if (this.#pending.size) { this.#departures.delete(id); this.#actions.delete(id); }
+      if (!attempt || this.#actions.get(id) !== attempt || this.now() - attempt.at > 30_000) {
+        if (this.#pending.size > 0) {
+          this.#departures.delete(id);
+          if (attempt && this.#actions.get(id) === attempt) this.#actions.delete(id);
+        } else {
+          invalid = true;
+        }
+      } else if (!attempt.accepted) {
+        waiting = true;
+      } else if (this.#pending.size) {
+        this.#departures.delete(id);
+        this.#actions.delete(id);
+      }
     }
     if (this.#pending.size || !this.#departures.size || waiting && !invalid) return;
     this.reset();

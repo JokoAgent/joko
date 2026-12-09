@@ -42,24 +42,31 @@ export function MobileWallpaperBackdrop({
       />
     );
   }
+  const blur = appearance.blur > 0 ? appearance.blur : 0;
   return (
     <View
       pointerEvents="none"
       accessible={false}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
-      style={StyleSheet.absoluteFill}
+      style={[StyleSheet.absoluteFill, styles.clip]}
     >
       <Image
+        testID="wallpaper.image"
         source={{ uri: file.imageUri }}
         resizeMode="cover"
-        blurRadius={appearance.blur > 0 ? appearance.blur : undefined}
+        blurRadius={blur > 0 ? blur : undefined}
         style={StyleSheet.absoluteFill}
       />
       {dynamic && !reduced && file.videoUri && (
-        <Suspense fallback={null}>
-          <Motion key={file.videoUri} uri={file.videoUri} />
-        </Suspense>
+        <View
+          testID="wallpaper.video"
+          style={[StyleSheet.absoluteFill, blur > 0 ? { filter: [{ blur }] } : null]}
+        >
+          <Suspense fallback={null}>
+            <Motion key={file.videoUri} uri={file.videoUri} />
+          </Suspense>
+        </View>
       )}
       <View
         testID="wallpaper.scrim"
@@ -74,3 +81,7 @@ export function MobileWallpaperBackdrop({
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  clip: { overflow: "hidden" },
+});

@@ -1,6 +1,6 @@
 import { projectMobilePartnerAvatar, type MobilePartnerAvatarValue } from "./mobile-partner-avatar";
 import {
-  PartnerInitializationState, PartnerLifecycle, PartnerPrivateMessageDeliveryStatus,
+  PartnerInitializationErrorCode, PartnerInitializationState, PartnerLifecycle, PartnerPrivateMessageDeliveryStatus,
   PartnerPrivateThreadCloseReason, PartnerPrivateThreadStatus, PartnerSessionRole,
   type GetPartnerPrivateThreadResponse, type ListPartnerPrivateThreadsResponse,
   type ListPartnerSessionsResponse, type ListPartnersResponse,
@@ -14,6 +14,7 @@ export interface MobilePartner {
   readonly avatar: MobilePartnerAvatarValue;
   readonly lifecycle: "active" | "paused" | "archived";
   readonly initializationState: "pending" | "ready" | "error";
+  readonly missingModel?: boolean;
   readonly canonicalSessionId?: string;
   readonly profileVersion: number;
 }
@@ -151,6 +152,8 @@ export function projectMobilePartners(response: ListPartnersResponse): readonly 
       if (sessions.has(canonicalSessionId)) throw new Error("The Joko node returned duplicate Partner canonical Sessions.");
       sessions.add(canonicalSessionId);
     }
+    const missingModel = partner.initializationErrorCode === PartnerInitializationErrorCode.MODEL_UNAVAILABLE
+      || (partner.capabilities !== undefined && partner.capabilities.modelChain.length === 0);
     return {
       partnerId,
       revision: BigInt(positiveSafe(partner.revision?.value ?? 0n, "Partner revision")),
@@ -158,6 +161,7 @@ export function projectMobilePartners(response: ListPartnersResponse): readonly 
       avatar: projectMobilePartnerAvatar(partner.avatar),
       lifecycle,
       initializationState,
+      ...(missingModel ? { missingModel: true } : {}),
       ...(canonicalSessionId === undefined ? {} : { canonicalSessionId }),
       profileVersion: positiveSafe(partner.profileVersion, "Partner profile version")
     };

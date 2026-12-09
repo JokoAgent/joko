@@ -200,6 +200,117 @@ describe("offline mobile PDF viewer runtime", () => {
     }
     expect(readCommand).not.toHaveBeenCalled();
   });
+
+  it("scales monotonically relative to fittedScale on a 390pt screen across zoom-out, zoom-in, double-tap, and wide/landscape pinch", async () => {
+    const posted: Record<string, unknown>[] = [];
+    const requestedScales: number[] = [];
+    // Wide 1600pt landscape PDF on a 390pt iPhone screen (available = 390 - 34 = 356px -> fittedScale = 356 / 1600 = 0.2225)
+    const naturalWidth = 1600;
+    const naturalHeight = 900;
+    const pageProxy = {
+      view: [0, 0, naturalWidth, naturalHeight],
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: naturalWidth * scale,
+        height: naturalHeight * scale,
+        scale,
+        userUnit: 1,
+      }),
+      render: vi.fn(({ viewport }: { viewport: { scale: number } }) => {
+        requestedScales.push(viewport.scale);
+        return { promise: Promise.resolve(), cancel: vi.fn() };
+      }),
+      getAnnotations: async () => [],
+      streamTextContent: () => new ReadableStream({ start(c) { c.close(); } }),
+      cleanup: vi.fn(),
+    };
+    Object.assign(window, {
+      ReactNativeWebView: { postMessage: (value: string) => posted.push(JSON.parse(value) as Record<string, unknown>) },
+      pdfjsWorker: {},
+      pdfjsLib: {
+        AnnotationType: { LINK: 2 },
+        PermissionFlag: { COPY: 16 },
+        TextLayer: class { textDivs = []; async render() {} cancel() {} },
+        getDocument: () => ({
+          promise: Promise.resolve({
+            numPages: 1,
+            getPage: async () => pageProxy,
+            getPermissions: async () => [16],
+          }),
+          destroy: async () => undefined,
+        }),
+      },
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      return new DOMRect(0, 0, 356, 200);
+    });
+    const findElement = document.getElementById.bind(document);
+    vi.spyOn(document, "getElementById").mockImplementation(id => {
+      const el = findElement(id);
+      if (id === "pages" && el) {
+        Object.defineProperty(el, "clientWidth", { configurable: true, get: () => 390 });
+        el.scrollTo = vi.fn();
+      }
+      return el;
+    });
+
+    await openViewer(posted);
+    const fittedScale = 356 / naturalWidth; // 0.2225
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(1));
+    expect(requestedScales[0]).toBeCloseTo(fittedScale, 5);
+
+    // Tapping Zoom Out (-) scales DOWN to 0.75 * fittedScale instead of jumping UP to 0.75 raw PDF points!
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "zoom-out" }));
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(2));
+    expect(requestedScales[1]).toBeCloseTo(fittedScale * 0.75, 5);
+    expect(requestedScales[1]!).toBeLessThan(requestedScales[0]!);
+    expect(posted.at(-1)).toMatchObject({ zoomPercent: 75 });
+
+    // Tapping Fit returns to 1.0 * fittedScale (100%), then Zoom In (+) scales UP to 1.25 * fittedScale
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "fit" }));
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(3));
+    expect(requestedScales[2]).toBeCloseTo(fittedScale, 5);
+
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "zoom-in" }));
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(4));
+    expect(requestedScales[3]).toBeCloseTo(fittedScale * 1.25, 5);
+    expect(requestedScales[3]!).toBeGreaterThan(requestedScales[2]!);
+
+    // Return to fit (zoom = 1.0) and test two-finger pinch on wide/landscape PDF:
+    // Moving fingers slightly (spread 100 -> 90, ratio = 0.9) must NOT clamp ratio > 1!
+    dispatch(buildMobilePdfViewerCommand("runtime-1", { command: "fit" }));
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(5));
+    const section = document.getElementById("page-1")!;
+    const touchEvent = (type: string, touches: Array<{ clientX: number; clientY: number }>) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      section.dispatchEvent(ev);
+    };
+
+    touchEvent("touchstart", [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 100 }]);
+    touchEvent("touchmove", [{ clientX: 105, clientY: 100 }, { clientX: 195, clientY: 100 }]); // distance 90 / spread 100 = 0.9
+    expect(section.style.transform).toContain("scale(0.9)");
+    touchEvent("touchend", []);
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(6));
+    expect(requestedScales[5]).toBeCloseTo(fittedScale * 0.9, 5);
+    expect(posted.at(-1)).toMatchObject({ zoomPercent: 90 });
+
+    // Double-tap resets back to fit (1.0 * fittedScale), and a second double-tap zooms to 2.0 * fittedScale (200%)
+    touchEvent("touchstart", [{ clientX: 150, clientY: 100 }]);
+    touchEvent("touchend", []);
+    touchEvent("touchstart", [{ clientX: 152, clientY: 100 }]);
+    touchEvent("touchend", []);
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(7));
+    expect(requestedScales[6]).toBeCloseTo(fittedScale, 5);
+
+    touchEvent("touchstart", [{ clientX: 150, clientY: 100 }]);
+    touchEvent("touchend", []);
+    touchEvent("touchstart", [{ clientX: 151, clientY: 100 }]);
+    touchEvent("touchend", []);
+    await vi.waitFor(() => expect(requestedScales).toHaveLength(8));
+    expect(requestedScales[7]).toBeCloseTo(fittedScale * 2, 5);
+    expect(posted.at(-1)).toMatchObject({ zoomPercent: 200 });
+  });
 });
 
 async function openViewer(posted: readonly Record<string, unknown>[], resumeAt?: MobilePdfReadingPosition): Promise<Uint8Array> {

@@ -4,6 +4,21 @@ import {
   ControlDesktopVoiceConversationResponseSchema,
   DesktopVoiceConversationAction as Action,
 } from "@joko/contracts";
+import type { AudioGate } from "@joko/voice-speaker";
+
+const speakerFilterMock = vi.hoisted(() => ({
+  mobileSpeakerGate: vi.fn<
+    (
+      owner: string,
+      onNotice: (notice: "filtered" | "unavailable") => void,
+      signal: AbortSignal,
+    ) => Promise<AudioGate | undefined>
+  >(async () => undefined),
+}));
+
+vi.mock("../speaker-filter/mobile-speaker-filter", () => ({
+  mobileSpeakerGate: speakerFilterMock.mobileSpeakerGate,
+}));
 import {
   base64ToBytes,
   bytesToBase64,
@@ -20,7 +35,7 @@ import {
 } from "./codec";
 import { parseWatchCommand, sanitizeWatchPropertyList } from "./protocol";
 import type { WatchVoiceNativeBinding, WatchVoiceStatus } from "./native";
-import { MobilePartnerWatch } from "./watch-partner-bridge";
+import { MobilePartnerWatch, WatchRelayPartnerAudio } from "./watch-partner-bridge";
 import {
   MobilePartnerVoice,
   type MobilePartnerVoiceTransport,
@@ -175,9 +190,11 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       ];
       let readCount = 0;
       const uplinkChunks: Uint8Array[] = [];
+      const interruptPositions: Array<{ itemId: string; contentIndex: number; sampleOffset: number } | undefined> = [];
       let currentPort: MobilePartnerVoiceTransport | undefined = {
         ownerKey: "owner-A",
         profileId: "profile-1",
+        hostName: "Studio Mac",
         newId: () => "id-1",
         assertCurrent: () => undefined,
         list: async () => partners,
@@ -206,13 +223,30 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
             uplinkChunks.push(request.microphonePcm);
             return create(ControlDesktopVoiceConversationResponseSchema, { audioSequence: request.audioSequence });
           }
+          if (request.action === Action.INTERRUPT) {
+            interruptPositions.push(
+              request.realtimePlayback
+                ? {
+                    itemId: request.realtimePlayback.itemId,
+                    contentIndex: request.realtimePlayback.contentIndex,
+                    sampleOffset: request.realtimePlayback.sampleOffset,
+                  }
+                : undefined,
+            );
+            return create(ControlDesktopVoiceConversationResponseSchema, {});
+          }
           if (request.action === Action.REALTIME_READ) {
             readCount += 1;
             if (readCount === 1) {
               return create(ControlDesktopVoiceConversationResponseSchema, {
                 audioSequence: request.audioSequence,
                 sampleRate: 24_000,
-                pcm: new Uint8Array(960), // 20ms at 24kHz
+                pcm: new Uint8Array(48_000), // 1000ms at 24kHz
+                realtimePlayback: {
+                  itemId: "assistant-item-1",
+                  contentIndex: 0,
+                  sampleOffset: 0,
+                },
               });
             }
             return await new Promise((_resolve, reject) => {
@@ -240,6 +274,11 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       expect(watchNative.contexts.at(-1)).toMatchObject({
         type: "roster_sync",
         selectedPartnerId: "p-1",
+        hostName: "Studio Mac",
+        partners: [
+          { id: "p-1", name: "Architect", hostName: "Studio Mac", hostOnline: true },
+          { id: "p-2", name: "Reviewer", hostName: "Studio Mac", hostOnline: true },
+        ],
       });
 
       // Cancelled startRequestId must be ignored if start_call arrives after cancel_start
@@ -248,20 +287,24 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       await vi.advanceTimersByTimeAsync(10);
       expect(voice.active).toBe(false);
 
-      // Start Watch-owned call and verify callId + generation sync in call_state
+      // Start Watch-owned call and verify callId + startRequestId + generation sync in call_state
       watchNative.emitCommand({ type: "start_call", startRequestId: "req-live", partnerId: "p-2", audioMode: "watch_audio" });
       await vi.advanceTimersByTimeAsync(20);
       expect(voice.active).toBe(true);
       expect(bridge.connected).toBe(true);
       expect(watchNative.sentAudioFrames.length).toBeGreaterThanOrEqual(1);
+      const firstDownlink = decodeWatchAudioFrame(base64ToBytes(watchNative.sentAudioFrames[0]!)!);
+      expect(firstDownlink?.itemId).toBe("assistant-item-1");
       expect(watchNative.events.filter(e => e.type === "call_state").at(-1)).toMatchObject({
         type: "call_state",
+        callId: "id-1",
+        startRequestId: "req-live",
         generation: 1,
         partnerId: "p-2",
       });
 
-      // Uplink IMA-ADPCM frame from Watch -> decoded & resampled to 24kHz PCM16 -> Partner REALTIME_INPUT
-      const pcm16k = new Uint8Array(3200); // 100ms at 16kHz -> 4800 bytes at 24kHz (>= 2560 flush threshold)
+      // Uplink 16kHz IMA-ADPCM frame from Watch stays at 16,000 Hz (3200 bytes for 100ms, NOT upsampled to 4800 bytes!)
+      const pcm16k = new Uint8Array(3200); // 100ms at 16kHz (>= 2560 flush threshold)
       const uplinkWire = encodeWatchAudioFrame({
         direction: WATCH_AUDIO_DIRECTION_UPLINK,
         codec: WATCH_AUDIO_CODEC_IMA_ADPCM,
@@ -275,7 +318,37 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       });
       watchNative.emitAudio(bytesToBase64(uplinkWire));
       await vi.advanceTimersByTimeAsync(10);
-      expect(uplinkChunks.length).toBeGreaterThanOrEqual(1);
+      expect(uplinkChunks).toHaveLength(1);
+      expect(uplinkChunks[0]?.byteLength).toBe(3200);
+
+      // Commands with missing or wrong callId are rejected
+      watchNative.emitCommand({ type: "toggle_mute" });
+      watchNative.emitCommand({ type: "toggle_mute", callId: "wrong-call" });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(voice.state.muted).toBe(false);
+
+      // Matching callId toggle_mute and interrupt succeed and truncate at playedMs
+      watchNative.emitCommand({ type: "toggle_mute", callId: "id-1" });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(voice.state.muted).toBe(true);
+      watchNative.emitCommand({ type: "toggle_mute", callId: "id-1" });
+      await vi.advanceTimersByTimeAsync(5);
+      expect(voice.state.muted).toBe(false);
+
+      watchNative.emitCommand({
+        type: "interrupt",
+        callId: "id-1",
+        playbackGeneration: 2,
+        position: { itemId: "assistant-item-1", playedMs: 350 },
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(interruptPositions).toEqual([
+        {
+          itemId: "assistant-item-1",
+          contentIndex: 0,
+          sampleOffset: 350 * 24,
+        },
+      ]);
 
       // Watch becomes unreachable -> after grace timer expires, Watch-owned call ends cleanly
       watchNative.emitStatus({
@@ -364,5 +437,141 @@ describe("MobilePartnerWatch lifecycle, cancel correlation, disconnect grace and
       });
     });
     bridge.dispose();
+  });
+
+  it("keeps phone_audio handoff calls alive when Watch disconnects and blocks Watch call controls", async () => {
+    vi.useFakeTimers();
+    try {
+      const watchNative = createFakeWatchNative();
+      const phoneAudio = fakePhoneAudio();
+      const voice = new MobilePartnerVoice(phoneAudio);
+      const partners: VoicePartner[] = [{ id: "p-1", name: "Architect", sessionId: "s-1", generation: 1n }];
+      const port: MobilePartnerVoiceTransport = {
+        ownerKey: "owner-phone-handoff",
+        profileId: "profile-1",
+        hostName: "MacBook Pro",
+        newId: () => "phone-call-1",
+        assertCurrent: () => undefined,
+        list: async () => partners,
+        control: async (_partner, request, signal) => {
+          if (request.action === Action.SNAPSHOT || request.action === Action.START) {
+            return create(ControlDesktopVoiceConversationResponseSchema, {
+              preference: {
+                revision: 1n,
+                realtime: {
+                  backendId: "pi",
+                  providerId: "openai",
+                  modelId: "gpt-realtime",
+                  protocol: "openai-realtime",
+                  voice: "marin",
+                },
+              },
+              call: { callId: "phone-call-1", turns: [], handoffs: [] },
+            });
+          }
+          if (request.action === Action.REALTIME_READ) {
+            return await new Promise((_resolve, reject) => {
+              signal?.addEventListener("abort", () => reject(new Error("aborted")));
+            });
+          }
+          return create(ControlDesktopVoiceConversationResponseSchema, {});
+        },
+      };
+
+      const bridge = new MobilePartnerWatch(watchNative.binding, voice, () => port, () => true, undefined, 500);
+      await bridge.mount();
+
+      watchNative.emitCommand({
+        type: "start_call",
+        startRequestId: "req-phone",
+        partnerId: "p-1",
+        audioMode: "phone_audio",
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(voice.active).toBe(true);
+      expect(phoneAudio.start).toHaveBeenCalledTimes(1);
+      expect(bridge.connected).toBe(false);
+
+      // Watch commands cannot mute, interrupt, or end a phone_audio call
+      watchNative.emitCommand({ type: "toggle_mute", callId: "phone-call-1" });
+      watchNative.emitCommand({ type: "interrupt", callId: "phone-call-1" });
+      watchNative.emitCommand({ type: "end_call", callId: "phone-call-1" });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(voice.active).toBe(true);
+      expect(voice.state.muted).toBe(false);
+
+      // Watch disconnects for >12s grace window -> phone_audio call stays active!
+      watchNative.emitStatus({
+        supported: true,
+        paired: true,
+        watchAppInstalled: true,
+        reachable: false,
+        activationState: "activated",
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(voice.active).toBe(true);
+
+      await voice.end();
+      bridge.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes 16 kHz Watch uplink through mobileSpeakerGate and estimates playedMs when Watch position is absent", async () => {
+    let now = 1_000;
+    const perfSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const pushedBuffers: number[] = [];
+    let emitFiltered: ((pcm: ArrayBuffer) => void) | undefined;
+    speakerFilterMock.mobileSpeakerGate.mockResolvedValueOnce({
+      begin(cb: (pcm: ArrayBuffer) => void) {
+        emitFiltered = cb;
+      },
+      push(pcm: ArrayBuffer) {
+        pushedBuffers.push(pcm.byteLength);
+        emitFiltered?.(pcm);
+      },
+      abort: vi.fn(),
+    } as unknown as AudioGate);
+    try {
+      const watchNative = createFakeWatchNative();
+      const relay = new WatchRelayPartnerAudio(watchNative.binding);
+      const received: Uint8Array[] = [];
+      const abort = new AbortController();
+      await relay.start("call-gate", true, bytes => received.push(bytes), () => undefined, "profile-gate", abort.signal);
+
+      // Send 24kHz uplink frame -> resampled down to 16kHz (not 24kHz) and routed via speaker gate
+      const pcm24k = new Uint8Array(4800); // 100ms at 24kHz -> 3200 bytes at 16kHz
+      const uplink24k = encodeWatchAudioFrame({
+        direction: WATCH_AUDIO_DIRECTION_UPLINK,
+        codec: WATCH_AUDIO_CODEC_PCM16,
+        flags: WATCH_FLAG_SPEECH_ACTIVE,
+        sampleRate: 24_000,
+        seq: 1,
+        generation: 1,
+        timestampMs: 100,
+        itemId: "",
+        payload: pcm24k,
+      });
+      relay.receiveUplinkFrame(bytesToBase64(uplink24k));
+      expect(pushedBuffers).toEqual([3200]);
+      expect(received).toHaveLength(1);
+      expect(received[0]?.byteLength).toBe(3200);
+
+      // Play 1000ms (48,000 bytes at 24kHz) for item "reply-7", advance 420ms, and interrupt without explicit Watch position
+      await relay.play(new Uint8Array(48_000), { itemId: "reply-7", contentIndex: 1, sampleOffset: 2400 });
+      now += 420;
+      const truncated = await relay.interrupt();
+      expect(truncated).toEqual({
+        itemId: "reply-7",
+        contentIndex: 1,
+        sampleOffset: 2400 + 420 * 24,
+        playedMs: 100 + 420,
+      });
+      await relay.stop("call-gate");
+    } finally {
+      speakerFilterMock.mobileSpeakerGate.mockReset().mockResolvedValue(undefined);
+      perfSpy.mockRestore();
+    }
   });
 });

@@ -214,7 +214,7 @@ export function MobilePdfViewer({
         disabled={!controllable || (viewerStatus?.zoomPercent ?? 100) <= 50} ink={ink} label="−"
         onPress={() => sendControl("zoom-out")} surface={background} />
       <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "preview.pdfZoomIn")}
-        disabled={!controllable || (viewerStatus?.zoomPercent ?? 100) >= 300} ink={ink} label="+"
+        disabled={!controllable || (viewerStatus?.zoomPercent ?? 100) >= 500} ink={ink} label="+"
         onPress={() => sendControl("zoom-in")} surface={background} />
       <MobilePreviewControlButton accessibilityLabel={mobileMessage(locale, "preview.pdfFind")}
         disabled={!controllable || !viewerStatus?.canFind} ink={ink} label={mobileMessage(locale, "preview.pdfFindButton")}

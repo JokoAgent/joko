@@ -14,7 +14,7 @@ const realtime = { backendId: "pi", providerId: "provider", modelId: "realtime",
 function fixture() {
   let next = 0, send!: (pcm: Uint8Array) => void, deliver!: (fields: Fields) => void;
   const call = { callId: "id-1", sessionId: "task", sessionGeneration: 3n, turns: [] as { id: string; role: string; text: string; complete: boolean }[] };
-  const audio = { permission: vi.fn<PartnerAudio["permission"]>(async () => true), start: vi.fn(async (_id, _car, onAudio) => { send = onAudio; }),
+  const audio = { permission: vi.fn<PartnerAudio["permission"]>(async () => true), start: vi.fn<PartnerAudio["start"]>(async (_id, _car, onAudio) => { send = onAudio; }),
     stop: vi.fn(async () => {}), play: vi.fn<PartnerAudio["play"]>(async () => "queued"), mute: vi.fn(async () => {}), background: vi.fn(async () => {}),
     interrupt: vi.fn(async () => ({ itemId: "output", contentIndex: 1, sampleOffset: 480 })) } satisfies PartnerAudio;
   const control = vi.fn<MobilePartnerVoiceTransport["control"]>(async (_target, request, signal) => {
@@ -200,5 +200,56 @@ describe("mobile Partner duplex call", () => {
     listeners.get("connection")?.({ connected: false }); await vi.waitFor(() => expect(f.requests(Action.END)).toHaveLength(1));
     listeners.get("command")?.({ scope, action: "start" }); expect(f.requests(Action.START)).toHaveLength(1);
     bridge.dispose(); expect(listeners.size).toBe(0);
+  });
+  it("recovers from up to 2 transient iPhone microphone startup errors and aborts immediately when non-retryable or exhausted", async () => {
+    // 1) Two transient initial onAudioError events (one before start resolves, one right after) recover on the 2nd retry
+    {
+      const f = fixture();
+      const voice = new MobilePartnerVoice(f.audio, { micRecoveryDelayMs: 5 });
+      let startCalls = 0;
+      let latestOnError: ((err?: Error, recovery?: { canRetry: boolean }) => void) | undefined;
+      f.audio.start.mockImplementation(async (_id, _car, onAudio, onError) => {
+        startCalls += 1;
+        latestOnError = onError;
+        if (startCalls === 1) {
+          // Native error arrives BEFORE start resolves!
+          onError(new Error("Transient AVAudioEngine startup race"));
+        }
+        return undefined;
+      });
+      await voice.prepare(f.port, partner);
+      await voice.start();
+      expect(startCalls).toBe(2);
+      expect(f.audio.stop).toHaveBeenCalledTimes(1);
+      expect(voice.state.phase).toBe("listening");
+
+      // Second transient error shortly after start resolves -> 2nd recovery retry succeeds!
+      latestOnError?.(new Error("Route settle hiccup"), { canRetry: true });
+      await vi.waitFor(() => expect(startCalls).toBe(3));
+      expect(f.audio.stop).toHaveBeenCalledTimes(2);
+      expect(voice.active).toBe(true);
+      expect(voice.state.phase).toBe("listening");
+
+      // Third transient error exceeds the 2-attempt recovery bound -> ends call with error
+      latestOnError?.(new Error("Still broken"), { canRetry: true });
+      await vi.waitFor(() => expect(voice.state.phase).toBe("error"));
+      expect(f.requests(Action.END)).toHaveLength(1);
+    }
+
+    // 2) System interruption with canRetry: false aborts immediately without retrying
+    {
+      const f = fixture();
+      const voice = new MobilePartnerVoice(f.audio, { micRecoveryDelayMs: 5 });
+      let startCalls = 0;
+      f.audio.start.mockImplementation(async (_id, _car, _onAudio, onError) => {
+        startCalls += 1;
+        onError(new Error("Realtime voice input was interrupted by the system."), { canRetry: false });
+      });
+      await voice.prepare(f.port, partner);
+      await expect(voice.start()).rejects.toThrow(/interrupted by the system/);
+      expect(startCalls).toBe(1);
+      expect(voice.state.phase).toBe("error");
+      expect(f.requests(Action.END)).toHaveLength(1);
+    }
   });
 });

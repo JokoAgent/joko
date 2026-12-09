@@ -2,7 +2,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, type PartnerAutonomyApi, type PartnerHomeApi } from "@joko/contracts";
+import { GetPartnerGlanceResponseSchema, ListPartnerHomeTargetsResponseSchema, PartnerTaskOutputReadiness, PartnerTaskOutputSchema, type PartnerAutonomyApi, type PartnerHomeApi, type PartnerTaskOutput } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerGlanceSheet } from "./MobilePartnerGlanceSheet";
 
@@ -24,9 +24,9 @@ vi.mock("react-native-safe-area-context", async () => { const React = await impo
 let root: Root | undefined;
 beforeEach(() => { native.state = "active"; native.alert.mockReset(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; native.listeners.clear(); native.dismiss = undefined; document.body.replaceChildren(); vi.unstubAllGlobals(); });
-async function fixture(homeApi?: PartnerHomeApi) {
+async function fixture(homeApi?: PartnerHomeApi, initialOutputs: readonly PartnerTaskOutput[] = []) {
   const api: PartnerAutonomyApi = { ownerKey: "original-owner", glance: vi.fn(async () => create(GetPartnerGlanceResponseSchema,
-    { rows: [{ sessionId: "task-1", title: "Original review", online: true }] })), outputs: vi.fn(async () => []) };
+    { rows: [{ sessionId: "task-1", title: "Original review", online: true }] })), outputs: vi.fn(async () => [...initialOutputs]) };
   const close = vi.fn(), openTask = vi.fn(), homeSettings = vi.fn(), host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   const render = async (visible = true) => { await act(async () => { root!.render(<MobilePartnerGlanceSheet api={api} homeApi={homeApi} partnerId="partner" name="Ada" visible={visible}
     colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", accent: "#f90", negative: "#b00", brandBackground: "#ffe" }} locale="en"
@@ -57,5 +57,32 @@ describe("native Partner glance", () => {
     await f.render(false);
     await act(async () => native.dismiss?.());
     expect(f.openTask).toHaveBeenCalledExactlyOnceWith("task-1");
+  });
+
+  it("extracts Windows backslash basenames for output files and lists verified secondary computers from home.targets", async () => {
+    const homeApi = {
+      ownerKey: "original-owner",
+      list: vi.fn(async () => create(ListPartnerHomeTargetsResponseSchema, {
+        home: { deviceId: "desktop", deviceName: "Main desktop", serviceNode: true, available: true },
+        targets: [
+          { destination: { location: { case: "serviceNode", value: true } }, deviceName: "Main desktop", available: true },
+          { destination: { location: { case: "peer", value: { targetDeviceId: "laptop" } } }, deviceName: "Studio laptop", available: false }
+        ]
+      }))
+    } as unknown as PartnerHomeApi;
+    const outputs = [create(PartnerTaskOutputSchema, {
+      sourceId: "out-1",
+      sessionId: "task-1",
+      title: "Build report",
+      readiness: PartnerTaskOutputReadiness.READY,
+      runIds: ["run-1"],
+      files: [{ path: "C:\\workspace\\reports\\summary.pdf" }]
+    })];
+    await fixture(homeApi, outputs);
+    expect(document.body.textContent).toContain("Main desktop");
+    expect(document.body.textContent).toContain("Studio laptop");
+    expect(document.body.textContent).toContain("Offline");
+    expect(document.body.textContent).toContain("summary.pdf · Build report");
+    expect(document.body.textContent).not.toContain("C:\\workspace\\reports\\summary.pdf · Build report");
   });
 });

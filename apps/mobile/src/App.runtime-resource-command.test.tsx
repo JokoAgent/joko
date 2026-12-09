@@ -2,7 +2,7 @@
 import { act, createElement, forwardRef, useImperativeHandle, useRef, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { AuthenticationState, CapabilitySupport, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
+import { AuthenticationState, CapabilitySupport, CodeHostPullRequestProjectionSchema, EventCursorSchema, EventIdentitySchema, EventPayloadSchema, EventSchema, FileKind, FileRevisionSchema, InteractionKind, InteractionSchema, InteractionState, McpAppNativeOperation, McpAppNativeServiceOperateResponseSchema, McpAppOperation, McpAppServiceOperateResponseSchema,
   MessageRole, ModelKeySchema, ModelSelectionSchema, ModelSourceKind, NativeMessageIdentitySchema, NativeSessionBindingSchema, PartnerSessionTaskStatus, PiMessageLifecycleKind, PlanReviewDecisionKind, ProviderAccountUsageSnapshotSchema, ProviderDescriptorSchema, QueueItemSchema, QueueItemState,
   QueueDeliveryMode, RetryState, RunState, RuntimeCommandInputMode, RuntimeCommandSource, ResourceKind, SessionSchema, SessionState, SnapshotSchema, WorkspaceEntrySchema, capabilityNames } from "@joko/contracts";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,12 +59,14 @@ const nativeAppState = {
   }
 };
 let sendFollowSourceKey: string | undefined;
+let filesToolbar: { onQueryChange(value: string): void } | undefined;
 let sendFollowPresentationKey: string | undefined;
 let ordinaryTimelineTransportKey: string | undefined;
 let receiveAppMessage: ((event: { nativeEvent: { data: string } }) => void) | undefined;
 let appBridgeKey = "";
 let MobileMcpAppViewsProvider: typeof import("./MobileMcpAppViews").MobileMcpAppViewsProvider;
 const openSystemLink = vi.fn(async (_url: string) => {});
+const showAlert = vi.fn<(_title: string, _message?: string, _buttons?: readonly { text?: string; style?: string; onPress?: () => void }[]) => void>();
 const writeClipboard = vi.fn(async (_text: string) => true);
 
 let input: ComponentProps<typeof MobileComposerRichInput>;
@@ -112,6 +114,7 @@ let stopControl: { authorityKey: string; pending: boolean } | undefined;
 const loadEarlier = vi.fn(async () => undefined);
 const loadNewer = vi.fn(async (_signal: AbortSignal) => {});
 const retryOutbox = vi.fn(async (_id: string) => undefined);
+const cancelOutbox = vi.fn(async (_id: string) => undefined);
 const shareFilesItem = vi.fn<MobileClient["shareFilesItem"]>();
 const openFilesPreviewPager = vi.fn<MobileClient["openFilesPreviewPager"]>();
 let retainedOutbox: readonly MobileTaskOutboxRecord[] = [];
@@ -145,7 +148,7 @@ const client = new Proxy({
   listTaskRuntimeCommands: vi.fn(async () => catalog),
   resolveTaskRuntimeCommandResource: resolveResource,
   taskQueueItems: () => empty, taskRetryableQueueItems: () => empty, taskQueueCapabilities: () => ({}),
-  taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox,
+  taskOutboxItems: () => retainedOutbox, retryTaskOutbox: retryOutbox, cancelTaskOutbox: cancelOutbox,
   canEditRetainedTaskDraft: () => retainedDraftEditable,
   filesAuthorityKey: () => renderedState.files?.authorityKey,
   openFilesPreviewPager,
@@ -197,7 +200,7 @@ beforeAll(async () => {
     AppState: nativeAppState, BackHandler: { addEventListener: () => ({ remove() {} }) },
     Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) }, PanResponder: { create: () => ({ panHandlers: {} }) },
     AccessibilityInfo: { announceForAccessibility() {}, setAccessibilityFocus() {}, addEventListener: () => ({ remove() {} }) },
-    Linking: { openURL: openSystemLink }, Alert: { alert() {} }, findNodeHandle: () => null, useColorScheme: () => "light", useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 })
+    Linking: { openURL: openSystemLink }, Alert: { alert: showAlert }, findNodeHandle: () => null, useColorScheme: () => "light", useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 })
   }));
   vi.doMock("react-native-safe-area-context", () => ({ SafeAreaProvider: surface, SafeAreaView: surface, useSafeAreaInsets: () => ({ top: 0, left: 0, bottom: 0, right: 0 }) }));
   vi.doMock("react-native-svg", () => ({ SvgXml: () => null }));
@@ -244,8 +247,9 @@ beforeAll(async () => {
     }), MobileComposerAtomChips: () => null, MobileAttachmentTray: () => null
   }));
   vi.doMock("./MobileRuntimeCommandPalette", () => ({ MobileRuntimeCommandPalette: (_props: ComponentProps<typeof MobileRuntimeCommandPalette>) => { palette = _props; return null; } }));
+  vi.doMock("./MobileFilesToolbar", () => ({ MobileFilesToolbar: (props: { onQueryChange(value: string): void }) => { filesToolbar = props; return null; } }));
   vi.doMock("./MobileInputHandoffPanel", () => ({ MobileInputHandoffPanel: (props: { api: import("./mobile-input-handoff").MobileInputHandoffApi }) => createElement("div", { "data-input-handoff-owner": props.api.ownerKey }, "Owner input handoff") }));
-  const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesToolbar", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
+  const screens = ["MobileSharedConnectionScreen", "MobileFileTextPreview", "MobileFilesPreviewPager", "MobileTimelineImage", "MobileNativeIntentNotice", "MobilePhotoLibrarySheet", "MobileThinkingCard", "MobileWorkGroupCard", "MobilePlanCard", "MobileAudioMetadataCard", "MobileToolCallCard", "MobileDelegatedTaskCard", "MobileDrawer", "MobileTaskDerivationSheet", "MobileMessageRewindSheet", "MobileSessionDerivationMarker", "MobileComposerAtomSheet", "MobileCommandHelpSheet", "MobileQuoteSelectionSheet", "MobileRuntimeControlsSheet", "MobileNativeTreeSheet", "MobileSessionMentionSheet", "MobileWorkspaceMentionSheet", "MobileCatalogMentionSheet", "MobileConversationShareBar", "MobileConversationShareRenderer", "MobileImageLightbox", "MobileMediaPlayer", "MobilePdfViewer", "MobileModelViewer", "MobileOfflineNotice", "MobileAutomationsScreen", "MobilePartnersScreen", "MobilePartnerDirectoryScreen", "MobilePartnerWorkingStatus", "MobilePartnerProfileSheet", "MobilePartnerResourcesScreen", "MobileExtensionsScreen", "MobileFilesBrowser", "MobileSettingsScreen", "MobileRemoteDesktopScreen", "MobileUpdateSurface"];
   for (const name of screens) vi.doMock(`./${name}`, () => new Proxy({}, {
     get: (_object, key) => key === "then" ? undefined : () => null,
     has: () => true,
@@ -286,7 +290,7 @@ beforeAll(async () => {
   vi.doMock("./use-mobile-screenshot-selection", () => ({ useMobileScreenshotSelection() {} }));
   ({ FilesScreen, TaskScreen } = await import("./App"));
   ({ MobileMcpAppViewsProvider } = await import("./MobileMcpAppViews"));
-});
+}, 30_000);
 beforeEach(async () => {
   current = true; resolveResource.mockReset().mockResolvedValue(resource); send.mockReset().mockResolvedValue(true);
   sideChatAvailable = false;
@@ -297,7 +301,7 @@ beforeEach(async () => {
   returnToLatest.mockClear();
   loadEarlier.mockReset().mockResolvedValue(undefined);
   loadNewer.mockReset().mockResolvedValue(undefined);
-  retainedOutbox = []; retryOutbox.mockClear();
+  retainedOutbox = []; retryOutbox.mockClear(); cancelOutbox.mockClear(); showAlert.mockClear();
   retainedDraftEditable = false;
   shareFilesItem.mockReset().mockResolvedValue(undefined);
   openFilesPreviewPager.mockReset().mockResolvedValue(undefined);
@@ -1387,4 +1391,99 @@ it("closes the native App view when a retained timeline card scrolls out and dis
   const nextSlot = host.querySelector("[data-app-slot]")?.getAttribute("data-app-slot");
   expect(nextSlot).toBeTruthy();
   expect(nextSlot).not.toBe(firstSlot);
+});
+
+it("requires destructive Alert confirmation before removing a pending outbox message even if the record updates while open", async () => {
+  sendFollowSourceKey = "owned-task";
+  const queued: MobileTaskOutboxRecord = {
+    id: "pending-remove",
+    operationId: "pending-remove-op",
+    owner: { profileId: "profile", origin: "https://owned.invalid", serverId: "server", connectionId: "connection", deviceId: "device" },
+    sessionId: "session",
+    backendId: "backend",
+    targetId: "target",
+    runtimeGeneration: "7",
+    createdAt: 1000,
+    deliveryMode: QueueDeliveryMode.PROMPT,
+    permissionMode: PermissionMode.ASK,
+    planMode: false,
+    input: plainTextMobileComposerDraft("Remove me safely"),
+    storageIds: [],
+    state: "queued",
+    attempted: false
+  };
+  retainedOutbox = [queued];
+  await act(async () => root.render(taskScreen()));
+  const removeButtons = Array.from(host.querySelectorAll("button"))
+    .filter(item => item.getAttribute("aria-label") === mobileMessage("en", "common.remove"));
+  expect(removeButtons.length).toBeGreaterThan(0);
+
+  await act(async () => removeButtons[0]!.click());
+  expect(cancelOutbox).not.toHaveBeenCalled();
+  expect(showAlert).toHaveBeenCalledOnce();
+  const [title, , buttons] = showAlert.mock.calls[0]!;
+  expect(title).toBe(mobileMessage("en", "task.outboxRemoveTitle"));
+  const destructive = buttons?.find(button => button.style === "destructive");
+  expect(destructive?.text).toBe(mobileMessage("en", "common.remove"));
+
+  // Simulate delivery replacing the record object reference while the alert is open (7e2660ea1a).
+  retainedOutbox = [{ ...queued, state: "failed", failureKind: "preparation", error: "Network offline" }];
+  await act(async () => destructive?.onPress?.());
+  expect(cancelOutbox).toHaveBeenCalledExactlyOnceWith("pending-remove");
+});
+
+it("renders the associated PR strip above the task composer and opens the PR webUrl on tap", async () => {
+  sendFollowSourceKey = "owned-task";
+  const withPr = create(SessionSchema, {
+    ...session,
+    codeHostPullRequests: [create(CodeHostPullRequestProjectionSchema, {
+      reference: {
+        referenceKey: "github.com/joko/mobile#168",
+        host: "github.com",
+        repositoryOwner: "joko",
+        repositoryName: "mobile",
+        number: 42n,
+        webUrl: "https://github.com/joko/mobile/pull/42"
+      },
+      observed: true,
+      title: "Mobile client updates"
+    })]
+  });
+  const prSnapshot = create(SnapshotSchema, { sessions: [withPr] });
+  renderedState = { ...state, owner: prSnapshot, detail: prSnapshot };
+  openSystemLink.mockClear();
+  await act(async () => root.render(taskScreen()));
+  expect(host.textContent).toContain("#42");
+  expect(host.textContent).toContain("Mobile client updates");
+  const prChip = Array.from(host.querySelectorAll("button"))
+    .find(item => item.getAttribute("aria-label")?.includes("#42"));
+  expect(prChip).toBeDefined();
+  await act(async () => prChip!.click());
+  expect(openSystemLink).toHaveBeenCalledExactlyOnceWith("https://github.com/joko/mobile/pull/42");
+});
+
+it("renders dedicated partial-index zero-match clarity in FilesScreen instead of contradictory No matching files", async () => {
+  filesToolbar = undefined;
+  renderedState = {
+    ...state,
+    files: {
+      ...emptyMobileFilesState(),
+      open: true,
+      status: "ready",
+      authorityKey: "files-owner",
+      fileIndex: ["src/a.ts", "src/b.ts"],
+      fileIndexTruncated: true,
+      searchQuery: "unindexed.ts",
+      searchMode: "name",
+      searchStatus: "ready",
+      searchResults: [],
+      searchTruncated: true,
+      searchTotalFiles: 0
+    }
+  };
+  await act(async () => root.render(createElement(FilesScreen, { colors, state: renderedState, locale: "en", onBack() {}, onAdded() {} })));
+  expect(filesToolbar).toBeDefined();
+  await act(async () => filesToolbar!.onQueryChange("unindexed.ts"));
+  expect(host.textContent).toContain(mobileMessage("en", "files.noMatchesPartialIndex", { count: 2 }));
+  expect(host.textContent).not.toContain(mobileMessage("en", "files.noMatches"));
 });

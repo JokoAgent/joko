@@ -17,8 +17,8 @@ interface AudioBinding {
   enqueuePlayback(id: string, pcm: string, rate: number, done: boolean): Promise<boolean>;
   enqueuePlaybackPositioned?(id: string, pcm: string, rate: number, done: boolean, sampleOffset: number): Promise<boolean>;
   stopPlayback(): Promise<{ itemId?: string; playedMs: number; sampleOffset?: number }>;
-  addListener(name: "onAudioChunk", listener: (event: { captureId?: string; base64Pcm16: string; sampleRate: number }) => void): Sub;
-  addListener(name: "onAudioError", listener: (event: { captureId?: string }) => void): Sub;
+  addListener(name: "onAudioChunk", listener: (event: { captureId?: string; base64Pcm16: string; sampleRate: number; resumedAfterInterruption?: boolean; interruptionReason?: number }) => void): Sub;
+  addListener(name: "onAudioError", listener: (event: { captureId?: string; message?: string; interruptionOutcome?: string; interruptionReason?: number }) => void): Sub;
 }
 
 export function createPartnerAudio(): PartnerAudio {
@@ -60,9 +60,18 @@ export function createPartnerAudio(): PartnerAudio {
               if (event.sampleRate !== 16_000) throw new Error();
               const pcm = decodeBase64Pcm(event.base64Pcm16);
               if (gate) gate.push(new Uint8Array(pcm).buffer); else onAudio(pcm);
-            } catch { onError(); }
+            } catch {
+              onError(new Error("Invalid mobile microphone PCM."));
+            }
           }));
-          subscriptions.push(binding.addListener("onAudioError", event => { if (current === callId && (!event.captureId || event.captureId === callId)) onError(); }));
+          subscriptions.push(binding.addListener("onAudioError", event => {
+            if (current !== callId || (event.captureId && event.captureId !== callId)) return;
+            const message = typeof event.message === "string" && event.message.trim()
+              ? event.message
+              : "Partner audio was interrupted.";
+            const canRetry = event.interruptionOutcome !== "timed_out" && event.interruptionOutcome !== "resume_denied";
+            onError(new Error(message), { canRetry });
+          }));
           const allowBackground = Boolean((await mobileCarPlay()?.getConnection())?.connected);
           signal?.throwIfAborted();
           await binding.start({ sampleRate: 16_000, playbackSampleRate: 24_000, bufferSize: 2048,

@@ -288,7 +288,11 @@ export function MobileWorkspaceMentionSheet({
             <ActivityIndicator color={colors.muted} />
           </View>}
           {!loading && !loadError && results.items.length === 0 && <Text style={[styles.empty, { color: colors.muted }]}>
-            {mobileMessage(locale, query.trim() ? "mention.workspace.noMatch" : "mention.workspace.empty")}
+            {query.trim()
+              ? results.indexTruncated
+                ? mobileMessage(locale, "mention.workspace.noMatchPartialIndex", { count: results.indexedCount ?? 0 })
+                : mobileMessage(locale, "mention.workspace.noMatch")
+              : mobileMessage(locale, "mention.workspace.empty")}
           </Text>}
           {!loading && results.items.map((candidate) => <WorkspaceRow key={`${candidate.directory ? "d" : "f"}:${candidate.relativePath}`}
             candidate={candidate} controls={controls} disabled={disabled} locale={locale}
@@ -301,8 +305,10 @@ export function MobileWorkspaceMentionSheet({
               setStartLineText("");
               setEndLineText("");
             }} />)}
-          {!loading && results.truncated && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>
-            {mobileMessage(locale, "mention.workspace.more")}
+          {!loading && results.truncated && (results.items.length > 0 || !results.indexTruncated) && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.muted }]}>
+            {results.indexTruncated
+              ? mobileMessage(locale, "mention.workspace.morePartialIndex", { count: results.indexedCount ?? 0 })
+              : mobileMessage(locale, "mention.workspace.more")}
           </Text>}
         </ScrollView>
       </SafeAreaView>

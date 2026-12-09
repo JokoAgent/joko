@@ -276,6 +276,40 @@ export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | nul
   };
 }
 
+function safeDecodeChatPath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function fileUrlToChatPath(href: string, windowsWorkdir: boolean): string {
+  const rest = href.slice('file://'.length);
+  const authorityEnd = rest.search(/[\\/]/);
+  const host = authorityEnd >= 0 ? rest.slice(0, authorityEnd) : rest;
+  const stripDriveSlash = (p: string) => {
+    if (windowsWorkdir) {
+      if (/^[\\/]+[A-Za-z]:$/.test(p)) return `${p.replace(/^[\\/]+/, '')}/`;
+      if (/^[\\/]+[A-Za-z]:[\\/]/.test(p)) return p.replace(/^[\\/]+/, '');
+    }
+    if (/^\/[A-Za-z]:$/.test(p)) return `${p.slice(1)}/`;
+    return /^\/[A-Za-z]:[\\/]/.test(p) ? p.slice(1) : p;
+  };
+  if (!host) return stripDriveSlash(safeDecodeChatPath(rest));
+  if (/^[A-Za-z]:$/.test(host)) {
+    const decoded = safeDecodeChatPath(rest);
+    return /^[A-Za-z]:$/.test(decoded) ? `${decoded}/` : decoded;
+  }
+  if (host.toLowerCase() === 'localhost') {
+    const tail = authorityEnd >= 0 ? rest.slice(authorityEnd) : '/';
+    return stripDriveSlash(safeDecodeChatPath(tail));
+  }
+  const unc = safeDecodeChatPath(rest).replace(/\//g, '\\');
+  if (host === '.' || host === '?') return safeDecodeChatPath(rest);
+  return `\\\\${unc}`;
+}
+
 /**
  * href → 被控端绝对路径:
  * file:// 解包;绝对路径原样;相对路径按 workdir 分隔符风格 join
@@ -283,25 +317,10 @@ export function classifyChatPathLinkTarget(url: string): ChatPathCandidate | nul
  * 不做存在性检查——存在性由远端 stat 决定。
  */
 export function resolveChatAbsPath(href: string, workdir: string): string {
-  if (href.startsWith('file://')) {
-    // 非法百分号序列(`50%off.md` 的 `%of`)会让 decodeURIComponent 抛 URIError,
-    // 而本函数在 chip 组件 useMemo 里同步跑,异常会崩整条消息渲染——解码失败
-    // 回退原文(bot review 实捉);路径若真不存在由远端 stat 判 nonfile 兜底。
-    let p: string;
-    try {
-      p = decodeURIComponent(href.slice(7));
-    } catch {
-      p = href.slice(7);
-    }
-    const isWinWorkdir = WIN_ABS_RE.test(workdir) || workdir.includes('\\');
-    if (isWinWorkdir) {
-      const extraSlashes = /^\/+([A-Za-z]:(?:[\\/]|$))/.exec(p);
-      if (extraSlashes) p = p.slice(p.indexOf(extraSlashes[1]!));
-    } else if (/^\/[A-Za-z]:[\\/]/.test(p)) {
-      p = p.slice(1);
-    }
-    return p;
-  }
+  const windowsWorkdir = WIN_ABS_RE.test(workdir) || workdir.includes('\\') || workdir.startsWith('\\\\') || workdir.startsWith('//');
+  if (href.startsWith('file://')) return fileUrlToChatPath(href, windowsWorkdir);
+  if (windowsWorkdir && /^\/[A-Za-z]:$/.test(href)) return `${href.slice(1)}/`;
+  if (windowsWorkdir && /^\/[A-Za-z]:[\\/]/.test(href)) return href.slice(1);
   if (href.startsWith('/')) return href;
   if (WIN_ABS_RE.test(href)) return href;
 

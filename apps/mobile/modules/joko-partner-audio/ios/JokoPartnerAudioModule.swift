@@ -42,6 +42,8 @@ public class JokoPartnerAudioModule: Module {
   private var isCapturing = false
   private var allowBackgroundCapture = false
   private var carOrigin = false
+  private var interruptionReason: UInt?
+  private var awaitingResumedChunk = false
   private var interruptedVoiceCall = false
   private var interruptedPlayback: [String: Any]?
   private var voiceCaptureMutedBeforeInterruption = false
@@ -121,6 +123,8 @@ public class JokoPartnerAudioModule: Module {
           "inputPortTypes": session.currentRoute.inputs.map { $0.portType.rawValue },
           "inputSampleRate": session.sampleRate,
           "inputChannels": session.inputNumberOfChannels,
+          "sessionCategory": session.category.rawValue,
+          "sessionMode": session.mode.rawValue,
           "ioBufferDurationMs": session.ioBufferDuration * 1000,
           "sessionActivatedAt": self.sessionActivatedAt,
           "engineStartedAt": self.engineStartedAt,
@@ -346,6 +350,8 @@ public class JokoPartnerAudioModule: Module {
       return
     }
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     interruptedPlayback = nil
     engineRecoveredAt = nil
     voiceCaptureMutedBeforeInterruption = false
@@ -477,6 +483,12 @@ public class JokoPartnerAudioModule: Module {
       recentChunks.append(chunk)
       if recentChunks.count > 128 { recentChunks.removeFirst() }
       if emit {
+        if awaitingResumedChunk {
+          chunk["resumedAfterInterruption"] = true
+          chunk["interruptionReason"] = interruptionReason
+          awaitingResumedChunk = false
+          interruptionReason = nil
+        }
         let payload = chunk
         DispatchQueue.main.async { [weak self] in self?.sendEvent(onAudioChunk, payload) }
       }
@@ -500,6 +512,8 @@ public class JokoPartnerAudioModule: Module {
     collectChunksLocked(emit: false)
     isCapturing = false
     interruptedVoiceCall = false
+    interruptionReason = nil
+    awaitingResumedChunk = false
     interruptedPlayback = nil
     engineRecoveredAt = nil
     voiceCaptureMutedBeforeInterruption = false
@@ -515,10 +529,15 @@ public class JokoPartnerAudioModule: Module {
     }
   }
 
-  private func emitError(_ message: String) {
-    let id = captureId
+  private func emitError(_ message: String, interruptionOutcome: String? = nil) {
+    var fields: [String: Any] = ["message": message, "captureId": captureId]
+    if let interruptionOutcome {
+      fields["interruptionOutcome"] = interruptionOutcome
+      fields["interruptionReason"] = interruptionReason
+    }
+    let payload = fields
     DispatchQueue.main.async { [weak self] in
-      self?.sendEvent(onAudioError, ["message": message, "captureId": id])
+      self?.sendEvent(onAudioError, payload)
     }
   }
 
@@ -595,6 +614,7 @@ public class JokoPartnerAudioModule: Module {
             }
             return
           }
+          self.interruptionReason = rawReason
           self.cancelEngineRecoveryLocked()
           // Pause cleanly for transient interruptions (e.g. CarPlay turn-by-turn navigation
           // prompts) and auto-resume when iOS delivers `.ended` with `.shouldResume`.
@@ -607,7 +627,7 @@ public class JokoPartnerAudioModule: Module {
             guard let self, self.interruptedVoiceCall else { return }
             self.interruptedVoiceCall = false
             self.interruptionTimeoutWorkItem = nil
-            self.emitError("Realtime voice input was interrupted by the system.")
+            self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "timed_out")
             self.stopCaptureLocked(deactivateImmediately: true)
           }
           self.interruptionTimeoutWorkItem = timeout
@@ -631,7 +651,7 @@ public class JokoPartnerAudioModule: Module {
         self.interruptedVoiceCall = false
         self.cancelInterruptionTimeoutLocked()
         guard shouldResume else {
-          self.emitError("Realtime voice input was interrupted by the system.")
+          self.emitError("Realtime voice input was interrupted by the system.", interruptionOutcome: "resume_denied")
           self.stopCaptureLocked(deactivateImmediately: true)
           return
         }
@@ -659,10 +679,11 @@ public class JokoPartnerAudioModule: Module {
       capture.captureMuted = voiceCaptureMutedBeforeInterruption
       engineStartedAt = Date().timeIntervalSince1970 * 1000
       isCapturing = true
+      awaitingResumedChunk = true
       installEngineConfigurationObserver()
       startDrainTimerLocked()
     } catch {
-      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)")
+      emitError("Failed to resume realtime voice input after interruption: \(error.localizedDescription)", interruptionOutcome: "resume_failed")
       stopCaptureLocked(deactivateImmediately: true)
     }
   }

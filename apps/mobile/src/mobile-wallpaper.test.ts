@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   defaultWallpaperAppearance,
@@ -11,6 +14,62 @@ import {
   type CustomWallpaper,
 } from "./mobile-wallpaper";
 import type { MobilePlainStorageDriver } from "./connection-storage";
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 44, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("./MobileDrawer", () => ({
+  useReducedMotion: () => false,
+}));
+vi.mock("./MobileWallpaperMotion", () => ({
+  default: ({ uri }: { uri: string }) => createElement("video", { "data-testid": "wallpaper.motion", src: uri }),
+}));
+vi.mock("./MobileMarkdownMessage", () => ({
+  MobileMarkdownMessage: ({ text, answerStateKey }: { text: string; answerStateKey?: string }) =>
+    createElement("div", { "data-testid": "markdown", "data-answer-key": answerStateKey }, text),
+}));
+vi.mock("react-native", async () => {
+  const React = await import("react");
+  const flatten = (style: unknown): Record<string, unknown> => {
+    const list = Array.isArray(style) ? style : [style];
+    return Object.assign({}, ...list.filter(Boolean).map(item => (Array.isArray(item) ? flatten(item) : item)));
+  };
+  return {
+    StyleSheet: {
+      absoluteFill: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 },
+      create: <T,>(v: T) => v,
+    },
+    View: ({ testID, style, children }: { testID?: string; style?: unknown; children?: ReactNode }) => {
+      const merged = flatten(style);
+      return React.createElement("div", {
+        ...(testID ? { "data-testid": testID } : {}),
+        "data-bg": typeof merged.backgroundColor === "string" ? merged.backgroundColor : undefined,
+        "data-filter": merged.filter ? JSON.stringify(merged.filter) : undefined,
+      }, children);
+    },
+    Image: ({ testID, blurRadius, source }: { testID?: string; blurRadius?: number; source?: { uri?: string } }) =>
+      React.createElement("img", {
+        ...(testID ? { "data-testid": testID } : {}),
+        src: source?.uri,
+        "data-blur": blurRadius !== undefined ? String(blurRadius) : undefined,
+      }),
+    Text: ({ style, children }: { style?: unknown; children?: ReactNode }) => {
+      const merged = flatten(style);
+      return React.createElement("span", {
+        "data-bg": typeof merged.backgroundColor === "string" ? merged.backgroundColor : undefined,
+      }, children);
+    },
+    Pressable: ({ onPress, children }: { onPress?: () => void; children?: ReactNode }) =>
+      React.createElement("button", { onClick: onPress }, children),
+    FlatList: ({ data, renderItem }: { data: readonly unknown[]; renderItem: (info: { item: never; index: number }) => ReactNode }) =>
+      React.createElement("div", {}, data.map((item, index) => React.createElement("div", { key: index }, renderItem({ item: item as never, index })))),
+  };
+});
+
+import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
+import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace("#", "");
@@ -134,5 +193,62 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     // Non-zero visibility keeps partial wallpaper transparency while reading fill preserves AA/AAA contrast
     const reading100 = wallpaperReadingFill("#ffffff", false, { visibility: 100, blur: 0 });
     expect(contrastRatio("#242a2d", compositeFill(reading100, "#000000"))).toBeGreaterThanOrEqual(7);
+  });
+
+  it("applies blur treatment to both video and image wallpapers and keeps reading surface backing on secondary screens", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(
+          createElement(MobileWallpaperBackdrop, {
+            file: sampleWallpaper,
+            dynamic: true,
+            fill: "#15191d",
+            dark: true,
+            appearance: { visibility: 60, blur: 12 },
+          }),
+        );
+      });
+      const img = host.querySelector('[data-testid="wallpaper.image"]');
+      const videoWrap = host.querySelector('[data-testid="wallpaper.video"]');
+      expect(img?.getAttribute("data-blur")).toBe("12");
+      expect(videoWrap?.getAttribute("data-filter")).toBe(JSON.stringify([{ blur: 12 }]));
+
+      const readingSurface = wallpaperReadingFill("#24292d", true, { visibility: 80, blur: 6 });
+      await act(async () => {
+        root.render(
+          createElement(MobilePartnerOfflineConversationScreen, {
+            conversation: {
+              sourceKey: "src-1",
+              partnerId: "p-1",
+              sessionId: "s-1",
+              displayName: "Architect",
+              savedAt: 1_700_000_000_000,
+              events: [],
+            } as never,
+            colors: {
+              canvas: "transparent",
+              background: "#15191d",
+              surface: readingSurface,
+              ink: "#f4f4f2",
+              muted: "#adb6b7",
+              border: "#394246",
+              accent: "#ff9800",
+              negative: "#cc634e",
+              brandBackground: "#302920",
+            },
+            locale: "en",
+            onBack: () => undefined,
+          }),
+        );
+      });
+      const screen = host.querySelector('[data-testid="partnerOfflineConversation.screen"]');
+      expect(screen?.getAttribute("data-bg")).toBe("transparent");
+      const backedNodes = host.querySelectorAll(`[data-bg="${readingSurface}"]`);
+      expect(backedNodes.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

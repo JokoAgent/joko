@@ -120,7 +120,7 @@ export function parseMobilePdfViewerMessage(data: string, instanceId: string): M
       || !safeCurrentPage(value["currentPage"], value["pageCount"] as number)
       || !safeCount(value["renderedPages"], value["pageCount"] as number)
       || !Number.isSafeInteger(value["zoomPercent"]) || (value["zoomPercent"] as number) < 25
-      || (value["zoomPercent"] as number) > 400 || !viewerError(value["error"])) return undefined;
+      || (value["zoomPercent"] as number) > 500 || !viewerError(value["error"])) return undefined;
     return {
       type: "joko-pdf-viewer/status",
       instanceId: exactInstanceId,
@@ -283,6 +283,9 @@ export function buildMobilePdfViewerHtml({
       var currentState = 'ready';
       var zoom = ${initialPosition.zoomPercent / 100};
       var fit = ${initialPosition.fitToWidth};
+      var MIN_ZOOM = 0.5;
+      var MAX_ZOOM = 5;
+      var DOUBLE_TAP_ZOOM = 2;
       var lastPosition = '';
       var pages = document.getElementById('pages');
       var pageAreaWidth = 0;
@@ -518,7 +521,8 @@ export function buildMobilePdfViewerHtml({
           if (!current()) return;
           var base = page.getViewport({ scale: 1 });
           var available = Math.max(240, pages.clientWidth - 34);
-          var scale = fit ? Math.min(2.5, Math.max(0.25, available / base.width)) * zoom : zoom;
+          var fittedScale = Math.min(2.5, Math.max(0.05, available / Math.max(1, base.width)));
+          var scale = fittedScale * zoom;
           var viewport = page.getViewport({ scale: scale });
           var dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
           var pixelWidth = Math.ceil(viewport.width * dpr); var pixelHeight = Math.ceil(viewport.height * dpr);
@@ -649,7 +653,7 @@ export function buildMobilePdfViewerHtml({
         var width = pages.clientWidth;
         if (!width || width === pageAreaWidth) return;
         pageAreaWidth = width;
-        if (fit) resetRenderedPages();
+        resetRenderedPages();
       }
       function readingAnchor(target, x, y) {
         var section = target.closest?.('.page');
@@ -657,13 +661,13 @@ export function buildMobilePdfViewerHtml({
         if (!drawing || !drawing.canvas.isConnected) return null;
         var rect = drawing.canvas.getBoundingClientRect();
         if (!rect.width || !rect.height) return null;
-        return { section: section, number: number, scale: drawing.scale, x: x, y: y,
+        return { section: section, number: number, zoom: zoom, scale: drawing.scale, x: x, y: y,
           rx: Math.max(0, Math.min(1, (x - rect.left) / rect.width)),
           ry: Math.max(0, Math.min(1, (y - rect.top) / rect.height)) };
       }
-      function zoomAt(anchor, scale, toFit, x, y) {
+      function zoomAt(anchor, nextZoom, toFit, x, y) {
         var request = ++linkRequest;
-        zoom = toFit ? 1 : Math.max(0.5, Math.min(3, Math.round(scale * 100) / 100)); fit = toFit;
+        zoom = toFit ? 1 : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(nextZoom * 100) / 100)); fit = toFit;
         resetRenderedPages();
         var generation = renderGeneration;
         void Promise.resolve(renderPage(anchor.number, true)).then(function (drawing) {
@@ -697,7 +701,7 @@ export function buildMobilePdfViewerHtml({
         var a = event.touches[0], b = event.touches[1];
         if (pinch && event.touches.length === 2) {
           event.preventDefault();
-          pinch.ratio = Math.max(0.5 / pinch.anchor.scale, Math.min(3 / pinch.anchor.scale, distance(a, b) / pinch.spread));
+          pinch.ratio = Math.max(MIN_ZOOM / pinch.anchor.zoom, Math.min(MAX_ZOOM / pinch.anchor.zoom, distance(a, b) / pinch.spread));
           pinch.x = (a.clientX + b.clientX) / 2; pinch.y = (a.clientY + b.clientY) / 2;
           pinch.anchor.section.style.transform = 'translate(' + (pinch.x - pinch.anchor.x) + 'px,' +
             (pinch.y - pinch.anchor.y) + 'px) scale(' + pinch.ratio + ')';
@@ -706,7 +710,7 @@ export function buildMobilePdfViewerHtml({
       pages.addEventListener('touchend', function (event) {
         if (pinch && event.touches.length < 2) {
           var completed = pinch; cancelGesture();
-          if (completed.ratio !== 1) zoomAt(completed.anchor, completed.anchor.scale * completed.ratio, false, completed.x, completed.y);
+          if (completed.ratio !== 1) zoomAt(completed.anchor, completed.anchor.zoom * completed.ratio, false, completed.x, completed.y);
           return;
         }
         if (!tap || event.touches.length) return;
@@ -716,7 +720,9 @@ export function buildMobilePdfViewerHtml({
         if (!anchor) { previousTap = null; return; }
         if (previousTap && previousTap.number === anchor.number && end - previousTap.time <= 300 &&
           Math.hypot(point.x - previousTap.x, point.y - previousTap.y) < 30) {
-          event.preventDefault(); previousTap = null; zoomAt(anchor, anchor.scale * 2, !fit, point.x, point.y);
+          event.preventDefault(); previousTap = null;
+          var resetToFit = !fit || Math.abs(zoom - 1) > 0.01;
+          zoomAt(anchor, resetToFit ? 1 : DOUBLE_TAP_ZOOM, resetToFit, point.x, point.y);
         } else previousTap = { number: anchor.number, time: end, x: point.x, y: point.y };
       }, { passive: false, signal: listeners.signal });
       pages.addEventListener('touchcancel', cancelGesture, listenerOptions);
@@ -790,8 +796,8 @@ export function buildMobilePdfViewerHtml({
             return;
           }
           if (command.command === 'fit') { fit = true; zoom = 1; resetRenderedPages(); return; }
-          if (command.command === 'zoom-out') { fit = false; zoom = Math.max(0.5, Math.round((zoom - 0.25) * 100) / 100); resetRenderedPages(); return; }
-          if (command.command === 'zoom-in') { fit = false; zoom = Math.min(3, Math.round((zoom + 0.25) * 100) / 100); resetRenderedPages(); return; }
+          if (command.command === 'zoom-out') { fit = false; zoom = Math.max(MIN_ZOOM, Math.round((zoom - 0.25) * 100) / 100); resetRenderedPages(); return; }
+          if (command.command === 'zoom-in') { fit = false; zoom = Math.min(MAX_ZOOM, Math.round((zoom + 0.25) * 100) / 100); resetRenderedPages(); return; }
           if (command.command === 'page-previous' || command.command === 'page-next') {
             if (!pageCount) return;
             linkRequest += 1;
@@ -926,7 +932,7 @@ function safeCurrentPage(value: unknown, pageCount: number): value is number {
 
 function pdfReadingPosition(page: unknown, zoomPercent: unknown, fitToWidth: unknown): MobilePdfReadingPosition | undefined {
   if (!safeCurrentPage(page, mobilePdfViewerLimits.maximumPageCount) || typeof zoomPercent !== "number" ||
-    !Number.isSafeInteger(zoomPercent) || zoomPercent < 50 || zoomPercent > 300 ||
+    !Number.isSafeInteger(zoomPercent) || zoomPercent < 50 || zoomPercent > 500 ||
     typeof fitToWidth !== "boolean" || (fitToWidth && zoomPercent !== 100)) return undefined;
   return { page, zoomPercent, fitToWidth };
 }

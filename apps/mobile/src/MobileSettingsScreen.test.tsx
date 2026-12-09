@@ -60,13 +60,33 @@ vi.mock("./MobileSpeakerFilterScreen", () => ({ MobileSpeakerFilterScreen: () =>
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState, onPress, disabled,
+  const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState, accessibilityValue,
+    accessibilityActions: _accessibilityActions, onAccessibilityAction, onLayout,
+    onStartShouldSetResponder: _onStartShouldSetResponder, onMoveShouldSetResponder: _onMoveShouldSetResponder,
+    onResponderTerminationRequest: _onResponderTerminationRequest,
+    onResponderGrant, onResponderMove, onResponderRelease, onResponderTerminate: _onResponderTerminate,
+    accessible: _accessible, pointerEvents: _pointerEvents, testID,
+    onPress, disabled,
     selectable: _selectable, contentContainerStyle: _contentContainerStyle, keyboardShouldPersistTaps: _keyboardShouldPersistTaps,
     accessibilityLiveRegion: _accessibilityLiveRegion, ...props }: Record<string, unknown> & {
       children?: React.ReactNode;
       accessibilityLabel?: string;
       accessibilityRole?: string;
       accessibilityState?: { selected?: boolean; disabled?: boolean; expanded?: boolean };
+      accessibilityValue?: { min?: number; max?: number; now?: number; text?: string };
+      accessibilityActions?: unknown;
+      onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
+      onLayout?: (event: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+      onStartShouldSetResponder?: () => boolean;
+      onMoveShouldSetResponder?: () => boolean;
+      onResponderTerminationRequest?: () => boolean;
+      onResponderGrant?: (event: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+      onResponderMove?: (event: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+      onResponderRelease?: (event: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+      onResponderTerminate?: () => void;
+      accessible?: boolean;
+      pointerEvents?: string;
+      testID?: string;
       onPress?: () => void;
       disabled?: boolean;
       selectable?: boolean;
@@ -75,17 +95,36 @@ vi.mock("react-native", async () => {
       accessibilityLiveRegion?: unknown;
     }) => {
       const styles = Array.isArray(props.style) ? props.style : [props.style];
-      const backgroundColor = Object.assign({}, ...styles.filter(Boolean)).backgroundColor;
+      const mergedStyle = Object.assign({}, ...styles.filter(Boolean));
+      const backgroundColor = mergedStyle.backgroundColor;
+      const borderRadius = mergedStyle.borderRadius;
       return React.createElement(tag, {
         ...props,
+        ref: (node: HTMLElement | null) => {
+          if (node) {
+            Object.assign(node, {
+              __rnAccessibilityAction: onAccessibilityAction,
+              __rnLayout: onLayout,
+              __rnResponderGrant: onResponderGrant,
+              __rnResponderMove: onResponderMove,
+              __rnResponderRelease: onResponderRelease,
+            });
+          }
+        },
+        ...(testID ? { "data-testid": testID } : {}),
         ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
         ...(accessibilityRole ? { role: accessibilityRole } : {}),
         ...(accessibilityState?.selected === undefined ? {} : { "aria-checked": accessibilityState.selected }),
         ...(accessibilityState?.disabled === undefined ? {} : { "aria-disabled": accessibilityState.disabled }),
+        ...(accessibilityValue?.min === undefined ? {} : { "aria-valuemin": accessibilityValue.min }),
+        ...(accessibilityValue?.max === undefined ? {} : { "aria-valuemax": accessibilityValue.max }),
+        ...(accessibilityValue?.now === undefined ? {} : { "aria-valuenow": accessibilityValue.now }),
+        ...(accessibilityValue?.text === undefined ? {} : { "aria-valuetext": accessibilityValue.text }),
         ...(onPress ? { onClick: onPress } : {}),
         ...(disabled ? { disabled: true } : {}),
         style: undefined,
-        "data-native-background": typeof backgroundColor === "string" ? backgroundColor : undefined
+        "data-native-background": typeof backgroundColor === "string" ? backgroundColor : undefined,
+        "data-native-radius": typeof borderRadius === "number" ? String(borderRadius) : undefined
       }, props.children);
     };
   return {
@@ -914,5 +953,62 @@ describe("MobileSettingsScreen", () => {
     }) });
     const mounted = mount({ state: withoutRevision });
     expect(button(mounted.container, "Rename this phone").disabled).toBe(true);
+  });
+
+  it("adjusts wallpaper visibility (0-100%) and blur (0-20) via continuous adjustable sliders with circular thumbs and resets", async () => {
+    const file = { id: "wp-1", video: "mp4" as const, width: 1080, height: 1920, imageUri: "file:///poster.jpg", videoUri: "file:///loop.mp4" };
+    const storage = { getItem: vi.fn(async () => null), setItem: vi.fn(async () => {}), removeItem: vi.fn(async () => {}) };
+    const files = {
+      prepareCustomWallpaper: vi.fn(async () => file),
+      discardCustomWallpaper: vi.fn(async () => {}),
+      restoreCustomWallpaper: vi.fn(async () => file),
+      cleanUnusedCustomWallpapers: vi.fn(async () => {}),
+    };
+    const wallpaper = new MobileWallpaperStore(storage, true, async () => files);
+    await wallpaper.importAsset({ uri: "file:///src.mp4", type: "video", width: 1080, height: 1920 } as never);
+
+    const { container } = mount({ wallpaper });
+
+    // Discrete step buttons (-10% / +10% / -2 / +2) are gone; continuous adjustable sliders are present
+    expect(container.querySelector('button[aria-label="Visibility -10%"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="Blur +2"]')).toBeNull();
+
+    type SliderEl = HTMLElement & {
+      __rnAccessibilityAction?: (e: { nativeEvent: { actionName: string } }) => void;
+      __rnLayout?: (e: { nativeEvent: { layout: { width: number; height: number } } }) => void;
+      __rnResponderGrant?: (e: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+      __rnResponderMove?: (e: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+      __rnResponderRelease?: (e: { nativeEvent: { locationX: number; pageX?: number } }) => void;
+    };
+
+    const visSlider = container.querySelector<SliderEl>('[data-testid="settings.wallpaper.visibility"]')!;
+    const blurSlider = container.querySelector<SliderEl>('[data-testid="settings.wallpaper.blur"]')!;
+    const visThumb = container.querySelector<HTMLElement>('[data-testid="settings.wallpaper.visibility.thumb"]')!;
+
+    expect(visSlider.getAttribute("role")).toBe("adjustable");
+    expect(visSlider.getAttribute("aria-valuemin")).toBe("0");
+    expect(visSlider.getAttribute("aria-valuemax")).toBe("100");
+    expect(visSlider.getAttribute("aria-valuenow")).toBe("22");
+    expect(visThumb.getAttribute("data-native-radius")).toBe("10");
+
+    // Measure 220px width -> 200px track span (220 - 20 thumb); drag to x = 10 + 130 = 140 -> 65%
+    act(() => visSlider.__rnLayout?.({ nativeEvent: { layout: { width: 220, height: 44 } } }));
+    act(() => visSlider.__rnResponderGrant?.({ nativeEvent: { locationX: 100, pageX: 100 } }));
+    act(() => visSlider.__rnResponderMove?.({ nativeEvent: { locationX: 140, pageX: 140 } }));
+    expect(visSlider.getAttribute("aria-valuenow")).toBe("65");
+    await act(async () => visSlider.__rnResponderRelease?.({ nativeEvent: { locationX: 140, pageX: 140 } }));
+    expect(wallpaper.snapshot.appearance.visibility).toBe(65);
+
+    // Accessibility increment / decrement on blur slider (0..20)
+    expect(blurSlider.getAttribute("role")).toBe("adjustable");
+    expect(blurSlider.getAttribute("aria-valuemax")).toBe("20");
+    await act(async () => blurSlider.__rnAccessibilityAction?.({ nativeEvent: { actionName: "increment" } }));
+    expect(wallpaper.snapshot.appearance.blur).toBe(1);
+
+    // Reset restores default appearance
+    const resetBtn = button(container, "Reset wallpaper visibility and blur");
+    expect(resetBtn.disabled).toBe(false);
+    await act(async () => resetBtn.click());
+    expect(wallpaper.snapshot.appearance).toEqual({ visibility: null, blur: 0 });
   });
 });

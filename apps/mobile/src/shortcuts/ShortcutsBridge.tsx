@@ -61,6 +61,7 @@ export function ShortcutsBridge({
   const partnerVoice = useMobilePartnerVoice();
   const dedupeRef = useRef<ShortcutDeduplicator | undefined>(undefined);
   if (!dedupeRef.current) dedupeRef.current = new ShortcutDeduplicator();
+  const inFlightRequestsRef = useRef(new Map<string, AbortController>());
   const lastFingerprintRef = useRef<string | undefined>(undefined);
   const partnersRef = useRef<readonly ShortcutPartnerCatalogEntry[]>([]);
   const latestPropsRef = useRef({
@@ -167,7 +168,7 @@ export function ShortcutsBridge({
           const rows = await transport.list(AbortSignal.timeout(8_000));
           const chosen = partnerId ? rows.find(row => row.id === partnerId) ?? rows[0] : rows[0];
           if (chosen) {
-            live.partnerVoice.open(chosen.id);
+            await live.partnerVoice.open(chosen.id, { autoStart: true });
           } else {
             live.onOpenPage("partner-directory");
           }
@@ -189,8 +190,15 @@ export function ShortcutsBridge({
   useEffect(() => {
     if (!native || !enabled) return;
 
+    const inFlight = inFlightRequestsRef.current;
+
     const handleBackgroundRequest = (request: ShortcutBackgroundRequest): void => {
+      if (inFlight.has(request.id)) return;
+      const isRequestPending = () => native.isRequestPending?.(request.id) ?? true;
+      if (!isRequestPending()) return;
       if (!dedupeRef.current!.claim(`bg:${request.id}`)) return;
+      const abort = new AbortController();
+      inFlight.set(request.id, abort);
       const live = latestPropsRef.current;
       void executeShortcutBackgroundRequest(request, {
         snapshot: () => live.client.state,
@@ -217,12 +225,27 @@ export function ShortcutsBridge({
           ...(partnerId ? { partnerId } : {}),
           message,
           attachments,
+          signal: abort.signal,
         }),
         readQuotaSource: () => live.client.homeSurfaceUsage?.(),
         cleanupAttachments: requestId => native.cleanupAttachments(requestId),
         locale: () => live.locale,
-      }).then(result => native.resolveRequest(request.id, JSON.stringify(result)))
-        .catch(() => native.resolveRequest(request.id, JSON.stringify({ ok: false, errorCode: "failed" })).catch(() => undefined));
+      }, {
+        signal: abort.signal,
+        isRequestPending,
+      }).then(result => {
+        if (!abort.signal.aborted) {
+          return native.resolveRequest(request.id, JSON.stringify(result));
+        }
+      })
+        .catch(() => {
+          if (!abort.signal.aborted) {
+            return native.resolveRequest(request.id, JSON.stringify({ ok: false, errorCode: "failed" })).catch(() => undefined);
+          }
+        })
+        .finally(() => {
+          inFlight.delete(request.id);
+        });
     };
 
     const onForeground = (raw: Record<string, unknown>) => {
@@ -233,9 +256,15 @@ export function ShortcutsBridge({
       const request = normalizeBackgroundRequestPayload(raw);
       if (request) handleBackgroundRequest(request);
     };
+    const onRequestCancelled = (payload: { id?: string }) => {
+      if (typeof payload?.id === "string") {
+        inFlight.get(payload.id)?.abort();
+      }
+    };
 
     const fgSub = native.addListener?.("onForegroundAction", onForeground);
     const reqSub = native.addListener?.("onShortcutRequest", onRequest);
+    const cancelSub = native.addListener?.("onShortcutRequestCancelled", onRequestCancelled);
 
     for (const raw of native.consumePendingForegroundActions()) onForeground(raw);
     for (const raw of native.consumePendingRequests()) onRequest(raw);
@@ -243,6 +272,9 @@ export function ShortcutsBridge({
     return () => {
       fgSub?.remove();
       reqSub?.remove();
+      cancelSub?.remove();
+      for (const abort of inFlight.values()) abort.abort();
+      inFlight.clear();
     };
   }, [enabled, native]);
 

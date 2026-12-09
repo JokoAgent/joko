@@ -1,8 +1,11 @@
+import type { AudioGate } from "@joko/voice-speaker";
 import { carPlayCaptions } from "../mobile-partner-carplay";
 import type {
   MobilePartnerVoice,
   MobilePartnerVoiceTransport,
   PartnerAudio,
+  PartnerAudioRecovery,
+  PartnerPlaybackPosition,
   VoicePartner,
 } from "../mobile-partner-voice";
 import {
@@ -19,7 +22,12 @@ import {
   WATCH_AUDIO_DIRECTION_UPLINK,
 } from "./codec";
 import type { WatchVoiceNativeBinding, WatchVoiceStatus } from "./native";
-import { parseWatchCommand, sanitizeWatchPropertyList, type WatchAudioMode } from "./protocol";
+import {
+  parseWatchCommand,
+  sanitizeWatchPropertyList,
+  type WatchAudioMode,
+  type WatchPlaybackPosition,
+} from "./protocol";
 
 export const WATCH_UNREACHABLE_GRACE_MS = 12_000;
 const WATCH_AUDIO_SAMPLE_RATE = 16_000;
@@ -33,17 +41,35 @@ export interface WatchPartnerSelectionStore {
   save(ownerKey: string, partnerId: string): Promise<void>;
 }
 
+interface WatchPlaybackSpan {
+  readonly itemId: string;
+  readonly contentIndex: number;
+  readonly sampleOffset: number;
+  readonly samples24k: number;
+  readonly startAtMs: number;
+  readonly endAtMs: number;
+}
+
+export type WatchInterruptPosition = PartnerPlaybackPosition & {
+  readonly playedMs: number;
+};
+
 /**
  * Virtual PartnerAudio adapter that relays 16 kHz IMA-ADPCM binary frames over
  * WatchConnectivity while keeping all credentials and Orchestrator traffic on iPhone.
  */
-class WatchRelayPartnerAudio implements PartnerAudio {
+export class WatchRelayPartnerAudio implements PartnerAudio {
   #activeCallId?: string;
   #muted = false;
   #generation = 1;
   #downlinkSeq = 0;
-  #onAudio?: (pcm24k: Uint8Array) => void;
-  #onError?: () => void;
+  #onAudio?: (pcm16k: Uint8Array) => void;
+  #onError?: (error?: Error, recovery?: PartnerAudioRecovery) => void;
+  #gate?: AudioGate;
+  #spans: WatchPlaybackSpan[] = [];
+  #itemContentIndex = new Map<string, number>();
+  #reportedPosition?: WatchPlaybackPosition;
+  #stagedInterrupt?: WatchPlaybackPosition;
 
   constructor(
     private readonly native: WatchVoiceNativeBinding,
@@ -66,13 +92,34 @@ class WatchRelayPartnerAudio implements PartnerAudio {
     callId: string,
     _car: boolean,
     onAudio: (bytes: Uint8Array) => void,
-    onError: () => void,
+    onError: (error?: Error, recovery?: PartnerAudioRecovery) => void,
+    profileId?: string,
+    signal?: AbortSignal,
+    speakerNotice?: (notice: "filtered" | "unavailable") => void,
   ): Promise<void> {
+    this.#gate?.abort();
+    this.#gate = undefined;
     this.#activeCallId = callId;
     this.#muted = false;
     this.#onAudio = onAudio;
     this.#onError = onError;
     this.#downlinkSeq = 0;
+    this.#clearPlaybackTracking();
+    if (profileId && signal) {
+      const { mobileSpeakerGate } = await import("../speaker-filter/mobile-speaker-filter");
+      const gate = await mobileSpeakerGate(profileId, notice => speakerNotice?.(notice), signal);
+      if (signal.aborted || this.#activeCallId !== callId) {
+        gate?.abort();
+        signal.throwIfAborted();
+        return;
+      }
+      this.#gate = gate;
+      gate?.begin(buffer => {
+        if (this.#activeCallId === callId && !this.#muted && !signal.aborted) {
+          onAudio(new Uint8Array(buffer));
+        }
+      });
+    }
   }
 
   async stop(callId: string): Promise<void> {
@@ -81,14 +128,18 @@ class WatchRelayPartnerAudio implements PartnerAudio {
     this.#onAudio = undefined;
     this.#onError = undefined;
     this.#muted = false;
+    this.#gate?.abort();
+    this.#gate = undefined;
+    this.#clearPlaybackTracking();
   }
 
   async mute(muted: boolean): Promise<void> {
     this.#muted = muted;
   }
 
-  async play(pcm24k: Uint8Array): Promise<"queued" | "dropped"> {
+  async play(pcm24k: Uint8Array, position?: PartnerPlaybackPosition): Promise<"queued" | "dropped"> {
     if (!this.#activeCallId || pcm24k.length === 0) return "dropped";
+    const itemId = position?.itemId ?? "";
     const pcm16k = resamplePcm16Linear(pcm24k, REALTIME_SAMPLE_RATE, WATCH_AUDIO_SAMPLE_RATE);
     let sentAny = false;
     for (let offset = 0; offset < pcm16k.length; offset += WATCH_DOWNLINK_FRAME_BYTES_16K) {
@@ -103,19 +154,112 @@ class WatchRelayPartnerAudio implements PartnerAudio {
         seq: ++this.#downlinkSeq,
         generation: this.#generation,
         timestampMs: Date.now() & 0xffffffff,
-        itemId: "",
+        itemId,
         payload: adpcm,
       });
       const ok = await this.native.sendAudioFrame(bytesToBase64(wire)).catch(() => false);
       if (ok) sentAny = true;
     }
+    if (sentAny && position?.itemId) {
+      const now = performance.now();
+      while (this.#spans.length > 32 && this.#spans[0]!.endAtMs <= now) {
+        this.#spans.shift();
+      }
+      const samples24k = Math.floor(pcm24k.length / 2);
+      const durationMs = samples24k / 24;
+      const prevEnd = this.#spans.at(-1)?.endAtMs ?? 0;
+      const startAtMs = Math.max(now, prevEnd);
+      this.#spans.push({
+        itemId: position.itemId,
+        contentIndex: position.contentIndex,
+        sampleOffset: position.sampleOffset,
+        samples24k,
+        startAtMs,
+        endAtMs: startAtMs + durationMs,
+      });
+      if (this.#itemContentIndex.size >= 32 && !this.#itemContentIndex.has(position.itemId)) {
+        this.#itemContentIndex.delete(this.#itemContentIndex.keys().next().value!);
+      }
+      this.#itemContentIndex.set(position.itemId, position.contentIndex);
+    }
     return sentAny ? "queued" : "dropped";
   }
 
-  async interrupt() {
+  recordPlaybackProgress(progress: {
+    readonly itemId: string;
+    readonly playbackGeneration: number;
+    readonly playedMs: number;
+    readonly finished: boolean;
+  }): void {
+    if (!this.#activeCallId || progress.playbackGeneration < this.#generation) return;
+    this.#reportedPosition = {
+      itemId: progress.itemId,
+      playedMs: Math.max(0, Math.floor(progress.playedMs)),
+    };
+  }
+
+  stageWatchInterruptPosition(playbackGeneration?: number, position?: WatchPlaybackPosition): void {
+    if (!this.#activeCallId) return;
+    if (playbackGeneration !== undefined && playbackGeneration > this.#generation) {
+      this.#generation = playbackGeneration;
+    }
+    if (position) {
+      this.#stagedInterrupt = {
+        itemId: position.itemId,
+        playedMs: Math.max(0, Math.floor(position.playedMs)),
+      };
+    }
+  }
+
+  async interrupt(): Promise<WatchInterruptPosition | undefined> {
+    const resolved = this.#resolveInterruptPosition();
+    this.#clearPlaybackTracking();
     this.#generation += 1;
     this.onStateChange?.();
-    return undefined;
+    return resolved;
+  }
+
+  #resolveInterruptPosition(): WatchInterruptPosition | undefined {
+    const explicit = this.#stagedInterrupt ?? this.#reportedPosition;
+    if (explicit?.itemId) {
+      const contentIndex = this.#itemContentIndex.get(explicit.itemId) ?? 0;
+      const playedMs = Math.max(0, Math.floor(explicit.playedMs));
+      return {
+        itemId: explicit.itemId,
+        contentIndex,
+        sampleOffset: playedMs * 24,
+        playedMs,
+      };
+    }
+    if (this.#spans.length === 0) return undefined;
+    const now = performance.now();
+    const activeSpan = this.#spans.find(span => now < span.endAtMs);
+    if (activeSpan) {
+      const elapsedMs = Math.max(0, now - activeSpan.startAtMs);
+      const elapsedSamples = Math.min(activeSpan.samples24k, Math.floor(elapsedMs * 24));
+      const sampleOffset = activeSpan.sampleOffset + elapsedSamples;
+      return {
+        itemId: activeSpan.itemId,
+        contentIndex: activeSpan.contentIndex,
+        sampleOffset,
+        playedMs: Math.floor(sampleOffset / 24),
+      };
+    }
+    const last = this.#spans.at(-1)!;
+    const sampleOffset = last.sampleOffset + last.samples24k;
+    return {
+      itemId: last.itemId,
+      contentIndex: last.contentIndex,
+      sampleOffset,
+      playedMs: Math.floor(sampleOffset / 24),
+    };
+  }
+
+  #clearPlaybackTracking(): void {
+    this.#spans = [];
+    this.#itemContentIndex.clear();
+    this.#reportedPosition = undefined;
+    this.#stagedInterrupt = undefined;
   }
 
   async background(): Promise<void> {
@@ -132,16 +276,20 @@ class WatchRelayPartnerAudio implements PartnerAudio {
       ? frame.payload
       : decodeImaAdpcm(frame.payload);
     if (!pcm || pcm.length < 2) return;
-    const pcm24k = frame.sampleRate === REALTIME_SAMPLE_RATE
+    const pcm16k = frame.sampleRate === WATCH_AUDIO_SAMPLE_RATE
       ? pcm
-      : resamplePcm16Linear(pcm, frame.sampleRate, REALTIME_SAMPLE_RATE);
-    if (pcm24k.length >= 2 && pcm24k.length % 2 === 0) {
-      this.#onAudio(pcm24k);
+      : resamplePcm16Linear(pcm, frame.sampleRate, WATCH_AUDIO_SAMPLE_RATE);
+    if (pcm16k.length >= 2 && pcm16k.length % 2 === 0) {
+      if (this.#gate) {
+        this.#gate.push(new Uint8Array(pcm16k).buffer);
+      } else {
+        this.#onAudio(pcm16k);
+      }
     }
   }
 
   failTransport(): void {
-    this.#onError?.();
+    this.#onError?.(new Error("Apple Watch disconnected."), { canRetry: false });
   }
 }
 
@@ -155,10 +303,12 @@ export class MobilePartnerWatch {
   };
   #closed = false;
   #ownerKey?: string;
+  #hostName?: string;
   #partners: readonly VoicePartner[] = [];
   #selectedPartnerId = "";
   #watchOwnedCall = false;
   #pendingStartRequestId?: string;
+  #activeStartRequestId?: string;
   #cancelledStartRequestIds = new Set<string>();
   #graceTimer?: ReturnType<typeof setTimeout>;
   #refreshAbort?: AbortController;
@@ -204,7 +354,19 @@ export class MobilePartnerWatch {
       }),
     );
     this.#unsubscribeVoice = this.voice.subscribe(() => {
-      if (!this.voice.active) this.#watchOwnedCall = false;
+      if (!this.voice.active) {
+        this.#watchOwnedCall = false;
+        if (!this.#pendingStartRequestId && this.voice.state.phase !== "connecting") {
+          // Keep #activeStartRequestId during the terminal ended/error sync, then clear it.
+          const clearAfterSync = this.#activeStartRequestId !== undefined;
+          void this.#syncCallState().finally(() => {
+            if (clearAfterSync && !this.voice.active && !this.#pendingStartRequestId) {
+              this.#activeStartRequestId = undefined;
+            }
+          });
+          return;
+        }
+      }
       void this.#syncCallState();
     });
     const initial = await this.native.activate().catch(() => this.#status);
@@ -239,12 +401,14 @@ export class MobilePartnerWatch {
       await this.#clearForDisconnect();
     }
     this.#ownerKey = port.ownerKey;
+    this.#hostName = port.hostName?.trim() || undefined;
 
     try {
       const partners = await port.list(abort.signal);
       if (abort.signal.aborted || this.#closed) return;
       port.assertCurrent();
       this.#partners = partners;
+      this.#hostName = port.hostName?.trim() || partners.find(row => row.hostName?.trim())?.hostName?.trim() || undefined;
       const saved = this.#selectedPartnerId || await this.selection?.read(port.ownerKey).catch(() => null);
       if (abort.signal.aborted || this.#closed) return;
       const chosen = partners.find(row => row.id === saved) ?? partners[0];
@@ -262,8 +426,10 @@ export class MobilePartnerWatch {
     this.#clearGraceTimer();
     const hadWatchCall = this.#watchOwnedCall || this.#pendingStartRequestId !== undefined;
     this.#pendingStartRequestId = undefined;
+    this.#activeStartRequestId = undefined;
     this.#watchOwnedCall = false;
     this.#ownerKey = undefined;
+    this.#hostName = undefined;
     this.#partners = [];
     this.#selectedPartnerId = "";
     if (hadWatchCall && this.voice.active) {
@@ -316,6 +482,13 @@ export class MobilePartnerWatch {
     this.#graceTimer = undefined;
   }
 
+  #matchesOwnedCall(callId: string | undefined): boolean {
+    if (!this.#watchOwnedCall || !this.voice.active) return false;
+    const activeCallId = this.voice.callId;
+    if (!callId || !activeCallId) return false;
+    return callId === activeCallId;
+  }
+
   async #handleCommand(raw: Record<string, unknown>): Promise<void> {
     if (this.#closed) return;
     const command = parseWatchCommand(raw);
@@ -341,8 +514,9 @@ export class MobilePartnerWatch {
       case "cancel_start": {
         const reqId = command.startRequestId;
         if (reqId) this.#cancelledStartRequestIds.add(reqId);
-        if (!reqId || this.#pendingStartRequestId === reqId) {
+        if (!reqId || this.#pendingStartRequestId === reqId || this.#activeStartRequestId === reqId) {
           this.#pendingStartRequestId = undefined;
+          this.#activeStartRequestId = undefined;
           if (this.#watchOwnedCall && this.voice.active) {
             this.#watchOwnedCall = false;
             await this.voice.end().catch(() => undefined);
@@ -358,26 +532,31 @@ export class MobilePartnerWatch {
       }
 
       case "toggle_mute": {
-        if (this.voice.active) {
-          await this.voice.mute().catch(() => undefined);
-        }
+        if (!this.#matchesOwnedCall(command.callId)) return;
+        await this.voice.mute().catch(() => undefined);
         return;
       }
 
       case "interrupt": {
-        if (this.voice.active) {
-          await this.voice.interrupt().catch(() => undefined);
-        }
+        if (!this.#matchesOwnedCall(command.callId)) return;
+        this.#relayAudio.stageWatchInterruptPosition(command.playbackGeneration, command.position);
+        await this.voice.interrupt().catch(() => undefined);
+        return;
+      }
+
+      case "playback_progress": {
+        if (!this.#matchesOwnedCall(command.callId)) return;
+        this.#relayAudio.recordPlaybackProgress(command);
         return;
       }
 
       case "end_call": {
+        if (!this.#matchesOwnedCall(command.callId)) return;
         this.#clearGraceTimer();
         this.#pendingStartRequestId = undefined;
+        this.#activeStartRequestId = undefined;
         this.#watchOwnedCall = false;
-        if (this.voice.active) {
-          await this.voice.end().catch(() => undefined);
-        }
+        await this.voice.end().catch(() => undefined);
         await this.#syncCallState();
         return;
       }
@@ -388,46 +567,61 @@ export class MobilePartnerWatch {
     if (startRequestId && this.#cancelledStartRequestIds.has(startRequestId)) return;
     const port = this.resolvePort();
     if (!port) {
-      await this.#sendError("Pair a Joko node on iPhone first.");
+      await this.#sendError("Pair a Joko node on iPhone first.", startRequestId);
       return;
     }
     const chosenId = partnerId ?? this.#selectedPartnerId;
     const partner = this.#partners.find(row => row.id === chosenId) ?? this.#partners[0];
     if (!partner) {
-      await this.#sendError("No Partner available.");
+      await this.#sendError("No Partner available.", startRequestId);
       return;
     }
 
+    const useWatchAudio = audioMode !== "phone_audio";
+    let sentTerminalError = false;
     this.#pendingStartRequestId = startRequestId;
+    this.#activeStartRequestId = startRequestId;
     this.#selectedPartnerId = partner.id;
     try {
       if (!this.voice.active) {
-        await this.voice.prepare(port, partner, true);
+        await this.voice.prepare(port, partner, useWatchAudio);
         if (this.#isStartCancelled(startRequestId) || this.#closed) {
           this.voice.clear();
           return;
         }
         if (!this.voice.state.selection) {
-          await this.#sendError("Configure a realtime voice model on iPhone.");
+          sentTerminalError = true;
+          await this.#sendError("Configure a realtime voice model on iPhone.", startRequestId);
           return;
         }
-        this.#watchOwnedCall = true;
-        await this.voice.start(true, audioMode === "watch_audio" ? this.#relayAudio : undefined);
+        this.#watchOwnedCall = useWatchAudio;
+        await this.voice.start(useWatchAudio, useWatchAudio ? this.#relayAudio : undefined);
         if (this.#isStartCancelled(startRequestId) || this.#closed) {
-          this.#watchOwnedCall = false;
-          await this.voice.end().catch(() => undefined);
+          if (this.#watchOwnedCall) {
+            this.#watchOwnedCall = false;
+            await this.voice.end().catch(() => undefined);
+          }
           return;
         }
-        void this.voice.lifecycle(this.phoneActive(), true).catch(() => undefined);
+        if (useWatchAudio) {
+          void this.voice.lifecycle(this.phoneActive(), true).catch(() => undefined);
+        }
       }
     } catch (error) {
       this.#watchOwnedCall = false;
-      await this.#sendError(error instanceof Error ? error.message : "Could not start voice call.");
+      sentTerminalError = true;
+      await this.#sendError(error instanceof Error ? error.message : "Could not start voice call.", startRequestId);
     } finally {
       if (this.#pendingStartRequestId === startRequestId) {
         this.#pendingStartRequestId = undefined;
       }
-      await this.#syncCallState();
+      if (sentTerminalError) {
+        if (this.#activeStartRequestId === startRequestId) {
+          this.#activeStartRequestId = undefined;
+        }
+      } else {
+        await this.#syncCallState();
+      }
     }
   }
 
@@ -438,14 +632,20 @@ export class MobilePartnerWatch {
   }
 
   async #pushRoster(): Promise<void> {
+    const hostName = this.#hostName;
     const payload = sanitizeWatchPropertyList({
       type: "roster_sync",
       selectedPartnerId: this.#selectedPartnerId,
-      partners: this.#partners.map(partner => ({
-        id: partner.id,
-        name: partner.name,
-        hostOnline: true,
-      })),
+      ...(hostName ? { hostName } : {}),
+      partners: this.#partners.map(partner => {
+        const partnerHost = partner.hostName?.trim() || hostName;
+        return {
+          id: partner.id,
+          name: partner.name,
+          ...(partnerHost ? { hostName: partnerHost } : {}),
+          hostOnline: partner.hostOnline ?? true,
+        };
+      }),
     });
     await this.native.updateApplicationContext(payload).catch(() => false);
     if (this.#status.reachable) {
@@ -457,9 +657,11 @@ export class MobilePartnerWatch {
     if (!this.#status.paired || !this.#status.watchAppInstalled) return;
     const state = this.voice.state;
     const phase = this.#ownerKey === undefined ? "idle" : state.phase === "ready" ? "idle" : state.phase;
+    const startRequestId = this.#pendingStartRequestId ?? this.#activeStartRequestId;
     const callStatePayload = sanitizeWatchPropertyList({
       type: "call_state",
-      callId: state.call?.callId,
+      callId: this.voice.callId,
+      ...(startRequestId ? { startRequestId } : {}),
       generation: this.#relayAudio.generation,
       phase,
       muted: state.muted,
@@ -479,10 +681,12 @@ export class MobilePartnerWatch {
     }
   }
 
-  async #sendError(message: string): Promise<void> {
+  async #sendError(message: string, startRequestId?: string): Promise<void> {
     if (!this.#status.reachable) return;
+    const reqId = startRequestId ?? this.#pendingStartRequestId ?? this.#activeStartRequestId;
     await this.native.sendEvent(sanitizeWatchPropertyList({
       type: "call_state",
+      ...(reqId ? { startRequestId: reqId } : {}),
       phase: "error",
       muted: false,
       error: message,
@@ -491,10 +695,13 @@ export class MobilePartnerWatch {
 
   dispose(): void {
     const hadCall = this.#watchOwnedCall || this.#pendingStartRequestId !== undefined;
+    const startRequestId = this.#pendingStartRequestId ?? this.#activeStartRequestId;
     this.#closed = true;
     this.#clearGraceTimer();
     this.#refreshAbort?.abort();
     this.#unsubscribeVoice?.();
+    this.#pendingStartRequestId = undefined;
+    this.#activeStartRequestId = undefined;
     for (const sub of this.#subscriptions.splice(0)) sub.remove();
     if (this.#watchOwnedCall && this.voice.active) {
       this.#watchOwnedCall = false;
@@ -503,6 +710,7 @@ export class MobilePartnerWatch {
     if (hadCall && this.#status.reachable) {
       void this.native.sendEvent(sanitizeWatchPropertyList({
         type: "call_state",
+        ...(startRequestId ? { startRequestId } : {}),
         phase: "idle",
         muted: false,
         generation: this.#relayAudio.generation,

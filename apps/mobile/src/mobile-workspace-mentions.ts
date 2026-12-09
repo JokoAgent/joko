@@ -94,6 +94,8 @@ export interface MobileWorkspaceMentionFileIndex {
 export interface MobileWorkspaceMentionResults {
   readonly items: readonly MobileWorkspaceMentionCandidate[];
   readonly truncated: boolean;
+  readonly indexTruncated?: boolean;
+  readonly indexedCount?: number;
 }
 
 const maximumVisibleResults = 500;
@@ -221,18 +223,22 @@ export function filterMobileWorkspaceMentionCandidates(
   fileIndex: MobileWorkspaceMentionFileIndex | undefined,
   query: string
 ): MobileWorkspaceMentionResults {
-  const needle = query.trim().toLocaleLowerCase();
-  if (!needle) return { items: directory?.entries ?? [], truncated: false };
+  const needle = query.trim().normalize("NFC").toLocaleLowerCase();
+  const indexedCount = fileIndex?.paths.length ?? 0;
+  if (!needle) return { items: directory?.entries ?? [], truncated: false, indexTruncated: false, indexedCount };
   const directories = (directory?.entries ?? []).filter((entry) => entry.directory
-    && (`${entry.displayText}\u0000${entry.relativePath}`).toLocaleLowerCase().includes(needle));
+    && (`${entry.displayText}\u0000${entry.relativePath}`).normalize("NFC").toLocaleLowerCase().includes(needle));
   const files = controls.policy.files
-    ? (fileIndex?.paths ?? []).filter((path) => (`${workspaceBasename(path)}\u0000${path}`).toLocaleLowerCase().includes(needle))
+    ? (fileIndex?.paths ?? []).filter((path) => (`${workspaceBasename(path)}\u0000${path}`).normalize("NFC").toLocaleLowerCase().includes(needle))
       .map((path) => candidate(controls.workspaceId, path, "", false))
     : [];
   const items = [...directories, ...files].slice(0, maximumVisibleResults);
+  const indexTruncated = controls.policy.files && (fileIndex?.truncated ?? false);
   return {
     items,
-    truncated: items.length < directories.length + files.length || (fileIndex?.truncated ?? false)
+    truncated: items.length < directories.length + files.length || indexTruncated,
+    indexTruncated,
+    indexedCount
   };
 }
 

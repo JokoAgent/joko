@@ -80,17 +80,22 @@ export function MobileVoiceDictionaryScreen(props: MobileVoiceDictionaryScreenPr
     }
   };
 
+  const canvasBg = colors.canvas ?? colors.background;
+  const readingBlock = colors.canvas
+    ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4 }
+    : undefined;
+
   if (state.status === "loading") return <ScrollView
-    contentContainerStyle={[styles.screen, { backgroundColor: colors.background }]}>
+    contentContainerStyle={[styles.screen, { backgroundColor: canvasBg }]}>
     <BackButton label={t("settings.voice.title")} locale={locale} colors={colors} onPress={props.onBack} />
-    <Text style={[styles.title, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
+    <Text style={[styles.title, readingBlock, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
     <Notice colors={colors} text={t("settings.voice.loading")} />
   </ScrollView>;
 
   if (state.status === "error") return <ScrollView
-    contentContainerStyle={[styles.screen, { backgroundColor: colors.background }]}>
+    contentContainerStyle={[styles.screen, { backgroundColor: canvasBg }]}>
     <BackButton label={t("settings.voice.title")} locale={locale} colors={colors} onPress={props.onBack} />
-    <Text style={[styles.title, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
+    <Text style={[styles.title, readingBlock, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
     <ErrorNotice colors={colors} text={t("settings.voice.error")} />
     <View style={styles.actionRow}>
       <Button label={t("common.retry")} colors={colors} disabled={busy || state.saving}
@@ -105,11 +110,11 @@ export function MobileVoiceDictionaryScreen(props: MobileVoiceDictionaryScreenPr
   </ScrollView>;
 
   const document = state.document;
-  return <ScrollView contentContainerStyle={[styles.screen, { backgroundColor: colors.background }]}
+  return <ScrollView contentContainerStyle={[styles.screen, { backgroundColor: canvasBg }]}
     keyboardShouldPersistTaps="handled">
     <BackButton label={t("settings.voice.title")} locale={locale} colors={colors} onPress={props.onBack} />
-    <Text style={[styles.title, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
-    <Text style={[styles.description, { color: colors.muted }]}>{t("settings.voice.description")}</Text>
+    <Text style={[styles.title, readingBlock, { color: colors.ink }]}>{t("settings.voice.title")}</Text>
+    <Text style={[styles.description, readingBlock, { color: colors.muted }]}>{t("settings.voice.description")}</Text>
     <Notice colors={colors} text={t("settings.voice.privacy")} />
     {props.onReadOnlyDictionary && <Button label={t("settings.voiceReadonly.title")} colors={colors}
       onPress={props.onReadOnlyDictionary} />}
@@ -117,15 +122,15 @@ export function MobileVoiceDictionaryScreen(props: MobileVoiceDictionaryScreenPr
     <MobileVoiceServiceSettings colors={colors} locale={locale} transport={props.serviceTransport}
       cache={props.serviceDraftCache} preferences={state} onSetContext={props.onSetRecognitionContext} />
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.voice.instructions")}</Text>
-    <Text style={[styles.caption, { color: colors.muted }]}>{t("settings.voice.instructionsHint")}</Text>
+    <Text style={[styles.section, readingBlock, { color: colors.muted }]}>{t("settings.voice.instructions")}</Text>
+    <Text style={[styles.caption, readingBlock, { color: colors.muted }]}>{t("settings.voice.instructionsHint")}</Text>
     <TextInput accessibilityLabel={t("settings.voice.instructions")} value={instructions} editable={!busy && !state.saving}
       multiline maxLength={1_000} onChangeText={(value) => { setInstructions(value); setInstructionDirty(true); }}
       placeholder={t("settings.voice.instructionsPlaceholder")} placeholderTextColor={colors.muted}
       style={[styles.input, styles.instructionInput,
         { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />
     <View style={styles.inlineEnd}>
-      <Text style={[styles.caption, { color: colors.muted }]}>{t("settings.voice.characters", { count: instructions.length })}</Text>
+      <Text style={[styles.caption, readingBlock, { color: colors.muted }]}>{t("settings.voice.characters", { count: instructions.length })}</Text>
       <Button label={t("settings.voice.saveInstructions")} colors={colors}
         disabled={busy || state.saving || !instructionDirty || instructions.length > 1_000}
         onPress={() => void run(() => props.onSetInstructions(instructions), t("settings.voice.instructionsSaved"))
@@ -142,14 +147,14 @@ export function MobileVoiceDictionaryScreen(props: MobileVoiceDictionaryScreenPr
         onValueChange={(enabled) => void run(() => props.onSetAutoLearning(enabled))} />
     </View>
 
-    <Text style={[styles.section, { color: colors.muted }]}>{t("settings.voice.localActivity")}</Text>
+    <Text style={[styles.section, readingBlock, { color: colors.muted }]}>{t("settings.voice.localActivity")}</Text>
     <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Stat label={t("settings.voice.starts")} value={document.usage.voiceStarts} colors={colors} />
       <Stat label={t("settings.voice.corrections")} value={document.usage.correctionObservations} colors={colors} />
       <Stat label={t("settings.voice.history")} value={document.history.length} colors={colors} />
     </View>
     {(error || state.error) && <ErrorNotice colors={colors} text={error || t("settings.voice.localSaveError")} />}
-    {notice && <Text accessibilityLiveRegion="polite" style={[styles.noticeText, { color: colors.ink }]}>{notice}</Text>}
+    {notice && <Text accessibilityLiveRegion="polite" style={[styles.noticeText, readingBlock, { color: colors.ink }]}>{notice}</Text>}
   </ScrollView>;
 
 }
@@ -166,7 +171,7 @@ function BackButton({ label, locale, colors, disabled, onPress }: {
   readonly disabled?: boolean; readonly onPress: () => void;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.backTo", { label })}
-    disabled={disabled} onPress={onPress} style={[styles.back, disabled && styles.disabled]}>
+    disabled={disabled} onPress={onPress} style={[styles.back, colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10 } : null, disabled && styles.disabled]}>
     <Text style={[styles.backText, { color: colors.accent }]}>‹ {label}</Text>
   </Pressable>;
 }
@@ -176,13 +181,13 @@ function Button({ label, colors, disabled, destructive, onPress }: {
   readonly destructive?: boolean; readonly onPress: () => void;
 }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress}
-    style={[styles.button, disabled && styles.disabled, { borderColor: destructive ? colors.negative : colors.border }]}>
+    style={[styles.button, disabled && styles.disabled, { backgroundColor: colors.surface, borderColor: destructive ? colors.negative : colors.border }]}>
     <Text style={[styles.buttonText, { color: destructive ? colors.negative : colors.ink }]}>{label}</Text>
   </Pressable>;
 }
 
 function Notice({ colors, text }: { readonly colors: MobileSettingsColors; readonly text: string }) {
-  return <View style={[styles.notice, { backgroundColor: colors.brandBackground, borderColor: colors.border }]}>
+  return <View style={[styles.notice, { backgroundColor: colors.canvas ? colors.surface : colors.brandBackground, borderColor: colors.border }]}>
     <Text style={[styles.caption, { color: colors.ink }]}>{text}</Text>
   </View>;
 }

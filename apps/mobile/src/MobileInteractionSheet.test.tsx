@@ -336,3 +336,63 @@ it("shows rejection in the permission sheet and checks a pending response using 
     host.remove();
   }
 });
+
+it("renders a 0px neutral recommended badge for (Recommended) / （推荐） options while preserving raw choiceId on submit", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const rawChoiceId = "(Recommended) Fast migration";
+  const choices = [
+    { choiceId: rawChoiceId, label: "(Recommended) Fast migration" },
+    { choiceId: "manual-migration", label: "手工迁移（推荐）" }
+  ];
+  const question = create(InteractionSchema, {
+    interactionId: "recommended-question",
+    kind: InteractionKind.QUESTION,
+    state: InteractionState.PENDING,
+    backendId: "codex",
+    targetId: "target",
+    sessionId: "task",
+    generation: 2n,
+    version: { revision: { value: 3n }, generation: 2n },
+    request: {
+      case: "question",
+      value: {
+        fields: [{
+          fieldId: "strategy",
+          label: "Strategy",
+          required: true,
+          input: { case: "singleChoice", value: create(QuestionSingleChoiceInputSchema, { choices, allowOther: false }) }
+        }]
+      }
+    }
+  });
+  const onResolve = vi.fn(async () => true);
+  try {
+    await act(async () => {
+      root.render(<MobileInteractionSheet visible interactions={[question]} busy={false} colors={colors} locale="en"
+        onSelect={() => undefined} onMinimize={() => undefined} onResolve={onResolve}
+        onDismiss={async () => false} onError={() => undefined} />);
+    });
+    expect(host.textContent).toContain("Fast migration");
+    expect(host.textContent).not.toContain("(Recommended)");
+    expect(host.textContent).not.toContain("（推荐）");
+    expect(host.textContent).toContain(mobileMessage("en", "interaction.recommended"));
+
+    const radioButtons = Array.from(host.querySelectorAll<HTMLElement>('[data-native-role="radio"]'));
+    expect(radioButtons).toHaveLength(2);
+    await act(async () => radioButtons[0]!.click());
+    const submit = Array.from(host.querySelectorAll<HTMLButtonElement>("button"))
+      .find(candidate => candidate.getAttribute("aria-label") === mobileMessage("en", "interaction.submitAnswers"))!;
+    await act(async () => submit.click());
+    expect(onResolve).toHaveBeenCalledWith(question, {
+      kind: "question",
+      answers: {
+        strategy: { kind: "single", selection: { kind: "choice", choiceId: rawChoiceId } }
+      }
+    });
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

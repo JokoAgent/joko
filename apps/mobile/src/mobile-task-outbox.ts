@@ -32,6 +32,8 @@ export interface MobileTaskOutboxRecord {
     readonly runId: string;
     readonly inputKey?: string;
     readonly historyEventId?: string;
+    readonly historySequence?: string;
+    readonly acceptedSequence?: string;
   };
   readonly failureKind?: "preparation" | "not-admitted" | "rejected";
   readonly error?: string;
@@ -320,7 +322,9 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
   if ((record.state === "accepted") !== (receipt !== undefined) || receipt !== undefined
     && (!receipt || !record.attempted || !validIdentity(receipt.queueItemId) || !validIdentity(receipt.runId)
       || receipt.inputKey !== undefined && !/^[a-f0-9]{64}$/u.test(receipt.inputKey)
-      || receipt.historyEventId !== undefined && !validIdentity(receipt.historyEventId))) {
+      || receipt.historyEventId !== undefined && !validIdentity(receipt.historyEventId)
+      || receipt.historySequence !== undefined && !/^[1-9]\d*$/u.test(receipt.historySequence)
+      || receipt.acceptedSequence !== undefined && !/^[1-9]\d*$/u.test(receipt.acceptedSequence))) {
     throw new Error("The retained task input has an invalid queue receipt.");
   }
   if (record.modelJson !== undefined) fromJsonString(ModelSelectionSchema, record.modelJson);
@@ -348,7 +352,9 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
     state: record.state, attempted: record.attempted,
     ...(receipt === undefined ? {} : { queueReceipt: { queueItemId: receipt.queueItemId, runId: receipt.runId,
       ...(receipt.inputKey === undefined ? {} : { inputKey: receipt.inputKey }),
-      ...(receipt.historyEventId === undefined ? {} : { historyEventId: receipt.historyEventId }) } }),
+      ...(receipt.historyEventId === undefined ? {} : { historyEventId: receipt.historyEventId }),
+      ...(receipt.historySequence === undefined ? {} : { historySequence: receipt.historySequence }),
+      ...(receipt.acceptedSequence === undefined ? {} : { acceptedSequence: receipt.acceptedSequence }) } }),
     ...(record.failureKind === undefined ? {} : { failureKind: record.failureKind }),
     ...(record.error === undefined ? {} : { error: record.error }),
     ...(rebalance ? { providerGroupRebalance: { suggestionKey: rebalance.suggestionKey, remember: rebalance.remember } } : {}),

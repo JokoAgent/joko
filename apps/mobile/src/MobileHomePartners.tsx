@@ -114,7 +114,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, folded ? "home.partners.expand" : "home.partners.collapse")}
         accessibilityState={{ expanded: !folded, disabled: !!search }} disabled={!!search} onPress={toggle} style={styles.heading}>
-        <Text style={{ color: colors.muted }}>{folded ? "▸" : "▾"}</Text><Text style={[styles.title, { color: colors.ink }]}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
+        <Text style={{ color: colors.muted }}>{folded ? "▸" : "▾"}</Text><Text style={[styles.title, styles.grow, { color: colors.ink }]} numberOfLines={1}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
         {!folded && entries.length > 0 && <Text style={{ color: colors.muted }}>{entries.length}</Text>}
       </Pressable>
       {failed && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.retry")} disabled={!active || refreshing}
@@ -176,6 +176,6 @@ const styles = StyleSheet.create({
   groupAvatars: { flexDirection: "row", flexWrap: "wrap", overflow: "hidden", borderRadius: mobileRadius.panel },
   row: { height: 78, paddingLeft: 16, gap: 12, flexDirection: "row", alignItems: "center" }, rowBody: { flex: 1, minWidth: 0, alignSelf: "stretch", justifyContent: "center", paddingRight: 16 },
   rowTitle: { flexDirection: "row", alignItems: "center", gap: 4 }, grow: { flex: 1, minWidth: 0 }, device: { maxWidth: "35%", fontSize: 13, lineHeight: 28 },
-  preview: { fontSize: 15, lineHeight: 26 }, time: { fontSize: 13, lineHeight: 22 }, unread: { width: 10, height: 10, borderRadius: mobileRadius.pip },
+  preview: { flex: 1, minWidth: 0, fontSize: 15, lineHeight: 26 }, time: { fontSize: 13, lineHeight: 22 }, unread: { width: 10, height: 10, borderRadius: mobileRadius.pip },
   stripUnread: { position: "absolute", right: 0, top: 0 }, more: { minHeight: 48, alignItems: "center", justifyContent: "center" }, offline: { opacity: 0.5 }
 });

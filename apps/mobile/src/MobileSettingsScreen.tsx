@@ -9,7 +9,9 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  View
+  View,
+  type AccessibilityActionEvent,
+  type GestureResponderEvent
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
@@ -44,6 +46,7 @@ import {
   defaultWallpaperAppearance,
   wallpaperVisibility,
   type MobileWallpaperStore,
+  type WallpaperAppearance,
 } from "./mobile-wallpaper";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
@@ -143,19 +146,22 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const [editor, setEditor] = useState<{ readonly ownerKey: string; readonly original: string; readonly draft: string }>();
   const [savingName, setSavingName] = useState(false);
   const [savingWallpaper, setSavingWallpaper] = useState(false);
+  const [wallpaperDraft, setWallpaperDraft] = useState<Partial<WallpaperAppearance> | null>(null);
   const wallpaperInFlight = useRef(false);
   const wallpaperSnapshot = useSyncExternalStore(
     listener => props.wallpaper ? props.wallpaper.subscribe(listener) : () => {},
     () => props.wallpaper?.snapshot,
   );
   const wallpaperDark = colors.dark === true;
-  const effectiveVisibility = wallpaperVisibility(
+  const committedVisibility = wallpaperVisibility(
     wallpaperSnapshot?.appearance.visibility ?? null,
     wallpaperDark,
   );
-  const effectiveBlur = wallpaperSnapshot?.appearance.blur ?? defaultWallpaperAppearance.blur;
+  const committedBlur = wallpaperSnapshot?.appearance.blur ?? defaultWallpaperAppearance.blur;
+  const effectiveVisibility = wallpaperDraft?.visibility ?? committedVisibility;
+  const effectiveBlur = wallpaperDraft?.blur ?? committedBlur;
   const appearanceCustomized = (wallpaperSnapshot?.appearance.visibility ?? null) !== null
-    || effectiveBlur !== defaultWallpaperAppearance.blur;
+    || committedBlur !== defaultWallpaperAppearance.blur;
   const changeWallpaper = async (operation: () => Promise<void>) => {
     if (wallpaperInFlight.current) return;
     wallpaperInFlight.current = true;
@@ -426,55 +432,48 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
         </>}
       </View>
       {wallpaperSnapshot?.file && wallpaperSnapshot.mode !== "off" && <>
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: colors.muted }]}>
-            {t("settings.wallpaperVisibility")} · {effectiveVisibility}%
-          </Text>
-          <View style={styles.actionRow}>
-            <Button
-              label="−"
-              accessibilityLabel={`${t("settings.wallpaperVisibility")} -10%`}
-              colors={colors}
-              disabled={savingWallpaper || effectiveVisibility <= 0}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: Math.max(0, effectiveVisibility - 10) }))}
-            />
-            <Button
-              label="+"
-              accessibilityLabel={`${t("settings.wallpaperVisibility")} +10%`}
-              colors={colors}
-              disabled={savingWallpaper || effectiveVisibility >= 100}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: Math.min(100, effectiveVisibility + 10) }))}
-            />
-          </View>
-        </View>
-        <View style={styles.infoRow}>
-          <Text style={[styles.infoLabel, { color: colors.muted }]}>
-            {t("settings.wallpaperBlur")} · {effectiveBlur}
-          </Text>
-          <View style={styles.actionRow}>
-            <Button
-              label="−"
-              accessibilityLabel={`${t("settings.wallpaperBlur")} -2`}
-              colors={colors}
-              disabled={savingWallpaper || effectiveBlur <= 0}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: Math.max(0, effectiveBlur - 2) }))}
-            />
-            <Button
-              label="+"
-              accessibilityLabel={`${t("settings.wallpaperBlur")} +2`}
-              colors={colors}
-              disabled={savingWallpaper || effectiveBlur >= 20}
-              onPress={() => void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: Math.min(20, effectiveBlur + 2) }))}
-            />
-          </View>
-        </View>
+        <WallpaperSlider
+          id="visibility"
+          label={t("settings.wallpaperVisibility")}
+          value={effectiveVisibility}
+          max={100}
+          valueText={`${effectiveVisibility}%`}
+          colors={colors}
+          disabled={savingWallpaper}
+          onPreview={next => setWallpaperDraft(prev => next === null
+            ? (prev?.blur !== undefined ? { blur: prev.blur } : null)
+            : { ...prev, visibility: next })}
+          onCommit={next => {
+            setWallpaperDraft(prev => prev?.blur !== undefined ? { blur: prev.blur } : null);
+            void changeWallpaper(() => props.wallpaper!.setAppearance({ visibility: next }));
+          }}
+        />
+        <WallpaperSlider
+          id="blur"
+          label={t("settings.wallpaperBlur")}
+          value={effectiveBlur}
+          max={20}
+          valueText={String(effectiveBlur)}
+          colors={colors}
+          disabled={savingWallpaper || effectiveVisibility === 0}
+          onPreview={next => setWallpaperDraft(prev => next === null
+            ? (prev?.visibility !== undefined ? { visibility: prev.visibility } : null)
+            : { ...prev, blur: next })}
+          onCommit={next => {
+            setWallpaperDraft(prev => prev?.visibility !== undefined ? { visibility: prev.visibility } : null);
+            void changeWallpaper(() => props.wallpaper!.setAppearance({ blur: next }));
+          }}
+        />
         <View style={styles.actionRow}>
           <Button
             label={t("settings.wallpaperReset")}
             accessibilityLabel={t("settings.wallpaperResetLabel")}
             colors={colors}
             disabled={savingWallpaper || !appearanceCustomized}
-            onPress={() => void changeWallpaper(() => props.wallpaper!.resetAppearance())}
+            onPress={() => {
+              setWallpaperDraft(null);
+              void changeWallpaper(() => props.wallpaper!.resetAppearance());
+            }}
           />
         </View>
       </>}
@@ -789,6 +788,115 @@ function BackButton({ label, language, disabled, onPress, colors }: {
   </Pressable>;
 }
 
+function WallpaperSlider({ id, label, value, max, valueText, colors, disabled = false, onPreview, onCommit }: {
+  readonly id: "visibility" | "blur";
+  readonly label: string;
+  readonly value: number;
+  readonly max: number;
+  readonly valueText: string;
+  readonly colors: MobileSettingsColors;
+  readonly disabled?: boolean;
+  readonly onPreview: (next: number | null) => void;
+  readonly onCommit: (next: number) => void;
+}) {
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const gestureOriginRef = useRef<{ readonly locationX: number; readonly pageX: number } | null>(null);
+  const thumbSize = 20;
+  const effectiveWidth = measuredWidth > thumbSize ? measuredWidth : 220;
+  const trackSpan = Math.max(1, effectiveWidth - thumbSize);
+  const clamp = (next: number) => Math.max(0, Math.min(max, Math.round(next)));
+  const valueAtX = (x: number) => clamp(((x - thumbSize / 2) / trackSpan) * max);
+  const resolveTouchValue = (event: GestureResponderEvent, isStart = false): number => {
+    const locX = typeof event.nativeEvent.locationX === "number" ? event.nativeEvent.locationX : 0;
+    const pageX = typeof event.nativeEvent.pageX === "number" ? event.nativeEvent.pageX : undefined;
+    if (isStart || !gestureOriginRef.current || pageX === undefined) {
+      if (pageX !== undefined) {
+        gestureOriginRef.current = { locationX: locX, pageX };
+      }
+      return valueAtX(locX);
+    }
+    return valueAtX(gestureOriginRef.current.locationX + (pageX - gestureOriginRef.current.pageX));
+  };
+  const ratio = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0;
+  const thumbLeft = measuredWidth > thumbSize ? trackSpan * ratio : `${ratio * 100}%` as const;
+
+  return <View style={styles.sliderSection}>
+    <View style={styles.sliderHeader}>
+      <Text style={[styles.sliderLabel, { color: colors.ink }]}>{label}</Text>
+      <Text style={[styles.sliderValue, { color: colors.muted }]}>{valueText}</Text>
+    </View>
+    <View
+      accessible
+      accessibilityRole="adjustable"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
+      accessibilityValue={{ min: 0, max, now: value, text: valueText }}
+      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+      onAccessibilityAction={(event: AccessibilityActionEvent) => {
+        if (disabled) return;
+        const actionName = event.nativeEvent.actionName;
+        if (actionName === "increment" || actionName === "decrement") {
+          onCommit(clamp(value + (actionName === "increment" ? 1 : -1)));
+        }
+      }}
+      testID={`settings.wallpaper.${id}`}
+      style={[styles.sliderTouch, disabled && styles.disabled]}
+      onLayout={event => {
+        const nextWidth = event.nativeEvent.layout.width;
+        setMeasuredWidth(prev => (prev === nextWidth ? prev : nextWidth));
+      }}
+      onStartShouldSetResponder={() => !disabled}
+      onMoveShouldSetResponder={() => !disabled}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={event => {
+        onPreview(resolveTouchValue(event, true));
+      }}
+      onResponderMove={event => {
+        onPreview(resolveTouchValue(event, false));
+      }}
+      onResponderRelease={event => {
+        const committed = resolveTouchValue(event, false);
+        gestureOriginRef.current = null;
+        onCommit(committed);
+        onPreview(null);
+      }}
+      onResponderTerminate={() => {
+        gestureOriginRef.current = null;
+        onPreview(null);
+      }}
+    >
+      <View pointerEvents="none" style={[styles.sliderTrack, { marginHorizontal: thumbSize / 2, backgroundColor: colors.border }]}>
+        <View
+          pointerEvents="none"
+          style={[
+            styles.sliderFill,
+            {
+              width: `${ratio * 100}%`,
+              backgroundColor: disabled ? colors.border : colors.accent,
+            },
+          ]}
+        />
+      </View>
+      <View
+        pointerEvents="none"
+        testID={`settings.wallpaper.${id}.thumb`}
+        style={[
+          styles.sliderThumb,
+          {
+            width: thumbSize,
+            height: thumbSize,
+            borderRadius: thumbSize / 2,
+            left: thumbLeft,
+            marginLeft: measuredWidth > thumbSize ? 0 : -(thumbSize * ratio),
+            backgroundColor: disabled ? colors.border : colors.accent,
+            borderColor: disabled ? colors.muted : mobileAccentInk,
+          },
+        ]}
+      />
+    </View>
+  </View>;
+}
+
 function Button({ label, accessibilityLabel, disabled, onPress, colors }: {
   readonly label: string;
   readonly accessibilityLabel?: string;
@@ -864,6 +972,14 @@ const styles = StyleSheet.create({
   infoLabel: { width: 96, fontSize: 13, lineHeight: 20, fontWeight: "600" },
   infoValue: { flex: 1, fontSize: 14, lineHeight: 20 },
   actionRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 6 },
+  sliderSection: { gap: 4, paddingTop: 4 },
+  sliderHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  sliderLabel: { fontSize: 14, lineHeight: 20, fontWeight: "600" },
+  sliderValue: { fontSize: 13, lineHeight: 20, fontVariant: ["tabular-nums"] },
+  sliderTouch: { minHeight: 44, height: 44, justifyContent: "center" },
+  sliderTrack: { height: 4, borderRadius: 0, overflow: "hidden" },
+  sliderFill: { height: "100%", borderRadius: 0 },
+  sliderThumb: { position: "absolute", borderWidth: 2 },
   toggleRow: { minHeight: 54, flexDirection: "row", alignItems: "center", gap: 12 },
   button: { minHeight: 46, borderRadius: mobileRadius.control, alignItems: "center", justifyContent: "center",
     paddingHorizontal: 16, paddingVertical: 9 },

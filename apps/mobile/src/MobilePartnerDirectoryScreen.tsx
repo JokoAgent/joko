@@ -52,6 +52,7 @@ import type { MobilePartnerGroupRoster, MobilePartnerGroupRosterShard, MobilePar
 import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileHomePartnerEntry } from "./MobileHomePartners";
+import { localPartnerGroupPinId, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
 import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobilePartnerDirectoryScreenProps {
@@ -116,6 +117,9 @@ function formatTime(value: number, locale: MobileSupportedLocale): string {
 function statusLabel(partner: MobilePartnerDirectoryProfile, locale: MobileSupportedLocale): string {
   if (partner.lifecycle === "archived") return mobileMessage(locale, "partnerDirectory.state.archived");
   if (partner.lifecycle === "paused") return partnerResumeMessages(locale).paused;
+  if (partner.capabilities.modelChain.length === 0 || partner.initializationErrorCode === "modelUnavailable") {
+    return mobileMessage(locale, "partner.missingModelGuidance");
+  }
   if (partner.initializationState === "pending") return mobileMessage(locale, "partnerDirectory.state.pending");
   if (partner.initializationState === "error") return mobileMessage(locale, "partnerDirectory.state.error");
   return mobileMessage(locale, "partnerDirectory.state.ready");
@@ -182,9 +186,9 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
     </View>
     <View style={[styles.rowBody, !last && { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }]}>
       <View style={styles.titleRow}>
-        <Text style={[styles.name, { color: colors.ink }]} numberOfLines={1}>{partner.displayName}</Text>
+        <Text style={[styles.name, !deviceName && styles.grow, { color: colors.ink }]} numberOfLines={1}>{partner.displayName}</Text>
         {deviceName && <Text style={[styles.caption, { color: colors.muted, flexShrink: 3 }]} numberOfLines={1}>· {deviceName}</Text>}
-        <View style={styles.grow} />
+        {deviceName && <View style={styles.grow} />}
         {opening || working ? <View testID={`partnerDirectory.working.${partner.partnerId}`}><ActivityIndicator color={colors.muted} /></View>
           : <Text style={[styles.time, { color: colors.muted }]} numberOfLines={1}>
             {formatTime(partner.activity.latestReplyAt ?? partner.updatedAt, locale)}
@@ -247,6 +251,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   const groupCreation = !!groupEntry && groupMatches(groupEntry.selection) && groupEntry.groupId === undefined;
   const [groupChoosing, setGroupChoosing] = useState(false);
   const groups = useMobilePartnerGroups(groupApi, groupReceiptScope, selectedGroupId), groupCopy = partnerGroupMessages(locale);
+  const localGroupPins = useMobileGroupPins(groupCreationStorage, groupReceiptScope);
   useEffect(() => { if (initialGroupSelection && groupMatches(initialGroupSelection)) {
     setGroupEntry({ selection: initialGroupSelection, groupId: initialGroupSelection.groupId }); onGroupOpened?.();
   } }, [initialGroupSelection, groupApi?.ownerKey, groupReceiptScope, groupSourceKey]);
@@ -340,9 +345,14 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     ...visible.map(partner => ({ kind: "partner" as const, partner })),
     ...(!groupRoster && lifecycle === "active" ? groups.state.catalog?.groups.filter(group => !query.trim() || [group.name, ...group.members.map(member => member.name)].join(" ").toLocaleLowerCase(locale).includes(query.trim().toLocaleLowerCase(locale))).map(group => ({ kind: "group" as const, group })) ?? [] : [])
   ].sort((left, right) => {
+    const leftPin = left.kind === "group" ? localGroupPins.get(localPartnerGroupPinId(left.group.id)) : undefined;
+    const rightPin = right.kind === "group" ? localGroupPins.get(localPartnerGroupPinId(right.group.id)) : undefined;
+    if (leftPin !== undefined || rightPin !== undefined) {
+      return (leftPin ?? Number.MAX_SAFE_INTEGER) - (rightPin ?? Number.MAX_SAFE_INTEGER);
+    }
     const time = (entry: Extract<Entry, { kind: "partner" | "group" }>) => entry.kind === "partner" ? entry.partner.activity.latestReplyAt ?? entry.partner.updatedAt : Number((entry.group.lastMessage?.createdAt ?? entry.group.updatedAt)?.seconds ?? 0n) * 1000;
     return time(right) - time(left);
-  }), [visible, groups.state.catalog, groupRoster, lifecycle, query, locale]);
+  }), [visible, groups.state.catalog, groupRoster, lifecycle, query, locale, localGroupPins]);
   const entries = useMemo<Entry[]>(() => {
     if (!roster) return localEntries;
     const result: Entry[] = [], current = shards.find(shard => shard.source.current);
@@ -477,7 +487,11 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   if (offlineConversation) return <MobilePartnerOfflineConversationScreen conversation={offlineConversation} colors={colors} locale={locale}
     onBack={() => setOfflineConversation(undefined)} />;
   if (selectedGroupId && groups.view) return <MobilePartnerGroupChat key={`${groupReceiptScope}:${selectedGroupId}`} view={groups.view} partners={catalog?.partners ?? []} colors={colors} locale={locale}
-    attachments={groupAttachments?.ownerKey === groups.view.api.ownerKey ? groupAttachments : undefined} onBack={() => setGroupEntry(undefined)} />;
+    attachments={groupAttachments?.ownerKey === groups.view.api.ownerKey ? groupAttachments : undefined}
+    onDeleted={deletedGroupId => {
+      void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, localPartnerGroupPinId(deletedGroupId), false).catch(() => undefined);
+    }}
+    onBack={() => setGroupEntry(undefined)} />;
   if (initialization) return <MobilePartnerInitializationScreen partnerId={initialization.partnerId}
     transport={initializationTransport?.ownerKey === initialization.ownerKey ? initializationTransport : undefined}
     foreground={rosterActive} colors={colors} locale={locale} onBack={leaveInitialization} onOpenTask={onOpenTask} />;
@@ -668,8 +682,16 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
               testID={`partnerDirectory.sourceSettings.${source.profile.profileId}.${item.partnerId}`} onPress={() => openSource(source, item, "settings")} />
           </View></MobilePartnerAvatarProvider>;
         }
-        if (entry.kind === "group") return <MobilePartnerGroupRow group={entry.group} partners={catalog?.partners ?? []} colors={colors} locale={locale}
-          disabled={!groups.view || groups.state.status !== "ready" || entry.group.deleting} onOpen={() => { const selection = localGroupSelection(entry.group.id); if (selection) setGroupEntry({ selection, groupId: entry.group.id }); }} />;
+        if (entry.kind === "group") {
+          const pinId = localPartnerGroupPinId(entry.group.id);
+          const pinned = localGroupPins.has(pinId);
+          return <MobilePartnerGroupRow group={entry.group} partners={catalog?.partners ?? []} colors={colors} locale={locale}
+            pinned={pinned}
+            onTogglePin={groupCreationStorage && groupReceiptScope ? () => {
+              void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, pinId, !pinned).catch(() => undefined);
+            } : undefined}
+            disabled={!groups.view || groups.state.status !== "ready" || entry.group.deleting} onOpen={() => { const selection = localGroupSelection(entry.group.id); if (selection) setGroupEntry({ selection, groupId: entry.group.id }); }} />;
+        }
         const item = entry.partner;
         const recoverable = item.lifecycle === "active" && item.initializationState !== "ready"
           && initializationTransport !== undefined && initializationTransport.ownerKey === transport?.ownerKey;

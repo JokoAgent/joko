@@ -43,11 +43,39 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         self?.handleCapturedAudio(pcm16: pcm16, level: level)
       }
     }
+    audioEngine.onPlaybackProgress = { [weak self] generation, itemId, playedMs, finished in
+      Task { @MainActor [weak self] in
+        guard let self, let callId = self.snapshot.callId, !callId.isEmpty else { return }
+        self.sendWatchCommand([
+          "type": "playback_progress",
+          "callId": callId,
+          "itemId": itemId,
+          "playbackGeneration": Int(generation),
+          "playedMs": playedMs,
+          "finished": finished,
+        ])
+      }
+    }
+    audioEngine.onAudioInterruption = { [weak self] began, shouldResume in
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        if began {
+          self.level = 0
+        } else if shouldResume && self.snapshot.phase.isLive && self.snapshot.audioMode == .watchAudio {
+          self.audioEngine.start()
+        } else if !shouldResume && self.snapshot.phase.isLive && self.snapshot.audioMode == .watchAudio {
+          self.endCall()
+        }
+      }
+    }
     if WCSession.isSupported() {
       let session = WCSession.default
       session.delegate = self
       session.activate()
       syncReachability(session)
+      if !session.receivedApplicationContext.isEmpty {
+        handlePhonePayload(session.receivedApplicationContext)
+      }
     }
   }
 
@@ -78,6 +106,8 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   private func apply(_ effects: [JokoWatchVoiceEffect]) {
+    let priorCallId = snapshot.callId
+    let interruptPosition = audioEngine.currentPlaybackPosition()
     snapshot = machine.snapshot
     for effect in effects {
       switch effect {
@@ -91,8 +121,17 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       case let .sendCommand(type, requestId):
         var payload: [String: Any] = ["type": type]
         if let requestId { payload["startRequestId"] = requestId }
+        if let callId = snapshot.callId ?? priorCallId, !callId.isEmpty {
+          payload["callId"] = callId
+        }
         if !selectedPartnerId.isEmpty { payload["partnerId"] = selectedPartnerId }
         if type == "start_call" { payload["audioMode"] = snapshot.audioMode.rawValue }
+        if type == "interrupt" {
+          payload["playbackGeneration"] = Int(snapshot.generation)
+          if let pos = interruptPosition {
+            payload["position"] = ["itemId": pos.itemId, "playedMs": pos.playedMs]
+          }
+        }
         sendWatchCommand(payload)
       }
     }
@@ -145,13 +184,14 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     guard let type = payload["type"] as? String else { return }
     switch type {
     case "roster_sync":
+      let fallbackHostName = payload["hostName"] as? String
       let rawPartners = (payload["partners"] as? [[String: Any]]) ?? []
       partners = rawPartners.compactMap { row in
         guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
         return WatchPartnerItem(
           id: id,
           name: name,
-          hostName: row["hostName"] as? String,
+          hostName: (row["hostName"] as? String) ?? fallbackHostName,
           hostOnline: (row["hostOnline"] as? Bool) ?? true
         )
       }
@@ -159,6 +199,11 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
         selectedPartnerId = selected
       }
     case "call_state":
+      if let reqId = payload["startRequestId"] as? String,
+         let pendingReq = snapshot.startRequestId,
+         reqId != pendingReq {
+        return
+      }
       let callId = payload["callId"] as? String
       let phaseRaw = (payload["phase"] as? String) ?? "idle"
       let phase = JokoWatchVoicePhase(rawValue: phaseRaw) ?? .idle
@@ -186,7 +231,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   }
 
   nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-    Task { @MainActor [weak self] in self?.syncReachability(session) }
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      self.syncReachability(session)
+      if activationState == .activated && !session.receivedApplicationContext.isEmpty {
+        self.handlePhonePayload(session.receivedApplicationContext)
+      }
+    }
   }
 
   nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
@@ -209,11 +260,13 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     case .imaAdpcm: pcm = JokoWatchImaAdpcm.decode(packet: frame.payload)
     }
     guard let pcm16 = pcm, !pcm16.isEmpty else { return }
-    let playbackPcm = frame.sampleRate == 16_000
-      ? pcm16
-      : JokoWatchPcmResampler.resampleLinear(pcm16: pcm16, from: Int(frame.sampleRate), to: 16_000)
     Task { @MainActor [weak self] in
-      self?.audioEngine.enqueuePlayback(pcm16: playbackPcm, generation: frame.generation)
+      self?.audioEngine.enqueuePlayback(
+        pcm16: pcm16,
+        sampleRate: Int(frame.sampleRate),
+        generation: frame.generation,
+        itemId: frame.itemId
+      )
     }
   }
 }

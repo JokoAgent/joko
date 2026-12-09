@@ -15,20 +15,24 @@ export function MobilePartnerOfflineConversationScreen({ conversation, colors, l
 }) {
   const rows = useMemo(() => timelineRows(conversation.events).filter(row => !row.internalInput && row.text.trim()), [conversation.events]);
   const back = mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "partnerDirectory.title") });
-  return <View style={[styles.screen, { backgroundColor: colors.background }]} testID="partnerOfflineConversation.screen">
-    <View style={styles.heading}>
+  const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
+  const readingCard = colors.canvas ? { backgroundColor: colors.surface, borderRadius: 2, padding: 12 } : undefined;
+  return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="partnerOfflineConversation.screen">
+    <View style={[styles.heading, readingSurface]}>
       <Pressable accessibilityRole="button" accessibilityLabel={back} onPress={onBack} style={styles.back}>
         <Text style={{ color: colors.accent }}>{back}</Text>
       </Pressable><Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{conversation.displayName}</Text>
     </View>
-    <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.muted }]}>
+    <Text accessibilityLiveRegion="polite" style={[styles.notice, readingSurface, { color: colors.muted }]}>
       {mobileMessage(locale, "offline.taskReadOnly", { age: `${mobileMessage(locale, "offline.saved")} · ${new Date(conversation.savedAt).toLocaleString(locale)}` })}
     </Text>
     <FlatList data={rows} keyExtractor={row => row.id} contentContainerStyle={styles.messages}
-      renderItem={({ item }) => <View style={styles.message}>
+      renderItem={({ item }) => <View style={[styles.message, readingCard]}>
         <Text style={[styles.label, { color: colors.muted }]}>{item.kind === "assistant" ? conversation.displayName : item.label}</Text>
         <MobileMarkdownMessage text={item.text} colors={colors} locale={locale}
-          ownerKey={`${conversation.sourceKey}:${conversation.sessionId}:offline`} />
+          ownerKey={`${conversation.sourceKey}:${conversation.sessionId}:offline`}
+          messageId={item.id}
+          answerStateKey={`${conversation.sourceKey}:${conversation.sessionId}:offline:${item.id}`} />
       </View>} />
   </View>;
 }

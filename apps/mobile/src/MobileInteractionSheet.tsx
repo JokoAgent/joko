@@ -472,9 +472,9 @@ function QuestionFieldInput({ field, answer, disabled, colors, locale, ownerKey,
     style={[sheetStyles.textInput, input.value.multiline && sheetStyles.multilineInput,
       { color: colors.ink, borderColor: colors.border, backgroundColor: colors.surface }]} />;
   if (input.case === "boolean") return <View style={sheetStyles.choiceStack}>
-    <ChoiceRow label={mobileMessage(locale, "common.yes")} selected={answer?.kind === "boolean" && answer.value} disabled={disabled} colors={colors}
+    <ChoiceRow label={mobileMessage(locale, "common.yes")} selected={answer?.kind === "boolean" && answer.value} disabled={disabled} colors={colors} locale={locale}
       role="radio" onPress={() => onChange({ kind: "boolean", value: true })} />
-    <ChoiceRow label={mobileMessage(locale, "common.no")} selected={answer?.kind === "boolean" && !answer.value} disabled={disabled} colors={colors}
+    <ChoiceRow label={mobileMessage(locale, "common.no")} selected={answer?.kind === "boolean" && !answer.value} disabled={disabled} colors={colors} locale={locale}
       role="radio" onPress={() => onChange({ kind: "boolean", value: false })} />
   </View>;
   if (input.case === "singleChoice") {
@@ -483,11 +483,11 @@ function QuestionFieldInput({ field, answer, disabled, colors, locale, ownerKey,
       {input.value.choices.map((choice) => <ChoiceRow key={choice.choiceId} label={choice.label || choice.choiceId}
         description={choice.description} role="radio" disabled={disabled} onOpenReference={onOpenReference}
         selected={answer?.kind === "single" && answer.selection.kind === "choice" && answer.selection.choiceId === choice.choiceId}
-        colors={colors} onPress={() => onChange(toggleMobileQuestionChoice(field, answer, choice.choiceId))} />)}
+        colors={colors} locale={locale} onPress={() => onChange(toggleMobileQuestionChoice(field, answer, choice.choiceId))} />)}
       {input.value.allowOther && <View style={sheetStyles.otherStack}>
         <ChoiceRow label={mobileMessage(locale, "common.other")} role="radio" disabled={disabled}
           selected={answer?.kind === "single" && answer.selection.kind === "other"}
-          colors={colors} onPress={() => onChange(setMobileQuestionOther(field, answer, other))} />
+          colors={colors} locale={locale} onPress={() => onChange(setMobileQuestionOther(field, answer, other))} />
         <MobileQuestionTextInput ownerKey={`${ownerKey}:other`} transport={voiceTransport} speakerFilter={speakerFilter}
           colors={colors} locale={locale} onError={onError}
           label={mobileMessage(locale, "interaction.otherLabel", { field: field.label || field.fieldId })} enabled={!disabled}
@@ -508,7 +508,7 @@ function QuestionFieldInput({ field, answer, disabled, colors, locale, ownerKey,
       {input.value.choices.map((choice) => {
         const checked = selected.includes(choice.choiceId);
         return <ChoiceRow key={choice.choiceId} label={choice.label || choice.choiceId} description={choice.description} onOpenReference={onOpenReference}
-          role="checkbox" selected={checked} disabled={disabled || atMaximum && !checked} colors={colors}
+          role="checkbox" selected={checked} disabled={disabled || atMaximum && !checked} colors={colors} locale={locale}
           onPress={() => onChange(toggleMobileQuestionChoice(field, answer, choice.choiceId))} />;
       })}
       {input.value.allowOther && <View style={sheetStyles.otherStack}>
@@ -587,17 +587,39 @@ function PlanRequest({ interaction, draft, disabled, colors, locale, allowPlanEd
   </View>;
 }
 
-function ChoiceRow({ label, description, selected, disabled, role, colors, onOpenReference, onPress }: {
+const RECOMMENDED_PREFIX_RE = /^\s*(?:\(recommended\)|（推荐）|（推薦）)\s*(.+)$/iu;
+const RECOMMENDED_SUFFIX_RE = /^(.+?)\s*(?:\(recommended\)|（推荐）|（推薦）)\s*$/iu;
+
+export function parseMobileChoiceRecommendation(rawLabel: string): {
+  readonly displayLabel: string;
+  readonly recommended: boolean;
+} {
+  const prefixMatch = RECOMMENDED_PREFIX_RE.exec(rawLabel);
+  if (prefixMatch && prefixMatch[1]?.trim()) {
+    return { displayLabel: prefixMatch[1].trim(), recommended: true };
+  }
+  const suffixMatch = RECOMMENDED_SUFFIX_RE.exec(rawLabel);
+  if (suffixMatch && suffixMatch[1]?.trim()) {
+    return { displayLabel: suffixMatch[1].trim(), recommended: true };
+  }
+  return { displayLabel: rawLabel, recommended: false };
+}
+
+function ChoiceRow({ label, description, selected, disabled, role, colors, locale, onOpenReference, onPress }: {
   readonly label: string;
   readonly description?: string;
   readonly selected: boolean;
   readonly disabled: boolean;
   readonly role: "radio" | "checkbox";
   readonly colors: MobileInteractionSheetColors;
+  readonly locale: MobileSupportedLocale;
   readonly onPress: () => void;
   readonly onOpenReference?: (href: string) => void;
 }) {
-  return <Pressable accessibilityRole={role} accessibilityState={{ checked: selected, disabled }} disabled={disabled}
+  const parsed = useMemo(() => parseMobileChoiceRecommendation(label), [label]);
+  const recommendedText = mobileMessage(locale, "interaction.recommended");
+  const accessibleLabel = parsed.recommended ? `${parsed.displayLabel} (${recommendedText})` : parsed.displayLabel;
+  return <Pressable accessibilityRole={role} accessibilityLabel={accessibleLabel} accessibilityState={{ checked: selected, disabled }} disabled={disabled}
     onPress={onPress} style={[sheetStyles.choiceRow, disabled && sheetStyles.disabled, { borderColor: selected ? colors.accent : colors.border }]}>
     <View style={[sheetStyles.choiceMark, role === "radio" && sheetStyles.radioMark, {
       borderColor: selected ? colors.accent : colors.border, backgroundColor: selected && role === "checkbox" ? colors.accent : colors.surface
@@ -606,7 +628,14 @@ function ChoiceRow({ label, description, selected, disabled, role, colors, onOpe
         : <Text style={sheetStyles.choiceCheck}>✓</Text>)}
     </View>
     <View style={sheetStyles.flex}>
-      <QuestionReferenceText text={label} color={colors.ink} accent={colors.accent} onOpen={onOpenReference} />
+      <View style={sheetStyles.choiceTitleRow}>
+        <QuestionReferenceText text={parsed.displayLabel} color={colors.ink} accent={colors.accent} onOpen={onOpenReference} />
+        {parsed.recommended && (
+          <View testID="interaction.recommendedBadge" style={[sheetStyles.recommendedBadge, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+            <Text style={[sheetStyles.recommendedBadgeText, { color: colors.muted }]}>{recommendedText}</Text>
+          </View>
+        )}
+      </View>
       {description !== undefined && description.trim() !== "" && <QuestionReferenceText text={description} color={colors.muted} accent={colors.accent} onOpen={onOpenReference} />}
     </View>
   </Pressable>;
@@ -696,6 +725,9 @@ const sheetStyles = StyleSheet.create({
   radioDot: { width: 12, height: 12, borderRadius: 6 },
   choiceCheck: { color: mobileAccentInk, fontSize: 16, lineHeight: 18, fontWeight: "800" },
   choiceLabel: { fontSize: 15, lineHeight: 21, fontWeight: "600" },
+  choiceTitleRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
+  recommendedBadge: { borderWidth: 1, borderRadius: 0, paddingHorizontal: 6, paddingVertical: 2 },
+  recommendedBadgeText: { fontSize: 11, lineHeight: 15, fontWeight: "600" },
   otherStack: { gap: 8 },
   planText: { borderWidth: 1, borderRadius: mobileRadius.panel, padding: 14, fontSize: 15, lineHeight: 22 },
   stepStack: { gap: 8 },

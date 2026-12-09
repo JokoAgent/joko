@@ -422,4 +422,79 @@ describe("Joko system shortcuts foreground and background execution", () => {
     }), {});
     expect(cleanup).toHaveBeenCalledWith("req-partner");
   });
+
+  it("honors request.profileId in get_quota_summary by connecting the requested saved node first", async () => {
+    let currentState = sampleState({ activeProfileId: "profile-1" });
+    const connectProfile = vi.fn(async (profileId: string) => {
+      currentState = sampleState({
+        activeProfileId: profileId,
+        owner: {
+          ...currentState.owner!,
+          server: { serverId: profileId === "profile-2" ? "srv-2" : "srv-1" } as never,
+        } as never,
+      });
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const quota = await executeShortcutBackgroundRequest({
+      id: "req-quota-2",
+      kind: "get_quota_summary",
+      profileId: "profile-2",
+      refreshLive: true,
+    }, {
+      snapshot: () => currentState,
+      isProtectedDataAvailable: async () => true,
+      connectProfile,
+      createTask: vi.fn(async () => ({ ok: false })),
+      readQuotaSource: () => ({
+        key: "owner-2",
+        catalog: "cat-2",
+        providers: [{ providerId: "anthropic", displayName: "Claude" }],
+        readQuota: async () => undefined,
+        readUsage: async () => ({
+          days: [{ day: today, costComplete: true, estimated: false, currencyTotals: [], usage: { totalTokens: 125_000n } }],
+        }),
+      }) as never,
+      cleanupAttachments: vi.fn(),
+      locale: () => "en",
+    });
+
+    expect(connectProfile).toHaveBeenCalledWith("profile-2");
+    expect(quota).toMatchObject({
+      ok: true,
+      profileId: "profile-2",
+      nodeName: "Linux Box",
+      todayTokens: "125.0K",
+    });
+    expect(String(quota.summary)).toContain("Today: 125.0K tokens");
+  });
+
+  it("aborts in-flight background shortcut execution when cancelled via AbortSignal", async () => {
+    const abort = new AbortController();
+    const createTask = vi.fn(async () => ({ ok: true, sessionId: "should-not-create" }));
+    const cleanup = vi.fn();
+
+    const promise = executeShortcutBackgroundRequest({
+      id: "req-cancel",
+      kind: "send_task",
+      profileId: "profile-2",
+      prompt: "Run long task",
+      attachments: [{ uri: "file:///tmp/a.txt", name: "a.txt", mimeType: "text/plain", size: 12, kind: "file" }],
+    }, {
+      snapshot: () => sampleState(),
+      isProtectedDataAvailable: async () => true,
+      connectProfile: async () => {
+        abort.abort();
+      },
+      createTask,
+      cleanupAttachments: cleanup,
+      locale: () => "en",
+    }, {
+      signal: abort.signal,
+    });
+
+    await expect(promise).resolves.toEqual({ ok: false, errorCode: "cancelled" });
+    expect(createTask).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledWith("req-cancel");
+  });
 });

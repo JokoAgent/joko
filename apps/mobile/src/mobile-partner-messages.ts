@@ -86,6 +86,7 @@ const rows = [
   ["partnerWorking.model-busy", "Model busy, retrying…", "模型繁忙，正在重试…", "模型忙碌，正在重試…", "モデルが混み合っています。再試行中…", "모델이 혼잡합니다. 다시 시도 중…"],
   ["partnerWorking.rate-limit", "Usage limited, retrying…", "请求受限，正在重试…", "請求受限，正在重試…", "リクエストが制限されています。再試行中…", "요청이 제한되었습니다. 다시 시도 중…"],
   ["partnerDirectory.startChat", "Start a conversation", "开始对话", "開始對話", "会話を始める", "대화 시작"],
+  ["partner.missingModelGuidance", "No model configured · Choose a model in Partner settings", "未配置模型 · 请在伙伴设置中选择模型", "未設定模型 · 請在夥伴設定中選擇模型", "モデル未設定 · パートナー設定でモデルを選択してください", "모델 미설정 · 파트너 설정에서 모델을 선택하세요"],
   ["partnerDirectory.execution.working", "Thinking…", "正在思考…", "正在思考…", "考え中…", "생각 중…"],
   ["partnerDirectory.execution.ready", "Available", "可用", "可用", "利用可能", "사용 가능"],
   ["partnerDirectory.execution.waiting", "Waiting for your confirmation", "等你确认", "等你確認", "確認を待っています", "확인 대기 중"],
