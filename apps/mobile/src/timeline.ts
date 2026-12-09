@@ -201,6 +201,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
         break;
       }
       case "sessionChanged":
+      case "sessionAttentionChanged":
       case "runtimeCommandsChanged":
       case "runChanged":
       case "queueItemChanged":

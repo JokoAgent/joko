@@ -952,4 +952,19 @@ describe("native Timeline tool lifecycle", () => {
     expect(result?.output).toContain('"path":"src/main.ts"');
     expect(result?.state).toBe("failed");
   });
+
+  it("ignores sessionAttentionChanged metadata updates without emitting raw Activity rows", () => {
+    const attention = create(EventSchema, {
+      eventId: "attention-1",
+      identity: { sessionId: "session" },
+      cursor: { generation: 1n, sequence: 2n },
+      payload: { kind: { case: "sessionAttentionChanged", value: {} } }
+    });
+    const rows = timelineRows([
+      completed([{ content: { case: "text", value: "[Reference PDF](./docs/manual.pdf)" } }]),
+      attention
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "assistant", text: "[Reference PDF](./docs/manual.pdf)", completed: true });
+  });
 });

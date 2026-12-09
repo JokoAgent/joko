@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { MobileNavigationFrame } from "./MobileNavigationFrame.ios";
 import { MobileTaskHeader } from "./MobileTaskHeader";
+import { MobileTaskHeaderButtons as MobileTaskHeaderButtonsIos } from "./MobileTaskHeaderChrome.ios";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import type { MobileTaskHeaderRole } from "./mobile-task-header-role";
 
@@ -55,6 +56,30 @@ vi.mock("./MobileAdaptiveWindow", () => ({ useMobileAdaptiveWindow: () => ({ wid
   insets: { top: 24, right: 0, bottom: 20, left: 0 }, barEdge: environment.edge }) }));
 vi.mock("./MobileTaskHeaderIcon", () => ({ MobileTaskHeaderIcon: () => null }));
 vi.mock("./MobileActionSheet", () => ({ MobileActionSheet: () => null }));
+vi.mock("@expo/ui", async () => {
+  const { createElement: element } = await import("react");
+  return { Host: ({ children }: { children?: ReactNode }) => element("div", { "data-testid": "expo-host" }, children) };
+});
+vi.mock("@expo/ui/swift-ui/modifiers", () => ({
+  ...Object.fromEntries([
+    "accessibilityAddTraits", "accessibilityElement", "accessibilityIdentifier", "accessibilityLabel",
+    "background", "buttonStyle", "contentShape", "disabled", "frame", "labelStyle"
+  ].map(name => [name, (...args: unknown[]) => ({ name, args })])),
+  shapes: { rectangle: () => "rectangle", roundedRectangle: (value: unknown) => ({ roundedRectangle: value }) }
+}));
+vi.mock("@expo/ui/swift-ui", async () => {
+  const { createElement: element } = await import("react");
+  type NativeProps = { children?: ReactNode; modifiers?: unknown; testID?: string; onPress?: () => void };
+  const box = (props: NativeProps) => element("div", { "data-native-modifiers": JSON.stringify(props.modifiers) }, props.children);
+  return {
+    HStack: box, VStack: box, RNHostView: box,
+    Button: (props: NativeProps) => element("button", {
+      "data-testid": props.testID,
+      "data-native-modifiers": JSON.stringify(props.modifiers),
+      onClick: props.onPress
+    }, props.children)
+  };
+});
 
 it("uses one UIKit scene across native, inline, rail and share headers while retiring stale native actions", () => {
   const host = document.createElement("div"), root = createRoot(host), files = vi.fn(), back = vi.fn(), toggle = vi.fn();
@@ -193,4 +218,40 @@ it("clears old header membership on source and foreground retirement and support
     await act(async () => finish("lead")); expect(host.querySelector("output")!.textContent).toBe("lead");
   } finally { act(() => root.unmount()); environment.state = "active"; expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); }
   expect(environment.listeners.size).toBe(0);
+});
+
+it("preserves iOS SwiftUI button traits, identifier, and disabled state after accessibilityElement(ignore)", () => {
+  const host = document.createElement("div"), root = createRoot(host);
+  const onFiles = vi.fn();
+  try {
+    act(() => root.render(createElement(MobileTaskHeaderButtonsIos, {
+      colors: { surface: "#fff", ink: "#111", dark: false },
+      buttons: [
+        { id: "files", label: "Files", symbol: "folder", disabled: true, onPress: onFiles },
+        { id: "more", label: "Task actions", symbol: "ellipsis", disabled: false, expanded: true, onPress: vi.fn() }
+      ]
+    })));
+    const filesButton = host.querySelector('[data-testid="task.header.files"]')!;
+    const filesModifiers = JSON.parse(filesButton.getAttribute("data-native-modifiers")!) as { name: string; args: unknown[] }[];
+    const ignoreIndex = filesModifiers.findIndex(item => item.name === "accessibilityElement");
+    const labelIndex = filesModifiers.findIndex(item => item.name === "accessibilityLabel");
+    const idIndex = filesModifiers.findIndex(item => item.name === "accessibilityIdentifier");
+    const traitsIndex = filesModifiers.findIndex(item => item.name === "accessibilityAddTraits");
+    const disabledIndex = filesModifiers.findIndex(item => item.name === "disabled");
+    expect(ignoreIndex).toBeGreaterThanOrEqual(0);
+    expect(labelIndex).toBeGreaterThan(ignoreIndex);
+    expect(idIndex).toBeGreaterThan(ignoreIndex);
+    expect(traitsIndex).toBeGreaterThan(ignoreIndex);
+    expect(disabledIndex).toBeGreaterThan(ignoreIndex);
+    expect(filesModifiers[labelIndex]!.args).toEqual(["Files"]);
+    expect(filesModifiers[idIndex]!.args).toEqual(["task.header.files"]);
+    expect(filesModifiers[traitsIndex]!.args).toEqual([["isButton"]]);
+    expect(filesModifiers[disabledIndex]!.args).toEqual([true]);
+
+    const moreModifiers = JSON.parse(host.querySelector('[data-testid="task.header.more"]')!.getAttribute("data-native-modifiers")!) as { name: string; args: unknown[] }[];
+    expect(moreModifiers.find(item => item.name === "accessibilityAddTraits")?.args).toEqual([["isButton", "isSelected"]]);
+    expect(moreModifiers.find(item => item.name === "disabled")?.args).toEqual([false]);
+  } finally {
+    act(() => root.unmount());
+  }
 });

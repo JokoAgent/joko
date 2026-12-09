@@ -522,8 +522,10 @@ final class JokoConnectionUITests: XCTestCase {
         let taskRead = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             filesReady() || retries.contains(where: { $0.exists && $0.isHittable })
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [taskRead], timeout: 60), .completed,
-                       "The paired app must make the task Files action available or show a read recovery action.")
+        if XCTWaiter.wait(for: [taskRead], timeout: 60) != .completed {
+            let exists = files.exists
+            XCTFail("The paired app must make the task Files action available or show a read recovery action. Title: \(title.exists), Files exists: \(exists), enabled: \(exists && files.isEnabled), hittable: \(exists && files.isHittable), header retry: \(roleRetry.exists), Partner retry: \(partnerRetry.exists).")
+        }
         if !filesReady() && retries.contains(where: { $0.exists && $0.isHittable }) {
             screenshot("11-pdf-task-read-retried")
             if roleRetry.exists && roleRetry.isHittable {
