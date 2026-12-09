@@ -145,7 +145,7 @@ describe("Desktop transient handoff clipboard clear and BrowserWindow.webContent
       broadcastDesktopUpdateSettings(
         [throwingWindow, nullContentsWindow, liveWindow],
         "desktop:update",
-        { autoDownload: true, autoRelaunchOnIdle: false }
+        { autoRelaunchOnIdle: false, isCustomized: true, defaultAutoRelaunchOnIdle: true }
       )
     ).not.toThrow();
     expect(() =>

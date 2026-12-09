@@ -5252,7 +5252,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
       context.signal.throwIfAborted();
       try {
         const useClientVersion = modelsEndpoint !== undefined
-          || ((api === "openai-responses" || backend.adapterKind === "codex")
+          || (backend.adapterKind === "codex"
+            && (api ?? "openai-responses") === "openai-responses"
             && shouldAppendCodexClientVersion(endpoint.toString(), api));
         const models = await fetchProviderModels({
           baseUrl: endpoint.toString(),
@@ -9517,7 +9518,7 @@ function assertNotActiveCollaborationWorkerSession(store: OperationalStore, sess
   if (isActiveIncomingPairedWorker(store, sessionId)) {
     throw new ConnectError("Archive this cross-computer Worker from its collaboration team so its remote runtime shutdown can be confirmed.", Code.FailedPrecondition);
   }
-  const boundWorker = store.findCollaborationWorkerBySession(sessionId);
+  const boundWorker = store.findCollaborationWorkerBySession?.(sessionId);
   if (boundWorker !== undefined && boundWorker.status !== "archived" && !boundWorker.runtimeReleased) {
     throw new ConnectError("Archive this Worker from its collaboration team so its runtime shutdown can be confirmed.", Code.FailedPrecondition);
   }

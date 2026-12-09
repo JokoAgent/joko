@@ -31,7 +31,7 @@ export class PartnerWorkbenchPullRequests {
       const current = authorize(previous.sessionOwnerId, reference);
       return current !== undefined && current.ownerRevision === previous.ownerRevision && current.referenceKey === previous.referenceKey;
     } };
-    this.#coordinator = new CodeHostProjectionCoordinator({ now, clearProjectionOnNotFound: true, recheckPreferredProviders: true, providers: providers(authorization).map((provider) => ({
+    this.#coordinator = new CodeHostProjectionCoordinator({ now, closedTimeToLiveMs: 60_000, mergedTimeToLiveMs: 60_000, clearProjectionOnNotFound: true, recheckPreferredProviders: true, providers: providers(authorization).map((provider) => ({
       capability: provider.capability,
       ...(provider.minimumTimeToLiveMs === undefined ? {} : { minimumTimeToLiveMs: provider.minimumTimeToLiveMs }),
       supports: (reference) => provider.supports(reference),

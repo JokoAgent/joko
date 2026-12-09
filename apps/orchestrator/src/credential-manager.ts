@@ -2893,9 +2893,11 @@ export class ProviderCatalogManager {
         throw new ProviderModelDiscoveryError("unauthorized");
       }
     }
+    const backendKind = this.#catalogBackendKind(entry.backendId);
     const useCodexClientVersion = entry.provider.catalogPresetId === "sub2api"
       || (entry.modelsEndpoint === undefined
-        && (entry.provider.api === "openai-responses" || (entry.provider.api === undefined && this.#catalogBackendKind(entry.backendId) === "codex"))
+        && backendKind === "codex"
+        && (entry.provider.api ?? "openai-responses") === "openai-responses"
         && shouldAppendCodexClientVersion(entry.provider.baseUrl!, entry.provider.api));
     return {
       baseUrl: entry.provider.baseUrl!,

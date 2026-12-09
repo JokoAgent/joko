@@ -779,7 +779,11 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     contents.on("will-redirect", (event) => { event.preventDefault(); failed(); });
     contents.on("render-process-gone", failed);
     contents.on("destroyed", failed);
-    owner.once("closed", failed);
+    if (typeof owner.once === "function") {
+      owner.once("closed", failed);
+    } else if (typeof (owner as { on?: unknown }).on === "function") {
+      (owner as { on: (event: string, listener: () => void) => void }).on("closed", failed);
+    }
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(failed, REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs);
       this.#ready = { resolve, reject, timer };

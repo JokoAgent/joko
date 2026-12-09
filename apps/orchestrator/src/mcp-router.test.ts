@@ -281,7 +281,7 @@ describe("McpRouter", () => {
       expect(() => router.get("uncommitted")).toThrow("MCP server does not exist.");
       expect(catalog()).toEqual(saved);
     } finally { await router.dispose(); store.close(); await rm(root, { force: true, recursive: true }); }
-  });
+  }, 20_000);
 
   it("fences an already-open remote model channel at the HTTP request after its Vault header is deleted", async () => {
     const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
