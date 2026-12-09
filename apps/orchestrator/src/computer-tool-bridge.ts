@@ -37,7 +37,7 @@ const LIST_TOOLS_DESCRIPTION =
 const CALL_TOOL_DESCRIPTION =
   "Invoke a local desktop computer-use tool. Arguments are validated before dispatching to the host driver.";
 const COMPUTER_TOOL_WORKFLOW =
-  "Start with status and check_permissions. Use get_accessibility_tree/list_windows, optionally narrow list_windows with query/workspace_root/process_name (for example, {\"process_name\":\"Simulator\"}), and inspect the exact target with get_window_state. Targeted actions such as click/type_text require pid; include window_id whenever the target window is known, and always for coordinates. Use get_window_state with {\"include_screenshot\":true} for screenshots and leave screenshot_out_file unset for a managed temporary image. Element references only identify the latest observation of the same pid/window_id: use its element_token, or snapshot_id together with element_index. Re-observe after a stale reference or failed observation. Pass observe:{} on an action for a fresh snapshot of the same window, or observe:{include_screenshot:true} for visual evidence. Keep query, max_elements and max_depth stable across reads. Use postcondition separately for bounded assertions; only satisfied and stable confirms success. Verification invalidates previous element references, so get_window_state again before another element action. Use start_recording/stop_recording/replay_trajectory only when the user explicitly asks for recording or replay.";
+  "Start with status and check_permissions. Use get_accessibility_tree/list_windows, optionally narrow list_windows with query/workspace_root/process_name (for example, {\"process_name\":\"Simulator\"}), and inspect the exact target with get_window_state. If get_window_state reports window_not_on_screen, call bring_to_front first. Targeted actions such as click/type_text/set_value require pid; include window_id whenever the target window is known, and always for coordinates. Prefer set_value for closed dropdowns and editable fields, and run_steps to batch up to 8 window-scoped steps. Use get_window_state with {\"include_screenshot\":true} for screenshots and leave screenshot_out_file unset for a managed temporary image. Use get_desktop_state and foreground target:{\"kind\":\"desktop\"} only when window-scoped tools cannot reach OS chrome. Element references only identify the latest observation of the same pid/window_id: use its element_token, or snapshot_id together with element_index. Re-observe after a stale reference or failed observation. Pass observe:{} on an action for a fresh snapshot of the same window, or observe:{include_screenshot:true} for visual evidence. Keep query, max_elements and max_depth stable across reads. Use postcondition separately for bounded assertions; only satisfied and stable confirms success. Verification invalidates previous element references, so get_window_state again before another element action. Use start_recording/stop_recording/replay_trajectory only when the user explicitly asks for recording or replay.";
 const EMPTY_OBJECT_SCHEMA = Object.freeze({
   $schema: "https://json-schema.org/draft/2020-12/schema",
   type: "object",
@@ -128,10 +128,24 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
     context: BridgeToolCallContext
   ): Promise<BridgeToolCallResult> {
     if (name === "list_tools") {
-      if (Object.keys(arguments_).length > 0) return invalidWrapperArguments("list_tools");
+      const keys = Object.keys(arguments_);
+      if (keys.some((key) => key !== "names")) return invalidWrapperArguments("list_tools");
+      let selectedTools = this.#catalog;
+      if (arguments_["names"] !== undefined) {
+        const rawNames = arguments_["names"];
+        if (
+          !Array.isArray(rawNames)
+          || rawNames.length > 30
+          || rawNames.some((entry) => typeof entry !== "string" || !this.#catalogByName.has(entry))
+        ) {
+          return invalidWrapperArguments("list_tools");
+        }
+        const filterSet = new Set<string>(rawNames as readonly string[]);
+        selectedTools = this.#catalog.filter((tool) => filterSet.has(tool.name));
+      }
       return textResult({
         ok: true,
-        tools: this.#catalog.map((tool) => ({
+        tools: selectedTools.map((tool) => ({
           name: tool.name,
           description: tool.description?.trim() || tool.title?.trim() || `Computer automation: ${tool.name}`,
           readOnly: tool.annotations?.["readOnlyHint"] === true,
@@ -203,7 +217,9 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
       const state = result.structuredContent;
       const observation = state?.["observation"];
       const actionObservation = isRecord(observation) && observation["ok"] === true ? observation : undefined;
-      const directScreenshot = call.name === "get_window_state" && result.isError !== true && typeof state?.["snapshot_id"] === "string";
+      const directWindowScreenshot = call.name === "get_window_state" && result.isError !== true && typeof state?.["snapshot_id"] === "string";
+      const directDesktopScreenshot = call.name === "get_desktop_state" && result.isError !== true && typeof state?.["capture_id"] === "string";
+      const directScreenshot = directWindowScreenshot || directDesktopScreenshot;
       if (image !== undefined && (directScreenshot || actionObservation !== undefined)) {
         const { original, content, width, height, preview } = image;
         const screenshot = { artifact_id: original.id, mime_type: original.mimeType,
@@ -213,7 +229,7 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
         const mapped = mapSelectedToolResult(call.name, withScreenshot, workspaceRoot);
         image = undefined;
         return { ...mapped, content: [content, ...mapped.content],
-          hostArtifacts: [{ blob: original, label: "Window screenshot" }] };
+          hostArtifacts: [{ blob: original, label: directDesktopScreenshot ? "Desktop screenshot" : "Window screenshot" }] };
       }
       return mapSelectedToolResult(call.name, result, workspaceRoot);
     } catch (error) {
@@ -234,6 +250,13 @@ export class ComputerToolBridgeProvider implements BridgeToolProvider {
               hint: "The element_index comes from a window snapshot that is no longer the latest observation of this window, so the target element may have moved or changed. Call get_window_state again for this pid/window_id, then retry with the fresh snapshot_id and element_index."
             }
           }, true);
+        }
+        if (error.code === "driver_incompatible") {
+          return textResult({
+            ok: false,
+            errorCode: "COMPUTER_DRIVER_INCOMPATIBLE",
+            data: { tool: call.name, message: safeErrorMessage(error) }
+          }, true, workspaceRoot);
         }
       }
       return textResult({
@@ -346,7 +369,22 @@ function createBridgeToolDescriptors(catalog: readonly ComputerToolDescriptor[])
       serverId: COMPUTER_BRIDGE_PROVIDER_ID,
       name: "list_tools",
       description: LIST_TOOLS_DESCRIPTION,
-      inputSchema: EMPTY_OBJECT_SCHEMA,
+      inputSchema: Object.freeze({
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        properties: Object.freeze({
+          names: Object.freeze({
+            type: "array",
+            maxItems: 30,
+            items: Object.freeze({
+              type: "string",
+              enum: Object.freeze(catalog.map((tool) => tool.name))
+            }),
+            description: "Optional subset of computer tool names to inspect"
+          })
+        }),
+        additionalProperties: false
+      }),
       requiresPermission: true
     }),
     Object.freeze({

@@ -50,11 +50,22 @@ describe("ComputerToolBridgeProvider", () => {
       "list_apps",
       "list_windows",
       "get_window_state",
+      "get_desktop_state",
       "verify_state",
       "zoom",
       "get_screen_size",
       "get_cursor_position",
       "get_agent_cursor_state"
+    ]);
+    const filtered = textPayload(await bridge.callTool(
+      "list_tools",
+      { names: ["bring_to_front", "run_steps"] },
+      undefined,
+      bridgeContext("session-public-catalog")
+    ));
+    expect((filtered["tools"] as readonly Record<string, unknown>[]).map((tool) => tool["name"])).toEqual([
+      "bring_to_front",
+      "run_steps"
     ]);
     expect(tools.find((tool) => tool["name"] === "get_window_state")).toMatchObject({
       inputSchema: expect.objectContaining({

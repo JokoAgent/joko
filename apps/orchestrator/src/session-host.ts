@@ -175,7 +175,7 @@ import {
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import { MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
-import { CONTACT_TOOL_PROVIDER_ID, contactsToolEffect } from "@joko/core";
+import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
 import { assertProvisionalSessionOwner, PROVISIONAL_SESSION_KEY, provisionalConfiguration, readProvisionalSession, SessionPrewarmer, validDraftId } from "./session-prewarm.js";
@@ -19220,8 +19220,17 @@ export class SessionHost {
     const policy = policySnapshotFor(this.#store, target);
     const contactEffect = serverId === CONTACT_TOOL_PROVIDER_ID ? contactsToolEffect(toolName, args) : undefined;
     const contactWrite = contactEffect === "write" || contactEffect === "sensitive";
+    const computerPolicy = serverId === COMPUTER_TOOL_PROVIDER_ID ? computerToolApprovalPolicy(toolName, args) : undefined;
+    const computerReadOnly = serverId === COMPUTER_TOOL_PROVIDER_ID ? isReadOnlyComputerToolCall(toolName, args) : false;
+    const computerPromptEachTime = computerPolicy === "prompt-each-time";
     const ordered = evaluateOrderedPolicyRules(policy, { subjectKind: "mcp",
-      risk: policyRiskForToolRisk(contactEffect === "read" ? "safe_read" : contactEffect === "sensitive" ? "dangerous" : "ambiguous"), toolProviderId: serverId, toolName });
+      risk: policyRiskForToolRisk(
+        contactEffect === "read" || computerReadOnly
+          ? "safe_read"
+          : contactEffect === "sensitive" || computerPromptEachTime
+            ? "dangerous"
+            : "ambiguous"
+      ), toolProviderId: serverId, toolName });
     if (ordered?.action === "deny") throw new StoreError("MCP App tool was denied by target policy.");
     const authority = this.#extensionNativeToolAuthorization?.(sessionId);
     const currentQueues = nativeBridge ? this.#store.listQueueItems({ sessionId, states: ['dispatching', 'backend_accepted'], limit: 2 }) : [];
@@ -19230,12 +19239,14 @@ export class SessionHost {
     const mode = messageQueue ? "ask" : currentQueue?.executionOverrides?.permissionMode ?? stored.descriptor.permissionMode;
     const assertContactInput = contactWrite ? this.#captureContactToolInput(stored, currentQueue) : undefined;
     const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
+    const computerApproval = computerPromptEachTime;
     const memoryMaintenance = nativeBridge && serverId === MAKER_MEMORY_PROVIDER_ID
       && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL)
       ? this.#captureMemoryMaintenance(stored, currentQueue, toolName) : undefined;
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
     const decision = ordered
+      ?? (computerPolicy === "auto-approve" && !authority && !messageQueue ? { action: "allow" as const } : undefined)
       ?? (nativeBridge && !authority && !messageQueue && !codexMemoryApproval ? { action: "allow" as const } : decideToolCall({ name: `mcp__${serverId}__${toolName}`, args }, {
       mode,
       workspaceRoot: target.workspaceRoot, extraReadOnlyRoots: [],
@@ -19259,6 +19270,8 @@ export class SessionHost {
         || policySnapshotFor(this.#store, this.targetForSession(current)).generation !== policy.generation) throw new StoreError("MCP tool permission owner changed.");
       if (contactEffect !== undefined && contactEffect !== "read"
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only Contacts actions.");
+      if (computerPolicy !== undefined && !computerReadOnly
+        && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only computer inspection tools.");
       assertContactInput?.();
     };
     const documentDispatch = serverId === DOCUMENT_TOOL_PROVIDER_ID && nativeBridge
@@ -19275,18 +19288,18 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
-    if (!contactApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
-    const approvalQueue = messageQueue ?? (memoryMaintenance !== undefined || contactWrite ? currentQueue : undefined);
+    if (!contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
+    const approvalQueue = messageQueue ?? (memoryMaintenance !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
       const answer = await context.requestInteraction({ id: `mcp-app-permission-${randomUUID()}`, kind: "permission",
-        title: contactWrite ? "Allow this Contacts action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+        title: contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         summary: memoryMaintenance !== undefined && toolName === MEMORY_REVIEW_TOOL
           ? "Send this workspace's curated memory to the configured auxiliary model for a review. Provider usage may apply."
           : redactSecrets(JSON.stringify(args)).slice(0, 8000),
-        risk: contactEffect === "sensitive" ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
+        risk: contactEffect === "sensitive" || computerApproval ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
       guard();
       if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once"))
         throw new StoreError("MCP App tool was not approved.");

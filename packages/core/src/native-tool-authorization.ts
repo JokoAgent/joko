@@ -47,3 +47,96 @@ export function contactsToolEffect(toolName: string, input: unknown): "read" | "
   if (name === "contacts_import_system" || name === "contacts_export_system") return "system";
   return "write";
 }
+
+export const COMPUTER_TOOL_PROVIDER_ID = "joko_computer";
+export const READ_ONLY_COMPUTER_TOOL_NAMES = [
+  "status",
+  "check_permissions",
+  "list_apps",
+  "list_windows",
+  "get_accessibility_tree",
+  "get_window_state",
+  "get_desktop_state",
+  "verify_state",
+  "get_agent_cursor_state"
+] as const;
+const READ_ONLY_COMPUTER_TOOLS = new Set<string>(READ_ONLY_COMPUTER_TOOL_NAMES);
+
+export type ComputerToolApprovalDecision = "auto-approve" | "prompt-each-time";
+
+function parseObjectArg(raw: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Readonly<Record<string, unknown>>;
+  }
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Readonly<Record<string, unknown>>;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export function isReadOnlyComputerToolCall(toolName: string, params: unknown): boolean {
+  const trimmed = toolName.trim();
+  if (trimmed === "list_tools") return true;
+  if (trimmed !== "call_tool") return READ_ONLY_COMPUTER_TOOLS.has(trimmed);
+  const record = parseObjectArg(params);
+  const action = typeof record?.["name"] === "string" ? record["name"].trim() : "";
+  return READ_ONLY_COMPUTER_TOOLS.has(action);
+}
+
+/**
+ * Per-call approval policy for `joko_computer`:
+ * - Window-scoped actions and read-only tools return `"auto-approve"` (gated by Computer Automation opt-in).
+ * - Whole-display desktop targets (`target`), `replay_trajectory`, and malformed/nested/desktop `run_steps`
+ *   always require `"prompt-each-time"`, even under `bypassPermissions` / `auto`.
+ */
+export function computerToolApprovalPolicy(
+  toolName: string,
+  params: unknown
+): ComputerToolApprovalDecision {
+  const trimmedTool = toolName.trim();
+  if (trimmedTool === "list_tools") return "auto-approve";
+  const record = parseObjectArg(params);
+  if (!trimmedTool) {
+    if (!record || Object.keys(record).some((key) => key !== "name" && key !== "args")) {
+      return "prompt-each-time";
+    }
+  }
+  let action = trimmedTool;
+  let args: Readonly<Record<string, unknown>> | undefined = record;
+  if (trimmedTool === "call_tool" || !trimmedTool) {
+    action = typeof record?.["name"] === "string" ? record["name"].trim() : "";
+    args = record?.["args"] === undefined ? {} : parseObjectArg(record["args"]);
+    if (!action || !args) return "prompt-each-time";
+  } else if (!args) {
+    return "prompt-each-time";
+  }
+  if (action === "replay_trajectory") return "prompt-each-time";
+  if (args["target"] !== undefined) return "prompt-each-time";
+  if (action === "run_steps") {
+    const steps = args["steps"];
+    if (!Array.isArray(steps) || steps.length === 0) return "prompt-each-time";
+    for (const step of steps) {
+      const stepObj = parseObjectArg(step);
+      const stepTool = typeof stepObj?.["tool"] === "string" ? stepObj["tool"].trim() : "";
+      const stepArgs = stepObj?.["args"] === undefined ? {} : parseObjectArg(stepObj["args"]);
+      if (
+        !stepObj
+        || !stepTool
+        || stepTool === "run_steps"
+        || stepTool === "replay_trajectory"
+        || !stepArgs
+        || stepArgs["target"] !== undefined
+      ) {
+        return "prompt-each-time";
+      }
+    }
+  }
+  return "auto-approve";
+}

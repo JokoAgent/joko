@@ -109,9 +109,24 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
     if (host === undefined) return false;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
     // The secure-only field query uses the same Main mailbox and sends no input value.
-    return (await this.#call(host, Method.FOCUSED_FIELD, {
+    const raw = await this.#call(host, Method.FOCUSED_FIELD, {
       pid: target.pid, secureOnly: true, ...(target.point === undefined ? {} : { point: [target.point.x, target.point.y] })
-    }, assertCurrent, deadline)) === true;
+    }, assertCurrent, deadline);
+    if (typeof raw !== "boolean") {
+      throw new Error("Secure field inspection failed.");
+    }
+    return raw;
+  }
+
+  async getSystemIdleTimeMs(signal?: AbortSignal): Promise<number | undefined> {
+    const host = this.#host;
+    if (host === undefined) return undefined;
+    const deadline = signal === undefined ? AbortSignal.timeout(3_000) : AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
+    const raw = await this.#call(host, Method.GET_SYSTEM_IDLE_TIME, {}, () => undefined, deadline);
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) {
+      throw new Error("System idle time probe returned invalid output.");
+    }
+    return raw;
   }
 
   createDriver(assertCurrent: () => void): { readonly driver: contract.HandoffDriver; readonly hostPid: number } | null {

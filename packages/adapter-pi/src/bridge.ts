@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { CONTACT_TOOL_PROVIDER_ID, READ_ONLY_CONTACT_TOOL_NAMES } from "@joko/core";
+import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, READ_ONLY_COMPUTER_TOOL_NAMES, READ_ONLY_CONTACT_TOOL_NAMES } from "@joko/core";
 import {
   MAXIMUM_POLICY_DECISION_ENVELOPE_CHARACTERS,
   MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS,
@@ -85,6 +85,8 @@ const MAX_POLICY_DECISION_ENVELOPE_CHARACTERS = ${MAXIMUM_POLICY_DECISION_ENVELO
 const MAX_POLICY_DECISION_REPLY_CHARACTERS = ${MAXIMUM_POLICY_DECISION_REPLY_CHARACTERS};
 const CONTACT_PROVIDER = ${JSON.stringify(CONTACT_TOOL_PROVIDER_ID)};
 const READ_ONLY_CONTACT_TOOLS = new Set<string>(${JSON.stringify(READ_ONLY_CONTACT_TOOL_NAMES)});
+const COMPUTER_PROVIDER = ${JSON.stringify(COMPUTER_TOOL_PROVIDER_ID)};
+const READ_ONLY_COMPUTER_TOOLS = new Set<string>(${JSON.stringify(READ_ONLY_COMPUTER_TOOL_NAMES)});
 
 const controlPath = process.env.JOKO_PI_CONTROL_FILE;
 const transientPromptPath = controlPath && resolve(dirname(controlPath), ${JSON.stringify(PI_TRANSIENT_PROMPT_FILE)});
@@ -481,12 +483,44 @@ function contactsHostApproval(tool: McpTool | undefined, input: unknown): boolea
   const action = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>)["name"] : undefined;
   return tool.name !== "call_tool" || typeof action !== "string" || !READ_ONLY_CONTACT_TOOLS.has(action);
 }
+function computerHostApproval(tool: McpTool | undefined): boolean {
+  return tool?.serverId === COMPUTER_PROVIDER && tool.name === "call_tool";
+}
+function computerDangerousCall(tool: McpTool | undefined, input: unknown): boolean {
+  if (!computerHostApproval(tool)) return false;
+  if (!input || typeof input !== "object" || Array.isArray(input)) return true;
+  const rec = input as Record<string, unknown>;
+  const action = typeof rec["name"] === "string" ? rec["name"].trim() : "";
+  const args = rec["args"];
+  if (!action || args === null || typeof args !== "object" || Array.isArray(args)) return true;
+  const argObj = args as Record<string, unknown>;
+  if (action === "replay_trajectory" || argObj["target"] !== undefined) return true;
+  if (action === "run_steps") {
+    const steps = argObj["steps"];
+    if (!Array.isArray(steps) || steps.length === 0) return true;
+    for (const step of steps) {
+      if (!step || typeof step !== "object" || Array.isArray(step)) return true;
+      const st = step as Record<string, unknown>;
+      const stTool = typeof st["tool"] === "string" ? st["tool"].trim() : "";
+      const stArgs = st["args"];
+      if (!stTool || stTool === "run_steps" || stTool === "replay_trajectory") return true;
+      if (stArgs !== undefined && (!stArgs || typeof stArgs !== "object" || Array.isArray(stArgs) || (stArgs as Record<string, unknown>)["target"] !== undefined)) return true;
+    }
+  }
+  return false;
+}
 
 function classifyTool(name: string, input: unknown, control: Control): ToolRisk {
   if (name === "ask_user_question") return "safe_read";
   const descriptor = managedTool(name);
   if (descriptor || name.startsWith("mcp__")) {
     if (contactsHostApproval(descriptor, input)) return descriptor?.name === "call_sensitive_tool" ? "dangerous" : "ambiguous";
+    if (computerHostApproval(descriptor)) {
+      if (computerDangerousCall(descriptor, input)) return "dangerous";
+      const action = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>)["name"] : undefined;
+      return typeof action === "string" && READ_ONLY_COMPUTER_TOOLS.has(action) ? "safe_read" : "ambiguous";
+    }
+    if (descriptor?.serverId === COMPUTER_PROVIDER && descriptor.name === "list_tools") return "safe_read";
     return descriptor?.requiresPermission === false ? "safe_read" : "ambiguous";
   }
   if (name === "read" || name === "grep" || name === "find" || name === "ls") {
@@ -1110,6 +1144,7 @@ export default async function jokoManagedBridge(pi: ExtensionAPI): Promise<void>
     if (orderedDecision === "deny") return { block: true, reason: "The current owner policy or delegated task authority denied this tool call" };
     // The host binds Contacts write consent to the same active input and rechecks it at the effect boundary.
     if (contactsHostApproval(managedTool(event.toolName), event.input)) return allow();
+    if (computerHostApproval(managedTool(event.toolName))) return allow();
     if (orderedDecision === "allow" || orderedDecision === "delegated_allow") return allow();
     // Full Access is the user's explicit acceptance of execution with the Pi
     // process account. Immutable reviewer and Plan Mode boundaries above still

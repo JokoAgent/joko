@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { createClient, type Client, type Interceptor } from "@connectrpc/connect";
 import { createConnectTransport, EndpointTrustError, isEndpointTrustError, normalizeEndpointPublicKey, requireEndpointTrust } from "@joko/connection-transport/node";
-import { screen } from "electron";
+import { powerMonitor, screen } from "electron";
 import type { RemoteDesktopHandoffWindow } from "@joko/device-peer";
 import type { RemoteDesktopInput } from "@joko/device-peer";
 import type { DesktopRemoteDesktopInputOwnership } from "./remote-desktop-host.js";
@@ -198,6 +200,7 @@ export async function executeNativeInputHandoffCommand(
     case Method.COMMAND_LINE: exact(body, ["pid"]); return driver.commandLine(pid(body.pid));
     case Method.CAPTURE: exact(body, ["pid", "window"]); if (!driver.capture) throw invalid(); return driver.capture(target());
     case Method.RAISE: exact(body, ["pid", "window"]); if (!driver.raise) throw invalid(); return driver.raise(target());
+    case Method.GET_SYSTEM_IDLE_TIME: exact(body, []); return readDesktopIdleTimeMs();
     case Method.FOCUSED_FIELD: {
       if (body.clearTransientPaste === true) {
         exact(body, ["clearTransientPaste"], ["requestId"]);
@@ -246,3 +249,43 @@ function invalid(): Error { return new Error("Native input handoff command is in
 function encodeNativeResult(value: unknown): Uint8Array { const bytes = Buffer.from(JSON.stringify(value, (key, item: unknown) => key === "jpeg" ? Buffer.from(item as Uint8Array).toString("base64") : item)); if (bytes.length > 8_000_000) throw invalid(); return bytes; }
 function wipePictures(value: unknown): void { if (!value || typeof value !== "object") return; for (const [key, item] of Object.entries(value)) { if (key === "jpeg" && item instanceof Uint8Array) item.fill(0); else wipePictures(item); } }
 function delay(ms: number, signal: AbortSignal): Promise<void> { return new Promise(resolve => { const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); }; const timer = setTimeout(done, ms); timer.unref(); signal.addEventListener("abort", done, { once: true }); if (signal.aborted) done(); }); }
+
+const execFileAsync = promisify(execFile);
+
+async function readDesktopIdleTimeMs(): Promise<number> {
+  const seconds = powerMonitor.getSystemIdleTime();
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.round(seconds * 1_000);
+  }
+  if (process.platform === "linux" && process.env["XDG_SESSION_TYPE"]?.toLowerCase() === "wayland") {
+    try {
+      const { stdout } = await execFileAsync(
+        "gdbus",
+        [
+          "call",
+          "--session",
+          "--dest",
+          "org.freedesktop.ScreenSaver",
+          "--object-path",
+          "/org/freedesktop/ScreenSaver",
+          "--method",
+          "org.freedesktop.ScreenSaver.GetSessionIdleTime"
+        ],
+        { timeout: 1_500 }
+      );
+      const match = /\((?:uint32\s+)?(\d+),?\)/u.exec(stdout);
+      if (match?.[1] !== undefined) {
+        const raw = Number(match[1]);
+        if (Number.isFinite(raw) && raw >= 0) {
+          return raw;
+        }
+      }
+    } catch {
+      throw new Error("Wayland idle time query unavailable.");
+    }
+  }
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new Error("System idle time is unavailable.");
+  }
+  return Math.round(seconds * 1_000);
+}

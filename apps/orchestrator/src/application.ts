@@ -138,7 +138,7 @@ import {
   type ComputerAutomationProbe,
   type ComputerAutomationRuntime
 } from "./computer-automation-settings.js";
-import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
+import { COMPUTER_BRIDGE_PROVIDER_ID, ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
 import { BrowserToolBridgeProvider } from "./browser-tool-bridge.js";
 import { BrowserTransferCoordinator } from "./browser-transfers.js";
 import { BrowserUserKnowledgeStore } from "./browser-user-knowledge-store.js";

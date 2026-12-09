@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -8,13 +8,20 @@ import { COMPUTER_TEXT_CORPUS } from "./i18n/input.test-fixture.js";
 import {
   ComputerToolProvider as PublicComputerToolProvider,
   ComputerToolProviderError,
+  STALE_WINDOW_SCREENSHOT_MAX_AGE_MS,
+  TEMP_SCREENSHOT_DIR_PREFIX,
   isStaleComputerTransportError,
   type ComputerMcpConnection,
   type ComputerMcpConnectionFactoryInput,
   type ComputerMcpToolPage,
   type ComputerToolCallResult
 } from "./provider.js";
-import { COMPUTER_TOOL_NAMES } from "./catalog.js";
+import {
+  CLICK_ACTIONS,
+  COMPUTER_PUBLIC_TOOLS,
+  COMPUTER_TOOL_NAMES,
+  RUN_STEPS_ALLOWED_TOOLS
+} from "./catalog.js";
 const driverContract = JSON.parse(readFileSync(new URL("./fixtures/driver-contract-0.23.2-win32.json", import.meta.url), "utf8")) as ComputerMcpToolPage;
 import { ComputerRuntime } from "./runtime.js";
 
@@ -660,7 +667,7 @@ describe("public computer automation surface", () => {
     const tools = await provider.listTools(fence);
 
     expect(tools.map((tool) => tool.name)).toEqual(COMPUTER_TOOL_NAMES);
-    expect(tools).toHaveLength(25);
+    expect(tools).toHaveLength(30);
     expect(connection.listRequests).toHaveLength(0);
   });
 
@@ -1186,19 +1193,42 @@ describe("public computer automation surface", () => {
     } finally { release(); await provider.closeAll(); }
   });
 
-  it.each(["darwin", "linux", "win32"] as const)("keeps ordinary %s typing when no secure field can be confirmed", async (platform) => {
-    const check = vi.fn(async () => { throw new Error("Native helper unavailable."); });
-    const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true } }) });
-    const provider = new UndecoratedComputerToolProvider({ platform, checkSecureInputTarget: check,
-      connectionFactory: connectionHarness([connection]).factory });
-    const fence = await provider.openSession("session");
-    try {
-      await expect(provider.callTool(fence, "type_text", { pid: 7, text: "ordinary text" }))
-        .resolves.toMatchObject({ structuredContent: { ok: true } });
-      expect(check).toHaveBeenCalledTimes(platform === "darwin" ? 1 : 0);
-      expect(connection.callRequests.filter(call => call.name === "type_text")).toHaveLength(1);
-    } finally { await provider.closeAll(); }
-  });
+  it.each(["darwin", "linux", "win32"] as const)(
+    "fails closed with SECURE_FIELD_CHECK_UNAVAILABLE on darwin when native secure probe throws while keeping %s typing when confirmed non-secure",
+    async (platform) => {
+      const failingCheck = vi.fn(async () => {
+        throw new Error("Native helper unavailable.");
+      });
+      const connection = new FakeConnection({ callTool: async () => ({ structuredContent: { ok: true } }) });
+      const provider = new UndecoratedComputerToolProvider({
+        platform,
+        checkSecureInputTarget: failingCheck,
+        connectionFactory: connectionHarness([connection]).factory
+      });
+      const fence = await provider.openSession("session");
+      try {
+        if (platform === "darwin") {
+          await expect(provider.callTool(fence, "type_text", { pid: 7, text: "ordinary text" }))
+            .resolves.toMatchObject({
+              isError: true,
+              structuredContent: {
+                ok: false,
+                errorCode: "SECURE_FIELD_CHECK_UNAVAILABLE"
+              }
+            });
+          expect(failingCheck).toHaveBeenCalledTimes(1);
+          expect(connection.callRequests.filter((call) => call.name === "type_text")).toHaveLength(0);
+        } else {
+          await expect(provider.callTool(fence, "type_text", { pid: 7, text: "ordinary text" }))
+            .resolves.toMatchObject({ structuredContent: { ok: true } });
+          expect(failingCheck).toHaveBeenCalledTimes(0);
+          expect(connection.callRequests.filter((call) => call.name === "type_text")).toHaveLength(1);
+        }
+      } finally {
+        await provider.closeAll();
+      }
+    }
+  );
 
   it("preserves known Unicode input progress without replaying an unconfirmed chunk after transport loss", async () => {
     let firstCalls = 0;
@@ -1520,7 +1550,1370 @@ describe("public computer automation surface", () => {
       await provider.closeAll();
     }
   });
+
+  it("exposes all 30 tools with expected schemas, workflow guidance, compatibility aliases, key normalization, and zero brand leakage", async () => {
+    expect(COMPUTER_TOOL_NAMES).toHaveLength(30);
+    expect(COMPUTER_TOOL_NAMES).toEqual(expect.arrayContaining([
+      "get_desktop_state",
+      "invoke_menu",
+      "bring_to_front",
+      "set_window_frame",
+      "run_steps"
+    ]));
+    expect(CLICK_ACTIONS).toEqual([
+      "press",
+      "show_menu",
+      "pick",
+      "confirm",
+      "cancel",
+      "open",
+      "show_alternate_ui",
+      "show_default_ui"
+    ]);
+    expect(RUN_STEPS_ALLOWED_TOOLS).toEqual([
+      "click",
+      "double_click",
+      "right_click",
+      "drag",
+      "type_text",
+      "set_value",
+      "press_key",
+      "hotkey",
+      "scroll",
+      "invoke_menu",
+      "bring_to_front",
+      "set_window_frame"
+    ]);
+
+    const catalogText = JSON.stringify(COMPUTER_PUBLIC_TOOLS);
+    expect(catalogText).toContain("Joko");
+    expect(COMPUTER_PUBLIC_TOOLS.find((tool) => tool.name === "set_value")?.description)
+      .toContain("select_menu_would_raise_window");
+    expect(COMPUTER_PUBLIC_TOOLS.find((tool) => tool.name === "click")?.description)
+      .toContain("select_menu_would_raise_window");
+    expect(COMPUTER_PUBLIC_TOOLS.find((tool) => tool.name === "launch_app")?.description)
+      .toContain("0.45+");
+
+    const modernTools = modernDriverCatalog();
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernTools }),
+      callTool: async (name) => name === "list_windows"
+        ? { structuredContent: { ok: true, windows: [{ pid: 7, window_id: 2, title: "Simulator" }] } }
+        : name === "verify_state"
+          ? { structuredContent: { status: "satisfied", stable: true } }
+          : { structuredContent: { ok: true, effect: "confirmed" } }
+    });
+    const provider = new PublicComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory,
+      idFactory: () => "fence"
+    });
+    const fence = await provider.openSession("schema-validation");
+    try {
+      // verify_state accepts session and does NOT decorate cursor (read-only AX check).
+      await expect(provider.callTool(fence, "verify_state", {
+        pid: 7,
+        window_id: 2,
+        session: "caller-ignored",
+        expect: [{ window: { exists: true } }]
+      })).resolves.toMatchObject({ isError: false, structuredContent: { ok: true } });
+      expect(connection.callRequests.map((call) => call.name)).toEqual(["verify_state"]);
+      expect(connection.callRequests[0]?.arguments["session"]).toBe("schema-validation-computer-fence-1-1");
+
+      // get_agent_cursor_state accepts session and preserves both cursor_id and session when supported by driver schema.
+      await provider.callTool(fence, "get_agent_cursor_state", { session: "caller-session" });
+      expect(connection.callRequests.at(-1)?.arguments).toEqual({
+        cursor_id: "schema-validation-computer-fence-1-1",
+        session: "schema-validation-computer-fence-1-1"
+      });
+
+      // list_windows accepts session and app compatibility alias, rejecting conflicting app vs process_name.
+      await provider.callTool(fence, "list_windows", { app: "Simulator", session: "caller-session" });
+      expect(() => provider.callTool(fence, "list_windows", {
+        app: "Simulator",
+        process_name: "Safari"
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+
+      // get_window_state accepts capture_mode & deprecated screenshot alias, skipping temp PNG when screenshot:false / capture_mode:"ax".
+      await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, screenshot: false });
+      expect(connection.callRequests.at(-1)?.arguments).toMatchObject({
+        pid: 7,
+        window_id: 2,
+        include_screenshot: false
+      });
+      expect(connection.callRequests.at(-1)?.arguments).not.toHaveProperty("screenshot_out_file");
+      expect(() => provider.callTool(fence, "get_window_state", {
+        pid: 7,
+        window_id: 2,
+        screenshot: true,
+        capture_mode: "ax"
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+
+      // click.action rejects "raise" in schema validation.
+      expect(() => provider.callTool(fence, "click", {
+        pid: 7,
+        window_id: 2,
+        x: 10,
+        y: 20,
+        action: "raise"
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+
+      // scroll accepts x + y + window_id and rejects partial or element-mixed coordinates.
+      await expect(provider.callTool(fence, "scroll", {
+        pid: 7,
+        window_id: 2,
+        x: 100,
+        y: 200,
+        direction: "down"
+      })).resolves.toMatchObject({ structuredContent: { ok: true } });
+      await expect(provider.callTool(fence, "scroll", {
+        pid: 7,
+        window_id: 2,
+        x: 100,
+        direction: "down"
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+      await expect(provider.callTool(fence, "scroll", {
+        pid: 7,
+        x: 100,
+        y: 200,
+        direction: "down"
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+
+      // Browser key aliases normalize before driver dispatch.
+      await provider.callTool(fence, "press_key", { pid: 7, window_id: 2, key: "ArrowDown" });
+      expect(connection.callRequests.at(-1)?.arguments["key"]).toBe("down");
+      await provider.callTool(fence, "press_key", { pid: 7, window_id: 2, key: " " });
+      expect(connection.callRequests.at(-1)?.arguments["key"]).toBe("space");
+      await provider.callTool(fence, "hotkey", { pid: 7, window_id: 2, keys: ["shift", "ArrowUp"] });
+      expect(connection.callRequests.at(-1)?.arguments["keys"]).toEqual(["shift", "up"]);
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("blocks OS lock, logout, power, and SAS chords with HOTKEY_BLOCKED across hotkey and press_key", async () => {
+    const connection = new FakeConnection({
+      callTool: async () => ({ structuredContent: { ok: true, effect: "confirmed" } })
+    });
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("hotkey-guard");
+    try {
+      for (const keys of [
+        ["cmd", "ctrl", "q"],
+        ["Command", "Shift", "Q"],
+        ["option", "cmd", "shift", "q"],
+        ["ctrl", "power"],
+        ["alt", "cmd", "eject"],
+        ["win", "l"],
+        ["super", "l"],
+        ["ctrl", "alt", "delete"],
+        ["Control", "Option", "Del"]
+      ]) {
+        await expect(provider.callTool(fence, "hotkey", { pid: 1, keys }))
+          .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "HOTKEY_BLOCKED" } });
+      }
+
+      await expect(provider.callTool(fence, "press_key", {
+        pid: 1,
+        key: "q",
+        modifiers: ["cmd", "ctrl"]
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "HOTKEY_BLOCKED" } });
+
+      await expect(provider.callTool(fence, "press_key", {
+        pid: 1,
+        key: "l",
+        modifiers: ["win"]
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "HOTKEY_BLOCKED" } });
+
+      await expect(provider.callTool(fence, "press_key", {
+        pid: 1,
+        key: "power",
+        modifiers: ["ctrl"]
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "HOTKEY_BLOCKED" } });
+
+      expect(connection.callRequests).toHaveLength(0);
+
+      // Non-session shortcut cmd+l (browser address bar) remains allowed.
+      await expect(provider.callTool(fence, "hotkey", { pid: 1, keys: ["cmd", "l"] }))
+        .resolves.toMatchObject({ structuredContent: { ok: true } });
+      expect(connection.callRequests).toHaveLength(1);
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("exempts bring_to_front from off-screen get_window_state deadlock while enforcing PID_NOT_ALLOWED and USER_INPUT_ACTIVE", async () => {
+    let windowRaised = false;
+    let idleMs: number | undefined = 4_000;
+    let throwIdle = false;
+    let shielded = false;
+
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async (name) => {
+        if (name === "list_windows") {
+          return {
+            structuredContent: {
+              ok: true,
+              windows: [{ pid: 42, window_id: 7, title: "Minimized Editor", is_on_screen: windowRaised }]
+            }
+          };
+        }
+        if (name === "get_window_state") {
+          if (!windowRaised) {
+            return {
+              structuredContent: {
+                ok: false,
+                degraded: true,
+                degraded_reason: "window_not_on_screen",
+                screenshot_frame_valid: false
+              }
+            };
+          }
+          return {
+            structuredContent: {
+              ok: true,
+              pid: 42,
+              window_id: 7,
+              snapshot_id: "s00000009",
+              elements: [{ element_index: 0, element_token: "s00000009:0" }],
+              screenshot_frame_valid: true
+            }
+          };
+        }
+        if (name === "bring_to_front") {
+          windowRaised = true;
+          return { structuredContent: { ok: true, effect: "confirmed" } };
+        }
+        if (name === "get_desktop_state") {
+          return {
+            structuredContent: {
+              ok: true,
+              capture_id: "desk-cap-1",
+              width: 1440,
+              height: 900,
+              screenshot_frame_valid: true
+            }
+          };
+        }
+        return { structuredContent: { ok: true, effect: "confirmed" } };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory,
+      getSystemIdleTimeMs: async () => {
+        if (throwIdle) throw new Error("Idle monitor IPC failed");
+        return idleMs;
+      },
+      isPhysicalInputShielded: () => shielded
+    });
+    const fence = await provider.openSession("offscreen-flow");
+    try {
+      await provider.callTool(fence, "list_windows", {});
+
+      // Off-screen get_window_state fails with window_not_on_screen and next_call -> bring_to_front.
+      const offscreenRead = await provider.callTool(fence, "get_window_state", {
+        pid: 42,
+        window_id: 7,
+        include_screenshot: false
+      });
+      expect(offscreenRead).toMatchObject({
+        isError: true,
+        structuredContent: {
+          reason: "window_not_on_screen",
+          next_call: { tool: "bring_to_front", args: { pid: 42, window_id: 7 } }
+        }
+      });
+
+      // Ordinary window action is blocked because 42:7 has no valid observation.
+      await expect(provider.callTool(fence, "click", { pid: 42, window_id: 7, x: 10, y: 10 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+
+      // Undiscovered PID is blocked with PID_NOT_ALLOWED.
+      const beforePidBlock = connection.callRequests.length;
+      await expect(provider.callTool(fence, "bring_to_front", { pid: 999, window_id: 1 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "PID_NOT_ALLOWED" } });
+      expect(connection.callRequests).toHaveLength(beforePidBlock);
+
+      // USER_INPUT_ACTIVE blocks bring_to_front when idle < 3000ms, negative, NaN, or rejected.
+      for (const activeValue of [2_999, -1, Number.NaN]) {
+        idleMs = activeValue;
+        await expect(provider.callTool(fence, "bring_to_front", { pid: 42, window_id: 7 }))
+          .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });
+      }
+      throwIdle = true;
+      await expect(provider.callTool(fence, "bring_to_front", { pid: 42, window_id: 7 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });
+      expect(connection.callRequests).toHaveLength(beforePidBlock);
+
+      // Now user is idle (4000ms) -> bring_to_front succeeds WITHOUT prior get_window_state observation!
+      throwIdle = false;
+      idleMs = 4_000;
+      await expect(provider.callTool(fence, "bring_to_front", { pid: 42, window_id: 7 }))
+        .resolves.toMatchObject({ structuredContent: { ok: true } });
+
+      // Window can now be observed.
+      await expect(provider.callTool(fence, "get_window_state", {
+        pid: 42,
+        window_id: 7,
+        include_screenshot: false
+      })).resolves.toMatchObject({ structuredContent: { snapshot_id: expect.any(String) } });
+
+      // While user is actively typing (idleMs = 500), foreground and desktop clicks fail with USER_INPUT_ACTIVE,
+      // whereas background window click still succeeds!
+      const desktop = await provider.callTool(fence, "get_desktop_state", { screenshot_out_file: "D:\\workspace\\d.png" });
+      const captureId = desktop.structuredContent?.["capture_id"] as string;
+      idleMs = 500;
+      await expect(provider.callTool(fence, "click", {
+        pid: 42,
+        window_id: 7,
+        x: 15,
+        y: 25,
+        delivery_mode: "foreground"
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: captureId,
+        delivery_mode: "foreground",
+        x: 100,
+        y: 12
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "USER_INPUT_ACTIVE" } });
+      await expect(provider.callTool(fence, "click", {
+        pid: 42,
+        window_id: 7,
+        x: 15,
+        y: 25,
+        delivery_mode: "background"
+      })).resolves.toMatchObject({ structuredContent: { ok: true } });
+
+      // Physical input shield allows foreground action even when idleMs < 3000.
+      shielded = true;
+      await expect(provider.callTool(fence, "click", {
+        pid: 42,
+        window_id: 7,
+        x: 15,
+        y: 25,
+        delivery_mode: "foreground"
+      })).resolves.toMatchObject({ structuredContent: { ok: true } });
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("validates invoke_menu and set_window_frame, runs postcheck, and returns COMPUTER_DRIVER_INCOMPATIBLE on legacy drivers", async () => {
+    const legacyConnection = new FakeConnection();
+    const legacyProvider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([legacyConnection]).factory
+    });
+    const legacyFence = await legacyProvider.openSession("legacy-driver");
+    try {
+      expect(() => legacyProvider.callTool(legacyFence, "invoke_menu", {
+        pid: 1,
+        window_id: 2,
+        path: []
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => legacyProvider.callTool(legacyFence, "invoke_menu", {
+        pid: 1,
+        window_id: 2,
+        path: Array.from({ length: 17 }, (_, i) => `Item-${i}`)
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => legacyProvider.callTool(legacyFence, "set_window_frame", {
+        pid: 1,
+        window_id: 2,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 400
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => legacyProvider.callTool(legacyFence, "set_window_frame", {
+        pid: 1,
+        window_id: 2,
+        x: 0,
+        y: 0,
+        width: 500,
+        height: -10
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+
+      await expect(legacyProvider.callTool(legacyFence, "invoke_menu", {
+        pid: 1,
+        window_id: 2,
+        path: ["File", "Save"]
+      })).resolves.toMatchObject({
+        isError: true,
+        structuredContent: { errorCode: "COMPUTER_DRIVER_INCOMPATIBLE" }
+      });
+      await expect(legacyProvider.callTool(legacyFence, "set_window_frame", {
+        pid: 1,
+        window_id: 2,
+        x: 10,
+        y: 20,
+        width: 800,
+        height: 600
+      })).resolves.toMatchObject({
+        isError: true,
+        structuredContent: { errorCode: "COMPUTER_DRIVER_INCOMPATIBLE" }
+      });
+      expect(legacyConnection.callRequests).toHaveLength(0);
+    } finally {
+      await legacyProvider.closeAll();
+    }
+
+    const modernConnection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async (name) => name === "get_window_state"
+        ? { structuredContent: { ok: true, tree_markdown: "[0] Window" } }
+        : { structuredContent: { ok: true, effect: "unverifiable" } }
+    });
+    const modernProvider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([modernConnection]).factory,
+      idFactory: () => "fence"
+    });
+    const modernFence = await modernProvider.openSession("modern-driver");
+    try {
+      const menuRes = await modernProvider.callTool(modernFence, "invoke_menu", {
+        pid: 5,
+        window_id: 3,
+        path: ["File", "New Tab"]
+      });
+      expect(menuRes).toMatchObject({
+        isError: false,
+        structuredContent: {
+          outcome: { status: "unknown" },
+          postcheck: { ok: true, tool: "get_window_state" }
+        }
+      });
+      expect(modernConnection.callRequests[0]).toMatchObject({
+        name: "invoke_menu",
+        arguments: {
+          pid: 5,
+          window_id: 3,
+          path: ["File", "New Tab"],
+          session: "modern-driver-computer-fence-1-1"
+        }
+      });
+
+      const frameRes = await modernProvider.callTool(modernFence, "set_window_frame", {
+        pid: 5,
+        window_id: 3,
+        x: 50,
+        y: 60,
+        width: 1024,
+        height: 768
+      });
+      expect(frameRes).toMatchObject({
+        isError: false,
+        structuredContent: {
+          outcome: { status: "unknown" },
+          postcheck: { ok: true, tool: "get_window_state" }
+        }
+      });
+      expect(modernConnection.callRequests[2]).toMatchObject({
+        name: "set_window_frame",
+        arguments: {
+          pid: 5,
+          window_id: 3,
+          x: 50,
+          y: 60,
+          width: 1024,
+          height: 768,
+          session: "modern-driver-computer-fence-1-1"
+        }
+      });
+    } finally {
+      await modernProvider.closeAll();
+    }
+  });
+
+  it("returns STALE_SNAPSHOT for missing driverSnapshotId and carries forward reusable postcheck snapshots for non-text actions only", async () => {
+    const tokenOnlyTools = modernDriverCatalog().map((tool) => {
+      if (tool.name !== "click") return tool;
+      const props = { ...(tool.inputSchema["properties"] as Record<string, unknown>) };
+      delete props["element_index"];
+      delete props["snapshot_id"];
+      return { ...tool, inputSchema: { ...tool.inputSchema, properties: props } };
+    });
+
+    let noDriverSnap = true;
+    let postcheckPhase: "no_change" | "value_only" = "no_change";
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: tokenOnlyTools }),
+      callTool: async (name, args) => {
+        if (name === "get_window_state") {
+          if (noDriverSnap) {
+            return { structuredContent: { ok: true, pid: 10, window_id: 2, elements: [{ element_index: 1 }] } };
+          }
+          if (args["since"] !== undefined) {
+            return postcheckPhase === "no_change"
+              ? {
+                  structuredContent: {
+                    ok: true,
+                    pid: 10,
+                    window_id: 2,
+                    since: args["since"],
+                    since_status: "no_change",
+                    snapshot_id: "s00000002",
+                    elements: [{ element_index: 1, element_token: "s00000002:1" }]
+                  }
+                }
+              : {
+                  structuredContent: {
+                    ok: true,
+                    pid: 10,
+                    window_id: 2,
+                    since: args["since"],
+                    diff: { added: 0, removed: 0, summary: '~ [1] AXCheckBox value=1' },
+                    snapshot_id: "s00000003"
+                  }
+                };
+          }
+          return {
+            structuredContent: {
+              ok: true,
+              pid: 10,
+              window_id: 2,
+              snapshot_id: "s00000001",
+              elements: [{ element_index: 1, element_token: "s00000001:1" }]
+            }
+          };
+        }
+        return { structuredContent: { ok: true, effect: "unverifiable" } };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("carry-forward");
+    try {
+      // Missing snapshot_id on element_index -> STALE_SNAPSHOT.
+      await expect(provider.callTool(fence, "click", { pid: 10, window_id: 2, element_index: 1 }))
+        .resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+
+      // Snapshot without driverSnapshotId on token-only driver -> STALE_SNAPSHOT (NEVER COMPUTER_DRIVER_INCOMPATIBLE).
+      const noDrv = await provider.callTool(fence, "get_window_state", {
+        pid: 10,
+        window_id: 2,
+        include_screenshot: false
+      });
+      await expect(provider.callTool(fence, "click", {
+        pid: 10,
+        window_id: 2,
+        element_index: 1,
+        snapshot_id: noDrv.structuredContent?.["snapshot_id"]
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_SNAPSHOT" } });
+
+      // Fresh snapshot with driverSnapshotId -> click triggers reusable no_change #postcheck -> carryForward!
+      noDriverSnap = false;
+      const fresh = await provider.callTool(fence, "get_window_state", {
+        pid: 10,
+        window_id: 2,
+        include_screenshot: false
+      });
+      const snapId = fresh.structuredContent?.["snapshot_id"] as string;
+
+      const clicked = await provider.callTool(fence, "click", {
+        pid: 10,
+        window_id: 2,
+        element_index: 1,
+        snapshot_id: snapId
+      });
+      expect(clicked.structuredContent?.["postcheck"]).toMatchObject({
+        ok: true,
+        reusable_snapshot: true,
+        snapshot_id: snapId
+      });
+      expect((clicked.structuredContent?.["postcheck"] as { data: object }).data).not.toHaveProperty("elements");
+
+      // Follow-up non-text click on the carried snapshot_id succeeds and uses remapped token s00000002:1!
+      postcheckPhase = "value_only";
+      const secondClick = await provider.callTool(fence, "click", {
+        pid: 10,
+        window_id: 2,
+        element_index: 1,
+        snapshot_id: snapId
+      });
+      expect(secondClick).toMatchObject({
+        isError: false,
+        structuredContent: {
+          postcheck: { ok: true, reusable_snapshot: true, snapshot_id: snapId }
+        }
+      });
+      const dispatchedClick = connection.callRequests.filter((call) => call.name === "click").at(-1);
+      expect(dispatchedClick?.arguments["element_token"]).toBe("s00000002:1");
+
+      // Targeted text entry on the carried snapshot_id is rejected with STALE_SNAPSHOT!
+      await expect(provider.callTool(fence, "type_text", {
+        pid: 10,
+        window_id: 2,
+        element_index: 1,
+        snapshot_id: snapId,
+        text: "rejected"
+      })).resolves.toMatchObject({
+        isError: true,
+        structuredContent: {
+          errorCode: "STALE_SNAPSHOT",
+          data: { reason: "carried_postcheck_snapshot_for_text" }
+        }
+      });
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("grounds whole-display desktop click and drag with DesktopCaptureTracker Retina scaling and single-use capture_id", async () => {
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    let clock = 1_000;
+    let captureSeq = 0;
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async (name, args) => {
+        if (name === "get_desktop_state") {
+          const outPath = args["screenshot_out_file"];
+          if (typeof outPath === "string") writeFileSync(outPath, png);
+          captureSeq += 1;
+          return {
+            structuredContent: {
+              ok: true,
+              capture_id: `drv-desk-${captureSeq}`,
+              width: 1440,
+              height: 900,
+              image_width: 2880,
+              image_height: 1800,
+              screenshot_frame_valid: true,
+              screenshot_file_path: outPath
+            }
+          };
+        }
+        return { structuredContent: { ok: true, effect: "confirmed" } };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory,
+      getSystemIdleTimeMs: async () => 5_000,
+      now: () => clock
+    });
+    const fence = await provider.openSession("desktop-target");
+    try {
+      // Window click passing capture_id fails with INVALID_ARGS.
+      await expect(provider.callTool(fence, "click", {
+        pid: 1,
+        window_id: 2,
+        x: 10,
+        y: 10,
+        capture_id: "drv-desk-1"
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+
+      // Background delivery_mode on desktop target fails with INVALID_ARGS.
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: "drv-desk-1",
+        delivery_mode: "background",
+        x: 100,
+        y: 20
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+
+      // Missing or unknown capture_id fails with STALE_DESKTOP_CAPTURE.
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        delivery_mode: "foreground",
+        x: 100,
+        y: 20
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_DESKTOP_CAPTURE" } });
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: "unknown-cap",
+        delivery_mode: "foreground",
+        x: 100,
+        y: 20
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_DESKTOP_CAPTURE" } });
+
+      // Capture desktop state.
+      const captured = await provider.callTool(fence, "get_desktop_state", {});
+      expect(captured.observationImage).toEqual(png);
+      expect(captured.structuredContent).not.toHaveProperty("screenshot_file_path");
+      const cap1 = captured.structuredContent?.["capture_id"] as string;
+      expect(cap1).toBe("drv-desk-1");
+
+      // Out-of-range coordinates fail with COORDINATE_OUT_OF_CAPTURE without consuming the capture.
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: cap1,
+        delivery_mode: "foreground",
+        x: 2880,
+        y: 100
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "COORDINATE_OUT_OF_CAPTURE" } });
+
+      // Retina coordinates (2880x1800 -> 1440x900) scale before driver dispatch.
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: cap1,
+        delivery_mode: "foreground",
+        x: 1440,
+        y: 900
+      })).resolves.toMatchObject({ structuredContent: { ok: true } });
+      expect(connection.callRequests.at(-1)).toMatchObject({
+        name: "click",
+        arguments: {
+          target: { kind: "desktop", display_id: "primary" },
+          capture_id: "drv-desk-1",
+          delivery_mode: "foreground",
+          x: 720,
+          y: 450
+        }
+      });
+
+      // Second click reusing consumed capture_id fails with STALE_DESKTOP_CAPTURE.
+      await expect(provider.callTool(fence, "click", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: cap1,
+        delivery_mode: "foreground",
+        x: 100,
+        y: 100
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_DESKTOP_CAPTURE" } });
+
+      // Expired capture (> 5 min) fails with STALE_DESKTOP_CAPTURE.
+      const secondCapture = await provider.callTool(fence, "get_desktop_state", {});
+      const cap2 = secondCapture.structuredContent?.["capture_id"] as string;
+      clock += 5 * 60 * 1_000 + 1;
+      await expect(provider.callTool(fence, "drag", {
+        target: { kind: "desktop", display_id: "primary" },
+        capture_id: cap2,
+        delivery_mode: "foreground",
+        from_x: 20,
+        from_y: 10,
+        to_x: 200,
+        to_y: 10
+      })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "STALE_DESKTOP_CAPTURE" } });
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("validates run_steps upfront, guards post-window-step targeted text, tracks unverified_steps, stops on hard failures, and blocks run_steps in replay_trajectory", async () => {
+    let clickEffect: "confirmed" | "unverifiable" | "refused" = "unverifiable";
+    let throwAxOnStep = false;
+    let partialRemaining = false;
+
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async (name) => {
+        if (name === "get_window_state") {
+          return {
+            structuredContent: {
+              ok: true,
+              pid: 20,
+              window_id: 4,
+              snapshot_id: "s00000010",
+              elements: [
+                { element_index: 1, element_token: "s00000010:1", role: "AXTextField" },
+                { element_index: 2, element_token: "s00000010:2", role: "AXTextField" },
+                { element_index: 3, element_token: "s00000010:3", role: "AXSecureTextField" },
+                { element_index: 4, element_token: "s00000010:4", role: "AXButton" }
+              ]
+            }
+          };
+        }
+        if (throwAxOnStep && name === "click") {
+          throw new Error("AXError -25205: messaging timeout");
+        }
+        if (name === "type_text" && partialRemaining) {
+          return { structuredContent: { ok: true, inserted: 2 } };
+        }
+        if (name === "click") {
+          return {
+            structuredContent: {
+              ok: clickEffect !== "refused",
+              effect: clickEffect,
+              hint: "Per-step driver hint should be stripped on unverified steps"
+            }
+          };
+        }
+        return { structuredContent: { ok: true, effect: "confirmed" } };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("run-steps-suite");
+    try {
+      // Schema rejections: 0 steps, 9 steps, nested run_steps / replay_trajectory.
+      expect(() => provider.callTool(fence, "run_steps", { pid: 20, window_id: 4, steps: [] }))
+        .toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: Array.from({ length: 9 }, () => ({ tool: "press_key", args: { key: "Tab" } }))
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [{ tool: "run_steps", args: {} }]
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+      expect(() => provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [{ tool: "replay_trajectory", args: { dir: "." } }]
+      })).toThrow(expect.objectContaining({ code: "invalid_arguments" }));
+
+      // Upfront validation before step 0 executes (0 driver calls!).
+      for (const badStep of [
+        { tool: "click", args: { target: { kind: "desktop", display_id: "primary" }, x: 1, y: 1 } },
+        { tool: "click", args: { x: 1, y: 1, observe: {} } },
+        { tool: "click", args: { x: 1, y: 1, postcondition: [{ window: { exists: true } }] } },
+        { tool: "click", args: { pid: 99, x: 1, y: 1 } },
+        { tool: "click", args: { window_id: 99, x: 1, y: 1 } }
+      ]) {
+        await expect(provider.callTool(fence, "run_steps", {
+          pid: 20,
+          window_id: 4,
+          steps: [{ tool: "press_key", args: { key: "Tab" } }, badStep]
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "INVALID_ARGS" } });
+      }
+
+      // Blocked hotkey at step 5 is rejected upfront before step 0 executes!
+      await expect(provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "hotkey", args: { keys: ["cmd", "ctrl", "q"] } }
+        ]
+      })).resolves.toMatchObject({
+        isError: true,
+        structuredContent: { errorCode: "HOTKEY_BLOCKED", data: { step: 5 } }
+      });
+      expect(connection.callRequests).toHaveLength(0);
+
+      // Observe window to get fresh tokens.
+      const state = await provider.callTool(fence, "get_window_state", {
+        pid: 20,
+        window_id: 4,
+        include_screenshot: false
+      });
+      const snapId = state.structuredContent?.["snapshot_id"] as string;
+      const elements = state.structuredContent?.["elements"] as readonly { element_token: string }[];
+
+      // Consecutive text steps [set_value(nonSecure1), set_value(nonSecure2)] succeed!
+      const twoTextSteps = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "set_value", args: { element_token: elements[0]!.element_token, value: "Alice" } },
+          { tool: "set_value", args: { element_token: elements[1]!.element_token, value: "alice@example.com" } }
+        ]
+      });
+      expect(twoTextSteps).toMatchObject({
+        isError: false,
+        structuredContent: {
+          ok: true,
+          completed_steps: 2,
+          outcome: { status: "confirmed", next_step: "done" }
+        }
+      });
+
+      // Navigation keys (Tab, ArrowDown) on password field succeed, while printable " " is blocked with SECURE_FIELD.
+      const navOnPassword = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "press_key", args: { element_token: elements[2]!.element_token, key: "ArrowDown" } },
+          { tool: "press_key", args: { element_token: elements[2]!.element_token, key: "Tab" } }
+        ]
+      });
+      expect(navOnPassword).toMatchObject({ isError: false, structuredContent: { completed_steps: 2 } });
+
+      const spaceOnPassword = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "press_key", args: { element_token: elements[2]!.element_token, key: " " } }
+        ]
+      });
+      expect(spaceOnPassword).toMatchObject({
+        isError: true,
+        structuredContent: { errorCode: "SECURE_FIELD", failed_step: 0 }
+      });
+
+      // [click(btn), type_text({ element_index: 2, text: "secret" })] stops at step 1 with STALE_SNAPSHOT!
+      clickEffect = "confirmed";
+      const clickThenTargetedText = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "click", args: { element_token: elements[3]!.element_token } },
+          { tool: "type_text", args: { element_index: 2, snapshot_id: snapId, text: "secret" } }
+        ]
+      });
+      expect(clickThenTargetedText).toMatchObject({
+        isError: true,
+        structuredContent: {
+          errorCode: "STALE_SNAPSHOT",
+          completed_steps: 1,
+          failed_step: 1
+        }
+      });
+
+      // [press_key({ key: "Tab" }), type_text({ element_index: 2, text: "secret" })] also stops at step 1 with STALE_SNAPSHOT!
+      const tabThenTargetedText = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "press_key", args: { key: "Tab" } },
+          { tool: "type_text", args: { element_index: 2, snapshot_id: snapId, text: "secret" } }
+        ]
+      });
+      expect(tabThenTargetedText).toMatchObject({
+        isError: true,
+        structuredContent: {
+          errorCode: "STALE_SNAPSHOT",
+          completed_steps: 1,
+          failed_step: 1
+        }
+      });
+
+      // Unverified step records index in unverified_steps, continues batch, and runs single final observe.
+      clickEffect = "unverifiable";
+      const callsBeforeUnverified = connection.callRequests.length;
+      const unverifiedBatch = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "click", args: { x: 10, y: 10 } },
+          { tool: "press_key", args: { key: "Return" } }
+        ],
+        observe: {}
+      });
+      expect(unverifiedBatch).toMatchObject({
+        isError: false,
+        structuredContent: {
+          ok: true,
+          completed_steps: 2,
+          unverified_steps: [0],
+          outcome: { status: "unknown", next_step: "verify_state" },
+          observation: { ok: true, snapshot_id: expect.any(String) }
+        }
+      });
+      const step0Data = ((unverifiedBatch.structuredContent?.["steps"] as Record<string, unknown>[])[0]!)[
+        "data"
+      ] as Record<string, unknown>;
+      expect(step0Data).not.toHaveProperty("hint");
+      expect(connection.callRequests.slice(callsBeforeUnverified).map((c) => c.name)).toEqual([
+        "click",
+        "press_key",
+        "get_window_state"
+      ]);
+
+      // Hard failures stop immediately without executing later steps:
+      // 1) effect: "refused"
+      clickEffect = "refused";
+      const callsBeforeRefused = connection.callRequests.length;
+      const refusedBatch = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "click", args: { x: 10, y: 10 } },
+          { tool: "press_key", args: { key: "Return" } }
+        ]
+      });
+      expect(refusedBatch).toMatchObject({
+        isError: true,
+        structuredContent: { completed_steps: 0, failed_step: 0 }
+      });
+      expect(connection.callRequests.slice(callsBeforeRefused).map((c) => c.name)).toEqual(["click"]);
+
+      // 2) partial type_text (remaining_chars: 3)
+      clickEffect = "confirmed";
+      partialRemaining = true;
+      const callsBeforePartial = connection.callRequests.length;
+      const partialBatch = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "type_text", args: { text: "abcde" } },
+          { tool: "press_key", args: { key: "Return" } }
+        ]
+      });
+      expect(partialBatch).toMatchObject({
+        isError: true,
+        structuredContent: {
+          errorCode: "type_text_incomplete",
+          completed_steps: 0,
+          failed_step: 0
+        }
+      });
+      expect(connection.callRequests.slice(callsBeforePartial).filter((c) => c.name === "press_key")).toHaveLength(0);
+      partialRemaining = false;
+
+      // 3) thrown AXError -25205 -> ACTION_OUTCOME_UNKNOWN
+      throwAxOnStep = true;
+      const callsBeforeAx = connection.callRequests.length;
+      const axBatch = await provider.callTool(fence, "run_steps", {
+        pid: 20,
+        window_id: 4,
+        steps: [
+          { tool: "click", args: { x: 10, y: 10 } },
+          { tool: "press_key", args: { key: "Return" } }
+        ]
+      });
+      expect(axBatch).toMatchObject({
+        isError: true,
+        structuredContent: {
+          errorCode: "ACTION_OUTCOME_UNKNOWN",
+          completed_steps: 0,
+          failed_step: 0
+        }
+      });
+      expect(connection.callRequests.slice(callsBeforeAx).filter((c) => c.name === "press_key")).toHaveLength(0);
+
+      // replay_trajectory rejects a trajectory containing a run_steps turn with INVALID_ARGS (run_steps_not_replayable).
+      const replayRoot = mkdtempSync(join(tmpdir(), "joko-computer-replay-runsteps-"));
+      try {
+        writeTrajectoryAction(replayRoot, "turn-001", {
+          tool: "run_steps",
+          arguments: { pid: 20, window_id: 4, steps: [{ tool: "press_key", args: { key: "Tab" } }] }
+        });
+        const callsBeforeReplay = connection.callRequests.length;
+        const rejectedReplay = await provider.callTool(fence, "replay_trajectory", { dir: replayRoot });
+        expect(rejectedReplay).toMatchObject({
+          isError: true,
+          structuredContent: {
+            errorCode: "INVALID_ARGS",
+            data: { reason: "run_steps_not_replayable" }
+          }
+        });
+        expect(connection.callRequests).toHaveLength(callsBeforeReplay);
+      } finally {
+        rmSync(replayRoot, { recursive: true, force: true });
+      }
+    } finally {
+      await provider.closeAll();
+    }
+  });
+
+  it("cleans in-flight managed screenshots on closeSession and sweeps 24h+ stale observation dirs without touching fresh dirs, symlinks, or explicit paths", async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), "joko-screenshot-sweep-test-"));
+    const explicitDir = mkdtempSync(join(tmpdir(), "joko-explicit-screenshot-"));
+    const explicitFile = join(explicitDir, "caller.png");
+    writeFileSync(explicitFile, "caller-owned");
+
+    const now = Date.now();
+    const staleDir = mkdtempSync(join(tempRoot, TEMP_SCREENSHOT_DIR_PREFIX));
+    writeFileSync(join(staleDir, "window.png"), "stale-bytes");
+    const staleDate = new Date(now - STALE_WINDOW_SCREENSHOT_MAX_AGE_MS - 60_000);
+    utimesSync(staleDir, staleDate, staleDate);
+
+    const freshDir = mkdtempSync(join(tempRoot, TEMP_SCREENSHOT_DIR_PREFIX));
+    writeFileSync(join(freshDir, "window.png"), "fresh-bytes");
+
+    const symlinkTarget = mkdtempSync(join(tmpdir(), "joko-symlink-target-"));
+    writeFileSync(join(symlinkTarget, "window.png"), "target-bytes");
+    utimesSync(symlinkTarget, staleDate, staleDate);
+    const symlinkPath = join(tempRoot, `${TEMP_SCREENSHOT_DIR_PREFIX}symlink`);
+    symlinkSync(symlinkTarget, symlinkPath, process.platform === "win32" ? "junction" : "dir");
+
+    let inFlightScreenshotPath: string | undefined;
+    let releaseCall!: () => void;
+    const heldCall = new Promise<void>((resolve) => {
+      releaseCall = resolve;
+    });
+
+    const connection = new FakeConnection({
+      callTool: async (name, args) => {
+        if (name === "get_window_state" && typeof args["screenshot_out_file"] === "string") {
+          inFlightScreenshotPath = args["screenshot_out_file"];
+          if (inFlightScreenshotPath !== explicitFile) {
+            writeFileSync(inFlightScreenshotPath, "in-flight");
+            await heldCall;
+          }
+        }
+        return { structuredContent: { ok: true, pid: 1, window_id: 2, screenshot_frame_valid: true } };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory,
+      tempDirectory: tempRoot,
+      now: () => now
+    });
+
+    try {
+      const fence = await provider.openSession("inflight-screenshot");
+
+      // Explicit screenshot_out_file is passed untouched.
+      await provider.callTool(fence, "get_window_state", {
+        pid: 1,
+        window_id: 2,
+        include_screenshot: true,
+        screenshot_out_file: explicitFile
+      });
+      expect(existsSync(explicitFile)).toBe(true);
+
+      // Start managed screenshot call -> triggers one-time stale sweep AND tracks in-flight temp dir.
+      const pending = provider.callTool(fence, "get_window_state", {
+        pid: 1,
+        window_id: 2,
+        include_screenshot: true
+      });
+      await waitUntil(() => inFlightScreenshotPath !== undefined && inFlightScreenshotPath !== explicitFile);
+      const activeDir = dirname(inFlightScreenshotPath!);
+
+      // Stale dir was swept; fresh dir, symlink target, and explicit file remain untouched!
+      expect(existsSync(staleDir)).toBe(false);
+      expect(existsSync(freshDir)).toBe(true);
+      expect(existsSync(join(symlinkTarget, "window.png"))).toBe(true);
+      expect(existsSync(explicitFile)).toBe(true);
+
+      // Closing session while screenshot call is in flight cleans up activeDir!
+      const closing = provider.closeSession(fence);
+      releaseCall();
+      await pending.catch(() => undefined);
+      await closing;
+      expect(existsSync(activeDir)).toBe(false);
+    } finally {
+      releaseCall();
+      await provider.closeAll();
+      rmSync(tempRoot, { recursive: true, force: true });
+      rmSync(explicitDir, { recursive: true, force: true });
+      rmSync(symlinkTarget, { recursive: true, force: true });
+    }
+  });
+
+  it("classifies AXError -25200/-25205/-25206 as ACTION_OUTCOME_UNKNOWN and attaches actionable refusal hints", async () => {
+    let mode:
+      | "ax_25200_thrown"
+      | "ax_25206_returned"
+      | "select_menu"
+      | "safari_js"
+      | "unknown_key" = "ax_25200_thrown";
+
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernDriverCatalog() }),
+      callTool: async (name) => {
+        if (name === "get_window_state") {
+          return {
+            structuredContent: {
+              ok: true,
+              pid: 8,
+              window_id: 3,
+              snapshot_id: "s00000055",
+              elements: [{ element_index: 0, element_token: "s00000055:0" }]
+            }
+          };
+        }
+        if (mode === "ax_25200_thrown") throw new Error("AXError -25200 during action dispatch");
+        if (mode === "ax_25206_returned") {
+          return { isError: true, structuredContent: { ok: false, message: "AXError -25206: cannot complete" } };
+        }
+        if (mode === "select_menu") {
+          return {
+            structuredContent: {
+              ok: false,
+              effect: "refused",
+              code: "select_menu_would_raise_window",
+              message: "Background popup click refused"
+            }
+          };
+        }
+        if (mode === "safari_js") {
+          return {
+            isError: true,
+            structuredContent: {
+              ok: false,
+              message: "Allow JavaScript from Apple Events is disabled in Safari"
+            }
+          };
+        }
+        return {
+          isError: true,
+          structuredContent: {
+            ok: false,
+            message: "Unknown key name: ShiftStar"
+          }
+        };
+      }
+    });
+
+    const provider = new UndecoratedComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory
+    });
+    const fence = await provider.openSession("ax-and-hints");
+    try {
+      const obs = await provider.callTool(fence, "get_window_state", {
+        pid: 8,
+        window_id: 3,
+        include_screenshot: false
+      });
+      const token = (obs.structuredContent?.["elements"] as readonly { element_token: string }[])[0]!.element_token;
+
+      mode = "ax_25200_thrown";
+      await expect(provider.callTool(fence, "click", { pid: 8, window_id: 3, x: 10, y: 10 }))
+        .resolves.toMatchObject({
+          isError: true,
+          structuredContent: {
+            errorCode: "ACTION_OUTCOME_UNKNOWN",
+            outcome: { status: "unknown" }
+          }
+        });
+
+      mode = "ax_25206_returned";
+      await expect(provider.callTool(fence, "click", { pid: 8, window_id: 3, x: 10, y: 10 }))
+        .resolves.toMatchObject({
+          isError: true,
+          structuredContent: {
+            errorCode: "ACTION_OUTCOME_UNKNOWN",
+            outcome: { status: "unknown" }
+          }
+        });
+
+      mode = "select_menu";
+      const selectRefused = await provider.callTool(fence, "click", { pid: 8, window_id: 3, x: 10, y: 10 });
+      expect(selectRefused).toMatchObject({
+        isError: true,
+        structuredContent: {
+          hint: expect.stringContaining("set_value")
+        }
+      });
+
+      const fresh = await provider.callTool(fence, "get_window_state", {
+        pid: 8,
+        window_id: 3,
+        include_screenshot: false
+      });
+      const freshToken = (fresh.structuredContent?.["elements"] as readonly { element_token: string }[])[0]!
+        .element_token ?? token;
+
+      mode = "safari_js";
+      const safariRefused = await provider.callTool(fence, "set_value", {
+        pid: 8,
+        window_id: 3,
+        element_token: freshToken,
+        value: "Monthly"
+      });
+      expect(safariRefused).toMatchObject({
+        isError: true,
+        structuredContent: {
+          hint: expect.stringContaining("Allow JavaScript from Apple Events")
+        }
+      });
+
+      mode = "unknown_key";
+      const keyRefused = await provider.callTool(fence, "press_key", {
+        pid: 8,
+        window_id: 3,
+        key: "ShiftStar"
+      });
+      expect(keyRefused).toMatchObject({
+        isError: true,
+        structuredContent: {
+          hint: expect.stringContaining("forwarddelete")
+        }
+      });
+    } finally {
+      await provider.closeAll();
+    }
+  });
 });
+
+function modernDriverCatalog(): readonly ComputerMcpToolPage["tools"][number][] {
+  return [
+    ...driverContract.tools.map((tool) => {
+      const props = { ...(tool.inputSchema["properties"] as Record<string, unknown>) };
+      if (tool.name === "list_windows") {
+        props["session"] = { type: "string" };
+      }
+      if (tool.name === "get_window_state") {
+        props["capture_mode"] = { type: "string", enum: ["som", "vision", "ax"] };
+        props["tree_format"] = { type: "string", enum: ["markdown", "json", "both"] };
+        props["since"] = { type: "string" };
+      }
+      if (tool.name === "click") {
+        props["action"] = { type: "string", enum: [...CLICK_ACTIONS] };
+        props["capture_id"] = { type: "string" };
+      }
+      if (tool.name === "drag") {
+        props["capture_id"] = { type: "string" };
+      }
+      if (tool.name === "get_agent_cursor_state") {
+        props["cursor_id"] = { type: "string" };
+        props["session"] = { type: "string" };
+      }
+      return {
+        ...tool,
+        inputSchema: {
+          ...tool.inputSchema,
+          properties: props
+        }
+      };
+    }),
+    {
+      name: "get_desktop_state",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          max_image_dimension: { type: "integer" },
+          screenshot_out_file: { type: "string" },
+          session: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "invoke_menu",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["pid", "window_id", "path"],
+        properties: {
+          pid: { type: "integer" },
+          window_id: { type: "integer" },
+          path: { type: "array", items: { type: "string" } },
+          session: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "bring_to_front",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["pid"],
+        properties: {
+          pid: { type: "integer" },
+          window_id: { type: "integer" },
+          session: { type: "string" }
+        }
+      }
+    },
+    {
+      name: "set_window_frame",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["pid", "window_id", "x", "y", "width", "height"],
+        properties: {
+          pid: { type: "integer" },
+          window_id: { type: "integer" },
+          x: { type: "number" },
+          y: { type: "number" },
+          width: { type: "number" },
+          height: { type: "number" },
+          session: { type: "string" }
+        }
+      }
+    }
+  ];
+}
 
 function writeTrajectoryAction(
   root: string,
