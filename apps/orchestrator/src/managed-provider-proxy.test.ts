@@ -10,7 +10,7 @@ import { mkdir, readFile, readdir } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
-import { assertManagedProviderOwner, ManagedProviderProxy } from "./managed-provider-proxy.js";
+import { assertManagedProviderOwner, ManagedProviderProxy, normalizeAgnesResponsesSearch } from "./managed-provider-proxy.js";
 import { mkdtemp } from "./test-paths.js";
 
 async function fixture(
@@ -1424,5 +1424,32 @@ describe("Managed Provider native proxy", () => {
       if (boundary === "owner") await expect(next).rejects.toThrow();
       else (await next).release();
     } finally { await f.dispose(); }
+  });
+
+  it("rewrites unrestricted web_search tools and tool_choice to web_search_preview only on Agnes Responses", () => {
+    const fn = { type: "function", name: "lookup" };
+    const search = { type: "web_search", search_context_size: "medium" };
+    const preview = { type: "web_search_preview", search_context_size: "medium" };
+    const input = [{ type: "web_search_call", id: "ws_1", status: "completed" }];
+
+    for (const restriction of [{ external_web_access: false }, { filters: { allowed_domains: ["example.com"] } }]) {
+      const restricted = { model: "gpt-5.4", tools: [{ ...search, ...restriction }], tool_choice: { type: "web_search" } };
+      expect(normalizeAgnesResponsesSearch(restricted, "https://apihub.agnes-ai.com")).toBe(restricted);
+    }
+
+    for (const [choice, expected] of [
+      [{ type: "web_search" }, { type: "web_search_preview" }],
+      [{ type: "allowed_tools", mode: "required", tools: [fn, { type: "web_search" }] },
+        { type: "allowed_tools", mode: "required", tools: [fn, { type: "web_search_preview" }] }]
+    ] as const) {
+      const body = { model: "gpt-5.4", tools: [fn, search], input, tool_choice: choice };
+      expect(normalizeAgnesResponsesSearch(body, "https://apihub.agnes-ai.com")).toEqual({
+        model: "gpt-5.4",
+        tools: [fn, preview],
+        input,
+        tool_choice: expected
+      });
+      expect(normalizeAgnesResponsesSearch(body, "https://api.openai.com")).toBe(body);
+    }
   });
 });

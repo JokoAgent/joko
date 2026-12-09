@@ -1967,6 +1967,7 @@ export async function createOrchestratorApplication(
   let startupPartnerImports: PartnerImportManager | undefined;
   let startupPartnerHomes: PartnerHomeOwner | undefined;
   let startupPartnerImportRuntime: PartnerImportRuntime | undefined;
+  let startupSkillLearning: SkillLearningManager | undefined;
   try {
   const initialAdapters: readonly BackendAdapter[] = backendInstances.availableAdapters();
   const nativeProviderIds = (id: string) => (store.getBackend(id).descriptor.providers ?? []).map(provider => provider.providerId);
@@ -2535,7 +2536,7 @@ export async function createOrchestratorApplication(
     }
   });
   let reconcileLearnedResourceRuntime: (backendId: string, resourceId: string, fence: symbol) => Promise<void> = async () => undefined;
-  const skillLearning = new SkillLearningManager({
+  const skillLearning = startupSkillLearning = new SkillLearningManager({
     store,
     sessions: sessionHost,
     resources: piResources,
@@ -4269,6 +4270,7 @@ export async function createOrchestratorApplication(
         await attempt(() => unregisterAppDefaultModelTools());
         await attempt(() => commandConcurrencyGate.close());
         await attempt(() => stopExtensionLibraryAuthorityNotifications());
+        await attempt(() => startupSkillLearning?.dispose());
         await attempt(() => skillMarketSync.close());
         await attempt(() => skillPublication.close());
         await attempt(() => skills.close());
@@ -4413,6 +4415,7 @@ export async function createOrchestratorApplication(
     await attempt(() => remoteBackendRuntimeSetup.close());
     await attempt(() => remoteHosts.close());
     await attempt(() => mobilePush.close());
+    await attempt(() => startupSkillLearning?.dispose());
     await attempt(() => skillMarketSync.close());
     await attempt(() => skillPublication.close());
     await attempt(() => skills.close());

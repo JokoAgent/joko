@@ -419,10 +419,15 @@ function effectiveReferences(store: OperationalStore, session: StoredSession): r
 }
 
 function* sessionCodeHostContext(
-  store: Pick<OperationalStore, "listEvents" | "getBackend">,
+  store: Pick<OperationalStore, "listEvents" | "getBackend" | "findSetting">,
   session: StoredSession
 ): Generator<string> {
   const activeNativeTimeline = usesPiTimeline(store, session.descriptor.backendId);
+  const validTargets = new Set<string>([session.descriptor.targetId]);
+  const relocated = store.findSetting<unknown>("session", session.descriptor.id, "session_relocated_target_ids")?.value;
+  if (Array.isArray(relocated)) {
+    for (const id of relocated) if (typeof id === "string" && id.length > 0) validTargets.add(id);
+  }
   const latestCardRefs = new Map<string, readonly string[]>();
   let beforeCursor: bigint | undefined;
   for (;;) {
@@ -438,7 +443,7 @@ function* sessionCodeHostContext(
     for (const event of page) {
       if (event.payload.type === "extension_card_changed") {
         const { card } = event.payload;
-        if (card.sessionId !== session.descriptor.id || event.targetId !== session.descriptor.targetId
+        if (card.sessionId !== session.descriptor.id || !validTargets.has(event.targetId)
           || event.backendId !== session.descriptor.backendId || event.traceId !== "extension-card:" + card.id) continue;
         const key = JSON.stringify([card.extensionId, card.id]);
         const refs = latestCardRefs.get(key) ?? cardPullRequestUrls(card.html);

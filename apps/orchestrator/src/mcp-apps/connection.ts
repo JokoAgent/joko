@@ -18,6 +18,7 @@ import {
 
 type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
+import { getSharedMcpJsonSchemaValidator } from '../mcp-json-schema-validator.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
 
 export interface AppServerConfig {
@@ -42,6 +43,7 @@ export class AppConnection {
             [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] },
           },
         },
+        jsonSchemaValidator: getSharedMcpJsonSchemaValidator(),
       },
     );
     if (this.peer) {

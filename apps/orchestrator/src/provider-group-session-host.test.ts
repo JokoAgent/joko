@@ -1402,3 +1402,29 @@ it("does not recreate a coordinator scope for a queued hidden completion after H
   f.store.setQueuePaused({ sessionId, paused: false, traceId: "resume" }); restarted.requestQueueDrain(sessionId);
   await until(() => f.store.getQueueItem(queued.value.queueItemId).state === "failed"); expect(send).not.toHaveBeenCalled();
 });
+
+it("scopes overload cooldowns to modelId by default and intercepts bound sessions when their member is removed from an active group", async () => {
+  const f = await fixture(false, undefined, "group-third");
+  const allMembers = f.groups.sources().filter(row => row.providerId === "test").map(providerGroupDefaultMember);
+  const saved = f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: allMembers }, 0n);
+
+  // Overload cooldowns scope to modelId by default without blocking other models on the same member
+  f.groups.router.cool(f.key, allMembers[0]!, "overloaded-model", {}, { action: "switch", cause: "overload", connection: null, cool: true });
+  expect(f.groups.store.cooling(f.key, Date.now())).toMatchObject([{ memberKey: allMembers[0]!.key, modelId: "overloaded-model", cause: "overload" }]);
+
+  // Session initially binds to group-first (allMembers[0])
+  const sessionId = (await f.create("removed-member-task")).value.sessionId;
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.first.id);
+
+  // Remove group-first from the active group while keeping group-second & group-third
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: allMembers.slice(1) }, saved.revision);
+  expect(f.groups.store.bindingRecord(sessionId)).toMatchObject({ released: false, memberRemoved: true });
+
+  const firstSend = vi.spyOn(f.first, "send");
+  const secondSend = vi.spyOn(f.second, "send");
+  const queued = f.send(sessionId, "send-after-member-removal");
+  await until(() => f.store.getQueueItem(queued.queueItemId).state === "completed");
+  expect(firstSend).not.toHaveBeenCalled();
+  expect(secondSend).toHaveBeenCalledOnce();
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.second.id);
+});

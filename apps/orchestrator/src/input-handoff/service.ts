@@ -79,6 +79,8 @@ export interface InputHandoffServiceDeps {
   continueAgent(sessionId: string, requestId: string, message: string): Promise<void>;
   /** Owner attention outside the app (mobile push, Agent Island). Never includes values. */
   notifyOwner?(sessionId: string, snapshot: InputHandoffSnapshot): void;
+  /** Runs immediately when a handoff finishes or cancels, before resuming the agent. */
+  onEnded?(sessionId: string, requestId: string): void | Promise<void>;
   onClosed?(sessionId: string, requestId: string): void;
   /** Display facts (name, platform) for a server-verified owner device id. */
   describeDevice?(deviceId: string): Omit<InputHandoffHolder, 'local' | 'deviceId'>;
@@ -134,7 +136,9 @@ export function buildInputHandoffContinuation(result: HandoffResult): string {
     ...(result.fieldPlanUnmatched ? ['fields=unmatched'] : []),
     ...(result.status !== 'succeeded' && result.liveViewOpened ? ['live_view=opened'] : []),
   ].join(' ');
-  const next = result.failure === 'nothing_to_fill'
+  const next = result.ambiguousTitles?.length
+    ? `The program has several windows (${result.ambiguousTitles.map((title) => JSON.stringify(title)).join(', ')}) and the request named none, so nothing was shown to the owner. Request input handoff again with target.window_title naming the one that shows the step.`
+    : result.failure === 'nothing_to_fill'
     ? 'The screen has no field for the owner to type into. Press its buttons or pick its options yourself; request input handoff again only when a field appears that needs the owner.'
     : result.status === 'succeeded'
     ? 'The owner\'s fields were typed in and confirmed. Check the current screen yourself and handle any buttons or options left; values they entered were not shared with you.'
@@ -394,8 +398,14 @@ export class InputHandoffService {
       this.deps.onClosed?.(entry.sessionId, requestId);
     }, this.deps.terminalRetentionMs ?? 4000);
     retention.unref?.();
+    const endedCleanup = Promise.resolve().then(() => this.deps.onEnded?.(entry.sessionId, requestId)).catch((error) => {
+      this.deps.logger?.warn('input handoff end cleanup failed', {
+        requestId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     if (entry.silent) return;
-    void this.deps.continueAgent(entry.sessionId, requestId, buildInputHandoffContinuation(result)).catch((error) => {
+    void endedCleanup.then(() => this.deps.continueAgent(entry.sessionId, requestId, buildInputHandoffContinuation(result))).catch((error) => {
       this.deps.logger?.warn('input handoff continuation failed', {
         requestId,
         error: error instanceof Error ? error.message : String(error),

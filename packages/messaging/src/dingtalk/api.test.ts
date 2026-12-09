@@ -171,6 +171,62 @@ describe("DingTalkApi", () => {
     expect(failure).toMatchObject({ code: "invalid_credential", options: { retryable: false, effect: "none" } });
     expect(String(failure)).not.toContain(APP_SECRET);
   });
+
+  it("uses native markdown msgtype and sampleMarkdown for formatted Markdown replies while keeping raw image syntax literal", async () => {
+    const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
+    let webhookAttempts = 0;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as unknown : null;
+      requests.push({ path: url.pathname, body });
+      if (url.pathname === "/session") {
+        webhookAttempts += 1;
+        return webhookAttempts === 1
+          ? json({ processQueryKey: "session-md" })
+          : json({ code: "Expired" }, 404);
+      }
+      if (url.pathname === "/v1.0/oauth2/accessToken") return json({ accessToken: "modern-token", expireIn: 7_200 });
+      if (url.pathname === "/v1.0/robot/oToMessages/batchSend") return json({ processQueryKey: "proactive-md" });
+      return json({ code: "NotFound" }, 404);
+    }) as unknown as typeof globalThis.fetch;
+    const api = createApi(fetch);
+    const target = {
+      kind: "direct" as const,
+      id: "owner-1",
+      sessionWebhook: `${BASE}/session`,
+      sessionWebhookExpiresAt: Date.now() + 60_000
+    };
+
+    const md = "# Build Report\n\n- **Status**: passing";
+    await expect(api.sendText(target, md)).resolves.toBe("session-md");
+    expect(requests[0]).toEqual({
+      path: "/session",
+      body: { msgtype: "markdown", markdown: { title: "Joko", text: md } }
+    });
+
+    await expect(api.sendText(target, md)).resolves.toBe("proactive-md");
+    expect(requests).toContainEqual({
+      path: "/v1.0/robot/oToMessages/batchSend",
+      body: {
+        robotCode: APP_KEY,
+        userIds: ["owner-1"],
+        msgKey: "sampleMarkdown",
+        msgParam: JSON.stringify({ title: "Joko", text: md })
+      }
+    });
+
+    const rawImageMd = "**Diagram**\n\n![chart](https://example.com/chart.png)";
+    await expect(api.sendText({ ...target, sessionWebhook: null, sessionWebhookExpiresAt: null }, rawImageMd)).resolves.toBe("proactive-md");
+    expect(requests.at(-1)).toEqual({
+      path: "/v1.0/robot/oToMessages/batchSend",
+      body: {
+        robotCode: APP_KEY,
+        userIds: ["owner-1"],
+        msgKey: "sampleText",
+        msgParam: JSON.stringify({ content: rawImageMd })
+      }
+    });
+  });
 });
 
 function createApi(fetch: typeof globalThis.fetch): DingTalkApi {

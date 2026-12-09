@@ -1,4 +1,5 @@
 import type { DesktopWindowInteractionSettings } from "./channels.js";
+import { getLiveWebContents } from "./live-web-contents.js";
 import { createPortableWindowChoice } from "./portable-window-choice.js";
 
 const DEFAULT_SWALLOW_ACTIVATION_CLICK = false;
@@ -16,7 +17,7 @@ export interface DesktopWindowInteractionSettingsObserver {
   readonly webContents: {
     readonly isDestroyed: () => boolean;
     readonly send: (channel: string, settings: DesktopWindowInteractionSettings) => void;
-  };
+  } | null | undefined;
 }
 
 /** Renderer delivery is an observer effect and cannot reverse a committed setting. */
@@ -27,8 +28,8 @@ export function broadcastDesktopWindowInteractionSettings(
 ): void {
   for (const observer of observers) {
     try {
-      if (observer.isDestroyed() || observer.webContents.isDestroyed()) continue;
-      observer.webContents.send(channel, settings);
+      const contents = getLiveWebContents(observer);
+      if (contents !== null) contents.send(channel, settings);
     } catch {
       // A renderer can retire between inspection and send without changing
       // durable device authority or preventing delivery to later observers.

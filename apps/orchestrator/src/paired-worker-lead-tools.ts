@@ -114,11 +114,26 @@ export class PairedWorkerLeadTools {
     } else throw new Error("Unknown paired Worker action.");
     const result = await this.controller.manage(owner.connection, request, signal, assertCurrent);
     assertCurrent();
-    return { worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }),
+    const dispatched = managedAction === "send" || managedAction === "interrupt";
+    const queuedMessageId = dispatched
+      ? (this.controller.operationQueueItemId?.(request.operationId)
+        ?? result.interruptReceipt?.queueItemId
+        ?? (result.worker?.lastQueueItemId || undefined))
+      : undefined;
+    return {
+      ...(dispatched && result.worker ? {
+        worker_id: result.worker.workerId,
+        ...(result.worker.sessionId ? { worker_session_id: result.worker.sessionId } : {}),
+        ...(result.worker.label ? { worker_label: result.worker.label } : {}),
+        ...(result.worker.role ? { worker_role: result.worker.role } : {}),
+        ...(queuedMessageId ? { queued_message_id: queuedMessageId } : {})
+      } : {}),
+      worker: toJson(contract.PairedWorkerSchema, result.worker!, { alwaysEmitImplicit: true }),
       ...(managedAction === "release" ? {
         remote_runtime_retained: true,
         notice: "Only the Lead binding was released; the remote Worker session and runtime on the execution computer were not stopped or archived."
       } : {}),
-      ...(result.interruptReceipt && { interrupt_receipt: toJson(contract.PairedWorkerInterruptReceiptSchema, result.interruptReceipt) }) };
+      ...(result.interruptReceipt && { interrupt_receipt: toJson(contract.PairedWorkerInterruptReceiptSchema, result.interruptReceipt) })
+    };
   }
 }

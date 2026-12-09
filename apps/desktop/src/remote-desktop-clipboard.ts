@@ -14,6 +14,17 @@ export const REMOTE_DESKTOP_CLIPBOARD_TEXT_CODE_UNITS = 16_384;
 export const REMOTE_DESKTOP_CLIPBOARD_MAX_CHARS = 32 * 1_024 * 1_024;
 export const REMOTE_DESKTOP_CLIPBOARD_MAX_PIXELS = 64_000_000;
 const WINDOW_PASTE_SETTLE_MS = 600;
+const activeTransientPastes = new Set<() => void>();
+
+/**
+ * Clear any pending transient handoff paste across all clipboard instances
+ * immediately before resuming the Agent after an input handoff ends.
+ */
+export function clearTransientHandoffPaste(): void {
+  for (const clear of [...activeTransientPastes]) {
+    try { clear(); } catch { /* Best-effort immediate clear. */ }
+  }
+}
 
 export interface DesktopRemoteDesktopClipboardContent {
   readonly text?: string;
@@ -69,6 +80,7 @@ export class DesktopRemoteDesktopClipboard {
   readonly #runtime: DesktopRemoteDesktopClipboardRuntime;
   readonly #linux: DesktopRemoteDesktopLinuxClipboardPort;
   #pastingIntoWindow = false;
+  #endTransientPaste: (() => void) | undefined;
 
   constructor(
     sendInput: (events: readonly RemoteDesktopInput[], handoff?: boolean) => void | Promise<void>,
@@ -220,6 +232,10 @@ export class DesktopRemoteDesktopClipboard {
     return parseClipboardContent(content);
   }
 
+  clearTransientPaste(): void {
+    this.#endTransientPaste?.();
+  }
+
   async pasteContent(
     raw: DesktopRemoteDesktopClipboardContent,
     current: () => boolean,
@@ -245,18 +261,43 @@ export class DesktopRemoteDesktopClipboard {
     }
     if (this.#runtime.platform !== "darwin" || this.#pastingIntoWindow) throw new Error("REMOTE_DESKTOP_CLIPBOARD_UNAVAILABLE");
     this.#pastingIntoWindow = true;
-    let fingerprint: string | undefined, writtenVersion: string | undefined;
+    let fingerprint: string | undefined, writtenVersion: string | undefined, clearedEarly = false;
+    const settleAbort = new AbortController();
+    const clearNow = (): void => {
+      if (!clearedEarly && fingerprint !== undefined) {
+        clearedEarly = true;
+        try {
+          if (this.#fingerprint() === fingerprint) this.#runtime.clear();
+        } catch {
+          // Clearing is best effort; finally still releases paste state.
+        }
+      }
+      settleAbort.abort();
+    };
+    this.#endTransientPaste = clearNow;
+    activeTransientPastes.add(clearNow);
     try {
       this.#runtime.releaseInput();
-      await write(() => { fingerprint = this.#fingerprint(); });
+      await write(() => {
+        fingerprint = this.#fingerprint();
+        if (settleAbort.signal.aborted) clearNow();
+      });
       writtenVersion = await this.#version(false, current, signal);
-      if (fingerprint === undefined || this.#fingerprint() !== fingerprint) throw new Error("REMOTE_DESKTOP_CLIPBOARD_CHANGED");
+      if (settleAbort.signal.aborted || fingerprint === undefined || this.#fingerprint() !== fingerprint) {
+        throw new Error("REMOTE_DESKTOP_CLIPBOARD_CHANGED");
+      }
       this.#check(current, signal);
       await this.#runtime.pasteInput(true);
-      await delay(WINDOW_PASTE_SETTLE_MS, undefined, { signal });
+      if (!settleAbort.signal.aborted) {
+        await delay(WINDOW_PASTE_SETTLE_MS, undefined, { signal: AbortSignal.any([signal, settleAbort.signal]) }).catch((error) => {
+          if (!settleAbort.signal.aborted || signal.aborted) throw error;
+        });
+      }
     } finally {
+      if (this.#endTransientPaste === clearNow) this.#endTransientPaste = undefined;
+      activeTransientPastes.delete(clearNow);
       try {
-        if (fingerprint !== undefined && this.#fingerprint() === fingerprint) {
+        if (!clearedEarly && fingerprint !== undefined && this.#fingerprint() === fingerprint) {
           // A paste that has already written must clean up even after its lease ends.
           const currentVersion = writtenVersion === undefined ? undefined
             : await this.#runtime.readVersion(false, AbortSignal.timeout(2_000)).catch(() => undefined);

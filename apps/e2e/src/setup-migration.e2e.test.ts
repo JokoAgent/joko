@@ -540,7 +540,7 @@ mounted("opens the receiving Android automation settings without transferring th
   const original = { defaultDeviceSerial: "private-source-android-serial", adbPathOverride: join(source.rootDirectory, "private-adb") };
   source.application.store.setSetting("service", "orchestrator", "settings.automation.android", { format: 1, enabled: true, ...original });
   const portable = await from.clients.settings.getSetupSettingsOverrides({ inspectComputer: true });
-  expect(portable).toMatchObject({ hasSetupItems: false, overrides: { androidAutomationEnabled: true } });
+  expect(portable).toMatchObject({ hasSetupItems: true, overrides: { androidAutomationEnabled: true } });
   const body = toJsonString(SetupSettingsOverridesSchema, portable.overrides!);
   expect(body).not.toContain(original.defaultDeviceSerial);
   expect(body).not.toContain("private-adb");

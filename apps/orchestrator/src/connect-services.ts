@@ -208,8 +208,9 @@ import type {
   ProviderLoginFlow as NativeProviderLoginFlow
 } from "./credential-manager.js";
 import { discoveredManagedModel, ProviderAuthUnsupportedError, validateProviderConfiguration, type ProviderModelWithdrawalReview } from "./credential-manager.js";
+import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
 import { publicDiscoveryDefaults } from "./provider-model-metadata.js";
-import { fetchProviderModels, ProviderModelDiscoveryError, safeDiscoveryBaseUrl } from "./provider-model-discovery.js";
+import { fetchProviderModels, ProviderModelDiscoveryError, safeDiscoveryBaseUrl, shouldAppendCodexClientVersion } from "./provider-model-discovery.js";
 import type { DiagnosticsBundleService } from "./diagnostics-bundle.js";
 import type {
   ExtensionCatalogDescriptor as NativeExtensionCatalogDescriptor,
@@ -5127,7 +5128,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { overrides,
         ...(request.inspectComputer ? setupComputerFacts(dependencies, overrides?.builtinTools?.entries.some(row => row.enabled !== undefined)
           || overrides?.keepAwake?.enabled === true || overrides?.remoteControl?.enabled === true
-          || overrides?.computerAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
+          || overrides?.computerAutomationEnabled === true || overrides?.androidAutomationEnabled === true || overrides?.remoteDesktopEnabled === true
           || Boolean(hints?.nativeProviders.length || hints?.messagingChannels.length
             || hints?.builtinCredentials.some(row => row.saved) || hints?.pluginCredentials.some(row => row.saved))) : {}) };
     },
@@ -5250,7 +5251,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
       dependencies.connections.fence(connection);
       context.signal.throwIfAborted();
       try {
-        const models = await fetchProviderModels({ baseUrl: endpoint.toString(), modelsEndpoint, api, apiKey, signal: context.signal });
+        const useClientVersion = modelsEndpoint !== undefined
+          || ((api === "openai-responses" || backend.adapterKind === "codex")
+            && shouldAppendCodexClientVersion(endpoint.toString(), api));
+        const models = await fetchProviderModels({
+          baseUrl: endpoint.toString(),
+          modelsEndpoint,
+          ...(useClientVersion ? { sub2apiClientVersion: CODEX_APP_SERVER_VERSION } : {}),
+          api,
+          apiKey,
+          signal: context.signal
+        });
         dependencies.connections.fence(connection);
         context.signal.throwIfAborted();
         if (dependencies.store.getBackend(backend.id).descriptor.instanceGeneration !== backend.instanceGeneration) {
@@ -5260,6 +5271,8 @@ export function createConnectServices(application: OrchestratorApplication, proj
           throw new ConnectError("The saved API key changed during the catalog preview.", Code.FailedPrecondition);
         }
         const catalogId = contract.publicProviderCatalogId(endpoint.toString());
+        const allowPreviewTokenQuote = auth.case !== "keyless"
+          && (backend.adapterKind === "codex" || backend.adapterKind === "claude-code" || backend.adapterKind === "claude-agent-sdk-stdio");
         return { models: models
           .filter(model => {
             if (apiKey && apiKey.length >= 8 && [model.id, model.name, model.metadata?.name].some(value => value?.includes(apiKey!))) return false;
@@ -5271,7 +5284,22 @@ export function createConnectServices(application: OrchestratorApplication, proj
             }
             return model.metadata?.nativeApi === undefined || model.metadata.nativeApi === api;
           })
-          .map(model => publicDiscoveryDefaults(discoveredManagedModel(model, api), endpoint.toString(), backend.adapterKind, api))
+          .map(model => {
+            const quote = allowPreviewTokenQuote ? model.tokenQuote : undefined;
+            const projected = publicDiscoveryDefaults(discoveredManagedModel(model, api, quote), endpoint.toString(), backend.adapterKind, api);
+            if (quote && projected.cost === undefined && quote.prices.input !== undefined && quote.prices.output !== undefined) {
+              return {
+                ...projected,
+                cost: {
+                  input: quote.prices.input,
+                  output: quote.prices.output,
+                  cacheRead: quote.prices.cacheRead ?? 0,
+                  cacheWrite: quote.prices.cacheWrite ?? 0
+                }
+              };
+            }
+            return projected;
+          })
           .filter(isManagedChatModel)
           .map(model => ({ ...mapProviderModelConfiguration(model), defaultEffort: model.defaultEffort })) };
       } catch (error) {
@@ -9485,6 +9513,16 @@ function requireLocalProjectArchiveTarget(store: OperationalStore, targetId: str
   return target;
 }
 
+function assertNotActiveCollaborationWorkerSession(store: OperationalStore, sessionId: string): void {
+  if (isActiveIncomingPairedWorker(store, sessionId)) {
+    throw new ConnectError("Archive this cross-computer Worker from its collaboration team so its remote runtime shutdown can be confirmed.", Code.FailedPrecondition);
+  }
+  const boundWorker = store.findCollaborationWorkerBySession(sessionId);
+  if (boundWorker !== undefined && boundWorker.status !== "archived" && !boundWorker.runtimeReleased) {
+    throw new ConnectError("Archive this Worker from its collaboration team so its runtime shutdown can be confirmed.", Code.FailedPrecondition);
+  }
+}
+
 function projectArchiveBlocker(dependencies: ConnectServiceDependencies, stored: StoredSession): contract.ProjectArchiveBlocker {
   const session = stored.descriptor;
   if (session.pinned) return contract.ProjectArchiveBlocker.PINNED;
@@ -10635,8 +10673,38 @@ export function backendCatalogModels(
         continue;
       }
       const clientProtocol = backend.adapterKind === "codex" ? "openai-responses"
-        : backend.adapterKind === "claude-code" ? "anthropic-messages" : undefined;
-      const projected = piProviderModel(provider.provider, model, clientProtocol);
+        : (backend.adapterKind === "claude-code" || backend.adapterKind === "claude-agent-sdk-stdio") ? "anthropic-messages" : undefined;
+      let projected = piProviderModel(provider.provider, model, clientProtocol);
+      if (clientProtocol === "anthropic-messages" && projected.pricing === undefined && model.cost === undefined
+        && provider.provider.apiKeyEnv !== undefined && provider.provider.keyless !== true) {
+        const quote = model.discoveredMetadata?.tokenQuote;
+        const modelApi = model.api ?? provider.provider.api ?? "openai-completions";
+        const base = (model.baseUrl ?? provider.provider.baseUrl)?.replace(/\/*$/u, "/");
+        const wirePath = modelApi === "anthropic-messages" ? (base?.endsWith("/v1/") ? "messages" : "v1/messages")
+          : modelApi === "openai-responses" ? "responses"
+          : modelApi === "openai-completions" ? "chat/completions" : undefined;
+        const selectedOverride = provider.provider.modelOverrides?.[model.id];
+        if (quote && isManagedChatModel(model) && base && wirePath && quote.baseUrl === base
+          && selectedOverride?.["baseUrl"] === undefined && selectedOverride?.["api"] === undefined
+          && (provider.requestPath === undefined || provider.requestPath === new URL(wirePath, base).pathname)
+          && quote.prices.input !== undefined && quote.prices.output !== undefined) {
+          projected = {
+            ...projected,
+            cost: {
+              input: quote.prices.input,
+              output: quote.prices.output,
+              ...(quote.prices.cacheRead === undefined ? {} : { cacheRead: quote.prices.cacheRead }),
+              ...(quote.prices.cacheWrite === undefined ? {} : { cacheWrite: quote.prices.cacheWrite })
+            },
+            pricing: {
+              source: "upstream",
+              currencyCode: "USD",
+              cacheReadAvailable: quote.prices.cacheRead !== undefined,
+              cacheWriteAvailable: quote.prices.cacheWrite !== undefined
+            }
+          };
+        }
+      }
       models.set(`${projected.providerId}\u0000${projected.modelId}`, projected);
     }
   }
@@ -15503,7 +15571,84 @@ function setupSettingsOverrides(
     credentialHints: portable ? readGroup(() => {
       const { credentials, providers, store } = dependencies;
       if (!credentials) return undefined;
-      const nativeProviders = (providers?.portableNativeCredentials() ?? [])
+      const backendNativeProviderKind = (
+        accessKind: NonNullable<BackendDescriptor["providers"]>[number]["accessKind"],
+        loginMethods: readonly string[]
+      ): ManagedProviderEntry["kind"] => {
+        switch (accessKind) {
+          case "apiKey": return "api_key";
+          case "oauth": return "oauth";
+          case "subscription": return "subscription";
+          case "localKeyless": return "local_keyless";
+          case "customEndpoint": return "custom_endpoint";
+          case "managed":
+          case undefined:
+          default:
+            if (loginMethods.includes("api_key") && !loginMethods.some(method => method !== "api_key")) return "api_key";
+            if (loginMethods.includes("oauth_browser") || loginMethods.includes("device_code")) return "oauth";
+            return "subscription";
+        }
+      };
+      const backendNativeProviders: Array<{
+        backendId: string;
+        providerId: string;
+        displayName: string;
+        kind: ManagedProviderEntry["kind"];
+      }> = [];
+      for (const descriptor of descriptors ?? []) {
+        if (descriptor.id === providers?.nativeAuthenticationBackendId) continue;
+        let managedIds = new Set<string>();
+        try {
+          managedIds = new Set((providers?.list(descriptor.id) ?? []).map(entry => entry.provider.id));
+        } catch { /* Non-managed Backends do not own a BYOK provider list. */ }
+        if (descriptor.providers && descriptor.providers.length > 0) {
+          for (const provider of descriptor.providers) {
+            if (provider.authenticationState !== "authenticated") continue;
+            const isNativeAccount = provider.supportsLogin || provider.supportsLogout
+              || provider.accessKind === "subscription" || provider.accessKind === "oauth"
+              || (!managedIds.has(provider.providerId) && (
+                provider.accessKind === "apiKey"
+                || descriptor.adapterKind === "codex"
+                || descriptor.adapterKind === "claude-code"
+                || descriptor.adapterKind === "claude-agent-sdk-stdio"
+              ));
+            if (!isNativeAccount) continue;
+            if (managedIds.has(provider.providerId)
+              && !(provider.supportsLogin || provider.supportsLogout || provider.accessKind === "subscription" || provider.accessKind === "oauth")) {
+              continue;
+            }
+            backendNativeProviders.push({
+              backendId: descriptor.id,
+              providerId: provider.providerId,
+              displayName: provider.displayName || provider.providerId,
+              kind: backendNativeProviderKind(provider.accessKind, provider.loginMethods)
+            });
+          }
+        } else if (
+          descriptor.authenticationState === "authenticated"
+          && (descriptor.adapterKind === "codex" || descriptor.adapterKind === "claude-code" || descriptor.adapterKind === "claude-agent-sdk-stdio")
+        ) {
+          const fallbackProviderId = descriptor.models[0]?.providerId ?? (descriptor.adapterKind === "codex" ? "openai" : "anthropic");
+          if (!managedIds.has(fallbackProviderId)) {
+            backendNativeProviders.push({
+              backendId: descriptor.id,
+              providerId: fallbackProviderId,
+              displayName: descriptor.adapterKind === "codex" ? "OpenAI" : "Anthropic",
+              kind: "subscription"
+            });
+          }
+        }
+      }
+      const seenNativeProviders = new Set<string>();
+      const nativeProviders = [...(providers?.portableNativeCredentials() ?? []), ...backendNativeProviders]
+        .filter(row => {
+          const key = `${row.backendId}\u0000${row.providerId}\u0000${row.kind}`;
+          if (seenNativeProviders.has(key)) return false;
+          seenNativeProviders.add(key);
+          return true;
+        })
+        .sort((a, b) => a.backendId.localeCompare(b.backendId, "en") || a.providerId.localeCompare(b.providerId, "en"))
+        .slice(0, 64)
         .filter(row => [row.backendId, row.providerId, row.displayName].every(value =>
           value.length <= 256 && !containsRecognizedCredential(value) && credentials.redactText(value) === value))
         .map(row => create(contract.SetupNativeProviderCredentialHintSchema, { ...row, kind: protoProviderKind(row.kind) }));
@@ -19398,13 +19543,7 @@ async function dispatchMutation(
             if (dependencies.isPartnerCanonicalTask?.(payload.value.sessionId)) {
               throw new ConnectError("Use Partner settings to archive this Partner.", Code.FailedPrecondition);
             }
-            if (isActiveIncomingPairedWorker(store, payload.value.sessionId)) {
-              throw new ConnectError("Archive this cross-computer Worker from its collaboration team so its remote runtime shutdown can be confirmed.", Code.FailedPrecondition);
-            }
-            const boundWorker = store.findCollaborationWorkerBySession(payload.value.sessionId);
-            if (boundWorker !== undefined && boundWorker.status !== "archived" && !boundWorker.runtimeReleased) {
-              throw new ConnectError("Archive this Worker from its collaboration team so its runtime shutdown can be confirmed.", Code.FailedPrecondition);
-            }
+            assertNotActiveCollaborationWorkerSession(store, payload.value.sessionId);
             const schedules = store.readSessionArchiveSchedules(payload.value.sessionId);
             if ((schedules.count > 0 || payload.value.archiveConfirmation !== "")
               && payload.value.archiveConfirmation !== schedules.confirmation) {
@@ -19526,6 +19665,11 @@ async function dispatchMutation(
           kind: payload.case,
           body: mutation,
           sessionLifecycleFenceId: payload.value.sessionId,
+          precondition: (store) => {
+            if (store.findSessionLifecycleCleanup(operationId) === undefined) {
+              assertNotActiveCollaborationWorkerSession(store, payload.value.sessionId);
+            }
+          },
           effect: async () => {
             if (payload.value.provisionalDraftId) host.assertProvisionalDiscard(payload.value.sessionId, connection, payload.value.provisionalDraftId);
             let cleanup = dependencies.store.findSessionLifecycleCleanup(operationId)
@@ -19945,6 +20089,13 @@ async function dispatchMutation(
           kind: payload.case,
           body: mutation,
           ...(shouldRelocateTarget ? { sessionLifecycleFenceId: sessionId } : {}),
+          ...(catalogImport?.archived === true ? {
+            precondition: (store) => {
+              if (!store.getSession(sessionId).descriptor.archived) {
+                assertNotActiveCollaborationWorkerSession(store, sessionId);
+              }
+            }
+          } : {}),
           ...(catalogImport !== undefined ? {
             effect: async () => {
               validatedCatalogImport = await (host as ExtendedSessionHost).validateCatalogSessionReclassification({
@@ -20004,6 +20155,9 @@ async function dispatchMutation(
                   ...(session.descriptor.title === presentation.title ? {} : { title: presentation.title }),
                   ...(session.descriptor.archived === presentation.archived ? {} : { archived: presentation.archived })
                 };
+            if (presentationPatch.archived === true) {
+              assertNotActiveCollaborationWorkerSession(store, session.descriptor.id);
+            }
             const presentedSession = Object.keys(presentationPatch).length === 0
               ? session
               : store.updateSession(

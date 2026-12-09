@@ -3692,6 +3692,34 @@ describe("MessagingManager", () => {
     expect(transport.sentInteractionCards).toHaveLength(2);
     expect(fixture.store.listMessagingInboundRequests()).toHaveLength(1);
   });
+
+  it("projects outbound joko-ui fences via richAnswerText so raw NDJSON never leaks to external IM channels", async () => {
+    const transport = new FakeTelegramTransport(directMessageBatch());
+    const adapter = new AttachmentFakeAdapter();
+    adapter.blocks = [{
+      kind: "text",
+      text: [
+        "Release summary:",
+        "```joko-ui",
+        "{\"seq\":1,\"op\":\"create\",\"id\":\"box\",\"kind\":\"stack\",\"props\":{}}",
+        "{\"seq\":2,\"op\":\"create\",\"id\":\"h1\",\"parent\":\"box\",\"kind\":\"heading\",\"props\":{\"text\":\"Deployment Ready\"}}",
+        "{\"seq\":3,\"op\":\"create\",\"id\":\"s1\",\"parent\":\"box\",\"kind\":\"stat\",\"props\":{\"label\":\"Passed Checks\",\"value\":\"42\"}}",
+        "```",
+        "All checks succeeded."
+      ].join("\n")
+    }];
+    const fixture = await createFixture((options) => transport.bind(options), () => adapter);
+    await enableTelegramReply(fixture, "rich-answer-projection");
+
+    await vi.waitFor(() => expect(transport.sentText).toHaveLength(1), { timeout: 5_000 });
+    const delivered = transport.sentText[0]!.text;
+    expect(delivered).toContain("Release summary:");
+    expect(delivered).toContain("### Deployment Ready");
+    expect(delivered).toContain("Passed Checks: 42");
+    expect(delivered).toContain("All checks succeeded.");
+    expect(delivered).not.toContain("joko-ui");
+    expect(delivered).not.toContain("\"op\":\"add\"");
+  });
 });
 
 class FakeTelegramTransport {

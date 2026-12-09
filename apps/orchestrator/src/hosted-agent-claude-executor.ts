@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { runInNewContext } from "node:vm";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import sharp from "sharp";
 import { claudeHostedToolDefinitions } from "@joko/adapter-claude-code";
 import { HostedAgentExecutorError } from "./hosted-agent-executor.js";
 import { classifyBackgroundCommand } from "./hosted-background-command-kind.js";
+import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 
 type Result = { readonly content: readonly Record<string, unknown>[]; readonly isError: boolean };
 const MAX_ACTIVE_BACKGROUND_COMMANDS = 16;
@@ -75,7 +75,7 @@ export class HostedAgentClaudeExecutor {
   readonly #jobs = new Map<string, Job>();
   readonly #seen = new Set<string>();
   readonly #validators = new Map(claudeHostedToolDefinitions(true).map(definition => [definition.name,
-    new AjvJsonSchemaValidator().getValidator<Record<string, unknown>>(definition.inputSchema)]));
+    getSharedMcpJsonSchemaValidator().getValidator<Record<string, unknown>>(definition.inputSchema)]));
   readonly #paths: typeof posix | typeof win32;
   #cwd: string;
   #unreadBackgroundBytes = 0;

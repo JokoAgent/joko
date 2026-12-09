@@ -707,7 +707,12 @@ export class ManagedProviderProxy {
         if (selected.route!.authorization !== undefined) headers.set("authorization", selected.route!.authorization);
       }
       this.#assertSmartOperation(state, operation);
-      const upstream = await this.#fetch(endpoint, { method: "POST", headers, body, redirect: "manual", signal });
+      const smartNormalized = !selected.native && path === "/responses"
+        ? normalizeAgnesResponsesSearch(parsed as Record<string, unknown>, base.origin)
+        : parsed as Record<string, unknown>;
+      const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
+      if (smartBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
+      const upstream = await this.#fetch(endpoint, { method: "POST", headers, body: smartBody, redirect: "manual", signal });
       this.#assertSmartOperation(state, operation);
       selected.assertCurrent?.();
       if (!upstream.ok || upstream.body === null) {
@@ -837,8 +842,12 @@ export class ManagedProviderProxy {
       const toolIds = suffix === "" && supportsManagedAnthropicToolIdRepair(route)
         ? this.#anthropicToolHistory(state, route).prepare(messagesRequest) : undefined;
       if (appliedOutputTokens !== undefined) messagesRequest["max_tokens"] = appliedOutputTokens;
-      const upstreamBody = appliedOutputTokens !== undefined || toolIds?.changed === true
-        ? Buffer.from(JSON.stringify(messagesRequest)) : body;
+      const agnesNormalized = state.runtime.clientProtocol !== "anthropic-messages"
+        && route.api === "openai-responses" && suffix === ""
+        ? normalizeAgnesResponsesSearch(messagesRequest, base.origin)
+        : messagesRequest;
+      const upstreamBody = appliedOutputTokens !== undefined || toolIds?.changed === true || agnesNormalized !== messagesRequest
+        ? Buffer.from(JSON.stringify(agnesNormalized)) : body;
       if (upstreamBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
@@ -1077,6 +1086,42 @@ function managedOutputLimit(value: number | undefined): number | undefined {
   if (value === undefined || value === 0) return undefined;
   if (!Number.isSafeInteger(value) || value < 1) throw unavailable();
   return value;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function previewAgnesWebSearchTool(tool: unknown): unknown {
+  if (!isPlainRecord(tool) || tool["type"] !== "web_search") return tool;
+  return { ...tool, type: "web_search_preview" };
+}
+
+function previewAgnesWebSearchTools(tools: unknown): unknown {
+  if (!Array.isArray(tools) || !tools.some(tool => isPlainRecord(tool) && tool["type"] === "web_search")) return tools;
+  return tools.map(previewAgnesWebSearchTool);
+}
+
+export function normalizeAgnesResponsesSearch(body: Record<string, unknown>, upstreamOrigin: string): Record<string, unknown> {
+  if (upstreamOrigin !== "https://apihub.agnes-ai.com") return body;
+  if (body["tool_choice"] !== "none" && Array.isArray(body["tools"]) && body["tools"].some(tool =>
+    isPlainRecord(tool) && tool["type"] === "web_search" && (tool["external_web_access"] === false || tool["filters"] != null))) {
+    return body;
+  }
+  const tools = previewAgnesWebSearchTools(body["tools"]);
+  let choice = body["tool_choice"];
+  if (isPlainRecord(choice) && choice["type"] === "allowed_tools") {
+    const allowed = previewAgnesWebSearchTools(choice["tools"]);
+    if (allowed !== choice["tools"]) choice = { ...choice, tools: allowed };
+  } else {
+    choice = previewAgnesWebSearchTool(choice);
+  }
+  if (tools === body["tools"] && choice === body["tool_choice"]) return body;
+  return {
+    ...body,
+    ...(tools !== body["tools"] ? { tools } : {}),
+    ...(choice !== body["tool_choice"] ? { tool_choice: choice } : {})
+  };
 }
 
 function unavailable(): Error { return new Error("The exact managed Provider route is unavailable."); }

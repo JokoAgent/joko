@@ -6036,6 +6036,35 @@ describe("OperationalStore", () => {
     expect(reopened.inspectDurableRuntimeActivity().backgroundTask).toBe(false);
   });
 
+  it("accounts for detached subagent_run lifecycle in inspectDurableRuntimeActivity even when initial background_task was not updated", () => {
+    const fixture = createFixture();
+    const route = fixture.store.getSession("session-1").descriptor;
+
+    appendDelegatedRun(fixture.store, { ...delegatedRun("detached-only", "running", 10), endedAt: undefined });
+    expect(fixture.store.inspectDurableRuntimeActivity().backgroundTask).toBe(true);
+
+    appendDelegatedRun(fixture.store, { ...delegatedRun("detached-only", "stopped", 10), updatedAt: 20, endedAt: 20 });
+    expect(fixture.store.inspectDurableRuntimeActivity().backgroundTask).toBe(false);
+
+    fixture.store.appendEvent({
+      backendId: route.backendId,
+      targetId: route.targetId,
+      sessionId: route.id,
+      generation: route.binding.generation,
+      traceId: "activity:background:initial",
+      payload: {
+        type: "background_task",
+        taskId: "pi-detached-task",
+        title: "scout subagent",
+        state: "running"
+      }
+    });
+    expect(fixture.store.inspectDurableRuntimeActivity().backgroundTask).toBe(true);
+
+    appendDelegatedRun(fixture.store, { ...delegatedRun("pi-detached-task", "completed", 30), updatedAt: 40, endedAt: 40 });
+    expect(fixture.store.inspectDurableRuntimeActivity().backgroundTask).toBe(false);
+  });
+
   it("keeps delegated-run detail and transcript paging durable, scoped, and snapshot-stable", () => {
     const fixture = createFixture();
     const active = delegatedRun("delegated-active", "running", 10);

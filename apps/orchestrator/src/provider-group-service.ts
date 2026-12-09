@@ -173,13 +173,24 @@ export class ProviderGroupService {
         assertQueueCurrent?.();
       };
       current();
-      const existing = this.router.store.binding(sessionId);
-      if (existing) await this.router.prepare(existing.group, this.#signal(signal));
+      const initialRecord = this.router.store.bindingRecord(sessionId);
+      const existingGroup = this.router.store.binding(sessionId)?.group
+        ?? (!initialRecord?.released && initialRecord?.memberRemoved ? initialRecord.binding?.group : undefined);
+      if (existingGroup) await this.router.prepare(existingGroup, this.#signal(signal));
       current();
       const binding = this.router.store.binding(sessionId);
       if (!binding) {
+        const record = this.router.store.bindingRecord(sessionId);
         // Explicitly released tasks are not implicitly adopted on a later send.
-        if (this.router.store.bindingRecord(sessionId)?.released) return;
+        if (record?.released) return;
+        if (record?.memberRemoved && record.binding) {
+          const group = this.snapshot(record.binding.group);
+          if (!group.config) return;
+          if (!group.config.autoSwitch) throw new ProviderGroupUnavailableError();
+          this.router.markTried(sessionId, record.binding.memberKey);
+          await this.#switchCandidates(session, record.binding.group, current, true, this.#signal(signal));
+          return;
+        }
         const prepared = await this.assignBeforeStart(session, signal); if (!prepared) return;
         try { await this.#adopt(sessionId, prepared, true, current, signal); } finally { prepared.release(); }
         return;
@@ -480,7 +491,10 @@ export class ProviderGroupService {
     current(); signal.throwIfAborted(); assignment.assertCurrent();
     const session = this.options.sessions.read(sessionId); if (!session || session.dispatchUnknown) throw unknownEffect();
     let nativeCommitted = false;
-    const binding = this.router.store.binding(sessionId), fresh = binding !== undefined && binding.memberKey !== assignment.member.key && sameRoute(session.profile, assignment.profile);
+    const binding = this.router.store.binding(sessionId);
+    const priorRecord = binding === undefined ? this.router.store.bindingRecord(sessionId) : undefined;
+    const priorMemberKey = binding?.memberKey ?? (!priorRecord?.released && priorRecord?.memberRemoved ? priorRecord.binding?.memberKey : undefined);
+    const fresh = priorMemberKey !== undefined && priorMemberKey !== assignment.member.key && sameRoute(session.profile, assignment.profile);
     if (fresh || !sameRoute(session.profile, assignment.profile)) {
       const result = await this.options.sessions.handoff(sessionId, assignment.profile, { beforeSend, localAccounts: isLocalOpenAiPool(assignment.group), ...(fresh ? { fresh: true } : {}), isCurrent: () => isCurrent(current) && isCurrent(assignment.assertCurrent),
         ...(recovery?.onHandoffPrepared === undefined ? {} : { onPrepared: (generation: number) => recovery.onHandoffPrepared!({ generation,

@@ -63,7 +63,10 @@ export class PartnerRoutineTools implements BridgeToolProvider {
       script: { type: "string", minLength: 1, maxLength: 262_144 }, description: { type: "string", minLength: 1, maxLength: 16_384 },
       scheduleName: { type: "string", minLength: 1, maxLength: 256 }
     }, [], true),
-    tool("schedule_notify_current_run", "Request a final report from the current silent automation run when there is a new actionable result or an explicit reminder. The current task determines the run.", {}, [], false)
+    tool("schedule_notify_current_run", "Request a final report from the current silent automation run when there is a new actionable result or an explicit reminder. The current task determines the run.", {
+      runId: id,
+      expectedRunId: id
+    }, [], false)
   ];
 
   constructor(readonly routines: PartnerRoutineManager, readonly profiles: PartnerProfileTools,
@@ -73,10 +76,28 @@ export class PartnerRoutineTools implements BridgeToolProvider {
   async callTool(name: string, input: Readonly<Record<string, unknown>>, signal: AbortSignal | undefined, context: BridgeToolCallContext) {
     try {
       if (name === "schedule_notify_current_run" && this.profiles.connections.profiles.getSessionLink(context.sessionId)?.role === 'routine') {
-        keys(input, []); signal?.throwIfAborted(); this.routines.assertExecutionCaller(context);
+        keys(input, ["runId", "expectedRunId"]); signal?.throwIfAborted(); this.routines.assertExecutionCaller(context);
+        const explicitRunId = input["runId"] === undefined ? undefined : identity(input["runId"]);
+        const expectedRunId = input["expectedRunId"] === undefined ? undefined : identity(input["expectedRunId"]);
+        if (expectedRunId !== undefined && explicitRunId !== undefined && explicitRunId !== expectedRunId) invalid();
+        if (expectedRunId !== undefined && context.inputQueueItem?.runId !== expectedRunId) {
+          throw new ConnectError("An in-flight routine run matching expectedRunId was not found.", Code.NotFound);
+        }
         context.assertCurrent?.(); context.nativeRootQueueInput?.assertCurrent();
-        const result = { ok: true, result: { notified: true, ...this.notifications.notify({ sessionId: context.sessionId, targetId: context.targetId,
-          generation: context.generation, inputQueueItem: context.inputQueueItem, partnerRoutine: true }) } };
+        let notified: { readonly runId: string; readonly scheduleId: string };
+        try {
+          notified = this.notifications.notify({
+            sessionId: context.sessionId,
+            targetId: context.targetId,
+            generation: context.generation,
+            inputQueueItem: context.inputQueueItem,
+            ...((expectedRunId ?? explicitRunId) === undefined ? {} : { runId: expectedRunId ?? explicitRunId }),
+            partnerRoutine: true
+          });
+        } catch {
+          throw new ConnectError("An in-flight routine run was not found for this task.", Code.NotFound);
+        }
+        const result = { ok: true, result: { notified: true, ...notified } };
         return { content: [{ type: "text" as const, text: JSON.stringify(result) }], structuredContent: result, isError: false };
       }
       const caller = this.profiles.currentCaller(context, signal);

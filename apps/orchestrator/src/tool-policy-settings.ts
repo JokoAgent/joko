@@ -154,7 +154,10 @@ export class ToolPolicySettingsRepository {
   /** Capture ordinary Tool availability once; later settings changes affect only new Sessions. */
   freezeSession(sessionId: string, targetId: string): Readonly<Record<string, boolean>> {
     const existing = this.#store.findSetting<unknown>("session", sessionId, SESSION_SNAPSHOT_KEY);
-    if (existing !== undefined) return decodeSessionSnapshot(existing.value).policies;
+    if (existing !== undefined) {
+      const decoded = decodeSessionSnapshot(existing.value);
+      if (decoded.targetId === targetId) return decoded.policies;
+    }
     this.#store.getTarget(targetId);
     const policies = Object.fromEntries(this.#declarations().map((declaration) => [
       declaration.id,
@@ -168,10 +171,11 @@ export class ToolPolicySettingsRepository {
   enabledForSession(sessionId: string, targetId: string, toolProviderId: string): boolean {
     this.#declaration(toolProviderId);
     const existing = this.#store.findSetting<unknown>("session", sessionId, SESSION_SNAPSHOT_KEY);
-    const policies = existing === undefined
-      ? this.freezeSession(sessionId, targetId)
-      : decodeSessionSnapshot(existing.value).policies;
-    return policies[toolProviderId] === true;
+    if (existing !== undefined) {
+      const decoded = decodeSessionSnapshot(existing.value);
+      if (decoded.targetId === targetId) return decoded.policies[toolProviderId] === true;
+    }
+    return this.freezeSession(sessionId, targetId)[toolProviderId] === true;
   }
 
   #effectiveForTarget(declaration: BridgeToolPolicyDeclaration, targetId: string): boolean {

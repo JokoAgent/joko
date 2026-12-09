@@ -55,8 +55,10 @@ export function decideProviderGroupFailure(signals: ProviderGroupFailureSignals 
   if (/\b(?:permission denied by (?:the )?user|user (?:denied|rejected|declined) (?:the )?(?:permission|request|tool))\b/iu.test(message)
     || ["USER_CANCELLED", "PERMISSION_DENIED_BY_USER", "CANCELED", "CANCELLED"].includes(code ?? "")) return stay("user");
   if (/\btool (?:execution|call) failed\b|\bworking directory is missing\b/iu.test(message)) return stay("local");
-  if (code === "UPSTREAM_OVERLOADED" || signals.codexErrorInfo === "serverOverloaded" || signals.errorStatus === 529
-    || /\bat capacity\b|\bcurrently overloaded\b|\boverloaded_error\b/iu.test(message)) return change("overload");
+  if (code === "UPSTREAM_OVERLOADED" || code === "SERVER_OVERLOADED" || reason === "upstream-overload"
+    || signals.codexErrorInfo === "serverOverloaded" || signals.codexErrorInfo === "server_overloaded" || signals.sdkError === "server_overloaded"
+    || signals.errorStatus === 529
+    || /\bat capacity\b|\bcurrently overloaded\b|\bserver[ _](?:is[ _])?overloaded\b|\boverloaded_error\b/iu.test(message)) return change("overload");
   if (["RATE_LIMITED", "QUOTA_EXCEEDED", "BILLING_ERROR"].includes(code ?? "") || signals.usageLimit || signals.sdkError === "rate_limit"
     || signals.sdkError === "billing_error" || signals.codexErrorInfo === "usageLimitExceeded" || signals.errorStatus === 402
     || signals.errorStatus === 429 || /rate.?limit|usage.?limit|quota|too\s*many\s*requests|insufficient[_ ](?:credit|balance)|billing.{0,20}(?:exhaust|deplet)/iu.test(message)) return change("usage-limit");

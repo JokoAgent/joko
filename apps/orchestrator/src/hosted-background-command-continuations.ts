@@ -67,6 +67,26 @@ export class HostedBackgroundCommandContinuations {
     return !!batch?.jobs.length && batch.jobs.every(job => !job.observed && job.origin.sessionId === sessionId && this.#current(job));
   }
 
+  hasActiveActivity(): boolean {
+    for (const job of this.#jobs.values()) {
+      if (job.running && this.#current(job)) return true;
+    }
+    if (this.#timers.size === 0) return false;
+    const claimed = new Set<string>();
+    for (const batch of this.#batches.values()) {
+      for (const job of batch.jobs) claimed.add(job.id);
+    }
+    for (const key of this.#timers.keys()) {
+      for (const job of this.#jobs.values()) {
+        if (job.origin.operationId === key && !job.running && !job.observed && !claimed.has(job.id)
+          && job.exitCode !== undefined && this.#current(job)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   dispose(): void {
     for (const timer of this.#timers.values()) clearTimeout(timer);
     for (const batch of this.#batches.values()) this.port.cancel(batch.operationId);

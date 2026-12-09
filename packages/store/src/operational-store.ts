@@ -9537,8 +9537,40 @@ export class OperationalStore {
           SET metadata_json = json_set(metadata_json, ?, ?)
           WHERE session_id = ? AND metadata_json IS NOT NULL AND json_extract(metadata_json, ?) = ?
         `).run(bindingPath, newFingerprint, input.sessionId, bindingPath, oldFingerprint);
+        this.database.prepare(`
+          UPDATE events
+          SET payload_json = CASE
+            WHEN ? IS NOT NULL THEN json_set(payload_json, '$.payload.opaqueRef', ?, '$.payload.nativeSessionId', ?)
+            ELSE json_remove(json_set(payload_json, '$.payload.opaqueRef', ?), '$.payload.nativeSessionId')
+          END
+          WHERE session_id = ?
+            AND json_extract(payload_json, '$.payload.type') = 'native_session_changed'
+            AND json_extract(payload_json, '$.payload.opaqueRef') = ?
+        `).run(
+          input.binding.nativeSessionId ?? null,
+          input.binding.opaqueRef,
+          input.binding.nativeSessionId ?? null,
+          input.binding.opaqueRef,
+          input.sessionId,
+          descriptor.binding.opaqueRef
+        );
       }
+      this.database.prepare(`
+        UPDATE events
+        SET generation = ?
+        WHERE session_id = ? AND generation = ?
+      `).run(input.binding.generation, input.sessionId, descriptor.binding.generation);
       this.deleteSetting("session", input.sessionId, "session_native_state_observation");
+      this.deleteSetting("session", input.sessionId, "runtime.tool_policy.snapshot");
+      if (descriptor.targetId !== input.targetId) {
+        const rawRelocated = this.findSetting<unknown>("session", input.sessionId, "session_relocated_target_ids")?.value;
+        const relocated = Array.isArray(rawRelocated)
+          ? rawRelocated.filter((value): value is string => typeof value === "string" && value.length > 0)
+          : [];
+        if (!relocated.includes(descriptor.targetId)) {
+          this.setSetting("session", input.sessionId, "session_relocated_target_ids", [...relocated, descriptor.targetId], movedAt);
+        }
+      }
       this.recordNativeBindingAdoption(input.sessionId, descriptor.backendId, input.binding, movedAt);
       const updated = this.getSession(input.sessionId);
       this.appendSessionProjectionEvent(
@@ -14167,9 +14199,17 @@ export class OperationalStore {
       LEFT JOIN message_event_tombstones AS candidate_tombstone
         ON candidate_tombstone.event_id = candidate.id
       WHERE candidate_tombstone.event_id IS NULL
-        AND json_extract(candidate.payload_json, '$.payload.type') = 'background_task'
-        AND json_extract(candidate.payload_json, '$.payload.state') NOT IN (
-          'completed', 'failed', 'aborted', 'cancelled'
+        AND json_extract(candidate.payload_json, '$.payload.type') IN ('background_task', 'subagent_run')
+        AND CASE json_extract(candidate.payload_json, '$.payload.type')
+          WHEN 'background_task' THEN json_extract(candidate.payload_json, '$.payload.state')
+          ELSE json_extract(candidate.payload_json, '$.payload.run.state')
+        END NOT IN (
+          'completed', 'failed', 'aborted', 'cancelled', 'stopped'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM session_reset_boundaries AS reset
+          WHERE reset.session_id = candidate.session_id
+            AND candidate.global_cursor <= reset.cleared_through_event_cursor
         )
         AND NOT EXISTS (
           SELECT 1
@@ -14179,9 +14219,14 @@ export class OperationalStore {
           WHERE later.session_id = candidate.session_id
             AND later.global_cursor > candidate.global_cursor
             AND later_tombstone.event_id IS NULL
-            AND json_extract(later.payload_json, '$.payload.type') = 'background_task'
-            AND json_extract(later.payload_json, '$.payload.taskId') =
-                json_extract(candidate.payload_json, '$.payload.taskId')
+            AND json_extract(later.payload_json, '$.payload.type') IN ('background_task', 'subagent_run')
+            AND COALESCE(
+                  json_extract(later.payload_json, '$.payload.taskId'),
+                  json_extract(later.payload_json, '$.payload.run.id')
+                ) = COALESCE(
+                  json_extract(candidate.payload_json, '$.payload.taskId'),
+                  json_extract(candidate.payload_json, '$.payload.run.id')
+                )
         )
       LIMIT 1
     `);

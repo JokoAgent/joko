@@ -57,6 +57,7 @@ import { WAYLAND_REMOTE_DESKTOP_DISPLAY_ID, supportsDesktopRemoteDesktopLinuxCap
 import { DesktopRemoteDesktopLinuxAudio } from "./remote-desktop-linux-audio.js";
 import type { DesktopRemoteDesktopSessionState } from "./remote-desktop-input.js";
 import { desktopRemoteDesktopWindowsHost } from "./remote-desktop-windows-host.js";
+import { getLiveWebContents } from "./live-web-contents.js";
 
 const CAPTURE_URL = "https://remote-desktop.joko.invalid/capture";
 const CAPTURE_HTML = "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>";
@@ -237,10 +238,17 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
       this.#nativeOnly = nativeOnly;
       this.#nativeCapture.stop();
       const revision = ++this.#sourceRevision;
-      const owner = this.#window?.webContents;
-      if (owner !== undefined && !owner.isDestroyed()) owner.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command,
-        { op: "captureReset", leaseId: attempt.leaseId, attemptId: attempt.attemptId,
-          sourceRevision: revision, resume: state !== "unknown" } satisfies DesktopRemoteDesktopCaptureCommand);
+      const owner = getLiveWebContents(this.#window);
+      if (owner !== null) {
+        try {
+          owner.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command,
+            { op: "captureReset", leaseId: attempt.leaseId, attemptId: attempt.attemptId,
+              sourceRevision: revision, resume: state !== "unknown" } satisfies DesktopRemoteDesktopCaptureCommand);
+        } catch {
+          this.stop();
+          return;
+        }
+      }
       if (state === "unlocked") this.#startAudio(attempt);
       return;
     }
@@ -484,8 +492,8 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
 
   setPresentation(leaseId: string, enabled: boolean): void {
     const attempt = this.#attempt;
-    const owner = this.#window?.webContents;
-    if (attempt?.leaseId !== leaseId || owner === undefined || owner.isDestroyed()) return;
+    const owner = getLiveWebContents(this.#window);
+    if (attempt?.leaseId !== leaseId || owner === null) return;
     this.#presentationLease = enabled ? leaseId : undefined;
     try {
       owner.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, {
@@ -540,10 +548,20 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     const owner = this.#window;
     this.#window = undefined;
     if (owner !== undefined) {
+      const destroyOwner = (): void => {
+        try {
+          if (!owner.isDestroyed()) owner.destroy();
+        } catch {
+          // Window may already be tearing down natively during forceQuit.
+        }
+      };
       if (previous.attempt && this.beforeCaptureClose) {
-        try { owner.webContents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "quiesce" } satisfies DesktopRemoteDesktopCaptureCommand); } catch { /* Retirement still runs if the isolated renderer failed. */ }
-        void this.#holdCapture(previous.attempt, () => { if (!owner.isDestroyed()) owner.destroy(); }).catch(() => {});
-      } else if (!owner.isDestroyed()) { try { owner.webContents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "stop" } satisfies DesktopRemoteDesktopCaptureCommand); } catch {} owner.destroy(); }
+        try { getLiveWebContents(owner)?.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "quiesce" } satisfies DesktopRemoteDesktopCaptureCommand); } catch { /* Retirement still runs if the isolated renderer failed. */ }
+        void this.#holdCapture(previous.attempt, destroyOwner).catch(() => {});
+      } else {
+        try { getLiveWebContents(owner)?.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "stop" } satisfies DesktopRemoteDesktopCaptureCommand); } catch {}
+        destroyOwner();
+      }
     }
   }
 
@@ -562,9 +580,13 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
 
   async #resetPortalAttempt(): Promise<void> {
     const previous = this.#resetAttempt(); if (!previous.owner) return;
-    const stop = (): void => { if (!previous.owner!.isDestroyed()) previous.owner!.webContents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "stop" } satisfies DesktopRemoteDesktopCaptureCommand); };
+    const stop = (): void => {
+      try {
+        getLiveWebContents(previous.owner)?.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "stop" } satisfies DesktopRemoteDesktopCaptureCommand);
+      } catch { /* Best-effort stop during teardown. */ }
+    };
     if (previous.attempt && this.beforeCaptureClose) {
-      try { previous.owner.webContents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "quiesce" } satisfies DesktopRemoteDesktopCaptureCommand); } catch {}
+      try { getLiveWebContents(previous.owner)?.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "quiesce" } satisfies DesktopRemoteDesktopCaptureCommand); } catch {}
       await this.#holdCapture(previous.attempt, stop);
     } else stop();
   }
@@ -599,9 +621,14 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
       grant: true, selecting: false, ready: Promise.resolve() };
     this.#portal = portal;
     portal.ready = this.#startWindow(generation, request.signal).then(() => {
-      if (this.#portal !== portal || !portal.current()) throw new Error("REMOTE_DESKTOP_VIDEO_STOPPED");
-      this.#window!.webContents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command,
-        { op: "preparePortal", leaseId: request.leaseId } satisfies DesktopRemoteDesktopCaptureCommand);
+      const contents = getLiveWebContents(this.#window);
+      if (this.#portal !== portal || !portal.current() || contents === null) throw new Error("REMOTE_DESKTOP_VIDEO_STOPPED");
+      try {
+        contents.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command,
+          { op: "preparePortal", leaseId: request.leaseId } satisfies DesktopRemoteDesktopCaptureCommand);
+      } catch {
+        throw new Error("REMOTE_DESKTOP_VIDEO_STOPPED");
+      }
     });
     await portal.ready;
     return portal;
@@ -641,9 +668,11 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
 
   #startAudio(attempt: { readonly leaseId: string; readonly attemptId: string; readonly current: () => boolean }): NativeAudioOwner {
     this.#retireAudio();
+    const contents = getLiveWebContents(this.#window);
+    if (contents === null) throw new Error("REMOTE_DESKTOP_VIDEO_STOPPED");
     const audio: NativeAudioOwner = { token: Object.freeze({}), revision: ++this.#audioRevision,
       generation: this.#generation, sessionRevision: this.#sessionRevision,
-      window: this.#window!.webContents, leaseId: attempt.leaseId, attemptId: attempt.attemptId,
+      window: contents, leaseId: attempt.leaseId, attemptId: attempt.attemptId,
       current: attempt.current, abort: new AbortController(), started: false };
     this.#audio = audio;
     const valid = (): boolean => this.#audioCurrent(audio);
@@ -658,15 +687,19 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
   #audioCurrent(audio: NativeAudioOwner): boolean {
     return !this.#retired && !audio.abort.signal.aborted && this.#audio === audio
       && audio.generation === this.#generation && audio.sessionRevision === this.#sessionRevision
-      && this.#window?.webContents === audio.window && !audio.window.isDestroyed()
+      && getLiveWebContents(this.#window) === audio.window
       && this.#attempt?.leaseId === audio.leaseId && this.#attempt.attemptId === audio.attemptId
       && this.#attempt.settings?.audio === true && audio.current();
   }
 
   #sendAudio(audio: NativeAudioOwner, enabled: boolean): void {
-    if (this.#audio !== audio || this.#window?.webContents !== audio.window || audio.window.isDestroyed()) return;
-    audio.window.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "nativeAudio", leaseId: audio.leaseId,
-      attemptId: audio.attemptId, audioRevision: audio.revision, enabled } satisfies DesktopRemoteDesktopCaptureCommand);
+    if (this.#audio !== audio || getLiveWebContents(this.#window) !== audio.window) return;
+    try {
+      audio.window.send(REMOTE_DESKTOP_CAPTURE_CHANNELS.command, { op: "nativeAudio", leaseId: audio.leaseId,
+        attemptId: audio.attemptId, audioRevision: audio.revision, enabled } satisfies DesktopRemoteDesktopCaptureCommand);
+    } catch {
+      // Capture window is tearing down.
+    }
   }
 
   #retireAudio(): void {
@@ -735,12 +768,18 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
       if (portal !== undefined) this.captureStopped?.(portal.leaseId);
       this.stop();
     };
-    owner.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    owner.webContents.on("will-attach-webview", (event) => { event.preventDefault(); });
-    owner.webContents.on("will-navigate", (event) => { event.preventDefault(); failed(); });
-    owner.webContents.on("will-redirect", (event) => { event.preventDefault(); failed(); });
-    owner.webContents.on("render-process-gone", failed);
-    owner.webContents.on("destroyed", failed);
+    const contents = getLiveWebContents(owner);
+    if (contents === null) {
+      failed();
+      throw new Error("REMOTE_DESKTOP_VIDEO_STOPPED");
+    }
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("will-attach-webview", (event) => { event.preventDefault(); });
+    contents.on("will-navigate", (event) => { event.preventDefault(); failed(); });
+    contents.on("will-redirect", (event) => { event.preventDefault(); failed(); });
+    contents.on("render-process-gone", failed);
+    contents.on("destroyed", failed);
+    owner.once("closed", failed);
     const ready = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(failed, REMOTE_DESKTOP_OFFER_BUDGET.captureReadyMs);
       this.#ready = { resolve, reject, timer };
@@ -780,9 +819,11 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     captureSession.setDisplayMediaRequestHandler((request, callback) => {
       const portal = this.#portal;
       if (portal !== undefined) {
-        const owner = this.#window?.webContents;
-        if (!portal.grant || portal.selecting || owner === undefined || owner.isDestroyed()
-          || request.frame !== owner.mainFrame || !request.videoRequested || request.audioRequested
+        const owner = getLiveWebContents(this.#window);
+        let ownerFrame: WebContents["mainFrame"] | null = null;
+        try { ownerFrame = owner?.mainFrame ?? null; } catch { ownerFrame = null; }
+        if (!portal.grant || portal.selecting || owner === null || ownerFrame === null
+          || request.frame !== ownerFrame || !request.videoRequested || request.audioRequested
           || request.securityOrigin !== "https://remote-desktop.joko.invalid" || !portal.current()) {
           callback({}); return;
         }
@@ -791,20 +832,22 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
         void desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 },
           fetchWindowIcons: false }).then(sources => {
           const source = sources.length === 1 && sources[0]?.id.startsWith("screen:") ? sources[0] : undefined;
-          if (source === undefined || this.#portal !== portal || this.#window?.webContents !== owner
-            || owner.isDestroyed() || !portal.current()) callback({});
+          if (source === undefined || this.#portal !== portal || getLiveWebContents(this.#window) !== owner
+            || !portal.current()) callback({});
           else callback({ video: source });
         }).catch(() => callback({})).finally(() => { portal.selecting = false; });
         return;
       }
       const grant = this.#grant;
-      const owner = this.#window?.webContents;
+      const owner = getLiveWebContents(this.#window);
+      let ownerFrame: WebContents["mainFrame"] | null = null;
+      try { ownerFrame = owner?.mainFrame ?? null; } catch { ownerFrame = null; }
       const pending = this.#pending;
       let grantCurrent = false;
       try { grantCurrent = grant?.current() === true; }
       catch { /* Current lease lookup failed closed. */ }
-      if (grant === undefined || owner === undefined || owner.isDestroyed()
-        || request.frame !== owner.mainFrame || !request.videoRequested
+      if (grant === undefined || owner === null || ownerFrame === null
+        || request.frame !== ownerFrame || !request.videoRequested
         || request.securityOrigin !== "https://remote-desktop.joko.invalid"
         || request.audioRequested !== grant.audio
         || this.#attempt?.leaseId !== grant.leaseId
@@ -827,9 +870,13 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
   }
 
   #trusted(owner: WebContents | null, isMainFrame: boolean, requestingUrl?: string): boolean {
-    const expected = this.#window?.webContents;
-    return owner !== null && expected !== undefined && owner === expected && !owner.isDestroyed()
-      && isMainFrame && requestingUrl === CAPTURE_URL && owner.mainFrame.url === CAPTURE_URL;
+    const expected = getLiveWebContents(this.#window);
+    if (owner === null || expected === null || owner !== expected || !isMainFrame || requestingUrl !== CAPTURE_URL) return false;
+    try {
+      return owner.mainFrame?.url === CAPTURE_URL;
+    } catch {
+      return false;
+    }
   }
 
   #registered(event: IpcMainInvokeEvent): void {
@@ -945,9 +992,11 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
   }
 
   #assertSender(event: IpcMainInvokeEvent): void {
-    const owner = this.#window?.webContents;
-    if (owner === undefined || owner.isDestroyed() || event.sender !== owner
-      || event.senderFrame !== owner.mainFrame || event.senderFrame.parent !== null
+    const owner = getLiveWebContents(this.#window);
+    let mainFrame: WebContents["mainFrame"] | null = null;
+    try { mainFrame = owner?.mainFrame ?? null; } catch { mainFrame = null; }
+    if (owner === null || mainFrame === null || event.sender !== owner
+      || event.senderFrame !== mainFrame || event.senderFrame.parent !== null
       || event.senderFrame.url !== CAPTURE_URL) {
       throw new Error("Remote Desktop capture sender is invalid.");
     }
@@ -958,8 +1007,8 @@ export class DesktopRemoteDesktopMedia implements DesktopRemoteDesktopMediaPort 
     timeoutMs: number,
     signal: AbortSignal
   ): Promise<DesktopRemoteDesktopCaptureReply> {
-    const owner = this.#window?.webContents;
-    if (owner === undefined || owner.isDestroyed()) {
+    const owner = getLiveWebContents(this.#window);
+    if (owner === null) {
       return Promise.reject(new Error("REMOTE_DESKTOP_VIDEO_UNAVAILABLE"));
     }
     if (this.#pending !== undefined) return Promise.reject(new Error("REMOTE_DESKTOP_VIDEO_BUSY"));

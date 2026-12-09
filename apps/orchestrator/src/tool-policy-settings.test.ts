@@ -76,6 +76,28 @@ describe("ToolPolicySettingsRepository", () => {
     expect(repository.enabledForSession("session-new", "target-a", POLICY.id)).toBe(true);
     reopened.close();
   });
+
+  it("re-freezes Session tool policy when relocated to a different Target", () => {
+    const fixture = createFixture();
+    try {
+      fixture.store.upsertTarget({
+        id: "target-b",
+        backendId: "pi",
+        displayName: "Target B",
+        workspaceRoot: "D:/target-b",
+        managed: false,
+        trusted: true
+      });
+      fixture.repository.apply({ toolProviderId: POLICY.id, targetId: "target-a", enabled: false, reset: false });
+      fixture.repository.apply({ toolProviderId: POLICY.id, targetId: "target-b", enabled: true, reset: false });
+
+      expect(fixture.repository.enabledForSession("session-relocated", "target-a", POLICY.id)).toBe(false);
+      expect(fixture.repository.enabledForSession("session-relocated", "target-b", POLICY.id)).toBe(true);
+      expect(fixture.repository.freezeSession("session-relocated", "target-a")[POLICY.id]).toBe(false);
+    } finally {
+      fixture.store.close();
+    }
+  });
 });
 
 function createFixture(): {

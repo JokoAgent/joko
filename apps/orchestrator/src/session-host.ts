@@ -572,7 +572,7 @@ interface QuietScheduleArchive {
   readonly binding: string;
   readonly targetRevision: string;
   readonly scheduleRevision: string;
-  readonly decision: "agent" | "precheck";
+  readonly decision: "agent" | "precheck" | "unused_fresh";
 }
 
 interface ScheduledWorktreeOwner {
@@ -1626,6 +1626,7 @@ export class SessionHost {
     if (
       durable.backgroundTask
       || [...this.#backgroundTasks.values()].some((tasks) => tasks.size > 0)
+      || this.#hostedCommands.hasActiveActivity()
     ) kinds.add("background_task");
     if (
       this.#nativeCompactions.size > 0
@@ -3504,16 +3505,19 @@ export class SessionHost {
 
   /** An occurrence can return only its own temporary or previously archived task to archive. */
   trackQuietScheduleArchive(scheduleId: string, runId: string, sessionId: string, since: bigint, decision: QuietScheduleArchive["decision"]): void {
-    const session = this.#store.getSession(sessionId);
-    const schedule = this.#store.getSchedule(scheduleId);
-    if (!this.isOrdinarySession(session, false, true) || isPartnerRoutineSchedule(schedule)
+    const session = this.#store.findSession(sessionId);
+    if (!session) return;
+    const schedule = this.#store.findSchedule(scheduleId);
+    if (!schedule && decision !== "unused_fresh") return;
+    if (!this.isOrdinarySession(session, false, true) || (schedule !== undefined && isPartnerRoutineSchedule(schedule))
       || readPersonalDevelopmentPurpose(this.#store, sessionId) !== undefined || this.isReviewReadOnlySession(sessionId)
       || this.#store.findCollaborationWorkerBySession(sessionId) !== undefined) return;
+    const scheduleRevision = schedule?.revision ?? 0n;
     this.#store.setSetting("service", QUIET_SCHEDULE_ARCHIVE_SCOPE, stableId("quiet-archive", runId), {
       sessionId, scheduleId, runId, decision, since: since.toString(),
       binding: quietScheduleBinding(session.descriptor),
       targetRevision: this.#store.getTarget(session.descriptor.targetId).revision.toString(),
-      scheduleRevision: schedule.revision.toString()
+      scheduleRevision: scheduleRevision.toString()
     } satisfies QuietScheduleArchive);
   }
 
@@ -3535,15 +3539,37 @@ export class SessionHost {
       if (!candidate || operationId !== stableId("quiet-archive", candidate.runId)) return;
       const { sessionId, scheduleId, runId } = candidate;
       const pending = store.findSessionLifecycleCleanup(operationId);
-      if (pending?.sessionId === sessionId && pending.disposition === "archive") return pending;
+      if (pending?.sessionId === sessionId && (pending.disposition === "archive" || pending.disposition === "delete")) return pending;
       const history = store.findScheduleRunByRunId(runId);
       const run = store.findRun(runId)?.descriptor;
       const session = store.findSession(sessionId);
       const schedule = store.findSchedule(scheduleId);
       const target = session && store.getTarget(session.descriptor.targetId);
+      const queueItem = session ? store.findQueueItemByRunId(sessionId, runId, { includeCleared: true }) : undefined;
+      const isFreshOrigin = session?.descriptor.automationOrigin?.runId === runId
+        && session.descriptor.automationOrigin.scheduleId === scheduleId;
+      const abortedBeforeDispatch = isFreshOrigin && (
+        candidate.decision === "unused_fresh"
+        || (candidate.decision === "agent"
+          && run?.state === "aborted"
+          && (queueItem === undefined || (queueItem.state === "cancelled" && queueItem.backendInstanceGeneration === undefined)))
+      );
+      const unusedFresh = abortedBeforeDispatch && session !== undefined
+        && !session.descriptor.archived && session.descriptor.deletedAt === undefined
+        && !store.listEvents({ sessionId, limit: 50 }).some((event) => event.payload.type === "message_complete")
+        && store.listRuns({ sessionId, limit: 2 }).every((entry) =>
+          entry.descriptor.id === runId && entry.descriptor.state === "aborted")
+        && this.isOrdinarySession(session, false, true)
+        && quietScheduleBinding(session.descriptor) === candidate.binding
+        && !session.descriptor.pinned && !session.descriptor.snooze && !this.isReviewReadOnlySession(sessionId)
+        && readPersonalDevelopmentPurpose(store, sessionId) === undefined && !store.findCollaborationWorkerBySession(sessionId)
+        && !store.findPendingSessionLifecycleCleanup(sessionId) && !store.findPendingScheduleDeletionCleanupForSession(sessionId)
+        && !this.#sessionLifecycleFences.has(sessionId) && this.canEnterSessionArchive(sessionId)
+        && !store.hasActiveSessionBackgroundTasks(sessionId) && !store.hasActivitySinceScheduleStart(sessionId, runId, BigInt(candidate.since));
       const quiet = candidate.decision === "precheck"
         ? history?.status === "skipped" && schedule?.sessionId === sessionId
-        : history?.status === "success" && history.sessionId === sessionId && run?.state === "completed" && isSilentTaskRun(store, sessionId, runId);
+        : candidate.decision === "agent"
+          && history?.status === "success" && history.sessionId === sessionId && run?.state === "completed" && isSilentTaskRun(store, sessionId, runId);
       const eligible = quiet && history?.scheduleId === scheduleId && session && schedule && target
         && schedule.revision.toString() === candidate.scheduleRevision && target.descriptor.trusted
         && target.revision.toString() === candidate.targetRevision && this.isOrdinarySession(session, false, true)
@@ -3555,8 +3581,16 @@ export class SessionHost {
         && !store.hasActiveSessionBackgroundTasks(sessionId) && !store.hasActivitySinceScheduleStart(sessionId, runId, BigInt(candidate.since));
       // Once admitted, the ordinary task owns its checkout, including when it stays open.
       const owner = scheduledWorktreeOwner(store.findSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY)?.value);
-      if (owner?.phase === "admitted" && owner.runId === runId && owner.scheduleId === scheduleId) {
+      if ((owner?.phase === "admitted" || unusedFresh) && owner?.runId === runId && owner.scheduleId === scheduleId) {
         store.deleteSetting("service", sessionId, SCHEDULED_WORKTREE_OWNER_SETTING_KEY);
+      }
+      if (unusedFresh && session) {
+        return store.prepareSessionLifecycleCleanup({
+          operationId,
+          sessionId,
+          disposition: "delete",
+          releaseWorktree: session.descriptor.worktree !== undefined
+        });
       }
       if (!eligible) {
         store.deleteSetting("service", QUIET_SCHEDULE_ARCHIVE_SCOPE, operationId);
@@ -13045,7 +13079,7 @@ export class SessionHost {
         generation: nextGeneration,
         ...(modelSelection === undefined ? {} : { modelSelection }),
         ...(nativeActiveEntryId === undefined ? {} : { activeEntryId: nativeActiveEntryId }),
-        nativeSessionId: input.operationId
+        nativeSessionId: stableId("relocate", input.operationId)
       }, signal);
       newBinding = {
         opaqueRef: imported.opaqueRef,
@@ -17135,7 +17169,10 @@ export class SessionHost {
     if (
       this.#providerAuthenticationRuntimeInvalidations.has(sessionId)
       && !this.tryApplyProviderAuthenticationRuntimeInvalidation(sessionId)
-    ) return;
+    ) {
+      this.releaseUnclaimedScheduleGateSlots(sessionId);
+      return;
+    }
     if (
       this.#providerGroupRecoveries.has(sessionId)
       || this.#hasHeldProviderGroupRecovery(sessionId)
@@ -17147,9 +17184,13 @@ export class SessionHost {
       || this.#partnerSessionRestarting(sessionId)
       || this.#partnerSessionPaused(sessionId)
       || this.#store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined
-    ) return;
+    ) {
+      this.releaseUnclaimedScheduleGateSlots(sessionId);
+      return;
+    }
     const initialBackendId = this.#store.getSession(sessionId).descriptor.backendId;
     if (this.#backendDispatchBlocked(initialBackendId)) {
+      this.releaseUnclaimedScheduleGateSlots(sessionId);
       // A terminal Run can reach this drain without owning a dispatch flight.
       // Wake a deferred replacement even though the hold prevents any claim.
       this.#onBackendMayBeIdle?.(initialBackendId);
@@ -18023,8 +18064,19 @@ export class SessionHost {
       if (this.#drainSettlements.get(sessionId) === settlement) {
         this.#drainSettlements.delete(sessionId);
       }
+      this.releaseUnclaimedScheduleGateSlots(sessionId);
       settle();
       this.#onBackendMayBeIdle?.(initialBackendId);
+    }
+  }
+
+  private releaseUnclaimedScheduleGateSlots(sessionId: string): void {
+    const gate = this.#scheduleDispatchGate;
+    if (!gate || this.#disposed) return;
+    for (const item of this.#store.listQueueItems({ sessionId, states: ["accepted"], limit: 50 })) {
+      if (this.#store.findRun(item.runId)?.descriptor.source === "schedule") {
+        gate.release(item.runId);
+      }
     }
   }
 

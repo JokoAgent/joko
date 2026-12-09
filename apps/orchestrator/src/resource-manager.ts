@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
 import type { ProjectSkillCandidate } from "@joko/adapter-pi";
@@ -3674,6 +3675,14 @@ export class PiResourceManager {
     const sameSource = current?.source.kind === "extension_source"
       && current.source.sourceId === input.sourceId
       && current.source.packageRelativePath === normalizeExtensionPackagePath(input.packageRelativePath);
+    if (
+      sameSource
+      && current !== undefined
+      && current.state !== "awaiting_approval"
+      && isExtensionSemverDowngrade(inspected.compatibility.version, current.version)
+    ) {
+      throw new Error("Extension package downgrade from the same source is not allowed.");
+    }
     return {
       action: current === undefined ? "install" : sameSource && current.id === input.resourceId ? "update" : "replace",
       resourceId: input.resourceId,
@@ -6315,6 +6324,22 @@ function assertTargetNotDeleted(metadata: unknown): void {
     typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
     && (metadata as Record<string, unknown>)["deletedAt"] !== undefined
   ) throw new Error("Project resource is fenced because its Target is deleted.");
+}
+
+const resourceManagerRequire = createRequire(import.meta.url);
+const resourceManagerSemver = resourceManagerRequire("semver") as {
+  valid(version: string): string | null;
+  compare(left: string, right: string): -1 | 0 | 1;
+};
+
+function isExtensionSemverDowngrade(
+  candidateVersion: string | undefined,
+  installedVersion: string | undefined
+): boolean {
+  if (candidateVersion === undefined || installedVersion === undefined) return false;
+  const candidate = resourceManagerSemver.valid(candidateVersion);
+  const installed = resourceManagerSemver.valid(installedVersion);
+  return candidate !== null && installed !== null && resourceManagerSemver.compare(candidate, installed) < 0;
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {

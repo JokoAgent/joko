@@ -362,6 +362,52 @@ describe("Session code-host context", () => {
       webUrl: "https://github.com/acme/other/pull/42"
     })).toBeUndefined();
   });
+
+  it("retains PR references from extension cards created before session target relocation", async () => {
+    const fixture = createFixture("Relocated PR card");
+    fixture.store.upsertTarget({
+      id: "target-2",
+      backendId: "backend-1",
+      displayName: "Workspace 2",
+      workspaceRoot: "D:/workspace-2",
+      managed: false,
+      trusted: true
+    });
+    fixture.store.appendEvent({
+      id: "extension-card-created:before-relocate",
+      backendId: "backend-1",
+      targetId: "target-1",
+      sessionId: "session-1",
+      generation: 0,
+      traceId: "extension-card:card-before-relocate",
+      payload: {
+        type: "extension_card_changed",
+        card: {
+          id: "card-before-relocate",
+          sessionId: "session-1",
+          extensionId: "github-ext",
+          extensionName: "GitHub",
+          toolUseId: "tool-1",
+          html: '<div data-joko-pr-status="acme/repo#99">PR #99</div>',
+          text: "PR #99",
+          height: 120,
+          updatedAt: 10
+        }
+      }
+    });
+    const current = fixture.store.getSession("session-1");
+    fixture.store.relocateSessionTarget({
+      sessionId: "session-1",
+      expectedRevision: current.revision,
+      expectedGeneration: current.descriptor.binding.generation,
+      targetId: "target-2",
+      projectId: "target-2",
+      binding: { opaqueRef: "native/relocated", generation: 1 }
+    });
+    const runtime = new SessionCodeHostContextRuntime({ store: fixture.store });
+    const refreshed = await runtime.refreshSession("session-1");
+    expect(refreshed?.references.map((item) => item.reference.webUrl)).toContain("https://github.com/acme/repo/pull/99");
+  });
 });
 
 function createFixture(title: string, adapterKind = "fixture"): {

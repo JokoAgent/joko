@@ -171,7 +171,9 @@ export function createProviderGroupConnectService(options: ProviderGroupConnectO
       const group = key(request.key, principal), member = service.snapshot(group).config?.members.find(member => member.key === request.memberKey);
       if (!member || !["usage-limit", "auth", "overload"].includes(request.cause)) throw new ConnectError("Invalid Provider group cooling target.", Code.InvalidArgument);
       const now = options.now?.() ?? Date.now();
-      service.router.cool(group, member, request.modelId, { modelScoped: request.modelScoped && request.cause === "usage-limit",
+      const hasModel = request.modelId.trim() !== "";
+      const modelScoped = hasModel && (request.cause === "overload" || request.cause === "usage-limit" && request.modelScoped);
+      service.router.cool(group, member, request.modelId, { modelScoped,
         ...(request.resetAt === undefined ? {} : { usageResetAt: Math.min(request.resetAt, now + 8 * 24 * 60 * 60_000) }) },
       { action: "switch", cause: request.cause as "usage-limit" | "auth" | "overload", connection: null, cool: true });
       return create(contract.CoolProviderGroupMemberResponseSchema);

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { evaluationPlan, evaluationReport, freezeHardTasks, oracleGate, pairedSummary } from "./standalone-evaluation.js";
+import { evaluationPlan, evaluationReport, freezeHardTasks, oracleGate, pairedSummary, shouldStop } from "./standalone-evaluation.js";
 import { readTaskInput, writeStandaloneJson } from "./standalone-files.js";
 
 const executable = import.meta.main ? "joko-eval" : "joko-orchestrator eval";
 const usage = [
   "plan --manifest FILE --output FILE [--paired | --scheduled]",
   "report --manifest FILE --results FILE",
+  "should-stop --manifest FILE --results FILE",
   "paired-summary --results FILE",
   "freeze-hard-30 --historical FILE",
   "oracle-gate --manifest FILE --results FILE"
@@ -41,11 +42,18 @@ export async function runStandaloneEvaluation([command, ...args]: string[]): Pro
       break;
     }
     case "report":
+    case "should-stop":
     case "oracle-gate": {
       const { values } = parseArgs({ args, options: { manifest: file, results: file } });
       const manifest = await inputFile(values.manifest, "manifest");
       const results = await inputFile(values.results, "results");
-      result = command === "report" ? evaluationReport(manifest, results) : oracleGate(manifest, results);
+      if (command === "should-stop") {
+        const decision = shouldStop(manifest, results);
+        result = decision;
+        if (decision.stop) process.exitCode = 1;
+      } else {
+        result = command === "report" ? evaluationReport(manifest, results) : oracleGate(manifest, results);
+      }
       break;
     }
     case "freeze-hard-30": {

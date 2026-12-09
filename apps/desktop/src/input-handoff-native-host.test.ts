@@ -55,3 +55,25 @@ it("runs the signed Main field probe for an exact focus or point and keeps the o
   await expect(run({ pid: 7 })).resolves.toEqual({ editable: true, secure: false });
   expect(focusedField).toHaveBeenCalledWith(7);
 });
+
+it("dispatches clearTransientPaste over the native handoff mailbox with strict requestId validation", async () => {
+  const focusedField = vi.fn(async () => ({ editable: true, secure: false }));
+  const driver = { ...createMacHandoffDriver(), focusedField };
+  const check = vi.fn(async () => true);
+  const cleared = vi.fn();
+  const run = (value: unknown) => executeNativeInputHandoffCommand(
+    { method: NativeInputHandoffMethod.FOCUSED_FIELD, payload: Buffer.from(JSON.stringify(value)) },
+    driver,
+    check,
+    cleared
+  );
+
+  await expect(run({ clearTransientPaste: true })).resolves.toBe(true);
+  await expect(run({ clearTransientPaste: true, requestId: "req_123-abc" })).resolves.toBe(true);
+  expect(cleared.mock.calls).toEqual([[undefined], ["req_123-abc"]]);
+  expect(focusedField).not.toHaveBeenCalled();
+  expect(check).not.toHaveBeenCalled();
+
+  await expect(run({ clearTransientPaste: true, requestId: "bad id with spaces" })).rejects.toThrow("invalid");
+  await expect(run({ clearTransientPaste: true, extra: 1 })).rejects.toThrow("invalid");
+});

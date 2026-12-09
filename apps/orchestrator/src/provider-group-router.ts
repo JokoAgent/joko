@@ -97,7 +97,7 @@ export class ProviderGroupRouter {
     // No await between current load, selection and the provisional reservation.
     const key = groupKey(input.group);
     const weightScores = snapshot.config.strategy === "weighted" ? new Map(this.#weightScores.get(key)) : undefined;
-    const options = { now: this.now(), weightScores, exclude: excluded, keepUnknownQuota: !localAccounts, lastPicked: this.#lastPicked.get(key) };
+    const options = { now: this.now(), weightScores, exclude: excluded, keepUnknownQuota: !localAccounts, lastPicked: localAccounts ? undefined : this.#lastPicked.get(key) };
     // A full subscription plan is the final candidate for a fresh native task.
     const hasExhaustedPlan = localAccounts && !input.subscriptionPlanOnly && candidates.some(row => row.exhaustedPlan);
     const preferred = hasExhaustedPlan ? candidates.map(row => row.exhaustedPlan ? { ...row, available: false } : row) : candidates;
@@ -165,7 +165,8 @@ export class ProviderGroupRouter {
     if (decision.action !== "switch" || !decision.cool || !["usage-limit", "auth", "overload"].includes(decision.cause)) return;
     const cause = decision.cause as "usage-limit" | "auth" | "overload", now = this.now();
     const reset = signals.usageResetAt;
-    this.store.cool(group, { memberKey: member.key, cause, ...(signals.modelScoped ? { modelId } : {}),
+    const modelScoped = (signals.modelScoped ?? (cause === "overload")) && modelId.trim() !== "";
+    this.store.cool(group, { memberKey: member.key, cause, ...(modelScoped ? { modelId } : {}),
       until: cause === "usage-limit" ? reset !== undefined && Number.isFinite(reset) && reset > now ? reset : now + 30 * 60_000 : now + 2 * 60_000 }, now);
   }
 }

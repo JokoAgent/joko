@@ -105,7 +105,13 @@ export class PartnerNetworkHome {
   directory(): contract.PartnerNetworkRoom[] { return [...this.#joined.values()].map(row => this.#public(row)); }
   async refresh(auth?: Pick<PartnerNetworkAuthority, "signal" | "assertCurrent">): Promise<contract.PartnerNetworkRoom[]> {
     this.#check(auth);
-    const rows = [...this.#joined.values()].filter(row => row.status === "joined"); let next = 0;
+    const rows = [...this.#joined.values()].filter((row) => {
+      if (row.status !== "joined") return false;
+      const cached = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
+      return !["archived", "dissolved", "denied"].includes(cached.state)
+        && !["archived", "dissolved", "denied"].includes(cached.availability);
+    });
+    let next = 0;
     await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
       for (;;) { const row = rows[next++]; if (!row) break;
         try { await this.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: row.roomId, joinId: row.id }), auth); }

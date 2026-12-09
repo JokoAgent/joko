@@ -201,6 +201,17 @@ describe("Extension Source package Resource lifecycle", () => {
       }));
       expect(updated).toMatchObject({ version: "2.0.0", enabled: true, requiresExtensionApproval: false });
 
+      await writeCatalog(catalogRoot, "review-catalog", "1.5.0", "v1-5-rollback");
+      source = await sources.refresh(source.id, source.revision);
+      await expect(sources.withEntry(sourceLeaseInput(source, source.entries[0]!), (leasedEntry, packageRoot) =>
+        resources.previewExtensionPackage(packageInput(source, leasedEntry, packageRoot))))
+        .rejects.toThrow(/downgrade/iu);
+      await expect(prepare(sources, resources, source, {
+        expectedAction: "update",
+        currentId: installed.id,
+        currentVersion: updated.versionNumber
+      })).rejects.toThrow(/downgrade/iu);
+
       await writeCatalog(catalogRoot, "review-catalog", "3.0.0", "v3");
       source = await sources.refresh(source.id, source.revision);
       const beforeRollback = resources.get(installed.id);
@@ -230,7 +241,7 @@ describe("Extension Source package Resource lifecycle", () => {
       const restartedResources = new PiResourceManager({ store: restartedStore, managedRoot: join(root, "managed") });
       await restartedSources.initialize();
       await restartedResources.initialize();
-      expect(restartedSources.get(source.id)).toMatchObject({ revision: 3n, contentRevision: source.contentRevision });
+      expect(restartedSources.get(source.id)).toMatchObject({ revision: 4n, contentRevision: source.contentRevision });
       expect(restartedResources.get(installed.id)).toMatchObject({
         version: "2.0.0",
         enabled: true,

@@ -71,10 +71,15 @@ export class ExtensionCardsManager {
       list: async sessionId => this.#list(sessionId), persist: async row => { this.#write(row); },
       broadcast: card => this.#remember(card) });
   }
+  #matchesSessionTarget(sessionId: string, currentTargetId: string, candidateTargetId: string): boolean {
+    if (currentTargetId === candidateTargetId) return true;
+    const relocated = this.options.store.findSetting<unknown>("session", sessionId, "session_relocated_target_ids")?.value;
+    return Array.isArray(relocated) && relocated.includes(candidateTargetId);
+  }
   assertScope(scope: ExtensionCardScope): void {
     if (this.#closed) throw new Error("Extension cards stopped.");
     const session = this.options.store.getSession(scope.sessionId).descriptor;
-    if (session.createdAt !== scope.sessionCreatedAt || session.targetId !== scope.targetId || session.archived || session.deletedAt !== undefined
+    if (session.createdAt !== scope.sessionCreatedAt || !this.#matchesSessionTarget(session.id, session.targetId, scope.targetId) || session.archived || session.deletedAt !== undefined
       || this.options.store.findPendingSessionLifecycleCleanup(session.id) !== undefined) throw new Error("Extension card task changed.");
   }
   async previewMail(request: ExtensionMailPreviewRequest, signal: AbortSignal, assertCurrent: () => void): Promise<ExtensionMailPreview> {
@@ -292,8 +297,16 @@ export class ExtensionCardsManager {
   }
   #write(row: ExtensionCardRow): void {
     const source = this.assertAuthority(row), previous = this.#readAny(row.callId);
-    if (previous && (previous.row.extensionId !== row.extensionId || previous.row.authorityKey !== row.authorityKey
-      || previous.row.sessionId !== row.sessionId || previous.row.sessionCreatedAt !== row.sessionCreatedAt || previous.row.targetId !== row.targetId)) throw new Error("Extension card owner changed.");
+    if (previous) {
+      const currentTargetId = this.options.store.getSession(row.sessionId).descriptor.targetId;
+      const sameOwnerTarget = previous.row.targetId === row.targetId
+        || (this.#matchesSessionTarget(row.sessionId, currentTargetId, previous.row.targetId)
+          && this.#matchesSessionTarget(row.sessionId, currentTargetId, row.targetId));
+      if (previous.row.extensionId !== row.extensionId || previous.row.authorityKey !== row.authorityKey
+        || previous.row.sessionId !== row.sessionId || previous.row.sessionCreatedAt !== row.sessionCreatedAt || !sameOwnerTarget) {
+        throw new Error("Extension card owner changed.");
+      }
+    }
     const safeRow = { ...row, html: this.options.redact(row.html) };
     const saved: SavedCard = { version: 1, anchorEventId: previous?.anchorEventId ?? `extension-card-created:${randomUUID()}`, row: safeRow };
     const card = this.#projection(safeRow, source.name);

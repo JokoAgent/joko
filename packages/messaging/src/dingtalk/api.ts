@@ -103,21 +103,53 @@ export class DingTalkApi {
   async sendText(
     target: DingTalkOutboundTarget,
     text: string,
+    signal?: AbortSignal,
+    options?: { readonly plainText?: boolean }
+  ): Promise<string> {
+    if (!options?.plainText && hasDingTalkMarkdown(text)) {
+      return this.sendMarkdown(target, text, signal);
+    }
+    return this.#sendReply(
+      target,
+      { msgtype: "text", text: { content: text } },
+      "sampleText",
+      { content: text },
+      signal
+    );
+  }
+
+  async sendMarkdown(
+    target: DingTalkOutboundTarget,
+    text: string,
+    signal?: AbortSignal
+  ): Promise<string> {
+    const markdown = { title: "Joko", text };
+    return this.#sendReply(
+      target,
+      { msgtype: "markdown", markdown },
+      "sampleMarkdown",
+      markdown,
+      signal
+    );
+  }
+
+  async #sendReply(
+    target: DingTalkOutboundTarget,
+    webhookBody: Readonly<Record<string, unknown>>,
+    msgKey: "sampleText" | "sampleMarkdown",
+    msgParam: Readonly<Record<string, unknown>>,
     signal?: AbortSignal
   ): Promise<string> {
     const webhook = this.#usableSessionWebhook(target);
     if (webhook !== null) {
       try {
-        const payload = await this.#postJson(webhook, {
-          msgtype: "text",
-          text: { content: text }
-        }, { signal, effect: "unknown" });
+        const payload = await this.#postJson(webhook, webhookBody, { signal, effect: "unknown" });
         return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
       } catch (error) {
         if (!(error instanceof MessagingTransportError) || error.code === "cancelled" || error.options.effect !== "none") throw error;
       }
     }
-    const payload = await this.#sendProactive(target, "sampleText", { content: text }, signal);
+    const payload = await this.#sendProactive(target, msgKey, msgParam, signal);
     return providerMessageId(payload) ?? `dingtalk:${this.#idFactory()}`;
   }
 
@@ -603,4 +635,15 @@ function tooLarge(message: string): MessagingTransportError {
 
 function cancelled(effect: MessagingEffectCertainty = "none"): MessagingTransportError {
   return new MessagingTransportError("cancelled", "DingTalk request was cancelled.", { retryable: false, effect });
+}
+
+function hasDingTalkMarkdown(text: string): boolean {
+  if (/!\[|<(?:[\w-]+:)?(?:img|image)\b/iu.test(text)) return false;
+  return (
+    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/mu.test(text) ||
+    /^[ \t]{0,3}(?:`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?\r?\n[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)/mu.test(text) ||
+    /(\*\*|__)(?=\S).+?\1/u.test(text) ||
+    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/u.test(text) ||
+    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/u.test(text)
+  );
 }

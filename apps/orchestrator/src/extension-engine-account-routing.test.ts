@@ -44,4 +44,13 @@ it("isolates composite pool-labeled windows when legacy providers omit window.mo
     updatedAt: now,
     windows: [{ label: "Claude · 5h", remainingPercent: 0, models: ["gemini-2.5-pro"] }]
   }, "gemini-2.5-pro", now, 0).limited).toBe(true);
+  // When model is undefined (account-level summary), non-empty model-scoped windows are kept while empty models: [] match nothing.
+  expect(engineAccountQuota({
+    updatedAt: now,
+    windows: [{ label: "Model scoped", remainingPercent: 0, models: ["gemini-2.5-pro"] }]
+  }, undefined, now, 0).limited).toBe(true);
+  expect(engineAccountQuota({
+    updatedAt: now,
+    windows: [{ label: "Empty scope", remainingPercent: 0, models: [] }]
+  }, undefined, now, 0).limited).toBe(false);
 });

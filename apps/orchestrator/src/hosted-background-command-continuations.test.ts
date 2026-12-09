@@ -46,6 +46,48 @@ describe("original project background command receipts", () => {
     changed.exited(0); active = false;
     vi.advanceTimersByTime(2000);
     expect(enqueue).not.toHaveBeenCalled();
+    expect(owner.hasActiveActivity()).toBe(false);
+    owner.dispose();
+  });
+
+  it("reports active background commands and pending continuation timers as runtime activity", () => {
+    vi.useFakeTimers();
+    const pending = new Map<string, string>();
+    const owner = new HostedBackgroundCommandContinuations({
+      enqueue: (_origin, opId, text) => { pending.set(opId, text); },
+      cancel: (opId) => pending.delete(opId)
+    });
+    let current = true;
+    const origin: HostedCommandOrigin = {
+      sessionId: "task",
+      generation: 1,
+      runId: "run",
+      attemptId: "attempt",
+      operationId: "send",
+      assertCurrent: () => { if (!current) throw new Error("revoked"); }
+    };
+    expect(owner.hasActiveActivity()).toBe(false);
+    const cmd = owner.register("shell-" + randomUUID(), origin, true);
+    expect(owner.hasActiveActivity()).toBe(true);
+    cmd.exited(0);
+    // Still blocking while continuation debounce timer is pending
+    expect(owner.hasActiveActivity()).toBe(true);
+    vi.advanceTimersByTime(1000);
+    // Enqueued into durable queue; volatile continuation timer is drained
+    expect(pending.size).toBe(1);
+    expect(owner.hasActiveActivity()).toBe(false);
+
+    const observedCmd = owner.register("shell-" + randomUUID(), origin, true);
+    observedCmd.exited(0);
+    expect(owner.hasActiveActivity()).toBe(true);
+    observedCmd.observed();
+    expect(owner.hasActiveActivity()).toBe(false);
+
+    const revokedCmd = owner.register("shell-" + randomUUID(), origin, true);
+    expect(owner.hasActiveActivity()).toBe(true);
+    current = false;
+    expect(owner.hasActiveActivity()).toBe(false);
+    revokedCmd.close();
     owner.dispose();
   });
 });

@@ -424,6 +424,24 @@ describe("ExtensionLibraryManager", () => {
     await reopened.initialize();
     await expect(reopened.validateLocation({ authority, candidate, assertAuthorityCurrent: currentAuthority() }))
       .resolves.toMatchObject({ libraryRoot: join(candidate, EXTENSION_ID) });
+
+    const inoLessRoot = join(temporaryPath, "ino-less-owner");
+    const inoLessCandidate = join(temporaryPath, "ino-less-drive", "library");
+    const beforeRootEntries = await readdir(temporaryPath);
+    const inoLessManager = new ExtensionLibraryManager({
+      rootDirectory: inoLessRoot,
+      freeBytes: async () => 64 * 1024 * 1024 * 1024,
+      probeFileStat: async () => ({ ino: 0n })
+    });
+    cleanups.push(() => inoLessManager.close().catch(() => undefined));
+    await inoLessManager.initialize();
+    await expect(inoLessManager.validateLocation({
+      authority,
+      candidate: inoLessCandidate,
+      assertAuthorityCurrent: currentAuthority()
+    })).rejects.toMatchObject({ code: "PATH_INVALID" });
+    expect((await readdir(temporaryPath)).filter((name) => name.startsWith(".joko-library-probe-"))).toEqual([]);
+    expect(beforeRootEntries.some((name) => name.startsWith(".joko-library-probe-"))).toBe(false);
   });
 
   it("relocates with verified copies and 14-day grace, rolls back, detects drift, and explicitly rebinds or unbinds", async () => {

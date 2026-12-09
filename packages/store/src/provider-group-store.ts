@@ -37,6 +37,8 @@ export interface ProviderGroupBindingRecord {
   readonly format: 1; readonly sessionId: string; readonly binding?: ProviderGroupBinding;
   /** An explicit removal must survive rediscovery and must not adopt the task again. */
   readonly released: boolean;
+  /** Set when the bound member was removed from an active group so next send intercepts and re-picks. */
+  readonly memberRemoved?: boolean;
 }
 export interface ProviderGroupCooling {
   readonly memberKey: string; readonly modelId?: string; readonly cause: "usage-limit" | "auth" | "overload";
@@ -109,8 +111,12 @@ export class ProviderGroupStore {
       // Invalidate bindings synchronously with the configuration. Deferred external
       // cleanup may fail; readers already see the durable release marker.
       if (removed.length || deleted) for (const row of this.#bindingRows()) {
-        if (row.binding && sameKey(row.binding.group, key) && (deleted || removed.includes(row.binding.memberKey))) {
-          this.#writeBinding({ format: 1, sessionId: row.sessionId, released: true });
+        if (row.binding && sameKey(row.binding.group, key)) {
+          if (deleted) {
+            this.#writeBinding({ format: 1, sessionId: row.sessionId, released: true });
+          } else if (removed.includes(row.binding.memberKey)) {
+            this.#writeBinding({ format: 1, sessionId: row.sessionId, binding: row.binding, released: false, memberRemoved: true });
+          }
         }
       }
       const next: StoredGroup = { format: 1, ...key, revision: (actual + 1n).toString(), ...(nextConfig ? { config: structuredClone(nextConfig) } : {}),
@@ -135,7 +141,13 @@ export class ProviderGroupStore {
       // The owner revision identifies its configuration. Local Source aliases
       // may change when an already-authorized route is freshly discovered.
       for (const row of this.#bindingRows()) if (row.binding && sameKey(row.binding.group, key)
-        && !nextConfig?.members.some(member => member.key === row.binding!.memberKey)) this.#writeBinding({ format: 1, sessionId: row.sessionId, released: true });
+        && !nextConfig?.members.some(member => member.key === row.binding!.memberKey)) {
+        if (!nextConfig) {
+          this.#writeBinding({ format: 1, sessionId: row.sessionId, released: true });
+        } else {
+          this.#writeBinding({ format: 1, sessionId: row.sessionId, binding: row.binding, released: false, memberRemoved: true });
+        }
+      }
       this.#save({ format: 1, ...key, ownerNodeId, revision: revision.toString(), ...(nextConfig ? { config: structuredClone(nextConfig) } : {}), cleanup: [], cooling: [] });
       return this.snapshot(key);
     });
@@ -182,7 +194,7 @@ export class ProviderGroupStore {
   }
   #saveHosted(value: ProviderGroupHostedBinding): void { parseHostedBinding(value); this.store.setSetting("service", SCOPE, this.#prefix + "hosted:" + digest(value.id), value); }
   binding(sessionId: string): ProviderGroupBinding | undefined {
-    const row = this.bindingRecord(sessionId); if (!row?.binding || row.released) return undefined;
+    const row = this.bindingRecord(sessionId); if (!row?.binding || row.released || row.memberRemoved) return undefined;
     const group = this.#read(row.binding.group);
     if (!group.config?.members.some(member => member.key === row.binding!.memberKey)) return undefined;
     return structuredClone(row.binding);
@@ -266,8 +278,11 @@ function parseGroup(value: unknown): StoredGroup {
   value["cooling"].forEach(assertCooling); return value as unknown as StoredGroup;
 }
 function parseBinding(value: unknown): ProviderGroupBindingRecord {
-  if (!object(value) || !keys(value, ["format", "sessionId", "binding", "released"]) || value["format"] !== 1
-    || !bounded(value["sessionId"]) || typeof value["released"] !== "boolean" || value["binding"] === undefined && value["released"] !== true) throw invalid();
+  if (!object(value) || !keys(value, ["format", "sessionId", "binding", "released", "memberRemoved"]) || value["format"] !== 1
+    || !bounded(value["sessionId"]) || typeof value["released"] !== "boolean"
+    || (value["memberRemoved"] !== undefined && typeof value["memberRemoved"] !== "boolean")
+    || value["binding"] === undefined && value["released"] !== true
+    || value["memberRemoved"] === true && (value["binding"] === undefined || value["released"])) throw invalid();
   if (value["binding"] !== undefined) assertBinding(value["binding"]); return value as unknown as ProviderGroupBindingRecord;
 }
 function assertBinding(value: unknown): asserts value is ProviderGroupBinding {

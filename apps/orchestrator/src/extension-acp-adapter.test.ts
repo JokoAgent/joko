@@ -1,7 +1,7 @@
 import { StdioJsonRpcTransport, TransportFault, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
 import type { AdapterContext, HostedExecution } from "@joko/core";
 import { expect, it, vi } from "vitest";
-import { ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
+import { canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
 
 it("keeps ordinary remote execution and personal configuration isolation as separate inspected declarations", () => {
@@ -260,4 +260,146 @@ it.each(["process stop", "snapshot cleanup"] as const)("keeps the original ACP s
   } finally { await f.adapter.dispose(); }
   expect(cleanup).toHaveBeenCalledTimes(2);
   expect(f.releaseHosted).toHaveBeenCalledOnce();
+});
+
+it("canonicalizes ACP handshake cwd identically across session/new, session/load, and session/resume while preserving POSIX trailing spaces", async () => {
+  expect(canonicalAcpCwd("\\\\?\\D:\\Work\\Repo\\")).toBe("D:/Work/Repo");
+  expect(canonicalAcpCwd("D:\\")).toBe("D:/");
+  expect(canonicalAcpCwd("\\\\?\\UNC\\server\\share\\folder\\")).toBe("//server/share/folder");
+  expect(canonicalAcpCwd("/tmp/repo ")).toBe("/tmp/repo ");
+
+  const seenCwds: Array<{ method: string; cwd: string }> = [];
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  const open = async () => ({
+    transport: new StdioJsonRpcTransport({
+      channelFactory: () => ({
+        get running() { return running; },
+        async start(handlers) { peer = handlers; running = true; },
+        async close() { running = false; },
+        async write(bytes, admission) {
+          if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+          const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: { cwd?: string } };
+          if (method === "initialize") {
+            peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: true } } } }) + "\n");
+          } else if (method === "session/new" || method === "session/resume") {
+            seenCwds.push({ method, cwd: params.cwd ?? "" });
+            peer.onData(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "native-cwd" } }) + "\n");
+          }
+        }
+      })
+    }),
+    assertCurrent() {},
+    release: async () => {}
+  });
+  const adapter = new ExtensionAcpAdapter({
+    id: "engine", name: "Engine", generation: 1, approved: () => true,
+    open, catalogChanged() {}, sessionCatalogChanged() {}, emitBackground: async () => {}, readBlob: async () => new Uint8Array()
+  });
+  try {
+    const baseContext: AdapterContext = {
+      sessionId: "cwd-session", generation: 1, signal: new AbortController().signal,
+      target: { id: "project", backendId: "engine", displayName: "Project", workspaceRoot: "D:\\Work\\Project\\", managed: false, trusted: true },
+      emit: async () => {}, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
+      storeArtifact: async () => { throw new Error("Unexpected artifact"); }
+    };
+    const binding = await adapter.createSession({ target: baseContext.target, permissionMode: "ask", fastMode: false }, baseContext);
+    await adapter.closeSession(binding, baseContext);
+    const resumeContext: AdapterContext = {
+      ...baseContext,
+      binding,
+      target: { ...baseContext.target, workspaceRoot: "D:/Work/Project" }
+    };
+    await adapter.resumeSession(binding, resumeContext);
+    expect(seenCwds).toEqual([
+      { method: "session/new", cwd: "D:/Work/Project" },
+      { method: "session/resume", cwd: "D:/Work/Project" }
+    ]);
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+it("settles ACP stopReason=refusal as a CONTENT_POLICY failure and emits deduplicated automatic compaction boundaries", async () => {
+  let peer!: JsonRpcRecordChannelHandlers;
+  let running = false;
+  let promptId = 0;
+  const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
+  const transport = new StdioJsonRpcTransport({
+    channelFactory: () => ({
+      get running() { return running; },
+      async start(handlers) { peer = handlers; running = true; },
+      async close() { running = false; },
+      async write(bytes, admission) {
+        if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
+        const { id, method } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string };
+        if (method === "initialize") receive({ id, result: { protocolVersion: 1 } });
+        else if (method === "session/new") receive({ id, result: { sessionId: "native-acp" } });
+        else if (method === "session/prompt") promptId = id;
+      }
+    })
+  });
+  const emit = vi.fn<AdapterContext["emit"]>(async () => {});
+  const emitBackground = vi.fn<ExtensionAcpAdapterOptions["emitBackground"]>(async () => {});
+  const adapter = new ExtensionAcpAdapter({
+    id: "engine", name: "Engine", generation: 1, approved: () => true,
+    open: async () => ({ transport, assertCurrent() {}, release: async () => {} }),
+    catalogChanged() {}, sessionCatalogChanged() {}, emitBackground, readBlob: async () => new Uint8Array()
+  });
+  const context: AdapterContext = {
+    sessionId: "acp-session", generation: 1, signal: new AbortController().signal,
+    target: { id: "project", backendId: "engine", displayName: "Project", workspaceRoot: process.cwd(), managed: false, trusted: true },
+    emit, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
+    storeArtifact: async () => { throw new Error("Unexpected artifact"); }
+  };
+  try {
+    await adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
+
+    // 1. Mid-turn usage cliff-drop emits a single automatic compaction boundary and flushes prior text.
+    await adapter.send({ text: "Turn 1", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "usage_update", used: 486_723, size: 1_048_576 } } });
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Before compact" } } } });
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "usage_update", used: 45_177, size: 1_048_576 } } });
+    // Duplicate compaction signals for the same compaction must not emit a second boundary.
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "context_compacted" } } });
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "usage_update", used: 45_177, size: 1_048_576, _meta: { joko: { compacted: true } } } } });
+    receive({ id: promptId, result: { stopReason: "end_turn" } });
+
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    const compactions = emit.mock.calls.map(([event]) => event).filter(event => event.type === "compaction");
+    expect(compactions).toEqual([
+      expect.objectContaining({
+        type: "compaction",
+        state: "completed",
+        reason: "auto",
+        automatic: true,
+        tokensBefore: 486_723,
+        tokensAfter: 45_177
+      })
+    ]);
+
+    // 2. stopReason: "refusal" settles as CONTENT_POLICY failure rather than completed.
+    emit.mockClear();
+    await adapter.send({ text: "Refused turn", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+    receive({ method: "session/update", params: { sessionId: "native-acp", update: { sessionUpdate: "tool_call", toolCallId: "tool-1", title: "Run", status: "in_progress" } } });
+    receive({ id: promptId, result: { stopReason: "refusal" } });
+
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith({ type: "done", outcome: "failed" }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+      type: "tool_result",
+      callId: "tool-1",
+      aborted: true
+    }));
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+      type: "error",
+      terminal: true,
+      error: expect.objectContaining({
+        code: "CONTENT_POLICY",
+        retryable: false
+      })
+    }));
+    expect(emit).not.toHaveBeenCalledWith({ type: "done", outcome: "completed" });
+  } finally {
+    await adapter.dispose();
+  }
 });

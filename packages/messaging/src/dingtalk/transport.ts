@@ -202,8 +202,13 @@ export class DingTalkTransport {
     if (input.buttons.length > MAXIMUM_INTERACTION_BUTTONS) {
       throw invalidInput(`DingTalk interaction must contain at most ${MAXIMUM_INTERACTION_BUTTONS} choices.`);
     }
+    const target = this.#target(input.address);
     const prompt = formatInteractionPrompt(input.text, input.buttons);
-    return this.sendTextPart({ address: input.address, text: prompt, signal: input.signal });
+    if (prompt.length < 1 || prompt.length > DINGTALK_TEXT_LIMIT) {
+      throw invalidInput(`DingTalk text must contain 1-${DINGTALK_TEXT_LIMIT} UTF-16 code units.`);
+    }
+    const providerMessageId = await this.#api.sendText(target, prompt, input.signal, { plainText: true });
+    return { providerMessageId, address: input.address };
   }
 
   async clearInteractionCard(input: {

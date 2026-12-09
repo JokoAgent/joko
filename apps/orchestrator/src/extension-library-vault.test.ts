@@ -11,7 +11,8 @@ import {
   ExtensionLibraryError,
   type ExtensionLibraryLimits,
   ExtensionLibraryVault,
-  validateExtensionLibraryPath
+  validateExtensionLibraryPath,
+  withWin32TransientRetry
 } from "./extension-library-vault.js";
 
 const EXTENSION_ID = `extension_${"a".repeat(32)}`;
@@ -330,5 +331,54 @@ describe("ExtensionLibraryVault", () => {
     await mkdir(root);
     await expect(vault.write({ path: "replacement.txt", bytes: Buffer.from("no") })).rejects.toMatchObject({ code: "UNAVAILABLE" });
     await expect(lstat(join(root, "replacement.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retries bounded Win32 transient EPERM/EBUSY/EACCES locks and aborts if the source file changes during backoff", async () => {
+    const temporaryPath = await mkdtemp(join(tmpdir(), "joko-library-win32-retry-"));
+    cleanups.push(() => rm(temporaryPath, { recursive: true, force: true }));
+    const sourceFile = join(temporaryPath, "source.txt");
+    await writeFile(sourceFile, "stable");
+
+    let attempts = 0;
+    const codes = ["EPERM", "EBUSY", "EACCES"] as const;
+    const recovered = await withWin32TransientRetry(async () => {
+      attempts += 1;
+      if (attempts <= codes.length) {
+        throw Object.assign(new Error("transient lock"), { code: codes[attempts - 1] });
+      }
+      return "ok";
+    }, {
+      platform: "win32",
+      sourcePath: sourceFile,
+      anchorPaths: [temporaryPath],
+      delaysMs: [1, 1, 1, 1]
+    });
+    expect(recovered).toBe("ok");
+    expect(attempts).toBe(4);
+
+    let nonTransientAttempts = 0;
+    await expect(withWin32TransientRetry(async () => {
+      nonTransientAttempts += 1;
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    }, {
+      platform: "win32",
+      anchorPaths: [temporaryPath],
+      delaysMs: [1, 1]
+    })).rejects.toMatchObject({ code: "ENOENT" });
+    expect(nonTransientAttempts).toBe(1);
+
+    let replacedAttempts = 0;
+    await expect(withWin32TransientRetry(async () => {
+      replacedAttempts += 1;
+      const err = Object.assign(new Error("locked"), { code: "EBUSY" });
+      await writeFile(sourceFile, "tampered-during-backoff");
+      throw err;
+    }, {
+      platform: "win32",
+      sourcePath: sourceFile,
+      anchorPaths: [temporaryPath],
+      delaysMs: [1, 1]
+    })).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(replacedAttempts).toBe(1);
   });
 });

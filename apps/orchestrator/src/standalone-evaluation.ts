@@ -270,9 +270,60 @@ function summarize(input: unknown, manifest?: Manifest) {
   };
 }
 
+export type EvaluationBudgetStopReason = "cost-limit" | "cost-unknown" | "failure-limit";
+
+export interface EvaluationStopDecision {
+  readonly stop: boolean;
+  readonly reason: EvaluationBudgetStopReason | null;
+}
+
+export function shouldStop(manifestOrResults: unknown, resultsOrManifest: unknown): EvaluationStopDecision {
+  const [rawManifest, rawResults] = Array.isArray(manifestOrResults) && !Array.isArray(resultsOrManifest)
+    ? [resultsOrManifest, manifestOrResults]
+    : [manifestOrResults, resultsOrManifest];
+  const manifest = readManifest(rawManifest);
+  const { results, superseded, costs } = readTrials(rawResults, manifest);
+  if (results.length === 0) return { stop: false, reason: null };
+
+  let knownCostUsd = 0;
+  let costKnownCount = 0;
+  for (const [index, row] of results.entries()) {
+    const observed = costs[index];
+    if (row.costUsd != null && Number.isFinite(row.costUsd)) {
+      costKnownCount += 1;
+      knownCostUsd += row.costUsd;
+    } else if (observed) {
+      knownCostUsd += (observed.reportedUsd ?? 0) + (observed.estimatedUsd ?? 0);
+    }
+  }
+
+  if (manifest.budget?.maxCostUsd !== undefined && knownCostUsd >= manifest.budget.maxCostUsd) {
+    return { stop: true, reason: "cost-limit" };
+  }
+  if (manifest.budget?.maxCostUsd !== undefined && costKnownCount !== results.length) {
+    return { stop: true, reason: "cost-unknown" };
+  }
+
+  const failures = results.filter((row, index) =>
+    !superseded.has(index) && (row.resultClass === "FAILED_AGENT" || row.resultClass === "ERRORED_INFRA")
+  ).length;
+  if (manifest.budget?.stopAfterFailures !== undefined && failures >= manifest.budget.stopAfterFailures) {
+    return { stop: true, reason: "failure-limit" };
+  }
+
+  return { stop: false, reason: null };
+}
+
 export function evaluationReport(manifestInput: unknown, results: unknown) {
   const manifest = readManifest(manifestInput);
-  return { schemaVersion: 1, manifestDigest: manifest.manifestDigest, unsupported: manifest.unsupported, ...summarize(results, manifest) };
+  const stop = manifest.budget ? shouldStop(manifestInput, results) : undefined;
+  return {
+    schemaVersion: 1,
+    manifestDigest: manifest.manifestDigest,
+    unsupported: manifest.unsupported,
+    ...(stop ? { budget: { ...manifest.budget, ...stop } } : {}),
+    ...summarize(results, manifest)
+  };
 }
 
 export function pairedSummary(results: unknown) {

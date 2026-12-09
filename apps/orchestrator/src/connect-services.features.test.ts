@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import { Code } from "@connectrpc/connect";
+import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
 import { PiBackendAdapter } from "@joko/adapter-pi";
 import * as contract from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
@@ -217,7 +218,7 @@ describe("Connect typed feature boundaries", () => {
       const list = await preview(route);
       expect(list.models.map(model => model.modelId)).toEqual(["model-one"]);
       expect(list.models[0]).toMatchObject({ displayName: "Responses model", inputModalities: [contract.ModelInputModality.TEXT, contract.ModelInputModality.IMAGE] });
-      expect(upstream).toHaveBeenCalledWith(route.modelsEndpoint, expect.objectContaining({
+      expect(upstream).toHaveBeenCalledWith(`https://gateway.example.test/v1/models?client_version=${CODEX_APP_SERVER_VERSION}`, expect.objectContaining({
         headers: { authorization: "Bearer " + fakeKey }, redirect: "error"
       }));
       await expect(preview(route)).rejects.toMatchObject({ code: Code.FailedPrecondition });
@@ -6206,6 +6207,189 @@ describe("Connect typed feature boundaries", () => {
       sessionRuntimeFallbackEnabled: true,
       resetSessionRuntimeFallback: true
     }))).rejects.toMatchObject({ code: Code.InvalidArgument });
+  });
+
+  it("includes androidAutomationEnabled in setupComputerFacts and authenticated Codex/Claude Code native sign-ins in credentialHints.nativeProviders", async () => {
+    let androidEnabled = true;
+    const store = {
+      listBackends: () => [
+        {
+          revision: 1n,
+          updatedAt: 1,
+          descriptor: {
+            id: "pi",
+            adapterKind: "pi",
+            instanceGeneration: 1,
+            displayName: "Pi",
+            version: "1.0.0",
+            health: "healthy",
+            installationState: "installed",
+            authenticationState: "authenticated",
+            capabilities: new Map(),
+            providers: [],
+            models: [],
+            tools: []
+          }
+        },
+        {
+          revision: 1n,
+          updatedAt: 1,
+          descriptor: {
+            id: "codex",
+            adapterKind: "codex",
+            instanceGeneration: 1,
+            displayName: "Codex",
+            version: "1.0.0",
+            health: "healthy",
+            installationState: "installed",
+            authenticationState: "authenticated",
+            capabilities: new Map(),
+            providers: [
+              {
+                providerId: "openai",
+                displayName: "OpenAI",
+                api: "openai-responses",
+                accessKind: "subscription",
+                accessProduct: "ChatGPT",
+                authenticationState: "authenticated",
+                loginMethods: ["oauth_browser"],
+                supportsLogin: true,
+                supportsLogout: true,
+                supportsRefresh: true,
+                supportsModelRefresh: true
+              },
+              {
+                providerId: "custom-byok",
+                displayName: "Custom BYOK",
+                api: "openai-responses",
+                accessKind: "apiKey",
+                authenticationState: "authenticated",
+                loginMethods: [],
+                supportsLogin: false,
+                supportsLogout: false,
+                supportsRefresh: true,
+                supportsModelRefresh: true
+              }
+            ],
+            models: [],
+            tools: []
+          }
+        },
+        {
+          revision: 1n,
+          updatedAt: 1,
+          descriptor: {
+            id: "claude-code",
+            adapterKind: "claude-agent-sdk-stdio",
+            instanceGeneration: 1,
+            displayName: "Claude Code",
+            version: "1.0.0",
+            health: "healthy",
+            installationState: "installed",
+            authenticationState: "authenticated",
+            capabilities: new Map(),
+            providers: [
+              {
+                providerId: "anthropic",
+                displayName: "Anthropic",
+                api: "anthropic-messages",
+                accessKind: "subscription",
+                accessProduct: "Claude",
+                authenticationState: "authenticated",
+                loginMethods: ["oauth_browser"],
+                supportsLogin: true,
+                supportsLogout: true,
+                supportsRefresh: true,
+                supportsModelRefresh: true
+              }
+            ],
+            models: [],
+            tools: []
+          }
+        }
+      ],
+      listMessagingConnections: () => [],
+      getSetting: () => undefined
+    };
+    let nativeSignInsEnabled = false;
+    const application = stubApplication({
+      store,
+      runtimeGovernance: {
+        agentResourceSnapshot: () => ({ overrides: {} }),
+        collaborationSnapshot: () => ({ overrides: {} }),
+        gitSafetySnapshot: () => ({ overrides: {} })
+      },
+      androidAutomation: { enabled: () => androidEnabled },
+      devicePeers: { captureDesktopSetup: () => undefined, readDesktopSetup: async () => ({}) },
+      credentials: {
+        find: () => undefined,
+        redactText: (value: string) => value
+      },
+      providers: {
+        nativeAuthenticationBackendId: "pi",
+        hasUserProviderConfiguration: () => false,
+        hasConfiguredNativeApiKey: () => false,
+        portableNativeCredentials: () => [],
+        list: (backendId?: string) => backendId === "codex"
+          ? [{ provider: { id: "custom-byok", models: [] }, ownerManaged: true, kind: "api_key" }]
+          : []
+      }
+    });
+    // First verify androidAutomationEnabled alone marks hasSetupItems: true when native sign-ins are signed_out.
+    const origListBackends = store.listBackends;
+    store.listBackends = () => origListBackends().map((record) => nativeSignInsEnabled
+      ? record
+      : {
+          ...record,
+          descriptor: {
+            ...record.descriptor,
+            authenticationState: "signed_out",
+            providers: record.descriptor.providers.map((p) => ({ ...p, authenticationState: "signed_out" }))
+          }
+        });
+
+    let getSetupSettingsOverrides: unknown;
+    registerConnectServices({
+      service(descriptor: unknown, implementation: Record<string, unknown>) {
+        if (descriptor === contract.SettingsService) getSetupSettingsOverrides = implementation.getSetupSettingsOverrides;
+      }
+    } as any, application);
+
+    const androidOnly = await invoke<contract.GetSetupSettingsOverridesResponse>(
+      getSetupSettingsOverrides,
+      { inspectComputer: true }
+    );
+    expect(androidOnly.overrides?.androidAutomationEnabled).toBe(true);
+    expect(androidOnly.hasSetupItems).toBe(true);
+    expect(androidOnly.overrides?.credentialHints?.nativeProviders).toEqual([]);
+
+    androidEnabled = false;
+    const neither = await invoke<contract.GetSetupSettingsOverridesResponse>(
+      getSetupSettingsOverrides,
+      { inspectComputer: true }
+    );
+    expect(neither.hasSetupItems).toBe(false);
+
+    nativeSignInsEnabled = true;
+    const withNativeSignIns = await invoke<contract.GetSetupSettingsOverridesResponse>(
+      getSetupSettingsOverrides,
+      { inspectComputer: true }
+    );
+    expect(withNativeSignIns.hasSetupItems).toBe(true);
+    expect(withNativeSignIns.overrides?.credentialHints?.nativeProviders).toEqual([
+      expect.objectContaining({
+        backendId: "claude-code",
+        providerId: "anthropic",
+        displayName: "Anthropic",
+        kind: contract.ProviderKind.SUBSCRIPTION
+      }),
+      expect.objectContaining({
+        backendId: "codex",
+        providerId: "openai",
+        displayName: "OpenAI",
+        kind: contract.ProviderKind.SUBSCRIPTION
+      })
+    ]);
   });
 });
 

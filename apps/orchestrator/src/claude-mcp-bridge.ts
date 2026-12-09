@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { operationBodyHash } from "@joko/store";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CreateTaskResultSchema } from "@modelcontextprotocol/sdk/types.js";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import type { McpRouter } from "./mcp-router.js";
 import { createMcpModelProxy } from "./mcp-apps/server-proxy.js";
 import { PARTNER_IMPORT_COMMAND_SERVER, PARTNER_IMPORT_COMMAND_TOOL } from "./partner-import-command-tools.js";
@@ -71,7 +71,7 @@ export function createClaudeMcpBridge(options: {
         })),
         models: snapshot.modelServerIds.map(serverId => ({ serverId, connect: async (transport, callNative) => {
           assertCurrent();
-          const tools = snapshot.mcpBridge.tools.filter(tool => tool.serverId === serverId), validator = new AjvJsonSchemaValidator();
+          const tools = snapshot.mcpBridge.tools.filter(tool => tool.serverId === serverId), validator = getSharedMcpJsonSchemaValidator();
           const validators = new Map(tools.map(tool => [tool.name, {
             input: validator.getValidator(tool.inputSchema as Parameters<typeof validator.getValidator>[0]),
             output: tool.outputSchema === undefined ? undefined : validator.getValidator(tool.outputSchema as Parameters<typeof validator.getValidator>[0]),

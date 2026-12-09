@@ -9,6 +9,7 @@ import { operationBodyHash, type ConnectionRecord, type OperationalStore } from 
 
 import type { PiLearnedSkillPreview, PiMarketSkillDiffChange, PiResourceManager } from "./resource-manager.js";
 import type { ArtifactStore } from "./artifact-store.js";
+import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import type { SessionHost } from "./session-host.js";
 import {
   SkillMutationCoordinator,
@@ -145,8 +146,9 @@ export class SkillLearningManager {
   readonly #root: string;
   readonly #now: () => number;
   readonly #onResourceCommitted?: SkillLearningManagerOptions["onResourceCommitted"];
-  readonly #pipelines = new Map<string, { readonly result: Promise<SkillLearningRun>; readonly cancel: (run: SkillLearningRun) => void }>();
+  readonly #pipelines = new Map<string, { readonly result: Promise<SkillLearningRun>; readonly work: Promise<SkillLearningRun>; readonly cancel: (run: SkillLearningRun) => void }>();
   #tail: Promise<void> = Promise.resolve();
+  #disposed = false;
 
   constructor(options: SkillLearningManagerOptions) {
     if (!isAbsolute(options.rootDirectory) || resolve(options.rootDirectory) !== options.rootDirectory) {
@@ -164,6 +166,7 @@ export class SkillLearningManager {
   }
 
   async initialize(): Promise<void> {
+    this.#assertActive();
     await mkdir(this.#root, { recursive: true, mode: 0o700 });
     const retained = new Set<string>();
     for (const run of this.#storedRuns()) {
@@ -200,9 +203,36 @@ export class SkillLearningManager {
     }
   }
 
+  async dispose(): Promise<void> {
+    if (this.#disposed) {
+      await this.#tail.catch(() => undefined);
+      return;
+    }
+    this.#disposed = true;
+    const inFlight = [...this.#pipelines.entries()];
+    for (const [runId, entry] of inFlight) {
+      const stored = this.#read(runId);
+      if (stored !== undefined) {
+        if (stored.distillationSessionId !== undefined && stored.modelRunId !== undefined) {
+          await this.#sessions.abort(stored.distillationSessionId, stored.modelRunId).catch(() => undefined);
+        }
+        const snapshot = await this.#public(stored).catch(() => undefined);
+        if (snapshot !== undefined) entry.cancel(snapshot);
+      }
+    }
+    await Promise.allSettled(inFlight.map(([, entry]) => entry.work));
+    await this.#tail.catch(() => undefined);
+  }
+
+  #assertActive(): void {
+    if (this.#disposed) throw new Error("Skill learning manager is disposed.");
+  }
+
   async start(input: StartSkillLearningInput): Promise<SkillLearningRun> {
+    this.#assertActive();
     let pipeline: Promise<SkillLearningRun> | undefined;
     const admitted = await this.#serialize(async () => {
+      this.#assertActive();
       const requestId = boundedRequestId(input.requestId);
       const target = this.#store.getTarget(input.targetId);
       const sourceKind: SkillLearningSourceKind = input.marketIdentity !== undefined ? "market"
@@ -264,7 +294,7 @@ export class SkillLearningManager {
       let cancel!: (run: SkillLearningRun) => void;
       const cancelled = new Promise<SkillLearningRun>(resolve => { cancel = resolve; });
       pipeline = Promise.race([work, cancelled]);
-      this.#pipelines.set(id, { result: pipeline, cancel });
+      this.#pipelines.set(id, { result: pipeline, work, cancel });
       void work.then(() => this.#pipelines.delete(id), () => this.#pipelines.delete(id));
       return this.#public(created);
     });
@@ -283,6 +313,7 @@ export class SkillLearningManager {
       const routeDigest = inherited === undefined ? undefined : operationBodyHash(inherited);
       const routeGeneration = inherited === undefined ? undefined : this.#store.getBackend(target.descriptor.backendId).descriptor.instanceGeneration;
       const assertSource = () => {
+        this.#assertActive();
         if (this.#require(id).state !== "collecting") throw new Error("The Skill learning collection is no longer active.");
         this.#store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
         if (this.#store.getTarget(input.targetId).revision !== target.revision) throw new Error("The Skill learning Target changed.");
@@ -332,17 +363,57 @@ export class SkillLearningManager {
     } catch (error) {
       return this.#serialize(async () => {
         const current = this.#require(id);
-        const session = distillationSessionId === undefined ? {} : { distillationSessionId };
         if (current.state !== "collecting" && current.state !== "distilling") {
-          // Keep a completed creation receipt without reviving a cancelled run.
-          return this.#public(distillationSessionId === undefined ? current : this.#save(current, session));
+          if (distillationSessionId !== undefined && current.distillationSessionId === undefined) {
+            const cleaned = await this.#cleanupUnusedDistillationSession(id, distillationSessionId);
+            if (!cleaned) {
+              return this.#public(this.#save(current, { distillationSessionId }));
+            }
+          }
+          return this.#public(current);
         }
+        if (this.#disposed) {
+          if (distillationSessionId !== undefined && current.modelRunId === undefined) {
+            await this.#cleanupUnusedDistillationSession(id, distillationSessionId);
+          } else if (current.distillationSessionId !== undefined && current.modelRunId !== undefined) {
+            await this.#sessions.abort(current.distillationSessionId, current.modelRunId).catch(() => undefined);
+          }
+          return this.#public(current);
+        }
+        const session = distillationSessionId === undefined ? {} : { distillationSessionId };
         return this.#public(this.#save(current, { ...session,
           state: "failed",
           error: error instanceof SkillLearningEvidenceError ? error.message
             : "Learning could not start. Check the Target and Backend, then start a new run."
         }));
       });
+    }
+  }
+
+  async #cleanupUnusedDistillationSession(runId: string, sessionId: string): Promise<boolean> {
+    try {
+      const existing = this.#store.findSession(sessionId);
+      if (existing === undefined || existing.descriptor.deletedAt !== undefined) return true;
+      if (this.#store.listRuns({ sessionId, limit: 1 }).length > 0) return false;
+      if (this.#store.listEvents({ sessionId, limit: 20 }).some((event) => event.payload.type === "message_complete")) return false;
+      const operationId = `${runId}_cancel_session`;
+      const cleanup = this.#store.findSessionLifecycleCleanup(operationId)
+        ?? this.#store.prepareSessionLifecycleCleanup({
+          operationId,
+          sessionId,
+          disposition: "delete",
+          at: this.#now()
+        });
+      await advanceSessionLifecycleCleanup({
+        store: this.#store,
+        sessionHost: this.#sessions,
+        now: this.#now
+      }, cleanup);
+      this.#store.finalizeSessionLifecycleCleanup({ operationId, at: this.#now() });
+      return true;
+    } catch {
+      await this.#sessions.closeIfActive?.(sessionId).catch(() => undefined);
+      return false;
     }
   }
 
@@ -360,7 +431,9 @@ export class SkillLearningManager {
   }
 
   async apply(input: ApplySkillLearningInput): Promise<SkillLearningRun> {
+    this.#assertActive();
     return this.#serialize(async () => {
+      this.#assertActive();
       const body = {
         runId: input.runId,
         expectedRunRevision: input.expectedRunRevision.toString(10),
@@ -460,7 +533,9 @@ export class SkillLearningManager {
   }
 
   async discard(connection: ConnectionRecord, operationId: string, runId: string, expectedRevision: bigint): Promise<SkillLearningRun> {
+    this.#assertActive();
     return this.#serialize(async () => {
+      this.#assertActive();
       const current = this.#require(runId);
       const execution = await this.#sessions.mutate({
         operationId,
@@ -479,7 +554,9 @@ export class SkillLearningManager {
   }
 
   async cancel(connection: ConnectionRecord, operationId: string, runId: string, expectedRevision: bigint): Promise<SkillLearningRun> {
+    this.#assertActive();
     return this.#serialize(async () => {
+      this.#assertActive();
       const execution = await this.#sessions.mutate({
         operationId,
         connection,

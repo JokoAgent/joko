@@ -19,7 +19,14 @@ it("commits configuration, removed-task release and recoverable reshare intent i
     let groups = new ProviderGroupStore(db, "owner"); const first = groups.update(key, config([member("a"), member("b")]), 0n);
     groups.commitBinding("task", { group: key, groupRevision: "1", memberKey: "a", backendId: "a", providerId: "provider", modelId: "model" }, first.revision);
     expect(() => groups.update(key, config([member("b")]), 0n)).toThrow("revision");
-    const removed = groups.update(key, config([member("b")]), 1n); expect(groups.bindingRecord("task")).toEqual({ format: 1, sessionId: "task", released: true });
+    const removed = groups.update(key, config([member("b")]), 1n);
+    expect(groups.bindingRecord("task")).toEqual({
+      format: 1,
+      sessionId: "task",
+      binding: { group: key, groupRevision: "1", memberKey: "a", backendId: "a", providerId: "provider", modelId: "model" },
+      released: false,
+      memberRemoved: true
+    });
     const oldIntent = removed.cleanup[0]!; expect(oldIntent.removedMembers).toEqual([member("a")]);
     db.close(); db = new OperationalStore(path); groups = new ProviderGroupStore(db, "owner");
     expect(groups.binding("task")).toBeUndefined(); expect(groups.pendingCleanup()).toHaveLength(1);

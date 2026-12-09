@@ -471,6 +471,46 @@ describe("CollaborationToolBridgeProvider", () => {
     expect(fixture.store.listCollaborationWorkers()).toHaveLength(2);
     expect(fixture.store.listSessions({ includeArchived: true, includeDeleted: true })).toHaveLength(3);
   });
+
+  it("reports queue_position, queued_count and empty vs populated other_queued_messages on send_to_worker", async () => {
+    const { store, provider, leadSessionId } = await createFixture();
+    const lead = (seed: string) => context(store, leadSessionId, seed);
+    await nestedCall(provider, lead("a"), "start_goal", { title: "Backlog receipts", objective: "Distinguish zero backlog from missing snapshot." });
+    const { worker } = await nestedCall(provider, lead("b"), "create_worker", { label: "Coder", role: "implement" }) as { worker: PublicWorker };
+    const sessionId = worker.session_id!;
+    store.setQueuePaused({ sessionId, paused: true, traceId: "pause-for-backlog-test" });
+
+    const first = await nestedCall(provider, lead("c"), "send_to_worker", {
+      worker_id: worker.id,
+      message: "First order\nwith extra details"
+    }) as Record<string, unknown>;
+    expect(first).toMatchObject({
+      worker_id: worker.id,
+      worker_session_id: sessionId,
+      queue_position: 0,
+      queued_count: 1,
+      other_queued_messages: []
+    });
+
+    const second = await nestedCall(provider, lead("d"), "send_to_worker", {
+      worker_id: worker.id,
+      message: "Follow-up order"
+    }) as Record<string, unknown>;
+    expect(second).toMatchObject({
+      worker_id: worker.id,
+      worker_session_id: sessionId,
+      queue_position: 1,
+      queued_count: 2,
+      other_queued_messages: [
+        {
+          queued_message_id: first["queued_message_id"],
+          position: 0,
+          starts: "First order with extra details",
+          consuming: false
+        }
+      ]
+    });
+  });
 });
 
 async function createFixture(settings: CollaborationSettings = DEFAULT_COLLABORATION_SETTINGS, assertWorkerAdmission?: (leadId: string) => void) {

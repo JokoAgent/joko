@@ -7,7 +7,8 @@ import {
   deriveProviderModelsUrl,
   fetchProviderModelCatalog,
   fetchProviderModels,
-  parseProviderModels
+  parseProviderModels,
+  shouldAppendCodexClientVersion
 } from "./provider-model-discovery.js";
 
 describe("Provider model discovery", () => {
@@ -467,5 +468,109 @@ describe("Provider model discovery", () => {
       baseUrl: "http://127.0.0.1:11434/v1"
     }, vi.fn(async () => new Response(body)) as typeof fetch)).resolves.toEqual([{ id: "model", name: MULTILINGUAL_FIXTURES.modelName, metadata: { name: MULTILINGUAL_FIXTURES.modelName } }]);
     expect(body.locked).toBe(false);
+  });
+
+  it("rewrites Google Gemini OpenAI compatibility endpoints to native /models with x-goog-api-key", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      expect(String(input)).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("x-goog-api-key")).toBe("gemini-secret");
+      expect(headers.get("xi-api-key")).toBeNull();
+      expect(headers.get("authorization")).toBeNull();
+      return Response.json({
+        models: [
+          {
+            name: "models/gemini-2.5-pro",
+            displayName: "Gemini 2.5 Pro",
+            inputTokenLimit: 1_048_576,
+            outputTokenLimit: 65_536,
+            supportedGenerationMethods: ["generateContent", "countTokens"]
+          },
+          {
+            name: "models/text-embedding-004",
+            displayName: "Text Embedding 004",
+            supportedGenerationMethods: ["embedContent"]
+          }
+        ]
+      });
+    });
+
+    for (const modelsEndpoint of [undefined, "https://generativelanguage.googleapis.com/v1beta/openai/models"]) {
+      const catalog = await fetchProviderModelCatalog({
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+        modelsEndpoint,
+        api: "openai-completions",
+        apiKey: "gemini-secret",
+        headers: { "X-Goog-Api-Key": "stale", "XI-Api-Key": "stale-xi", "X-Custom": "kept" }
+      }, fetchMock);
+      expect(catalog.complete).toBe(true);
+      expect(catalog.models).toEqual([{
+        id: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        contextWindow: 1_048_576,
+        metadata: { name: "Gemini 2.5 Pro", maxOutputTokens: 65_536 }
+      }]);
+    }
+  });
+
+  it("allows empty { data: [] } catalogs on Ollama, Hinoki, and Magpie gateways, and parses Magpie pricing", async () => {
+    const emptyFetch = vi.fn<typeof fetch>(async () => Response.json({ data: [] }));
+    await expect(fetchProviderModels({ baseUrl: "https://ollama.com/v1", apiKey: "k" }, emptyFetch)).resolves.toEqual([]);
+    await expect(fetchProviderModels({ baseUrl: "https://inference.hinoki.security/v1", apiKey: "k" }, emptyFetch)).resolves.toEqual([]);
+
+    const magpieEmptyFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === "https://magpie.example.test/api/hello") return Response.json({ name: "magpie" });
+      return Response.json({ data: [] });
+    });
+    await expect(fetchProviderModels({ baseUrl: "https://magpie.example.test/v1", apiKey: "k" }, magpieEmptyFetch)).resolves.toEqual([]);
+
+    const nonMagpieEmptyFetch = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === "https://other.example.test/api/hello") return new Response("not found", { status: 404 });
+      return Response.json({ data: [] });
+    });
+    await expect(fetchProviderModels({ baseUrl: "https://other.example.test/v1", apiKey: "k" }, nonMagpieEmptyFetch))
+      .rejects.toMatchObject({ code: "invalid_response" });
+
+    const magpieModels = parseProviderModels({
+      data: [{
+        id: "claude-sonnet-4-6",
+        display_name: "Claude Sonnet 4.6",
+        owned_by: "anthropic",
+        magpie_label: "Claude Sonnet 4.6 · Anthropic",
+        pricing: { prompt: "0.000003", completion: "0.000015", input_cache_read: "0.0000003", input_cache_write: "0.00000375" }
+      }]
+    }, "https://magpie.example.test/v1/models");
+    expect(magpieModels[0]?.tokenQuote).toEqual({
+      baseUrl: "https://magpie.example.test/v1/",
+      prices: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 }
+    });
+  });
+
+  it("classifies ID-only non-chat /v1/models entries and scopes Codex client_version helpers", () => {
+    const nonChatIds = [
+      "text-embedding-3-large", "openai/text-embedding-ada-002",
+      "dall-e-3", "gpt-image-1", "imagen-3.0-generate-002",
+      "sora-2", "veo-3.0-generate-preview",
+      "whisper-1", "gpt-4o-transcribe", "qwen-asr-turbo",
+      "omni-moderation-latest",
+      "babbage-002", "davinci-002", "gpt-3.5-turbo-instruct",
+      "gpt-5-search-api",
+      "cohere-rerank-v3.5"
+    ];
+    const payload = { data: [...nonChatIds.map(id => ({ id })), { id: "gpt-5.4" }] };
+    expect(parseProviderModels(payload, "https://api.openai.com/v1/models", false).map(m => m.id)).toEqual(["gpt-5.4"]);
+    const withNonChat = parseProviderModels(payload, "https://api.openai.com/v1/models", true);
+    for (const id of nonChatIds) {
+      const mode = withNonChat.find(m => m.id === id)?.metadata?.mode;
+      expect(mode, id).toBeDefined();
+      expect(["chat", "responses"]).not.toContain(mode);
+    }
+
+    expect(shouldAppendCodexClientVersion("https://relay.example.test/v1", "openai-responses")).toBe(true);
+    expect(shouldAppendCodexClientVersion("http://127.0.0.1:8080/v1", "openai-responses")).toBe(false);
+    expect(shouldAppendCodexClientVersion("https://openrouter.ai/api/v1", "openai-responses")).toBe(false);
+    expect(shouldAppendCodexClientVersion("https://api.elevenlabs.io/v1", "openai-responses")).toBe(false);
+    expect(shouldAppendCodexClientVersion("https://generativelanguage.googleapis.com/v1beta/openai", "openai-responses")).toBe(false);
+    expect(shouldAppendCodexClientVersion("https://relay.example.test/v1", "openai-completions")).toBe(false);
   });
 });

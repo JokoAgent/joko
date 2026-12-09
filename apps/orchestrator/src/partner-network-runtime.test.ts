@@ -435,4 +435,37 @@ describe("Built-in conversation authority and execution", () => {
     expect(body["tools"]).toBeUndefined(); expect(JSON.stringify(body)).toContain("data:image/png;base64,"); expect(JSON.stringify(body)).not.toContain("PRIVATE_OWNER_IDENTITY");
     expect(f.laneStore.lanes()).toEqual([]); expect(f.adapter.infer).not.toHaveBeenCalled(); expect(f.host.storage.messages(f.room.id).some(message => message.text === "Managed public answer")).toBe(true);
   });
+  it("skips background refresh polling for rooms cached as archived, dissolved, or denied", async () => {
+    const f = await fixture();
+    const snapshotSpy = vi.spyOn(f.foreign, "snapshot");
+    await f.foreign.refresh(authority());
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+
+    for (const inactiveStatus of ["archived", "dissolved", "denied"] as const) {
+      snapshotSpy.mockClear();
+      const membershipsPath = join(f.foreignOptions.directory, "memberships.json");
+      const disk = JSON.parse(await readFile(membershipsPath, "utf8")) as {
+        format: 1;
+        serverId: string;
+        joined: Array<{ room: string; [key: string]: unknown }>;
+      };
+      const parsedRoom = JSON.parse(disk.joined[0]!.room) as Record<string, unknown>;
+      if (inactiveStatus === "denied") {
+        parsedRoom["availability"] = "denied";
+        parsedRoom["state"] = "active";
+      } else {
+        parsedRoom["state"] = inactiveStatus;
+        parsedRoom["availability"] = "available";
+      }
+      disk.joined[0]!.room = JSON.stringify(parsedRoom);
+      await writeFile(membershipsPath, JSON.stringify(disk), "utf8");
+
+      const reloaded = new PartnerNetworkHome(f.foreignOptions);
+      await reloaded.initialize();
+      cleanups.push(() => reloaded.close());
+      const spy = vi.spyOn(reloaded, "snapshot");
+      await reloaded.refresh(authority());
+      expect(spy).not.toHaveBeenCalled();
+    }
+  });
 });

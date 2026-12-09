@@ -68,6 +68,7 @@ import {
   type IMessageBatch, type IMessageConfiguration, type IMessageEcho, type IMessageTransportOptions
 } from "@joko/messaging/imessage";
 import { JokoError, redactSecrets, type BlobRef, type InteractionQuestionField, type MessageBlock, type PromptInput, type PublicError, type TurnExecutionOverrides } from "@joko/core";
+import { richAnswerText, splitRichAnswer } from "@joko/contracts";
 import {
   messagingConversationContextAad,
   operationBodyHash,
@@ -5115,11 +5116,12 @@ export class MessagingManager {
       if (page.length < 1_000) break;
       beforeCursor = page.at(-1)!.globalCursor;
     }
-    const text = (finalBlocks ?? [])
+    const rawText = (finalBlocks ?? [])
       .filter((block): block is Extract<MessageBlock, { readonly kind: "text" }> => block.kind === "text")
       .map((block) => block.text.trim())
       .filter(Boolean)
       .join("\n\n");
+    const text = projectOutboundRichAnswerText(rawText);
     const seen = new Set<string>();
     const attachments: MessagingOutboundFile[] = [];
     for (const block of [...(finalBlocks ?? []), ...generatedImages.reverse()]) {
@@ -5880,8 +5882,29 @@ function enqueueReaction(
   });
 }
 
+function projectOutboundRichAnswerText(source: string): string {
+  const parts = splitRichAnswer(source);
+  if (!parts.some((part) => part.kind === "rich")) return source;
+  return parts
+    .map((part) => {
+      if (part.kind === "markdown") {
+        return part.source.replace(/^(?:[ \t]*\r?\n)+|(?:[ \t]*\r?\n)+$/gu, "");
+      }
+      let fenceLength = 3;
+      for (const run of part.source.matchAll(/~+/gu)) {
+        if (run[0].length >= fenceLength) fenceLength = run[0].length + 1;
+      }
+      const fence = "~".repeat(fenceLength);
+      const body = part.source.replace(/\r?\n$/u, "");
+      return richAnswerText(`${fence}joko-ui\n${body}\n${fence}`).trim();
+    })
+    .filter((segment) => segment.trim() !== "")
+    .join("\n\n");
+}
+
 function safeMessagingProgressText(body: string): string {
-  return redactSecrets(body).replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, "$1");
+  const projected = projectOutboundRichAnswerText(body);
+  return redactSecrets(projected).replace(/!?\[([^\]\r\n]*)\]\((?:file:|artifact:|blob:|joko-[\w-]+:)[^\r\n)]*\)/giu, "$1");
 }
 
 function addressFor(

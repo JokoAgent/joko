@@ -105,7 +105,7 @@ export class ProviderGroupRemoteRouter implements ProviderGroupRemoteRouterPort 
     if (decision.action !== "switch" || !decision.cool) return;
     try {
       const owner = this.capture(group); void owner.client.coolProviderGroupMember({ key: { backendId: owner.nativeBackendId, providerId: group.providerId }, memberKey: member.key,
-        modelId, cause: decision.cause, modelScoped: signals.modelScoped === true, ...(signals.usageResetAt === undefined ? {} : { resetAt: signals.usageResetAt }) }, { signal: AbortSignal.timeout(5000) }).catch(() => {});
+        modelId, cause: decision.cause, modelScoped: signals.modelScoped ?? (decision.cause === "overload"), ...(signals.usageResetAt === undefined ? {} : { resetAt: signals.usageResetAt }) }, { signal: AbortSignal.timeout(5000) }).catch(() => {});
     } catch { /* A reporting failure must not replay the original native turn. */ }
   }
   #observe(key: ProviderGroupKey, owner: CapturedOwner, wire: contract.ProviderGroupSnapshot | undefined): ProviderGroupSnapshot {

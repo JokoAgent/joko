@@ -78,3 +78,12 @@ it("uses the last admitted computer for drain and compares only reported headroo
   expect(selectProviderGroupMember([member("first"), member("second")], "most_headroom", { now })).toBe("first");
   expect(selectProviderGroupMember(candidates, "lowest_cost", { now })).toBe("first");
 });
+
+it("rotates tied idle members in least_busy using lastPicked while still preferring strictly lower running counts", () => {
+  const idle = [member("a"), member("b"), member("c")];
+  expect(selectProviderGroupMember(idle, "least_busy", { now })).toBe("a");
+  expect(selectProviderGroupMember(idle, "least_busy", { now, lastPicked: "a" })).toBe("b");
+  expect(selectProviderGroupMember(idle, "least_busy", { now, lastPicked: "b" })).toBe("c");
+  expect(selectProviderGroupMember(idle, "least_busy", { now, lastPicked: "c" })).toBe("a");
+  expect(selectProviderGroupMember([member("a", { running: 1 }), member("b", { running: 0 }), member("c", { running: 1 })], "least_busy", { now, lastPicked: "b" })).toBe("b");
+});

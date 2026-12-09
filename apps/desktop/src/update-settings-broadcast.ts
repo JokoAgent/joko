@@ -1,11 +1,12 @@
 import type { DesktopUpdateAutoRelaunchSettings, DesktopUpdateChannelSettings } from "./channels.js";
+import { getLiveWebContents } from "./live-web-contents.js";
 
 export interface DesktopUpdateSettingsObserver {
   readonly isDestroyed: () => boolean;
   readonly webContents: {
     readonly isDestroyed: () => boolean;
     readonly send: (channel: string, settings: DesktopUpdateAutoRelaunchSettings | DesktopUpdateChannelSettings) => void;
-  };
+  } | null | undefined;
 }
 
 export function broadcastDesktopUpdateSettings(
@@ -15,9 +16,8 @@ export function broadcastDesktopUpdateSettings(
 ): void {
   for (const observer of observers) {
     try {
-      if (observer.isDestroyed()) continue;
-      const contents = observer.webContents;
-      if (!contents.isDestroyed()) contents.send(channel, settings);
+      const contents = getLiveWebContents(observer);
+      if (contents !== null) contents.send(channel, settings);
     } catch {
       // A retired observer cannot reverse a committed device setting.
     }

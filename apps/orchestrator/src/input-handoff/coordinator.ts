@@ -16,6 +16,7 @@ export interface InputHandoffOwner {
 export interface InputHandoffNativePort {
   createDriver(assertCurrent: () => void): { readonly driver: HandoffDriver; readonly hostPid: number } | null;
   retireLiveView?(requestId: string, controllerDeviceId?: string): void;
+  clearTransientPaste?(requestId?: string): void | Promise<void>;
 }
 export interface InputHandoffCoordinatorOptions {
   readonly credentials: Pick<CredentialManager, "createUploadTicket" | "consumeServiceInput" | "retireServiceInput">;
@@ -62,8 +63,13 @@ export class InputHandoffCoordinator {
         options.publish?.(value.sessionId, value.request);
       },
       notifyOwner: options.notifyOwner,
+      onEnded: async (_sessionId, requestId) => {
+        this.#releaseLiveOwners(requestId, this.#requests.get(requestId));
+        await options.native.clearTransientPaste?.(requestId);
+      },
       onClosed: (_sessionId, requestId) => { this.#releaseLiveOwners(requestId, this.#requests.get(requestId)); this.#requests.delete(requestId); this.#retireRequestTickets(requestId); },
       continueAgent: async (_sessionId, requestId, metadata) => {
+        await options.native.clearTransientPaste?.(requestId);
         const entry = this.#requests.get(requestId); if (!entry) return;
         this.#assert(entry.scope); await options.continueAgent(entry.scope, requestId, metadata); this.#assert(entry.scope);
       }
@@ -192,13 +198,15 @@ export class InputHandoffCoordinator {
   }
   cleanupSession(sessionId: string): void {
     this.#service.cleanupForSession(sessionId); this.#askpass.removeSession(sessionId); this.#sessions.delete(sessionId); this.#shellScopes.delete(sessionId);
-    for (const [id, entry] of this.#requests) if (entry.scope.sessionId === sessionId) { this.#releaseLiveOwners(id, entry); this.#retireRequestTickets(id); this.#requests.delete(id); }
+    for (const [id, entry] of this.#requests) if (entry.scope.sessionId === sessionId) { this.#releaseLiveOwners(id, entry); void this.options.native.clearTransientPaste?.(id); this.#retireRequestTickets(id); this.#requests.delete(id); }
   }
   async close(): Promise<void> {
     if (this.#closed) return; this.#closed = true; clearInterval(this.#sweep); this.#service.cleanupAll();
     for (const [id, ticket] of this.#tickets) this.#retireTicket(id, ticket);
     for (const [id, entry] of this.#requests) this.#releaseLiveOwners(id, entry);
-    this.#requests.clear(); this.#sessions.clear(); this.#shellScopes.clear(); await this.#askpass.close();
+    this.#requests.clear(); this.#sessions.clear(); this.#shellScopes.clear();
+    await Promise.resolve(this.options.native.clearTransientPaste?.()).catch(() => undefined);
+    await this.#askpass.close();
   }
   #startTerminal(request: TerminalPromptRequest) {
     const scope = this.#shellScopes.get(request.sessionId); if (!scope) return { ok: false as const };

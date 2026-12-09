@@ -94,16 +94,18 @@ describe("SessionHost Phase 2 local execution-directory relocation", () => {
       expect(host.canRelocateSessionTarget("s-1", "t-untrusted")).toBe(false);
       expect(host.canRelocateSessionTarget("s-1", "t-alpha")).toBe(false);
 
+      store.setSetting("session", "s-1", "runtime.tool_policy.snapshot", { format: 1, targetId: "t-alpha", policies: {} }, 1);
       const staged = await host.prepareRelocateSessionTarget({
         sessionId: "s-1",
         destinationTargetId: "t-beta",
-        operationId: "op-relocate-1"
+        operationId: "op/relocate:1"
       });
       expect(closeTerminals).toHaveBeenCalledWith("s-1");
       expect(adapter.importedTargets).toEqual([betaRoot]);
+      expect(staged.binding.nativeSessionId).toMatch(/^relocate-[0-9a-f]{24}$/u);
       expect(staged.binding).toEqual({
-        opaqueRef: "relocated:t-beta:op-relocate-1",
-        nativeSessionId: "op-relocate-1",
+        opaqueRef: `relocated:t-beta:${staged.binding.nativeSessionId}`,
+        nativeSessionId: staged.binding.nativeSessionId,
         generation: 2
       });
 
@@ -120,9 +122,11 @@ describe("SessionHost Phase 2 local execution-directory relocation", () => {
       expect(committed.descriptor.targetId).toBe("t-beta");
       expect(committed.descriptor.projectId).toBe("t-beta");
       expect(committed.descriptor.binding.generation).toBe(2);
+      expect(store.findSetting("session", "s-1", "runtime.tool_policy.snapshot")).toBeUndefined();
+      expect(store.findSetting("session", "s-1", "session_relocated_target_ids")?.value).toEqual(["t-alpha"]);
       expect(adapter.deletedUnboundRefs).toEqual([initialRef]);
       expect(adapter.deletedRefs).toEqual([]);
-      expect(adapter.storedPayloads.has("relocated:t-beta:op-relocate-1")).toBe(true);
+      expect(adapter.storedPayloads.has(`relocated:t-beta:${staged.binding.nativeSessionId}`)).toBe(true);
 
       // Runtime capability gating via supportsPortableNativeSession
       adapter.portableSupported = false;

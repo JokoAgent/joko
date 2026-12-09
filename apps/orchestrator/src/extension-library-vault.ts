@@ -10,6 +10,7 @@ import {
   rename,
   rm,
   rmdir,
+  stat,
   statfs,
   unlink,
   type FileHandle
@@ -167,6 +168,7 @@ export interface ExtensionLibraryVaultOptions {
   readonly beforeFilesystemMutation?: (
     operation: "write" | "staged_write" | "mkdir" | "delete" | "rename" | "sqlite"
   ) => void | Promise<void>;
+  readonly transientRetryDelaysMs?: readonly number[];
 }
 
 /**
@@ -181,6 +183,7 @@ export class ExtensionLibraryVault {
   readonly #limits: ExtensionLibraryLimits;
   readonly #sourceTagKey = randomBytes(32);
   readonly #beforeFilesystemMutation: NonNullable<ExtensionLibraryVaultOptions["beforeFilesystemMutation"]>;
+  readonly #transientRetryDelaysMs: readonly number[];
   #metadata?: StoredLibraryMetadata;
   #rootIdentity?: ExtensionLibraryRootStat;
   readonly #usage: { current: ExtensionLibraryUsage; needsReconcile: boolean };
@@ -203,6 +206,7 @@ export class ExtensionLibraryVault {
       throw new TypeError("Library usage must belong to the same Library root and Extension.");
     }
     this.#usage = usageSource ? usageSource.#usage : { current: { files: 0, bytes: 0, revision: 0n }, needsReconcile: false };
+    this.#transientRetryDelaysMs = options.transientRetryDelaysMs ?? WIN32_TRANSIENT_RETRY_DELAYS_MS;
     this.#beforeFilesystemMutation = async (operation) => {
       await options.beforeFilesystemMutation?.(operation);
       // A filesystem effect may finish before its verification or ledger write.
@@ -256,7 +260,10 @@ export class ExtensionLibraryVault {
         createdAt: this.#now(),
         revision: "1"
       };
-      await atomicJson(metadataPath, this.#metadata);
+      await atomicJson(metadataPath, this.#metadata, undefined, {
+        anchorPaths: [this.#root, hostRoot],
+        delaysMs: this.#transientRetryDelaysMs
+      });
     } else if (metadataKind !== "file") {
       return this.#markUnavailable("metadata_corrupt", "Extension Library metadata is not a regular file.");
     } else {
@@ -374,7 +381,12 @@ export class ExtensionLibraryVault {
       const suffix = damaged.isFile() ? ".json" : "";
       const preserved = join(hostRoot, `metadata.corrupt.${this.#now()}.${randomUUID()}${suffix}`);
       await assertMetadataDirectory();
-      await rename(metadataPath, preserved);
+      await withWin32TransientRetry(() => rename(metadataPath, preserved), {
+        assertCurrent: assertMetadataDirectory,
+        sourcePath: metadataPath,
+        anchorPaths: [this.#root, hostRoot],
+        delaysMs: this.#transientRetryDelaysMs
+      });
       const after = await lstat(preserved, { bigint: true });
       if (!sameFilesystemObject(damaged, after)) {
         throw new ExtensionLibraryError("CONFLICT", "Damaged Library metadata changed while it was preserved.");
@@ -382,7 +394,11 @@ export class ExtensionLibraryVault {
       await syncDirectory(hostRoot);
     }
     await assertMetadataDirectory();
-    await atomicJson(metadataPath, metadata);
+    await atomicJson(metadataPath, metadata, undefined, {
+      assertCurrent: assertMetadataDirectory,
+      anchorPaths: [this.#root, hostRoot],
+      delaysMs: this.#transientRetryDelaysMs
+    });
     this.#metadata = metadata;
     this.#opened = false;
     this.#state = "unavailable";
@@ -473,7 +489,11 @@ export class ExtensionLibraryVault {
       await this.#resolveForWrite(relativePath, true);
       await assertPathSnapshot(target, existingIdentity);
       await this.#assertDatabaseFileMutation(relativePath, target);
-      await placeStagedFile(temporary, target, stagedIdentity, existingIdentity !== undefined);
+      await placeStagedFile(temporary, target, stagedIdentity, existingIdentity !== undefined, {
+        assertCurrent: () => this.#assertRootIdentity(),
+        anchorPaths: toRetryAnchorChain(this.#root, temporary, target),
+        delaysMs: this.#transientRetryDelaysMs
+      });
       await this.#resolveExisting(relativePath, "file");
       const after = await lstat(target, { bigint: true });
       if (!after.isFile() || after.isSymbolicLink() || after.size !== BigInt(bytes.byteLength)
@@ -605,14 +625,35 @@ export class ExtensionLibraryVault {
       await this.#resolveExisting(relativePath, "directory");
       await assertPathSnapshot(target, before);
       await this.#assertDatabaseFileMutation(relativePath, target, true);
-      if (recursive) await rm(target, { recursive: true, force: false });
-      else await rmdir(target);
+      const retryOptions: Win32TransientRetryOptions = {
+        assertCurrent: async () => {
+          await this.#assertRootIdentity();
+          await this.#resolveExisting(relativePath, "directory");
+          const current = await supportedEntrySnapshot(target);
+          if (!sameFilesystemObject(before, current)) {
+            throw new ExtensionLibraryError("CONFLICT", "Library directory changed during transient lock retry.");
+          }
+        },
+        anchorPaths: toRetryAnchorChain(this.#root, target),
+        delaysMs: this.#transientRetryDelaysMs
+      };
+      if (recursive) await withWin32TransientRetry(() => rm(target, { recursive: true, force: false }), retryOptions);
+      else await withWin32TransientRetry(() => rmdir(target), retryOptions);
     } else if (kind === "file") {
       await this.#beforeFilesystemMutation("delete");
       await this.#resolveExisting(relativePath, "file");
       await assertPathSnapshot(target, before);
       await this.#assertDatabaseFileMutation(relativePath, target);
-      await unlink(target);
+      await withWin32TransientRetry(() => unlink(target), {
+        assertCurrent: async () => {
+          await this.#assertRootIdentity();
+          await this.#resolveExisting(relativePath, "file");
+          await assertPathSnapshot(target, before);
+        },
+        sourcePath: target,
+        anchorPaths: toRetryAnchorChain(this.#root, target),
+        delaysMs: this.#transientRetryDelaysMs
+      });
     } else {
       throw new ExtensionLibraryError("PATH_INVALID", "Library entry is not removable.");
     }
@@ -662,8 +703,30 @@ export class ExtensionLibraryVault {
     ]);
     await this.#assertDatabaseFileMutation(from, source, sourceKind === "directory");
     await this.#assertDatabaseFileMutation(to, target);
-    if (sourceKind === "file" && input.overwrite !== true) await moveFileNoReplace(source, target, sourceIdentity);
-    else await rename(source, target);
+    const renameAnchors = toRetryAnchorChain(this.#root, source, target);
+    const assertRenameCurrent = async () => {
+      await this.#assertRootIdentity();
+      await this.#resolveExisting(from, sourceKind);
+      await this.#resolveForWrite(to, false);
+      if (sourceKind === "file") await assertPathSnapshot(source, sourceIdentity);
+      else if (!sameFilesystemObject(sourceIdentity, await supportedEntrySnapshot(source))) {
+        throw new ExtensionLibraryError("CONFLICT", "Library rename source changed during transient lock retry.");
+      }
+    };
+    if (sourceKind === "file" && input.overwrite !== true) {
+      await moveFileNoReplace(source, target, sourceIdentity, {
+        assertCurrent: assertRenameCurrent,
+        anchorPaths: renameAnchors,
+        delaysMs: this.#transientRetryDelaysMs
+      });
+    } else {
+      await withWin32TransientRetry(() => rename(source, target), {
+        assertCurrent: assertRenameCurrent,
+        ...(sourceKind === "file" ? { sourcePath: source } : {}),
+        anchorPaths: renameAnchors,
+        delaysMs: this.#transientRetryDelaysMs
+      });
+    }
     const after = await supportedEntrySnapshot(await this.#resolveExisting(to, sourceKind));
     if (!sameFilesystemObject(sourceIdentity, after) || await pathKind(source) !== "missing") {
       throw new ExtensionLibraryError("CONFLICT", "Library rename could not be identity-fenced into place.");
@@ -866,7 +929,11 @@ export class ExtensionLibraryVault {
       assertPathSnapshot(target, existingIdentity)
     ]);
     await this.#assertDatabaseFileMutation(relativePath, target);
-    await placeStagedFile(input.temporary, target, input.before, existingIdentity !== undefined);
+    await placeStagedFile(input.temporary, target, input.before, existingIdentity !== undefined, {
+      assertCurrent: () => this.#assertRootIdentity(),
+      anchorPaths: toRetryAnchorChain(this.#root, input.temporary, target),
+      delaysMs: this.#transientRetryDelaysMs
+    });
     await this.#resolveExisting(relativePath, "file");
     const after = await lstat(target, { bigint: true });
     if (!after.isFile() || after.isSymbolicLink() || after.size !== input.before.size
@@ -906,8 +973,18 @@ export class ExtensionLibraryVault {
       if (!isMissing(error)) throw error;
       return undefined;
     });
-    if (current !== undefined) await atomicBytes(previous, current, orphanMarkerStagingFailure);
-    await atomicJson(path, metadata, orphanMarkerStagingFailure);
+    if (current !== undefined) {
+      await atomicBytes(previous, current, orphanMarkerStagingFailure, {
+        assertCurrent: () => this.#assertRootIdentity(),
+        anchorPaths: [this.#root, this.#hostRoot()],
+        delaysMs: this.#transientRetryDelaysMs
+      });
+    }
+    await atomicJson(path, metadata, orphanMarkerStagingFailure, {
+      assertCurrent: () => this.#assertRootIdentity(),
+      anchorPaths: [this.#root, this.#hostRoot()],
+      delaysMs: this.#transientRetryDelaysMs
+    });
     this.#metadata = metadata;
   }
 
@@ -919,7 +996,11 @@ export class ExtensionLibraryVault {
       bytes: this.#usage.current.bytes,
       revision: this.#usage.current.revision.toString(10),
       updatedAt: this.#now()
-    } satisfies StoredLibraryUsage);
+    } satisfies StoredLibraryUsage, undefined, {
+      assertCurrent: () => this.#assertRootIdentity(),
+      anchorPaths: [this.#root, this.#hostRoot()],
+      delaysMs: this.#transientRetryDelaysMs
+    });
   }
 
   async #requireOpen(): Promise<void> {
@@ -1172,11 +1253,21 @@ function orphanMarkerStagingFailure(error: unknown): unknown {
     ? new ExtensionLibraryOrphanMarkerWriteError(error) : error;
 }
 
-async function atomicJson(path: string, value: unknown, stagingFailure?: (error: unknown) => unknown): Promise<void> {
-  await atomicBytes(path, Buffer.from(`${JSON.stringify(value)}\n`, "utf8"), stagingFailure);
+async function atomicJson(
+  path: string,
+  value: unknown,
+  stagingFailure?: (error: unknown) => unknown,
+  retry?: Omit<Win32TransientRetryOptions, "sourcePath">
+): Promise<void> {
+  await atomicBytes(path, Buffer.from(`${JSON.stringify(value)}\n`, "utf8"), stagingFailure, retry);
 }
 
-async function atomicBytes(path: string, bytes: Uint8Array, stagingFailure?: (error: unknown) => unknown): Promise<void> {
+async function atomicBytes(
+  path: string,
+  bytes: Uint8Array,
+  stagingFailure?: (error: unknown) => unknown,
+  retry?: Omit<Win32TransientRetryOptions, "sourcePath">
+): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.${randomUUID()}.tmp`;
   let handle: FileHandle | undefined;
@@ -1190,7 +1281,11 @@ async function atomicBytes(path: string, bytes: Uint8Array, stagingFailure?: (er
     }
     await handle.close();
     handle = undefined;
-    await rename(temporary, path);
+    await withWin32TransientRetry(() => rename(temporary, path), {
+      ...retry,
+      sourcePath: temporary,
+      anchorPaths: retry?.anchorPaths ?? [dirname(path)]
+    });
     await syncDirectory(dirname(path));
   } finally {
     await handle?.close().catch(() => undefined);
@@ -1286,20 +1381,32 @@ async function placeStagedFile(
   temporary: string,
   target: string,
   stagedIdentity: BigIntStats,
-  replacing: boolean
+  replacing: boolean,
+  retry?: Omit<Win32TransientRetryOptions, "sourcePath">
 ): Promise<void> {
   await assertPathSnapshot(temporary, stagedIdentity);
   if (replacing) {
-    await rename(temporary, target);
+    await withWin32TransientRetry(() => rename(temporary, target), {
+      ...retry,
+      sourcePath: temporary
+    });
   } else {
-    await moveFileNoReplace(temporary, target, stagedIdentity);
+    await moveFileNoReplace(temporary, target, stagedIdentity, retry);
   }
   await syncDirectory(dirname(target));
 }
 
-async function moveFileNoReplace(source: string, target: string, expected: BigIntStats): Promise<void> {
+async function moveFileNoReplace(
+  source: string,
+  target: string,
+  expected: BigIntStats,
+  retry?: Omit<Win32TransientRetryOptions, "sourcePath">
+): Promise<void> {
   try {
-    await link(source, target);
+    await withWin32TransientRetry(() => link(source, target), {
+      ...retry,
+      sourcePath: source
+    });
   } catch (error) {
     if (isAlreadyExists(error)) {
       throw new ExtensionLibraryError("CONFLICT", "Library destination appeared concurrently.", { cause: error });
@@ -1310,7 +1417,198 @@ async function moveFileNoReplace(source: string, target: string, expected: BigIn
   if (!sameFilesystemObject(expected, remaining) || !sameFile(published, remaining)) {
     throw new ExtensionLibraryError("CONFLICT", "Library file changed during the move.");
   }
-  await unlink(source);
+  await withWin32TransientRetry(() => unlink(source), {
+    ...retry,
+    sourcePath: source,
+    assertCurrent: async () => {
+      await retry?.assertCurrent?.();
+      const [currentTarget, currentSource] = await Promise.all([regularFileSnapshot(target), regularFileSnapshot(source)]);
+      if (!sameFilesystemObject(expected, currentSource) || !sameFile(currentTarget, currentSource)) {
+        throw new ExtensionLibraryError("CONFLICT", "Library file changed during transient lock retry.");
+      }
+    }
+  });
+}
+
+export const WIN32_TRANSIENT_RETRY_DELAYS_MS = Object.freeze([50, 100, 200, 400, 800, 1_500] as const);
+const WIN32_TRANSIENT_FS_ERROR_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+export interface Win32TransientRetryOptions {
+  readonly assertCurrent?: () => void | boolean | Promise<void | boolean>;
+  readonly sourcePath?: string;
+  readonly anchorPaths?: readonly string[];
+  readonly delaysMs?: readonly number[];
+  readonly platform?: NodeJS.Platform;
+}
+
+interface RetrySourceIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly kind: "file" | "dir" | "symlink" | "other";
+}
+
+interface RetryAnchorIdentity {
+  readonly path: string;
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly kind: RetrySourceIdentity["kind"];
+  readonly resolved: { readonly dev: bigint; readonly ino: bigint; readonly kind: RetrySourceIdentity["kind"] } | null;
+}
+
+function statEntryKind(value: BigIntStats): RetrySourceIdentity["kind"] {
+  if (value.isSymbolicLink()) return "symlink";
+  if (value.isFile()) return "file";
+  if (value.isDirectory()) return "dir";
+  return "other";
+}
+
+async function readRetrySourceIdentity(sourcePath: string): Promise<RetrySourceIdentity | null> {
+  try {
+    const value = await lstat(sourcePath, { bigint: true });
+    return { dev: value.dev, ino: value.ino, size: value.size, mtimeNs: value.mtimeNs, kind: statEntryKind(value) };
+  } catch {
+    return null;
+  }
+}
+
+async function readRetryAnchorIdentity(anchorPath: string): Promise<RetryAnchorIdentity | null> {
+  try {
+    const value = await lstat(anchorPath, { bigint: true });
+    if (value.ino === 0n) return null;
+    const kind = statEntryKind(value);
+    if (kind !== "symlink") {
+      return { path: anchorPath, dev: value.dev, ino: value.ino, kind, resolved: null };
+    }
+    const target = await stat(anchorPath, { bigint: true });
+    if (target.ino === 0n) return null;
+    return {
+      path: anchorPath,
+      dev: value.dev,
+      ino: value.ino,
+      kind,
+      resolved: { dev: target.dev, ino: target.ino, kind: statEntryKind(target) }
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function areRetryAnchorsCurrent(anchors: readonly RetryAnchorIdentity[]): Promise<boolean> {
+  for (const expected of anchors) {
+    const current = await readRetryAnchorIdentity(expected.path);
+    if (
+      current === null
+      || current.kind !== expected.kind
+      || current.dev !== expected.dev
+      || current.ino !== expected.ino
+    ) {
+      return false;
+    }
+    if (
+      expected.resolved !== null
+      && (
+        current.resolved === null
+        || current.resolved.kind !== expected.resolved.kind
+        || current.resolved.dev !== expected.resolved.dev
+        || current.resolved.ino !== expected.resolved.ino
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function isRetrySourceCurrent(sourcePath: string, expected: RetrySourceIdentity | null): Promise<boolean> {
+  if (expected === null) return false;
+  const current = await readRetrySourceIdentity(sourcePath);
+  if (current === null || current.kind !== expected.kind) return false;
+  if (expected.kind === "file" && current.size !== expected.size) return false;
+  if (current.mtimeNs !== expected.mtimeNs) return false;
+  if (expected.ino === 0n) return true;
+  return current.dev === expected.dev && current.ino === expected.ino;
+}
+
+function toRetryAnchorChain(root: string, ...absPaths: string[]): string[] {
+  const resolvedRoot = resolve(root);
+  const rootKey = process.platform === "win32" ? resolvedRoot.toLowerCase() : resolvedRoot;
+  const chain = new Set<string>();
+  for (const absPath of absPaths) {
+    let dir = dirname(resolve(absPath));
+    while (inside(resolvedRoot, dir)) {
+      chain.add(dir);
+      const dirKey = process.platform === "win32" ? dir.toLowerCase() : dir;
+      if (dirKey === rootKey) break;
+      dir = dirname(dir);
+    }
+  }
+  chain.add(resolvedRoot);
+  return [...chain];
+}
+
+export function isWin32TransientFsError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = "code" in error ? (error as { readonly code?: unknown }).code : undefined;
+  return typeof code === "string" && WIN32_TRANSIENT_FS_ERROR_CODES.has(code);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+export async function withWin32TransientRetry<T>(
+  operation: () => Promise<T>,
+  options: Win32TransientRetryOptions = {}
+): Promise<T> {
+  const platform = options.platform ?? process.platform;
+  const delays = options.delaysMs ?? WIN32_TRANSIENT_RETRY_DELAYS_MS;
+  const { sourcePath } = options;
+  let sourceIdentity: RetrySourceIdentity | null = null;
+  let anchors: RetryAnchorIdentity[] = [];
+  let anchored = true;
+  if (platform === "win32") {
+    if (sourcePath !== undefined) {
+      sourceIdentity = await readRetrySourceIdentity(sourcePath);
+      if (sourceIdentity === null) anchored = false;
+    }
+    for (const anchorPath of new Set(options.anchorPaths ?? [])) {
+      const identity = await readRetryAnchorIdentity(anchorPath);
+      if (identity === null) {
+        anchored = false;
+        break;
+      }
+      anchors.push(identity);
+    }
+    if (!anchored) anchors = [];
+  }
+
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (platform !== "win32" || !isWin32TransientFsError(error) || !anchored) {
+        throw error;
+      }
+      if (attempt >= delays.length) {
+        if (sourcePath !== undefined && !(await isRetrySourceCurrent(sourcePath, sourceIdentity))) {
+          throw new ExtensionLibraryError("CONFLICT", "Library source file changed during transient lock retry.");
+        }
+        throw error;
+      }
+      await sleep(delays[attempt]!);
+      if ((await options.assertCurrent?.()) === false) {
+        throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library became unavailable during transient lock retry.");
+      }
+      if (!(await areRetryAnchorsCurrent(anchors))) {
+        throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library directory chain changed during transient lock retry.");
+      }
+      if (sourcePath !== undefined && !(await isRetrySourceCurrent(sourcePath, sourceIdentity))) {
+        throw new ExtensionLibraryError("CONFLICT", "Library source file changed during transient lock retry.");
+      }
+    }
+  }
 }
 
 function validateMetadata(value: unknown, extensionId: string): StoredLibraryMetadata {

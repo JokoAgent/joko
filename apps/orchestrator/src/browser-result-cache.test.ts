@@ -27,3 +27,31 @@ it("reconstructs complete sanitized JSON across Unicode-safe pages without anoth
   expect(cache.read(full.id, source.owner, full.chars + 1, 10)).toMatchObject({ ok: false });
   cache.clearOwner(source.owner); expect(cache.read(full.id, source.owner, 0, 10)).toMatchObject({ ok: false });
 });
+it("includes both head and tail excerpts when truncating long strings and snapshots", () => {
+  const cache = new BrowserResultCache();
+  const longText = `HEAD_MARKER_${"middle ".repeat(3_000)}_TAIL_MARKER`;
+  const extracted = cache.digest(payload(longText), source)!;
+  const summaryValue = ((extracted.data as { summary: { value: string } }).summary).value;
+  expect(summaryValue).toContain("HEAD_MARKER_");
+  expect(summaryValue).toContain("_TAIL_MARKER");
+
+  const smallSnapshotText = `- heading Top\n${"- item row\n".repeat(450)}- button BottomSubmit`;
+  const smallSnapshot = cache.digest({ ok: true, action: "snapshot", data: { snapshot: smallSnapshotText } }, source)!;
+  const smallData = smallSnapshot.data as {
+    truncated: boolean;
+    snapshot: string;
+    snapshotPreview: { tail: string; chars: number };
+    fullResult: { id: string };
+  };
+  expect(smallData.truncated).toBe(true);
+  expect(smallData.snapshot).toContain("- heading Top");
+  expect(smallData.snapshotPreview.tail).toContain("- button BottomSubmit");
+  expect(smallData.snapshotPreview.chars).toBe(smallSnapshotText.length);
+
+  const largeSnapshotText = `- heading Start\n${"- link Entry 🙂\n".repeat(1_500)}- footer EndFooter`;
+  const largeSnapshot = cache.digest({ ok: true, action: "snapshot", data: { snapshot: largeSnapshotText } }, source)!;
+  const largePreview = (largeSnapshot.data as { snapshotPreview: { head: string; tail: string; chars: number } }).snapshotPreview;
+  expect(largePreview.head).toContain("- heading Start");
+  expect(largePreview.tail).toContain("- footer EndFooter");
+  expect(largePreview.chars).toBe(largeSnapshotText.length);
+});

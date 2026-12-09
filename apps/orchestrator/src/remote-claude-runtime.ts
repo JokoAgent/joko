@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { TextDecoder } from "node:util";
-import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
+import type { JsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/index.js";
+import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 
 import {
   CLAUDE_AGENT_SDK_VERSION,
@@ -1161,8 +1162,8 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
     readonly ready: Promise<void>; readonly unblock: () => void;
   }>();
   readonly #productMcpValidators = new Map<string, {
-    readonly input: ReturnType<AjvJsonSchemaValidator["getValidator"]>;
-    readonly output?: ReturnType<AjvJsonSchemaValidator["getValidator"]>;
+    readonly input: JsonSchemaValidator<unknown>;
+    readonly output?: JsonSchemaValidator<unknown>;
   }>();
   #channel: RemoteClaudeManagerChannel | undefined;
   #callbackChannel: RemoteClaudeManagerChannel | undefined;
@@ -1179,7 +1180,7 @@ class RemoteClaudeQuery implements ClaudeSdkQuery {
     const sessionId = options.params.options.resume ?? options.params.options.sessionId;
     if (sessionId === undefined || !UUID.test(sessionId)) throw runtimeFault("session_invalid", false);
     this.#sessionId = sessionId.toLowerCase();
-    const validator = new AjvJsonSchemaValidator();
+    const validator = getSharedMcpJsonSchemaValidator();
     for (const tool of options.params.options.mcpTools ?? []) {
       const identity = `${tool.serverId}\0${tool.name}`;
       if (this.#productMcpValidators.has(identity)) throw runtimeFault("mcp_catalog_invalid", false);

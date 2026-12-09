@@ -139,3 +139,42 @@ it("restores mail from the existing card and supersedes only the same source/tas
   expect(await f.manager.mail.handle("extension-one", f.source().key, { callId: two, statusOnly: { state: "sent", status: "Sent" } }, () => true)).toEqual({ ok: true });
   expect(await f.manager.mail.handle("extension-one", f.source().key, { callId: two, draft: second }, () => true)).toEqual({ ok: false });
 });
+it("preserves extension card reads, updates, and project enforcement after target relocation", async () => {
+  const f = await fixture();
+  let deniedTarget: string | undefined;
+  const manager = new ExtensionCardsManager({
+    ...f.options,
+    assertProject: (_extensionId, sessionId) => {
+      if (f.store.getSession(sessionId).descriptor.targetId === deniedTarget) {
+        throw new Error("Extension disabled for destination project.");
+      }
+    }
+  });
+  cleanups.push(() => manager.dispose());
+  f.store.upsertTarget({ id: "target-relocated", backendId: "runtime", displayName: "Relocated", workspaceRoot: f.root, managed: false, trusted: true });
+  const id = manager.registerCall("extension-one", f.source().key, "task", "native-tool");
+  expect(await manager.cards.handleCardUpdate("extension-one", f.source().key,
+    { type: "card-update", version: 1, callId: id, html: '<p>Before move</p><button data-joko-action="save">Save</button>' }, () => {})).toEqual({ accepted: true });
+  await manager.finalizeCall(id);
+
+  const before = f.store.getSession("task");
+  f.store.relocateSessionTarget({
+    sessionId: "task",
+    expectedRevision: before.revision,
+    expectedGeneration: before.descriptor.binding.generation,
+    targetId: "target-relocated",
+    projectId: "target-relocated",
+    binding: { opaqueRef: "relocated-task", generation: 2 }
+  });
+
+  expect(manager.get("task", id).interactive).toBe(true);
+  expect(manager.get("task", id).card.html).toContain("Before move");
+  expect(await manager.dispatch({ sessionId: "task", cardId: id, actionId: "save", prompt: "", formValues: {}, change: false }, () => {})).toBe(true);
+  expect(await manager.cards.handleCardUpdate("extension-one", f.source().key,
+    { type: "card-update", version: 1, callId: id, html: '<p>After move</p><button data-joko-action="save">Save</button>' }, () => {})).toEqual({ accepted: true });
+  expect(manager.get("task", id).card.html).toContain("After move");
+
+  deniedTarget = "target-relocated";
+  expect(manager.get("task", id).interactive).toBe(false);
+  await expect(manager.dispatch({ sessionId: "task", cardId: id, actionId: "save", prompt: "", formValues: {}, change: false }, () => {})).rejects.toThrow("disabled");
+});

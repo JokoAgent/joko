@@ -41,6 +41,7 @@ import { AppConnection, type AppServerConfig } from "./mcp-apps/connection.js";
 import type { McpAppCapture, McpAppCaptureInput } from "./mcp-apps/manager.js";
 import type { McpModelChannel } from "./mcp-apps/server-proxy.js";
 import { nativeBindingFingerprint } from "./native-state-observation.js";
+import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { setupCredentialHttpsEndpoint, setupCredentialRevision } from "./setup-credential-exchange.js";
 
 export const MCP_BRIDGE_RESPONSE_MAXIMUM_BYTES = 2 * 1024 * 1024;
@@ -2993,7 +2994,8 @@ export class SdkMcpClientFactory implements McpClientFactory {
       ? signal === undefined ? undefined : { signal } : { signal, timeout: this.requestTimeoutMs };
     let appConnection: AppConnection | undefined;
     const client = new Client({ name: "joko-orchestrator", version: "0.1.0" }, {
-      capabilities: input.config.transport === "stdio" ? {} : { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } }
+      capabilities: input.config.transport === "stdio" ? {} : { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [RESOURCE_MIME_TYPE] } } },
+      jsonSchemaValidator: getSharedMcpJsonSchemaValidator()
     });
     client.onclose = () => { void appConnection?.close(); input.onClose(); };
     client.onerror = input.onError;

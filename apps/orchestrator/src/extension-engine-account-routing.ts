@@ -75,7 +75,7 @@ export function engineAccountQuota(
 ) {
   const live = (quota?.windows ?? []).filter(row => {
     if (row.resetsAt !== undefined && row.resetsAt <= now) return false;
-    if (row.models !== undefined) return model !== undefined && row.models.includes(model);
+    if (row.models !== undefined) return row.models.length > 0 && (model === undefined || row.models.includes(model));
     if (model !== undefined && labelHasModelScope(row.label)) {
       return scopedLabelAppliesToModel(row.label, { id: model, ...(modelDisplayName === undefined ? {} : { displayName: modelDisplayName }) });
     }
@@ -110,7 +110,7 @@ export class EngineAccountRouting {
     let winner: string;
     const last = this.last.get(providerId);
     if (strategy === "expiring") {
-      winner = selectProviderGroupMember(candidates, "least_busy", { now })!;
+      winner = selectProviderGroupMember(members, "least_busy", { now, ...(last === undefined ? {} : { lastPicked: last }) })!;
     } else if (strategy === "weighted") {
       const weightScores = new Map(this.scores.get(providerId));
       winner = selectProviderGroupMember(candidates, "weighted", { now, weightScores })!;

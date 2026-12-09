@@ -522,6 +522,48 @@ describe("scheduled isolated workspaces", () => {
     }
     expect(fixture.worktrees.acquisitions).toEqual([]);
   });
+
+  it("holds the scheduler concurrency slot across immediate fresh dispatch and soft-deletes unused 0-message fresh sessions aborted before dispatch", async () => {
+    const adapter = new GatedSendAdapter();
+    const fixture = await createFixture(adapter);
+    const scheduler = new ScheduleCoordinator(fixture.store, fixture.host, { maxConcurrentRuns: 1 });
+    await scheduler.start();
+    cleanups.push(() => scheduler.stop());
+
+    const dueAt = Date.now() - 1_000;
+    fixture.store.upsertSchedule(worktreeSchedule("slot-holder", {
+      kind: "one_shot",
+      nextRunAt: dueAt
+    }));
+    await scheduler.tick();
+    await adapter.entered;
+
+    const activeRuns = fixture.store.listScheduleRuns("slot-holder");
+    expect(activeRuns).toHaveLength(1);
+    const activeSessionId = activeRuns[0]!.sessionId!;
+    expect(fixture.store.getQueueItem(fixture.store.findQueueItemByRunId(activeSessionId, activeRuns[0]!.runId)!.id).state).not.toBe("accepted");
+
+    adapter.release();
+    await eventually(() => fixture.store.getRun(activeRuns[0]!.runId).descriptor.state === "completed");
+
+    // Pause a fresh session's queue after creation or cancel its queued item before dispatch -> soft-deletes unused 0-message fresh session and releases worktree.
+    fixture.store.upsertSchedule(worktreeSchedule("aborted-fresh"));
+    const originalEnqueue = fixture.host.enqueueScheduledInput.bind(fixture.host);
+    vi.spyOn(fixture.host, "enqueueScheduledInput").mockImplementationOnce((input) => {
+      fixture.store.setQueuePaused({ sessionId: input.sessionId, paused: true, traceId: "hold-fresh-before-dispatch" });
+      return originalEnqueue(input);
+    });
+    const queuedFresh = await scheduler.runNowWithResult("aborted-fresh", "cancel-before-dispatch");
+    const unusedSessionId = queuedFresh.sessionId!;
+    expect(fixture.store.getSession(unusedSessionId).descriptor.deletedAt).toBeUndefined();
+
+    await scheduler.abortSchedule("aborted-fresh");
+    await fixture.host.reconcileScheduledWorktrees();
+
+    const cleaned = fixture.store.getSession(unusedSessionId).descriptor;
+    expect(cleaned.deletedAt).toBeDefined();
+    expect(fixture.worktrees.releases).toContain(unusedSessionId);
+  });
 });
 
 async function createFixture(

@@ -29,6 +29,7 @@ import type { LocalModelCatalogSettings } from "./local-model-catalog-settings.j
 import { accountBalanceIntegration, PROVIDER_ACCOUNT_BALANCE_CAPABILITY, type AccountBalanceIdentity } from "./provider-account-balance.js";
 import {
   ProviderModelDiscoveryError,
+  shouldAppendCodexClientVersion,
   type DiscoveredProviderModel,
   type ProviderModelDiscoverySpec
 } from "./provider-model-discovery.js";
@@ -2102,7 +2103,7 @@ export class ProviderCatalogManager {
           return credential?.configured !== true || credential.generation !== generation;
         })) throw new Error("Provider credentials changed during model catalog refresh.");
       };
-      const { models: discovered, listedIds, complete, protocolFiltered, glmAccess, directoryFailure } = await discoverVoiceCatalog({ ...spec, includeNonChat: true }, fetchImpl,
+      const { models: discovered, listedIds, complete, protocolFiltered, emptyAllowed, glmAccess, directoryFailure } = await discoverVoiceCatalog({ ...spec, includeNonChat: true }, fetchImpl,
         captured.provider.catalogPresetId, source && captured.credentialOrigin === new URL(GLM_API_BASE).origin ? this.#realtimeDial : undefined, assertCurrent);
       const result = await this.#mutate(async () => {
         assertCurrent();
@@ -2113,11 +2114,13 @@ export class ProviderCatalogManager {
           : undefined;
         const updates = new Map(discovered.map(model => [model.id, model]));
         const known = new Set(current.provider.models.map(model => model.id));
-        const codexTokenPrices = current.kind === "api_key" && (current.provider.api === "openai-responses" || current.provider.api === "openai-completions")
+        const managedTokenPrices = current.kind === "api_key"
+          && (current.provider.api === "openai-responses" || current.provider.api === "openai-completions" || current.provider.api === "anthropic-messages")
           && current.nativeCredentialReferenceId === undefined && Object.keys(current.credentialBindings).length > 0
-          && this.#store.listBackends().some(({ descriptor }) => descriptor.id === current.backendId && descriptor.adapterKind === "codex");
+          && this.#store.listBackends().some(({ descriptor }) => descriptor.id === current.backendId
+            && (descriptor.adapterKind === "codex" || descriptor.adapterKind === "claude-code" || descriptor.adapterKind === "claude-agent-sdk-stdio"));
         const additions = discovered.filter(model => !known.has(model.id))
-          .map(model => discoveredManagedModel(model, customPiApi, codexTokenPrices ? model.tokenQuote : undefined))
+          .map(model => discoveredManagedModel(model, customPiApi, managedTokenPrices ? model.tokenQuote : undefined))
           .filter(model => isManagedChatModel(model) || isManagedSpeechModel(model) || realtimeModelAllowed(model, spec.baseUrl, current.credentialOrigin,
           { preset: current.provider.catalogPresetId, verified: glmAccess === "available" }));
         const updatedModelIds: string[] = [];
@@ -2125,7 +2128,7 @@ export class ProviderCatalogManager {
           const update = updates.get(model.id);
           if (update === undefined) return model;
           const next = refreshDiscoveredModel(model, { ...update.metadata,
-            ...(codexTokenPrices && (complete || update.tokenQuote) ? { tokenQuote: update.tokenQuote } : {}),
+            ...(managedTokenPrices && (complete || update.tokenQuote) ? { tokenQuote: update.tokenQuote } : {}),
             ...(update.contextWindow === undefined ? {} : { contextWindow: update.contextWindow }) });
           if (JSON.stringify(next) !== JSON.stringify(model)) updatedModelIds.push(model.id);
           return next;
@@ -2137,7 +2140,7 @@ export class ProviderCatalogManager {
         const candidates = complete && reviewOwner !== undefined && source !== undefined
           ? tracked.filter(model => !listedIds.has(model.id))
           : [];
-        if (discovered.length === 0 && !protocolFiltered && glmAccess !== "unavailable" && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
+        if (discovered.length === 0 && !protocolFiltered && !emptyAllowed && glmAccess !== "unavailable" && (listedIds.size > 0 || candidates.length === 0)) throw new ProviderModelDiscoveryError("invalid_response");
         const upstreamListing = tracked.length > 0 ? { source: source!, modelIds: tracked.map(model => model.id).sort() } : undefined;
         const changed = additions.length > 0 || updatedModelIds.length > 0
           || JSON.stringify(upstreamListing) !== JSON.stringify(current.upstreamListing) || glmRealtimeSource !== current.glmRealtimeSource;
@@ -2890,10 +2893,14 @@ export class ProviderCatalogManager {
         throw new ProviderModelDiscoveryError("unauthorized");
       }
     }
+    const useCodexClientVersion = entry.provider.catalogPresetId === "sub2api"
+      || (entry.modelsEndpoint === undefined
+        && (entry.provider.api === "openai-responses" || (entry.provider.api === undefined && this.#catalogBackendKind(entry.backendId) === "codex"))
+        && shouldAppendCodexClientVersion(entry.provider.baseUrl!, entry.provider.api));
     return {
       baseUrl: entry.provider.baseUrl!,
       ...(entry.modelsEndpoint === undefined ? {} : { modelsEndpoint: entry.modelsEndpoint }),
-      ...(entry.provider.catalogPresetId === "sub2api" && { sub2apiClientVersion: CODEX_APP_SERVER_VERSION }),
+      ...(useCodexClientVersion ? { sub2apiClientVersion: CODEX_APP_SERVER_VERSION } : {}),
       ...(entry.provider.api === undefined ? {} : { api: entry.provider.api }),
       ...(apiKey === undefined ? {} : { apiKey }),
       ...(Object.keys(headers).length === 0 ? {} : { headers })

@@ -91,6 +91,8 @@ export interface HandoffResult {
   finalOrigin?: string;
   /** Device that answered the last applied step; absent when no values were applied. */
   answeredOn?: InputHandoffHolder;
+  /** Multiple candidate windows matched when windowTitle was omitted or non-unique. */
+  ambiguousTitles?: string[];
   /** What the card last offered the owner while waiting, so an unfinished request explains where it stood. */
   shown?: 'form' | 'picture' | 'qr' | 'code' | 'nothing';
   /** The agent's named fields did not match the visible window one to one, so the window's own fields were shown. */
@@ -192,6 +194,22 @@ function sameHolder(a: InputHandoffHolder, b: InputHandoffHolder): boolean {
 
 const AUTOMATION_FLAGS = /--(remote-debugging-(port|pipe)|enable-automation|headless)\b/;
 
+export function ambiguousWindowTitles(
+  list: NativeWindowList,
+  spec: HandoffTargetSpec,
+  resolved: HandoffTarget,
+  hostPid: number,
+): string[] | null {
+  if (spec.pid === undefined && !spec.app && !spec.windowTitle) return null;
+  const sameApp = spec.pid !== undefined
+    ? list.apps.filter((app) => app.pid === resolved.pid)
+    : list.apps.filter((app) => app.pid !== hostPid && (resolved.bundleId ? app.bundleId === resolved.bundleId : app.pid === resolved.pid));
+  const windows = sameApp.flatMap((app) => app.windows).filter((w) => w.title);
+  const title = spec.windowTitle?.toLowerCase();
+  const candidates = title ? windows.filter((w) => w.title.toLowerCase().includes(title)) : windows;
+  return candidates.length < 2 ? null : candidates.map((w) => w.title);
+}
+
 /**
  * One 代输入 request: a loop of read step → owner answers → act → wait for
  * the screen to settle → read the next step, until the flow ends.
@@ -229,6 +247,7 @@ export class InputHandoffSession {
   private fieldPlanUnmatched = false;
   private fieldPlanApplied = false;
   private liveViewOpened = false;
+  private ambiguousTitles: string[] | undefined;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -371,8 +390,11 @@ export class InputHandoffSession {
           return;
         }
       }
-      const target = this.resolveTarget(await this.options.driver.windows());
-      if (!target) {
+      const windows = await this.options.driver.windows();
+      const target = this.resolveTarget(windows);
+      const ambiguous = target ? ambiguousWindowTitles(windows, this.options.target, target, this.options.hostPid) : null;
+      if (!target || ambiguous) {
+        if (ambiguous) this.ambiguousTitles = [...new Set(ambiguous)].slice(0, 8);
         this.end('failed', 'failure', 'target_gone');
         return;
       }
@@ -953,6 +975,7 @@ export class InputHandoffSession {
       ...(this.target?.window.title ? { finalWindow: this.target.window.title.slice(0, 200) } : {}),
       ...(this.step?.source.origin ? { finalOrigin: this.step.source.origin } : {}),
       ...(this.answeredOn ? { answeredOn: { ...this.answeredOn } } : {}),
+      ...(this.ambiguousTitles ? { ambiguousTitles: this.ambiguousTitles } : {}),
       ...(this.lastShown ? { shown: this.lastShown } : {}),
       ...(this.fieldPlanUnmatched ? { fieldPlanUnmatched: true as const } : {}),
       ...(this.liveViewOpened ? { liveViewOpened: true as const } : {}),
@@ -961,7 +984,9 @@ export class InputHandoffSession {
 
   private resolveTarget(list: NativeWindowList): HandoffTarget | null {
     const spec = this.options.target;
-    const candidates = list.apps.filter((app) => app.pid !== this.options.hostPid && app.windows.some((w) => !w.minimized));
+    const others = list.apps.filter((app) => app.pid !== this.options.hostPid && app.windows.length > 0);
+    const showing = (app: NativeWindowList['apps'][number]) => app.windows.some((w) => !w.minimized);
+    const candidates = [...others.filter(showing), ...others.filter((app) => !showing(app))];
     let app = spec.pid !== undefined ? candidates.find((entry) => entry.pid === spec.pid) : undefined;
     if (!app && spec.app) {
       const wanted = spec.app.trim().toLowerCase();
@@ -970,11 +995,18 @@ export class InputHandoffSession {
     }
     if (!app && spec.pid === undefined && !spec.app) app = candidates.find((entry) => entry.pid === list.frontmost);
     if (!app) return null;
-    const visibleWindows = app.windows.filter((window) => !window.minimized);
     const title = spec.windowTitle?.toLowerCase();
-    const window = (title ? visibleWindows.find((w) => w.title.toLowerCase().includes(title)) : undefined)
+    const named = (w: { title: string }) => !!title && w.title.toLowerCase().includes(title);
+    if (title && spec.pid === undefined && !app.windows.some(named)) {
+      const sameApp = candidates.filter((entry) => entry.bundleId === app!.bundleId && entry.windows.some(named));
+      app = sameApp.find((entry) => entry.windows.some((w) => named(w) && !w.minimized)) ?? sameApp[0] ?? app;
+    }
+    if (title && !app.windows.some(named)) return null;
+    const visibleWindows = app.windows.filter((window) => !window.minimized);
+    const window = (title ? visibleWindows.find(named) ?? app.windows.find(named) : undefined)
       ?? visibleWindows.find((w) => w.focused)
-      ?? visibleWindows[0];
+      ?? visibleWindows[0]
+      ?? app.windows[0];
     if (!window) return null;
     return { pid: app.pid, app: app.app, bundleId: app.bundleId, window: { index: window.index, title: window.title } };
   }
@@ -1093,7 +1125,9 @@ export class InputHandoffSession {
     const primary = step.controls.find((control) => control.kind === 'button' && control.primary);
     const button = primary && step.bindings.get(primary.id);
     if (button?.kind === 'press') return this.pressSettled(button, approvedSurface);
-    const field = lastText ?? [...step.bindings.values()].find((b): b is ControlBinding & { kind: 'text' } => b.kind === 'text');
+    const firstShown = step.shown.find((control) => control.kind === 'text');
+    const shownBinding = firstShown ? step.bindings.get(firstShown.id) : undefined;
+    const field = lastText ?? (shownBinding?.kind === 'text' ? shownBinding : undefined);
     if (!field) return false;
     if (approvedSurface && !(await this.sameSurface(approvedSurface))) return 'origin_changed';
     const result = await this.act(field, 'key', 'return', approvedSurface);

@@ -147,7 +147,7 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
   ),
   nestedTool(
     "send_to_worker",
-    "Send additional work to an existing worker. By default the message queues. Choose steer to correct the worker's current assignment when its Backend supports same-turn input. To include images, call send_to_worker directly.",
+    "Send additional work to an existing worker. By default the message queues and usually reports other_queued_messages (if omitted, check get_worker_queue_status rather than assuming zero backlog). Choose steer to correct the worker's current assignment when its Backend supports same-turn input. To include images, call send_to_worker directly.",
     "lead",
     false,
     objectSchema(WORKER_MESSAGE_PROPERTIES, ["worker_id", "message"])
@@ -772,8 +772,59 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       callerLeadSessionId: lead.session.id, expectedSessionGeneration: requiredWorkerGeneration(worker), message, delivery, assertCurrent,
       ...(images && { images }) });
     assertCurrent();
-    return { ...workerDispatchReceipt(result, worker),
-      ...(delivery && { delivery: await this.#manager.assignmentDelivery(result.dispatch, assertCurrent) }) };
+    const deliveryOutcome = delivery ? await this.#manager.assignmentDelivery(result.dispatch, assertCurrent) : undefined;
+    assertCurrent();
+    const queueDetails = deliveryOutcome === "steered"
+      ? {}
+      : this.#describeQueuedWorkerDispatch(lead.goalId, lead.session.id, worker.id, result.dispatch.queueItemId);
+    return {
+      ...workerDispatchReceipt(result, worker),
+      ...queueDetails,
+      ...(deliveryOutcome && { delivery: deliveryOutcome })
+    };
+  }
+
+  #describeQueuedWorkerDispatch(
+    goalId: string,
+    leadSessionId: string,
+    workerId: string,
+    queuedMessageId: string | undefined
+  ): Readonly<Record<string, unknown>> {
+    if (!queuedMessageId) return {};
+    try {
+      const entries: Array<{
+        readonly queued_message_id: string;
+        readonly position: number;
+        readonly source: string;
+        readonly content: string;
+        readonly consuming: boolean;
+      }> = [];
+      let from = 0;
+      let queuedCount = 0;
+      for (let page = 0; page < 20; page++) {
+        const status = this.#manager.leadQueueStatus(goalId, leadSessionId, workerId, from);
+        queuedCount = status.queued_count;
+        entries.push(...status.queue);
+        if (status.next_position === null || status.next_position <= from) break;
+        from = status.next_position;
+      }
+      const own = entries.find((entry) => entry.queued_message_id === queuedMessageId);
+      if (!own) return {};
+      return {
+        queue_position: own.position,
+        queued_count: queuedCount,
+        other_queued_messages: entries
+          .filter((entry) => entry.source === "lead" && entry.queued_message_id !== queuedMessageId)
+          .map((entry) => ({
+            queued_message_id: entry.queued_message_id,
+            position: entry.position,
+            starts: queuePreview(entry.content),
+            consuming: entry.consuming
+          }))
+      };
+    } catch {
+      return {};
+    }
   }
 
   async #createWorker(
@@ -1129,6 +1180,14 @@ function publicWorker(worker: CollaborationWorkerProjection): Readonly<Record<st
       plan_mode: worker.planMode
     }
   };
+}
+
+function queuePreview(text: string, maxLength = 120): string {
+  const line = text.replace(/\s+/gu, " ").trim();
+  if (line.length <= maxLength) return line;
+  let cut = line.slice(0, Math.max(0, maxLength - 1));
+  if (/[\uD800-\uDBFF]$/u.test(cut)) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}…`;
 }
 
 function workerDispatchReceipt(

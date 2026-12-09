@@ -85,7 +85,7 @@ const MAXIMUM_TREE_ENTRIES = 100_000;
 const MAXIMUM_COPY_BYTES = 256 * 1024 * 1024;
 const MAXIMUM_DOWNLOAD_FILE_BYTES = 64 * 1024 * 1024;
 const GIT_METHODS = new Set([
-  "gitState", "gitDiff", "gitReviewDiff", "readGitDiffFile", "readGitReviewFile", "readGitDiffImage",
+  "gitHead", "gitState", "gitDiff", "gitReviewDiff", "readGitDiffFile", "readGitReviewFile", "readGitDiffImage",
   "applyGitDiffHunk", "applyGitDiff", "commitGitReview", "pushGitReview"
 ]);
 const MUTATION_METHODS = new Set([
@@ -253,7 +253,8 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const transports = await this.#transports(registration, request?.signal, request?.assertCurrent);
     const execute = async (): Promise<Result> => {
       transports.assertCurrent();
-      if (GIT_METHODS.has(method) && !await requireRemoteGitRoot(registration, transports, method === "gitState")) {
+      if (GIT_METHODS.has(method) && !await requireRemoteGitRoot(registration, transports, method === "gitState" || method === "gitHead", request?.signal)) {
+        if (method === "gitHead") return { repository: false } as Result;
         if (method !== "gitState") throw new WorkspaceGitReviewError("Remote workspace is not a Git repository.", "unsupported");
         return { repository: false, detachedHead: false, operationInProgress: false, unmerged: false, dirty: false, changes: [] } as Result;
       }
@@ -272,6 +273,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         case "copyEntry": result = await this.#copyEntry(registration, transports.files, args[0] as { sourcePath: string; destinationPath: string; expectedRevision: string }); break;
         case "search": result = (await this.#searchPage(registration, transports, args[0] as string, args[1] as WorkspaceSearchOptions | undefined)).matches; break;
         case "searchPage": result = await this.#searchPage(registration, transports, args[0] as string, args[1] as WorkspaceSearchOptions | undefined, request?.signal); break;
+        case "gitHead": result = await this.#gitHead(registration, transports, request?.signal); break;
         case "gitState": result = await this.#gitState(registration, transports); break;
         case "gitDiff": result = await this.#gitDiff(registration, transports, args[0] as readonly string[], args[1] as Record<string, unknown>); break;
         case "gitReviewDiff": result = await this.#gitReviewDiff(registration, transports, args[0] as WorkspaceGitReviewDiffInput); break;
@@ -863,6 +865,22 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     };
   }
 
+  async #gitHead(
+    registration: WorkspaceRegistration,
+    transports: RemoteTransports,
+    signal?: AbortSignal
+  ): Promise<{ readonly repository: boolean; readonly branch?: string; readonly head?: string }> {
+    const [branch, head] = await Promise.all([
+      gitOptional(transports.processes, registration.root, ["symbolic-ref", "--quiet", "--short", "HEAD"], signal),
+      gitOptional(transports.processes, registration.root, ["rev-parse", "HEAD"], signal)
+    ]);
+    return {
+      repository: true,
+      ...(branch === undefined ? {} : { branch }),
+      ...(head === undefined ? {} : { head })
+    };
+  }
+
   async #gitDiff(
     registration: WorkspaceRegistration,
     transports: RemoteTransports,
@@ -1393,8 +1411,8 @@ function literalGitPathspec(value: string): string {
   return `:(top,literal)${relativePath}`;
 }
 
-async function requireRemoteGitRoot(registration: WorkspaceRegistration, transports: RemoteTransports, allowMissing = false): Promise<boolean> {
-  const probe = await runRemote(transports.processes, "git", ["rev-parse", "--show-toplevel"], registration.root, 20_000, 1024 * 1024, undefined, new Set([0, 128]));
+async function requireRemoteGitRoot(registration: WorkspaceRegistration, transports: RemoteTransports, allowMissing = false, signal?: AbortSignal): Promise<boolean> {
+  const probe = await runRemote(transports.processes, "git", ["rev-parse", "--show-toplevel"], registration.root, 20_000, 1024 * 1024, undefined, new Set([0, 128]), signal);
   transports.assertCurrent();
   if (probe.exitCode !== 0) {
     if (allowMissing) return false;
@@ -1718,9 +1736,9 @@ async function repositoryRevision(registration: WorkspaceRegistration, transport
   return hashText(JSON.stringify([status.stdout, index.stdout, workingTree.stdout, untracked.stdout, identity.digest("hex")]));
 }
 
-async function gitOptional(processes: RemoteProcessTransportPort, cwd: string, args: readonly string[]): Promise<string | undefined> {
+async function gitOptional(processes: RemoteProcessTransportPort, cwd: string, args: readonly string[], signal?: AbortSignal): Promise<string | undefined> {
   try {
-    const value = (await runRemote(processes, "git", args, cwd, 20_000, 1024 * 1024)).stdout.trim();
+    const value = (await runRemote(processes, "git", args, cwd, 20_000, 1024 * 1024, undefined, undefined, signal)).stdout.trim();
     return value === "" ? undefined : value;
   } catch { return undefined; }
 }

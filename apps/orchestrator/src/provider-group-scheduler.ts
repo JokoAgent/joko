@@ -68,7 +68,10 @@ export function selectProviderGroupMember(
       scores.set(selected, highest - total);
       return selected;
     }
-    case "least_busy": return leastBusy(candidates).id;
+    case "least_busy": {
+      const lastIndex = options.lastPicked ? members.findIndex(member => member.id === options.lastPicked) : -1;
+      return leastBusy(candidates, members, lastIndex).id;
+    }
   }
 }
 
@@ -81,6 +84,15 @@ function byQuota(candidates: readonly ProviderGroupCandidate[], keepUnknown: boo
   return pool.filter(member => hasUrgency(member) ? member.urgency! >= highest * 0.9 : keepUnknown);
 }
 
-function leastBusy(candidates: readonly ProviderGroupCandidate[]): ProviderGroupCandidate {
-  return candidates.reduce((best, member) => member.running < best.running ? member : best);
+function leastBusy(
+  candidates: readonly ProviderGroupCandidate[],
+  allMembers: readonly ProviderGroupCandidate[],
+  lastIndex: number
+): ProviderGroupCandidate {
+  const minRunning = Math.min(...candidates.map(member => member.running));
+  const tied = candidates.filter(member => member.running === minRunning);
+  if (lastIndex >= 0 && tied.length > 1) {
+    return tied.find(member => allMembers.indexOf(member) > lastIndex) ?? tied[0]!;
+  }
+  return tied[0]!;
 }

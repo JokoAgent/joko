@@ -343,7 +343,9 @@ export class SessionWorktreeCoordinator {
 
   async probe(target: TargetDescriptor): Promise<TargetWorktreeProbe> {
     if (target.remoteWorkspace !== undefined) {
-      return { targetId: target.id, eligibility: "unavailable", canRefreshRemote: false };
+      const base: TargetWorktreeProbe = { targetId: target.id, eligibility: "unavailable", canRefreshRemote: false };
+      if (target.remoteWorkspace.kind !== "ssh") return base;
+      return this.#probeSshTargetHead(target, base);
     }
     const result = await this.#service.detectCwd(target.workspaceRoot);
     if (!result.ok) {
@@ -1301,6 +1303,85 @@ export class SessionWorktreeCoordinator {
 
   #requireInitialized(): void {
     if (!this.#initialized) throw new SessionWorktreeCoordinatorError("NOT_INITIALIZED");
+  }
+
+  async #probeSshTargetHead(target: TargetDescriptor, base: TargetWorktreeProbe): Promise<TargetWorktreeProbe> {
+    const remote = target.remoteWorkspace;
+    if (remote?.kind !== "ssh") return base;
+    const readHead = typeof this.#workspaces.gitHead === "function"
+      ? (workspaceId: string, request: { readonly signal: AbortSignal; readonly assertCurrent: () => void }) =>
+          this.#workspaces.gitHead(workspaceId, request)
+      : typeof this.#workspaces.gitState === "function"
+        ? (workspaceId: string, request: { readonly signal: AbortSignal; readonly assertCurrent: () => void }) =>
+            this.#workspaces.gitState(workspaceId, request)
+        : undefined;
+    if (readHead === undefined) return base;
+
+    try {
+      const stored = typeof this.#store.findTarget === "function" ? this.#store.findTarget(target.id) : undefined;
+      if (stored !== undefined && (stored.descriptor.remoteWorkspace === undefined
+        || !sameRemoteWorkspace(stored.descriptor.remoteWorkspace, remote))) {
+        return base;
+      }
+      const metadata = stored?.metadata;
+      const metadataWorkspaceId = typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
+        && typeof (metadata as Record<string, unknown>)["workspaceId"] === "string"
+        && ((metadata as Record<string, unknown>)["workspaceId"] as string).length > 0
+        ? (metadata as Record<string, unknown>)["workspaceId"] as string
+        : undefined;
+
+      let workspaceId: string | undefined;
+      if (typeof this.#workspaces.listRegistrations === "function") {
+        const registrations = this.#workspaces.listRegistrations().filter((registration) =>
+          registration.remote?.targetId === target.id
+          && sameRemoteWorkspace(registration.remote.binding, remote)
+        );
+        const matched = metadataWorkspaceId !== undefined
+          ? registrations.find((registration) => registration.id === metadataWorkspaceId)
+          : registrations.find((registration) => registration.id === target.id)
+            ?? registrations.find((registration) => !registration.id.startsWith("worktree-"));
+        workspaceId = matched?.id;
+      } else {
+        workspaceId = metadataWorkspaceId ?? target.id;
+      }
+      if (workspaceId === undefined) return base;
+
+      const controller = new AbortController();
+      const assertCurrent = (): void => {
+        controller.signal.throwIfAborted();
+        if (typeof this.#store.findTarget === "function") {
+          const current = this.#store.findTarget(target.id);
+          if ((stored !== undefined && current === undefined)
+            || (current !== undefined && (current.descriptor.remoteWorkspace === undefined
+              || !sameRemoteWorkspace(current.descriptor.remoteWorkspace, remote)))) {
+            throw new Error("SSH Target changed during probe.");
+          }
+        }
+      };
+
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const head = await Promise.race([
+        readHead(workspaceId, { signal: controller.signal, assertCurrent }),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve(undefined);
+          }, 5_000);
+          timer.unref?.();
+        })
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      if (head === undefined || !head.repository) return base;
+      assertCurrent();
+      return {
+        ...base,
+        ...(head.branch === undefined || head.branch === "" ? {} : { currentBranch: head.branch }),
+        ...(head.head === undefined || head.head === "" ? {} : { headCommit: head.head })
+      };
+    } catch {
+      return base;
+    }
   }
 }
 

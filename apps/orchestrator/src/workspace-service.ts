@@ -1669,9 +1669,26 @@ export class WorkspaceService {
     }
   }
 
-  async gitState(workspaceId: string): Promise<GitState> {
+  async gitHead(
+    workspaceId: string,
+    request?: WorkspaceFileRequestAuthority
+  ): Promise<{ readonly repository: boolean; readonly branch?: string; readonly head?: string }> {
+    request?.assertCurrent();
     if (this.#isRemote(workspaceId)) {
-      return this.#remoteInvoke(workspaceId, "gitState", []);
+      return this.#remoteInvoke(workspaceId, "gitHead", [], request);
+    }
+    const state = await this.gitState(workspaceId, request);
+    return {
+      repository: state.repository,
+      ...(state.branch === undefined ? {} : { branch: state.branch }),
+      ...(state.head === undefined ? {} : { head: state.head })
+    };
+  }
+
+  async gitState(workspaceId: string, request?: WorkspaceFileRequestAuthority): Promise<GitState> {
+    request?.assertCurrent();
+    if (this.#isRemote(workspaceId)) {
+      return this.#remoteInvoke(workspaceId, "gitState", [], request);
     }
     const workspace = this.requireWorkspace(workspaceId);
     const probe = await runProcess(this.#gitExecutable, ["rev-parse", "--show-toplevel"], workspace.root, 10_000, 1024 * 1024, new Set([0, 128]));

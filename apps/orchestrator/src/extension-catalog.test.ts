@@ -706,6 +706,51 @@ describe("ExtensionCatalogManager", () => {
           sourceReplacement: true
         }
       });
+
+      const installedV2 = { ...installed, version: "2.0.0" };
+      const rolledBackSameSource = source({
+        revision: 5n,
+        entries: [{
+          ...original.entries[0]!,
+          revision: `sha256:${"a".repeat(64)}`,
+          contentRevision: `sha256:${"a".repeat(64)}`,
+          packageContentRevision: `sha256:${"b".repeat(64)}`,
+          version: "1.5.0"
+        }]
+      });
+      const downgraded = catalog.reconcile(
+        [{ ...installedV2, state: "update_available" }],
+        [],
+        [rolledBackSameSource]
+      ).entries[0]!;
+      expect(downgraded.installState).toBe("installed");
+      expect(downgraded.update).toBeUndefined();
+
+      const sameVersionRepair = source({
+        revision: 6n,
+        entries: [{
+          ...rolledBackSameSource.entries[0]!,
+          version: "2.0.0"
+        }]
+      });
+      expect(catalog.reconcile([installedV2], [], [sameVersionRepair]).entries[0]).toMatchObject({
+        installState: "update_available",
+        update: { availableVersion: "2.0.0", sourceReplacement: false }
+      });
+
+      const crossSourceOlder = source({
+        id: readded.id,
+        revision: 2n,
+        entries: [{
+          ...readded.entries[0]!,
+          packageContentRevision: `sha256:${"c".repeat(64)}`,
+          version: "1.5.0"
+        }]
+      });
+      expect(catalog.reconcile([installedV2], [], [crossSourceOlder]).entries[0]).toMatchObject({
+        installState: "update_available",
+        update: { availableVersion: "1.5.0", sourceReplacement: true }
+      });
     } finally {
       store.close();
     }

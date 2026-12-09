@@ -57,7 +57,7 @@ import {
   type RemoteDesktopSystemAction
 } from "@joko/device-peer";
 
-import type { DesktopRemoteDesktopClipboardContent } from "./remote-desktop-clipboard.js";
+import { clearTransientHandoffPaste, type DesktopRemoteDesktopClipboardContent } from "./remote-desktop-clipboard.js";
 import type {
   DesktopRemoteDesktopVideoQuality,
   DesktopRemoteDesktopVideoSettings
@@ -149,6 +149,7 @@ export interface DesktopRemoteDesktopClipboardPort {
   readSystemContent(current: () => boolean, signal: AbortSignal, expectedVersion?: string): Promise<DesktopRemoteDesktopClipboardContent>;
   writeSystemContent(content: DesktopRemoteDesktopClipboardContent, expectedVersion: string,
     current: () => boolean, signal: AbortSignal): Promise<string>;
+  clearTransientPaste?(): void;
 }
 
 export interface DesktopRemoteDesktopHostDependencies {
@@ -271,7 +272,11 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
         handoffWindow: (requestId: string, authority: RemoteDesktopAuthority) => dependencies.handoff!.resolve(requestId, authority.controllerDeviceId, this.#signal()),
         handoffCurrent: async (window: RemoteDesktopHandoffWindow, authority: RemoteDesktopAuthority) => dependencies.enabled()
           && this.#sessionState === "unlocked" && await dependencies.handoff!.current(window, authority.controllerDeviceId, this.#signal()),
-        handoffEnded: (window: RemoteDesktopHandoffWindow, authority: RemoteDesktopAuthority) => dependencies.handoff!.ended(window, authority.controllerDeviceId)
+        handoffEnded: (window: RemoteDesktopHandoffWindow, authority: RemoteDesktopAuthority) => {
+          dependencies.clipboard?.clearTransientPaste?.();
+          clearTransientHandoffPaste();
+          dependencies.handoff!.ended(window, authority.controllerDeviceId);
+        }
       } : {}),
       permissions: async (action) => {
         this.#requireEnabled();
@@ -572,7 +577,22 @@ export class DesktopRemoteDesktopHost implements DevicePeerRemoteDesktopHostPort
   /** Explicit local Disconnect also fences RESUME for the ended lease. */
   disconnect(): void {
     if (this.#retired) return;
+    this.#dependencies.clipboard?.clearTransientPaste?.();
+    clearTransientHandoffPaste();
     this.#controller.stopByUser();
+  }
+
+  /** Clear any pending handoff paste immediately and retire an active handoff lease when its request ends. */
+  retireHandoff(requestId?: string): void {
+    this.#dependencies.clipboard?.clearTransientPaste?.();
+    clearTransientHandoffPaste();
+    if (this.#retired) return;
+    const state = this.#controller.state;
+    if (!state) return;
+    const handoff = this.#controller.handoffWindow(state.lease);
+    if (handoff && (requestId === undefined || handoff.requestId === requestId)) {
+      this.#controller.stop();
+    }
   }
 
   async disconnectAndRelease(): Promise<void> {

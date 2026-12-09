@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
 
 import type { RuntimeCommand, RuntimeToolDescriptor } from "@joko/core";
 import { operationBodyHash, type OperationalStore } from "@joko/store";
@@ -972,6 +973,22 @@ function runtimeSetup(extensionId: string, runtime: ExtensionRuntimeDescriptor |
     { id: "permission-confirmation", label: "Allow extension network access", description: `Allow HTTPS requests to ${[...network.hosts, ...(network.connections?.length ? ["addresses explicitly configured in connection settings"] : [])].join(", ")}.`, kind: "confirmation", required: true }, ...pick, ...node];
 }
 
+const require = createRequire(import.meta.url);
+const semver = require("semver") as {
+  valid(version: string): string | null;
+  compare(left: string, right: string): -1 | 0 | 1;
+};
+
+function isSameSourceSemverDowngrade(
+  candidateVersion: string | undefined,
+  installedVersion: string | undefined
+): boolean {
+  if (candidateVersion === undefined || installedVersion === undefined) return false;
+  const candidate = semver.valid(candidateVersion);
+  const installed = semver.valid(installedVersion);
+  return candidate !== null && installed !== null && semver.compare(candidate, installed) < 0;
+}
+
 /** Uses the same identity as the Catalog for an installed resource's facets. */
 export function resourceExtensionIds(resource: PiResourceDescriptor): ReadonlySet<string> {
   return new Set(projectDefinitions([resource], [], []).map(definition => definition.id));
@@ -1071,10 +1088,14 @@ function projectDefinitions(
       const id = extensionId(bindingKey);
       const installed = ["installed", "loaded", "disabled", "update_available"].includes(resource.state);
       const sourceCandidate = sourceCandidates.get(bindingKey);
+      const sameSource = resource.extensionSource?.sourceId === sourceCandidate?.source.id;
+      const sameSourceDowngrade = sameSource
+        && isSameSourceSemverDowngrade(sourceCandidate?.entry.version, resource.version);
       const update = installed
         && sourceCandidate?.source.state === "ready"
+        && !sameSourceDowngrade
         && (
-          resource.extensionSource?.sourceId !== sourceCandidate.source.id
+          !sameSource
           || resource.discoveredRevision !== sourceCandidate.entry.packageContentRevision
         )
         ? {
@@ -1083,7 +1104,7 @@ function projectDefinitions(
             entryId: sourceCandidate.entry.id,
             contentRevision: sourceCandidate.entry.contentRevision,
             ...(sourceCandidate.entry.version === undefined ? {} : { availableVersion: sourceCandidate.entry.version }),
-            sourceReplacement: resource.extensionSource?.sourceId !== sourceCandidate.source.id
+            sourceReplacement: !sameSource
           }
         : undefined;
       const updateIdentity = update === undefined ? undefined : {
@@ -1092,7 +1113,7 @@ function projectDefinitions(
       };
       const installState: ExtensionInstallState = resource.state === "installing"
         ? "installing"
-        : resource.state === "update_available" || update !== undefined
+        : (!sameSourceDowngrade && resource.state === "update_available") || update !== undefined
           ? "update_available"
           : resource.state === "error"
             ? "error"

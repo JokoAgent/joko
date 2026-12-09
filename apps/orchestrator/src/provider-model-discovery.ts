@@ -94,7 +94,8 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
   const vercel = officialModelsEndpoint(sourceUrl, "https://ai-gateway.vercel.sh/v1/models");
   const openCode = openCodeDirectory(sourceUrl);
   const copilot = copilotModelsUrl(sourceUrl) !== undefined;
-  const priceDirectory = sourceUrl && (openRouter || nous || vercel || openCode) ? new URL(sourceUrl) : undefined;
+  const magpieCatalog = list.some(item => isRecord(item) && isMagpieRecord(item));
+  const priceDirectory = sourceUrl && (openRouter || nous || vercel || openCode || magpieCatalog) ? safeCatalogUrl(sourceUrl) : undefined;
   const priceBase = priceDirectory && priceDirectory.origin + priceDirectory.pathname.replace(/\/models\/*$/u, "/");
   for (const item of list) {
     const record = isRecord(item) ? item : undefined;
@@ -111,7 +112,8 @@ export function parseProviderModels(value: unknown, sourceUrl?: string, includeN
       && Array.isArray(architecture["output_modalities"]) && architecture["output_modalities"].includes("speech");
     const openRouterSpeech = openRouter && catalogSpeech;
     const glm = glmCatalog && id === GLM_REALTIME_MODEL;
-    const mode = record?.["mode"] ?? info["mode"] ?? (glm ? "realtime" : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined);
+    const mode = record?.["mode"] ?? info["mode"] ?? (glm ? "realtime" : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? "audio_speech" : undefined)
+      ?? (google === undefined ? inferredNonChatMode(id) : undefined);
     // Importing a media/embedding model as a chat route would make it appear usable in the task picker.
     if (!includeNonChat && typeof mode === "string" && mode !== "chat" && mode !== "responses"
       || vercel && record?.["type"] !== undefined && record["type"] !== "language") continue;
@@ -302,39 +304,112 @@ function officialModelsEndpoint(value: string | undefined, endpoint: string): bo
   try { const url = new URL(value ?? ""), expected = new URL(endpoint); return !url.username && !url.password && url.origin === expected.origin && url.pathname.replace(/\/+$/u, "") === expected.pathname; } catch { return false; }
 }
 
+export function shouldAppendCodexClientVersion(baseUrl: string, api?: string): boolean {
+  if ((api ?? "openai-responses") !== "openai-responses") return false;
+  const parsed = safeDiscoveryBaseUrl(baseUrl);
+  if (parsed === undefined || isLoopback(parsed.hostname)) return false;
+  if (parsed.origin === "https://api.elevenlabs.io" || googleGeminiCatalogUrl(parsed, undefined) !== undefined) return false;
+  if (copilotModelsUrl(parsed) !== undefined) return false;
+  const defaultCatalog = deriveProviderModelsUrl(parsed.toString(), api);
+  if (officialModelsEndpoint(defaultCatalog, "https://openrouter.ai/api/v1/models")) return false;
+  return true;
+}
+
+function googleGeminiCatalogUrl(baseUrl: URL, explicitModelsEndpoint: string | undefined): URL | undefined {
+  if (baseUrl.origin !== "https://generativelanguage.googleapis.com"
+    || !/^\/v1(?:beta)?(?:\/openai)?\/?$/u.test(baseUrl.pathname)) return undefined;
+  if (explicitModelsEndpoint !== undefined
+    && !/^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/openai\/models\/?$/u.test(explicitModelsEndpoint)) {
+    return undefined;
+  }
+  const versionBase = baseUrl.pathname.replace(/\/openai\/?$/u, "").replace(/\/+$/u, "");
+  return new URL(`${baseUrl.origin}${versionBase}/models`);
+}
+
+function isMagpieRecord(record: Record<string, unknown>): boolean {
+  const nonEmpty = (v: unknown, max: number): v is string =>
+    typeof v === "string" && v.trim().length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/u.test(v);
+  return nonEmpty(record["magpie_label"], 4096) && nonEmpty(record["owned_by"], 256);
+}
+
+function safeCatalogUrl(raw: string): URL | undefined {
+  try {
+    const url = new URL(raw);
+    return !url.username && !url.password && (url.protocol === "https:" || (url.protocol === "http:" && isLoopback(url.hostname)))
+      ? url
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function inferredNonChatMode(rawId: string): string | undefined {
+  const id = rawId.toLocaleLowerCase("en-US");
+  const idx = id.lastIndexOf("/");
+  const leaf = idx === -1 ? id : id.slice(idx + 1);
+  if (id.startsWith("claude-") || leaf.startsWith("claude-")) return undefined;
+  if (id.includes("embedding") || id.startsWith("voyage/") || id.startsWith("embed-") || leaf.startsWith("embed-")) {
+    return "embedding";
+  }
+  if (/^dall-e(?:$|-)|^(?:chat)?gpt-image-|^imagen-/u.test(leaf)) {
+    return "image_generation";
+  }
+  if (/^sora(?:$|[-_0-9.])|^veo-/u.test(leaf)) {
+    return "video_generation";
+  }
+  if (leaf.startsWith("whisper") || leaf.includes("transcribe") || id.includes("asr")) {
+    return "audio_transcription";
+  }
+  if (id.includes("moderation")) {
+    return "moderation";
+  }
+  if (id.includes("rerank")) {
+    return "rerank";
+  }
+  if (leaf === "gpt-5-search-api") {
+    return "web_search";
+  }
+  if (/^(?:babbage-002|davinci-002|gpt-3\.5-turbo-instruct|text-davinci-\d{3}|text-curie-001|text-babbage-001|text-ada-001|code-davinci-002)$/u.test(leaf)) {
+    return "completion";
+  }
+  return undefined;
+}
+
 export async function fetchProviderModels(
   spec: ProviderModelDiscoverySpec,
   fetchImpl: typeof fetch = fetch
 ): Promise<readonly DiscoveredProviderModel[]> {
   const catalog = await fetchProviderModelCatalog(spec, fetchImpl);
-  if (catalog.models.length === 0 && !catalog.protocolFiltered) throw new ProviderModelDiscoveryError("invalid_response");
+  if (catalog.models.length === 0 && !catalog.protocolFiltered && !catalog.emptyAllowed) throw new ProviderModelDiscoveryError("invalid_response");
   return catalog.models;
 }
 
 export async function fetchProviderModelCatalog(
   spec: ProviderModelDiscoverySpec,
   fetchImpl: typeof fetch = fetch
-): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean; readonly protocolFiltered?: true }> {
+): Promise<{ readonly models: readonly DiscoveredProviderModel[]; readonly listedIds: ReadonlySet<string>; readonly complete: boolean; readonly protocolFiltered?: true; readonly emptyAllowed?: true }> {
   const baseUrl = safeDiscoveryBaseUrl(spec.baseUrl);
   if (baseUrl === undefined) throw new ProviderModelDiscoveryError("unsafe_endpoint");
   const defaultCatalog = deriveProviderModelsUrl(baseUrl.toString(), spec.api);
   const configured = resolveProviderCatalogEndpoint(baseUrl, spec.modelsEndpoint ?? defaultCatalog);
   if (configured === undefined) throw new ProviderModelDiscoveryError("unavailable");
-  const legacySub2api = configured.toString() === defaultCatalog + "?client_version=0.147.0";
-  if (spec.sub2apiClientVersion !== undefined && (spec.modelsEndpoint === undefined || legacySub2api)
+  const googleCatalog = googleGeminiCatalogUrl(baseUrl, spec.modelsEndpoint === undefined ? undefined : configured.toString());
+  const legacySub2api = googleCatalog === undefined && configured.toString() === defaultCatalog + "?client_version=0.147.0";
+  if (googleCatalog === undefined && spec.sub2apiClientVersion !== undefined && (spec.modelsEndpoint === undefined || legacySub2api)
     && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/u.test(spec.sub2apiClientVersion)) {
     configured.searchParams.set("client_version", spec.sub2apiClientVersion);
   }
-  let endpoint = copilotModelsUrl(configured) ?? configured;
+  let endpoint = googleCatalog ?? copilotModelsUrl(configured) ?? configured;
   const ordinaryCatalog = new URL(endpoint);
   ordinaryCatalog.search = "";
-  const canRetryWithoutVersion = endpoint.searchParams.size === 1 && endpoint.searchParams.has("client_version")
+  const canRetryWithoutVersion = googleCatalog === undefined && endpoint.searchParams.size === 1 && endpoint.searchParams.has("client_version")
     && ordinaryCatalog.href === defaultCatalog;
   const sourceUrl = endpoint.toString();
   const commandCode = officialModelsEndpoint(sourceUrl, COMMAND_CODE_DIRECTORY);
   const openHubs = officialModelsEndpoint(sourceUrl, "https://openhubs.zhidemai.com/v1/models");
-  const headers = discoveryHeaders(spec, endpoint);
-  const authenticated = hasAuthentication(headers, spec.api);
+  const isGoogleProtocol = googleCatalog !== undefined || spec.api === "google-generative-ai";
+  const headers = discoveryHeaders(spec, endpoint, isGoogleProtocol);
+  const authenticated = hasAuthentication(headers, spec.api, isGoogleProtocol);
   if (!authenticated && baseUrl.protocol !== "http:") {
     throw new ProviderModelDiscoveryError("unsafe_endpoint");
   }
@@ -350,6 +425,7 @@ export async function fetchProviderModelCatalog(
   let validListing = true;
   let complete = false;
   let current = endpoint;
+  let firstPageValue: unknown;
   for (let count = 1; count <= MAXIMUM_DISCOVERY_PAGES; count += 1) {
     let page: Awaited<ReturnType<typeof fetchModelPage>>;
     try {
@@ -366,6 +442,7 @@ export async function fetchProviderModelCatalog(
           throw new ProviderModelDiscoveryError("invalid_response");
         }
       }
+      if (count === 1) firstPageValue = page.value;
     } catch (error) {
       if (count === 1 || spec.signal?.aborted) throw error;
       break;
@@ -379,7 +456,9 @@ export async function fetchProviderModelCatalog(
     }
     const pageIds = new Set<string>();
     for (const item of list) {
-      const id = modelIdentity(item, spec.api === "google-generative-ai");
+      const isGoogleResource = isRecord(item) && typeof item["name"] === "string"
+        && item["name"].startsWith("models/") && Array.isArray(item["supportedGenerationMethods"]);
+      const id = modelIdentity(item, isGoogleProtocol || isGoogleResource);
       if (!validIdentity(id)) validListing = false;
       else if (!listedIds.has(id)) pageIds.add(id);
     }
@@ -433,8 +512,43 @@ export async function fetchProviderModelCatalog(
     }
   }
   const filteredAccount = endpoint.search !== "" && (openHubs || copilotModelsUrl(endpoint) !== undefined);
-  return { models: [...models.values()], listedIds, complete: !commandCode && !filteredAccount && complete && endpoint.href === sourceUrl,
-    ...(commandCode ? { protocolFiltered: true as const } : {}) };
+  let emptyAllowed = false;
+  if (models.size === 0 && !commandCode && isRecord(firstPageValue)
+    && Array.isArray(firstPageValue["data"]) && firstPageValue["data"].length === 0
+    && (firstPageValue["error"] === undefined || firstPageValue["error"] === null || firstPageValue["error"] === "")
+    && (firstPageValue["error_code"] === undefined || firstPageValue["error_code"] === 0)) {
+    const staticEmptyAllowed = endpoint.search === "" && (
+      officialModelsEndpoint(endpoint.href, "https://ollama.com/v1/models")
+      || officialModelsEndpoint(endpoint.href, "https://inference.hinoki.security/v1/models")
+    );
+    if (staticEmptyAllowed) {
+      emptyAllowed = true;
+    } else if (listedIds.size === 0 && endpoint.pathname === "/v1/models" && endpoint.search === "") {
+      try {
+        const hello = await fetchImpl(new URL("/api/hello", endpoint).toString(), {
+          method: "GET",
+          redirect: "error",
+          signal
+        });
+        if (hello.ok) {
+          const raw = await readBoundedResponse(hello, 16 * 1024);
+          const identity = JSON.parse(raw) as unknown;
+          emptyAllowed = isRecord(identity) && identity["name"] === "magpie" && !identity["error"];
+        } else {
+          await hello.body?.cancel().catch(() => undefined);
+        }
+      } catch {
+        if (spec.signal?.aborted) throw new ProviderModelDiscoveryError("unavailable");
+      }
+    }
+  }
+  return {
+    models: [...models.values()],
+    listedIds,
+    complete: !commandCode && !filteredAccount && complete && endpoint.href === sourceUrl,
+    ...(commandCode ? { protocolFiltered: true as const } : {}),
+    ...(emptyAllowed ? { emptyAllowed: true as const } : {})
+  };
 }
 
 function nextCatalogPage(value: unknown, linkHeader: string, endpoint: URL, current: URL): URL | undefined {
@@ -541,7 +655,12 @@ async function fetchModelPage(url: string, headers: Readonly<Record<string, stri
   }
 }
 
-async function readBoundedResponse(response: Response): Promise<string> {
+async function readBoundedResponse(response: Response, limit = MAXIMUM_RESPONSE_BYTES): Promise<string> {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ProviderModelDiscoveryError("invalid_response");
+  }
   if (response.body === null) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -555,7 +674,7 @@ async function readBoundedResponse(response: Response): Promise<string> {
         return Buffer.concat(chunks, byteLength).toString("utf8");
       }
       byteLength += value.byteLength;
-      if (byteLength > MAXIMUM_RESPONSE_BYTES) {
+      if (byteLength > limit) {
         throw new ProviderModelDiscoveryError("invalid_response");
       }
       chunks.push(value);
@@ -566,11 +685,11 @@ async function readBoundedResponse(response: Response): Promise<string> {
   }
 }
 
-function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL): Record<string, string> {
+function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL, isGoogleProtocol = spec.api === "google-generative-ai"): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [name, value] of Object.entries(spec.headers ?? {})) {
     const lower = name.toLocaleLowerCase("en-US");
-    if (spec.apiKey === undefined || (lower !== "authorization" && lower !== "x-api-key")) {
+    if (spec.apiKey === undefined || (lower !== "authorization" && lower !== "x-api-key" && lower !== "xi-api-key" && lower !== "x-goog-api-key")) {
       result[lower] = value;
     }
   }
@@ -585,14 +704,14 @@ function discoveryHeaders(spec: ProviderModelDiscoverySpec, endpoint: URL): Reco
       delete result["authorization"];
       if (spec.apiKey) result["xi-api-key"] = spec.apiKey;
     } else if (bearer) result["authorization"] = "Bearer " + bearer;
+  } else if (isGoogleProtocol) {
+    if (spec.apiKey !== undefined) result["x-goog-api-key"] = spec.apiKey;
   } else if (spec.api === "anthropic-messages") {
     result["anthropic-version"] ??= "2023-06-01";
     if (spec.apiKey !== undefined) {
       result["x-api-key"] = spec.apiKey;
       result["authorization"] = `Bearer ${spec.apiKey}`;
     }
-  } else if (spec.api === "google-generative-ai") {
-    if (spec.apiKey !== undefined) result["x-goog-api-key"] = spec.apiKey;
   } else if (spec.apiKey !== undefined) {
     result["authorization"] = `Bearer ${spec.apiKey}`;
   }
@@ -614,9 +733,9 @@ export function safeDiscoveryBaseUrl(raw: string): URL | undefined {
   return url.protocol === "http:" && isLoopback(url.hostname) ? url : undefined;
 }
 
-function hasAuthentication(headers: Readonly<Record<string, string>>, api: string | undefined): boolean {
+function hasAuthentication(headers: Readonly<Record<string, string>>, api: string | undefined, isGoogleProtocol = api === "google-generative-ai"): boolean {
   return Object.keys(headers).some((name) => name === "authorization" || name === "x-api-key" || name === "xi-api-key"
-    || api === "google-generative-ai" && name === "x-goog-api-key");
+    || isGoogleProtocol && name === "x-goog-api-key");
 }
 
 function isLoopback(hostname: string): boolean {

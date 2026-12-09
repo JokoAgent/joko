@@ -73,6 +73,7 @@ function visible(node: NativeAxNode, windowFrame: number[]): boolean {
 
 const isWithin = (ref: string, scope: string) => ref === scope || ref.startsWith(`${scope}.`);
 const parentRef = (ref: string) => ref.slice(0, Math.max(0, ref.lastIndexOf('.')));
+const frameOrigins = new WeakMap<object, string>();
 
 function area(node: NativeAxNode): number {
   return node.frame && node.frame.length === 4 ? node.frame[2]! * node.frame[3]! : 0;
@@ -209,6 +210,8 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   const refs = new Map<string, string>();
   let hasSecure = false;
   let lastTextControl: Extract<InputHandoffControl, { kind: 'text' }> | undefined;
+  const offscreenControls = new Set<string>();
+  const viewport = topWeb?.frame && topWeb.frame.length === 4 ? topWeb.frame : windowFrame;
 
   const groupOf = (radio: NativeAxNode): string => {
     const group = inScope
@@ -247,7 +250,14 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
       };
       controls.push(control);
       lastTextControl = control;
-      bindings.set(controlId, { kind: 'text', ref: node.ref, fp: node.fp, secure: !!node.secure, ...(names.length ? { names } : {}) });
+      if (!visible(node, viewport)) offscreenControls.add(controlId);
+      const frameArea = topWeb && webAreas
+        .filter((candidate) => candidate !== topWeb && isWithin(node.ref, candidate.ref))
+        .sort((a, b) => b.ref.length - a.ref.length)[0];
+      const frameOrigin = frameArea?.url ? classifyOrigin(frameArea.url, browser).origin : undefined;
+      const binding: ControlBinding = { kind: 'text', ref: node.ref, fp: node.fp, secure: !!node.secure, ...(names.length ? { names } : {}) };
+      if (frameOrigin) frameOrigins.set(binding, frameOrigin);
+      bindings.set(controlId, binding);
       refs.set(controlId, node.ref);
       return;
     }
@@ -337,6 +347,8 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     refs.set(controlId, group.members[0]!.ref);
   }
 
+  const away = fieldsOutOfViewInScope(controls, offscreenControls);
+
   // Short pages: a few explanatory lines that are not field labels, so a changed message counts as a new step.
   const interactive = controls.filter((control) => control.kind !== 'note').length;
   if (interactive <= 12 && textNodes.length <= 24) {
@@ -353,34 +365,20 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
     }
   }
 
-  // Exactly one primary action: the first labelled like a submit, after the last input.
-  const lastInput = controls.reduce((last, control, i) => (
-    control.kind === 'text' || control.kind === 'choice' || control.kind === 'toggle' ? i : last
-  ), -1);
-  const primary = controls.findIndex(
-    (control, i) => control.kind === 'button' && !control.link && i > lastInput && PRIMARY_LABEL.test(control.label),
-  );
+  const primary = primaryActionIndex(controls, away);
   if (primary >= 0) (controls[primary] as Extract<ScreenControl, { kind: 'button' }>).primary = true;
 
-  const capped = capControls(controls, bindings);
   const source: InputHandoffSource = {
     app: clip(snapshot.app) || snapshot.bundleId || 'App',
     ...(snapshot.window.title ? { window: clip(snapshot.window.title) } : {}),
     ...(origin?.origin ? { origin: origin.origin } : {}),
     ...(origin?.warning ? { warning: origin.warning } : {}),
   };
-  if (!source.warning && topWeb && hasSecure) {
-    // A password field inside a nested page from another origin.
-    const secureNode = inScope.find((node) => node.secure);
-    const frameArea = secureNode && webAreas
-      .filter((area) => area !== topWeb && isWithin(secureNode.ref, area.ref))
-      .sort((a, b) => b.ref.length - a.ref.length)[0];
-    const nested = frameArea?.url ? classifyOrigin(frameArea.url, browser) : undefined;
-    if (nested?.origin && origin?.origin && nested.origin !== origin.origin) source.warning = 'embedded-frame';
-  }
+  warnForEmbeddedPasswords(source, controls, bindings);
+  const capped = capControls(controls, bindings, away);
   const texts = inScope.map((node) => textOf(node)).filter((text): text is string => !!text);
-  const deviceCode = findDeviceCode(inScope, capped.some((control) => control.kind === 'text'));
-  const fieldsOutOfView = snapshot.nodes.some((node) =>
+  const deviceCode = findDeviceCode(inScope, controls.some((control) => control.kind === 'text'));
+  const fieldsOutOfView = away.size > 0 || snapshot.nodes.some((node) =>
     TEXT_ROLES.has(node.role)
     && (!topWeb || isWithin(node.ref, topWeb.ref))
     && (!sheet || isWithin(node.ref, sheet.ref))
@@ -388,7 +386,7 @@ export function extractStep(snapshot: NativeAxSnapshot): ExtractedStep {
   );
   return {
     controls: capped,
-    shown: deviceCode ? [] : ownerControls(capped),
+    shown: deviceCode ? [] : ownerControls(capped).filter((control) => !away.has(control.id)),
     bindings,
     source,
     signature: signatureOf(source, capped),
@@ -441,24 +439,38 @@ export function applyFieldPlan(step: ExtractedStep, plan: readonly HandoffFieldP
       textBindings.push(binding);
     }
     const split = originals.length > 1;
-    if (split && field.targets.some((t) => !Number.isSafeInteger(t.length) || (t.length ?? 0) < 1)) return false;
+    if (split && (field.contentType !== 'one-time-code' || textBindings.some((b) => b.secure) ||
+      field.targets.some((t) => !Number.isSafeInteger(t.length) || (t.length ?? 0) < 1 || (t.length ?? 0) > 64))) return false;
     for (const orig of originals) used.add(orig.id);
     const first = originals[0]!;
     const firstBinding = textBindings[0]!;
+    const secure = textBindings.some((b) => b.secure) || field.contentType === 'password';
     const control: Extract<InputHandoffControl, { kind: 'text' }> = {
       ...first,
       label: clip(field.label),
-      contentType: field.contentType,
+      contentType: secure ? 'password' : field.contentType,
       ...(split ? {} : first.placeholder ? { placeholder: first.placeholder } : {}),
     };
+    if (!originals.every((c) => c.filled)) delete control.filled;
+    const segments = split
+      ? textBindings.map((b, i) => {
+          const seg = { ref: b.ref, fp: b.fp, secure: b.secure, length: field.targets[i]!.length! };
+          const segOrigin = frameOrigins.get(b);
+          if (segOrigin) frameOrigins.set(seg, segOrigin);
+          return seg;
+        })
+      : undefined;
     const binding: ControlBinding = {
       kind: 'text',
       ref: firstBinding.ref,
       fp: firstBinding.fp,
-      secure: field.contentType === 'password' || textBindings.some((b) => b.secure),
+      secure,
       ...(firstBinding.names ? { names: firstBinding.names } : {}),
-      ...(split ? { segments: textBindings.map((b, i) => ({ ref: b.ref, fp: b.fp, secure: b.secure, length: field.targets[i]!.length! })) } : {}),
+      ...(segments ? { segments } : {}),
     };
+    const crossOrigin = textBindings.map((b) => frameOrigins.get(b)).find((o) => !!o && o !== step.source.origin)
+      ?? frameOrigins.get(firstBinding);
+    if (crossOrigin) frameOrigins.set(binding, crossOrigin);
     replacements.push({ control, binding });
   }
   if (!used.size || used.size !== fields.length) return false;
@@ -476,20 +488,20 @@ export function applyFieldPlan(step: ExtractedStep, plan: readonly HandoffFieldP
   for (const id of used) step.bindings.delete(id);
   for (const { control, binding } of replacements) step.bindings.set(control.id, binding);
   step.hasSecure ||= replacements.some((r) => r.control.contentType === 'password');
+  warnForEmbeddedPasswords(step.source, step.controls, step.bindings);
   step.signature = signatureOf(step.source, step.controls);
   return true;
 }
 
-/**
- * Only what needs the owner: the text fields to type into, plus any error the
- * page shows about them. Buttons, pick lists and boxes stay with the agent, so
- * a step without a text field asks the owner for nothing.
- */
+function isOwnerField(control: ScreenControl): control is Extract<InputHandoffControl, { kind: 'text' }> {
+  return control.kind === 'text' && control.contentType !== 'search';
+}
+
 function ownerControls(controls: ScreenControl[]): InputHandoffControl[] {
   const shown = (control: ScreenControl): control is InputHandoffControl =>
-    (control.kind === 'text' && control.contentType !== 'search') || (control.kind === 'note' && control.tone === 'error');
+    isOwnerField(control) || (control.kind === 'note' && control.tone === 'error');
   // A search box alone (a page after sign-in) is not something the owner was asked for.
-  if (!controls.some((control) => control.kind === 'text' && control.contentType !== 'search')) return [];
+  if (!controls.some(isOwnerField)) return [];
   return controls.filter(shown);
 }
 
@@ -507,19 +519,83 @@ function controlIndexAfter(
   return controls.length;
 }
 
+function isSubmitAction(control: ScreenControl): control is Extract<ScreenControl, { kind: 'button' }> {
+  return control.kind === 'button' && !control.link && PRIMARY_LABEL.test(control.label);
+}
+
+function isFormEndAction(control: ScreenControl): boolean {
+  return isSubmitAction(control) && PRIMARY_LABEL.exec(control.label)?.[0] === control.label &&
+    !/^(?:next|continue|verify|proceed)$/i.test(control.label);
+}
+
+function primaryActionIndex(controls: ScreenControl[], away: ReadonlySet<string>): number {
+  const lastField = controls.reduce((last, control, i) =>
+    isOwnerField(control) && !away.has(control.id) ? i : last, -1);
+  const nextField = lastField < 0 ? -1 : controls.findIndex((control, i) =>
+    i > lastField && isOwnerField(control));
+  const end = nextField < 0 ? controls.length : nextField;
+  if (lastField >= 0) {
+    const submit = controls.findIndex((control, i) =>
+      i > lastField && i < end && isFormEndAction(control));
+    if (submit >= 0) return submit;
+  }
+  const lastInput = controls.reduce((last, control, i) =>
+    i > lastField && i < end && (control.kind === 'choice' || control.kind === 'toggle') ? i : last, lastField);
+  return controls.findIndex((control, i) => i > lastInput && i < end && isSubmitAction(control));
+}
+
+function fieldsOutOfViewInScope(controls: ScreenControl[], offscreenSet: ReadonlySet<string>): Set<string> {
+  const fields = controls.filter(isOwnerField);
+  if (!offscreenSet.size || !fields.some((field) => !offscreenSet.has(field.id))) return new Set();
+  const away = new Set<string>();
+  let run: typeof fields = [];
+  const finish = () => {
+    if (run.every((field) => offscreenSet.has(field.id))) for (const field of run) away.add(field.id);
+    run = [];
+  };
+  for (const control of controls) {
+    if (isOwnerField(control)) run.push(control);
+    else if (isFormEndAction(control)) finish();
+  }
+  finish();
+  return away;
+}
+
+function warnForEmbeddedPasswords(
+  source: InputHandoffSource,
+  controls: ScreenControl[],
+  bindings: Map<string, ControlBinding>,
+): void {
+  if (source.warning || !source.origin) return;
+  if (controls.some((control) => {
+    if (control.kind !== 'text') return false;
+    const binding = bindings.get(control.id);
+    if (binding?.kind !== 'text') return false;
+    if (control.contentType !== 'password' && !binding.secure) return false;
+    const origins = binding.segments?.length
+      ? binding.segments.map((seg) => frameOrigins.get(seg))
+      : [frameOrigins.get(binding)];
+    return origins.some((frameOrigin) => !!frameOrigin && frameOrigin !== source.origin);
+  })) {
+    source.warning = 'embedded-frame';
+  }
+}
+
 /** Keep inputs and primary actions when a screen is crowded; links go first. */
 function capControls(
   controls: ScreenControl[],
   bindings: Map<string, ControlBinding>,
+  away: ReadonlySet<string> = new Set(),
 ): ScreenControl[] {
   if (controls.length <= INPUT_HANDOFF_MAX_CONTROLS) return controls;
   const rank = (control: ScreenControl) =>
-    control.kind === 'text' || control.kind === 'choice' ? 0
+    control.kind === 'text' ? (away.has(control.id) || !isOwnerField(control) ? 3 : 0)
       : control.kind === 'button' && control.primary ? 0
-        : control.kind === 'note' && control.tone !== 'info' ? 1
-          : control.kind === 'toggle' ? 1
-            : control.kind === 'button' && !control.link ? 2
-              : 3;
+        : control.kind === 'choice' ? 0
+          : control.kind === 'note' && control.tone !== 'info' ? 1
+            : control.kind === 'toggle' ? 1
+              : control.kind === 'button' && !control.link ? 2
+                : 3;
   const keep = new Set(
     controls
       .map((control, index) => ({ control, index }))
@@ -527,6 +603,6 @@ function capControls(
       .slice(0, INPUT_HANDOFF_MAX_CONTROLS)
       .map((entry) => entry.control.id),
   );
-  for (const control of controls) if (!keep.has(control.id)) bindings.delete(control.id);
+  for (const control of controls) if (!keep.has(control.id) && control.kind !== 'text') bindings.delete(control.id);
   return controls.filter((control) => keep.has(control.id));
 }

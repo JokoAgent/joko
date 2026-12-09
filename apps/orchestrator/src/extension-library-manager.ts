@@ -70,6 +70,7 @@ export interface ExtensionLibraryManagerOptions {
   readonly renameDirectory?: (from: string, to: string) => Promise<void>;
   readonly copyLibrary?: typeof copyExtensionLibrary;
   readonly onOrphanMarkerWriteFailure?: (action: "mark" | "clear") => void;
+  readonly probeFileStat?: (handle: FileHandle, path: string) => Promise<Pick<BigIntStats, "ino">>;
 }
 
 export interface ExtensionLibrarySessionDescriptor {
@@ -341,6 +342,7 @@ export class ExtensionLibraryManager {
   readonly #renameDirectory: (from: string, to: string) => Promise<void>;
   readonly #copyLibrary: typeof copyExtensionLibrary;
   readonly #onOrphanMarkerWriteFailure: ExtensionLibraryManagerOptions["onOrphanMarkerWriteFailure"];
+  readonly #probeFileStat: (handle: FileHandle, path: string) => Promise<Pick<BigIntStats, "ino">>;
   readonly #sessions = new Map<string, ActiveSession>();
   readonly #streams = new Map<string, ActiveStream>();
   #state: StoredManagerState = emptyState();
@@ -366,6 +368,7 @@ export class ExtensionLibraryManager {
     this.#renameDirectory = options.renameDirectory ?? rename;
     this.#copyLibrary = options.copyLibrary ?? copyExtensionLibrary;
     this.#onOrphanMarkerWriteFailure = options.onOrphanMarkerWriteFailure;
+    this.#probeFileStat = options.probeFileStat ?? ((handle) => handle.stat({ bigint: true }));
   }
 
   async initialize(): Promise<void> {
@@ -1619,10 +1622,32 @@ export class ExtensionLibraryManager {
     }
     const existing = await existingLibraryDirectory(libraryRoot);
     const writable = sameLocation(existing, libraryRoot) ? lexical : existing;
+    const probePath = join(writable, `.joko-library-probe-${randomUUID()}`);
+    let probeIno: bigint;
     try {
       await access(writable, constants.W_OK);
+      const handle = await open(probePath, "wx", 0o600);
+      try {
+        try {
+          probeIno = (await this.#probeFileStat(handle, probePath)).ino;
+        } catch (statError) {
+          await handle.close().catch(() => undefined);
+          throw statError;
+        }
+        await handle.close();
+      } catch (error) {
+        await unlink(probePath).catch(() => undefined);
+        throw error;
+      }
+      await unlink(probePath);
     } catch (error) {
       throw new ExtensionLibraryError("UNAVAILABLE", "Extension Library location is not writable.", { cause: error });
+    }
+    if (probeIno === 0n) {
+      throw new ExtensionLibraryError(
+        "PATH_INVALID",
+        "Extension Library location does not provide stable file identities; choose a local drive (NTFS / APFS / ext4)."
+      );
     }
     const diskFreeBytes = await this.#freeBytes(writable).catch(() => undefined);
     if (diskFreeBytes !== undefined && diskFreeBytes < LOCATION_MINIMUM_FREE_BYTES) {

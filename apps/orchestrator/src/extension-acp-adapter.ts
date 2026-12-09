@@ -15,7 +15,7 @@ type RpcValue = Parameters<RpcTransport["respond"]>[1];
 type ServerRequest = Parameters<RpcTransportHandlers["onRequest"]>[0];
 type Notification = Parameters<RpcTransportHandlers["onNotification"]>[0];
 type AcpToolEvent = Extract<EventPayload, { type: "tool_start" | "tool_update" | "tool_result" }>;
-export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" }>;
+export type AcpBackgroundEvent = AcpToolEvent | Extract<EventPayload, { type: "text_delta" | "thinking_delta" | "message_complete" | "usage" | "compaction" }>;
 
 const ACP_PROTOCOL_VERSION = 1;
 export const ACP_ENGINE_KIND = "plugin-acp";
@@ -27,7 +27,7 @@ const MAXIMUM_IMAGE_BYTES = 8 * 1024 * 1024;
 const STOP_GRACE_MS = 5_000;
 const OPEN_TOOL_QUIET_MS = 30 * 60_000;
 const BACKGROUND_REPLY_IDLE_MS = 2_000;
-const COMPLETED_STOP_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "max_turn_requests", "refusal"]);
+const COMPLETED_STOP_REASONS = new Set(["end_turn", "stop_sequence", "max_tokens", "max_turn_requests"]);
 const EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 class RefusedAccountStart extends Error {
@@ -83,7 +83,7 @@ interface ConfigOption {
 }
 
 interface AcpReply {
-  readonly blockId: string;
+  blockId: string;
   readonly blocks: Array<Extract<MessageBlock, { kind: "text" | "thinking" }>>;
   totalCharacters: number;
 }
@@ -120,6 +120,11 @@ interface AcpLiveSession {
   modeUnconfirmed?: boolean;
   needsWorkspaceNote?: boolean;
   config: readonly ConfigOption[];
+  reportedSelection: string;
+  peakContextTokens: number;
+  watermarkWindow: number;
+  autoCompactBaseline: number;
+  latestCompactedContext: number | null;
   usage?: UsageSnapshot;
   preparingPrompt?: boolean;
   turn?: AcpTurn;
@@ -364,6 +369,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         const usage = promptUsage(response?.["usage"], turn.context.inputAttemptId ?? turn.blockId, session.usage);
         if (reason === "cancelled" || turn.cancelled) return this.finishTurn(session, turn, "aborted", undefined, "cancelled", usage);
         if (response === undefined) return this.finishTurn(session, turn, "failed", "The task engine stopped before completing the prompt.");
+        if (reason === "refusal") {
+          return this.finishTurn(
+            session,
+            turn,
+            "failed",
+            "The model provider blocked this response under its safety policy.",
+            "refusal",
+            usage,
+            "CONTENT_POLICY"
+          );
+        }
         const stopReason = typeof reason === "string" && COMPLETED_STOP_REASONS.has(reason) ? reason : "end_turn";
         await this.finishTurn(session, turn, "completed", undefined, stopReason, usage);
       }).catch(async failure => {
@@ -494,7 +510,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ? "session/resume" : capabilities?.["loadSession"] === true ? "session/load" : undefined;
       if (nativeId !== undefined && canResume === undefined) throw acpError("ACP_RESUME_UNAVAILABLE", "The task engine did not negotiate session resume.");
       const result = record(await transport.request(nativeId === undefined ? "session/new" : canResume!, {
-        cwd: context.target.workspaceRoot, mcpServers: [...(this.options.hosted?.servers ?? [])], ...(nativeId === undefined ? {} : { sessionId: nativeId })
+        cwd: canonicalAcpCwd(context.target.workspaceRoot), mcpServers: [...(this.options.hosted?.servers ?? [])], ...(nativeId === undefined ? {} : { sessionId: nativeId })
       }, { signal: context.signal, beforeDispatch: () => { owner!.assertCurrent(); assertCreation?.(); },
         onDispatch: () => { nativeRequestSent = true; }, mutation: true }));
       const bindingId = nativeId ?? safeIdentifier(result?.["sessionId"]);
@@ -509,7 +525,9 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         ...(this.options.hosted && nativeId === undefined ? { needsWorkspaceNote: true } : {}),
         canResume, canUseImages: record(capabilities?.["promptCapabilities"])?.["image"] === true,
         binding: { opaqueRef: this.opaqueRef(bindingId), nativeSessionId: bindingId, generation: context.generation },
-        config: configurations, defaultIsManual, permissionMode: "ask", hasNativeMode: configurations.some(option => option.category === "mode"),
+        config: configurations, reportedSelection: selectionSignature(configurations),
+        peakContextTokens: 0, watermarkWindow: 0, autoCompactBaseline: 0, latestCompactedContext: null,
+        defaultIsManual, permissionMode: "ask", hasNativeMode: configurations.some(option => option.category === "mode"),
         tools: new Map(), closedTools: new Set()
       };
       await this.applyPermissionMode(live, permissionMode);
@@ -697,6 +715,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this permission mode.");
     }
     session.config = Array.isArray(returned) ? configOptions(returned) : session.config.map(item => item.id === option.id ? { ...item, value } : item);
+    this.syncSelectionCompactionBaseline(session);
     if (category === "mode") session.modeUnconfirmed = config(session, category) === undefined;
     if (config(session, category)?.value !== value) throw acpError("ACP_SETTING_UNAVAILABLE", "The task engine did not confirm this setting.");
   }
@@ -743,6 +762,7 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     try { session.owner.assertCurrent(); } catch { return; }
     if (update["sessionUpdate"] === "config_option_update") {
       session.config = configOptions(update["configOptions"]);
+      this.syncSelectionCompactionBaseline(session);
       session.hasNativeMode ||= config(session, "mode") !== undefined;
       try { this.assertReportedModel(session); }
       catch { void this.stop(session.id, session, true).catch(() => undefined); return; }
@@ -760,6 +780,10 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     }
     const turn = session.turn;
     if (turn?.cancelled || this.sessions.get(session.id) !== session) return;
+    if (kind === "context_compacted") {
+      await this.trackAgentContext(session, turn, 0, true);
+      return;
+    }
     if (kind === "usage_update") {
       const used = update["used"], size = update["size"];
       if (typeof used !== "number" || !Number.isSafeInteger(used) || used < 0 ||
@@ -769,6 +793,29 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         contextTokens: used, contextWindow: size,
         nativeAccounting: { sourceId: session.binding.opaqueRef, tokensComplete: false, costComplete: false, costEstimated: false }
       };
+      const meta = record(update["_meta"]);
+      const explicitCompacted = meta?.["compacted"] === true || record(meta?.["joko"])?.["compacted"] === true;
+      if (explicitCompacted) {
+        session.peakContextTokens = used;
+        session.watermarkWindow = size;
+        await this.trackAgentContext(session, turn, used, true);
+      } else if (used > 0) {
+        const effectiveWindow = size > 0 ? size : session.watermarkWindow;
+        const minPeak = effectiveWindow > 0 ? Math.min(40_000, Math.floor(effectiveWindow * 0.25)) : 40_000;
+        if (
+          session.peakContextTokens >= minPeak
+          && used <= session.peakContextTokens * 0.55
+          && session.peakContextTokens - used >= 25_000
+        ) {
+          session.peakContextTokens = used;
+          session.watermarkWindow = size;
+          await this.trackAgentContext(session, turn, used, true);
+        } else {
+          if (used > session.peakContextTokens) session.peakContextTokens = used;
+          if (size > 0) session.watermarkWindow = size;
+          await this.trackAgentContext(session, turn, used, false);
+        }
+      }
       const event = { type: "usage" as const, usage: session.usage };
       if (turn) await turn.context.emit(event);
       else await this.options.emitBackground(session.id, session.binding, event);
@@ -797,6 +844,61 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         await this.options.emitBackground(session.id, session.binding, event);
       }
     }
+  }
+
+  private syncSelectionCompactionBaseline(session: AcpLiveSession): void {
+    const next = selectionSignature(session.config);
+    if (next !== session.reportedSelection) {
+      session.reportedSelection = next;
+      session.autoCompactBaseline = 0;
+      session.peakContextTokens = 0;
+      session.watermarkWindow = 0;
+    }
+  }
+
+  private async trackAgentContext(session: AcpLiveSession, turn: AcpTurn | undefined, used: number, compacted: boolean): Promise<void> {
+    const reading = Math.floor(used);
+    const latest = session.latestCompactedContext;
+    if (!compacted) {
+      if (reading <= 0) return;
+      session.autoCompactBaseline = reading;
+      if (latest !== null) {
+        session.latestCompactedContext = latest > 0 && reading > latest ? null : reading;
+      }
+      return;
+    }
+    const before = session.autoCompactBaseline;
+    const dropped = reading > 0 && reading < before;
+    if (latest === null && before > 0 && session.closing === undefined && this.sessions.get(session.id) === session) {
+      const tokensBefore = reading === 0 || dropped ? before : undefined;
+      const tokensAfter = dropped ? reading : undefined;
+      if (turn) {
+        if (turn.blocks.length > 0) {
+          const flushed = [...turn.blocks];
+          turn.blocks.length = 0;
+          turn.blockId = randomUUID();
+          await turn.context.emit({ type: "message_complete", role: "assistant", blocks: flushed, nativeHistory: {} });
+        }
+      } else {
+        await this.flushBackgroundReply(session);
+      }
+      const boundary: Extract<EventPayload, { type: "compaction" }> = {
+        type: "compaction",
+        compactionId: `acp.compaction:${randomUUID()}`,
+        state: "completed",
+        reason: "auto",
+        automatic: true,
+        ...(tokensBefore === undefined ? {} : { tokensBefore }),
+        ...(tokensAfter === undefined ? {} : { tokensAfter }),
+        nativeHistory: {}
+      };
+      if (turn) await turn.context.emit(boundary);
+      else await this.options.emitBackground(session.id, session.binding, boundary);
+    }
+    session.latestCompactedContext = latest === null || latest === 0
+      ? Math.max(reading, 0)
+      : reading > 0 ? Math.min(latest, reading) : latest;
+    session.autoCompactBaseline = dropped ? reading : 0;
   }
 
   private async flushBackgroundReply(session: AcpLiveSession): Promise<void> {
@@ -897,7 +999,15 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     return true;
   }
 
-  private async finishTurn(session: AcpLiveSession, turn: AcpTurn, outcome: "completed" | "aborted" | "failed", error?: string, stopReason?: string, usage?: UsageSnapshot): Promise<void> {
+  private async finishTurn(
+    session: AcpLiveSession,
+    turn: AcpTurn,
+    outcome: "completed" | "aborted" | "failed",
+    error?: string,
+    stopReason?: string,
+    usage?: UsageSnapshot,
+    errorCode = "ACP_PROMPT_INTERRUPTED"
+  ): Promise<void> {
     if (!this.clearTurn(session, turn)) return;
     for (const [id, tool] of session.tools) {
       if (tool.turn !== turn) continue;
@@ -905,12 +1015,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       else await this.settleTool(session, id, tool, outcome === "completed" ? "completed" : "interrupted");
     }
     if (usage !== undefined) await turn.context.emit({ type: "usage", usage });
-    if (turn.blocks.length > 0 || stopReason !== undefined && stopReason !== "end_turn" && stopReason !== "cancelled") {
+    if (turn.blocks.length > 0 || outcome === "completed" && stopReason !== undefined && stopReason !== "end_turn" && stopReason !== "cancelled") {
       await turn.context.emit({ type: "message_complete", role: "assistant", blocks: turn.blocks, stopReason,
         ...(usage === undefined ? {} : { usage }), nativeHistory: {} });
     }
     if (outcome === "failed" && error !== undefined) await turn.context.emit({
-      type: "error", terminal: true, error: acpError("ACP_PROMPT_INTERRUPTED", error, true).publicError
+      type: "error", terminal: true, error: acpError(errorCode, error, true).publicError
     });
     await turn.context.emit({ type: "done", outcome });
     this.armOpenToolTimer(session);
@@ -1023,6 +1133,25 @@ function displayAcpToolContent(value: readonly unknown[] | null): string {
     if (length >= MAXIMUM_TOOL_OUTPUT_CHARS) break;
   }
   return parts.join("\n");
+}
+
+export function canonicalAcpCwd(cwd: string): string {
+  if (!cwd.trim()) return cwd;
+  const withoutLongPathPrefix = cwd.startsWith("\\\\?\\UNC\\")
+    ? `\\\\${cwd.slice(8)}`
+    : cwd.startsWith("\\\\?\\") ? cwd.slice(4) : cwd;
+  const windowsShaped = /^[A-Za-z]:[\\/]/u.test(withoutLongPathPrefix)
+    || withoutLongPathPrefix.startsWith("\\\\")
+    || withoutLongPathPrefix.startsWith("//");
+  let out = windowsShaped ? withoutLongPathPrefix.replace(/\\/gu, "/") : withoutLongPathPrefix;
+  while (out.length > 1 && out.endsWith("/") && !/^[A-Za-z]:\/$/u.test(out)) out = out.slice(0, -1);
+  return out;
+}
+
+function selectionSignature(configurations: readonly ConfigOption[]): string {
+  const model = configurations.find(option => option.category === "model")?.value ?? "";
+  const effort = configurations.find(option => option.category === "thought_level")?.value ?? "";
+  return `${model}\0${effort}`;
 }
 
 function acpError(code: string, message: string, stateMayHaveChanged = false, options?: ErrorOptions): JokoError {

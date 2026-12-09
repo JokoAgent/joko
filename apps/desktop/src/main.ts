@@ -457,6 +457,7 @@ import { NativeWorkspaceFileSource } from "./native-workspace-file-source.js";
 import { NativeWorkspaceDirectoryDownload } from "./native-workspace-directory-download.js";
 import { DesktopPersonalDevelopmentHost } from "./personal-development-native-host.js";
 import { DesktopInputHandoffHost } from "./input-handoff-native-host.js";
+import { getLiveWebContents } from "./live-web-contents.js";
 import { DesktopVoiceConversationHost } from "./voice-conversation-host.js";
 import { DesktopPersonalDevelopmentVersions } from "./personal-development-native-versions.js";
 import { personalVersionProfileOverride } from "./personal-development-version-bootstrap.js";
@@ -8031,10 +8032,10 @@ function desktopUpdateStatusForRenderer(status: DesktopUpdateStatus): DesktopUpd
 }
 
 function broadcastDesktopUpdateStatus(status: DesktopUpdateStatus): void {
-  const window = mainWindow;
-  if (window !== undefined && !window.isDestroyed()) {
+  const contents = getLiveWebContents(mainWindow);
+  if (contents !== null) {
     try {
-      window.webContents.send(DESKTOP_CHANNELS.updateStatus, desktopUpdateStatusForRenderer(status));
+      contents.send(DESKTOP_CHANNELS.updateStatus, desktopUpdateStatusForRenderer(status));
     } catch {
       // A renderer reload/crash is an observer failure, never an updater state
       // transition. getStatus provides the authoritative snapshot on remount.
@@ -8063,8 +8064,9 @@ function canApplyMainWindowClose(): boolean {
 
 function broadcastDesktopMainWindowCloseSettings(settings: DesktopMainWindowCloseSettings): void {
   for (const window of applicationWindows()) {
-    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
-      try { window.webContents.send(DESKTOP_CHANNELS.mainWindowCloseSettingsChanged, settings); }
+    const contents = getLiveWebContents(window);
+    if (contents !== null) {
+      try { contents.send(DESKTOP_CHANNELS.mainWindowCloseSettingsChanged, settings); }
       catch { /* Renderer availability does not change the committed device setting. */ }
     }
   }
@@ -8072,8 +8074,9 @@ function broadcastDesktopMainWindowCloseSettings(settings: DesktopMainWindowClos
 
 function broadcastDesktopWallpaperSettings(settings: DesktopWallpaperSettings): void {
   for (const window of applicationWindows()) {
-    if (window.isDestroyed() || window.webContents.isDestroyed() || !isTrustedApplicationContents(window.webContents)) continue;
-    try { window.webContents.send(DESKTOP_CHANNELS.wallpaperChanged, settings); }
+    const contents = getLiveWebContents(window);
+    if (contents === null || !isTrustedApplicationContents(contents)) continue;
+    try { contents.send(DESKTOP_CHANNELS.wallpaperChanged, settings); }
     catch { /* Confirmed settings remain authoritative when an observer retires. */ }
   }
 }
@@ -8089,8 +8092,10 @@ function captureDesktopWallpaperOwner(event: IpcMainInvokeEvent): () => void {
 
 function broadcastDesktopNativeTaskStatusSettings(settings: DesktopNativeTaskStatusSettings): void {
   for (const window of applicationWindows()) {
-    if (!window.webContents.isDestroyed()) {
-      window.webContents.send(DESKTOP_CHANNELS.nativeTaskStatusSettingsChanged, settings);
+    const contents = getLiveWebContents(window);
+    if (contents !== null) {
+      try { contents.send(DESKTOP_CHANNELS.nativeTaskStatusSettingsChanged, settings); }
+      catch { /* Confirmed settings remain authoritative when an observer retires. */ }
     }
   }
 }
@@ -8420,8 +8425,8 @@ async function setDesktopRemoteDesktopEnabled(
 async function broadcastDesktopRemoteDesktopSnapshot(): Promise<void> {
   const generation = ++desktopRemoteDesktopBroadcastGeneration;
   const window = mainWindow;
-  if (window === undefined || window.isDestroyed() || window.webContents.isDestroyed()) return;
-  const contents = window.webContents;
+  const contents = getLiveWebContents(window);
+  if (window === undefined || contents === null) return;
   const occurrence = mainWindowDocuments.currentFor(contents);
   if (occurrence === undefined) {
     if (packagedSmoke) recordPackagedSmokeProgress("remote_desktop_snapshot_broadcast_retired_document_skipped");
@@ -8555,8 +8560,12 @@ function reconcileDesktopDevicePeerAgentLifecycle(): void {
     ? managedOrchestratorConnection
     : undefined;
   if (desktopInputHandoffHost === undefined && connection !== undefined) {
-    desktopInputHandoffHost = new DesktopInputHandoffHost({ readAuthKey: readCredential,
-      readHostKey: readDesktopDevicePeerAgentRouteAuthorization, isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent });
+    desktopInputHandoffHost = new DesktopInputHandoffHost({
+      readAuthKey: readCredential,
+      readHostKey: readDesktopDevicePeerAgentRouteAuthorization,
+      isAuthorityCurrent: isDesktopDevicePeerAgentAuthorityCurrent,
+      onClearTransientPaste: (requestId) => desktopRemoteDesktopHost?.retireHandoff(requestId)
+    });
   }
   desktopInputHandoffHost?.setConnection(connection);
   if (desktopVoiceConversationHost === undefined && connection !== undefined) desktopVoiceConversationHost = new DesktopVoiceConversationHost({
@@ -9216,10 +9225,10 @@ function registerIpc(): void {
     }
     if (localeChanged) desktopRemoteDesktopViewers.refreshLocale();
     if (localeChanged) refreshDesktopRemoteDesktopLocalNotices();
-    const overlay = globalVoiceOverlayWindow;
-    if (localeChanged && overlay !== undefined && !overlay.isDestroyed() && !overlay.webContents.isDestroyed()) {
+    const overlayContents = getLiveWebContents(globalVoiceOverlayWindow);
+    if (localeChanged && overlayContents !== null) {
       try {
-        overlay.webContents.send(DESKTOP_CHANNELS.globalVoiceOverlayLocaleChanged, applicationMenuLocale);
+        overlayContents.send(DESKTOP_CHANNELS.globalVoiceOverlayLocaleChanged, applicationMenuLocale);
       } catch {
         // Locale is still committed for native surfaces; a retiring overlay cannot observe it.
       }
@@ -9757,8 +9766,12 @@ function registerIpc(): void {
       throw new RangeError("Desktop zoom factor must be from 0.5 through 3 in 0.1 increments.");
     }
     currentWindowZoomFactor = zoomFactor;
-    for (const applicationWindow of applicationWindows()) applicationWindow.webContents.setZoomFactor(zoomFactor);
-    for (const child of liveInspectorWindows()) child.webContents.setZoomFactor(zoomFactor);
+    for (const applicationWindow of applicationWindows()) {
+      try { getLiveWebContents(applicationWindow)?.setZoomFactor(zoomFactor); } catch {}
+    }
+    for (const child of liveInspectorWindows()) {
+      try { getLiveWebContents(child)?.setZoomFactor(zoomFactor); } catch {}
+    }
   });
   ipcMain.handle(DESKTOP_CHANNELS.inspectorWindowClose, (event, ...parameters: unknown[]) => {
     if (parameters.length !== 1 || (parameters[0] !== "user" && parameters[0] !== "passive")) {
@@ -11044,8 +11057,9 @@ function observeManagedOrchestratorDatabaseCorruption(runtime: ManagedOrchestrat
     reconcileDesktopDevicePeerAgentLifecycle();
     refreshTrayContextMenu();
     for (const window of applicationWindows()) {
-      if (window.isDestroyed() || window.webContents.isDestroyed() || !isTrustedApplicationContents(window.webContents)) continue;
-      try { window.webContents.send(DESKTOP_CHANNELS.managedOrchestratorDatabaseCorrupted); } catch { /* A retiring observer can read the new status on reopen. */ }
+      const contents = getLiveWebContents(window);
+      if (contents === null || !isTrustedApplicationContents(contents)) continue;
+      try { contents.send(DESKTOP_CHANNELS.managedOrchestratorDatabaseCorrupted); } catch { /* A retiring observer can read the new status on reopen. */ }
     }
   });
 }
@@ -11559,7 +11573,7 @@ function assertNativeGamepadSender(
 function broadcastDedicatedHardwareState(state: DedicatedHardwareProjectedState): void {
   for (const window of dedicatedHardwareActionWindows()) {
     if (!isDedicatedHardwareActionWindowReady(window)) continue;
-    try { window.webContents.send(DESKTOP_CHANNELS.dedicatedHardwareStateChanged, state); } catch { /* Best effort. */ }
+    try { getLiveWebContents(window)?.send(DESKTOP_CHANNELS.dedicatedHardwareStateChanged, state); } catch { /* Best effort. */ }
   }
 }
 
@@ -11594,13 +11608,14 @@ function nativeGamepadApplicationWindowForContents(contents: WebContents): Brows
 }
 
 function isDedicatedHardwareActionWindow(window: BrowserWindow): boolean {
-  return !window.isDestroyed() && dedicatedHardwareWindowForContents(window.webContents) === window;
+  const contents = getLiveWebContents(window);
+  return contents !== null && dedicatedHardwareWindowForContents(contents) === window;
 }
 
 function isDedicatedHardwareActionWindowReady(window: BrowserWindow): boolean {
   if (!isDedicatedHardwareActionWindow(window)) return false;
-  const contents = window.webContents;
-  return !contents.isDestroyed() && !contents.isCrashed() && !contents.isLoadingMainFrame();
+  const contents = getLiveWebContents(window);
+  return contents !== null && !contents.isCrashed() && !contents.isLoadingMainFrame();
 }
 
 function isDedicatedHardwareGlobalVoiceReady(): boolean {
@@ -11780,9 +11795,10 @@ function assertCurrentMainApplicationDocumentSender(
 
 function describeDesktopRuntimeRenderer(pid: number): string | null {
   for (const window of BrowserWindow.getAllWindows().sort((left, right) => left.id - right.id)) {
-    if (window.isDestroyed() || window.webContents.isDestroyed()) continue;
+    const contents = getLiveWebContents(window);
+    if (contents === null) continue;
     try {
-      if (window.webContents.getOSProcessId() === pid) return window.getTitle();
+      if (contents.getOSProcessId() === pid) return window.getTitle();
     } catch {
       // A renderer may retire between enumeration and process lookup.
     }

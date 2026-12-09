@@ -299,6 +299,7 @@ export class ScheduleCoordinator {
         reason: "task remained busy beyond the Schedule queue grace period"
       }, history.firedAt);
     });
+    void this.#host.reconcileScheduledWorktrees();
     return true;
   }
 
@@ -356,6 +357,7 @@ export class ScheduleCoordinator {
     const queueItem = this.#store.findQueueItemByRunId(occurrence.sessionId, occurrence.runId);
     if (queueItem?.state === "accepted") {
       this.#store.cancelQueueItem({ queueItemId: queueItem.id, traceId: `schedule:${scheduleId}:cancelled` });
+      void this.#host.reconcileScheduledWorktrees();
     } else {
       try {
         await this.#host.abort(occurrence.sessionId, occurrence.runId);
@@ -1044,11 +1046,26 @@ export class ScheduleCoordinator {
       });
     }
     const resolved = await this.resolveSession(schedule, operationId, runId, worktree, signal, options.canDispatch);
-    if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
     schedule = resolved.schedule;
     const sessionId = resolved.sessionId;
+    const createdFreshSession = schedule.sessionMode === "fresh"
+      && this.#store.findSession(sessionId)?.descriptor.automationOrigin?.runId === runId
+      && this.#store.findSession(sessionId)?.descriptor.automationOrigin?.scheduleId === schedule.id;
+    const discardUnusedFresh = () => {
+      if (createdFreshSession) {
+        this.#host.trackQuietScheduleArchive?.(schedule.id, runId, sessionId, quietArchiveSince, "unused_fresh");
+        void this.#host.reconcileScheduledWorktrees();
+      }
+    };
+    if (this.#recovery.wasForceReleased(signal)) {
+      discardUnusedFresh();
+      return { runId, status: "failed" };
+    }
     if (signal.aborted || this.isScheduleDeletionFenced(schedule.id) || options.canDispatch?.() === false) {
-      if (options.pullRequestUrl !== undefined) return { runId, sessionId, status: "aborted" };
+      if (options.pullRequestUrl !== undefined) {
+        discardUnusedFresh();
+        return { runId, sessionId, status: "aborted" };
+      }
       const current = this.#store.findSchedule(schedule.id);
       if (current !== undefined) {
         this.recordPreSessionOutcome({
@@ -1065,12 +1082,18 @@ export class ScheduleCoordinator {
           }
         });
       }
+      discardUnusedFresh();
       return { runId, sessionId, status: "aborted" };
     }
-    if (!projectIsTrusted()) return projectTrustFailed();
+    if (!projectIsTrusted()) {
+      const failed = projectTrustFailed();
+      discardUnusedFresh();
+      return failed;
+    }
 
     const currentSession = this.#store.getSession(sessionId).descriptor;
     if (options.pullRequestUrl !== undefined && !this.pullRequestTaskIdle(sessionId)) {
+      discardUnusedFresh();
       return { runId, sessionId, status: "aborted" };
     }
     const boundBackendId = currentSession.backendId === schedule.backendId ? undefined : currentSession.backendId;
@@ -1079,6 +1102,7 @@ export class ScheduleCoordinator {
       this.recordPreSessionOutcome({ schedule, operationId, runId, scheduledAt,
         ...(nextRunAt === undefined ? {} : { nextRunAt }), status: "failed",
         detail: { reason: "The adopted task Backend is no longer available as a paired Pi route.", costAttribution: "zero" } });
+      discardUnusedFresh();
       return { runId, status: "failed" };
     }
     const busy = this.#store.listRuns({ sessionId, activeOnly: true }).length > 0;
@@ -1094,24 +1118,36 @@ export class ScheduleCoordinator {
         ...(nextRunAt === undefined ? {} : { nextRunAt }),
         reason: alreadyQueued ? "this Schedule already has a queued input for the task" : "task is busy; overlap policy is skip"
       });
+      discardUnusedFresh();
       return { runId: skipped.value.runId, sessionId, status: "skipped" };
     }
+    const queueControl = this.#store.getQueueControl(sessionId);
+    const hasPendingQueue = this.#store.listQueueItems({
+      sessionId,
+      states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"],
+      limit: 1
+    }).length > 0;
+    const queuedBehindBusy = schedule.sessionMode !== "fresh"
+      && (busy || hasPendingQueue || queueControl.paused || queueControl.interactionLocked);
     this.#admittedRuns.add(runId);
-    this.#recovery.transition(runId, "queued");
+    if (queuedBehindBusy) this.#recovery.transition(runId, "queued");
     let queued;
     try { queued = this.#host.enqueueScheduledInput({
       operationId,
       schedule,
       sessionId,
       scheduledAt,
-      ...(restoredArchivedTarget || (schedule.sessionMode === "fresh" && currentSession.automationOrigin?.runId === runId
-        && currentSession.automationOrigin.scheduleId === schedule.id) ? { quietArchiveSince } : {}),
+      ...(restoredArchivedTarget || createdFreshSession ? { quietArchiveSince } : {}),
       ...(boundBackendId === undefined ? {} : { boundBackendId }),
       ...(options.pullRequestUrl === undefined ? {} : { pullRequestUrl: options.pullRequestUrl }),
       ...(options.pluginBatch === undefined ? {} : { eventContext: schedulePluginEventContext(options.pluginBatch) }),
       // The admitted Run consumes a one-shot, even when Run Now fired it early.
       ...(schedule.kind === "one_shot" || nextRunAt === undefined ? {} : { nextRunAt })
-    }); } catch (error) { this.#admittedRuns.delete(runId); throw error; }
+    }); } catch (error) {
+      this.#admittedRuns.delete(runId);
+      discardUnusedFresh();
+      throw error;
+    }
     return { runId: queued.value.runId, sessionId, status: "queued" };
   }
 

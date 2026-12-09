@@ -166,6 +166,61 @@ describe("PairedWorkerLeadTools queue truthfulness and release retention notice"
       remote_runtime_retained: true,
       notice: expect.stringContaining("not stopped or archived")
     });
+
+    const dispatchedController = {
+      goals: { captureLeadForExecutionDevice: () => () => undefined },
+      operationQueueItemId: vi.fn((opId: string) => opId.includes(":manage_paired_worker:") ? "queue-item-send-1" : undefined),
+      manage: vi.fn(async (_conn, req: contract.ManagePairedWorkerRequest) => ({
+        worker: create(contract.PairedWorkerSchema, {
+          workerId: "w-1",
+          sessionId: "ws-1",
+          deviceId: "dev-exec",
+          deviceName: "Build Box",
+          label: "Builder",
+          role: "builder",
+          lastQueueItemId: "queue-item-fallback"
+        }),
+        ...(req.command.case === "update" && req.command.value.action.case === "interrupt"
+          ? {
+              interruptReceipt: create(contract.PairedWorkerInterruptReceiptSchema, {
+                operationId: req.operationId,
+                queueItemId: "queue-item-interrupt-1",
+                stopOutcome: contract.CollaborationInterruptStopOutcome.REQUESTED
+              })
+            }
+          : {})
+      }))
+    } as unknown as PairedWorkerController;
+    const dispatchedTools = new PairedWorkerLeadTools(dispatchedController, host);
+
+    const sendReceipt = await dispatchedTools.call("manage_paired_worker", {
+      worker_id: "w-1",
+      expected_revision: "2",
+      action: "send",
+      message: "Run tests"
+    }, "g-1", context, new AbortController().signal);
+    expect(sendReceipt).toMatchObject({
+      worker_id: "w-1",
+      worker_session_id: "ws-1",
+      worker_label: "Builder",
+      worker_role: "builder",
+      queued_message_id: "queue-item-send-1"
+    });
+
+    (dispatchedController.operationQueueItemId as ReturnType<typeof vi.fn>).mockReturnValueOnce(undefined);
+    const interruptReceipt = await dispatchedTools.call("manage_paired_worker", {
+      worker_id: "w-1",
+      expected_revision: "3",
+      action: "interrupt",
+      message: "Switch branch"
+    }, "g-1", context, new AbortController().signal);
+    expect(interruptReceipt).toMatchObject({
+      worker_id: "w-1",
+      worker_session_id: "ws-1",
+      worker_label: "Builder",
+      worker_role: "builder",
+      queued_message_id: "queue-item-interrupt-1"
+    });
   });
 
   it("identifies active incoming paired workers for archive-bypass blocking", () => {

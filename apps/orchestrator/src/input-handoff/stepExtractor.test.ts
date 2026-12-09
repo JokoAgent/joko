@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyFieldPlan, extractStep } from "./stepExtractor.js";
-import { buildInputHandoffContinuation } from "./service.js";
+import { buildInputHandoffContinuation, InputHandoffService } from "./service.js";
 import { InputHandoffSession, type HandoffResult } from "./session.js";
 import type { HandoffDriver } from "./driver.js";
 import type { NativeAxSnapshot } from "./types.js";
@@ -68,6 +68,86 @@ describe("input-handoff stepExtractor field plans and visibility", () => {
     }])).toBe(false);
     expect(step.shown).toHaveLength(2);
   });
+
+  it("enforces applyFieldPlan security invariants, embedded-frame warnings across all secure fields, and form-bounded primary buttons", () => {
+    // 1. Non-OTP splits, secure splits, or out-of-range split lengths (1..64) are rejected;
+    //    partial filled state across split targets is cleared unless all split targets are filled.
+    const otpStep = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-1", title: "Box 1", hasValue: true, frame: [20, 120, 40, 32] },
+      { ref: "0.2", role: "AXTextField", depth: 1, fp: "fp-2", title: "Box 2", hasValue: false, frame: [70, 120, 40, 32] }
+    ]));
+    expect(applyFieldPlan(otpStep, [{
+      label: "Username",
+      contentType: "username",
+      targets: [{ label: "Box 1", length: 2 }, { label: "Box 2", length: 2 }]
+    }])).toBe(false);
+    expect(applyFieldPlan(otpStep, [{
+      label: "Code",
+      contentType: "one-time-code",
+      targets: [{ label: "Box 1", length: 65 }, { label: "Box 2", length: 2 }]
+    }])).toBe(false);
+    expect(applyFieldPlan(otpStep, [{
+      label: "Code",
+      contentType: "one-time-code",
+      targets: [{ label: "Box 1", length: 3 }, { label: "Box 2", length: 3 }]
+    }])).toBe(true);
+    expect(otpStep.shown[0]?.kind === "text" && otpStep.shown[0].filled).toBeUndefined();
+
+    const secureSplitStep = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-s1", title: "Pin 1", secure: true, frame: [20, 120, 40, 32] },
+      { ref: "0.2", role: "AXTextField", depth: 1, fp: "fp-s2", title: "Pin 2", frame: [70, 120, 40, 32] }
+    ]));
+    expect(applyFieldPlan(secureSplitStep, [{
+      label: "Code",
+      contentType: "one-time-code",
+      targets: [{ label: "Pin 1", length: 1 }, { label: "Pin 2", length: 1 }]
+    }])).toBe(false);
+
+    // 2. Native secure field preserves contentType: "password" even if plan says "text",
+    //    and embedded-frame checks ALL secure controls both before and after applyFieldPlan.
+    const secondIframeStep = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-p1", title: "Local PIN", secure: true, frame: [20, 120, 160, 32] },
+      { ref: "0.2", role: "AXWebArea", depth: 1, fp: "fp-iframe", url: "https://evil.example.net/embed", frame: [20, 170, 300, 120] },
+      { ref: "0.2.1", role: "AXTextField", depth: 2, fp: "fp-p2", title: "Card Secret", secure: true, frame: [30, 180, 160, 32] }
+    ]));
+    expect(secondIframeStep.source.warning).toBe("embedded-frame");
+
+    const planPromotedIframeStep = extractStep(makeSnapshot([
+      { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-native-sec", title: "Native Secret", secure: true, frame: [20, 120, 160, 32] },
+      { ref: "0.2", role: "AXWebArea", depth: 1, fp: "fp-iframe2", url: "https://idp.other.test/frame", frame: [20, 170, 300, 120] },
+      { ref: "0.2.1", role: "AXTextField", depth: 2, fp: "fp-masked", title: "Custom Masked Token", secure: false, frame: [30, 180, 160, 32] }
+    ]));
+    expect(planPromotedIframeStep.source.warning).toBeUndefined();
+    expect(applyFieldPlan(planPromotedIframeStep, [
+      { label: "Attempted Downgrade", contentType: "text", targets: [{ label: "Native Secret" }] },
+      { label: "API Token", contentType: "password", targets: [{ label: "Custom Masked Token" }] }
+    ])).toBe(true);
+    expect(planPromotedIframeStep.shown).toEqual([
+      expect.objectContaining({ label: "Attempted Downgrade", contentType: "password" }),
+      expect.objectContaining({ label: "API Token", contentType: "password" })
+    ]);
+    expect(planPromotedIframeStep.source.warning).toBe("embedded-frame");
+
+    // 3. Primary submit action is bounded before the next offscreen form's owner field.
+    const multiFormStep = extractStep({
+      pid: 42,
+      app: "Browser",
+      bundleId: "com.apple.Safari",
+      frontmost: true,
+      window: { index: 0, title: "Sign in", frame: [0, 0, 800, 1000] },
+      nodes: [
+        { ref: "0", role: "AXWebArea", depth: 0, fp: "web", frame: [0, 60, 800, 400], url: "https://auth.example.com/login" },
+        { ref: "0.1", role: "AXTextField", depth: 1, fp: "fp-email", title: "Email", frame: [20, 120, 200, 32] },
+        { ref: "0.2", role: "AXButton", depth: 1, fp: "fp-send", title: "Send code", frame: [20, 170, 100, 36] },
+        // Second form is laid out inside the window frame but below the web viewport [0, 60, 800, 400], separated by a terminal Submit button on a prior form or its own offscreen run:
+        { ref: "0.3", role: "AXButton", depth: 1, fp: "fp-signin", title: "Sign in", frame: [140, 170, 100, 36] },
+        { ref: "0.4", role: "AXTextField", depth: 1, fp: "fp-news", title: "Newsletter email", frame: [20, 700, 200, 32] },
+        { ref: "0.5", role: "AXButton", depth: 1, fp: "fp-news-btn", title: "Submit", frame: [20, 750, 100, 36] }
+      ]
+    });
+    expect(multiFormStep.shown.map((c) => c.kind === "text" ? c.label : "")).toEqual(["Email"]);
+    expect(multiFormStep.controls.filter((c) => c.kind === "button" && c.primary).map((c) => c.kind === "button" ? c.label : "")).toEqual(["Sign in"]);
+  });
 });
 
 describe("InputHandoffSession diagnostics and rejected-form messages", () => {
@@ -131,5 +211,58 @@ describe("InputHandoffSession diagnostics and rejected-form messages", () => {
       shown: "picture"
     });
     expect(timeoutOnly).toContain("a screenshot of the window to tap and type on");
+  });
+
+  it("fails closed with ambiguousTitles when an app has multiple candidate windows and clears transient paste before continueAgent", async () => {
+    const events: string[] = [];
+    let continuationText = "";
+    const driver: HandoffDriver = {
+      permission: async () => "granted",
+      requestPermission: async () => undefined,
+      windows: async () => ({
+        frontmost: 42,
+        apps: [{
+          pid: 42,
+          app: "Google Chrome",
+          bundleId: "com.google.Chrome",
+          windows: [
+            { index: 0, title: "Home / X", frame: [0, 0, 800, 600], focused: true, minimized: false },
+            { index: 1, title: "App Store Connect", frame: [40, 40, 800, 600], focused: false, minimized: false }
+          ]
+        }]
+      }),
+      commandLine: async () => "Google Chrome",
+      snapshot: vi.fn(async () => {
+        throw new Error("snapshot must not be read when target window is ambiguous");
+      }),
+      act: vi.fn(async () => ({ ok: true as const }))
+    };
+
+    const service = new InputHandoffService({
+      broadcast: () => undefined,
+      createDriver: () => driver,
+      hostPid: 999,
+      remoteInputAvailable: () => true,
+      onEnded: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        events.push("clearTransientPaste");
+      },
+      continueAgent: async (_sessionId, _requestId, message) => {
+        events.push("continueAgent");
+        continuationText = message;
+      }
+    });
+
+    const started = service.start({
+      sessionId: "sess-ambiguous",
+      purpose: "Sign in to App Store Connect",
+      target: { app: "Google Chrome" }
+    });
+    expect(started.ok).toBe(true);
+
+    await vi.waitFor(() => expect(events).toEqual(["clearTransientPaste", "continueAgent"]));
+    expect(driver.snapshot).not.toHaveBeenCalled();
+    expect(continuationText).toContain('several windows ("Home / X", "App Store Connect")');
+    expect(continuationText).toContain("target.window_title");
   });
 });

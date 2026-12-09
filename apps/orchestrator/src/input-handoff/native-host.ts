@@ -66,6 +66,19 @@ export class NativeInputHandoffHost implements InputHandoffNativePort {
   }
   setLiveHandoffPort(port: NativeInputHandoffLivePort): void { this.#live = port; }
   retireLiveView(requestId: string, controllerDeviceId?: string): void { this.#input.retireRequest(requestId, controllerDeviceId); }
+  async clearTransientPaste(requestId?: string): Promise<void> {
+    if (requestId !== undefined) this.#input.retireRequest(requestId);
+    const host = this.#host;
+    if (!host) return;
+    try {
+      await this.#call(host, Method.FOCUSED_FIELD, {
+        clearTransientPaste: true,
+        ...(requestId === undefined ? {} : { requestId })
+      }, () => undefined, AbortSignal.timeout(1_500));
+    } catch {
+      // Best-effort Main clipboard clear when the native Desktop host is connected.
+    }
+  }
   currentDeviceId(): string | null { const host = this.#host; if (!host) return null; try { this.#current(host); return host.authority.connection.deviceId; } catch { return null; } }
   systemContacts(): NativeSystemContactsPort | undefined {
     const host = this.#host;

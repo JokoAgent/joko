@@ -168,6 +168,8 @@ const CREATE_PROPERTIES = {
   },
   providerId: { type: "string", minLength: 1, maxLength: 256 },
   model: { type: "string", minLength: 1, maxLength: 256 },
+  modelGroup: { type: "string", minLength: 1, maxLength: 96, description: "Task model group ID resolved when creating fresh or initial persistent tasks." },
+  taskModelGroupId: { type: "string", minLength: 1, maxLength: 96, description: "Alias for modelGroup." },
   effort: { type: "string", minLength: 1, maxLength: 64 },
   fastMode: { anyOf: [{ type: "boolean" }, { type: "string", enum: ["ultrafast"] }] },
   permissionMode: { type: "string", enum: ["ask", "acceptEdits", "auto", "bypassPermissions"] },
@@ -225,6 +227,8 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
       id: ID_SCHEMA,
       expectedRevision: REVISION_SCHEMA,
       ...CREATE_PROPERTIES,
+      modelGroup: { anyOf: [CREATE_PROPERTIES.modelGroup, { type: "null" }] },
+      taskModelGroupId: { anyOf: [CREATE_PROPERTIES.taskModelGroupId, { type: "null" }] },
       intervalMs: {
         anyOf: [CREATE_PROPERTIES.intervalMs, { type: "null" }],
         description: "Set an interval in milliseconds, or pass null with cronExpr to clear the interval. Omit to keep it."
@@ -288,7 +292,13 @@ export const SCHEDULER_TOOLS: readonly McpToolDescriptor[] = [
   tool(
     "schedule_notify_current_run",
     "Opt the authenticated task's current schedule run back into successful-completion attention.",
-    objectSchema({ runId: ID_SCHEMA }),
+    objectSchema({
+      runId: ID_SCHEMA,
+      expectedRunId: {
+        ...ID_SCHEMA,
+        description: "Optional strict run fence. Must match the authenticated host-owned in-flight schedule run ID with zero fallback."
+      }
+    }),
     true
   ),
   tool(
@@ -436,8 +446,20 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
         case "schedule_set_pre_run_hook":
           return toolResult(await this.#setPreRunHook(arguments_, caller, context, signal));
         case "schedule_notify_current_run": {
-          assertKeys(arguments_, ["runId"]);
-          const runId = this.#setRunNotification("notify", context, arguments_["runId"]);
+          assertKeys(arguments_, ["runId", "expectedRunId"]);
+          const expectedRunId = arguments_["expectedRunId"] === undefined
+            ? undefined
+            : requiredId({ expectedRunId: arguments_["expectedRunId"] }, "expectedRunId");
+          if (expectedRunId !== undefined && arguments_["runId"] !== undefined) {
+            const explicitRunId = requiredId({ runId: arguments_["runId"] }, "runId");
+            if (explicitRunId !== expectedRunId) {
+              throw new SchedulerToolError("INVALID_PARAMS", "expectedRunId must match runId when both are supplied.");
+            }
+          }
+          if (expectedRunId !== undefined && context.inputQueueItem?.runId !== expectedRunId) {
+            throw new SchedulerToolError("NOT_FOUND", "An in-flight schedule run matching expectedRunId was not found for the authenticated task.");
+          }
+          const runId = this.#setRunNotification("notify", context, expectedRunId ?? arguments_["runId"]);
           return toolResult({ notified: true, runId });
         }
         case "schedule_silence_current_run": {
@@ -675,6 +697,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       serviceKind: "dedicated_schedule", operationId: "schedule-task-" + requestId,
       assertServiceScope: () => { assertCurrent(); account?.assertCurrent(); },
       originSessionId: caller.id, originSessionGeneration: caller.binding.generation, targetId: caller.targetId, title,
+      ...(typeof executionSnapshot["taskModelGroupId"] === "string" ? { savedModelGroupId: executionSnapshot["taskModelGroupId"] } : {}),
       providerId: optionalRecordText(executionSnapshot, "providerId"), modelId: optionalRecordText(executionSnapshot, "modelId"),
       effort: optionalRecordText(executionSnapshot, "effort"), fastMode: executionSnapshot.fastMode === "ultrafast" ? "ultrafast" : executionSnapshot.fastMode === true,
       permissionMode: permissionModeValue(executionSnapshot.permissionMode), planMode: executionSnapshot.planMode === true, worktree,
@@ -715,7 +738,7 @@ export class SchedulerToolBridgeProvider implements BridgeToolProvider {
       ? sessionBinding(input, caller, this.#store, current)
       : { mode: current.sessionMode, sessionId: current.sessionId } as const;
     const executionSnapshot = hasAny(input, [
-      "providerId", "model", "effort", "fastMode", "permissionMode", "planMode",
+      "providerId", "model", "modelGroup", "taskModelGroupId", "effort", "fastMode", "permissionMode", "planMode",
       "silentWhenIdle", "notify", "expireAt", "preRunHook", "executionMode", "scriptConfig", "pluginEventSources"
     ])
       ? await scheduleExecutionInput(input, caller, this.#store, current.executionSnapshot)
@@ -1134,18 +1157,45 @@ function sessionBinding(
   return persistent ? { mode: "persistent" } : { mode: "fresh" };
 }
 
+function resolveRequestedTaskModelGroupId(input: Readonly<Record<string, unknown>>): string | null | undefined {
+  const hasAlias = hasOwn(input, "modelGroup");
+  const hasCanonical = hasOwn(input, "taskModelGroupId");
+  if (!hasAlias && !hasCanonical) return undefined;
+  const parseField = (raw: unknown, field: string): string | null | undefined => {
+    if (raw === undefined) return undefined;
+    if (raw === null) return null;
+    if (typeof raw !== "string" || !raw.trim() || raw.trim() !== raw || raw.length > 96 || raw.includes("\0")) {
+      throw new SchedulerToolError("INVALID_PARAMS", `${field} must be a trimmed non-empty group ID of at most 96 characters.`);
+    }
+    return raw;
+  };
+  const alias = hasAlias ? parseField(input["modelGroup"], "modelGroup") : undefined;
+  const canonical = hasCanonical ? parseField(input["taskModelGroupId"], "taskModelGroupId") : undefined;
+  if (hasAlias && hasCanonical && alias !== undefined && canonical !== undefined && alias !== canonical) {
+    throw new SchedulerToolError("INVALID_PARAMS", "modelGroup and taskModelGroupId must match when both are supplied.");
+  }
+  return alias !== undefined ? alias : canonical;
+}
+
 function executionInput(
   input: Readonly<Record<string, unknown>>,
   caller: SessionDescriptor,
+  store: OperationalStore,
   previous?: unknown
 ): Readonly<Record<string, unknown>> {
   const prior = isRecord(previous) ? previous : {};
+  const requestedModelGroup = resolveRequestedTaskModelGroupId(input);
+  if (typeof requestedModelGroup === "string" && store.getTarget(caller.targetId).descriptor.remoteWorkspace !== undefined) {
+    throw new SchedulerToolError("INVALID_PARAMS", "Model groups require a local trusted project on this node.");
+  }
+  const explicitModel = hasAny(input, ["providerId", "model"]);
+  const groupOnlyCreate = previous === undefined && typeof requestedModelGroup === "string" && !explicitModel;
   const providerId = hasOwn(input, "providerId")
     ? optionalText(input["providerId"], "providerId", 256)
-    : optionalRecordText(prior, "providerId") ?? caller.providerId;
+    : groupOnlyCreate ? undefined : optionalRecordText(prior, "providerId") ?? (typeof prior["taskModelGroupId"] === "string" ? undefined : caller.providerId);
   const modelId = hasOwn(input, "model")
     ? optionalText(input["model"], "model", 256)
-    : optionalRecordText(prior, "modelId") ?? caller.modelId;
+    : groupOnlyCreate ? undefined : optionalRecordText(prior, "modelId") ?? (typeof prior["taskModelGroupId"] === "string" ? undefined : caller.modelId);
   if ((providerId === undefined) !== (modelId === undefined)) {
     throw new SchedulerToolError("INVALID_PARAMS", "providerId and model must be supplied together.");
   }
@@ -1165,8 +1215,13 @@ function executionInput(
     ? defaultScheduleWorktreeConfiguration()
     : scheduleWorktreeConfiguration(previous);
   const retained = { ...prior };
-  const explicitModel = hasAny(input, ["providerId", "model"]);
-  if (explicitModel || input["executionMode"] === "script") delete retained["taskModelGroupId"];
+  if (requestedModelGroup === null) {
+    delete retained["taskModelGroupId"];
+  } else if (typeof requestedModelGroup === "string") {
+    retained["taskModelGroupId"] = requestedModelGroup;
+  } else if (explicitModel || input["executionMode"] === "script") {
+    delete retained["taskModelGroupId"];
+  }
   if (input["executionMode"] === "script" || explicitModel && providerId !== prior["providerId"]) delete retained["nativeSubscriptionAccountKey"];
   return {
     ...retained,
@@ -1187,10 +1242,24 @@ async function scheduleExecutionInput(
   store: OperationalStore,
   previous?: unknown
 ): Promise<Readonly<Record<string, unknown>>> {
-  const base = executionInput(input, caller, previous);
+  const requestedModelGroup = resolveRequestedTaskModelGroupId(input);
+  const base = executionInput(input, caller, store, previous);
   const current = previous === undefined
     ? defaultScheduleExtensionSnapshot()
     : safeScheduleExtensions(previous);
+  const executionMode = hasOwn(input, "executionMode")
+    ? scheduleExecutionMode(input["executionMode"])
+    : current.executionMode;
+  if (executionMode === "script" && typeof requestedModelGroup === "string") {
+    throw new SchedulerToolError("INVALID_PARAMS", "A Schedule model group requires agent execution.");
+  }
+  const cleanedBase = executionMode === "script" && "taskModelGroupId" in base
+    ? (() => {
+        const copy = { ...base };
+        delete copy["taskModelGroupId"];
+        return copy;
+      })()
+    : base;
   const silentWhenIdle = hasOwn(input, "silentWhenIdle")
     ? optionalBoolean(input["silentWhenIdle"], "silentWhenIdle") ?? false
     : current.silentWhenIdle;
@@ -1226,9 +1295,6 @@ async function scheduleExecutionInput(
       }
     }
   }
-  const executionMode = hasOwn(input, "executionMode")
-    ? scheduleExecutionMode(input["executionMode"])
-    : current.executionMode;
   let scriptConfig = current.scriptConfig;
   if (hasOwn(input, "scriptConfig")) {
     scriptConfig = input["scriptConfig"] === null
@@ -1237,7 +1303,7 @@ async function scheduleExecutionInput(
   } else if (hasOwn(input, "executionMode") && executionMode === "agent") {
     scriptConfig = undefined;
   }
-  return withScheduleExtensionSnapshot(base, {
+  return withScheduleExtensionSnapshot(cleanedBase, {
     format: 1,
     silentWhenIdle,
     notify,
@@ -1411,6 +1477,9 @@ function publicSchedule(schedule: ScheduleRecord): Readonly<Record<string, unkno
     agentKind: schedule.backendId,
     ...(typeof execution["providerId"] === "string" ? { providerId: execution["providerId"] } : {}),
     ...(typeof execution["modelId"] === "string" ? { model: execution["modelId"] } : {}),
+    ...(typeof execution["taskModelGroupId"] === "string"
+      ? { modelGroup: execution["taskModelGroupId"], taskModelGroupId: execution["taskModelGroupId"] }
+      : {}),
     ...(typeof execution["effort"] === "string" ? { effort: execution["effort"] } : {}),
     fastMode: execution["fastMode"] === "ultrafast" ? "ultrafast" : execution["fastMode"] === true,
     permissionMode: publicPermissionMode(execution["permissionMode"]),

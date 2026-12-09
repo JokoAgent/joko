@@ -878,6 +878,88 @@ describe("SchedulerToolBridgeProvider plugin-acp unbind", () => {
     });
     expect(runNowWithResult).toHaveBeenCalledWith(created.id, expect.any(String));
   });
+
+  it("exposes modelGroup/taskModelGroupId across schedule_create, schedule_update and publicSchedule while forbidding script model groups", async () => {
+    const { store, provider } = fixture();
+    const created = resultData(await call(provider, "schedule_create", {
+      ...baseCron(),
+      modelGroup: "team-fast"
+    })) as Record<string, unknown>;
+    expect(created).toMatchObject({
+      modelGroup: "team-fast",
+      taskModelGroupId: "team-fast"
+    });
+    expect(created).not.toHaveProperty("model");
+    expect(store.getSchedule(String(created["id"])).executionSnapshot).toMatchObject({
+      taskModelGroupId: "team-fast"
+    });
+
+    expect(errorData(await call(provider, "schedule_create", {
+      ...baseCron(),
+      modelGroup: "team-fast",
+      executionMode: "script",
+      scriptConfig: { command: "node check.mjs", capabilities: [] }
+    }))).toMatchObject({ errorCode: "INVALID_PARAMS" });
+
+    const cleared = resultData(await call(provider, "schedule_update", {
+      id: created["id"],
+      modelGroup: null,
+      providerId: "provider-a",
+      model: "model-a"
+    })) as Record<string, unknown>;
+    expect(cleared).not.toHaveProperty("modelGroup");
+    expect(cleared).not.toHaveProperty("taskModelGroupId");
+    expect(cleared).toMatchObject({ providerId: "provider-a", model: "model-a" });
+  });
+
+  it("enforces strict expectedRunId fencing in schedule_notify_current_run with zero fallback", async () => {
+    const { store, provider, runNotifications } = fixture();
+    const created = resultData(await call(provider, "schedule_create", {
+      ...baseCron(),
+      silentWhenIdle: true
+    })) as { id: string };
+    const scheduleId = created.id;
+    store.runOperation({ id: "op-live", kind: "schedule_test_input", body: { runId: "run-live" } }, (tx) => {
+      tx.createRun({ id: "run-live", sessionId: "session-a", source: "schedule", state: "queued", createdAt: NOW });
+      tx.createAttempt({ id: "attempt-live", runId: "run-live", ordinal: 1, generation: 7, startedAt: NOW });
+      tx.enqueueQueueItem({
+        id: "queue-live",
+        sessionId: "session-a",
+        runId: "run-live",
+        attemptId: "attempt-live",
+        operationId: "op-live",
+        disposition: "prompt",
+        body: { text: "daily prompt", images: [], files: [], mentions: [], disposition: "prompt" },
+        createdAt: NOW
+      });
+      tx.recordScheduleRun(scheduleId, "run-live", "queued", undefined, NOW);
+      const backendGen = tx.getBackend("backend-a").descriptor.instanceGeneration;
+      tx.claimNextQueueItem({ sessionId: "session-a", backendInstanceGeneration: backendGen });
+      tx.updateRunState({ runId: "run-live", state: "running", activeAttemptId: "attempt-live", traceId: "start:run-live" });
+      return { runId: "run-live" };
+    });
+
+    const liveContext: BridgeToolCallContext = {
+      ...context("session-a", "target-a"),
+      inputQueueItem: { id: "queue-live", runId: "run-live", attemptId: "attempt-live" }
+    };
+
+    expect(errorData(await call(provider, "schedule_notify_current_run", {
+      runId: "run-live",
+      expectedRunId: "run-other"
+    }, liveContext))).toMatchObject({ errorCode: "INVALID_PARAMS" });
+    expect(runNotifications.hasOverride("run-live")).toBe(false);
+
+    expect(errorData(await call(provider, "schedule_notify_current_run", {
+      expectedRunId: "run-stale"
+    }, liveContext))).toMatchObject({ errorCode: "NOT_FOUND" });
+    expect(runNotifications.hasOverride("run-live")).toBe(false);
+
+    expect(resultData(await call(provider, "schedule_notify_current_run", {
+      expectedRunId: "run-live"
+    }, liveContext))).toEqual({ notified: true, runId: "run-live" });
+    expect(runNotifications.hasOverride("run-live")).toBe(true);
+  });
 });
 
 function fixture(coordinatorOverrides: Partial<SchedulerToolCoordinator> = {}, hookScripts = new ScheduleHookScriptInstaller(), now = () => NOW) {

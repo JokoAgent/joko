@@ -315,6 +315,14 @@ export class PairedWorkerController {
       ...(interrupt && { interruptReceipt: publicInterrupt(interrupt) }) });
   }
 
+  operationQueueItemId(operationId: string): string | undefined {
+    const saved = this.store.findSetting<CommandReceipt>("service", receipts, operationId)?.value;
+    if (!saved) return undefined;
+    const effectId = saved.effectOperationId ?? operationId;
+    const effect = effectId === operationId ? saved : this.store.findSetting<CommandReceipt>("service", receipts, effectId)?.value;
+    return effect?.queueItemId ?? this.store.findSetting<string>("service", saved.workerId, assignmentPrefix + effectId)?.value;
+  }
+
   readOperation(actor: ConnectionRecord, request: contract.GetPairedWorkerOperationRequest) {
     if (!request.operationId || request.operationId.length > 256 || !/^sha256:[0-9a-f]{64}$/u.test(request.requestDigest)) {
       throw new StoreError("An original Worker operation and request digest are required.");

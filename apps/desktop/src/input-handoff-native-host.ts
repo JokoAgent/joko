@@ -10,6 +10,7 @@ import { ConnectionService, DesktopInputHandoffHostService, NativeInputHandoffMe
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import type { DesktopManagedOrchestratorConnection } from "./channels.js";
 import { createMacHandoffDriver, isSecureInputTarget } from "./input-handoff-macos-driver.js";
+import { clearTransientHandoffPaste } from "./remote-desktop-clipboard.js";
 import { executeMacSystemContactsCommand, MacSystemContactsPermissionError } from "./system-contacts-macos.js";
 
 type HostClient = Client<typeof DesktopInputHandoffHostService>;
@@ -20,6 +21,7 @@ export interface DesktopInputHandoffHostOptions {
   readonly isAuthorityCurrent: (connection: DesktopManagedOrchestratorConnection) => boolean | Promise<boolean>;
   readonly platform?: NodeJS.Platform;
   readonly createDriver?: (signal: AbortSignal) => HandoffDriver;
+  readonly onClearTransientPaste?: (requestId?: string) => void;
 }
 /** Main-only native execution. Server identity is verified before reading any
  * key; each command is admitted and monitored under its exact host generation. */
@@ -57,6 +59,7 @@ export class DesktopInputHandoffHost {
     } catch { return false; }
   }
   liveViewEnded(window: RemoteDesktopHandoffWindow, controllerDeviceId: string): void {
+    clearTransientHandoffPaste();
     const owner = this.#registered; if (!owner) return;
     void owner.client.endNativeInputHandoffWindow({ ...owner.scope, requestId: window.requestId, controllerDeviceId, windowId: window.windowId, processId: window.pid }, { signal: owner.signal }).catch(() => undefined);
   }
@@ -141,7 +144,15 @@ export class DesktopInputHandoffHost {
       if (contacts) payload = await executeMacSystemContactsCommand(command, active.signal);
       else {
         const driver = (this.options.createDriver ?? createMacHandoffDriver)(active.signal);
-        const value = await executeNativeInputHandoffCommand(command, driver, target => isSecureInputTarget(target, active.signal));
+        const value = await executeNativeInputHandoffCommand(
+          command,
+          driver,
+          target => isSecureInputTarget(target, active.signal),
+          requestId => {
+            clearTransientHandoffPaste();
+            this.options.onClearTransientPaste?.(requestId);
+          }
+        );
         payload = encodeNativeResult(value);
         wipePictures(value);
       }
@@ -173,7 +184,8 @@ export class DesktopInputHandoffHost {
 export async function executeNativeInputHandoffCommand(
   command: Pick<NativeInputHandoffCommand, "method" | "payload">,
   driver: HandoffDriver,
-  checkSecureInputTarget: (target: Parameters<typeof isSecureInputTarget>[0]) => Promise<boolean> = isSecureInputTarget
+  checkSecureInputTarget: (target: Parameters<typeof isSecureInputTarget>[0]) => Promise<boolean> = isSecureInputTarget,
+  onClearTransientPaste: (requestId?: string) => void = () => clearTransientHandoffPaste()
 ): Promise<unknown> {
   if (command.payload.byteLength > 65_536) throw invalid();
   const raw: unknown = JSON.parse(Buffer.from(command.payload).toString("utf8")), body = record(raw);
@@ -187,6 +199,14 @@ export async function executeNativeInputHandoffCommand(
     case Method.CAPTURE: exact(body, ["pid", "window"]); if (!driver.capture) throw invalid(); return driver.capture(target());
     case Method.RAISE: exact(body, ["pid", "window"]); if (!driver.raise) throw invalid(); return driver.raise(target());
     case Method.FOCUSED_FIELD: {
+      if (body.clearTransientPaste === true) {
+        exact(body, ["clearTransientPaste"], ["requestId"]);
+        if (body.requestId !== undefined && (!text(body.requestId, 128) || !/^[A-Za-z0-9_-]{1,128}$/u.test(body.requestId))) {
+          throw invalid();
+        }
+        onClearTransientPaste(typeof body.requestId === "string" ? body.requestId : undefined);
+        return true;
+      }
       if (body.secureOnly === true) {
         exact(body, ["pid", "secureOnly"], ["point"]);
         const processId = pid(body.pid);
