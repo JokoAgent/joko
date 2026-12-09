@@ -1391,6 +1391,135 @@ describe("public computer automation surface", () => {
       expect.objectContaining({ pid: 7, process: expect.objectContaining({ name: "Editor.exe" }) })
     ]);
   });
+
+  it.each(["win32", "linux", "darwin"] as const)(
+    "refuses observed AX/UIA password elements and printable press_key on %s while allowing navigation keys",
+    async (platform) => {
+      const connection = new FakeConnection({
+        callTool: async (name) => {
+          if (name === "get_window_state") {
+            return {
+              structuredContent: {
+                ok: true,
+                snapshot_id: "s00000001",
+                elements: [
+                  { element_index: 1, element_token: "s00000001:1", role: "AXSecureTextField" },
+                  { element_index: 2, control_type: "PasswordEdit" },
+                  { element_index: 3, element_token: "s00000001:3", role: "AXTextField" }
+                ]
+              }
+            };
+          }
+          return { structuredContent: { ok: true, effect: "confirmed" } };
+        }
+      });
+      const provider = new UndecoratedComputerToolProvider({
+        platform,
+        connectionFactory: connectionHarness([connection]).factory,
+        idFactory: () => "fence"
+      });
+      const fence = await provider.openSession("session");
+      try {
+        const state = await provider.callTool(fence, "get_window_state", { pid: 7, window_id: 2, include_screenshot: false });
+        const snapshotId = state.structuredContent?.["snapshot_id"];
+        const elements = state.structuredContent?.["elements"] as readonly { element_token?: string }[];
+
+        await expect(provider.callTool(fence, "set_value", {
+          pid: 7, window_id: 2, value: "secret", element_token: elements[0]!.element_token
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+
+        await expect(provider.callTool(fence, "type_text", {
+          pid: 7, window_id: 2, text: "secret", snapshot_id: snapshotId, element_index: 2
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+
+        await expect(provider.callTool(fence, "press_key", {
+          pid: 7, window_id: 2, key: "a", element_token: elements[0]!.element_token
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+
+        await expect(provider.callTool(fence, "press_key", {
+          pid: 7, window_id: 2, key: "space", snapshot_id: snapshotId, element_index: 2
+        })).resolves.toMatchObject({ isError: true, structuredContent: { errorCode: "SECURE_FIELD" } });
+
+        expect(connection.callRequests.filter((call) => call.name !== "get_window_state")).toHaveLength(0);
+
+        await expect(provider.callTool(fence, "press_key", {
+          pid: 7, window_id: 2, key: "Tab", element_token: elements[0]!.element_token
+        })).resolves.toMatchObject({ structuredContent: { ok: true } });
+
+        await expect(provider.callTool(fence, "press_key", {
+          pid: 7, window_id: 2, key: "a", modifiers: ["ctrl"], element_token: elements[0]!.element_token
+        })).resolves.toMatchObject({ structuredContent: { ok: true } });
+      } finally {
+        await provider.closeAll();
+      }
+    }
+  );
+
+  it("adapts set_agent_cursor_motion to cua-driver 0.45+ session/effects schema and strips unregistered snapshot_id from automatic postcheck", async () => {
+    const modernTools = [
+      ...driverContract.tools.filter((tool) => tool.name !== "set_agent_cursor_motion" && tool.name !== "set_agent_cursor_style"),
+      {
+        name: "set_agent_cursor_motion",
+        inputSchema: {
+          type: "object",
+          properties: {
+            session: { type: "string" },
+            style: { type: "string" },
+            timing: { type: "string" },
+            effects: { type: "object" }
+          }
+        }
+      }
+    ];
+    const connection = new FakeConnection({
+      listTools: async () => ({ tools: modernTools }),
+      callTool: async (name) => name === "get_window_state"
+        ? {
+            structuredContent: {
+              ok: true,
+              snapshot_id: "driver-unregistered-snap",
+              elements: [{ element_index: 0, element_token: "driver-unregistered-snap:0" }],
+              tree_markdown: "[0] Button"
+            }
+          }
+        : { structuredContent: { ok: true, effect: "unknown" } }
+    });
+    const provider = new PublicComputerToolProvider({
+      connectionFactory: connectionHarness([connection]).factory,
+      idFactory: () => "fence"
+    });
+    const fence = await provider.openSession("session");
+    try {
+      const result = await provider.callTool(fence, "click", { pid: 1, window_id: 2, x: 10, y: 20 });
+      expect(connection.callRequests.map((call) => call.name)).toEqual([
+        "set_agent_cursor_motion",
+        "click",
+        "get_window_state"
+      ]);
+      expect(connection.callRequests[0]).toMatchObject({
+        name: "set_agent_cursor_motion",
+        arguments: {
+          session: "session-computer-fence-1-1",
+          style: "signature_arc",
+          timing: "relaxed",
+          effects: { trail: "on", glow: "on", ripple: "on", squish: "on" }
+        }
+      });
+      const postcheck = result.structuredContent?.["postcheck"] as Record<string, unknown>;
+      expect(postcheck).toMatchObject({
+        ok: true,
+        tool: "get_window_state",
+        reusable_snapshot: false,
+        next_step: "get_window_state"
+      });
+      const data = postcheck["data"] as Record<string, unknown>;
+      expect(data).not.toHaveProperty("snapshot_id");
+      expect(data).not.toHaveProperty("elements");
+      expect(data["tree_markdown"]).toBe("[0] Button");
+    } finally {
+      await provider.closeAll();
+    }
+  });
 });
 
 function writeTrajectoryAction(

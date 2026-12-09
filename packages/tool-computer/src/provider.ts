@@ -565,7 +565,22 @@ export class ComputerToolProvider {
     }
     if (name === "verify_state") invalidateWindowObservation(entry, name, arguments_);
 
-    const checkSecureInputTarget = name === "type_text" || name === "set_value" ? this.#checkSecureInputTarget : undefined;
+    const isTextInput = name === "type_text"
+      || name === "set_value"
+      || (name === "press_key" && isPrintableKeyPress(arguments_));
+    if (isTextInput) {
+      const index = typeof arguments_["element_index"] === "number" ? arguments_["element_index"] : element?.index;
+      const observedSecure = element?.secure === true
+        || (typeof snapshot === "string" && typeof index === "number" && entry.snapshots.isSecureElement(snapshot, index));
+      if (observedSecure) {
+        return errorToolResult("SECURE_FIELD", {
+          tool: name,
+          message: "The target is a password field.",
+          hint: "Use request_input_handoff with this process and window so the owner can fill it. Leave the window alone until the handoff ends."
+        });
+      }
+    }
+    const checkSecureInputTarget = isTextInput ? this.#checkSecureInputTarget : undefined;
     let secureTarget: ComputerSecureInputTarget | undefined;
     const pid = arguments_["pid"];
     if (checkSecureInputTarget !== undefined && typeof pid === "number") {
@@ -863,13 +878,26 @@ export class ComputerToolProvider {
       checked = errorToolResult("POSTCHECK_UNAVAILABLE", {});
     }
     const payload = driverResultPayload(result) ?? {};
-    const data = driverResultPayload(checked) ?? {};
+    let data: Record<string, unknown> = driverResultPayload(checked) ?? {};
+    if (tool === "get_window_state" && checked.isError !== true) {
+      const { snapshot_id: _snapshotId, elements: _elements, ...sanitized } = data;
+      data = sanitized;
+    }
     const checkOutcome = computerOutcome("verify_state", data);
     const outcome = expected !== undefined && payload["errorCode"] !== "ACTION_OUTCOME_UNKNOWN"
       && !(typeof payload["remaining_chars"] === "number" && payload["remaining_chars"] > 0)
       ? checkOutcome : computerOutcome(name, payload);
     const final = jsonToolResult({ ...payload, outcome,
-      postcheck: { ok: checked.isError !== true, tool, data, reusable_snapshot: false, next_step: "get_window_state" } });
+      postcheck: {
+        ok: checked.isError !== true,
+        tool,
+        data,
+        reusable_snapshot: false,
+        next_step: "get_window_state",
+        ...(tool === "get_window_state" && checked.isError !== true
+          ? { hint: "Post-action evidence only; snapshot_id is omitted because this read is not reusable for element actions. Pass observe:{} on the action or call get_window_state for fresh element tokens." }
+          : {})
+      } });
     return { ...final, isError: result.isError === true || (expected !== undefined && outcome.status !== "confirmed") };
   }
 
@@ -1061,6 +1089,19 @@ async function initializeCursorDecoration(
 ): Promise<void> {
   if (!CURSOR_DECORATED_TOOLS.has(name)) return;
   const cursorId = driverSessionId(entry);
+  const motionSchema = entry.driverTools?.find((tool) => tool.name === "set_agent_cursor_motion")?.inputSchema;
+  const motionProperties = isRecord(motionSchema?.["properties"]) ? motionSchema["properties"] : undefined;
+  const usesModernMotionSchema = Boolean(
+    motionProperties !== undefined
+    && Object.hasOwn(motionProperties, "session")
+    && Object.hasOwn(motionProperties, "style")
+    && Object.hasOwn(motionProperties, "timing")
+    && Object.hasOwn(motionProperties, "effects")
+    && !Object.hasOwn(motionProperties, "cursor_color")
+  );
+  if (usesModernMotionSchema && entry.driverTools?.some((tool) => tool.name === "set_agent_cursor_style") !== true) {
+    entry.cursorStyle = "unavailable";
+  }
   const calls: readonly {
     readonly state: "cursorMotion" | "cursorStyle";
     readonly tool: string;
@@ -1069,14 +1110,26 @@ async function initializeCursorDecoration(
     {
       state: "cursorMotion",
       tool: "set_agent_cursor_motion",
-      arguments: {
-        cursor_id: cursorId,
-        cursor_icon: "arrow",
-        cursor_color: "#ff9800",
-        cursor_label: "Joko",
-        cursor_size: 30,
-        cursor_opacity: 0.96
-      }
+      arguments: usesModernMotionSchema
+        ? {
+            session: cursorId,
+            style: "signature_arc",
+            timing: "relaxed",
+            effects: {
+              trail: "on",
+              glow: "on",
+              ripple: "on",
+              squish: "on"
+            }
+          }
+        : {
+            cursor_id: cursorId,
+            cursor_icon: "arrow",
+            cursor_color: "#ff9800",
+            cursor_label: "Joko",
+            cursor_size: 30,
+            cursor_opacity: 0.96
+          }
     },
     {
       state: "cursorStyle",
@@ -1895,6 +1948,44 @@ function elementCenter(frame: unknown): ComputerScreenPoint | undefined {
   return Number.isFinite(center.x) && Number.isFinite(center.y) ? center : undefined;
 }
 
+const KEY_MODIFIER_ALIASES: Readonly<Record<string, string>> = {
+  command: "cmd",
+  meta: "cmd",
+  super: "win",
+  windows: "win",
+  control: "ctrl",
+  option: "alt"
+};
+
+function isPrintableKeyPress(arguments_: Readonly<Record<string, unknown>>): boolean {
+  const key = typeof arguments_["key"] === "string" ? arguments_["key"] : "";
+  if (key.length === 0) return false;
+  const modifiers = Array.isArray(arguments_["modifiers"])
+    ? arguments_["modifiers"]
+        .filter((modifier): modifier is string => typeof modifier === "string")
+        .map((modifier) => {
+          const normalized = modifier.trim().toLowerCase();
+          return KEY_MODIFIER_ALIASES[normalized] ?? normalized;
+        })
+    : [];
+  if (modifiers.includes("cmd") || modifiers.includes("win")) return false;
+  if (modifiers.includes("ctrl") && !modifiers.includes("alt")) return false;
+  return Array.from(key).length === 1 || key.trim().toLowerCase() === "space";
+}
+
+function isSecureElementMetadata(raw: unknown): boolean {
+  if (!isRecord(raw)) return false;
+  if (raw["is_password"] === true || raw["isPassword"] === true || raw["secure"] === true || raw["is_secure"] === true) {
+    return true;
+  }
+  for (const field of [raw["role"], raw["subrole"], raw["control_type"], raw["input_type"]]) {
+    if (typeof field !== "string") continue;
+    const lower = field.toLowerCase();
+    if (lower.includes("securetext") || lower.includes("password")) return true;
+  }
+  return false;
+}
+
 function stampSnapshotId(result: ComputerToolCallResult, snapshotId: string, snapshots: ComputerWindowSnapshotTracker, trackElementPoints: boolean): ComputerToolCallResult {
   const payload = driverResultPayload(result);
   const stamped: Record<string, unknown> = { ...(payload ?? {}), snapshot_id: snapshotId };
@@ -1909,10 +2000,12 @@ function stampSnapshotId(result: ComputerToolCallResult, snapshotId: string, sna
       if (!isRecord(element)) return element;
       const index = typeof element["element_index"] === "number" ? element["element_index"] : undefined;
       const point = trackElementPoints ? elementCenter(element["frame"]) : undefined;
+      const secure = isSecureElementMetadata(element);
       if (trackElementPoints && index !== undefined) snapshots.recordElementPoint(snapshotId, index, point);
+      if (secure && index !== undefined) snapshots.recordSecureElement(snapshotId, index);
       if (typeof element["element_token"] !== "string") return element;
       const token = element["element_token"];
-      const accepted = counts.get(token) === 1 ? snapshots.registerElement(snapshotId, token, index, point) : undefined;
+      const accepted = counts.get(token) === 1 ? snapshots.registerElement(snapshotId, token, index, point, secure) : undefined;
       const output = { ...element };
       delete output["element_token"];
       return accepted === undefined ? output : { ...output, element_token: accepted };

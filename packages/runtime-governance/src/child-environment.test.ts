@@ -39,6 +39,8 @@ describe("child runtime environment", () => {
     const result = createChildRuntimeEnvironment({
       source: {
         Path: "C:\\runtime",
+        systemdrive: "C:",
+        ProgramData: "C:\\ProgramData",
         codex_home: "C:\\profile",
         UNRELATED: "excluded"
       },
@@ -50,6 +52,10 @@ describe("child runtime environment", () => {
       platform: "win32"
     });
 
-    expect(result.environment).toEqual({ PATH: "C:\\explicit" });
+    expect(result.environment).toEqual({
+      PATH: "C:\\explicit",
+      SystemDrive: "C:",
+      PROGRAMDATA: "C:\\ProgramData"
+    });
   });
 });

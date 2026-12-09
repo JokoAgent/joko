@@ -56,6 +56,17 @@ it("keeps empty cells sparse in a wide worksheet and preserves long quoted text 
     const last = await readSheet({ path: "sparse.xlsx", startRow: 1_048_576, startColumn: 16_384 }, root);
     expect(last.rows).toEqual([[7]]);
 
+    const validatedZip = await JSZip.loadAsync(generated.buffer);
+    validatedZip.file("xl/worksheets/sheet1.xml", [
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>',
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>Ready</t></is></c></row>',
+      '</sheetData><dataValidations count="2">',
+      '<dataValidation type="list" sqref="A1:A1048576 B1:XFD1048576"><formula1>"Ready,Pending"</formula1></dataValidation>',
+      '</dataValidations></worksheet>'
+    ].join(""));
+    await writeFile(join(root, "validated.xlsx"), await validatedZip.generateAsync({ type: "nodebuffer" }));
+    expect((await readSheet({ path: "validated.xlsx" }, root)).rows).toEqual([["Ready"]]);
+
     const partLength = 8 * 1024 * 1024;
     await writeFile(join(root, "long.csv"), `"prefix""${"x".repeat(partLength)}",end\r\n`);
     const long = await readSheet({ path: "long.csv" }, root);

@@ -77,6 +77,7 @@ export interface CodeHostSessionAuthorizationPort {
 export interface CodeHostCredentialSource {
   readCredential(): Promise<GhCliCredentialLease | undefined>;
   isCurrent(credential: GhCliCredentialLease): boolean;
+  invalidate?(): void;
   invalidateCredential?(credential: GhCliCredentialLease): void;
 }
 
@@ -143,24 +144,67 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     assertCredential(credential);
     this.#assertFences(authorization, credential, reference);
 
+    return await this.#getPullRequestWithCredential(reference, authorization, credential, options, false);
+  }
+
+  async #getPullRequestWithCredential(
+    reference: CodeHostPullRequestReference,
+    authorization: CodeHostSessionAuthorization,
+    credential: GhCliCredentialLease,
+    options: { readonly signal: AbortSignal; readonly sessionOwnerId: string; readonly purpose?: "follow" },
+    retriedAfterSaml: boolean
+  ): Promise<CodeHostProviderResult> {
     const follow = options.purpose === "follow";
     const calls = new AbortController();
     const signal = AbortSignal.any([options.signal, calls.signal]);
+    let sawGraphQlSaml = false;
     const graphQl = this.#readReview(reference, credential, signal, follow)
       .catch((error: unknown) => {
         if (options.signal.aborted) throw options.signal.reason ?? error;
         if (error instanceof CodeHostProviderUnavailableError) throw error;
+        if (error instanceof GithubSamlSsoError) {
+          sawGraphQlSaml = true;
+          return undefined;
+        }
         return undefined;
       });
     const rest = this.#readPullRequest(reference, credential, signal).catch((error: unknown) => {
       if (error instanceof CodeHostPullRequestNotFoundError) this.#assertFences(authorization, credential, reference);
       throw error;
     });
-    const [raw, review] = await Promise.all([rest, graphQl]).catch((error: unknown) => {
+    let raw: unknown;
+    let review: Readonly<Record<string, unknown>> | undefined;
+    try {
+      [raw, review] = await Promise.all([rest, graphQl]).finally(() => calls.abort());
+    } catch (error: unknown) {
+      if (error instanceof GithubSamlSsoError) {
+        this.#assertReferenceOwner(authorization, reference);
+        const refreshed = await this.#refreshSamlCredential(credential, retriedAfterSaml);
+        if (refreshed !== undefined) {
+          this.#assertFences(authorization, refreshed, reference);
+          return await this.#getPullRequestWithCredential(reference, authorization, refreshed, options, true);
+        }
+        throw new CodeHostProviderRetryableError(error.retryAfterMs);
+      }
       if (error instanceof CodeHostProviderUnavailableError) this.#assertReferenceOwner(authorization, reference);
       throw error;
-    }).finally(() => calls.abort());
+    }
     this.#assertFences(authorization, credential, reference);
+    if (sawGraphQlSaml) {
+      const refreshed = await this.#refreshSamlCredential(credential, retriedAfterSaml);
+      if (refreshed !== undefined) {
+        this.#assertFences(authorization, refreshed, reference);
+        review = await this.#readReview(reference, refreshed, options.signal, follow).catch((error: unknown) => {
+          if (options.signal.aborted) throw options.signal.reason ?? error;
+          if (error instanceof CodeHostProviderUnavailableError) {
+            this.#assertReferenceOwner(authorization, reference);
+            throw error;
+          }
+          return undefined;
+        });
+        this.#assertFences(authorization, refreshed, reference);
+      }
+    }
     const result = parsePullRequest(raw);
     const unresolvedReviewThreadCount = review === undefined ? undefined : parseUnresolvedReviewThreadCount(review);
     const activity = follow ? githubPullRequestActivity(raw) : undefined;
@@ -176,6 +220,24 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
         ...(graphQlActivity.reviewDecision === undefined ? {} : { reviewDecision: graphQlActivity.reviewDecision })
       } })
     };
+  }
+
+  async #refreshSamlCredential(
+    previous: GhCliCredentialLease,
+    retriedAfterSaml: boolean
+  ): Promise<GhCliCredentialLease | undefined> {
+    try { this.#credentialSource.invalidate?.(); }
+    catch { /* Cache eviction is best-effort and never blacklists the token for non-SAML repos. */ }
+    if (retriedAfterSaml) return undefined;
+    let refreshed: GhCliCredentialLease | undefined;
+    try {
+      refreshed = await this.#credentialSource.readCredential();
+    } catch {
+      return undefined;
+    }
+    if (refreshed === undefined || refreshed.token === previous.token) return undefined;
+    assertCredential(refreshed);
+    return refreshed;
   }
 
   async #readPullRequest(
@@ -201,6 +263,10 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       }
       this.#rejectInvalidCredential(response, credential);
       if (response.status === 404) throw new CodeHostPullRequestNotFoundError();
+      if (response.status === 403 && isGithubSamlSsoRequiredHeader(response.headers.get("x-github-sso"))) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new GithubSamlSsoError(retryAfterMs(response.headers, this.#now()));
+      }
       if (response.status === 403 || response.status === 429 || response.status >= 500) {
         throw new CodeHostProviderRetryableError(retryAfterMs(response.headers, this.#now()));
       }
@@ -249,7 +315,9 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       if (!response.ok) throw new Error("The authenticated code-host GraphQL request failed.");
       assertJsonResponse(response);
       const root = objectValue(await readBoundedJson(response, this.#maximumGraphQlBodyBytes));
-      if (root === undefined || root["errors"] !== undefined) return undefined;
+      if (root === undefined) return undefined;
+      if (isGraphqlSamlSsoErrorPayload(root)) throw new GithubSamlSsoError(undefined);
+      if (root["errors"] !== undefined) return undefined;
       return objectValue(objectValue(objectValue(root["data"])?.["repository"])?.["pullRequest"]);
     } finally {
       request.dispose();
@@ -476,6 +544,35 @@ function objectValue(value: unknown): Readonly<Record<string, unknown>> | undefi
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Readonly<Record<string, unknown>>
     : undefined;
+}
+
+class GithubSamlSsoError extends Error {
+  constructor(readonly retryAfterMs: number | undefined) {
+    super("The GitHub organization requires SAML SSO authorization.");
+    this.name = "GithubSamlSsoError";
+  }
+}
+
+function isGithubSamlSsoRequiredHeader(header: string | null): boolean {
+  if (header === null) return false;
+  return header.split(";", 1)[0]?.trim().toLocaleLowerCase("en-US") === "required";
+}
+
+function isGraphqlSamlSsoErrorPayload(root: Readonly<Record<string, unknown>>): boolean {
+  const errors = root["errors"];
+  if (!Array.isArray(errors) || errors.length === 0) return false;
+  const data = objectValue(root["data"]);
+  if (data !== undefined && Object.values(data).some((value) => value !== null && value !== undefined)) {
+    return false;
+  }
+  return errors.every((entry) => {
+    const record = objectValue(entry);
+    if (record === undefined) return false;
+    const message = typeof record["message"] === "string" ? record["message"] : "";
+    const type = record["type"];
+    return /organization SAML enforcement|enabled or enforced SAML SSO/iu.test(message)
+      && (type === undefined || String(type).toLocaleUpperCase("en-US") === "FORBIDDEN");
+  });
 }
 
 function boundedPositiveInteger(value: number, maximum: number, label: string): number {

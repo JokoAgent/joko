@@ -24,6 +24,7 @@ export interface GitRunOptions {
   readonly idleTimeoutMs?: number;
   readonly environment?: Readonly<Record<string, string>>;
   readonly indexFile?: string;
+  readonly objectDirectory?: string;
   readonly input?: string;
   readonly refTransaction?: {
     readonly commands: string;
@@ -82,6 +83,13 @@ export async function runGit(
       throw new WorktreeServiceError("INVALID_ARGUMENT", "The temporary Git index path is invalid.");
     }
     environment.GIT_INDEX_FILE = options.indexFile;
+  }
+  if (options.objectDirectory !== undefined) {
+    if (typeof options.objectDirectory !== "string" || !isAbsolute(options.objectDirectory)
+      || options.objectDirectory.includes("\0") || /[\r\n]/u.test(options.objectDirectory)) {
+      throw new WorktreeServiceError("INVALID_ARGUMENT", "The temporary Git object directory path is invalid.");
+    }
+    environment.GIT_OBJECT_DIRECTORY = options.objectDirectory;
   }
 
   const transaction = options.refTransaction;

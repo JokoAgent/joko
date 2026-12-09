@@ -255,6 +255,7 @@ export function safeComputerEnvironment(
         "PATH",
         "PATHEXT",
         "PROCESSOR_ARCHITECTURE",
+        "PROGRAMDATA",
         "PROGRAMFILES",
         "PROGRAMFILES(X86)",
         "SYSTEMDRIVE",

@@ -2,6 +2,7 @@ export const CHILD_RUNTIME_BASE_ENVIRONMENT_KEYS = Object.freeze([
   "PATH",
   "PATHEXT",
   "SystemRoot",
+  "SystemDrive",
   "WINDIR",
   "COMSPEC",
   "OS",

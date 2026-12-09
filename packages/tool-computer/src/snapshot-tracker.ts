@@ -21,6 +21,7 @@ interface SnapshotElement {
   readonly token: string;
   readonly index?: number;
   readonly point?: ComputerScreenPoint;
+  readonly secure?: boolean;
 }
 
 interface SnapshotMeta {
@@ -30,6 +31,7 @@ interface SnapshotMeta {
   readonly driverSnapshotId?: string;
   readonly elements: Map<string, SnapshotElement>;
   elementPoints?: Map<number, ComputerScreenPoint | undefined>;
+  secureElements?: Set<number>;
 }
 
 const MAXIMUM_WINDOWS = 256;
@@ -69,12 +71,29 @@ export class ComputerWindowSnapshotTracker {
     return id;
   }
 
-  registerElement(snapshotId: string, token: string, index?: number, point?: ComputerScreenPoint): string | undefined {
+  registerElement(snapshotId: string, token: string, index?: number, point?: ComputerScreenPoint, secure = false): string | undefined {
     const metadata = this.#metadataById.get(snapshotId);
     if (metadata === undefined || metadata.elements.size >= MAXIMUM_ELEMENTS) return undefined;
     const key = `${snapshotId}:${metadata.elements.size}`;
-    metadata.elements.set(key, { token, index, ...(point === undefined ? {} : { point }) });
+    metadata.elements.set(key, {
+      token,
+      index,
+      ...(point === undefined ? {} : { point }),
+      ...(secure ? { secure: true } : {})
+    });
     return key;
+  }
+
+  recordSecureElement(snapshotId: string, index: number): void {
+    const metadata = this.#metadataById.get(snapshotId);
+    if (metadata === undefined || !Number.isSafeInteger(index) || index < 0) return;
+    const secure = metadata.secureElements ??= new Set();
+    if (secure.size < MAXIMUM_ELEMENTS) secure.add(index);
+  }
+
+  isSecureElement(snapshotId: string, index: number): boolean {
+    const id = this.#aliases.get(snapshotId) ?? snapshotId;
+    return this.#metadataById.get(id)?.secureElements?.has(index) === true;
   }
 
   recordElementPoint(snapshotId: string, index: number, point: ComputerScreenPoint | undefined): void {

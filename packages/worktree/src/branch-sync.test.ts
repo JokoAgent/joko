@@ -210,3 +210,40 @@ it("refuses a symbolic tracking ref before it can update a local branch indirect
   await expect(f.sync()).rejects.toMatchObject({ code: "REPOSITORY_UNSAFE" });
   expect(await git(f.local, "rev-parse", "HEAD")).toBe(f.original);
 });
+it("isolates read-only branch status from configured filter, fsmonitor and merge drivers and keeps merge-tree objects out of .git/objects", { timeout: 60_000 }, async () => {
+  const f = await fixture();
+  const marker = join(f.root, "driver-ran.txt");
+  const script = join(f.root, "bomb.cjs");
+  await writeFile(script, `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "executed");\n`);
+  const bomb = "node '" + script.replaceAll("\\", "/").replaceAll("'", "'\"'\"'") + "'";
+  await writeFile(join(f.local, ".gitattributes"), "*.txt filter=poison merge=poison\n");
+  await git(f.local, "add", ".gitattributes");
+  await git(f.local, "commit", "-m", "add attributes");
+  await f.advance("upstream-only.txt", "upstream\n");
+  await git(f.local, "fetch", "origin");
+
+  const originalTracked = await readFile(join(f.local, "tracked.txt"));
+  await git(f.local, "config", "core.fsmonitor", bomb);
+  await git(f.local, "config", "filter.poison.clean", bomb);
+  await git(f.local, "config", "filter.poison.process", bomb);
+  await git(f.local, "config", "filter.poison.required", "true");
+  await writeFile(join(f.local, "tracked.txt"), "dirty without running filter\n");
+
+  const withCustomFilter = await readWorktreeBranchStatus(f.local, "refs/heads/main");
+  expect(withCustomFilter).toMatchObject({ blocked: "diverged", dirtyFiles: 1, canRebase: false });
+  await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+  await writeFile(join(f.local, "tracked.txt"), originalTracked);
+  await git(f.local, "config", "merge.poison.driver", bomb);
+  const blockedByMergeDriver = await readWorktreeBranchStatus(f.local, "refs/heads/main");
+  expect(blockedByMergeDriver).toMatchObject({ blocked: "diverged", dirtyFiles: 0, canRebase: false, conflictFiles: [] });
+  await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+  await git(f.local, "config", "--unset", "merge.poison.driver");
+  const objectsBefore = await git(f.local, "-c", "core.fsmonitor=false", "count-objects", "-v");
+  const cleanDiverged = await readWorktreeBranchStatus(f.local, "refs/heads/main");
+  expect(cleanDiverged).toMatchObject({ blocked: "diverged", dirtyFiles: 0, canRebase: true, conflictFiles: [] });
+  const objectsAfter = await git(f.local, "-c", "core.fsmonitor=false", "count-objects", "-v");
+  expect(objectsAfter).toBe(objectsBefore);
+  await expect(readFile(marker, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});

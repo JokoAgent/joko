@@ -200,6 +200,7 @@ export function safeAndroidEnvironment(
         "PATH",
         "PATHEXT",
         "PROCESSOR_ARCHITECTURE",
+        "PROGRAMDATA",
         "SYSTEMDRIVE",
         "SYSTEMROOT",
         "TEMP",

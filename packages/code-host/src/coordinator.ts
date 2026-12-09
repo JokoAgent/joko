@@ -21,6 +21,8 @@ export interface CodeHostProjectionCoordinatorOptions {
   readonly providers?: readonly CodeHostProvider[];
   readonly now?: () => number;
   readonly timeToLiveMs?: number;
+  readonly closedTimeToLiveMs?: number;
+  readonly mergedTimeToLiveMs?: number;
   readonly notFoundTimeToLiveMs?: number;
   readonly clearProjectionOnNotFound?: boolean;
   /** In-memory observations may recheck a preferred provider during a fallback's TTL. */
@@ -59,6 +61,8 @@ export class CodeHostProjectionCoordinator {
   private readonly providers: readonly CodeHostProvider[];
   private readonly now: () => number;
   private readonly timeToLiveMs: number;
+  private readonly closedTimeToLiveMs: number;
+  private readonly mergedTimeToLiveMs: number;
   private readonly notFoundTimeToLiveMs: number;
   private readonly clearProjectionOnNotFound: boolean;
   private readonly failureTimeToLiveMs: number;
@@ -79,6 +83,14 @@ export class CodeHostProjectionCoordinator {
     }
     this.now = options.now ?? Date.now;
     this.timeToLiveMs = positiveDuration(options.timeToLiveMs ?? 60_000, "projection TTL");
+    this.closedTimeToLiveMs = Math.max(
+      this.timeToLiveMs,
+      positiveDuration(options.closedTimeToLiveMs ?? 30 * 60_000, "closed projection TTL")
+    );
+    this.mergedTimeToLiveMs = Math.max(
+      this.timeToLiveMs,
+      positiveDuration(options.mergedTimeToLiveMs ?? 24 * 60 * 60_000, "merged projection TTL")
+    );
     this.notFoundTimeToLiveMs = positiveDuration(options.notFoundTimeToLiveMs ?? 30_000, "not-found TTL");
     this.clearProjectionOnNotFound = options.clearProjectionOnNotFound ?? false;
     if (options.recheckPreferredProviders === true) this.fallbacks = new WeakMap();
@@ -200,7 +212,12 @@ export class CodeHostProjectionCoordinator {
       }
       if (result === undefined || provider === undefined) return entry;
       const projection = validatedProviderResult(result, observedAt);
-      const timeToLiveMs = Math.max(this.timeToLiveMs, provider.minimumTimeToLiveMs ?? 0);
+      const baseTimeToLiveMs = projection?.state === "merged"
+        ? this.mergedTimeToLiveMs
+        : projection?.state === "closed"
+          ? this.closedTimeToLiveMs
+          : this.timeToLiveMs;
+      const timeToLiveMs = Math.max(baseTimeToLiveMs, provider.minimumTimeToLiveMs ?? 0);
       refreshed = {
         reference: entry.reference,
         projection,

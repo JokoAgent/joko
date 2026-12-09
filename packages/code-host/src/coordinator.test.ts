@@ -196,6 +196,42 @@ describe("code-host Provider conformance and cache", () => {
     expect(authenticated.getPullRequest).toHaveBeenCalledOnce();
     expect(fallback.getPullRequest).toHaveBeenCalledOnce();
   });
+
+  it("uses tiered 30-minute closed and 24-hour merged cache TTLs while keeping open pull requests on the 60-second TTL", async () => {
+    let now = 1_000;
+    const openRef = reference;
+    const closedRef = { ...reference, number: 43, key: "code.example/acme/widgets#43", webUrl: "https://code.example/acme/widgets/pull/43" };
+    const mergedRef = { ...reference, number: 44, key: "code.example/acme/widgets#44", webUrl: "https://code.example/acme/widgets/pull/44" };
+    const provider = fakeProvider(async (item) => ({
+      ...providerResult,
+      state: item.number === 44 ? "merged" : item.number === 43 ? "closed" : "open"
+    }));
+    const coordinator = new CodeHostProjectionCoordinator({
+      repository: new MemoryRepository(),
+      providers: [provider],
+      now: () => now
+    });
+
+    const first = await coordinator.refreshSession("session-a", [openRef, closedRef, mergedRef]);
+    expect(first.projection.references.map((entry) => entry.freshUntil)).toEqual([
+      1_000 + 60_000,
+      1_000 + 30 * 60_000,
+      1_000 + 24 * 60 * 60_000
+    ]);
+    expect(provider.getPullRequest).toHaveBeenCalledTimes(3);
+
+    now = 1_000 + 60_001;
+    await coordinator.refreshSession("session-a", [openRef, closedRef, mergedRef]);
+    expect(provider.getPullRequest).toHaveBeenCalledTimes(4);
+
+    now = 1_000 + 30 * 60_000 + 1;
+    await coordinator.refreshSession("session-a", [openRef, closedRef, mergedRef]);
+    expect(provider.getPullRequest).toHaveBeenCalledTimes(6);
+
+    now = 1_000 + 24 * 60 * 60_000 + 1;
+    await coordinator.refreshSession("session-a", [openRef, closedRef, mergedRef]);
+    expect(provider.getPullRequest).toHaveBeenCalledTimes(9);
+  });
 });
 
 class MemoryRepository implements CodeHostProjectionRepository {

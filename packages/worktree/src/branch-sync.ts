@@ -4,6 +4,12 @@ import { inspectDivergence, rebaseCheckout } from "./branch-rebase.js";
 import { GitCommandError, runGit } from "./git.js";
 import { WorktreeServiceError } from "./errors.js";
 import { WorktreeOperationControl } from "./operation.js";
+import {
+  READ_ONLY_GIT_ENV,
+  ReadOnlyGitUnavailableError,
+  assertReadOnlyGitReady,
+  readOnlyStatusArgs
+} from "./read-only-git.js";
 import { probeWorktreeCwd } from "./repository.js";
 import type { WorktreeCallOptions, WorktreeCwdDetection } from "./types.js";
 
@@ -151,6 +157,12 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
     || sourceRef.includes("\0") || /[\r\n]/u.test(sourceRef)) throw new WorktreeServiceError("INVALID_ARGUMENT", "Select a full local or remote branch ref.");
   const detection = await probeWorktreeCwd(cwd, control), root = detection.repositoryRoot;
   if (detection.isLinkedWorktree) throw new WorktreeServiceError("CWD_IS_WORKTREE", "Select the primary repository for branch updates.");
+  try {
+    await assertReadOnlyGitReady(root, control);
+  } catch (error) {
+    if (error instanceof ReadOnlyGitUnavailableError) throw new WorktreeServiceError("REPOSITORY_UNSAFE", error.message);
+    throw error;
+  }
   const identity = await Promise.all([root, detection.gitCommonDirectory].map(async path => {
     const value = await stat(path, { bigint: true }); return [value.dev.toString(), value.ino.toString(), value.birthtimeNs.toString()];
   }));
@@ -173,7 +185,7 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
       await git(root, ["check-ref-format", configuredRef], control); remote = configuredRemote;
       remoteBranch = configuredRef.slice("refs/heads/".length);
     }
-    const worktrees = (await runGit(["worktree", "list", "--porcelain", "-z"], root, control)).stdout;
+    const worktrees = (await runGit(["-c", "core.fsmonitor=false", "worktree", "list", "--porcelain", "-z"], root, control, { environment: READ_ONLY_GIT_ENV })).stdout;
     const checkouts = worktrees.split("\0\0").flatMap(block => {
       const fields = block.split("\0");
       const path = fields.find(field => field.startsWith("worktree "))?.slice(9);
@@ -182,7 +194,14 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
     if (checkouts.length > 1) blocked = "multiple-checkouts";
     checkout = checkouts[0];
     if (checkout) {
-      dirty = (await runGit(["status", "--porcelain", "-z", "--untracked-files=all"], checkout, control)).stdout;
+      let statusArgs: string[];
+      try {
+        statusArgs = await readOnlyStatusArgs(checkout, control);
+      } catch (error) {
+        if (error instanceof ReadOnlyGitUnavailableError) throw new WorktreeServiceError("REPOSITORY_UNSAFE", error.message);
+        throw error;
+      }
+      dirty = (await runGit(statusArgs, checkout, control, { environment: READ_ONLY_GIT_ENV })).stdout;
       dirtyFiles = dirtyPaths(dirty).files;
     }
   }
@@ -202,10 +221,10 @@ async function inspect(cwd: string, sourceRef: string, control: WorktreeOperatio
     if (![ahead, behind].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 0xffff_ffff)) throw new WorktreeServiceError("GIT_FAILED", "Invalid branch comparison.");
     if (ahead && behind) {
       blocked = "diverged";
-      divergence = await inspectDivergence(root, localCommit, remoteCommit, checkout, dirtyFiles, control);
+      divergence = await inspectDivergence(root, localCommit, remoteCommit, checkout, dirtyFiles, control, detection.gitCommonDirectory);
     }
     if (!blocked && behind && dirtyFiles) {
-      const changes = (await runGit(["diff", "--name-only", "-z", localCommit, remoteCommit], root, control)).stdout.split("\0").filter(Boolean);
+      const changes = (await runGit(["-c", "core.fsmonitor=false", "diff", "--name-only", "-z", localCommit, remoteCommit], root, control, { environment: READ_ONLY_GIT_ENV })).stdout.split("\0").filter(Boolean);
       if (dirtyPaths(dirty).paths.some(path => changes.some(other => overlaps(path, other)))) blocked = "conflict";
     }
   }
@@ -224,7 +243,7 @@ function sameSource(left: Inspection, right: Inspection, written = false): boole
 }
 function changed(value: Inspection): WorktreeBranchSyncResult { return { status: { ...value.status, blocked: "changed" }, updated: 0 }; }
 async function git(cwd: string, args: readonly string[], control: WorktreeOperationControl): Promise<string> {
-  return (await runGit(args, cwd, control, { timeoutCapMs: 5_000, environment })).stdout.trim();
+  return (await runGit(["-c", "core.fsmonitor=false", ...args], cwd, control, { timeoutCapMs: 5_000, environment: READ_ONLY_GIT_ENV })).stdout.trim();
 }
 async function optional(cwd: string, args: readonly string[], control: WorktreeOperationControl): Promise<string | undefined> {
   try { return await git(cwd, args, control); }

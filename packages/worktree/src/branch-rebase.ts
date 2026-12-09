@@ -2,6 +2,13 @@ import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GitCommandError, runGit } from "./git.js";
 import type { WorktreeOperationControl } from "./operation.js";
+import {
+  READ_ONLY_GIT_ENV,
+  ReadOnlyGitUnavailableError,
+  assertMergeTreeRunsNoProgram,
+  isMissingObjectError,
+  withTemporaryObjectStore
+} from "./read-only-git.js";
 
 const operationMarkers = ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "BISECT_LOG"];
 const environment = { LC_ALL: "C", GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", GIT_EDITOR: "true", GIT_SEQUENCE_EDITOR: "true" };
@@ -12,12 +19,25 @@ async function exists(path: string): Promise<boolean> {
 }
 
 export async function inspectDivergence(root: string, local: string, remote: string, checkout: string | undefined,
-  dirtyFiles: number, control: WorktreeOperationControl): Promise<{ canRebase: boolean; conflictFiles: string[] }> {
+  dirtyFiles: number, control: WorktreeOperationControl, gitCommonDirectory?: string): Promise<{ canRebase: boolean; conflictFiles: string[] }> {
   const blocked = { canRebase: false, conflictFiles: [] };
-  const git = (args: string[], cwd = root) => runGit(args, cwd, control, { environment, timeoutCapMs: 5_000 });
+  const git = (args: string[], cwd = root) => runGit(["-c", "core.fsmonitor=false", ...args], cwd, control, {
+    environment: READ_ONLY_GIT_ENV,
+    timeoutCapMs: 5_000
+  });
   try {
-    const merge = await runGit(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", local, remote],
-      root, control, { environment, timeoutCapMs: 5_000, expectedExitCodes: [1] });
+    await assertMergeTreeRunsNoProgram(root, control);
+    const merge = await withTemporaryObjectStore(
+      root,
+      control,
+      (objectDirectory) => runGit(
+        ["-c", "core.fsmonitor=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", local, remote],
+        root,
+        control,
+        { environment: READ_ONLY_GIT_ENV, objectDirectory, timeoutCapMs: 5_000, expectedExitCodes: [1] }
+      ),
+      gitCommonDirectory
+    );
     if (merge.exitCode === 1) return { canRebase: false,
       conflictFiles: [...new Set(merge.stdout.split("\0").slice(1).filter(Boolean))].slice(0, 6) };
     if (!checkout || dirtyFiles) return blocked;
@@ -43,15 +63,16 @@ export async function inspectDivergence(root: string, local: string, remote: str
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
     if (existing.length) {
-      const ignored = await runGit(["check-ignore", "--no-index", "--stdin", "-z"], checkout, control,
-        { environment, input: existing.join("\0") + "\0", expectedExitCodes: [1], timeoutCapMs: 5_000 });
+      const ignored = await runGit(["-c", "core.fsmonitor=false", "check-ignore", "--no-index", "--stdin", "-z"], checkout, control,
+        { environment: READ_ONLY_GIT_ENV, input: existing.join("\0") + "\0", expectedExitCodes: [1], timeoutCapMs: 5_000 });
       if (ignored.exitCode === 0) return blocked;
     }
     return { canRebase: true, conflictFiles: [] };
   } catch (error) {
     control.check();
-    // Includes Git versions without merge-tree and an unobservable checkout.
-    if (error instanceof GitCommandError || typeof (error as NodeJS.ErrnoException).code === "string") return blocked;
+    // Includes Git versions without merge-tree, unsafe custom merge/filter drivers, and an unobservable checkout.
+    if (error instanceof ReadOnlyGitUnavailableError || isMissingObjectError(error)
+      || error instanceof GitCommandError || typeof (error as NodeJS.ErrnoException).code === "string") return blocked;
     throw error;
   }
 }

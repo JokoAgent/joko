@@ -136,7 +136,10 @@ async function read(request: ReadRequest): Promise<Readonly<Record<string, unkno
   await assertSafeArchive(request.contents);
   const workbook = new ExcelJS.Workbook();
   const { buffer, byteOffset, byteLength } = request.contents;
-  await workbook.xlsx.load(Buffer.from(buffer, byteOffset, byteLength) as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+  await workbook.xlsx.load(
+    Buffer.from(buffer, byteOffset, byteLength) as unknown as Parameters<typeof workbook.xlsx.load>[0],
+    { ignoreNodes: ["dataValidations"] }
+  );
   const sheetNames = workbook.worksheets.map(sheet => sheet.name);
   if (sheetNames.length === 0) return { rows: [], totalRows: 0, totalColumns: 0, startColumn: request.startColumn, endColumn: request.startColumn - 1, sheetNames };
   const worksheet = request.sheetSelector === undefined ? workbook.worksheets[0]

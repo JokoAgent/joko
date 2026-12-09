@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 import { TERMINAL_UNICODE_CORPUS } from "./i18n/unicode.test-fixture.js";
 import { TerminalProvider, TERMINAL_LIMITS, type TerminalPty, type TerminalPtyFactory, type TerminalRuntime } from "./provider.js";
 import { TerminalError, type TerminalDescriptor, type TerminalReference, type TerminalScope, type TerminalShell } from "./types.js";
-import { discoverTerminalShells } from "./shells.js";
+import { discoverTerminalShells, terminalEnvironment } from "./shells.js";
 
 const shell: TerminalShell = { id: "test-shell", label: "Test shell", executable: process.execPath, args: [], isDefault: true };
 
@@ -81,6 +81,60 @@ describe("TerminalProvider", () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  test("offers verified Windows Store PowerShell execution aliases without changing the default shell and preserves SystemDrive", async () => {
+    const localAppData = "C:\\Users\\fixture\\AppData\\Local";
+    const alias = `${localAppData}\\Microsoft\\WindowsApps\\pwsh.exe`;
+    const packageTarget = "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.5.0.0_x64__8wekyb3d8bbwe\\pwsh.exe";
+    const winPowerShell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const cmd = "C:\\Windows\\System32\\cmd.exe";
+    const files = new Set([packageTarget, winPowerShell, cmd]);
+    const links = new Map([[alias, packageTarget]]);
+
+    const env = terminalEnvironment({
+      Path: "C:\\Windows\\System32",
+      SystemRoot: "C:\\Windows",
+      systemdrive: "C:",
+      LocalAppData: localAppData,
+      ProgramData: "C:\\ProgramData",
+      SECRET_API_KEY: "private"
+    }, "win32");
+    expect(env).toMatchObject({
+      PATH: "C:\\Windows\\System32",
+      SystemRoot: "C:\\Windows",
+      SystemDrive: "C:",
+      LOCALAPPDATA: localAppData,
+      PROGRAMDATA: "C:\\ProgramData"
+    });
+    expect(env).not.toHaveProperty("SECRET_API_KEY");
+
+    const shells = await discoverTerminalShells(
+      {
+        PATH: "",
+        SystemRoot: "C:\\Windows",
+        LOCALAPPDATA: localAppData
+      },
+      {
+        platform: "win32",
+        resolveRealpath: async (candidate) => {
+          if (links.has(candidate)) throw Object.assign(new Error("UNKNOWN"), { code: "UNKNOWN" });
+          if (!files.has(candidate)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          return candidate;
+        },
+        isRegularFile: async (candidate) => files.has(candidate),
+        readSymbolicLink: async (candidate) => {
+          const target = links.get(candidate);
+          if (target === undefined) throw Object.assign(new Error("EINVAL"), { code: "EINVAL" });
+          return target;
+        }
+      }
+    );
+    expect(shells).toEqual([
+      { id: "pwsh", label: "PowerShell", executable: alias, args: ["-NoLogo"], isDefault: false },
+      { id: "powershell", label: "Windows PowerShell", executable: winPowerShell, args: ["-NoLogo"], isDefault: true },
+      { id: "cmd", label: "Command Prompt", executable: cmd, args: ["/d"], isDefault: false }
+    ]);
   });
 
   test("uses one remote runtime for POSIX shell discovery, canonical cwd and spawn without touching local facilities", async () => {

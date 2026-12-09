@@ -409,6 +409,84 @@ describe("authenticated code-host Provider", () => {
     await expect(pending).rejects.toThrow("caller cancelled");
     expect(graphSignal?.aborted).toBe(true);
   });
+
+  it("evicts stale cached CLI tokens on GitHub SAML SSO 403 or GraphQL FORBIDDEN without blacklisting non-SAML repositories, and retries once when refreshed", async () => {
+    let cliToken = "gho_pre_saml_refresh";
+    const command = vi.fn(async () => new TextEncoder().encode(`${cliToken}\n`));
+    const credentials = new GhCliTokenSource({ command, platform: "linux", exists: () => true });
+    const initial = await credentials.readCredential();
+    expect(initial?.token).toBe("gho_pre_saml_refresh");
+
+    // 1. Unrefreshed SAML 403 evicts the 5-minute positive cache without blacklisting the token for other repos.
+    const unrefreshedFetch = vi.fn<typeof globalThis.fetch>(async (input) => new URL(String(input)).pathname === "/graphql"
+      ? jsonResponse({
+        data: { repository: null },
+        errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization." }]
+      })
+      : new Response(JSON.stringify({ message: "Resource protected by organization SAML enforcement." }), {
+        status: 403,
+        headers: {
+          "content-type": "application/json",
+          "x-github-sso": "required; url=https://github.com/orgs/acme/sso"
+        }
+      }));
+    const unrefreshedProvider = new AuthenticatedCodeHostProvider({
+      authorization: authorization(),
+      credentialSource: credentials,
+      fetch: unrefreshedFetch
+    });
+    await expect(unrefreshedProvider.getPullRequest(reference, requestOptions())).rejects.toThrow();
+    expect(command).toHaveBeenCalledTimes(2);
+    await expect(credentials.isSignInRequired()).resolves.toBe(false);
+    expect((await credentials.readCredential())?.token).toBe("gho_pre_saml_refresh");
+
+    // 2. Once external `gh auth refresh` rotates the token, a SAML 403 on the cached lease immediately refreshes and succeeds in one call.
+    cliToken = "gho_post_saml_refresh";
+    const refreshedFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const bearer = new Headers(init?.headers).get("authorization");
+      if (bearer === "Bearer gho_pre_saml_refresh") {
+        return new Response(JSON.stringify({ message: "Resource protected by organization SAML enforcement." }), {
+          status: 403,
+          headers: {
+            "content-type": "application/json",
+            "x-github-sso": "required; url=https://github.com/orgs/acme/sso"
+          }
+        });
+      }
+      expect(bearer).toBe("Bearer gho_post_saml_refresh");
+      if (new URL(String(input)).pathname === "/graphql") {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } }
+              }
+            }
+          }
+        });
+      }
+      return jsonResponse({
+        state: "open",
+        draft: false,
+        merged: false,
+        merged_at: null,
+        title: "SAML authorized PR",
+        head: { ref: "feature/saml" }
+      });
+    });
+    const refreshedProvider = new AuthenticatedCodeHostProvider({
+      authorization: authorization(),
+      credentialSource: credentials,
+      fetch: refreshedFetch
+    });
+    await expect(refreshedProvider.getPullRequest(reference, requestOptions())).resolves.toEqual({
+      state: "open",
+      draft: false,
+      title: "SAML authorized PR",
+      headBranch: "feature/saml",
+      unresolvedReviewThreadCount: 1
+    });
+  });
 });
 
 function authorization(): CodeHostSessionAuthorizationPort {

@@ -4,7 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { isWorktreeServiceError, WorktreeServiceError } from "./errors.js";
-import { restoreMissingWorktreeBranch, runGit, supportsNoLazyFetch } from "./git.js";
+import { restoreMissingWorktreeBranch, runGit } from "./git.js";
+import {
+  READ_ONLY_GIT_ENV,
+  ReadOnlyGitUnavailableError,
+  assertReadOnlyGitReady,
+  withTemporaryObjectStore
+} from "./read-only-git.js";
 import { assertTrackedCheckoutBytes, cleanCapturedUntrackedFiles, copyWorktreeIncludeFiles, readWorktreeIncludeMatcher } from "./include-files.js";
 import { cancelWorktreeSourceUses, withWorktreeSourceLock } from "./source-use.js";
 import { hasGitOperation, isManagedDetachedOperation, isOperationCheckoutArchived, moveOperationCheckout,
@@ -2190,23 +2196,39 @@ async function defaultIncludesArchivedContent(
   defaultHead: string,
   control: WorktreeOperationControl
 ): Promise<boolean> {
-  const environment = {
-    ...(await supportsNoLazyFetch(control) ? { GIT_NO_LAZY_FETCH: "1" } : {}),
-    GIT_OPTIONAL_LOCKS: "0"
-  };
-  const ancestor = await runGit(["merge-base", "--is-ancestor", archivedHead, defaultHead], repositoryRoot, control,
-    { environment, expectedExitCodes: [1] });
+  try {
+    await assertReadOnlyGitReady(repositoryRoot, control);
+  } catch (error) {
+    if (error instanceof ReadOnlyGitUnavailableError) return false;
+    throw error;
+  }
+  const ancestor = await runGit(["-c", "core.fsmonitor=false", "merge-base", "--is-ancestor", archivedHead, defaultHead], repositoryRoot, control,
+    { environment: READ_ONLY_GIT_ENV, expectedExitCodes: [1] });
   if (ancestor.exitCode === 0) return true;
 
-  // Squash merges have no ancestry link. Prove the result with Git's built-in merge drivers.
-  const drivers = await runGit(["config", "-z", "--name-only", "--get-regexp", "^merge\\..*\\.driver$"], repositoryRoot, control,
-    { expectedExitCodes: [1] });
+  // Squash merges have no ancestry link. Prove the result with Git's built-in merge drivers inside an isolated object store.
+  const drivers = await runGit(["-c", "core.fsmonitor=false", "config", "-z", "--name-only", "--get-regexp", "^merge\\..*\\.driver$"], repositoryRoot, control,
+    { environment: READ_ONLY_GIT_ENV, expectedExitCodes: [1] });
   if (drivers.exitCode === 0) return false;
-  const merged = await runGit(["-c", "merge.renormalize=false", "merge-tree", "--write-tree", "--no-messages", archivedHead, defaultHead],
-    repositoryRoot, control, { environment, expectedExitCodes: [1] });
+  let merged: Awaited<ReturnType<typeof runGit>>;
+  try {
+    merged = await withTemporaryObjectStore(
+      repositoryRoot,
+      control,
+      (objectDirectory) => runGit(
+        ["-c", "core.fsmonitor=false", "-c", "merge.renormalize=false", "merge-tree", "--write-tree", "--no-messages", archivedHead, defaultHead],
+        repositoryRoot,
+        control,
+        { environment: READ_ONLY_GIT_ENV, objectDirectory, expectedExitCodes: [1] }
+      )
+    );
+  } catch (error) {
+    if (error instanceof ReadOnlyGitUnavailableError) return false;
+    throw error;
+  }
   if (merged.exitCode !== 0) return false;
   const mergedTree = merged.stdout.split(/\r?\n/u, 1)[0]?.trim();
-  const defaultTree = await runGit(["rev-parse", `${defaultHead}^{tree}`], repositoryRoot, control, { environment });
+  const defaultTree = await runGit(["-c", "core.fsmonitor=false", "rev-parse", `${defaultHead}^{tree}`], repositoryRoot, control, { environment: READ_ONLY_GIT_ENV });
   return mergedTree !== undefined && mergedTree.length > 0 && mergedTree === defaultTree.stdout.trim();
 }
 
