@@ -231,6 +231,7 @@ import {
 } from "./session-runtime-control.js";
 import type { PairedWorkerRuntimeHandoffs } from "./paired-worker-runtime.js";
 import {
+  isConfirmedTaskModelGroupOverload,
   isSafeSessionRuntimeRecoveryError,
   SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
   SESSION_RUNTIME_RECOVERY_MAX_EPISODE_ATTEMPTS,
@@ -968,6 +969,7 @@ interface SessionRuntimeRecoveryState {
     readonly attempt: number;
     readonly delayMs: number;
     readonly error: PublicError;
+    readonly assertGroupInputCurrent?: () => void;
     continuationRunId?: string;
     routeChanged?: boolean;
   };
@@ -3072,42 +3074,57 @@ export class SessionHost {
     assertOwner: () => void,
     callerSignal?: AbortSignal
   ): Promise<void> {
-    assertOwner();
     const lifetime = this.#taskModelGroupLifetime.signal;
     const signal = callerSignal === undefined ? lifetime : AbortSignal.any([lifetime, callerSignal]);
-    const resolved = await this.#resolveTaskModelGroupSwitch(offered, signal);
-    const source = offered.selected?.source;
-    if (!resolved || !source || offered.configRevision !== resolved.revision
+    const bind = await this.#prepareTaskModelGroupSwitch(offered, assertOwner, signal, offered);
+    bind();
+  }
+
+  async #prepareTaskModelGroupSwitch(
+    input: Pick<import("@joko/contracts").TaskModelGroupSwitch, "sessionId" | "sessionGeneration" | "failedRunId">,
+    assertOwner: () => void,
+    signal: AbortSignal,
+    offered?: import("@joko/contracts").TaskModelGroupSwitch
+  ): Promise<() => void> {
+    assertOwner();
+    const resolved = await this.#resolveTaskModelGroupSwitch(input, signal);
+    const source = offered?.selected?.source;
+    if (!resolved || offered && (!source || offered.configRevision !== resolved.revision
       || offered.expectedRuntimeGeneration !== BigInt(resolved.runtimeGeneration)
       || source.sourceKey !== resolved.choice.source.key || source.backendId !== resolved.choice.profile.backendId
-      || source.providerId !== resolved.choice.profile.providerId || source.modelId !== resolved.choice.profile.modelId) {
+      || source.providerId !== resolved.choice.profile.providerId || source.modelId !== resolved.choice.profile.modelId)) {
       throw new StoreError("The model group recovery offer expired. Read the task's current failure again.");
     }
+    const { sessionId, sessionGeneration, failedRunId } = input;
     const assertAuthority = () => {
       assertOwner();
       signal.throwIfAborted();
-      const current = this.#store.getSession(offered.sessionId);
-      if (BigInt(current.descriptor.binding.generation) !== offered.sessionGeneration || !this.#taskModelGroupSwitchAllowed(current)
-        || !this.#providerGroups?.taskModels.binding(offered.sessionId, resolved.settlementRevision)
-        || this.#store.findLatestRunForSessionGeneration(offered.sessionId, current.descriptor.binding.generation)?.descriptor.id !== offered.failedRunId
-        || this.nextQueueItemForDispatch(offered.sessionId) !== undefined) {
+      const current = this.#store.getSession(sessionId);
+      if (BigInt(current.descriptor.binding.generation) !== sessionGeneration || !this.#taskModelGroupSwitchAllowed(current)
+        || !this.#providerGroups?.taskModels.binding(sessionId, resolved.settlementRevision)
+        || this.#store.findLatestRunForSessionGeneration(sessionId, current.descriptor.binding.generation)?.descriptor.id !== failedRunId
+        || this.#store.findRunByParentId(failedRunId) !== undefined || this.nextQueueItemForDispatch(sessionId) !== undefined) {
         throw new StoreError("The model group recovery no longer belongs to this ordinary local task.");
       }
       resolved.choice.assertCurrent();
     };
     assertAuthority();
-    if (this.#sessionRuntimeRecoveries.get(offered.sessionId)?.current?.sourceRunId === offered.failedRunId) {
-      this.#clearSessionRuntimeRecovery(offered.sessionId);
+    if (offered && this.#sessionRuntimeRecoveries.get(sessionId)?.current?.sourceRunId === failedRunId) {
+      this.#clearSessionRuntimeRecovery(sessionId);
     }
-    await this.setSessionRuntimeControl({ sessionId: offered.sessionId, expectedGeneration: resolved.runtimeGeneration,
-      patch: resolved.choice.profile, assertAuthority, allowNativeProviderHandoff: true });
-    const control = this.getSessionRuntimeControl(offered.sessionId);
-    const adopted = control.pending?.profile ?? control.effective;
-    if (adopted?.backendId !== source.backendId || adopted.providerId !== source.providerId || adopted.modelId !== source.modelId) {
-      throw new StoreError("The task did not adopt the selected model group source.");
-    }
-    assertAuthority();
-    resolved.choice.bind(offered.sessionId, true);
+    const profile = resolved.choice.profile;
+    const result = await this.setSessionRuntimeControl({ sessionId, expectedGeneration: resolved.runtimeGeneration,
+      patch: profile, source: offered ? "agent" : "fallback", assertAuthority, allowNativeProviderHandoff: true });
+    return () => {
+      assertAuthority();
+      const control = this.getSessionRuntimeControl(sessionId);
+      const adopted = control.pending?.profile ?? control.effective;
+      if (control.generation !== result.generation || adopted?.backendId !== profile.backendId
+        || adopted.providerId !== profile.providerId || adopted.modelId !== profile.modelId) {
+        throw new StoreError("The task did not adopt the selected model group source.");
+      }
+      resolved.choice.bind(sessionId, true);
+    };
   }
 
   #taskModelGroupSwitchAllowed(stored: StoredSession): boolean {
@@ -3274,7 +3291,9 @@ export class SessionHost {
     // chosen after the native attempt settled cannot recover that attempt.
     const binding = runtime.taskModels.binding(input.sessionId, attempt.revision);
     if (!binding) return undefined;
-    const signals = providerGroupFailureSignals(run.error), decision = decideProviderGroupFailure(signals, "run");
+    const signals = providerGroupFailureSignals(run.error);
+    const decision = decideProviderGroupFailure(isConfirmedTaskModelGroupOverload(run.error)
+      ? { ...signals, reason: "upstream-overload" } : signals, "run");
     if (decision.action !== "switch"
       || decision.cause !== "usage-limit" && decision.cause !== "overload" && decision.cause !== "unavailable") return undefined;
     const control = this.getSessionRuntimeControl(input.sessionId);
@@ -8319,7 +8338,7 @@ export class SessionHost {
         ...(current.continuationRunId === undefined ? {} : { continuationRunId: current.continuationRunId }),
         state: recoveryState,
         attempt: current.attempt,
-        maximumAttempts: SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
+        maximumAttempts: current.assertGroupInputCurrent ? 1 : SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
         sessionTotal: state.totalAttempts,
         ...(recoveryState === "waiting" ? { delayMs: current.delayMs } : {}),
         ...(current.routeChanged === true ? { routeChanged: true } : {}),
@@ -8541,7 +8560,7 @@ export class SessionHost {
     const models = this.#providerGroups?.taskModels;
     if (models?.binding(sessionId) !== undefined && models.ownsRoute(sessionId, this.getSessionRuntimeControl(sessionId).effective)) return false;
     const item = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
-    return item !== undefined && !hasTurnRouteOverrides(item.executionOverrides)
+    return item !== undefined && !isTaskModelGroupRetry(item) && !hasTurnRouteOverrides(item.executionOverrides)
       && new TaskShareStore(this.#store).getAuthorForOperation(item.operationId)?.sessionId !== sessionId
       && !contextRecoveryEvidence(this.#store, sessionId, runId).hasExternalDispatchOwner
       && (this.#providerGroups?.service.mayHandleTurnError(sessionId, providerGroupFailureSignals(error)) === true || this.#hasProviderGroupGuestOffer(sessionId));
@@ -8657,16 +8676,54 @@ export class SessionHost {
       nodeName: source?.displayName ?? this.#usageOwnerId, partyId: "owner", partyName: "Owner" });
   }
 
-  #scheduleSessionRuntimeRecovery(sessionId: string, runId: string, error: PublicError): void {
-    if (!isSafeSessionRuntimeRecoveryError(error)) {
-      const current = this.#sessionRuntimeRecoveries.get(sessionId);
-      if (current?.currentRunId === runId) this.#clearSessionRuntimeRecovery(sessionId, "exhausted", error);
-      return;
+  #taskModelGroupRecoveryScope(run: RunDescriptor, item: QueueItemRecord | undefined): "generic" | "group" | "retired" {
+    const models = this.#providerGroups?.taskModels;
+    if (run.source !== "user" || !models?.binding(run.sessionId)) return "generic";
+    if (!item?.attemptId || !models.binding(run.sessionId, this.#store.getAttempt(item.attemptId).revision)) return "retired";
+    return models.ownsRoute(run.sessionId, this.getSessionRuntimeControl(run.sessionId).effective) ? "group" : "generic";
+  }
+
+  #taskModelGroupRetryAuthority(item: QueueItemRecord): (() => void) | undefined {
+    // Per-turn overrides can bypass a pending next-send handoff. Leave those
+    // inputs with the owner, including overrides that only change permissions.
+    if (item.state !== "failed" || !item.attemptId || hasTurnOverrides(item.executionOverrides)
+      || item.body.nativeSteerTarget || !this.isOwnerRunInput(item)) return;
+    const attempt = this.#store.getAttempt(item.attemptId);
+    if (attempt.descriptor.endedAt === undefined || attempt.descriptor.ordinal !== 1
+      || !isConfirmedTaskModelGroupOverload(attempt.descriptor.error) || !isConfirmedTaskModelGroupOverload(item.error)) return;
+    const operation = this.#store.getOperation(item.operationId);
+    const owner = this.#store.getConnection(operation.connectionId!);
+    if (owner.revision > operation.revision) return;
+    const assertCurrent = () => {
+      this.#store.authorizeConnection(owner.id, owner.authKeyDigest);
+      const run = this.#store.getRun(item.runId).descriptor;
+      if (run.state !== "failed" || run.activeAttemptId !== attempt.descriptor.id || !isConfirmedTaskModelGroupOverload(run.error)
+        || this.#store.getAttempt(attempt.descriptor.id).revision !== attempt.revision
+        || this.#store.getQueueItem(item.id).revision !== item.revision || !this.isOwnerRunInput(item)
+        || !this.#manualTaskModelGroupAllowed(this.#store.getSession(item.sessionId))
+        || !hasOnlyPreOutputOverloadEvents(this.#store, item)) {
+        throw new StoreError("The original task input is no longer eligible for automatic model group recovery.");
+      }
+    };
+    try { assertCurrent(); }
+    catch (error) {
+      if (error instanceof AuthorizationError || error instanceof StoreError) return;
+      throw error;
     }
+    return assertCurrent;
+  }
+
+  #scheduleSessionRuntimeRecovery(sessionId: string, runId: string, error: PublicError): void {
     const run = this.#store.getRun(runId).descriptor;
     const item = this.#store.findQueueItemByRunId(sessionId, runId, { includeCleared: true });
     const current = this.#sessionRuntimeRecoveries.get(sessionId);
     const ownedContinuation = run.source === "system" && current?.currentRunId === runId;
+    const scope = this.#taskModelGroupRecoveryScope(run, item);
+    if (scope === "retired" || ownedContinuation && current?.current?.assertGroupInputCurrent
+      || !(scope === "group" ? isConfirmedTaskModelGroupOverload(error) : isSafeSessionRuntimeRecoveryError(error))) {
+      if (ownedContinuation) this.#clearSessionRuntimeRecovery(sessionId, "exhausted", error);
+      return;
+    }
     const messageInput = item !== undefined && this.#trustedMessageInput(item);
     if (
       item === undefined
@@ -8677,6 +8734,8 @@ export class SessionHost {
       if (ownedContinuation) this.#clearSessionRuntimeRecovery(sessionId, "exhausted", error);
       return;
     }
+    const assertGroupInputCurrent = scope === "group" ? this.#taskModelGroupRetryAuthority(item) : undefined;
+    if (scope === "group" && (current !== undefined || !assertGroupInputCurrent)) return;
     const state = current ?? {
       token: 0,
       consecutiveAttempts: 0,
@@ -8710,6 +8769,7 @@ export class SessionHost {
       sourceRunId: runId,
       attempt: state.consecutiveAttempts,
       delayMs,
+      ...(assertGroupInputCurrent && { assertGroupInputCurrent }),
       error
     };
     state.timer = setTimeout(() => {
@@ -8744,20 +8804,37 @@ export class SessionHost {
       this.#clearSessionRuntimeRecovery(sessionId);
       return;
     }
-    const failedError = this.#store.findRun(failedRunId)?.descriptor.error;
+    const failed = this.#store.getRun(failedRunId).descriptor;
+    const source = this.#store.findQueueItemByRunId(sessionId, failedRunId, { includeCleared: true });
+    const scope = this.#taskModelGroupRecoveryScope(failed, source);
+    const assertGroupInputCurrent = state.current?.assertGroupInputCurrent;
+    if (!source || scope === "retired" || (scope === "group") !== (assertGroupInputCurrent !== undefined)) {
+      this.#clearSessionRuntimeRecovery(sessionId);
+      return;
+    }
+    let bindGroup: (() => void) | undefined;
+    if (assertGroupInputCurrent) {
+      const assertCurrent = () => {
+        const queue = this.#store.getQueueControl(sessionId);
+        if (this.#sessionRuntimeRecoveries.get(sessionId) !== state || state.token !== token
+          || this.#exclusiveModelSelections.has(sessionId) || queue.paused || queue.interactionLocked
+          || this.#store.listRuns({ sessionId, activeOnly: true, limit: 1 }).length > 0) {
+          throw new StoreError("The first model group retry was superseded.");
+        }
+        assertGroupInputCurrent();
+      };
+      bindGroup = await this.#prepareTaskModelGroupSwitch({
+        sessionId, sessionGeneration: BigInt(stored.descriptor.binding.generation), failedRunId
+      }, assertCurrent, this.#taskModelGroupLifetime.signal);
+    }
+    const failedError = failed.error;
     const failedDecision = failedError ? decideProviderGroupFailure(providerGroupFailureSignals(failedError), "run") : undefined;
     const unavailableDeviceId = failedDecision?.action === "switch" && failedDecision.cause === "unavailable"
       ? this.#providerGroups?.directory.sources().find(source => source.backendId === stored.descriptor.backendId && source.kind !== "local")?.nodeId
       : undefined;
-    const routeChanged = state.episodeAttempts >= 2 || unavailableDeviceId !== undefined
-      ? await this.#applyAutomaticSessionRuntimeFallback(sessionId, unavailableDeviceId)
-      : false;
+    const routeChanged = bindGroup !== undefined || (state.episodeAttempts >= 2 || unavailableDeviceId !== undefined)
+      && await this.#applyAutomaticSessionRuntimeFallback(sessionId, unavailableDeviceId);
     if (this.#sessionRuntimeRecoveries.get(sessionId) !== state || state.token !== token) return;
-    const source = this.#store.findQueueItemByRunId(sessionId, failedRunId, { includeCleared: true });
-    if (source === undefined) {
-      this.#clearSessionRuntimeRecovery(sessionId);
-      return;
-    }
     const evidence = contextRecoveryEvidence(this.#store, sessionId, failedRunId);
     const continuation = state.current;
     if (continuation === undefined || continuation.sourceRunId !== failedRunId) {
@@ -8768,7 +8845,7 @@ export class SessionHost {
       recoveryId: continuation.recoveryId,
       sourceRunId: continuation.sourceRunId,
       attempt: continuation.attempt,
-      maximumAttempts: SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
+      maximumAttempts: bindGroup ? 1 : SESSION_RUNTIME_RECOVERY_MAX_CONSECUTIVE_ATTEMPTS,
       sessionTotal: state.totalAttempts
     };
     const prompt: PromptInput = evidence.hasAssistantOrToolEffects
@@ -8782,21 +8859,39 @@ export class SessionHost {
           ...(source.body.messagingOrigin ? { messagingOrigin: source.body.messagingOrigin } : {})
         }
       : { ...source.body, automaticContinuation };
-    const operationId = stableId(
+    const operationId = bindGroup ? stableId("task-model-group-recovery", failedRunId) : stableId(
       "runtime-recovery",
       `${sessionId}:${state.rootRunId}:${state.episodeAttempts}:${token}`
     );
-    const recovery = this.enqueueServiceInput({
-      operationId,
-      sessionId,
-      prompt,
-      source: "system",
-      parentRunId: failedRunId
-    });
+    const admit = () => {
+      bindGroup?.();
+      return this.enqueueServiceInput({
+        operationId, sessionId, prompt, source: "system", parentRunId: failedRunId,
+        ...(bindGroup && { deferDispatch: true as const })
+      });
+    };
+    const recovery = bindGroup ? this.#store.transaction(admit) : admit();
     state.currentRunId = recovery.value.runId;
     continuation.continuationRunId = recovery.value.runId;
     if (routeChanged) continuation.routeChanged = true;
     this.#publishSessionRuntimeRecovery(sessionId, state, "running");
+    if (bindGroup) void this.drain(sessionId);
+  }
+
+  #queuedTaskModelGroupRetryGuard(item: QueueItemRecord): (() => void) | undefined {
+    if (!isTaskModelGroupRetry(item)) return;
+    const { sessionId } = item;
+    const admission = this.#store.getOperation(item.operationId);
+    return () => {
+      const current = this.#sessionRuntimeRecoveries.get(sessionId)?.current;
+      const models = this.#providerGroups?.taskModels;
+      const runtime = this.getSessionRuntimeControl(sessionId);
+      if (!current?.assertGroupInputCurrent || current.continuationRunId !== item.runId
+        || !models?.binding(sessionId, admission.revision) || !models.ownsRoute(sessionId, runtime.pending?.profile ?? runtime.effective)) {
+        throw new StoreError("The queued model group retry lost its selected route.");
+      }
+      current.assertGroupInputCurrent();
+    };
   }
 
   async #applyAutomaticSessionRuntimeFallback(sessionId: string, unavailableDeviceId?: string): Promise<boolean> {
@@ -17315,7 +17410,8 @@ export class SessionHost {
           continue;
         }
         const explicitModelGroup = this.#taskModelGroupApplies(pending);
-        if (pending.body.nativeSteerTarget === undefined && (explicitModelGroup || this.#providerGroupApplies(pending))) {
+        const assertGroupRetry = this.#queuedTaskModelGroupRetryGuard(pending);
+        if (!assertGroupRetry && pending.body.nativeSteerTarget === undefined && (explicitModelGroup || this.#providerGroupApplies(pending))) {
           if (listAllRuns(this.#store, { sessionId, activeOnly: true }).some(run => run.descriptor.id !== pending!.runId && run.descriptor.state !== "queued")) return;
           const candidate = pending;
           const queueIsCurrent = () => {
@@ -17406,8 +17502,24 @@ export class SessionHost {
         // A complete per-turn override owns this queued turn independently of
         // a deferred default-route mutation. An unavailable pending Provider
         // must not strand an authenticated sibling override behind it.
-        if (!hasTurnOverrides(pending.executionOverrides)
-            && !await this.#applyPendingSessionRuntimeControl(sessionId, true)) return;
+        try {
+          assertGroupRetry?.();
+          if (!hasTurnOverrides(pending.executionOverrides)
+            && !await this.#applyPendingSessionRuntimeControl(sessionId, true, assertGroupRetry)) {
+            if (!assertGroupRetry) return;
+            throw new StoreError("The selected model group route could not take the retry.");
+          }
+          assertGroupRetry?.();
+        } catch (error) {
+          if (!assertGroupRetry) throw error;
+          const failure: PublicError = { code: "TASK_MODEL_GROUP_RETRY_EXPIRED", message: "The model group retry is no longer available.",
+            phase: "dispatch", retryable: false, stateMayHaveChanged: false, recovery: "Inspect the task and choose whether to send again." };
+          this.#failExpiredApplicationInput(pending, failure);
+          if (this.#sessionRuntimeRecoveries.get(sessionId)?.currentRunId === pending.runId) {
+            this.#clearSessionRuntimeRecovery(sessionId, "exhausted", failure);
+          }
+          continue;
+        }
         const bypassQueueItemId = compactionDecision.kind === "bypass"
           ? compactionDecision.queueItemId
           : undefined;
@@ -17824,6 +17936,7 @@ export class SessionHost {
           if (messageReferenceAppendix !== undefined) {
             dispatchBody = { ...dispatchBody, text: dispatchBody.text + messageReferenceAppendix };
           }
+          assertGroupRetry?.();
           dispatchPreparation.phase = "sending";
           sending.documentPathDispatch = this.#captureDocumentPathDispatch(item, sending, stored, sendContext);
           const pendingAcceptance: PendingDispatchAcceptance = {};
@@ -22250,6 +22363,48 @@ function terminalContextRecoveryReason(
 
 function isTerminalRetryState(state: Extract<EventPayload, { readonly type: "retry" }>["state"]): boolean {
   return state === "succeeded" || state === "aborted" || state === "exhausted";
+}
+
+function isTaskModelGroupRetry(item: QueueItemRecord): boolean {
+  const parent = item.body.automaticContinuation?.sourceRunId;
+  return parent !== undefined && item.operationId === stableId("task-model-group-recovery", parent);
+}
+
+// Inspect the whole failed run, including events since removed from the visible
+// timeline. An unfamiliar event or a conflicting failure leaves replay manual.
+function hasOnlyPreOutputOverloadEvents(store: OperationalStore, item: QueueItemRecord): boolean {
+  const limit = 128;
+  let afterCursor = 0n;
+  let terminalOverload = false;
+  for (;;) {
+    const page = store.listEvents({ sessionId: item.sessionId, runId: item.runId, includeTombstoned: true, order: "asc", afterCursor, limit });
+    for (const { payload } of page) {
+      switch (payload.type) {
+        case "queue_update":
+          if (payload.steering.length || payload.followUps.length) return false;
+          break;
+        case "run_state":
+          if (!["queued", "running", "failed"].includes(payload.state) || (payload.usage?.outputTokens ?? 0) > 0
+            || payload.error && !isConfirmedTaskModelGroupOverload(payload.error)) return false;
+          break;
+        case "message_complete":
+          if (payload.role !== "user" || payload.automationOrigin || isInternalContinuation(payload)
+            || payload.inputDelivery !== undefined && payload.inputDelivery !== "prompt") return false;
+          break;
+        case "error":
+          if (!payload.terminal || !isConfirmedTaskModelGroupOverload(payload.error)) return false;
+          terminalOverload = true;
+          break;
+        case "done":
+          if (payload.outcome !== "failed") return false;
+          break;
+        default:
+          return false;
+      }
+    }
+    if (page.length < limit) return terminalOverload;
+    afterCursor = page[page.length - 1]!.globalCursor;
+  }
 }
 
 function contextRecoveryEvidence(

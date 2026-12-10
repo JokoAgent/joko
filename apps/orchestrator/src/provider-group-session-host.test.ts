@@ -813,6 +813,94 @@ it("offers a same-computer group source for the exact settled quota error and re
   expect(await f.host.getTaskModelGroupSwitch(request, new AbortController().signal)).toBeUndefined();
 });
 
+const groupCapacityError = {
+  code: "UPSTREAM_OVERLOAD", message: "The provider is at capacity.", phase: "turn",
+  retryable: true, stateMayHaveChanged: false, recovery: "Retry the original input."
+};
+
+async function rejectAtCapacity(_input: PromptInput, context: AdapterContext): Promise<void> {
+  await context.emit({ type: "error", terminal: true, error: groupCapacityError });
+  await context.emit({ type: "done", outcome: "failed" });
+}
+
+it.each([false, true])("replays the original group input once on the first retry (replacement fails %s)", async fails => {
+  const delay = vi.fn(() => 1);
+  const f = await fixture(true, undefined, undefined, undefined, delay);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const sessionId = (await group.create("first-group-retry")).value.sessionId;
+  const first = vi.spyOn(f.first, "send").mockImplementationOnce(rejectAtCapacity);
+  const second = vi.spyOn(f.second, "send");
+  if (fails) second.mockImplementationOnce(rejectAtCapacity);
+  const original = f.send(sessionId, "group-retry-original", "Read the notes.\nKeep their exact wording.");
+  const rows = () => f.store.listEvents({ sessionId, order: "asc", limit: 1_000 }).flatMap(({ payload }) =>
+    payload.type === "runtime_recovery" && payload.sourceRunId === original.runId ? [payload] : []);
+  await until(() => rows().some(row => row.state === (fails ? "exhausted" : "succeeded")));
+  expect(rows().map(row => row.state)).toEqual(["waiting", "running", fails ? "exhausted" : "succeeded"]);
+  expect(rows()[1]).toMatchObject({ routeChanged: true, attempt: 1, maximumAttempts: 1 });
+  expect(delay.mock.calls).toEqual([[1]]);
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).toHaveBeenCalledOnce();
+  expect(second.mock.calls[0]![0].text).toContain("Read the notes.\nKeep their exact wording.");
+  expect(f.store.listRuns({ sessionId })).toHaveLength(2);
+  const child = f.store.findRunByParentId(original.runId)!.descriptor;
+  expect(child).toMatchObject({ source: "system", state: fails ? "failed" : "completed" });
+  expect(f.store.findQueueItemByRunId(sessionId, child.id)!.body).toEqual({
+    ...f.store.getQueueItem(original.queueItemId).body,
+    automaticContinuation: { recoveryId: rows()[0]!.recoveryId, sourceRunId: original.runId, attempt: 1, maximumAttempts: 1, sessionTotal: 1 }
+  });
+  expect(f.groups.taskModels.binding(sessionId)?.source.backendId).toBe(f.second.id);
+});
+
+it.each(["policy", "mixed diagnostic", "ambiguous", "nonretryable", "partial output", "tool"] as const)(
+  "leaves a bound input with the owner after %s", async kind => {
+    const delay = vi.fn(() => 1);
+    const f = await fixture(true, undefined, undefined, undefined, delay);
+    const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+    const sessionId = (await group.create("unsafe-group-retry")).value.sessionId;
+    vi.spyOn(f.first, "send").mockImplementationOnce(async (_input, context) => {
+      if (kind === "partial output") await context.emit({ type: "text_delta", blockId: "reply", delta: "Started" });
+      if (kind === "tool") await context.emit({ type: "tool_start", callId: "call", name: "write", input: "{}" });
+      await context.emit({ type: "error", terminal: true, error: { ...groupCapacityError,
+        ...(kind === "policy" && { code: "CONTENT_POLICY", message: "Content policy rejected the request (503)." }),
+        ...(kind === "mixed diagnostic" && { message: "The provider is at capacity. Request blocked by security policy." }),
+        ...(kind === "ambiguous" && { stateMayHaveChanged: true }),
+        ...(kind === "nonretryable" && { retryable: false }) } });
+      await context.emit({ type: "done", outcome: "failed" });
+    });
+    const second = vi.spyOn(f.second, "send");
+    const original = f.send(sessionId, "unsafe-original");
+    await until(() => f.store.getRun(original.runId).descriptor.state === "failed");
+    await f.host.currentQueueDrain(sessionId);
+    expect(delay).not.toHaveBeenCalled();
+    expect(second).not.toHaveBeenCalled();
+    expect(f.store.findRunByParentId(original.runId)).toBeUndefined();
+    expect(f.groups.taskModels.binding(sessionId)?.source.backendId).toBe(f.first.id);
+  });
+
+it.each(["revoke", "rebind"] as const)("fences a %s during automatic source resolution", async change => {
+  const f = await fixture(true, undefined, undefined, undefined, () => 1);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const sessionId = (await group.create("fenced-group-retry")).value.sessionId;
+  const resolve = f.groups.taskModels.resolve.bind(f.groups.taskModels);
+  const originalChoice = await resolve(group.selection(), { signal: new AbortController().signal });
+  vi.spyOn(f.groups.taskModels, "resolve").mockImplementationOnce(async (...args) => {
+    const replacement = await resolve(...args);
+    if (change === "revoke") f.store.revokeConnection(f.connection.id);
+    else originalChoice!.bind(sessionId, true);
+    return replacement;
+  });
+  const first = vi.spyOn(f.first, "send").mockImplementationOnce(rejectAtCapacity);
+  const second = vi.spyOn(f.second, "send");
+  const original = f.send(sessionId, "fenced-original");
+  await until(() => f.store.listEvents({ sessionId, limit: 1_000 }).some(({ payload }) =>
+    payload.type === "runtime_recovery" && payload.sourceRunId === original.runId && payload.state === "exhausted"));
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).not.toHaveBeenCalled();
+  expect(f.host.getSessionRuntimeControl(sessionId).pending).toBeUndefined();
+  expect(f.store.findRunByParentId(original.runId)).toBeUndefined();
+  expect(f.groups.taskModels.binding(sessionId)?.source.backendId).toBe(f.first.id);
+});
+
 it.each([false, true])("retires the old failed input when the owner selects another group (change Backend %s)", async changeBackend => {
   const f = await fixture(true, undefined, undefined, undefined, () => 60_000);
   const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
