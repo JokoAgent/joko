@@ -5449,6 +5449,7 @@ export interface SettingsView {
     readonly customized: boolean;
   };
   readonly memory: {
+    readonly savedEntriesAvailable?: boolean;
     readonly globalTidy?: import("@joko/contracts").GlobalMemoryTidyStatus;
     readonly makerEnabled: boolean;
     readonly makerSupported: boolean;
@@ -7450,6 +7451,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     readonly backendId?: string;
     readonly backendEnabled?: boolean;
   }): Promise<void>;
+  savedMemoryApi?(): import("./saved-memory.js").SavedMemoryApi;
   restoreMemoryDefaults(): Promise<void>;
   resetMemory(scope: "curated" | "ordinary_local" | "backend", backendId?: string): Promise<{
     readonly removedEntries?: number;

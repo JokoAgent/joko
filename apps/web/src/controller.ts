@@ -5942,6 +5942,11 @@ export function useAppController(): AppController {
     updateMessageSearchSettings: (enabled) => gateway().updateMessageSearchSettings(enabled),
     resetMessageSearchSettings: () => gateway().resetMessageSearchSettings(),
     updateMemorySettings: (patch) => gateway().updateMemorySettings(patch),
+    savedMemoryApi: () => {
+      const api = gateway().savedMemoryApi?.();
+      if (!api) throw new Error("Saved memory is unavailable on this connection.");
+      return api;
+    },
     restoreMemoryDefaults: () => gateway().restoreMemoryDefaults(),
     resetMemory: (scope, backendId) => gateway().resetMemory(scope, backendId),
     updateVisionBridgeSettings: (patch) => gateway().updateVisionBridgeSettings(patch),

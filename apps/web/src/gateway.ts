@@ -89,6 +89,7 @@ import { isValidCodeHostPullRequestReference, createPartnerRoutineApi, PartnerRo
 import { createPartnerHomeApi, PartnerHomeService } from "@joko/contracts";
 import { createPartnerGroupApi, PartnerGroupService } from "@joko/contracts";
 import { createPartnerMemoryApi } from "@joko/contracts";
+import { savedMemoryApi } from "./saved-memory.js";
 import { projectPartnerLearningFeedback } from "@joko/contracts";
 import { createPartnerConnectionsApi, createPartnerSkillsApi } from "@joko/contracts";
 import { base64Encode } from "@bufbuild/protobuf/wire";
@@ -6953,6 +6954,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       signal.throwIfAborted();
       if (this.#transport !== transport || this.#abort?.signal.aborted) throw new GatewayError("Connection settings owner changed.");
     } });
+  }
+
+  savedMemoryApi() {
+    const transport = this.requireTransport(), lifetime = this.#abort;
+    return savedMemoryApi(createClient(SettingsService, transport), signal => {
+      signal.throwIfAborted();
+      if (this.#transport !== transport || this.#abort !== lifetime || lifetime?.signal.aborted) throw new GatewayError("Memory connection owner changed.");
+    });
   }
 
   partnerMemoryApi(partnerId: string, ownerKey: string) {
@@ -22117,6 +22126,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
       globalTidy: settings?.memory?.globalTidy,
       makerEnabled: settings?.memory?.makerEnabled ?? true,
       makerSupported: settings?.memory?.makerSupport === CapabilitySupport.SUPPORTED,
+      savedEntriesAvailable: settings?.memory?.savedEntriesAvailable,
       makerReason: settings?.memory?.makerReason ?? "Maker Memory is unavailable.",
       customized: settings?.memory?.customized ?? false,
       entryCount: numberValue(settings?.memory?.entryCount),

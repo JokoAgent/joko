@@ -20285,6 +20285,12 @@ export class OperationalStore {
     return numberValue(row["count"]);
   }
 
+  curatedMemoryTargetCounts(): ReadonlyMap<string, number> {
+    this.assertOpen();
+    const rows = this.database.prepare("SELECT target_id, count(*) AS count FROM maker_memory_entries WHERE kind <> 'digest' GROUP BY target_id").all() as Row[];
+    return new Map(rows.map(row => [stringValue(row["target_id"]), numberValue(row["count"])]));
+  }
+
   searchMakerMemory(
     targetId: string,
     query: string,

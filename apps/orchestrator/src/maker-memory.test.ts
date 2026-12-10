@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { OperationalStore } from "@joko/store";
+import { create } from "@bufbuild/protobuf";
+import * as contract from "@joko/contracts";
+import { SavedMemory } from "./saved-memory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MAKER_MEMORY_SETTING_KEY, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
@@ -17,6 +20,39 @@ afterEach(() => {
 });
 
 describe("MakerMemoryController", () => {
+  it("edits the owner's saved memories by scope and revision without exposing private task or digest entries", () => {
+    const { memory, store } = createFixture();
+    const saved = new SavedMemory(store, memory);
+    try {
+      const fields = { kind: "reference" as const, name: "release", title: "Release", description: "Owner note", body: "Stable policy" };
+      const personal = memory.personal.write(fields), project = memory.write("target-a", fields);
+      store.upsertTarget(store.getTarget("target-b").descriptor, { kind: "partner_home" });
+      memory.write("target-b", fields);
+      store.putMakerMemoryEntry({ targetId: "target-a", backendId: "workspace-adapter", kind: "digest", slug: "digest",
+        title: "Private digest", description: "Internal", body: "Hidden from settings" });
+      const scopes = saved.scopes();
+      expect(scopes.map(scope => [scope.targetId, scope.count])).toEqual([[undefined, 1], ["target-a", 1]]);
+      const browse = (scope: contract.SavedMemoryScope, query: string) => saved.browse(create(contract.BrowseSavedMemoryRequestSchema,
+        { scope, selection: { case: "query", value: query } })).entries;
+      const [personalScope, projectScope] = scopes;
+      const [summary] = browse(personalScope!, "stable");
+      expect(summary!.entryId).toBe(personal.id);
+      expect(summary).not.toHaveProperty("body");
+      expect(browse(projectScope!, "").map(row => row.entryId)).toEqual([project.id]);
+      const edit = create(contract.ChangeSavedMemoryRequestSchema, { scope: personalScope, entryId: personal.id, expectedRevision: summary!.revision,
+        change: { case: "edit", value: { title: "Edited", body: "A new preference" } } });
+      const updated = saved.change(edit);
+      expect(updated).toMatchObject({ updated: { body: "A new preference" } });
+      expect(() => saved.change(edit)).toThrow("changed");
+      expect(() => saved.change({ ...edit, scope: projectScope })).toThrow("no longer exists");
+      const [current] = browse(personalScope!, "");
+      saved.change({ ...edit, expectedRevision: current!.revision, change: { case: "deleteEntry", value: true } });
+      expect(browse(personalScope!, "")).toEqual([]);
+      expect(memory.read("target-a", project.id).body).toBe("Stable policy");
+      store.upsertTarget({ ...store.getTarget("target-a").descriptor, trusted: false });
+      expect(() => browse(projectScope!, "")).toThrow("unavailable");
+    } finally { memory.dispose(); }
+  });
   it("consolidates exact same-Target sources, updates search and records the learning receipt only once", async () => {
     const { store, memory } = createFixture();
     const target = { type: "project", name: "merged-policy", title: "Merged policy", description: "Project policy", body: "durablepolicy" };

@@ -1842,6 +1842,47 @@ message MemorySettings {
   uint64 entry_count = 5;
   repeated BackendMemorySettings backends = 6;
   GlobalMemoryTidyStatus global_tidy = 7;
+  bool saved_entries_available = 8;
+}
+
+message SavedMemoryScope {
+  // Absent for the service owner's personal collection.
+  optional string target_id = 1;
+  string display_name = 2;
+  uint64 target_revision = 3;
+  uint32 count = 4;
+}
+
+message SavedMemoryEntry {
+  string entry_id = 1;
+  string kind = 2;
+  string title = 3;
+  string description = 4;
+  uint64 revision = 5;
+  optional string body = 6;
+}
+
+message ListSavedMemoryScopesRequest {}
+message ListSavedMemoryScopesResponse { repeated SavedMemoryScope scopes = 1; }
+message BrowseSavedMemoryRequest {
+  SavedMemoryScope scope = 1;
+  oneof selection { string query = 2; string entry_id = 3; }
+}
+message BrowseSavedMemoryResponse {
+  SavedMemoryScope scope = 1;
+  repeated SavedMemoryEntry entries = 2;
+}
+message ChangeSavedMemoryRequest {
+  SavedMemoryScope scope = 1;
+  string entry_id = 2;
+  uint64 expected_revision = 3;
+  oneof change { SavedMemoryEdit edit = 4; bool delete_entry = 5; }
+}
+message SavedMemoryEdit { string title = 1; string body = 2; }
+message ChangeSavedMemoryResponse {
+  SavedMemoryScope scope = 1;
+  string entry_id = 2;
+  optional SavedMemoryEntry updated = 3;
 }
 
 enum MemoryTidyCadence {

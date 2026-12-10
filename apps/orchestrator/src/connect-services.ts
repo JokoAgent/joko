@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { structuredPatch } from "diff";
+import { SavedMemory } from "./saved-memory.js";
 import { beginEngineAccountInput, manageEngineAccount, readEngineAccountReceipt } from "./extension-engine-account-control.js";
 import type { ExtensionEngineAccountPool } from "./extension-engine-accounts.js";
 import { isInternalContinuation, captureModelPriceReference, createModelPriceOverrideValues, modelPriceOverrideConflict, modelPricesWithOverride, modelTokenPricesAt, type ModelPriceReferenceSnapshot } from "@joko/core";
@@ -5183,7 +5184,15 @@ export function createConnectServices(application: OrchestratorApplication, proj
     if (!application.setupPluginCredentials) throw new ConnectError("Plugin credential transfer is unavailable.", Code.Unimplemented);
     return application.setupPluginCredentials;
   };
+  const savedMemory = (context: HandlerContext) => {
+    authenticate(context);
+    if (!dependencies.makerMemory) throw new ConnectError("Saved memory is unavailable.", Code.Unimplemented);
+    return new SavedMemory(dependencies.store, dependencies.makerMemory);
+  };
   const settings = {
+    listSavedMemoryScopes: (_request, context) => ({ scopes: savedMemory(context).scopes() }),
+    browseSavedMemory: (request, context) => savedMemory(context).browse(request),
+    changeSavedMemory: (request, context) => savedMemory(context).change(request),
     getSettings: async (_request, context) => {
       authenticate(context);
       await refreshNativeMemoryStatuses(dependencies, context.signal);
@@ -16247,6 +16256,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       makerReason,
       customized: memoryState?.customized ?? false,
       entryCount: BigInt(memoryState?.entryCount ?? 0),
+      savedEntriesAvailable: dependencies.makerMemory !== undefined,
       backends: memoryBackendRecords.map(({ item, role }) => {
         const nativeStatus = dependencies.nativeMemoryStatuses.get(item.descriptor.id);
         const observation = role === "native_auto_memory" && nativeStatus?.backendInstanceGeneration === item.descriptor.instanceGeneration

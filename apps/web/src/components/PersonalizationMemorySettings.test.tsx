@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
+import { create } from "@bufbuild/protobuf";
+import { SavedMemoryScopeSchema, SavedMemoryEntrySchema } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +24,32 @@ afterEach(async () => {
 });
 
 describe("PersonalizationMemorySettings", () => {
+  it("opens a private entry from settings and keeps the editor after a revision conflict", async () => {
+    const scope = create(SavedMemoryScopeSchema, { count: 1 });
+    const entry = create(SavedMemoryEntrySchema, { entryId: "language", kind: "user", title: "Language", revision: 3n });
+    const api = { scopes: vi.fn(async () => [scope]), browse: vi.fn(async (_scope, selection) =>
+      [selection.case === "query" ? entry : { ...entry, body: "English" }]), change: vi.fn(async () => { throw new Error("Memory entry changed"); }) };
+    const controller = { state: { connectionState: "connected", effectiveLocale: "en", activeProfile: { id: "p", serverId: "server" },
+      connectionGeneration: 1 }, savedMemoryApi: () => api } as unknown as AppController;
+    const value = snapshot(true);
+    await render(controller, { ...value, settings: { ...value.settings, memory: { ...value.settings.memory, savedEntriesAvailable: true } } });
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(item => item.textContent?.trim() === label)!;
+      await act(async () => button.click());
+    };
+    await click("View saved memories");
+    await click("Language");
+    const editor = document.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "German");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Save");
+    expect(api.change).toHaveBeenCalledWith(scope, expect.objectContaining({ entryId: "language", revision: 3n }),
+      { title: "Language", body: "German" }, expect.any(AbortSignal));
+    expect(document.body.textContent).toContain("Memory entry changed");
+    expect(editor.value).toBe("German");
+  });
   it("renders Maker/backend rows and wires capability-scoped toggles", async () => {
     const update = vi.fn(async () => undefined);
     const restore = vi.fn(async () => undefined);

@@ -290,6 +290,9 @@ service CredentialService {
 
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
+  rpc ListSavedMemoryScopes(ListSavedMemoryScopesRequest) returns (ListSavedMemoryScopesResponse);
+  rpc BrowseSavedMemory(BrowseSavedMemoryRequest) returns (BrowseSavedMemoryResponse);
+  rpc ChangeSavedMemory(ChangeSavedMemoryRequest) returns (ChangeSavedMemoryResponse);
   rpc GetSetupSettingsOverrides(GetSetupSettingsOverridesRequest) returns (GetSetupSettingsOverridesResponse);
   rpc PrepareSetupMcpCredentialTransfer(PrepareSetupMcpCredentialTransferRequest) returns (PrepareSetupMcpCredentialTransferResponse);
   rpc RequestSetupMcpCredentialTransfer(RequestSetupMcpCredentialTransferRequest) returns (RequestSetupMcpCredentialTransferResponse);

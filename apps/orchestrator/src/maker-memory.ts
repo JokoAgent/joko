@@ -54,6 +54,10 @@ type PersonalMemoryEntry = Pick<MakerMemoryEntry, "id" | "slug" | "title" | "des
 class PersonalMakerMemory {
   constructor(private readonly store: OperationalStore, private readonly owner: string) {}
 
+  get revision(): bigint {
+    return this.store.findSetting("service", this.owner, "entries")?.revision ?? 0n;
+  }
+
   list(): readonly PersonalMemoryEntry[] {
     return this.store.findSetting<readonly PersonalMemoryEntry[]>("service", this.owner, "entries")?.value ?? [];
   }

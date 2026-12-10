@@ -9,6 +9,8 @@ import { Button, IconButton, Modal, ModalBackButton, CheckboxControl, SwitchCont
 
 import "./PersonalizationMemorySettings.css";
 import { GlobalMemoryTidySettings } from "./GlobalMemoryTidySettings.js";
+import { SavedMemoryDialog } from "./SavedMemoryDialog.js";
+import type { SavedMemoryApi } from "../saved-memory.js";
 
 type ResetTarget =
   | { readonly kind: "ordinary_local" }
@@ -38,6 +40,9 @@ export function PersonalizationMemorySettings({ controller, snapshot, runAction,
     Object.fromEntries(settings.backends.map((backend) => [backend.backendId, backend.enabled])));
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [resetTarget, setResetTarget] = useState<ResetTarget>();
+  const [saved, setSaved] = useState<{ owner: string; api: SavedMemoryApi }>();
+  const owner = settings.savedEntriesAvailable ? JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.connectionGeneration]) : "";
+  const zh = settings.savedEntriesAvailable && controller.state.effectiveLocale === "zh-CN";
 
   useEffect(() => setMakerEnabled(settings.makerEnabled), [settings.makerEnabled]);
   useEffect(() => {
@@ -232,6 +237,10 @@ export function PersonalizationMemorySettings({ controller, snapshot, runAction,
         })}
       </div>
       {settings.backends.length === 0 && settings.makerSupported && <p className="memory-settings__empty">{t("settings.memory.noBackends")}</p>}
+      {settings.savedEntriesAvailable && controller.savedMemoryApi && controller.state.connectionState === "connected" && <>
+        <Button onClick={() => setSaved({ owner, api: controller.savedMemoryApi!() })}>{zh ? "查看已保存的记忆" : "View saved memories"}</Button>
+        {saved?.owner === owner && <SavedMemoryDialog key={owner} api={saved.api} zh={zh === true} onClose={() => setSaved(undefined)} />}
+      </>}
       {settings.globalTidy && controller.memoryTidy && <GlobalMemoryTidySettings key={controller.memoryTidy.owner}
         api={controller.memoryTidy} initial={settings.globalTidy} t={t} />}
       <Modal
