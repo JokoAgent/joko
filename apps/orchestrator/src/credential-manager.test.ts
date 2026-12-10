@@ -10,7 +10,7 @@ import { OperationalStore } from "@joko/store";
 import { piProviderModel, provisionManagedCatalog, type PiManagedModel } from "@joko/adapter-pi";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
+import { CredentialManager, ProviderCatalogManager, type ManagedProviderRuntimeInput } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { cleanSetupCredentialJournal } from "./setup-credential-exchange.js";
 
@@ -434,6 +434,52 @@ describe("CredentialManager", () => {
 });
 
 describe("ProviderCatalogManager", () => {
+  it("persists deferred tools only for the declared Claude Messages route", async () => {
+    const { credentials, store } = await fixture();
+    const open = () => {
+      const catalog = new ProviderCatalogManager({ store, credentials, nativeBackendId: "pi" });
+      catalog.initialize();
+      return catalog;
+    };
+    let catalog = open();
+    const runtime: ManagedProviderRuntimeInput = {
+      backendId: "claude-code", credentialBindings: {}, credentialOrigin: "", requestPath: "/tenant/messages",
+      provider: { id: "custom", baseUrl: "https://gateway.example/tenant", api: "anthropic-messages", keyless: true, models: [{ id: "chat" }] }
+    };
+    const save = (row: ManagedProviderRuntimeInput, displayName = "Custom") => catalog.upsertConfiguration({
+      providerId: "custom", displayName, kind: "custom_endpoint", enabled: true,
+      expectedVersion: catalog.listConfigurations()[0]?.version ?? 0n, runtimes: [row]
+    });
+    const enabled = { ...runtime, supportsDeferredTools: true };
+    await expect(save({ ...enabled, supportsDeferredTools: "true" as unknown as boolean })).rejects.toThrow("boolean");
+    await expect(save({ ...enabled, backendId: "pi" })).rejects.toThrow("Claude Code Backend");
+    await expect(save({ ...enabled, provider: { ...runtime.provider, api: "openai-responses" } })).rejects.toThrow("Messages endpoint");
+    expect(catalog.listConfigurations()).toHaveLength(0);
+
+    await save(enabled);
+    catalog = open();
+    expect(catalog.get(runtime.backendId, "custom").supportsDeferredTools).toBe(true);
+    await save(runtime, "Renamed");
+    expect(catalog.listPortableConfigurations()[0]?.runtimes[0]?.supportsDeferredTools).toBe(true);
+    await save({ ...runtime, supportsDeferredTools: false });
+    catalog = open();
+    expect(catalog.get(runtime.backendId, "custom").supportsDeferredTools).toBeUndefined();
+    expect(store.findSetting("service", "orchestrator", "provider_catalog")?.value).not.toHaveProperty("configurations.0.runtimes.0.supportsDeferredTools");
+
+    const changed: ManagedProviderRuntimeInput[] = [
+      { ...runtime, provider: { ...runtime.provider, baseUrl: "https://gateway.example/other" } },
+      { ...runtime, requestPath: "/other/messages" },
+      { ...runtime, provider: { ...runtime.provider, api: "openai-completions" } },
+      { ...runtime, provider: { ...runtime.provider, models: [{ id: "chat", baseUrl: "https://gateway.example/model" }] } },
+      { ...runtime, backendId: "pi" }
+    ];
+    for (const row of changed) {
+      await save(enabled);
+      await save(row);
+      expect(catalog.get(row.backendId, "custom").supportsDeferredTools).toBeUndefined();
+    }
+  });
+
   it("retains the exact Gemini image credential through rename and restart and retires it on replacement or deletion", async () => {
     const { credentials, store } = await fixture();
     const open = () => {

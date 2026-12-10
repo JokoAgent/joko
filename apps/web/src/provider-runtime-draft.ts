@@ -57,7 +57,22 @@ export function emptyProviderRuntime(backend: BackendView): ProviderRuntimeConfi
   const compatibility = backend.providerRuntimeSupport?.protocols[0];
   if (compatibility === undefined) throw new Error("The runtime has no custom Provider protocol.");
   return { backendId: backend.id, compatibility, endpoint: "", credentialId: "", environmentName: "", credentialOrigin: "",
+    ...(supportsProviderField(backend, "deferredTools") ? { supportsDeferredTools: false } : {}),
     keyless: false, authHeader: supportsProviderField(backend, "authHeader") && compatibility !== "anthropic", headers: [], models: [emptyProviderModel(backend)] };
+}
+
+export function deferredToolsRouteEligible(runtime: ProviderRuntimeConfigurationView): boolean {
+  return runtime.compatibility === "anthropic" && providerEndpointOrigin(runtime.endpoint) !== undefined
+    && providerRequestPathValid(runtime.requestPath) && runtime.models.every(model =>
+      (model.compatibility === undefined || model.compatibility === runtime.compatibility)
+      && (model.endpoint === undefined || model.endpoint === runtime.endpoint));
+}
+
+export function retainDeferredToolsOnSameRoute(previous: ProviderRuntimeConfigurationView, next: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView {
+  if (previous.supportsDeferredTools !== true || next.supportsDeferredTools !== true) return next;
+  if (previous.backendId === next.backendId && previous.endpoint === next.endpoint && previous.requestPath === next.requestPath
+    && deferredToolsRouteEligible(previous) && deferredToolsRouteEligible(next)) return next;
+  return { ...next, supportsDeferredTools: false };
 }
 
 export function emptyProviderModel(backend: BackendView): ProviderModelConfigurationView {
@@ -191,5 +206,5 @@ export function transferProviderRuntime(source: ProviderRuntimeConfigurationView
   }
   if (selected.includes("modelsEndpoint")) next = { ...next, modelsEndpoint: source.modelsEndpoint };
   if (selected.includes("models")) next = { ...next, models: transferModels(source, target, sourceBackend, targetBackend) };
-  return next;
+  return retainDeferredToolsOnSameRoute(target, next);
 }

@@ -4,7 +4,7 @@ import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, fromJson, toBinary, toJson } from "@bufbuild/protobuf";
 import { DurationSchema } from "@bufbuild/protobuf/wkt";
 import { Code } from "@connectrpc/connect";
 import { CODEX_APP_SERVER_VERSION } from "@joko/adapter-codex/cli-version";
@@ -1924,7 +1924,8 @@ describe("Connect typed feature boundaries", () => {
       getBackend: (backendId: string) => ({ descriptor: {
         id: backendId, models: [],
         capabilities: new Map([["provider.managed_catalog", { key: "provider.managed_catalog", supported: true }]]),
-        providerRuntimeSupport: { protocols: ["google-generative-ai"], fields: [
+        providerRuntimeSupport: backendId === "claude-code" ? { protocols: ["anthropic-messages"], fields: ["deferred_tools", "keyless"] }
+          : { protocols: ["google-generative-ai"], fields: [
           "endpoint", "api_key", "headers", "auth_header", "model_limits", "model_costs", "model_input_modalities",
           "model_thinking_levels", "model_sampling", "model_compatibility", "model_fast_mode"
         ] }
@@ -2001,6 +2002,9 @@ describe("Connect typed feature boundaries", () => {
           sampling: create(contract.ProviderSamplingConfigurationSchema, { temperature: 0.3, topP: 0.9, seed: 42n }),
           compatibility: create(contract.ProviderCompatibilityConfigurationSchema, { supportsDeveloperRole: true, supportsStrictTools: true, thinkingFormat: "native" })
         })]
+      }), fromJson(contract.ProviderRuntimeConfigurationSchema, {
+        backendId: "claude-code", endpoint: "https://messages.example.test/v1", apiCompatibility: "PROVIDER_API_COMPATIBILITY_ANTHROPIC_MESSAGES",
+        keyless: true, supportsDeferredTools: true, models: [{ modelId: "chat" }]
       })]
     });
     const providerRequest = create(contract.SubmitOperationRequestSchema, {
@@ -2106,6 +2110,10 @@ describe("Connect typed feature boundaries", () => {
     expect(settings.providers[0]?.version?.revision?.value).toBe(3n);
     expect(settings.providers[0]?.runtimes[0]?.backendId).toBe("pi");
     expect(settings.providers[0]?.runtimes[0]?.catalogPresetId).toBe("google-gemini-api");
+    expect(settings.providers[0]?.runtimes[0]?.supportsDeferredTools).toBeUndefined();
+    expect(toJson(contract.ProviderRuntimeConfigurationSchema, settings.providers[0]!.runtimes[1]!)).toMatchObject({
+      backendId: "claude-code", endpoint: "https://messages.example.test/v1", supportsDeferredTools: true
+    });
     expect(settings.providers[0]?.runtimes[0]?.models[0]?.sampling?.seed).toBe(42n);
     expect(settings.providers[0]?.runtimes[0]?.models[0]?.supportsFastMode).toBe(true);
     expect(settings.providers[0]?.runtimes[0]?.headers[0]).toMatchObject({ headerName: "X-Tenant", environmentName: "CUSTOM_TENANT" });

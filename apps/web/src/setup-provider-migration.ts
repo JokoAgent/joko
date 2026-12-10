@@ -1,5 +1,5 @@
 import { create, fromBinary, isMessage, toBinary } from "@bufbuild/protobuf";
-import { EntityVersionSchema, equalSetupProviderReview, ModelInputModality, OperationMutationSchema, ProviderConfigurationField, ProviderConfigurationSchema, ProviderKind,
+import { EntityVersionSchema, equalSetupProviderReview, ModelInputModality, OperationMutationSchema, ProviderApiCompatibility, ProviderConfigurationField, ProviderConfigurationSchema, ProviderKind,
   type ProviderConfiguration, type ProviderRuntimeConfiguration, type ProviderRuntimeSupport, type SetupProvider, type SetupProviderCredentialTransferReview } from "@joko/contracts";
 import { createSetupMarketOperations, type SetupMarketJournal, type SetupMarketOperations } from "./setup-market-operation.js";
 import type { SetupCredentialProgress, SetupCredentialReviews } from "./setup-credential-migration.js";
@@ -95,6 +95,8 @@ export function setupProviderRuntimeSupported(runtime: ProviderRuntimeConfigurat
   const supported = (property: ProviderConfigurationField, used: boolean) => !used || fields.includes(property);
   const field = ProviderConfigurationField;
   return protocols.includes(runtime.apiCompatibility)
+    && (runtime.supportsDeferredTools !== true || runtime.apiCompatibility === ProviderApiCompatibility.ANTHROPIC_MESSAGES
+      && fields.includes(field.DEFERRED_TOOLS))
     && supported(field.REQUEST_PATH, runtime.requestPath !== undefined)
     && supported(field.MODELS_ENDPOINT, runtime.modelsEndpoint !== undefined)
     && supported(field.KEYLESS, runtime.keyless)

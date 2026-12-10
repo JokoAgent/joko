@@ -3,7 +3,7 @@ import { CirclePlus, Trash2 } from "lucide-react";
 import { capabilityNames, isGeminiChatEndpoint } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
-import { emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
+import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
 import { discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
@@ -71,11 +71,12 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     preset?.definition ?? (value.catalogPresetId === undefined ? undefined : providerPresets.find((item) => item.id === value.catalogPresetId));
   const prepareRuntime = (value: ProviderRuntimeConfigurationView): ProviderRuntimeConfigurationView => {
     const matched = presetForRuntime(value);
-    return matched === undefined ? value : finalizeProviderPresetEndpoint(matched, value);
+    return matched === undefined ? value : retainDeferredToolsOnSameRoute(value, finalizeProviderPresetEndpoint(matched, value));
   };
   const eligibleImageBackend = draft.runtimes.find(item => item.backendId === imageBackend && geminiImageRouteEligible(item))?.backendId;
   const updateRuntime: Dispatch<SetStateAction<ProviderRuntimeConfigurationView>> = (update) => setDraft((current) => ({ ...current,
-    runtimes: current.runtimes.map((value) => value.backendId === activeId ? typeof update === "function" ? update(value) : update : value) }));
+    runtimes: current.runtimes.map(value => value.backendId === activeId
+      ? retainDeferredToolsOnSameRoute(value, typeof update === "function" ? update(value) : update) : value) }));
   const setSecret = (value: string): void => setSecrets((current) => ({ ...current, [activeId]: value }));
   const credentialsValid = (value: ProviderRuntimeConfigurationView): boolean => providerCredentialBindingsValid({ ...value,
     environmentName: value.environmentName.trim() || providerCredentialEnvironment(draft.id || "provider") }, !!secrets[value.backendId]?.trim());
@@ -83,6 +84,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
     const owner = available.find((item) => item.id === value.backendId);
     const origin = providerEndpointOrigin(value.endpoint);
     return owner !== undefined && owner.providerRuntimeSupport!.protocols.includes(value.compatibility)
+      && (value.supportsDeferredTools !== true || supportsProviderField(owner, "deferredTools") && value.compatibility === "anthropic")
       && origin !== undefined && providerRequestPathValid(value.requestPath) && providerCatalogEndpointValid(value.endpoint, value.modelsEndpoint)
       && value.models.length > 0 && new Set(value.models.map((model) => model.modelId.trim())).size === value.models.length
       && value.models.every((model) => model.modelId.trim() && model.name.trim() && model.inputModalities.length > 0
@@ -170,6 +172,11 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
             }} placeholder="https://api.example.com/v1" /><small>{t("settings.endpointSafety")}</small></label>
             {supportsProviderField(backend, "requestPath") && <label className="field"><span>{t("settings.runtimeEditor.requestPath")}</span><input value={runtime.requestPath ?? ""} placeholder="/responses" onChange={(event) => updateRuntime((value) => ({ ...value, requestPath: event.target.value || undefined }))} /></label>}
             {supportsProviderField(backend, "modelsEndpoint") && <label className="field"><span>{t("settings.runtimeEditor.modelsEndpoint")}</span><input inputMode="url" value={runtime.modelsEndpoint ?? ""} onChange={(event) => updateRuntime((value) => ({ ...value, modelsEndpoint: event.target.value || undefined }))} /><small>{t("settings.runtimeEditor.sameOrigin")}</small></label>}
+            {supportsProviderField(backend, "deferredTools") && runtime.compatibility === "anthropic" &&
+              <label className="setting-row"><span>{t("settings.runtimeEditor.deferredTools")}</span>
+                <SwitchControl aria-label={t("settings.runtimeEditor.deferredTools")} checked={runtime.supportsDeferredTools === true}
+                  disabled={!runtime.supportsDeferredTools && !deferredToolsRouteEligible(prepareRuntime(runtime))}
+                  onChange={event => updateRuntime(value => ({ ...prepareRuntime(value), supportsDeferredTools: event.target.checked }))} /></label>}
             <div className="provider-editor__segments" role="group" aria-label={t("settings.customProvider.authentication")}>
               <button type="button" aria-pressed={!runtime.keyless} className={cx(!runtime.keyless && "is-active")} onClick={() => updateRuntime((value) => ({ ...value, keyless: false, authHeader: supportsProviderField(backend, "authHeader") && value.compatibility !== "anthropic" }))}>{t("settings.apiKey")}</button>
               {supportsProviderField(backend, "keyless") && <button type="button" aria-pressed={runtime.keyless} className={cx(runtime.keyless && "is-active")} onClick={() => { updateRuntime((value) => ({ ...value, keyless: true, authHeader: false, credentialId: "", environmentName: "", credentialOrigin: "", headers: [] })); setSecret(""); }}>{t("settings.customProvider.noAuthentication")}</button>}

@@ -9370,6 +9370,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       throw new GatewayError("A provider must configure distinct runtime identities.");
     }
     const runtimes = draft.runtimes.map((runtime) => {
+    const preserveMessagesPath = runtime.compatibility === "anthropic" && runtime.supportsDeferredTools !== undefined;
     if (runtime.models.length === 0) throw new GatewayError("Each provider runtime must declare at least one model.");
     const headers = runtime.headers.map((header) => ({
       headerName: header.headerName.trim(),
@@ -9384,7 +9385,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       displayName: model.name.trim(),
       ...(model.mode === undefined ? {} : { mode: model.mode }),
       ...(model.compatibility === undefined ? {} : { apiCompatibility: protoProviderCompatibility(model.compatibility) }),
-      endpoint: model.endpoint === undefined ? "" : canonicalProviderEndpoint(model.endpoint),
+      endpoint: model.endpoint === undefined ? "" : canonicalProviderEndpoint(model.endpoint, preserveMessagesPath),
       defaultEffort: model.defaultEffort,
       reasoning: model.reasoning,
       inputModalities: model.inputModalities.map(protoInputModality),
@@ -9420,8 +9421,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return create(ProviderRuntimeConfigurationSchema, {
       backendId: runtime.backendId,
       catalogPresetId: runtime.catalogPresetId,
+      supportsDeferredTools: runtime.supportsDeferredTools,
       apiCompatibility: protoProviderCompatibility(runtime.compatibility),
-      endpoint: canonicalProviderEndpoint(runtime.endpoint),
+      endpoint: canonicalProviderEndpoint(runtime.endpoint, preserveMessagesPath),
       credentialReferenceId: runtime.credentialId,
       apiKeyEnvironment: runtime.environmentName.trim(),
       keyless: runtime.keyless,
@@ -22242,6 +22244,7 @@ function mapProviderRuntimeConfiguration(provider: ProviderRuntimeConfiguration)
   return {
     backendId: provider.backendId,
     ...(provider.catalogPresetId === undefined ? {} : { catalogPresetId: provider.catalogPresetId }),
+    ...(provider.supportsDeferredTools === undefined ? {} : { supportsDeferredTools: provider.supportsDeferredTools }),
     compatibility: providerCompatibility(provider.apiCompatibility),
     endpoint: provider.endpoint,
     credentialId: provider.credentialReferenceId,
@@ -26488,6 +26491,7 @@ function canonicalMcpEndpoint(value: string): string {
 function providerConfigurationField(value: ProviderConfigurationField): NonNullable<BackendView["providerRuntimeSupport"]>["fields"][number] | undefined {
   switch (value) {
     case ProviderConfigurationField.REQUEST_PATH: return "requestPath";
+    case ProviderConfigurationField.DEFERRED_TOOLS: return "deferredTools";
     case ProviderConfigurationField.MODELS_ENDPOINT: return "modelsEndpoint";
     case ProviderConfigurationField.HEADERS: return "headers";
     case ProviderConfigurationField.KEYLESS: return "keyless";
@@ -26504,7 +26508,7 @@ function providerConfigurationField(value: ProviderConfigurationField): NonNulla
   }
 }
 
-function canonicalProviderEndpoint(value: string): string {
+function canonicalProviderEndpoint(value: string, preservePath = false): string {
   const trimmed = value.trim();
   if (trimmed.length === 0) return "";
   let endpoint: URL;
@@ -26518,6 +26522,7 @@ function canonicalProviderEndpoint(value: string): string {
   if (endpoint.username.length > 0 || endpoint.password.length > 0) throw new GatewayError("Provider endpoints cannot contain credentials.");
   for (const key of endpoint.searchParams.keys()) if (/(?:key|token|secret|auth|password)/iu.test(key)) throw new GatewayError("Provider endpoints cannot contain secret query parameters.");
   endpoint.hash = "";
+  if (preservePath && endpoint.pathname !== "/") return endpoint.href;
   return endpoint.href.replace(/\/$/u, "");
 }
 

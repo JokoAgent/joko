@@ -986,6 +986,7 @@ function nativeProviderLoginMethods(
 export interface ManagedProviderEntry {
   readonly backendId: string;
   readonly provider: PiManagedProvider;
+  readonly supportsDeferredTools?: boolean;
   readonly requestPath?: string;
   readonly modelsEndpoint?: string;
   readonly upstreamListing?: { readonly source: string; readonly modelIds: readonly string[] };
@@ -1211,6 +1212,7 @@ export interface ProviderConfigurationDescriptor {
 export interface ManagedProviderRuntimeInput {
   readonly backendId: string;
   readonly provider: PiManagedProvider;
+  readonly supportsDeferredTools?: boolean;
   readonly credentialBindings: Readonly<Record<string, string>>;
   readonly credentialOrigin: string;
   readonly requestPath?: string;
@@ -1734,10 +1736,12 @@ export class ProviderCatalogManager {
         const sameSource = sameEndpoint && previous?.modelsEndpoint === runtime.modelsEndpoint;
         const catalogPresetId = runtime.provider.catalogPresetId
           ?? (sameEndpoint && previous?.requestPath === runtime.requestPath ? previous?.provider.catalogPresetId : undefined);
-        return { ...runtime, upstreamListing: sameSource ? previous?.upstreamListing : undefined,
-          glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined, provider: { ...runtime.provider,
+        const provider = { ...runtime.provider,
           ...(catalogPresetId === undefined ? {} : { catalogPresetId }), models: runtime.provider.models.map(model =>
-          saveDiscoveredModelConfiguration(sameSource ? previous?.provider.models.find(candidate => candidate.id === model.id) : undefined, model)) } };
+          saveDiscoveredModelConfiguration(sameSource ? previous?.provider.models.find(candidate => candidate.id === model.id) : undefined, model)) };
+        return { ...runtime, provider, supportsDeferredTools: this.#savedDeferredTools({ ...runtime, provider }, previous),
+          upstreamListing: sameSource ? previous?.upstreamListing : undefined,
+          glmRealtimeSource: sameSource && previous?.provider.catalogPresetId === catalogPresetId ? previous?.glmRealtimeSource : undefined };
       });
       for (const [key] of existing) { this.#entries.delete(key); this.#modelDiscoveries.delete(key); }
       for (const runtime of runtimes) {
@@ -2047,6 +2051,7 @@ export class ProviderCatalogManager {
       this.#assertBindingOrigins([input]);
       const next: ManagedProviderEntry = {
         ...input,
+        supportsDeferredTools: this.#savedDeferredTools(input, existing),
         credentialBindings: { ...input.credentialBindings },
         upstreamListing: existing?.upstreamListing,
         glmRealtimeSource: existing?.provider.catalogPresetId === input.provider.catalogPresetId
@@ -2797,6 +2802,17 @@ export class ProviderCatalogManager {
       : this.#store.listBackends().find(({ descriptor }) => descriptor.id === backendId)?.descriptor.adapterKind ?? backendId;
   }
 
+  #savedDeferredTools(runtime: ManagedProviderRuntimeInput, previous?: ManagedProviderEntry): true | undefined {
+    const enabled = runtime.supportsDeferredTools ?? (previous?.supportsDeferredTools === true
+      && previous.backendId === runtime.backendId && previous.provider.baseUrl === runtime.provider.baseUrl
+      && previous.requestPath === runtime.requestPath
+      && usesSingleMessagesRoute(previous.provider) && usesSingleMessagesRoute(runtime.provider));
+    if (!enabled) return undefined;
+    if (isClaudeProviderBackend(this.#catalogBackendKind(runtime.backendId))) return true;
+    if (runtime.supportsDeferredTools === true) throw new Error("Deferred tools require a Claude Code Backend.");
+    return undefined;
+  }
+
   #publicModelDefaults(entry: ManagedProviderEntry, model: PiManagedModel, kind?: string): PiManagedModel {
     if (model.discoveredMetadata === undefined) return model;
     return publicDiscoveryDefaults(model, model.baseUrl ?? entry.provider.baseUrl, kind ?? this.#catalogBackendKind(entry.backendId),
@@ -2822,10 +2838,11 @@ export class ProviderCatalogManager {
     else if ((native !== undefined || entry.kind === "oauth" || entry.kind === "subscription") && (nativeReference === undefined || existing.length === 0)) authenticationState = "signed_out";
     else if (providerEnvironmentNames(entry.provider).size > 0 && existing.length === 0) authenticationState = "signed_out";
     else authenticationState = "authenticated";
-    const { upstreamListing: _listing, glmRealtimeSource: _voice, ...descriptor } = entry;
+    const { upstreamListing: _listing, glmRealtimeSource: _voice, supportsDeferredTools, ...descriptor } = entry;
     const kind = this.#catalogBackendKind(entry.backendId);
     return {
       ...descriptor,
+      ...(supportsDeferredTools === true && isClaudeProviderBackend(kind) && usesSingleMessagesRoute(entry.provider) ? { supportsDeferredTools } : {}),
       provider: { ...entry.provider, requestPath: entry.requestPath, models: entry.provider.models.map(model => this.#publicModelDefaults(entry, model, kind)) },
       ...(native === undefined ? {} : {
         kind: native.kind,
@@ -3095,6 +3112,7 @@ function providerForStorage(entry: ManagedProviderEntry): StoredProviderEntry {
     provider: sourceProvider,
     credentialBindings: sourceBindings,
     version: sourceVersion,
+    supportsDeferredTools,
     upstreamListing,
     glmRealtimeSource,
     ...metadata
@@ -3102,6 +3120,7 @@ function providerForStorage(entry: ManagedProviderEntry): StoredProviderEntry {
   const { headers: _headers, models: sourceModels, ...provider } = sourceProvider;
   return {
     ...metadata,
+    ...(supportsDeferredTools === true ? { supportsDeferredTools } : {}),
     ...(upstreamListing === undefined ? {} : { upstreamListing }),
     ...(glmRealtimeSource === undefined ? {} : { glmRealtimeSource }),
     provider: {
@@ -3346,11 +3365,32 @@ export function validateProviderConfiguration(input: Parameters<ProviderCatalogM
   }
 }
 
+function isClaudeProviderBackend(kind: string): boolean {
+  return kind === "claude-code" || kind === "claude-agent-sdk-stdio";
+}
+
+// Claude's tool search setting also applies to models selected by subtasks.
+function usesSingleMessagesRoute(provider: PiManagedProvider): boolean {
+  return provider.api === "anthropic-messages" && provider.baseUrl !== undefined && provider.models.every(model => {
+    const override = provider.modelOverrides?.[model.id];
+    return (model.api === undefined || model.api === provider.api)
+      && (model.baseUrl === undefined || model.baseUrl === provider.baseUrl)
+      && (override?.["api"] === undefined || override["api"] === provider.api)
+      && (override?.["baseUrl"] === undefined || override["baseUrl"] === provider.baseUrl);
+  });
+}
+
 function validateProviderEntry(entry: ManagedProviderEntry): void {
   nonBlank(entry.backendId, "Provider Backend ID");
   if (typeof entry.enabled !== "boolean" || typeof entry.version !== "bigint" || entry.version < 1n
     || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt < 0) throw new Error("Provider configuration metadata is malformed.");
   if (!isRecord(entry.provider)) throw new Error("Provider configuration must be an object.");
+  if (entry.supportsDeferredTools !== undefined && typeof entry.supportsDeferredTools !== "boolean") {
+    throw new Error("Provider supportsDeferredTools must be a boolean.");
+  }
+  if (entry.supportsDeferredTools === true && (entry.provider.api !== "anthropic-messages" || !entry.provider.baseUrl)) {
+    throw new Error("Deferred tools require an Anthropic Messages endpoint.");
+  }
   if (entry.glmRealtimeSource !== undefined && (typeof entry.glmRealtimeSource !== "string" || !/^[a-f0-9]{64}$/u.test(entry.glmRealtimeSource)))
     throw new Error("Invalid realtime discovery source.");
   if (entry.upstreamListing !== undefined && (!isRecord(entry.upstreamListing) || !/^[a-f0-9]{64}$/u.test(entry.upstreamListing.source)

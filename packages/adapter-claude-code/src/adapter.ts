@@ -9665,7 +9665,7 @@ function assertEffortSupported(runtime: NativeRuntime, effort: string): typeof E
 export const CLAUDE_MANAGED_PROVIDER_SUPPORT: ProviderRuntimeSupport = Object.freeze({
   protocols: Object.freeze(["anthropic-messages"] as const),
   fields: Object.freeze([
-    "request_path", "models_endpoint", "headers", "keyless", "auth_header",
+    "request_path", "models_endpoint", "headers", "keyless", "auth_header", "deferred_tools",
     "model_limits", "model_costs", "model_input_modalities", "model_thinking_levels"
   ] as const)
 });

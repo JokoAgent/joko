@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { OperationalStore } from "@joko/store";
 import { createCodexAdapter } from "@joko/adapter-codex";
+import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-claude-code";
 import { modelTokenPricesAt } from "@joko/core";
 import type { AdapterContext, EventPayload, ManagedProviderRouteOwner, NativeSessionBinding, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
@@ -239,6 +240,41 @@ describe("Managed Provider native proxy", () => {
       expect(binding.supportsDeferredMcpTools).toBe(expected);
       binding.dispose();
     } finally { await f.dispose(); }
+  });
+
+  it("uses a custom Messages opt-in only while every subtask model uses the declared route", async () => {
+    const f = await fixture(false, "anthropic-messages", "custom", "/tenant/messages", "anthropic-messages");
+    const { owner, providers } = f;
+    const port = f.proxy.createRuntime({ backendId: owner.backendId, generation: owner.backendInstanceGeneration,
+      clientProtocol: "anthropic-messages", support: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, assertCurrent() {} });
+    try {
+      const descriptor = await new FakeBackendAdapter({ ...PI_LIKE_PROFILE, id: owner.backendId }).describe();
+      f.store.upsertBackend({ ...descriptor, adapterKind: "claude-agent-sdk-stdio", instanceGeneration: owner.backendInstanceGeneration });
+      const original = providers.get(owner.backendId, owner.providerId);
+      const configure = (models: typeof original.provider.models) => providers.upsertConfiguration({
+        providerId: owner.providerId, displayName: "Custom", kind: "custom_endpoint", enabled: true,
+        expectedVersion: providers.get(owner.backendId, owner.providerId).version,
+        runtimes: [{ backendId: owner.backendId, supportsDeferredTools: true, requestPath: f.requestPath,
+          credentialOrigin: "", credentialBindings: {}, provider: { id: owner.providerId, api: "anthropic-messages",
+            baseUrl: original.provider.baseUrl, keyless: true, models } }]
+      });
+      const check = async (expected: true | undefined, modelId = owner.modelId) => {
+        const binding = await port.prepare({ ...owner, modelId });
+        try { expect(binding.supportsDeferredMcpTools).toBe(expected); } finally { binding.dispose(); }
+      };
+      await check(undefined);
+      await configure(original.provider.models);
+      await check(true);
+      const olderPort = await f.port.prepare(owner);
+      expect(olderPort.supportsDeferredMcpTools).toBeUndefined();
+      olderPort.dispose();
+      for (const child of [{ id: "child-model", baseUrl: original.provider.baseUrl + "/other" },
+        { id: "child-model", api: "openai-responses" as const }]) {
+        await configure([{ id: owner.modelId }, child]);
+        await check(undefined);
+        await check(undefined, child.id);
+      }
+    } finally { port.dispose(); await f.dispose(); }
   });
 
   it("dispatches an adopted local Backend and fences the exact Session, workspace and process generations", async () => {

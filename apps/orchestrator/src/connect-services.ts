@@ -11613,6 +11613,7 @@ function mapProviderRuntimeConfiguration(item: NativeProviderDescriptor): contra
   return create(contract.ProviderRuntimeConfigurationSchema, {
     backendId: item.backendId,
     catalogPresetId: provider.catalogPresetId,
+    supportsDeferredTools: item.supportsDeferredTools,
     apiCompatibility: protoProviderApi(provider.api),
     endpoint: provider.baseUrl ?? "",
     credentialReferenceId: provider.apiKeyEnv === undefined ? "" : bindings[provider.apiKeyEnv] ?? "",
@@ -11708,17 +11709,21 @@ function setupProviderCatalog(dependencies: ConnectServiceDependencies, provider
       return url.href;
     };
     const runtimes = localOnly || nativeSignInRequired ? [] : [...item.runtimes]
-      .sort((a, b) => a.backendId.localeCompare(b.backendId, "en")).map(runtime => createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
-      backendId: runtime.backendId, apiCompatibility: protoProviderApi(runtime.provider.api),
-      endpoint: runtime.provider.baseUrl ? clean(runtime.provider.baseUrl) : "",
-      keyless: runtime.provider.keyless ?? false, authHeader: runtime.provider.authHeader ?? false,
-      catalogPresetId: runtime.provider.catalogPresetId, requestPath: runtime.requestPath,
-      modelsEndpoint: runtime.modelsEndpoint && clean(runtime.modelsEndpoint),
-      models: runtime.provider.models.map(model => {
-        const { discoveredMetadata: _discovered, metadataOverrides: _overrides, contextWindowMax: _maximum, ...declared } = model;
-        return mapProviderModelConfiguration({ ...declared, baseUrl: declared.baseUrl && clean(declared.baseUrl) });
-      })
-    }));
+      .sort((a, b) => a.backendId.localeCompare(b.backendId, "en")).map(runtime => {
+        const baseUrl = runtime.provider.baseUrl;
+        const endpoint = baseUrl ? clean(baseUrl) : "";
+        return createProtoMessage(contract.ProviderRuntimeConfigurationSchema, {
+          backendId: runtime.backendId, apiCompatibility: protoProviderApi(runtime.provider.api), endpoint,
+          supportsDeferredTools: runtime.supportsDeferredTools === true && baseUrl && new URL(baseUrl).href === endpoint ? true : undefined,
+          keyless: runtime.provider.keyless ?? false, authHeader: runtime.provider.authHeader ?? false,
+          catalogPresetId: runtime.provider.catalogPresetId, requestPath: runtime.requestPath,
+          modelsEndpoint: runtime.modelsEndpoint && clean(runtime.modelsEndpoint),
+          models: runtime.provider.models.map(model => {
+            const { discoveredMetadata: _discovered, metadataOverrides: _overrides, contextWindowMax: _maximum, ...declared } = model;
+            return mapProviderModelConfiguration({ ...declared, baseUrl: declared.baseUrl && clean(declared.baseUrl) });
+          })
+        });
+      });
     const entry = createProtoMessage(contract.SetupProviderSchema, { configuration: { ...identity, runtimes },
       localOnly, nativeSignInRequired, addressChanged, credentialsRequired: item.runtimes.some(({ provider }) =>
         provider.keyless !== true || Object.keys(provider.headers ?? {}).length > 0) });
@@ -11786,6 +11791,10 @@ export function assertProviderRuntimeFields(runtime: ManagedProviderRuntimeInput
     if (configured && !support.fields.includes(field)) throw invalidArgument(`Provider runtime does not support ${field}.`);
   };
   requireField("request_path", runtime.requestPath !== undefined);
+  requireField("deferred_tools", runtime.supportsDeferredTools === true);
+  if (runtime.supportsDeferredTools === true && runtime.provider.api !== "anthropic-messages") {
+    throw invalidArgument("Deferred tools require an Anthropic Messages endpoint.");
+  }
   requireField("models_endpoint", runtime.modelsEndpoint !== undefined);
   requireField("headers", Object.keys(runtime.provider.headers ?? {}).length > 0);
   requireField("keyless", runtime.provider.keyless === true);
@@ -11867,6 +11876,7 @@ function providerRuntimeFromProto(input: contract.ProviderRuntimeConfiguration, 
     provider,
     credentialBindings,
     credentialOrigin: input.credentialOrigin,
+    ...(input.supportsDeferredTools === undefined ? {} : { supportsDeferredTools: input.supportsDeferredTools }),
     ...(input.requestPath === undefined ? {} : { requestPath: input.requestPath }),
     ...(catalog === undefined ? {} : { modelsEndpoint: catalog.toString() })
   };

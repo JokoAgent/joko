@@ -5,7 +5,7 @@ import type { AppController } from "../controller.js";
 import type { AppSnapshot, ModelImageInputChoiceView, ModelPriceOverrideView, ModelView, ModelWorkingContextRoute, ModelWorkingContextTarget, ModelWorkingContextView, ProviderCompatibilityView, ProviderConfigurationView } from "../model.js";
 import { isConversationModel } from "../model-capabilities.js";
 import { clearModelEffort, isModelVisible, modelPreferenceKey, preferredModelEffort, readModelConfiguration, readModelPickerOwnerPreferences, setModelConfiguration, setModelVisible, useModelPickerOwnerPreferences } from "../model-picker-preferences.js";
-import { providerCompatibilityLabel, supportsProviderField } from "../provider-runtime-draft.js";
+import { providerCompatibilityLabel, retainDeferredToolsOnSameRoute, supportsProviderField } from "../provider-runtime-draft.js";
 import { providerModelInterfaceOptions } from "../provider-presets.js";
 import type { Translator } from "./types.js";
 import { Button, Modal, SelectControl, Spinner, SwitchControl } from "./ui.js";
@@ -114,7 +114,8 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
                       const change = catalogControl ? { compatibility: choice?.compatibility, endpoint: choice?.endpoint }
                         : { compatibility: (event.target.value as ProviderCompatibilityView) || undefined };
                       void act(signal => controller.saveProvider({ ...configuration!, runtimes: configuration!.runtimes.map(item => item.backendId !== backendId ? item
-                        : { ...item, models: item.models.map(model => model.modelId !== route.modelId ? model : { ...model, ...change }) }) }, signal));
+                        : retainDeferredToolsOnSameRoute(item, { ...item,
+                          models: item.models.map(model => model.modelId !== route.modelId ? model : { ...model, ...change }) })) }, signal));
                     }}>
                     <option value="">{t("settings.inheritProvider")}</option>
                     {catalogControl ? interfaces.map(item => <option key={item.profile.id} value={item.profile.id}>{providerCompatibilityLabel(item.compatibility)} · {new URL(item.profile.baseUrl).pathname}</option>)

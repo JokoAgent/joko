@@ -180,6 +180,9 @@ message ProviderRuntimeConfiguration {
   // Public preset selected for this runtime. Used only to qualify published rates.
   // Older clients may omit it when updating an existing configuration.
   optional string catalog_preset_id = 13;
+  // Owner declaration for this Backend's exact Anthropic Messages route.
+  // Explicit false clears it. An omitted value can retain an unchanged route.
+  optional bool supports_deferred_tools = 14;
 }
 
 message ProviderHeaderConfiguration {

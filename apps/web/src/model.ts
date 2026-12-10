@@ -4109,12 +4109,13 @@ export interface ProviderConfigurationView {
 }
 
 export type ProviderCompatibilityView = "anthropic" | "openaiResponses" | "openaiChat" | "openaiCompletions" | "native" | "google";
-export type ProviderConfigurationFieldView = "requestPath" | "modelsEndpoint" | "headers" | "keyless" | "authHeader"
+export type ProviderConfigurationFieldView = "requestPath" | "modelsEndpoint" | "headers" | "keyless" | "authHeader" | "deferredTools"
   | "modelLimits" | "modelCosts" | "modelInputModalities" | "modelThinkingLevels" | "modelSampling" | "modelCompatibility" | "modelFastMode" | "modelEndpoint";
 
 export interface ProviderRuntimeConfigurationView {
   readonly backendId: string;
   readonly catalogPresetId?: string;
+  readonly supportsDeferredTools?: boolean;
   readonly compatibility: ProviderCompatibilityView;
   readonly endpoint: string;
   readonly credentialId: string;

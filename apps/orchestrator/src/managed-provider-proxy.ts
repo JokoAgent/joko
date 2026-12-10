@@ -252,8 +252,10 @@ export class ManagedProviderProxy {
         };
         const binding: ManagedProviderRouteBinding = {
           providerId: owner.providerId, model: { ...piProviderModel(entry.provider, model, input.clientProtocol ?? "openai-responses"), contextWindow: model.contextWindow ?? 0, maxOutputTokens: model.maxTokens ?? 0 }, protocol,
-          ...(runtime.clientProtocol === "anthropic-messages" && protocol === "anthropic-messages"
-            && isOfficialAnthropicMessages(model.baseUrl ?? entry.provider.baseUrl, entry.requestPath) ? { supportsDeferredMcpTools: true } : {}),
+          ...(protocol === "anthropic-messages" && runtime.clientProtocol === "anthropic-messages" && (
+            isOfficialAnthropicMessages(model.baseUrl ?? entry.provider.baseUrl, entry.requestPath)
+            || input.support.fields.includes("deferred_tools") && entry.supportsDeferredTools === true
+          ) ? { supportsDeferredMcpTools: true } : {}),
           revision: state.revision, baseUrl: `${this.#origin}/managed/${state.id}`, apiKeyEnvironment: ENVIRONMENT_NAME,
           thinkingLevelMap: Object.freeze({ ...model.thinkingLevelMap }),
           assertCurrent,

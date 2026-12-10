@@ -13,6 +13,23 @@ function route(backend: BackendView, patch: Partial<ProviderRuntimeConfiguration
 }
 
 describe("Provider runtime draft transfer", () => {
+  it("keeps a deferred tools declaration on its own Backend and exact destination route", () => {
+    const claude: BackendView = { ...sourceBackend, providerRuntimeSupport: { protocols: ["anthropic", "openaiResponses"],
+      fields: ["deferredTools", "requestPath", "modelEndpoint"] } };
+    const second = { ...claude, id: "second" };
+    const source = route(claude, { supportsDeferredTools: true, requestPath: "/tenant/messages" });
+    const target = route(second, { requestPath: source.requestPath });
+    expect(transferProviderRuntime(source, target, claude, second, ["endpoint"]).supportsDeferredTools).toBe(false);
+    const enabled = { ...target, supportsDeferredTools: true };
+    expect(transferProviderRuntime(source, enabled, claude, second, ["models"]).supportsDeferredTools).toBe(true);
+    for (const changed of [{ ...source, requestPath: "/other/messages" }, { ...source, endpoint: source.endpoint + "/other" },
+      { ...source, compatibility: "openaiResponses" as const }]) {
+      expect(transferProviderRuntime(changed, enabled, claude, second, ["endpoint"]).supportsDeferredTools).toBe(false);
+    }
+    const override = { ...source, models: source.models.map(model => ({ ...model, endpoint: source.endpoint + "/other" })) };
+    expect(transferProviderRuntime(override, enabled, claude, second, ["models"]).supportsDeferredTools).toBe(false);
+  });
+
   it("carries an explicitly selected speech purpose between runtime drafts without changing destination credentials", () => {
     const original = route(sourceBackend);
     const source = { ...original, models: original.models.map(model => ({ ...model, mode: "audio_speech" })) };

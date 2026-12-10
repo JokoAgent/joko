@@ -20,6 +20,7 @@ import {
   type ProviderRuntimeConfigurationView
 } from "../model.js";
 import { ProviderSettings, providerSettingsEntries } from "./SettingsPage.js";
+import { ProviderEditor } from "./ProviderEditor.js";
 
 const roots: Root[] = [];
 
@@ -38,6 +39,39 @@ afterEach(async () => {
 });
 
 describe("ProviderSettings model visibility", () => {
+  it("preserves the Claude Messages declaration on rename and requires a new choice after a route edit", async () => {
+    const backend: BackendView = { ...managedBackend(), providerRuntimeSupport: {
+      protocols: ["anthropic"], fields: ["keyless", "requestPath", "deferredTools"]
+    } };
+    const runtime = runtimeConfiguration({ backendId: backend.id, compatibility: "anthropic", supportsDeferredTools: true,
+      models: [configuredModel("chat", "Chat")] });
+    const saveProvider = vi.fn<AppController["saveProvider"]>(async () => undefined);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () => root.render(<ProviderEditor open provider={provider("custom", "Custom", { runtimes: [runtime] })}
+      backends={[backend]} credentials={[]} providerIds={["custom"]} saveCredential={vi.fn()} saveProvider={saveProvider}
+      t={(key, values) => translate("en", key, values)} onClose={() => {}} onSaved={() => {}} />));
+    const toggle = required(document.body.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Custom endpoint supports deferred MCP tools"]'));
+    const submit = required(document.body.querySelector<HTMLButtonElement>('.provider-editor button[type="submit"]'));
+    const save = async (expected: boolean) => {
+      expect(submit.disabled).toBe(false);
+      await act(async () => submit.click());
+      expect(saveProvider.mock.lastCall?.[0].runtimes[0]?.supportsDeferredTools).toBe(expected);
+    };
+    await setControlValue(required(document.body.querySelector<HTMLInputElement>(".provider-editor__fields > label input")), "Renamed");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await save(true);
+    await setControlValue(required(document.body.querySelector<HTMLInputElement>('input[placeholder="/responses"]')), "/tenant/messages");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await save(false);
+    await act(async () => toggle.click());
+    await save(true);
+    await setControlValue(required(document.body.querySelector<HTMLInputElement>('.provider-editor [role="tabpanel"] input[type="url"]')), runtime.endpoint + "/other");
+    await save(false);
+  });
+
   it("opens presets from a clean search and saves a model discovered at the edited self-hosted endpoint", async () => {
     const base = emptySnapshot();
     const backends: BackendView[] = [
