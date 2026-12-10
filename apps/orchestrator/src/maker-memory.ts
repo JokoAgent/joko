@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
-import { NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
+import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
@@ -26,6 +26,7 @@ export const MAKER_MEMORY_PROVIDER_ID = "joko_memory";
 export const MAKER_MEMORY_SETTING_KEY = "settings.memory";
 export const MEMORY_REVIEW_TOOL = "memory_review";
 export const MEMORY_CONSOLIDATE_TOOL = "memory_consolidate";
+export const GUEST_MEMORY_APPROVAL_PREFIX = "shared-memory-permission-";
 
 const CURATED_KINDS = ["user", "feedback", "project", "reference"] as const;
 const MEMORY_SCAN_PAGE_SIZE = 1_000;
@@ -44,6 +45,57 @@ interface MemoryWriteInput {
   readonly mode?: "create" | "update" | "append";
 }
 
+type PersonalMemoryEntry = Pick<MakerMemoryEntry, "id" | "slug" | "title" | "description" | "body" | "updatedAt"> & {
+  readonly kind: MemoryWriteInput["kind"];
+};
+
+// The private service owns this collection across its paired clients. Target
+// records, including older entries of kind "user", retain their original scope.
+class PersonalMakerMemory {
+  constructor(private readonly store: OperationalStore, private readonly owner: string) {}
+
+  list(): readonly PersonalMemoryEntry[] {
+    return this.store.findSetting<readonly PersonalMemoryEntry[]>("service", this.owner, "entries")?.value ?? [];
+  }
+
+  write(input: MemoryWriteInput): PersonalMemoryEntry {
+    const fields = normalizeMakerMemoryFields({ ...input, slug: input.name });
+    return this.store.transaction(store => {
+      const entries = this.list();
+      const prior = entries.find(entry => entry.kind === input.kind && entry.slug === fields.slug);
+      const mode = input.mode ?? "create";
+      if (mode === "create" && prior) throw new Error("Personal memory entry already exists.");
+      if (mode !== "create" && !prior) throw new Error("Personal memory entry does not exist.");
+      const body = mode === "append" && prior
+        ? normalizeMakerMemoryFields({ ...fields, body: `${prior.body}\n\n${fields.body}` }).body : fields.body;
+      const entry = { ...fields, body, kind: input.kind, id: prior?.id ?? randomUUID(), updatedAt: Date.now() };
+      const next = [entry, ...entries.filter(item => item.id !== entry.id)];
+      if (Buffer.byteLength(curatedMemoryIndex(next), "utf8") > 12_288) {
+        throw new Error("The personal memory index exceeds 12288 UTF-8 bytes. Shorten or remove an entry.");
+      }
+      store.setSetting("service", this.owner, "entries", next);
+      return entry;
+    });
+  }
+
+  delete(id: string): boolean {
+    return this.store.transaction(store => {
+      const entries = this.list();
+      const remaining = entries.filter(entry => entry.id !== id);
+      if (remaining.length === entries.length) return false;
+      if (remaining.length) store.setSetting("service", this.owner, "entries", remaining);
+      else store.deleteSetting("service", this.owner, "entries");
+      return true;
+    });
+  }
+
+  clear(): number {
+    const count = this.list().length;
+    this.store.deleteSetting("service", this.owner, "entries");
+    return count;
+  }
+}
+
 type MemoryReviewRouting = Pick<AuxiliaryTextRouting, "capture" | "run" | "isCurrent">;
 
 interface MemoryReviewOptions {
@@ -59,7 +111,7 @@ interface MemoryWriteWarning {
 }
 const MEMORY_RULES = `# Maker Memory
 
-You have workspace-scoped persistent memory shared by future agent sessions. Use only the managed \`joko_memory\` tools for this memory.
+Use the managed \`joko_memory\` tools for durable memory. Project memory belongs to this workspace. In ordinary local user turns, personal memory (scope "user") holds preferences that apply across projects on this service. Look it up on demand with memory_list or memory_search. The startup index below covers the current workspace.
 
 Save only durable information worth recalling later:
 - user: the user's stable goals, role, knowledge, or preferences
@@ -108,6 +160,7 @@ export interface MakerMemorySettingsPatch {
 }
 
 export class MakerMemoryController {
+  readonly personal: PersonalMakerMemory;
   readonly #store: OperationalStore;
   readonly #scopeId: string;
   readonly #onSettingsChanged: () => Promise<void>;
@@ -126,6 +179,7 @@ export class MakerMemoryController {
   }) {
     this.#store = input.store;
     this.#scopeId = input.scopeId ?? "orchestrator";
+    this.personal = new PersonalMakerMemory(input.store, `maker-memory.personal.v1:${this.#scopeId}`);
     this.#onSettingsChanged = input.onSettingsChanged ?? (() => Promise.resolve());
     this.#targetPreferences = input.targetPreferences;
     this.#partnerProfiles = input.partnerProfiles;
@@ -212,7 +266,7 @@ export class MakerMemoryController {
     return {
       makerEnabled: settings.makerEnabled,
       customized: this.#store.findSetting("service", this.#scopeId, MAKER_MEMORY_SETTING_KEY) !== undefined,
-      entryCount: this.#store.countMakerMemoryEntries(),
+      entryCount: this.#store.countMakerMemoryEntries() + this.personal.list().length,
       backendEnabled,
       backendEntryCount
     };
@@ -244,7 +298,10 @@ export class MakerMemoryController {
   }
 
   reset(kind: "curated" | "ordinary_local" | "backend", backendId?: string): { readonly removedEntries: number; readonly removedTargets: number } {
-    if (kind !== "backend") return this.#store.resetMakerMemory(kind);
+    if (kind !== "backend") return this.#store.transaction(store => {
+      const result = store.resetMakerMemory(kind);
+      return { ...result, removedEntries: result.removedEntries + this.personal.clear() };
+    });
     if (!validId(backendId)) throw new Error("Backend memory reset requires a valid Backend ID.");
     return this.#store.resetMakerMemory("digest", backendId);
   }
@@ -255,11 +312,11 @@ export class MakerMemoryController {
     return `${MEMORY_RULES}\n\n${curatedMemoryIndex(this.list(targetId))}`;
   }
 
-  writeWarning(entry: MakerMemoryEntry): MemoryWriteWarning | undefined {
+  writeWarning(entry: MakerMemoryEntry | PersonalMemoryEntry): MemoryWriteWarning | undefined {
     const bodyBytes = Buffer.byteLength(entry.body, "utf8");
     if (bodyBytes > MEMORY_BODY_SOFT_BYTES) return { kind: "shard-size-exceeded", sizeBytes: bodyBytes,
       softLimitBytes: MEMORY_BODY_SOFT_BYTES, hardLimitBytes: 8_192 };
-    const indexBytes = Buffer.byteLength(curatedMemoryIndex(this.list(entry.targetId)), "utf8");
+    const indexBytes = Buffer.byteLength(curatedMemoryIndex("targetId" in entry ? this.list(entry.targetId) : this.personal.list()), "utf8");
     if (indexBytes > MEMORY_INDEX_SOFT_BYTES) return { kind: "index-size-exceeded", sizeBytes: indexBytes,
       softLimitBytes: MEMORY_INDEX_SOFT_BYTES };
     return undefined;
@@ -314,6 +371,10 @@ export class MakerMemoryController {
     const entry = this.#store.getMakerMemoryEntry(id);
     if (entry.targetId !== targetId) throw new Error("Memory entry is outside this workspace scope.");
     return entry;
+  }
+
+  hasEntry(targetId: string, kind: MemoryWriteInput["kind"], slug: string): boolean {
+    return this.#store.findMakerMemoryEntry(targetId, kind, slug) !== undefined;
   }
 
   search(targetId: string, query: string, kind?: MakerMemoryKind): readonly MakerMemorySearchHit[] {
@@ -487,16 +548,22 @@ export class MakerMemoryController {
   }
 }
 
+const memoryScope = { type: "string", enum: ["user", "project"],
+  description: "Personal memory across projects on this private service, or memory in the current workspace." };
+
 export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
-  tool("memory_list", "List private workspace memory metadata. Digests are included but never auto-injected.", objectSchema({}), false),
-  tool("memory_read", "Read one private workspace memory entry by opaque ID.", objectSchema({
+  tool("memory_list", "List memory metadata in the available scopes. Workspace digests are never auto-injected.", objectSchema({ scope: memoryScope }), false),
+  tool("memory_read", "Read one memory entry by opaque ID.", objectSchema({
+    scope: memoryScope,
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), false),
-  tool("memory_search", "Search curated memory and compression digests for this workspace.", objectSchema({
+  tool("memory_search", "Search the available memory scopes, including this workspace's compression digests.", objectSchema({
+    scope: memoryScope,
     query: stringProperty("Keyword query (1-256 characters)."),
     type: { type: "string", enum: ["user", "feedback", "project", "reference", "digest"] }
   }, ["query"]), false),
-  tool("memory_write", "Create, update, or append a curated private workspace memory entry. Digest is system-only.", objectSchema({
+  tool("memory_write", "Create, update, or append a memory entry. New user entries default to personal memory when available. Other new entries default to this workspace. Updates follow the existing entry.", objectSchema({
+    scope: memoryScope,
     type: { type: "string", enum: [...CURATED_KINDS] },
     name: stringProperty("Stable lowercase filename slug without an extension."),
     title: stringProperty("Short display title."),
@@ -504,7 +571,8 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     body: stringProperty("Markdown body. Never include credentials."),
     mode: { type: "string", enum: ["create", "update", "append"] }
   }, ["type", "name", "title", "description", "body"]), true),
-  tool("memory_delete", "Delete one private workspace memory entry by opaque ID.", objectSchema({
+  tool("memory_delete", "Delete one memory entry by opaque ID.", objectSchema({
+    scope: memoryScope,
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), true),
   tool(MEMORY_REVIEW_TOOL, "Ask the configured auxiliary model to review this workspace's curated memory and return suggestions. Provider usage may apply.", objectSchema({}), true),
@@ -544,29 +612,65 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     signal?.throwIfAborted();
     const targetId = context.targetId;
     if (!this.#memory.enabledForTarget(targetId)) throw new Error("Memory is disabled for this workspace.");
+    const scope = input["scope"];
+    if (scope !== undefined && scope !== "user" && scope !== "project") throw new Error("Unknown memory scope.");
+    if (input["project"] !== undefined) throw new Error("The project scope belongs to the current workspace.");
+    const personal = scope !== "project" && context.personalMemory && context.localProductScope && this.#memory.available
+      ? this.#memory.personal : undefined;
+    if (scope === "user" && !personal) throw new Error("Personal memory is unavailable for this input.");
     switch (name) {
       case "memory_list":
-        return privateResult({ entries: this.#memory.list(targetId).map((entry) => publicEntry(entry)) });
+        return privateResult({ entries: [
+          ...(personal?.list() ?? []).map(entry => publicEntry(entry, false, "user")),
+          ...(scope === "user" ? [] : this.#memory.list(targetId).map(entry => publicEntry(entry)))
+        ] });
       case "memory_read":
-        return privateResult({ entry: publicEntry(this.#memory.read(targetId, requiredString(input, "entry_id", 512)), true) });
+      case "memory_delete": {
+        const id = requiredString(input, "entry_id", 512);
+        const entry = personal?.list().find(item => item.id === id);
+        if (personal && entry) return name === "memory_read" ? privateResult({ entry: publicEntry(entry, true, "user") })
+          : privateResult({ deleted: personal.delete(id) });
+        if (scope === "user") throw new Error("Personal memory entry does not exist.");
+        return name === "memory_read" ? privateResult({ entry: publicEntry(this.#memory.read(targetId, id), true) })
+          : privateResult({ deleted: this.#memory.delete(targetId, id) });
+      }
       case "memory_search": {
         const kind = input["type"] === undefined ? undefined : memoryKind(input["type"], true);
-        return privateResult({ hits: this.#memory.search(targetId, requiredString(input, "query", 256), kind) });
+        const query = requiredString(input, "query", 256).trim();
+        const needle = query.toLowerCase();
+        const hits = (personal?.list() ?? []).flatMap(entry => {
+          if (kind !== undefined && entry.kind !== kind) return [];
+          const field = [entry.title, entry.description, entry.body].find(value => value.toLowerCase().includes(needle));
+          if (!field) return [];
+          const start = Math.max(0, field.toLowerCase().indexOf(needle) - 48);
+          return [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
+            scope: "user", snippet: field.slice(start, start + 160) }];
+        });
+        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind))].slice(0, 10) });
       }
       case "memory_write": {
+        const fields = memoryWriteFields(input);
+        const mode = input["mode"] === undefined ? "create" : writeMode(input["mode"]);
+        const updatingPersonal = mode !== "create" && personal?.list().some(entry =>
+          entry.kind === fields.kind && entry.slug === fields.name.trim().toLowerCase());
+        if (scope === undefined && updatingPersonal && this.#memory.hasEntry(targetId, fields.kind, fields.name)) {
+          throw new Error("This name exists in both memory scopes. Choose the scope to update.");
+        }
+        if (personal && (scope === "user" || (mode === "create" ? fields.kind === "user" : updatingPersonal))) {
+          const entry = personal.write({ ...fields, mode });
+          const warningDetail = this.#memory.writeWarning(entry);
+          return privateResult({ entry: publicEntry(entry, false, "user"), ...(warningDetail === undefined ? {} : {
+            warning: warningDetail.kind, warningDetail
+          }) });
+        }
         const learningSave = context.partnerLearningSave;
-        const entry = this.#memory.write(targetId, {
-          ...memoryWriteFields(input),
-          ...(input["mode"] === undefined ? {} : { mode: writeMode(input["mode"]) })
-        }, learningSave === undefined ? undefined : (store, saved, created) => learningSave.recordSaved(store,
+        const entry = this.#memory.write(targetId, { ...fields, mode }, learningSave === undefined ? undefined : (store, saved, created) => learningSave.recordSaved(store,
           { kind: "memory", entryId: saved.id, title: saved.title, action: created ? "created" : "updated" }));
         const warningDetail = this.#memory.writeWarning(entry);
         return privateResult({ entry: publicEntry(entry), ...(warningDetail === undefined ? {} : {
           warning: warningDetail.kind, warningDetail
         }) });
       }
-      case "memory_delete":
-        return privateResult({ deleted: this.#memory.delete(targetId, requiredString(input, "entry_id", 512)) });
       case MEMORY_REVIEW_TOOL: {
         if (Object.keys(input).length !== 0) throw new Error("Memory review takes no arguments.");
         const options = this.#reviewOptions;
@@ -625,9 +729,11 @@ function validateStoredSettings(value: unknown): StoredMemorySettings {
     ...(value["makerCustomized"] === true || !value["makerEnabled"] ? { makerCustomized: true } : {}) };
 }
 
-function publicEntry(entry: MakerMemoryEntry, includeBody = false): Readonly<Record<string, unknown>> {
+function publicEntry(entry: Pick<MakerMemoryEntry, "id" | "kind" | "title" | "description" | "backendId" | "updatedAt" | "body">,
+  includeBody = false, scope: "user" | "project" = "project"): Readonly<Record<string, unknown>> {
   return {
     id: entry.id,
+    scope,
     type: entry.kind,
     title: entry.title,
     description: entry.description,

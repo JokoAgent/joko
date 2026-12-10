@@ -1,5 +1,6 @@
 import { isInternalContinuation, type PromptInput } from "@joko/core";
 import { TaskShareStore, type InteractionRecord, type OperationalStore, type QueueItemRecord, type SharedTaskAuthor } from "@joko/store";
+import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID } from "./maker-memory.js";
 
 export function isSharedTaskInputAllowed(input: PromptInput): boolean {
   return input.mentions.length === 0 && !input.messageReferences?.length && input.replyQuote === undefined
@@ -20,6 +21,9 @@ export function isSharedRunVisible(store: OperationalStore, sessionId: string, r
 }
 
 export function isSharedInteractionVisible(store: OperationalStore, member: SharedTaskAuthor, interaction: InteractionRecord): boolean {
+  if (interaction.payload.kind === "permission" && (interaction.id.startsWith(GUEST_MEMORY_APPROVAL_PREFIX)
+    || interaction.payload.toolName.startsWith(`${MAKER_MEMORY_PROVIDER_ID}/`)
+    || interaction.payload.toolName.startsWith(`mcp__${MAKER_MEMORY_PROVIDER_ID}__`))) return false;
   if (interaction.sessionId !== member.sessionId || interaction.runId === undefined
     || !["permission", "question", "plan_review"].includes(interaction.kind)) return false;
   const queue = store.findQueueItemByRunId(member.sessionId, interaction.runId, { includeCleared: true });

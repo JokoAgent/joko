@@ -59,6 +59,7 @@ export {
   messagingConversationContextAad,
   deviceContentProjection,
   normalizeDeviceName,
+  normalizeMakerMemoryFields,
   OperationalStore
 } from "./operational-store.js";
 export {

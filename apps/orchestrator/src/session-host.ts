@@ -174,7 +174,7 @@ import {
 } from "./runtime-command-state.js";
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
-import { MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
+import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
@@ -12726,6 +12726,9 @@ export class SessionHost {
 
   resolveInteraction(id: string, generation: number, submission: InteractionDecisionSubmission, traceId: string, operationId?: string, connectionId?: string): void {
     const interaction = this.#store.getInteraction(id);
+    if (id.startsWith(GUEST_MEMORY_APPROVAL_PREFIX) && (connectionId === undefined || this.#store.getConnection(connectionId).state !== "active")) {
+      throw new AuthorizationError("Only a paired owner connection can answer this memory request.");
+    }
     if (this.#partnerSessionPaused(interaction.sessionId)) throw new StoreError("Resume the paused task before answering its pending interaction.");
     if (interaction.status !== "open") {
       throw new InvalidStateTransitionError("interaction", interaction.status, "resolved");
@@ -19254,16 +19257,30 @@ export class SessionHost {
       ), toolProviderId: serverId, toolName });
     if (ordered?.action === "deny") throw new StoreError("MCP App tool was denied by target policy.");
     const authority = this.#extensionNativeToolAuthorization?.(sessionId);
-    const currentQueues = nativeBridge ? this.#store.listQueueItems({ sessionId, states: ['dispatching', 'backend_accepted'], limit: 2 }) : [];
+    const memoryTool = nativeBridge && serverId === MAKER_MEMORY_PROVIDER_ID;
+    const memoryQueues = () => this.#store.listQueueItems({ sessionId, states: ["dispatching", "backend_accepted", "dispatch_unknown"], limit: 2 });
+    const currentQueues = memoryTool ? memoryQueues()
+      : nativeBridge ? this.#store.listQueueItems({ sessionId, states: ['dispatching', 'backend_accepted'], limit: 2 }) : [];
     const currentQueue = currentQueues.length === 1 ? currentQueues[0] : undefined;
+    const guestMemory = memoryTool && this.#store.hasAdmittedTaskGuestInput(sessionId);
+    const guest = guestMemory && currentQueue ? new TaskShareStore(this.#store).getAuthorForOperation(currentQueue.operationId) : undefined;
+    if (guestMemory && guest?.sessionId !== sessionId) throw new AuthorizationError("The guest memory request has no unique active input.");
     const messageQueue = currentQueue?.body.messagingOrigin ? currentQueue : undefined;
     const mode = messageQueue ? "ask" : currentQueue?.executionOverrides?.permissionMode ?? stored.descriptor.permissionMode;
     const assertContactInput = contactWrite ? this.#captureContactToolInput(stored, currentQueue) : undefined;
     const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
     const computerApproval = computerPromptEachTime;
-    const memoryMaintenance = nativeBridge && serverId === MAKER_MEMORY_PROVIDER_ID
-      && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL)
-      ? this.#captureMemoryMaintenance(stored, currentQueue, toolName) : undefined;
+    const maintenance = memoryTool && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL);
+    const ordinaryMemoryInput = () => memoryTool && !maintenance && args["scope"] !== "project"
+      && !authority && target.trusted && currentQueue?.disposition === "prompt" && currentQueue.state !== "dispatch_unknown"
+      && currentQueue.body.messagingOrigin === undefined && this.isOrdinaryLocalSession(this.#store.getSession(sessionId))
+      && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
+      && this.#store.getRun(currentQueue.runId).descriptor.parentRunId === undefined
+      && this.#store.getRun(currentQueue.runId).descriptor.source === "user"
+      && (guestMemory || this.isOwnerRunInput(currentQueue));
+    const personalMemory = ordinaryMemoryInput();
+    const memoryAccess = maintenance || guestMemory || personalMemory ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
+    const memoryMaintenance = maintenance ? memoryAccess : undefined;
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
     const decision = ordered
@@ -19278,7 +19295,13 @@ export class SessionHost {
     const guard = () => {
       signal.throwIfAborted(); authority?.assertCurrent(revision);
       if (ownerOnly && this.#store.hasAdmittedTaskGuestInput(sessionId)) throw new AuthorizationError("This tool requires the task owner.");
-      memoryMaintenance?.assertCurrent();
+      if (memoryTool && this.#store.hasAdmittedTaskGuestInput(sessionId) !== guestMemory) {
+        throw new AuthorizationError("The memory request belongs to a different turn.");
+      }
+      if (memoryAccess && (memoryQueues().length !== 1 || personalMemory && !ordinaryMemoryInput())) {
+        throw new AuthorizationError("The original memory input is no longer current.");
+      }
+      memoryAccess?.assertCurrent();
       if (messageQueue) {
         if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');
         const source = this.#store.getQueueItem(messageQueue.id), run = this.#store.getRun(messageQueue.runId).descriptor;
@@ -19289,6 +19312,10 @@ export class SessionHost {
       const current = this.#store.getSession(sessionId);
       if (current.descriptor.archived || current.descriptor.deletedAt !== undefined || current.descriptor.binding.generation !== stored.descriptor.binding.generation
         || policySnapshotFor(this.#store, this.targetForSession(current)).generation !== policy.generation) throw new StoreError("MCP tool permission owner changed.");
+      if (memoryTool && (toolName === "memory_write" || toolName === "memory_delete")
+        && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) {
+        throw new StoreError("Plan mode permits only reading memory.");
+      }
       if (contactEffect !== undefined && contactEffect !== "read"
         && (current.descriptor.planMode || currentQueue?.executionOverrides?.planMode)) throw new StoreError("Plan mode permits only read-only Contacts actions.");
       if (computerPolicy !== undefined && !computerReadOnly
@@ -19298,6 +19325,7 @@ export class SessionHost {
     const documentDispatch = serverId === DOCUMENT_TOOL_PROVIDER_ID && nativeBridge
       ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
     const admission = { assertCurrent: guard,
+      ...(personalMemory ? { personalMemory: true as const } : {}),
       ...(memoryMaintenance === undefined ? {} : { memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId } }),
       ...(currentQueue?.attemptId === undefined ? {} : {
       inputQueueItem: { id: currentQueue.id, runId: currentQueue.runId, attemptId: currentQueue.attemptId }
@@ -19309,14 +19337,14 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
-    if (!contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
-    const approvalQueue = messageQueue ?? (memoryMaintenance !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
+    if (!guestMemory && !contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
+    const approvalQueue = messageQueue ?? (memoryAccess !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
-      const answer = await context.requestInteraction({ id: `mcp-app-permission-${randomUUID()}`, kind: "permission",
-        title: contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+      const answer = await context.requestInteraction({ id: `${guestMemory ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
+        title: guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         summary: memoryMaintenance !== undefined && toolName === MEMORY_REVIEW_TOOL
           ? "Send this workspace's curated memory to the configured auxiliary model for a review. Provider usage may apply."
           : redactSecrets(JSON.stringify(args)).slice(0, 8000),
@@ -19325,7 +19353,7 @@ export class SessionHost {
       if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once"))
         throw new StoreError("MCP App tool was not approved.");
     };
-    if (memoryMaintenance !== undefined) return { ...admission,
+    if (memoryMaintenance !== undefined && !guestMemory) return { ...admission,
       memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId, authorize: approve } };
     await approve();
     return admission;
@@ -19357,14 +19385,16 @@ export class SessionHost {
     };
   }
 
-  #captureMemoryMaintenance(stored: StoredSession, queue: QueueItemRecord | undefined, toolName: string) {
+  #captureMemoryAccess(stored: StoredSession, queue: QueueItemRecord | undefined, toolName: string,
+    guest: ReturnType<TaskShareStore["getAuthorForOperation"]>) {
     const { id: sessionId, backendId, targetId, binding, planMode, permissionMode } = stored.descriptor;
-    const unavailable = () => new StoreError("Memory maintenance requires the current authorized task input.");
+    const unavailable = () => new StoreError("Memory access requires the current authorized task input.");
     if (queue === undefined || queue.attemptId === undefined || queue.backendInstanceGeneration === undefined) throw unavailable();
     const attemptId = queue.attemptId;
     const operation = this.#store.findOperation(queue.operationId);
-    if (operation?.status !== "completed"
-      || new TaskShareStore(this.#store).getAuthorForOperation(operation.id)?.sessionId === sessionId) throw unavailable();
+    if (operation?.status !== "completed") throw unavailable();
+    const shares = new TaskShareStore(this.#store);
+    if ((shares.getAuthorForOperation(operation.id)?.sessionId === sessionId) !== Boolean(guest)) throw unavailable();
     const owner = operation.connectionId === undefined ? undefined : this.#store.getConnection(operation.connectionId);
     const targetRevision = this.#store.getTarget(targetId).revision;
     const assertCurrent = () => {
@@ -19373,6 +19403,12 @@ export class SessionHost {
       const item = this.#store.getQueueItem(queue.id);
       const run = this.#store.getRun(queue.runId).descriptor;
       const attempt = this.#store.getAttempt(attemptId).descriptor;
+      if (guest) {
+        const share = shares.active(guest.shareId);
+        if (share.sessionId !== sessionId || share.shareGeneration !== guest.shareGeneration
+          || !share.members.some(member => member.memberId === guest.memberId && member.status === "active"
+            && member.memberGeneration === guest.memberGeneration)) throw new AuthorizationError("Task membership changed.");
+      }
       if (current.targetId !== targetId || current.backendId !== backendId || this.#store.getTarget(targetId).revision !== targetRevision
         || current.binding.generation !== binding.generation || current.binding.opaqueRef !== binding.opaqueRef
         || current.binding.nativeSessionId !== binding.nativeSessionId || current.planMode !== planMode || current.permissionMode !== permissionMode

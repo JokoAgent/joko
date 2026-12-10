@@ -16,6 +16,7 @@ import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
+import { MAKER_MEMORY_PROVIDER_ID } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
 import { McpAudioArtifacts } from "./mcp-audio-artifacts.js";
 import {
@@ -280,6 +281,7 @@ export interface BridgeToolPolicyDeclaration {
 
 export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
+  readonly personalMemory?: true;
   readonly inputQueueItem?: { readonly id: string; readonly runId: string; readonly attemptId: string };
   readonly memoryMaintenance?: {
     readonly sourceOperationId: string;
@@ -302,6 +304,7 @@ export interface BridgeToolCallContext {
   /** The sole active Queue Attempt captured before native tool admission awaited policy. */
   readonly inputQueueItem?: NativeBridgeToolAdmission["inputQueueItem"];
   readonly localProductScope?: true;
+  readonly personalMemory?: true;
   readonly memoryMaintenance?: NativeBridgeToolAdmission["memoryMaintenance"];
   readonly authorizeDocumentPath?: DocumentPathAuthorizer;
   readonly sessionId: string;
@@ -1374,7 +1377,7 @@ export class McpRouter {
     const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal, ownerOnly);
     const assertDelegated = () => {
       input.assertCallerCurrent?.(); admission?.assertCurrent();
-      if (ownerOnly && !admission && this.#store.hasAdmittedTaskGuestInput(input.sessionId))
+      if ((ownerOnly || input.serverId === MAKER_MEMORY_PROVIDER_ID) && !admission && this.#store.hasAdmittedTaskGuestInput(input.sessionId))
         throw new Error("This tool requires the task owner.");
     };
     assertDelegated?.();
@@ -1551,6 +1554,7 @@ export class McpRouter {
               ...(nativeRootQueueInput === undefined ? {} : { nativeRootQueueInput }),
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
               ...(grant.productScope !== undefined && admission?.memoryMaintenance !== undefined
                 ? { memoryMaintenance: admission.memoryMaintenance } : {}),
               ...(authorizeDocumentPath === undefined ? {} : { authorizeDocumentPath: async request => {

@@ -89,7 +89,11 @@ import { ArtifactStore } from "./artifact-store.js";
 import { HistoryMaintenance } from "./history-maintenance.js";
 import { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import { ConnectionManager } from "./connection-manager.js";
+import { CredentialManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
+import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { McpRouter } from "./mcp-router.js";
+import { isSharedInteractionVisible } from "./task-sharing-visibility.js";
 import { MobilePushCoordinator, type MobilePushDeliveryInput } from "./mobile-push.js";
 import { ObjectiveManager } from "./objective-manager.js";
 import {
@@ -692,6 +696,104 @@ describe("SessionHost", () => {
     expect(guard).toThrow();
     expect(f.store.listInteractions({ sessionId, status: "open" })).toHaveLength(0);
   });
+  it("uses both memory scopes on ordinary turns and binds guest reads and writes to owner confirmation", async () => {
+    const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
+    vi.spyOn(adapter, "send").mockResolvedValue(undefined);
+    const { host, store, directory, connection } = await createFixture(adapter);
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(directory, "memory.key")),
+      storagePath: join(directory, "memory-credentials.json") });
+    const router = new McpRouter({ store, credentials });
+    const memory = new MakerMemoryController({ store });
+    try {
+      await credentials.initialize();
+      await router.initialize();
+      router.registerBridgeToolProvider(new MakerMemoryBridgeProvider(memory));
+      router.setNativeToolAdmission((...args) => host.authorizeNativeBridgeTool(...args));
+      await host.registerTarget({ ...store.getTarget("target-one").descriptor, id: "target-two" });
+      const task = async (targetId: string) => {
+        const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId, title: targetId,
+          fastMode: false, permissionMode: "bypassPermissions", planMode: false })).value;
+        const generation = store.getSession(sessionId).descriptor.binding.generation;
+        const { mcpBridge } = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+          sessionId, targetId, expectedPiGeneration: generation });
+        return { sessionId, call: (toolName: string, args: Record<string, unknown> = {}) => router.executeBridgeCall({
+          authorization: `Bearer ${mcpBridge.token}`, requestId: randomUUID(), sessionId, targetId, generation,
+          serverId: MAKER_MEMORY_PROVIDER_ID, toolName, arguments: args }) };
+      };
+      const first = await task("target-one"), second = await task("target-two");
+      const prompt = { text: "Use task memory", disposition: "prompt" as const, images: [], mentions: [], files: [] };
+      const ownerTurn = async (sessionId: string) => {
+        const item = host.enqueueInput({ operationId: randomUUID(), sessionId, connection, prompt }).value;
+        await eventually(() => store.getQueueItem(item.queueItemId).state === "backend_accepted");
+        return item;
+      };
+      await ownerTurn(first.sessionId);
+      const preference = { type: "user", name: "language", title: "Language", description: "Preferred language", body: "Reply in German." };
+      await expect(first.call("memory_write", preference)).resolves.toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { entry: { scope: "user" } } } });
+      await expect(first.call("memory_write", { ...preference, scope: "project", body: "This workspace uses English." }))
+        .resolves.toMatchObject({ isError: false, details: { mcpStructuredContent: { entry: { scope: "project" } } } });
+      const projectId = memory.list("target-one")[0]!.id, personalId = memory.personal.list()[0]!.id;
+      expect(memory.runtimePrompt("target-one")).toContain(projectId);
+      expect(memory.runtimePrompt("target-two")).not.toContain(personalId);
+
+      const shares = new TaskShareStore(store);
+      const share = shares.create({ sessionId: second.sessionId, shareId: "memory-share", invitationSha256Hex: "1".repeat(64) });
+      const { member } = shares.join({ shareId: share.shareId, shareGeneration: share.shareGeneration,
+        invitationSha256Hex: share.invitationSha256Hex, memberId: "reader", intentId: "memory-join",
+        displayName: "Reader", homeServerId: "reader-home", homeDeviceId: "reader-device", credentialSha256Hex: "2".repeat(64) });
+      const author = shares.author({ shareId: share.shareId, shareGeneration: share.shareGeneration, memberId: member.memberId,
+        memberGeneration: member.memberGeneration, credentialSha256Hex: member.credentialSha256Hex });
+      const operationId = randomUUID();
+      const guest = store.runOperation({ id: operationId, kind: "sendInput", body: prompt }, transaction => {
+        shares.recordAuthor(operationId, author);
+        return host.commitQueuedInput(transaction, { sessionId: second.sessionId, prompt, operationId });
+      }).value;
+      host.requestQueueDrain(second.sessionId);
+      await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
+      const pendingCard = async () => {
+        const opened = () => store.listInteractions({ sessionId: second.sessionId, status: "open" });
+        await eventually(() => opened().length === 1);
+        const card = opened()[0]!;
+        expect(card).toMatchObject({ runId: guest.runId, attemptId: guest.attemptId });
+        expect(isSharedInteractionVisible(store, author, card)).toBe(false);
+        return card;
+      };
+      const read = second.call("memory_read", { entry_id: personalId });
+      const card = await pendingCard();
+      const allow = { kind: "permission", decision: "allow_once" } as const;
+      expect(() => host.resolveInteraction(card.id, card.generation, allow, "guest-self-approval")).toThrow("paired owner");
+      host.resolveInteraction(card.id, card.generation, allow, "owner-approved-read", undefined, connection.id);
+      await expect(read).resolves.toMatchObject({ isError: false, details: { mcpStructuredContent: {
+        entry: { scope: "user", body: preference.body }
+      } } });
+
+      const update = { ...preference, scope: "user", mode: "update", body: "Reply in Italian." };
+      const denied = expect(second.call("memory_write", update)).rejects.toThrow("not approved");
+      const denyCard = await pendingCard();
+      expect(memory.personal.list()[0]?.body).toBe(preference.body);
+      host.resolveInteraction(denyCard.id, denyCard.generation, { kind: "permission", decision: "deny_once" },
+        "owner-denied-write", undefined, connection.id);
+      await denied;
+      expect(memory.personal.list()[0]?.body).toBe(preference.body);
+
+      const write = second.call("memory_write", update);
+      const writeCard = await pendingCard();
+      host.resolveInteraction(writeCard.id, writeCard.generation, allow, "owner-approved-write", undefined, connection.id);
+      await expect(write).resolves.toMatchObject({ isError: false });
+      expect(memory.personal.list()[0]?.body).toBe(update.body);
+      await host.abort(second.sessionId, guest.runId);
+      await ownerTurn(second.sessionId);
+      await expect(second.call("memory_search", { query: "Italian" })).resolves.toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { hits: [{ id: personalId, scope: "user" }] } } });
+      await expect(second.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: true });
+      expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(3);
+    } finally {
+      await router.dispose();
+      memory.dispose();
+    }
+  });
+
   it.each(["ask", "auto", "group"] as const)("binds Contacts approval to the active %s input", async mode => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);
     vi.spyOn(adapter, "send").mockResolvedValue(undefined);

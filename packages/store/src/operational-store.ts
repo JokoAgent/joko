@@ -20135,14 +20135,7 @@ export class OperationalStore {
     if ((kind === "digest") !== (backendId !== undefined)) {
       throw new StoreError("Memory Backend ID is required only for compression digests.");
     }
-    const slug = normalizeMakerMemorySlug(input.slug);
-    const title = boundedPrivateMemoryText(input.title, "Memory title", 400, false);
-    const description = boundedPrivateMemoryText(input.description, "Memory description", 800, false);
-    if (Array.from(title).length > 100 || Array.from(description).length > 200) {
-      throw new StoreError("Memory title or description exceeds its character boundary.");
-    }
-    if (/\r|\n/u.test(description)) throw new StoreError("Memory description must be one line.");
-    const body = boundedPrivateMemoryText(input.body, "Memory body", 8_192, true);
+    const { slug, title, description, body } = normalizeMakerMemoryFields(input);
     const mode = input.mode ?? "create";
     if (mode !== "create" && mode !== "update" && mode !== "append") {
       throw new StoreError("Memory write mode is invalid.");
@@ -22352,6 +22345,18 @@ function makerMemoryBackendId(value: string): string {
     throw new StoreError("Memory Backend ID is invalid.");
   }
   return id;
+}
+
+export function normalizeMakerMemoryFields(input: Pick<PutMakerMemoryEntryInput, "slug" | "title" | "description" | "body">) {
+  const slug = normalizeMakerMemorySlug(input.slug);
+  const title = boundedPrivateMemoryText(input.title, "Memory title", 400, false);
+  const description = boundedPrivateMemoryText(input.description, "Memory description", 800, false);
+  if (Array.from(title).length > 100 || Array.from(description).length > 200) {
+    throw new StoreError("Memory title or description exceeds its character boundary.");
+  }
+  if (/\r|\n/u.test(description)) throw new StoreError("Memory description must be one line.");
+  const body = boundedPrivateMemoryText(input.body, "Memory body", 8_192, true);
+  return { slug, title, description, body };
 }
 
 function normalizeMakerMemorySlug(value: string): string {
