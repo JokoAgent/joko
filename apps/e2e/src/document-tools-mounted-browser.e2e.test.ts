@@ -400,7 +400,7 @@ officeIt("retains the latest verified document for each path in the Run's mounte
   bridge.revoke();
 }, 90_000);
 
-officeIt("shows generated Office files as bounded binary previews with exact downloads", async () => {
+officeIt("shows generated Office files with workbook cells and exact downloads", async () => {
   fixture = await OrchestratorE2eFixture.start({
     webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!),
     profiles: [DOCUMENT_FILES_PROFILE],
@@ -468,12 +468,16 @@ officeIt("shows generated Office files as bounded binary previews with exact dow
 
   for (const output of outputs) {
     if (output !== outputs[0]) await page.evaluate((nextHash) => { window.location.hash = nextHash; }, hash(output.name));
-    await page.locator(".workspace-file-body--unsupported").waitFor({ state: "visible" });
-    const selected = page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"]`);
-    await selected.waitFor({ state: "visible" });
-    expect(await selected.getAttribute("aria-selected")).toBe("true");
-    expect(await page.locator(".workspace-file-body--unsupported").getAttribute("data-file-kind")).toBe("blob");
-    expect(await page.locator(".workspace-file-body--unsupported strong").innerText()).toBe(output.name);
+    await page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"][aria-selected="true"]`).waitFor();
+    if (output.tool === "make_xlsx") {
+      const workbook = page.locator('[data-file-kind="spreadsheet"][data-file-path="documents/metrics.xlsx"]');
+      await workbook.getByRole("tab", { name: "Results", selected: true }).waitFor();
+      expect(await workbook.getByRole("cell").allTextContents()).toEqual(["Uptime", "0.98"]);
+    } else {
+      const binary = page.locator(".workspace-file-body--unsupported");
+      await binary.getByText(output.name, { exact: true }).waitFor();
+      expect(await binary.getAttribute("data-file-kind")).toBe("blob");
+    }
     const bytes = bytesByName.get(output.name)!;
     const size = bytes.length < 1_024 ? `${bytes.length} B` : `${(bytes.length / 1_024).toFixed(1)} KB`;
     expect(await page.locator(".workspace-file-body__meta").innerText()).toContain(size);
@@ -504,7 +508,7 @@ officeIt("shows generated Office files as bounded binary previews with exact dow
 
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Connect", exact: true }).click();
-  await page.locator(".workspace-file-body--unsupported").waitFor({ state: "visible" });
+  await page.locator('[data-file-kind="spreadsheet"]').getByRole("tab", { name: "Results", selected: true }).waitFor();
   expect(await page.locator('[role="treeitem"][data-relative-path="documents/metrics.xlsx"]').getAttribute("aria-selected")).toBe("true");
   await rm(join(fixture.workspaceDirectory, "documents", "metrics.xlsx"));
   await page.reload({ waitUntil: "domcontentloaded" });

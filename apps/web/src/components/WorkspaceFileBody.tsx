@@ -653,7 +653,10 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
             truncatedRows: (sr, tr) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows`,
             truncatedColumns: (sc, tc) => isZh ? `仅显示前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`
           }}
-          fallbackActions={activePreview !== undefined ? <DownloadAction controller={controller} preview={activePreview} labels={labels} /> : undefined}
+          fileActions={activePreview !== undefined && <>
+            <FileMeta preview={activePreview} locale={controller.state.effectiveLocale} />
+            <DownloadAction controller={controller} preview={activePreview} labels={labels} />
+          </>}
         />
       </section>
     );

@@ -21,7 +21,7 @@ export interface XlsxPreviewProps {
     readonly tooLarge?: string;
     readonly unavailable?: string;
   };
-  readonly fallbackActions?: ReactNode;
+  readonly fileActions?: ReactNode;
 }
 
 type LoadState =
@@ -36,7 +36,7 @@ export function XlsxPreview({
   visible = true,
   readSheet,
   labels,
-  fallbackActions
+  fileActions
 }: XlsxPreviewProps): JSX.Element {
   const oversizeKnown = byteSize !== undefined && byteSize > SPREADSHEET_PREVIEW_MAX_FILE_BYTES;
   const [state, setState] = useState<LoadState>(oversizeKnown ? { kind: "oversize" } : { kind: "loading" });
@@ -187,7 +187,7 @@ export function XlsxPreview({
     return (
       <div className="spreadsheet-preview__fallback" role="status">
         <p>{labels?.tooLarge ?? "Spreadsheet exceeds 30 MB preview limit."}</p>
-        {fallbackActions ? <div className="spreadsheet-preview__fallback-actions">{fallbackActions}</div> : null}
+        {fileActions && <div className="spreadsheet-preview__fallback-actions">{fileActions}</div>}
       </div>
     );
   }
@@ -196,7 +196,7 @@ export function XlsxPreview({
     return (
       <div className="spreadsheet-preview__fallback" role="alert">
         <p>{labels?.unavailable ?? state.message ?? "Unable to preview this spreadsheet."}</p>
-        {fallbackActions ? <div className="spreadsheet-preview__fallback-actions">{fallbackActions}</div> : null}
+        {fileActions && <div className="spreadsheet-preview__fallback-actions">{fileActions}</div>}
       </div>
     );
   }
@@ -220,6 +220,7 @@ export function XlsxPreview({
       truncatedRows={state.data.truncatedRows}
       truncatedColumns={state.data.truncatedColumns}
       headerMode="first-row"
+      toolbarLeft={fileActions}
       visible={visible}
       sheetNames={state.data.sheetNames}
       activeSheetIndex={state.data.sheetIndex}

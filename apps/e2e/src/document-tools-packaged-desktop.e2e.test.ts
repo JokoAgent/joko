@@ -408,12 +408,16 @@ tr:nth-child(even) td { background: #fafafa; }
   const officeHash = (name: string) => `#/files/${encodeURIComponent(sessionId)}?file=${encodeURIComponent(`documents/${name}`)}`;
   for (const output of officeOutputs) {
     await page.evaluate((hash) => { window.location.hash = hash; }, officeHash(output.name));
-    const preview = page.locator(".workspace-file-body--unsupported");
-    await preview.waitFor({ state: "visible", timeout: 30_000 });
-    expect(await preview.getAttribute("data-file-kind")).toBe("blob");
-    expect(await preview.locator("strong").innerText()).toBe(output.name);
-    expect(await page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"]`)
-      .getAttribute("aria-selected")).toBe("true");
+    await page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"][aria-selected="true"]`).waitFor();
+    if (output.tool === "make_xlsx") {
+      const workbook = page.locator('[data-file-kind="spreadsheet"][data-file-path="documents/metrics.xlsx"]');
+      await workbook.getByRole("tab", { name: "Results", selected: true }).waitFor();
+      expect(await workbook.getByRole("cell").allTextContents()).toEqual(["Uptime", "0.98"]);
+    } else {
+      const binary = page.locator(".workspace-file-body--unsupported");
+      await binary.getByText(output.name, { exact: true }).waitFor();
+      expect(await binary.getAttribute("data-file-kind")).toBe("blob");
+    }
     const bytes = officeBytes.get(output.name)!;
     const displayedSize = bytes.length < 1_024 ? `${bytes.length} B` : `${(bytes.length / 1_024).toFixed(1)} KB`;
     expect(await page.locator(".workspace-file-body__meta").innerText()).toContain(displayedSize);
@@ -431,7 +435,7 @@ tr:nth-child(even) td { background: #fafafa; }
   await expectExactNativeSave(page, desktopIdentity.pid, profileDirectory, officeBytes.get("metrics.xlsx")!, "metrics.xlsx");
   await page.reload({ waitUntil: "domcontentloaded" });
   await reconnect.click({ timeout: 30_000 });
-  await page.locator(".workspace-file-body--unsupported").waitFor({ state: "visible", timeout: 30_000 });
+  await page.locator('[data-file-kind="spreadsheet"]').getByRole("tab", { name: "Results", selected: true }).waitFor();
   expect(await page.locator('[role="treeitem"][data-relative-path="documents/metrics.xlsx"]')
     .getAttribute("aria-selected")).toBe("true");
   await rm(join(fixture.workspaceDirectory, "documents", "metrics.xlsx"));
