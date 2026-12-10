@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 
 export const DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS = 8;
+export const DEFAULT_SCHEDULE_MAX_CONCURRENT_PRECHECKS = 24;
+
+type ScheduleSlotPool = "execution" | "precheck";
+
+export interface ScheduleCapacityDeferral {
+  readonly retryAt: number;
+}
 
 export type ScheduleFireSource = "automatic" | "run-now";
 export type ScheduleRuntimeExecutionMode = "agent" | "script";
 export type ScheduleRunPhase =
   | "loading"
   | "claiming"
+  | "precheck"
   | "persisting"
   | "running"
   | "queued"
@@ -31,6 +39,7 @@ export interface SchedulerWaitingSchedule {
   readonly scheduleId: string;
   readonly scheduleName: string;
   readonly waitingSince: number;
+  readonly waitingForPrecheck?: boolean;
 }
 
 export interface SchedulerRuntimeSnapshot {
@@ -39,6 +48,8 @@ export interface SchedulerRuntimeSnapshot {
   readonly inFlight: number;
   readonly slotsInUse: number;
   readonly maxConcurrentRuns: number;
+  readonly prechecksInUse: number;
+  readonly maxConcurrentPrechecks: number;
   readonly inFlightRuns: readonly SchedulerInflightRun[];
   readonly waitingSchedules: readonly SchedulerWaitingSchedule[];
 }
@@ -47,6 +58,7 @@ export interface SchedulerRuntimeStateOptions {
   readonly instanceId?: string;
   readonly processId?: number;
   readonly maxConcurrentRuns?: number;
+  readonly maxConcurrentPrechecks?: number;
   readonly now?: () => number;
   readonly onChange?: (snapshot: SchedulerRuntimeSnapshot) => void;
 }
@@ -69,19 +81,19 @@ export class SchedulerRuntimeState {
   readonly #instanceId: string;
   readonly #processId: number | undefined;
   readonly #maxConcurrentRuns: number;
+  readonly #maxConcurrentPrechecks: number;
   readonly #now: () => number;
   readonly #onChange: ((snapshot: SchedulerRuntimeSnapshot) => void) | undefined;
   readonly #inFlight = new Map<string, MutableInflightRun>();
+  // Retain pool identity through stall recovery and cleanup until the occurrence settles.
+  readonly #prechecks = new Set<string>();
   readonly #waiting = new Map<string, SchedulerWaitingSchedule>();
 
   constructor(options: SchedulerRuntimeStateOptions = {}) {
-    const maximum = options.maxConcurrentRuns ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS;
-    if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 256) {
-      throw new Error("Schedule concurrency limit must be an integer from 1 through 256.");
-    }
     this.#instanceId = nonBlank(options.instanceId ?? randomUUID(), "Scheduler instance ID");
     this.#processId = options.processId;
-    this.#maxConcurrentRuns = maximum;
+    this.#maxConcurrentRuns = concurrencyLimit(options.maxConcurrentRuns ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS);
+    this.#maxConcurrentPrechecks = concurrencyLimit(options.maxConcurrentPrechecks ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_PRECHECKS);
     this.#now = options.now ?? Date.now;
     this.#onChange = options.onChange;
   }
@@ -96,6 +108,7 @@ export class SchedulerRuntimeState {
     readonly startedAt?: number;
     readonly lastProgressAt?: number;
     readonly phase?: ScheduleRunPhase;
+    readonly reservePrecheck?: true;
   }): void {
     const runId = nonBlank(input.runId, "Schedule run ID");
     if (this.#inFlight.has(runId)) throw new Error("Schedule run is already tracked.");
@@ -114,6 +127,7 @@ export class SchedulerRuntimeState {
       phase: input.phase ?? "loading",
       lastProgressAt
     });
+    if (input.reservePrecheck || input.phase === "precheck") this.#prechecks.add(runId);
     this.#emit();
   }
 
@@ -130,6 +144,8 @@ export class SchedulerRuntimeState {
     const current = this.#inFlight.get(runId);
     if (current === undefined) return;
     current.phase = phase;
+    if (phase === "precheck") this.#prechecks.add(runId);
+    if (phase === "running" || phase === "queued") this.#prechecks.delete(runId);
     if (patch.markProgress !== false) current.lastProgressAt = Math.max(current.lastProgressAt, patch.progressAt ?? this.#now());
     if (patch.scheduleName !== undefined) current.scheduleName = boundedName(patch.scheduleName);
     if (patch.executionMode !== undefined) current.executionMode = patch.executionMode;
@@ -154,6 +170,7 @@ export class SchedulerRuntimeState {
 
   finish(runId: string): void {
     if (!this.#inFlight.delete(runId)) return;
+    this.#prechecks.delete(runId);
     this.#emit();
   }
 
@@ -170,14 +187,18 @@ export class SchedulerRuntimeState {
     return this.#instanceId;
   }
 
-  hasCapacity(): boolean {
-    return this.slotsInUse() < this.#maxConcurrentRuns;
+  hasCapacity(pool: ScheduleSlotPool = "execution"): boolean {
+    const limit = pool === "precheck" ? this.#maxConcurrentPrechecks : this.#maxConcurrentRuns;
+    return this.slotsInUse(pool) < limit;
   }
 
-  slotsInUse(): number {
+  slotsInUse(pool: ScheduleSlotPool = "execution"): number {
     let count = 0;
     for (const run of this.#inFlight.values()) {
-      if (run.phase !== "queued") count += 1;
+      if (run.phase === "queued") continue;
+      if (this.#prechecks.has(run.runId)) {
+        if (pool === "precheck" && run.phase !== "cancelling" && run.phase !== "finalizing") count++;
+      } else if (pool === "execution") count++;
     }
     return count;
   }
@@ -192,7 +213,8 @@ export class SchedulerRuntimeState {
       next.set(scheduleId, {
         scheduleId,
         scheduleName: boundedName(schedule.scheduleName),
-        waitingSince: schedule.waitingSince
+        waitingSince: schedule.waitingSince,
+        ...(schedule.waitingForPrecheck ? { waitingForPrecheck: true } : {})
       });
     }
     if (sameWaiting(this.#waiting, next)) return;
@@ -204,6 +226,7 @@ export class SchedulerRuntimeState {
   clear(): void {
     if (this.#inFlight.size === 0 && this.#waiting.size === 0) return;
     this.#inFlight.clear();
+    this.#prechecks.clear();
     this.#waiting.clear();
     this.#emit();
   }
@@ -221,6 +244,8 @@ export class SchedulerRuntimeState {
       inFlight: inFlightRuns.length,
       slotsInUse: this.slotsInUse(),
       maxConcurrentRuns: this.#maxConcurrentRuns,
+      prechecksInUse: this.slotsInUse("precheck"),
+      maxConcurrentPrechecks: this.#maxConcurrentPrechecks,
       inFlightRuns,
       waitingSchedules
     };
@@ -229,6 +254,13 @@ export class SchedulerRuntimeState {
   #emit(): void {
     this.#onChange?.(this.snapshot());
   }
+}
+
+function concurrencyLimit(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 256) {
+    throw new Error("Schedule concurrency limit must be an integer from 1 through 256.");
+  }
+  return value;
 }
 
 function nonBlank(value: string, field: string): string {
@@ -255,7 +287,8 @@ function sameWaiting(
   if (left.size !== right.size) return false;
   for (const [id, value] of right) {
     const existing = left.get(id);
-    if (existing?.scheduleName !== value.scheduleName || existing.waitingSince !== value.waitingSince) return false;
+    if (existing?.scheduleName !== value.scheduleName || existing.waitingSince !== value.waitingSince
+      || existing.waitingForPrecheck !== value.waitingForPrecheck) return false;
   }
   return true;
 }

@@ -11632,6 +11632,128 @@ describe("SessionHost", () => {
     await eventually(() => fixture.store.getRun(receipt.run_id).descriptor.state === "completed");
   });
 
+  it.each(["agent", "script"] as const)("rechecks the execution slot after a passing %s precheck and retries the one-shot", async mode => {
+    const f = await createFixture();
+    let now = Date.now() - 60_000;
+    seedPrecheckSchedule(f, "checked", mode, now);
+    seedScriptSchedule(f, "holder", { kind: "one_shot", nextRunAt: now + 1 });
+    const hook = new AsyncGate(), execution = new AsyncGate();
+    const checkedRuns: string[] = [], scripts: string[] = [];
+    const coordinator = new ScheduleCoordinator(f.store, f.host, {
+      now: () => now, maxConcurrentRuns: 1,
+      executePreRunHook: async input => {
+        checkedRuns.push(input.stdinPayload.runId);
+        await hook.wait;
+        return PASSED_SCHEDULE_HOOK;
+      },
+      executeScript: async input => {
+        scripts.push(input.schedule.id);
+        if (input.schedule.id === "holder") await execution.wait;
+        return { durationMs: 1, stderr: "", stderrTruncated: false };
+      }
+    });
+    const first = coordinator.tick();
+    let holder: Promise<void> | undefined;
+    try {
+      await eventually(() => checkedRuns.length === 1);
+      expect(coordinator.runtimeSnapshot()).toMatchObject({
+        prechecksInUse: 1, slotsInUse: 0, inFlightRuns: [{ scheduleId: "checked", phase: "precheck" }]
+      });
+      now++;
+      holder = coordinator.tick();
+      await eventually(() => scripts.includes("holder"));
+      now += 1_000;
+      hook.release();
+      await first;
+      const retryAt = now + 15_000;
+      expect(coordinator.runtimeSnapshot()).toMatchObject({ slotsInUse: 1, prechecksInUse: 0 });
+      expect(f.store.findScheduleRuntimeOccurrence(checkedRuns[0]!)).toBeUndefined();
+      expect(f.store.getSchedule("checked")).toMatchObject({ enabled: true, nextRunAt: retryAt });
+      expect(f.store.getSchedule("checked").lastRunAt).toBeUndefined();
+      expect(f.store.listScheduleRuns("checked")).toHaveLength(0);
+      expect(f.store.listSessions()).toHaveLength(0);
+      expect(f.store.listQueueItems()).toHaveLength(0);
+      expect(scripts).toEqual(["holder"]);
+
+      execution.release();
+      await holder;
+      now = retryAt - 1;
+      await coordinator.tick();
+      expect(checkedRuns).toHaveLength(1);
+      now = retryAt;
+      await coordinator.tick();
+      await eventually(() => f.store.listScheduleRuns("checked")[0]?.status === "success");
+      expect(checkedRuns).toHaveLength(2);
+      expect(f.store.listScheduleRuns("checked")).toMatchObject([{ runId: checkedRuns[1], firedAt: retryAt }]);
+      expect(f.store.getSchedule("checked").enabled).toBe(false);
+      expect(coordinator.runtimeSnapshot()).toMatchObject({ slotsInUse: 0, prechecksInUse: 0 });
+    } finally {
+      hook.release();
+      execution.release();
+      await Promise.all([first, holder]);
+      coordinator.stop();
+    }
+  });
+
+  it("gates automatic hooks by the precheck pool and lets Run Now bypass both full pools", async () => {
+    const f = await createFixture(), now = Date.now();
+    seedScriptSchedule(f, "a-holder", { kind: "one_shot", nextRunAt: now });
+    seedPrecheckSchedule(f, "b-auto", "script", now);
+    seedPrecheckSchedule(f, "c-waiting", "script", now);
+    seedPrecheckSchedule(f, "manual", "script");
+    const automaticHook = new AsyncGate(), manualHook = new AsyncGate(), scripts = new AsyncGate();
+    const checked: string[] = [], executed: string[] = [];
+    const coordinator = new ScheduleCoordinator(f.store, f.host, {
+      now: () => now, maxConcurrentRuns: 1, maxConcurrentPrechecks: 1,
+      executePreRunHook: async input => {
+        const id = input.stdinPayload.scheduleId;
+        checked.push(id);
+        if (id === "manual") {
+          await manualHook.wait;
+          return PASSED_SCHEDULE_HOOK;
+        }
+        await automaticHook.wait;
+        return { ...PASSED_SCHEDULE_HOOK, status: "skipped", decision: "skip", exitCode: 2 };
+      },
+      executeScript: async input => {
+        executed.push(input.schedule.id);
+        await scripts.wait;
+        return { durationMs: 1, stderr: "", stderrTruncated: false };
+      }
+    });
+    const automatic = coordinator.tick();
+    let manual: ReturnType<ScheduleCoordinator["runNowWithResult"]> | undefined;
+    try {
+      await eventually(() => checked.includes("b-auto") && executed.includes("a-holder"));
+      expect(checked).toEqual(["b-auto"]);
+      expect(coordinator.runtimeSnapshot()).toMatchObject({
+        prechecksInUse: 1, slotsInUse: 1, waitingSchedules: [{ scheduleId: "c-waiting", waitingForPrecheck: true }]
+      });
+      manual = coordinator.runNowWithResult("manual", "manual-with-full-pools");
+      await eventually(() => checked.includes("manual"));
+      expect(coordinator.runtimeSnapshot()).toMatchObject({ inFlight: 3, prechecksInUse: 2, slotsInUse: 1 });
+      manualHook.release();
+      await eventually(() => executed.includes("manual"));
+      expect(coordinator.runtimeSnapshot()).toMatchObject({ inFlight: 3, prechecksInUse: 1, slotsInUse: 2 });
+      automaticHook.release();
+      await eventually(() => coordinator.runtimeSnapshot().prechecksInUse === 0);
+      await coordinator.tick();
+      expect(checked).toEqual(["b-auto", "manual", "c-waiting"]);
+      expect(executed).toEqual(["a-holder", "manual"]);
+      expect(f.store.listScheduleRuns("c-waiting")).toMatchObject([{ status: "skipped" }]);
+      scripts.release();
+      await automatic;
+      await expect(manual).resolves.toMatchObject({ status: "success" });
+      expect(coordinator.runtimeSnapshot()).toMatchObject({ inFlight: 0, prechecksInUse: 0, slotsInUse: 0 });
+    } finally {
+      automaticHook.release();
+      manualHook.release();
+      scripts.release();
+      await Promise.all([automatic, manual]);
+      coordinator.stop();
+    }
+  });
+
   it.each([1, 2])("scans later due Schedules while a script retains one of %i execution slots", async maximum => {
     const f = await createFixture(), gate = new AsyncGate();
     let now = Date.now();
@@ -19221,6 +19343,29 @@ describe("original Partner learning turn authority", () => {
     expect(settled).toHaveBeenCalledWith(expect.any(String), event.id, "aborted");
   });
 });
+
+const PASSED_SCHEDULE_HOOK = {
+  status: "passed", decision: "run", exitCode: 0, durationMs: 1,
+  stdout: "", stderr: "", stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false
+} as const;
+
+function seedPrecheckSchedule(f: Awaited<ReturnType<typeof createFixture>>, id: string, mode: "agent" | "script", nextRunAt?: number) {
+  return f.store.upsertSchedule({
+    id, name: id, backendId: f.adapter.id, targetId: "target-one", sessionMode: "fresh", timezone: "UTC", enabled: true,
+    kind: nextRunAt === undefined ? "manual" : "one_shot",
+    ...(nextRunAt === undefined ? {} : { nextRunAt }),
+    prompt: { text: "Check the project", images: [], files: [], mentions: [], disposition: "prompt" },
+    executionSnapshot: {
+      ...CURRENT_AGENT_SCHEDULE_EXECUTION_SNAPSHOT, permissionMode: "ask", planMode: false,
+      scheduler: {
+        ...CURRENT_AGENT_SCHEDULE_EXECUTION_SNAPSHOT.scheduler, executionMode: mode,
+        preRunHook: { command: "check-project", filePath: "" },
+        ...(mode === "script" ? { scriptConfig: { command: "check-result", capabilities: [] } } : {})
+      }
+    },
+    overlapPolicy: "queue", misfirePolicy: "run_once"
+  });
+}
 
 function seedScriptSchedule(f: Awaited<ReturnType<typeof createFixture>>, id: string, patch: Partial<Parameters<OperationalStore["upsertSchedule"]>[0]> = {}) {
   return f.store.upsertSchedule({ id, backendId: f.adapter.id, targetId: "target-one", sessionMode: "fresh", name: "Script task", kind: "manual", timezone: "UTC", enabled: true,

@@ -10,7 +10,7 @@ import type { BridgeToolCallContext, McpCallResult } from "./mcp-router.js";
 import { RoutineEngine } from "./partner-routine-engine.js";
 import { scheduleExtensionSnapshot, scheduleWorktreeConfiguration, withScheduleExtensionSnapshot } from "./schedule-extensions.js";
 import { ScheduleHookScriptInstaller } from "./schedule-hook-script-installer.js";
-import { SchedulePluginEventQueue, type SchedulePluginBatch } from "./schedule-plugin-event-queue.js";
+import { SchedulePluginEventQueue, type SchedulePluginBatch, type SchedulePluginDispatchResult } from "./schedule-plugin-event-queue.js";
 import { ScheduleRunNotificationController } from "./schedule-run-notifications.js";
 import {
   SCHEDULER_TOOL_NAMES,
@@ -142,7 +142,8 @@ describe("SchedulerToolBridgeProvider", () => {
       events: [{ type: "change", name: "Change", fields: [] }] };
     const { store, provider } = fixture({ pluginEvents: { listSources: () => [source],
       validateSources: (...args) => queue.validateSources(...args) } });
-    const dispatch = vi.fn<(schedule: unknown, batch: SchedulePluginBatch) => Promise<boolean | "retry_creation">>()
+    const dispatch = vi.fn<(schedule: unknown, batch: SchedulePluginBatch) => Promise<SchedulePluginDispatchResult>>()
+      .mockImplementationOnce(async () => ({ retryAt: now + 15_000 }))
       .mockResolvedValueOnce("retry_creation").mockResolvedValue(true);
     const queue = new SchedulePluginEventQueue(store, () => now, dispatch, () => true);
     queue.listSources = () => [source];
@@ -154,13 +155,21 @@ describe("SchedulerToolBridgeProvider", () => {
       queue.publish(source.id, { ...event, id: "first" }, () => true);
       now += 15_000; queue.tick();
       await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
+        .toMatchObject({ preparing: { retryAt: now + 15_000 } }));
+      queue.stop();
+      queue.start();
+      now += 14_999; queue.tick();
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      now++; queue.tick();
+      await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
         .toMatchObject({ preparing: { creationRetries: 1 } }));
+      expect(dispatch.mock.calls[0]?.[1].operationId).toBe(dispatch.mock.calls[1]?.[1].operationId);
       queue.publish(source.id, { ...event, id: "second" }, () => true);
       now += 30_000; queue.tick();
       await vi.waitFor(() => expect(store.findSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, schedule.id)?.value)
         .toMatchObject({ lastStarted: now, pending: { events: [{ id: "second" }] } }));
-      expect(dispatch.mock.calls[0]?.[1].events).toEqual(dispatch.mock.calls[1]?.[1].events);
-      expect(dispatch.mock.calls[0]?.[1].operationId).not.toBe(dispatch.mock.calls[1]?.[1].operationId);
+      expect(dispatch.mock.calls[0]?.[1].events).toEqual(dispatch.mock.calls[2]?.[1].events);
+      expect(dispatch.mock.calls[1]?.[1].operationId).not.toBe(dispatch.mock.calls[2]?.[1].operationId);
     } finally { queue.stop(); }
   });
 

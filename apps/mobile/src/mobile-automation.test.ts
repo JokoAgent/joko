@@ -231,15 +231,18 @@ describe("mobile Scheduler runtime", () => {
     const runtime = create(SchedulerRuntimeSnapshotSchema, {
       schedulerInstanceId: "scheduler",
       inFlight: 1,
-      slotsInUse: 1,
+      slotsInUse: 0,
       maxConcurrentRuns: 4,
+      prechecksInUse: 1,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{
         scheduleId: "schedule",
         runId: "run",
         source: ScheduleFireSource.RUN_NOW,
         executionMode: ScheduleExecutionMode.AGENT,
         startedAt: timestamp(1_000),
-        phase: ScheduleRunPhase.RUNNING,
+        phase: ScheduleRunPhase.CLAIMING,
+        inPrecheck: true,
         lastProgressAt: timestamp(2_000)
       }],
       waitingTasks: [{ scheduleId: "schedule", waitingSince: timestamp(2_500) }]
@@ -247,6 +250,8 @@ describe("mobile Scheduler runtime", () => {
 
     expect(projectMobileSchedulerRuntime(runtime, new Set(["schedule"]))).toMatchObject({
       instanceId: "scheduler",
+      prechecksInUse: 1,
+      maxConcurrentPrechecks: 24,
       inFlightBySchedule: { schedule: 1 },
       waitingBySchedule: { schedule: 1 }
     });

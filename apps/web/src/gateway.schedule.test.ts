@@ -207,7 +207,7 @@ describe("schedule gateway snapshots", () => {
     gateway.disconnect();
   });
 
-  it("maps the bounded scheduler process snapshot without exposing task content", async () => {
+  it.each([false, true])("maps the bounded scheduler snapshot with precheck metadata present = %s", async withPrechecks => {
     const transport = {
       unary: vi.fn(async (method: any) => {
         if (method.localName === "getSnapshot") {
@@ -223,6 +223,7 @@ describe("schedule gateway snapshots", () => {
               inFlight: 4,
               slotsInUse: 2,
               maxConcurrentRuns: 8,
+              ...(withPrechecks ? { prechecksInUse: 1, maxConcurrentPrechecks: 24 } : {}),
               inFlightRuns: [
                 {
                   scheduleId: "schedule-running",
@@ -232,7 +233,8 @@ describe("schedule gateway snapshots", () => {
                   executionMode: ScheduleExecutionMode.SCRIPT,
                   startedAt: { seconds: 1_000n, nanos: 500_000_000 },
                   slotWait: { seconds: 2n, nanos: 250_000_000 },
-                  phase: ScheduleRunPhase.RUNNING,
+                  phase: withPrechecks ? ScheduleRunPhase.CLAIMING : ScheduleRunPhase.RUNNING,
+                  ...(withPrechecks ? { inPrecheck: true } : {}),
                   lastProgressAt: { seconds: 1_003n, nanos: 0 }
                 },
                 {
@@ -263,6 +265,7 @@ describe("schedule gateway snapshots", () => {
               waitingTasks: [{
                 scheduleId: "schedule-waiting",
                 scheduleName: "Capacity wait",
+                ...(withPrechecks ? { waitingForPrecheck: true } : {}),
                 waitingSince: { seconds: 1_006n, nanos: 0 }
               }]
             })
@@ -281,6 +284,7 @@ describe("schedule gateway snapshots", () => {
       inFlight: 4,
       slotsInUse: 2,
       maxConcurrentRuns: 8,
+      ...(withPrechecks ? { prechecksInUse: 1, maxConcurrentPrechecks: 24 } : {}),
       runs: [
         {
           scheduleId: "schedule-running",
@@ -290,7 +294,7 @@ describe("schedule gateway snapshots", () => {
           executionMode: "script",
           startedAt: 1_000_500,
           slotWaitMs: 2_250,
-          phase: "running",
+          phase: withPrechecks ? "precheck" : "running",
           lastProgressAt: 1_003_000
         },
         {
@@ -318,7 +322,8 @@ describe("schedule gateway snapshots", () => {
           lastProgressAt: 1_009_000
         }
       ],
-      waiting: [{ scheduleId: "schedule-waiting", scheduleName: "Capacity wait", waitingSince: 1_006_000 }]
+      waiting: [{ scheduleId: "schedule-waiting", scheduleName: "Capacity wait", waitingSince: 1_006_000,
+        ...(withPrechecks ? { waitingForPrecheck: true } : {}) }]
     });
     gateway.disconnect();
   });

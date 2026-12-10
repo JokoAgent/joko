@@ -8,6 +8,7 @@ const t = ((key) => key) as Translator;
 
 describe("scheduler recovery labels", () => {
   it.each([
+    ["precheck", "scheduler.phasePrecheck"],
     ["stalled", "scheduler.phaseStalled"],
     ["recovering", "scheduler.phaseRecovering"]
   ] as const)("keeps the %s phase explicit", (phase, expected) => {

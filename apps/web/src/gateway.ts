@@ -18631,7 +18631,12 @@ function schedulePreRunResult(
 function mapSchedulerRuntime(runtime: ProtoSchedulerRuntimeSnapshot): SchedulerRuntimeView {
   const maxConcurrentRuns = schedulerCounter(runtime.maxConcurrentRuns, "maximum concurrency");
   if (maxConcurrentRuns < 1 || maxConcurrentRuns > 256) throw new GatewayError("Orchestrator returned an invalid scheduler concurrency limit.");
-  if (runtime.inFlightRuns.length > 256 || runtime.waitingTasks.length > 10_000) {
+  const maxConcurrentPrechecks = runtime.maxConcurrentPrechecks === undefined
+    ? undefined : schedulerCounter(runtime.maxConcurrentPrechecks, "maximum prechecks");
+  if (maxConcurrentPrechecks !== undefined && (maxConcurrentPrechecks < 1 || maxConcurrentPrechecks > 256)) {
+    throw new GatewayError("Orchestrator returned an invalid scheduler precheck limit.");
+  }
+  if (runtime.inFlightRuns.length > 256 + (maxConcurrentPrechecks ?? 0) || runtime.waitingTasks.length > 10_000) {
     throw new GatewayError("Orchestrator returned an oversized scheduler runtime snapshot.");
   }
   const runs: SchedulerRuntimeView["runs"] = runtime.inFlightRuns.map((run) => ({
@@ -18642,24 +18647,28 @@ function mapSchedulerRuntime(runtime: ProtoSchedulerRuntimeSnapshot): SchedulerR
     executionMode: scheduleRuntimeExecutionMode(run.executionMode),
     startedAt: requiredSchedulerTimestamp(run.startedAt, "run start"),
     ...(run.slotWait === undefined ? {} : { slotWaitMs: schedulerDurationMs(run.slotWait, "slot wait") }),
-    phase: scheduleRuntimePhase(run.phase),
+    phase: run.inPrecheck && run.phase === ScheduleRunPhase.CLAIMING ? "precheck" : scheduleRuntimePhase(run.phase),
     lastProgressAt: requiredSchedulerTimestamp(run.lastProgressAt, "last progress")
   }));
   const waiting: SchedulerRuntimeView["waiting"] = runtime.waitingTasks.map((task) => ({
     scheduleId: requiredSchedulerIdentifier(task.scheduleId, "waiting schedule"),
     ...(task.scheduleName.length === 0 ? {} : { scheduleName: task.scheduleName }),
-    waitingSince: requiredSchedulerTimestamp(task.waitingSince, "capacity wait")
+    waitingSince: requiredSchedulerTimestamp(task.waitingSince, "capacity wait"),
+    ...(task.waitingForPrecheck ? { waitingForPrecheck: true } : {})
   }));
   const inFlight = schedulerCounter(runtime.inFlight, "in-flight count");
   const slotsInUse = schedulerCounter(runtime.slotsInUse, "slot count");
+  const prechecksInUse = runtime.prechecksInUse === undefined ? undefined : schedulerCounter(runtime.prechecksInUse, "precheck count");
   if (inFlight !== runs.length) throw new GatewayError("Orchestrator returned an inconsistent scheduler runtime snapshot.");
-  if (slotsInUse > inFlight) throw new GatewayError("Orchestrator returned an inconsistent scheduler slot count.");
+  if (slotsInUse + (prechecksInUse ?? 0) > inFlight) throw new GatewayError("Orchestrator returned an inconsistent scheduler slot count.");
   return {
     instanceId: requiredSchedulerIdentifier(runtime.schedulerInstanceId, "instance"),
     ...(runtime.processId === undefined ? {} : { processId: schedulerCounter(runtime.processId, "process identifier") }),
     inFlight,
     slotsInUse,
     maxConcurrentRuns,
+    ...(prechecksInUse === undefined ? {} : { prechecksInUse }),
+    ...(maxConcurrentPrechecks === undefined ? {} : { maxConcurrentPrechecks }),
     runs,
     waiting
   };

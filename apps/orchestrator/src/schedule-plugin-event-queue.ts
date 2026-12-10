@@ -5,13 +5,21 @@ import { isTargetDeleted, SCHEDULE_PLUGIN_EVENT_SCOPE as scope, type Operational
 import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { untrustedJsonBlock } from "./partner-group-prompt-data.js";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
+import type { ScheduleCapacityDeferral } from "./scheduler-runtime-state.js";
 
 const receiptTtl = 24 * 60 * 60_000;
 const debounce = 15_000;
 const minimumGap = 5 * 60_000;
 type Observation = { sourceId: string; id: string; type: string; occurredAt: number; subject?: string; fields: Record<string, string | number | boolean>; truncated?: boolean };
-export interface SchedulePluginBatch { operationId: string; firstAt: number; events: Observation[]; omitted: number; creationRetries?: number }
-export type SchedulePluginDispatchResult = boolean | "retry_creation";
+export interface SchedulePluginBatch {
+  operationId: string;
+  firstAt: number;
+  events: Observation[];
+  omitted: number;
+  creationRetries?: number;
+  retryAt?: number;
+}
+export type SchedulePluginDispatchResult = boolean | "retry_creation" | ScheduleCapacityDeferral;
 interface Inbox {
   binding: string;
   receipts: [string, number][];
@@ -149,6 +157,7 @@ export class SchedulePluginEventQueue {
         continue;
       }
       if (this.working.has(row.key) || (this.retry.get(row.key) ?? 0) > now) continue;
+      if ((inbox.preparing?.retryAt ?? 0) > now) continue;
       if (!inbox.preparing && (!inbox.pending || now < inbox.pending.firstAt + debounce || now < (inbox.lastStarted ?? -Infinity) + minimumGap)) continue;
       const batch = inbox.preparing ?? inbox.pending!;
       if (!inbox.preparing) {
@@ -166,7 +175,9 @@ export class SchedulePluginEventQueue {
         this.store.transaction(store => {
           const latest = store.findSetting<Inbox>("service", scope, row.key)?.value;
           if (latest?.preparing?.operationId !== batch.operationId || latest.binding !== inbox.binding) return;
-          if (admitted === "retry_creation") {
+          if (typeof admitted === "object") {
+            latest.preparing = { ...batch, retryAt: admitted.retryAt };
+          } else if (admitted === "retry_creation") {
             latest.preparing = { ...batch, operationId: `${batch.operationId}-retry`, creationRetries: (batch.creationRetries ?? 0) + 1 };
           } else {
             delete latest.preparing;

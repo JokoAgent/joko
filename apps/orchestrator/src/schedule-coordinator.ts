@@ -17,6 +17,7 @@ import {
   scheduleExtensionSnapshot,
   scheduleNativeSubscriptionKey,
   scheduleWorktreeConfiguration,
+  type ScheduleExtensionSnapshot,
   type ScheduleWorktreeConfiguration
 } from "./schedule-extensions.js";
 import { validateScheduleHookScriptBinding } from "./schedule-hook-script-installer.js";
@@ -48,7 +49,9 @@ import {
 } from "./scheduler-occurrence-recovery.js";
 import {
   SchedulerRuntimeState,
-  type SchedulerRuntimeSnapshot
+  type ScheduleCapacityDeferral,
+  type SchedulerRuntimeSnapshot,
+  type SchedulerWaitingSchedule
 } from "./scheduler-runtime-state.js";
 import type { SessionHost } from "./session-host.js";
 
@@ -64,6 +67,7 @@ export interface ScheduleCoordinatorOptions {
   readonly executeScript?: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly scriptBroker?: ScheduleScriptCapabilityBroker;
   readonly maxConcurrentRuns?: number;
+  readonly maxConcurrentPrechecks?: number;
   readonly schedulerInstanceId?: string;
   readonly processId?: number;
   readonly onRuntimeStateChange?: (snapshot: SchedulerRuntimeSnapshot) => void;
@@ -85,12 +89,27 @@ export interface ScheduleDispatchResult {
 
 type LinkedScheduleOccurrence = { readonly runId: string; readonly sessionId?: string };
 
+type ScheduleOccurrenceResult = ScheduleDispatchResult | ScheduleCapacityDeferral;
+
+interface ScheduleOccurrenceOptions {
+  readonly scheduledAt?: number;
+  readonly operationId?: string;
+  readonly preserveNextRun?: boolean;
+  readonly ignoreMisfire?: boolean;
+  readonly source?: "automatic" | "run-now";
+  readonly canDispatch?: () => boolean;
+  readonly pullRequestUrl?: string;
+  readonly pluginBatch?: SchedulePluginBatch;
+}
+
 export interface ScheduleConcurrencyGateDiagnostic {
   readonly schedulerInstanceId: string;
   readonly processId?: number;
   readonly inFlight: number;
   readonly slotsInUse: number;
   readonly maxConcurrentRuns: number;
+  readonly prechecksInUse: number;
+  readonly maxConcurrentPrechecks: number;
   readonly inFlightRuns: readonly {
     readonly runId: string;
     readonly scheduleId: string;
@@ -102,6 +121,7 @@ export interface ScheduleConcurrencyGateDiagnostic {
     readonly scheduleId: string;
     readonly scheduleName: string;
     readonly waitingMs: number;
+    readonly waitingForPrecheck?: boolean;
   }[];
   readonly suppressedCount?: number;
 }
@@ -110,6 +130,7 @@ export const SCHEDULE_GATE_LOG_THROTTLE_MS = 30_000;
 export const SCHEDULE_GATE_LOG_HEARTBEAT_MS = 5 * 60_000;
 
 const SCHEDULE_BUSY_WAIT_MS = 30 * 60_000;
+const SCHEDULE_PROMOTION_RETRY_MS = 15_000;
 
 /** Durable peer caller for SessionHost. The deterministic operation ID is the distributed claim. */
 export class ScheduleCoordinator {
@@ -165,6 +186,7 @@ export class ScheduleCoordinator {
     this.#onConcurrencyGateHolding = options.onConcurrencyGateHolding;
     this.#runtime = new SchedulerRuntimeState({
       ...(options.maxConcurrentRuns === undefined ? {} : { maxConcurrentRuns: options.maxConcurrentRuns }),
+      ...(options.maxConcurrentPrechecks === undefined ? {} : { maxConcurrentPrechecks: options.maxConcurrentPrechecks }),
       ...(options.schedulerInstanceId === undefined ? {} : { instanceId: options.schedulerInstanceId }),
       ...(options.processId === undefined ? {} : { processId: options.processId }),
       now: this.#now,
@@ -469,12 +491,13 @@ export class ScheduleCoordinator {
         dueSchedules.push(...page);
         if (page.length < 100) break;
       }
-      const waiting: Array<{ readonly scheduleId: string; readonly scheduleName: string; readonly waitingSince: number }> = [];
+      const waiting: SchedulerWaitingSchedule[] = [];
       for (const schedule of dueSchedules) {
         // Loading, hooks and scripts retain their own occurrence until they
         // settle. A later scan must still admit unrelated due Schedules.
         if ((this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0) continue;
-        if (usesTimedPullRequestCheck(schedule)) {
+        const extension = occurrenceExtension(schedule);
+        if (usesTimedPullRequestCheck(extension)) {
           const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
           this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
             enabled: nextRunAt !== undefined,
@@ -484,15 +507,17 @@ export class ScheduleCoordinator {
           }));
           continue;
         }
-        if (!this.#runtime.hasCapacity()) {
+        const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
+        if (dispatch === undefined) {
           waiting.push({
             scheduleId: schedule.id,
             scheduleName: schedule.name,
-            waitingSince: schedule.nextRunAt ?? this.#now()
+            waitingSince: schedule.nextRunAt ?? this.#now(),
+            ...(extension?.preRunHook === undefined ? {} : { waitingForPrecheck: true })
           });
           continue;
         }
-        dispatches.push(this.dispatchOccurrence(schedule, { source: "automatic" })
+        dispatches.push(dispatch
           .then(() => undefined)
           .catch((error: unknown) => this.recordFailure(schedule, error)));
       }
@@ -522,17 +547,18 @@ export class ScheduleCoordinator {
 
   #buildGateLogSignature(
     snapshot: SchedulerRuntimeSnapshot,
-    waiting: readonly { readonly scheduleId: string }[]
+    waiting: readonly SchedulerWaitingSchedule[]
   ): string {
     const inFlight = snapshot.inFlightRuns
       .map((run) => [run.runId, run.phase] as const)
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    const gated = waiting.map((schedule) => schedule.scheduleId).sort();
+    const gated = waiting.map((schedule) => [schedule.scheduleId, !!schedule.waitingForPrecheck] as const)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
     return JSON.stringify([inFlight, gated]);
   }
 
   #logConcurrencyGateHolding(
-    waiting: readonly { readonly scheduleId: string; readonly scheduleName: string; readonly waitingSince: number }[]
+    waiting: readonly SchedulerWaitingSchedule[]
   ): void {
     if (this.#onConcurrencyGateHolding === undefined) return;
     const now = this.#now();
@@ -569,6 +595,8 @@ export class ScheduleCoordinator {
       inFlight: snapshot.inFlight,
       slotsInUse: snapshot.slotsInUse,
       maxConcurrentRuns: snapshot.maxConcurrentRuns,
+      prechecksInUse: snapshot.prechecksInUse,
+      maxConcurrentPrechecks: snapshot.maxConcurrentPrechecks,
       inFlightRuns: snapshot.inFlightRuns.map((run) => ({
         runId: run.runId,
         scheduleId: run.scheduleId,
@@ -579,7 +607,8 @@ export class ScheduleCoordinator {
       gatedSchedules: waiting.map((schedule) => ({
         scheduleId: schedule.scheduleId,
         scheduleName: schedule.scheduleName,
-        waitingMs: Math.max(0, now - schedule.waitingSince)
+        waitingMs: Math.max(0, now - schedule.waitingSince),
+        ...(schedule.waitingForPrecheck ? { waitingForPrecheck: true } : {})
       })),
       ...(suppressedCount > 0 ? { suppressedCount } : {})
     });
@@ -598,7 +627,7 @@ export class ScheduleCoordinator {
       ignoreMisfire: true,
       source: "run-now",
       ...(canDispatch === undefined ? {} : { canDispatch })
-    });
+    }, occurrenceExtension(schedule));
   }
 
   private async dispatchPluginBatch(schedule: ScheduleRecord, batch: SchedulePluginBatch, current: () => boolean): Promise<SchedulePluginDispatchResult> {
@@ -608,11 +637,13 @@ export class ScheduleCoordinator {
       return history?.scheduleId === schedule.id && history.status !== "preflight_passed";
     };
     if (recorded()) return true;
-    if (!current() || !this.#runtime.hasCapacity() || this.#activeOccurrences.has(schedule.id) || this.isScheduleDeletionFenced(schedule.id)) return false;
+    if (!current() || this.#activeOccurrences.has(schedule.id) || this.isScheduleDeletionFenced(schedule.id)) return false;
     if (schedule.sessionId && !this.pullRequestTaskIdle(schedule.sessionId)) return false;
     try {
-      await this.dispatchOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
+      const result = await this.startAutomaticOccurrence(schedule, { scheduledAt: batch.firstAt, operationId: batch.operationId, preserveNextRun: true,
         ignoreMisfire: true, pluginBatch: batch, canDispatch: current });
+      if (result === undefined) return false;
+      if ("retryAt" in result) return result;
     } catch (error) {
       if (recorded()) return true;
       const creation = this.#store.findOperation(`${batch.operationId}-session`);
@@ -629,8 +660,8 @@ export class ScheduleCoordinator {
     schedule: ScheduleRecord,
     wakeup: SchedulePullRequestWakeup,
     isCurrent: () => boolean
-  ): Promise<boolean> {
-    if (!isCurrent() || !this.#runtime.hasCapacity() || (this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0 ||
+  ): Promise<boolean | ScheduleCapacityDeferral> {
+    if (!isCurrent() || (this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0 ||
       this.isScheduleDeletionFenced(schedule.id) || !this.pullRequestTaskIdle(schedule.sessionId)) return false;
     const runId = scheduledRunId(wakeup.operationId);
     const recorded = () => {
@@ -638,7 +669,7 @@ export class ScheduleCoordinator {
       return run?.scheduleId === schedule.id && run.status !== "preflight_passed";
     };
     if (recorded()) return true;
-    await this.dispatchOccurrence(schedule, {
+    const result = await this.startAutomaticOccurrence(schedule, {
       scheduledAt: wakeup.observedAt,
       operationId: wakeup.operationId,
       preserveNextRun: true,
@@ -646,7 +677,8 @@ export class ScheduleCoordinator {
       pullRequestUrl: wakeup.url,
       canDispatch: isCurrent
     });
-    return recorded();
+    if (result === undefined) return false;
+    return "retryAt" in result ? result : recorded();
   }
 
   private pullRequestTaskIdle(sessionId: string | undefined): boolean {
@@ -658,19 +690,30 @@ export class ScheduleCoordinator {
     } catch { return false; }
   }
 
+  private startAutomaticOccurrence(
+    schedule: ScheduleRecord,
+    options: ScheduleOccurrenceOptions & { readonly source?: "automatic" },
+    extension = occurrenceExtension(schedule)
+  ): Promise<ScheduleOccurrenceResult> | undefined {
+    if (!this.#runtime.hasCapacity(extension?.preRunHook === undefined ? "execution" : "precheck")) return undefined;
+    return this.dispatchOccurrence(schedule, options, extension);
+  }
+
+  private dispatchOccurrence(
+    schedule: ScheduleRecord,
+    options: ScheduleOccurrenceOptions & { readonly source: "run-now" },
+    extension: ScheduleExtensionSnapshot | undefined
+  ): Promise<ScheduleDispatchResult>;
+  private dispatchOccurrence(
+    schedule: ScheduleRecord,
+    options: ScheduleOccurrenceOptions,
+    extension: ScheduleExtensionSnapshot | undefined
+  ): Promise<ScheduleOccurrenceResult>;
   private async dispatchOccurrence(
     schedule: ScheduleRecord,
-    options: {
-      readonly scheduledAt?: number;
-      readonly operationId?: string;
-      readonly preserveNextRun?: boolean;
-      readonly ignoreMisfire?: boolean;
-      readonly source?: "automatic" | "run-now";
-      readonly canDispatch?: () => boolean;
-      readonly pullRequestUrl?: string;
-      readonly pluginBatch?: SchedulePluginBatch;
-    } = {}
-  ): Promise<ScheduleDispatchResult> {
+    options: ScheduleOccurrenceOptions,
+    extension: ScheduleExtensionSnapshot | undefined
+  ): Promise<ScheduleOccurrenceResult> {
     if (this.isScheduleDeletionFenced(schedule.id)) {
       throw new Error("Schedule deletion is in progress.");
     }
@@ -700,22 +743,16 @@ export class ScheduleCoordinator {
       const history = this.#store.findScheduleRunByRunId(runtimeRunId);
       return { runId: runtimeRunId, ...(history?.sessionId === undefined ? {} : { sessionId: history.sessionId }), status: "queued" };
     }
-    if (options.source !== "run-now" && !this.#runtime.hasCapacity()) throw new Error("All Schedule execution slots are occupied.");
-    let executionMode: "agent" | "script" | undefined;
-    try {
-      executionMode = scheduleExtensionSnapshot(schedule.executionSnapshot).executionMode;
-    } catch {
-      executionMode = undefined;
-    }
     const controller = new AbortController();
     this.#recovery.begin({
       scheduleId: schedule.id,
       scheduleName: schedule.name,
       runId: runtimeRunId,
       source: options.source ?? "automatic",
-      ...(executionMode === undefined ? {} : { executionMode }),
+      ...(extension === undefined ? {} : { executionMode: extension.executionMode }),
       scheduledAt,
       phase: "loading",
+      ...(extension?.preRunHook === undefined ? {} : { reservePrecheck: true }),
       signal: controller.signal,
       abort: () => {
         controller.abort();
@@ -736,7 +773,7 @@ export class ScheduleCoordinator {
         ...options,
         scheduledAt,
         operationId
-      }, controller.signal);
+      }, controller.signal, extension);
       const result = await this.#recovery.race(runtimeRunId, work);
       return result.forceReleased
         ? { runId: runtimeRunId, status: "failed" }
@@ -788,18 +825,10 @@ export class ScheduleCoordinator {
 
   private async dispatchOccurrenceTracked(
     schedule: ScheduleRecord,
-    options: {
-      readonly scheduledAt?: number;
-      readonly operationId?: string;
-      readonly preserveNextRun?: boolean;
-      readonly ignoreMisfire?: boolean;
-      readonly source?: "automatic" | "run-now";
-      readonly canDispatch?: () => boolean;
-      readonly pullRequestUrl?: string;
-      readonly pluginBatch?: SchedulePluginBatch;
-    },
-    signal: AbortSignal
-  ): Promise<ScheduleDispatchResult> {
+    options: ScheduleOccurrenceOptions,
+    signal: AbortSignal,
+    extension: ScheduleExtensionSnapshot | undefined
+  ): Promise<ScheduleOccurrenceResult> {
     const scheduledAt = options.scheduledAt ?? schedule.nextRunAt ?? this.#now();
     const operationId = options.operationId ?? occurrenceOperationId(schedule.id, scheduledAt);
     const now = this.#now();
@@ -807,12 +836,11 @@ export class ScheduleCoordinator {
     const quietArchiveSince = this.#store.readRevision();
     this.#recovery.transition(runId, "claiming");
     const misfired = options.ignoreMisfire !== true && now - scheduledAt > this.#misfireGraceMs;
-    let extension: ReturnType<typeof scheduleExtensionSnapshot>;
-    let worktree: ScheduleWorktreeConfiguration;
+    let worktree: ScheduleWorktreeConfiguration | undefined;
     try {
-      extension = scheduleExtensionSnapshot(schedule.executionSnapshot);
       worktree = scheduleWorktreeConfiguration(schedule.executionSnapshot);
-    } catch {
+    } catch { /* Persist the invalid configuration through the occurrence outcome below. */ }
+    if (extension === undefined || worktree === undefined) {
       const invalidNextRunAt = options.preserveNextRun === true
         ? schedule.nextRunAt
         : nextScheduleOccurrenceOrUndefined(schedule, misfired ? now : scheduledAt);
@@ -952,7 +980,9 @@ export class ScheduleCoordinator {
       }
     }
     const preRunRevision = schedule.revision;
-    this.#recovery.transition(runId, "running", { executionMode: extension.executionMode });
+    if (!this.#recovery.transition(runId, extension.preRunHook === undefined ? "running" : "precheck")) {
+      return { runId, status: "aborted" };
+    }
     const assertTriggerCurrent = () => {
       subscription?.assertCurrent();
       assertProjectTrust();
@@ -998,14 +1028,6 @@ export class ScheduleCoordinator {
         });
         return { runId, status };
       }
-      this.#store.recordScheduleOccurrence({
-        scheduleId: schedule.id,
-        runId,
-        firedAt: scheduledAt,
-        status: "preflight_passed",
-        detail: preRun.detail
-      });
-      schedule = this.#store.getSchedule(schedule.id);
     }
     if (signal.aborted) {
       const current = this.#store.findSchedule(schedule.id);
@@ -1017,11 +1039,33 @@ export class ScheduleCoordinator {
         scheduledAt,
         ...(nextRunAt === undefined ? {} : { nextRunAt }),
         status: "aborted",
-        detail: { reason: "Schedule execution was cancelled before task admission." }
+        detail: { ...(preRun?.detail ?? {}), reason: "Schedule execution was cancelled before task admission." }
       });
       return { runId, status: "aborted" };
     }
     if (!projectIsTrusted()) return projectTrustFailed();
+    if (preRun !== undefined) {
+      if (options.canDispatch?.() === false || this.isScheduleDeletionFenced(schedule.id)) return { runId, status: "aborted" };
+      if (options.source !== "run-now" && !this.#runtime.hasCapacity()) {
+        const finishedAt = this.#now();
+        const retryAt = finishedAt + SCHEDULE_PROMOTION_RETRY_MS;
+        const deferred = this.#recovery.defer(runId, options.preserveNextRun ? undefined : () => {
+          this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
+            enabled: schedule.enabled, nextRunAt: retryAt, expectedRevision: schedule.revision, now: finishedAt
+          }));
+        });
+        return deferred ? { retryAt } : { runId, status: "aborted" };
+      }
+      if (!this.#recovery.transition(runId, "running")) return { runId, status: "aborted" };
+      this.#store.recordScheduleOccurrence({
+        scheduleId: schedule.id,
+        runId,
+        firedAt: scheduledAt,
+        status: "preflight_passed",
+        detail: preRun.detail
+      });
+      schedule = this.#store.getSchedule(schedule.id);
+    }
     if (extension.executionMode === "script") {
       if (schedule.overlapPolicy === "skip" && (
         Array.from(this.#activeOccurrences.get(schedule.id)?.values() ?? []).some(id => id !== runId)
@@ -1772,12 +1816,15 @@ function nextScheduleOccurrenceOrUndefined(schedule: ScheduleRecord, after: numb
   }
 }
 
-function usesTimedPullRequestCheck(schedule: ScheduleRecord): boolean {
+function occurrenceExtension(schedule: ScheduleRecord): ScheduleExtensionSnapshot | undefined {
   try {
-    const extension = scheduleExtensionSnapshot(schedule.executionSnapshot);
-    return extension.followPullRequest !== undefined &&
-      !(extension.followPullRequest.change === "any" && extension.preRunHook !== undefined);
-  } catch { return false; }
+    return scheduleExtensionSnapshot(schedule.executionSnapshot);
+  } catch { return undefined; }
+}
+
+function usesTimedPullRequestCheck(extension: ScheduleExtensionSnapshot | undefined): boolean {
+  return extension?.followPullRequest !== undefined &&
+    !(extension.followPullRequest.change === "any" && extension.preRunHook !== undefined);
 }
 
 function scheduledRunId(operationId: string): string {

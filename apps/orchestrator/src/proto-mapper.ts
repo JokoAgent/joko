@@ -2269,6 +2269,8 @@ export function toProtoSchedulerRuntime(
     inFlight: snapshot.inFlight,
     slotsInUse: snapshot.slotsInUse,
     maxConcurrentRuns: snapshot.maxConcurrentRuns,
+    prechecksInUse: snapshot.prechecksInUse,
+    maxConcurrentPrechecks: snapshot.maxConcurrentPrechecks,
     inFlightRuns: snapshot.inFlightRuns.map((run) => message<contract.ScheduleInflightRun>(
       "joko.v1.ScheduleInflightRun",
       {
@@ -2284,6 +2286,7 @@ export function toProtoSchedulerRuntime(
         startedAt: toProtoTimestamp(run.startedAt),
         ...(run.slotWaitMs === undefined ? {} : { slotWait: toProtoDuration(run.slotWaitMs) }),
         phase: protoScheduleRunPhase(run.phase),
+        ...(run.phase === "precheck" ? { inPrecheck: true } : {}),
         lastProgressAt: toProtoTimestamp(run.lastProgressAt)
       }
     )),
@@ -2292,7 +2295,8 @@ export function toProtoSchedulerRuntime(
       {
         scheduleId: schedule.scheduleId,
         scheduleName: schedule.scheduleName,
-        waitingSince: toProtoTimestamp(schedule.waitingSince)
+        waitingSince: toProtoTimestamp(schedule.waitingSince),
+        ...(schedule.waitingForPrecheck ? { waitingForPrecheck: true } : {})
       }
     ))
   });
@@ -5947,6 +5951,7 @@ function protoScheduleRunPhase(
 ): contract.ScheduleRunPhase {
   switch (phase) {
     case "loading": return contract.ScheduleRunPhase.LOADING;
+    case "precheck":
     case "claiming": return contract.ScheduleRunPhase.CLAIMING;
     case "persisting": return contract.ScheduleRunPhase.PERSISTING;
     case "running": return contract.ScheduleRunPhase.RUNNING;

@@ -1023,12 +1023,15 @@ message ScheduleInflightRun {
   google.protobuf.Duration slot_wait = 7;
   ScheduleRunPhase phase = 8;
   google.protobuf.Timestamp last_progress_at = 9;
+  // Refines CLAIMING while the pre-run hook is being evaluated.
+  optional bool in_precheck = 10;
 }
 
 message ScheduleWaitingTask {
   string schedule_id = 1;
   string schedule_name = 2;
   google.protobuf.Timestamp waiting_since = 3;
+  optional bool waiting_for_precheck = 4;
 }
 
 message SchedulerRuntimeSnapshot {
@@ -1039,6 +1042,8 @@ message SchedulerRuntimeSnapshot {
   uint32 max_concurrent_runs = 5;
   repeated ScheduleInflightRun in_flight_runs = 6;
   repeated ScheduleWaitingTask waiting_tasks = 7;
+  optional uint32 prechecks_in_use = 8;
+  optional uint32 max_concurrent_prechecks = 9;
 }
 
 enum BackgroundTaskState {

@@ -136,6 +136,8 @@ export interface MobileSchedulerRuntime {
   readonly inFlight: number;
   readonly slotsInUse: number;
   readonly maxConcurrentRuns: number;
+  readonly prechecksInUse?: number;
+  readonly maxConcurrentPrechecks?: number;
   readonly inFlightBySchedule: Readonly<Record<string, number>>;
   readonly waitingBySchedule: Readonly<Record<string, number>>;
 }
@@ -309,8 +311,12 @@ export function projectMobileSchedulerRuntime(
   const inFlight = counter(runtime.inFlight, "Scheduler in-flight count");
   const slotsInUse = counter(runtime.slotsInUse, "Scheduler slot count");
   const maxConcurrentRuns = counter(runtime.maxConcurrentRuns, "Scheduler concurrency");
-  if (maxConcurrentRuns < 1 || maxConcurrentRuns > 256 || runtime.inFlightRuns.length > 256
-    || runtime.waitingTasks.length > 10_000 || inFlight !== runtime.inFlightRuns.length || slotsInUse > inFlight) {
+  const prechecksInUse = runtime.prechecksInUse === undefined ? undefined : counter(runtime.prechecksInUse, "Scheduler precheck count");
+  const maxConcurrentPrechecks = runtime.maxConcurrentPrechecks === undefined ? undefined : counter(runtime.maxConcurrentPrechecks, "Scheduler precheck concurrency");
+  if (maxConcurrentRuns < 1 || maxConcurrentRuns > 256
+    || (maxConcurrentPrechecks !== undefined && (maxConcurrentPrechecks < 1 || maxConcurrentPrechecks > 256))
+    || runtime.inFlightRuns.length > 256 + (maxConcurrentPrechecks ?? 0) || runtime.waitingTasks.length > 10_000
+    || inFlight !== runtime.inFlightRuns.length || slotsInUse + (prechecksInUse ?? 0) > inFlight) {
     throw new Error("The Joko node returned an inconsistent Scheduler runtime.");
   }
   const runIds = new Set<string>();
@@ -336,7 +342,11 @@ export function projectMobileSchedulerRuntime(
     requiredTimestamp(task.waitingSince, "Scheduler capacity wait");
     waitingBySchedule[scheduleId] = (waitingBySchedule[scheduleId] ?? 0) + 1;
   }
-  return { instanceId, inFlight, slotsInUse, maxConcurrentRuns, inFlightBySchedule, waitingBySchedule };
+  return {
+    instanceId, inFlight, slotsInUse, maxConcurrentRuns, inFlightBySchedule, waitingBySchedule,
+    ...(prechecksInUse === undefined ? {} : { prechecksInUse }),
+    ...(maxConcurrentPrechecks === undefined ? {} : { maxConcurrentPrechecks })
+  };
 }
 
 export function filterMobileAutomationSchedules(

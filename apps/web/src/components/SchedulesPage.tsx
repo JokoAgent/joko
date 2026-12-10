@@ -540,7 +540,11 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
       </div>}
       <SchedulePageHeader t={t} navigationOpen={controller.state.preferences.navigationOpen} onOpenNavigation={onOpenNavigation}>
         {machineSelector}
-        {runtime !== undefined && <Pill tone={runtime.waiting.length > 0 ? "warning" : runtime.inFlight > 0 ? "success" : "neutral"}>{t("scheduler.capacity", { used: runtime.slotsInUse, max: runtime.maxConcurrentRuns })}</Pill>}
+        {runtime !== undefined && <Pill tone={runtime.waiting.length > 0 ? "warning" : runtime.inFlight > 0 ? "success" : "neutral"}>
+          {t("scheduler.capacity", { used: runtime.slotsInUse, max: runtime.maxConcurrentRuns })}
+          {runtime.prechecksInUse !== undefined && runtime.prechecksInUse > 0 && runtime.maxConcurrentPrechecks !== undefined &&
+            <> · {t("scheduler.precheckCapacity", { used: runtime.prechecksInUse, max: runtime.maxConcurrentPrechecks })}</>}
+        </Pill>}
         <Pill tone={countActiveSchedules(schedules) > 0 ? "success" : "neutral"}>{t("scheduler.activeCount", { count: countActiveSchedules(schedules) })}</Pill>
         {schedules.some((schedule) => schedule.unreadRunCount > 0) && <Button onClick={markAllScheduleHistoryRead}><Check aria-hidden="true" />{t("scheduler.markAllRunsRead")}</Button>}
         {!allSchedulesEmpty && <Button tone="primary" onClick={openNewSchedule}><CirclePlus aria-hidden="true" />{t("scheduler.new")}</Button>}
@@ -1607,6 +1611,9 @@ function defaultRecurrence(kind: ScheduleDraft["kind"], timezone: string): Pick<
 
 export function scheduleRuntimeLabel(status: ScheduleRuntimeStatus, runtime: SchedulerRuntimeView | undefined, t: Translator): string {
   if (status.kind === "capacity") {
+    if (status.waiting.waitingForPrecheck) {
+      return t("scheduler.waitingForPrecheck", { used: runtime?.prechecksInUse ?? 0, max: runtime?.maxConcurrentPrechecks ?? 0 });
+    }
     return t("scheduler.waitingForCapacity", {
       used: runtime?.slotsInUse ?? 0,
       max: runtime?.maxConcurrentRuns ?? 0
@@ -1614,6 +1621,7 @@ export function scheduleRuntimeLabel(status: ScheduleRuntimeStatus, runtime: Sch
   }
   if (status.run.phase === "loading") return t("scheduler.phaseLoading");
   if (status.run.phase === "claiming") return t("scheduler.phaseClaiming");
+  if (status.run.phase === "precheck") return t("scheduler.phasePrecheck");
   if (status.run.phase === "persisting") return t("scheduler.phasePersisting");
   if (status.run.phase === "queued") return t("scheduler.phaseQueued");
   if (status.run.phase === "cancelling") return t("scheduler.phaseCancelling");

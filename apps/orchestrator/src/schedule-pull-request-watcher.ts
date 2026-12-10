@@ -8,6 +8,7 @@ import {
 import { scheduleRunIdFromDigest, type SchedulePullRequestRule } from "@joko/contracts";
 import { SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, type OperationalStore, type ScheduleRecord } from "@joko/store";
 import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
+import type { ScheduleCapacityDeferral } from "./scheduler-runtime-state.js";
 import type { SessionHost } from "./session-host.js";
 
 const SWEEP_MS = 5_000;
@@ -26,6 +27,7 @@ export interface SchedulePullRequestWakeup {
   readonly operationId: string;
   readonly observedAt: number;
   readonly url: string;
+  readonly retryAt?: number;
 }
 
 interface Observation {
@@ -105,7 +107,7 @@ interface WatcherOptions {
   readonly providers: readonly CodeHostProvider[];
   readonly now: () => number;
   readonly ownsScheduler: () => boolean;
-  readonly dispatch: (schedule: ScheduleRecord, wakeup: SchedulePullRequestWakeup, isCurrent: () => boolean) => Promise<boolean>;
+  readonly dispatch: (schedule: ScheduleRecord, wakeup: SchedulePullRequestWakeup, isCurrent: () => boolean) => Promise<boolean | ScheduleCapacityDeferral>;
 }
 
 export class SchedulePullRequestWatcher {
@@ -199,13 +201,19 @@ export class SchedulePullRequestWatcher {
       this.nextPoll.set(scheduleId, { identity: watched.identity, at: now() + read.delayMs, baseline: state !== undefined });
     }
     const pending = state?.pending;
-    if (state === undefined || pending === undefined || !isCurrent() ||
+    if (state === undefined || pending === undefined || !isCurrent() || (pending.retryAt ?? 0) > now() ||
       (state.lastDispatchedAt !== undefined && now() - state.lastDispatchedAt < MIN_RETRIGGER_MS)) return;
     const ownsRule = () => !signal.aborted && ownsScheduler() && authority.current(scheduleId)?.identity === watched.identity;
     const accepted = await this.options.dispatch(watched.schedule, pending, ownsRule);
     if (!accepted || signal.aborted || !ownsScheduler() || authority.current(scheduleId)?.identity !== watched.identity) return;
     const latest = store.findSetting<WatchState>("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY)?.value;
     if (latest?.pending?.operationId !== pending.operationId) return;
+    if (typeof accepted === "object") {
+      store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, {
+        ...latest, pending: { ...pending, retryAt: accepted.retryAt }
+      });
+      return;
+    }
     const { pending: _accepted, ...settled } = latest;
     store.setSetting("service", scheduleId, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY, { ...settled, lastDispatchedAt: now() });
   }

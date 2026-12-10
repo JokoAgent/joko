@@ -2409,9 +2409,11 @@ describe("proto mapper", () => {
     const snapshot = toProtoSchedulerRuntime({
       schedulerInstanceId: "scheduler-instance-1",
       processId: 42,
-      inFlight: 2,
+      inFlight: 3,
       slotsInUse: 1,
       maxConcurrentRuns: 8,
+      prechecksInUse: 1,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{
         scheduleId: "schedule-1",
         scheduleName: "Nightly",
@@ -2430,15 +2432,20 @@ describe("proto mapper", () => {
         startedAt: 11_000,
         phase: "queued",
         lastProgressAt: 11_500
+      }, {
+        scheduleId: "schedule-check", runId: "run-check", source: "automatic",
+        phase: "precheck", startedAt: 11_000, lastProgressAt: 11_500
       }],
-      waitingSchedules: [{ scheduleId: "schedule-3", scheduleName: "Waiting", waitingSince: 9_000 }]
+      waitingSchedules: [{ scheduleId: "schedule-3", scheduleName: "Waiting", waitingSince: 9_000, waitingForPrecheck: true }]
     });
     expect(snapshot).toMatchObject({
       schedulerInstanceId: "scheduler-instance-1",
       processId: 42,
-      inFlight: 2,
+      inFlight: 3,
       slotsInUse: 1,
       maxConcurrentRuns: 8,
+      prechecksInUse: 1,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{
         source: ScheduleFireSource.AUTOMATIC,
         executionMode: ScheduleExecutionMode.AGENT,
@@ -2448,8 +2455,11 @@ describe("proto mapper", () => {
         source: ScheduleFireSource.RUN_NOW,
         executionMode: ScheduleExecutionMode.SCRIPT,
         phase: ScheduleRunPhase.QUEUED
+      }, {
+        phase: ScheduleRunPhase.CLAIMING,
+        inPrecheck: true
       }],
-      waitingTasks: [{ scheduleId: "schedule-3", scheduleName: "Waiting" }]
+      waitingTasks: [{ scheduleId: "schedule-3", scheduleName: "Waiting", waitingForPrecheck: true }]
     });
   });
 
@@ -2459,6 +2469,8 @@ describe("proto mapper", () => {
       inFlight: 2,
       slotsInUse: 1,
       maxConcurrentRuns: 8,
+      prechecksInUse: 0,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{
         scheduleId: "schedule-stalled",
         runId: "run-stalled",

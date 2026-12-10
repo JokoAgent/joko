@@ -21,6 +21,37 @@ describe("SchedulerRuntimeState", () => {
     now += 1;
   });
 
+  it("accounts for 24 prechecks independently through promotion, queue wait and cleanup", () => {
+    const state = new SchedulerRuntimeState();
+    for (let i = 0; i < 24; i++) {
+      expect(state.hasCapacity("precheck")).toBe(true);
+      state.begin({ scheduleId: "schedule", runId: String(i), source: "automatic", reservePrecheck: true });
+    }
+    expect(state.hasCapacity("precheck")).toBe(false);
+    expect(state.hasCapacity()).toBe(true);
+    expect(state.snapshot()).toMatchObject({
+      inFlight: 24, prechecksInUse: 24, maxConcurrentPrechecks: 24, slotsInUse: 0, maxConcurrentRuns: 8
+    });
+    state.transition("0", "claiming");
+    state.transition("0", "precheck");
+    expect(state.snapshot()).toMatchObject({ prechecksInUse: 24, slotsInUse: 0 });
+    state.transition("0", "running");
+    expect(state.hasCapacity("precheck")).toBe(true);
+    expect(state.snapshot()).toMatchObject({ prechecksInUse: 23, slotsInUse: 1 });
+    state.transition("0", "queued");
+    state.transition("1", "stalled");
+    state.transition("1", "recovering");
+    expect(state.snapshot()).toMatchObject({ prechecksInUse: 23, slotsInUse: 0 });
+    state.transition("2", "cancelling");
+    state.transition("2", "finalizing");
+    expect(state.snapshot()).toMatchObject({ prechecksInUse: 22, slotsInUse: 0 });
+    state.finish("1");
+    state.finish("2");
+    expect(state.snapshot()).toMatchObject({ prechecksInUse: 21, slotsInUse: 0 });
+    state.clear();
+    expect(state.snapshot()).toMatchObject({ inFlight: 0, prechecksInUse: 0, slotsInUse: 0 });
+  });
+
   it("releases queue waiting slots while cancellation keeps its slot until settlement", () => {
     const state = new SchedulerRuntimeState({ instanceId: "scheduler-a", maxConcurrentRuns: 1 });
     state.begin({ scheduleId: "schedule-a", runId: "run-a", source: "automatic", phase: "queued" });
@@ -107,6 +138,8 @@ describe("SchedulerRuntimeState", () => {
   it("rejects invalid limits, identifiers, timestamps, and unbounded names", () => {
     expect(() => new SchedulerRuntimeState({ maxConcurrentRuns: 0 })).toThrow(/concurrency/);
     expect(() => new SchedulerRuntimeState({ maxConcurrentRuns: 257 })).toThrow(/concurrency/);
+    expect(() => new SchedulerRuntimeState({ maxConcurrentPrechecks: 0 })).toThrow(/concurrency/);
+    expect(() => new SchedulerRuntimeState({ maxConcurrentPrechecks: 1.5 })).toThrow(/concurrency/);
     const state = new SchedulerRuntimeState({ instanceId: "scheduler-a" });
     expect(() => state.begin({ scheduleId: "", runId: "run", source: "automatic" })).toThrow(/ID/);
     expect(() => state.syncWaiting([{ scheduleId: "schedule-a", scheduleName: "A", waitingSince: -1 }])).toThrow(/timestamp/);

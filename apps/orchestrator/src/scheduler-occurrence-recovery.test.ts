@@ -6,6 +6,26 @@ import { SchedulerOccurrenceRecovery } from "./scheduler-occurrence-recovery.js"
 import { SchedulerRuntimeState } from "./scheduler-runtime-state.js";
 
 describe("SchedulerOccurrenceRecovery", () => {
+  it("rolls back the precheck lease release if saving its retry fails", () => {
+    const store = scheduleStore();
+    const runtime = new SchedulerRuntimeState({ instanceId: "owner-precheck" });
+    const recovery = new SchedulerOccurrenceRecovery(store, runtime);
+    try {
+      recovery.begin({ scheduleId: "schedule-one", runId: "hook", source: "automatic",
+        phase: "precheck", scheduledAt: 100, abort: () => undefined });
+      const original = store.getScheduleRuntimeOccurrence("hook");
+      expect(() => recovery.defer("hook", () => { throw new Error("retry write failed"); })).toThrow("retry write failed");
+      expect(store.getScheduleRuntimeOccurrence("hook")).toEqual(original);
+      expect(runtime.snapshot()).toMatchObject({ prechecksInUse: 1, slotsInUse: 0 });
+      const save = vi.fn();
+      expect(recovery.defer("hook", save)).toBe(true);
+      expect(recovery.defer("hook", save)).toBe(false);
+      expect(save).toHaveBeenCalledOnce();
+      expect(store.findScheduleRuntimeOccurrence("hook")).toBeUndefined();
+      expect(runtime.snapshot()).toMatchObject({ inFlight: 0, prechecksInUse: 0, slotsInUse: 0 });
+    } finally { store.close(); }
+  });
+
   it("renews heartbeat leases without treating a progressing long run as stalled", () => {
     let now = 100;
     const store = scheduleStore();

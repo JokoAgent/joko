@@ -3073,6 +3073,7 @@ export interface ScheduleDeletionResultView {
 export type ScheduleRuntimePhaseView =
   | "loading"
   | "claiming"
+  | "precheck"
   | "persisting"
   | "running"
   | "queued"
@@ -3097,6 +3098,7 @@ export interface ScheduleRuntimeWaitingView {
   readonly scheduleId: string;
   readonly scheduleName?: string;
   readonly waitingSince: number;
+  readonly waitingForPrecheck?: boolean;
 }
 
 export interface SchedulerRuntimeView {
@@ -3105,6 +3107,8 @@ export interface SchedulerRuntimeView {
   readonly inFlight: number;
   readonly slotsInUse: number;
   readonly maxConcurrentRuns: number;
+  readonly prechecksInUse?: number;
+  readonly maxConcurrentPrechecks?: number;
   readonly runs: readonly ScheduleRuntimeRunView[];
   readonly waiting: readonly ScheduleRuntimeWaitingView[];
 }

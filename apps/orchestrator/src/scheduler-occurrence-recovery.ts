@@ -70,6 +70,7 @@ export interface ScheduleOccurrenceBeginInput {
   readonly executionMode?: ScheduleRuntimeExecutionMode;
   readonly scheduledAt: number;
   readonly phase?: ScheduleRunPhase;
+  readonly reservePrecheck?: true;
   readonly signal?: AbortSignal;
   readonly abort: () => unknown;
 }
@@ -178,7 +179,8 @@ export class SchedulerOccurrenceRecovery {
       scheduleId: input.scheduleId,
       source: input.source,
       ...(input.executionMode === undefined ? {} : { executionMode: input.executionMode }),
-      phase: input.phase ?? "loading",
+      // The hook holds the same durable claim throughout precheck and promotion.
+      phase: input.phase === "precheck" ? "claiming" : input.phase ?? "loading",
       ...(input.resumeQueued === undefined ? {} : { resumeQueued: input.resumeQueued }),
       ...(input.resumeActive === undefined ? {} : { resumeActive: input.resumeActive }),
       ownerId: owner.ownerId,
@@ -201,7 +203,8 @@ export class SchedulerOccurrenceRecovery {
         scheduledAt: input.scheduledAt,
         startedAt: occurrence.startedAt,
         lastProgressAt: occurrence.lastProgressAt,
-        phase: input.phase ?? "loading"
+        phase: input.phase ?? "loading",
+        ...(input.reservePrecheck ? { reservePrecheck: true } : {})
       });
     } catch (error) {
       this.#store.releaseScheduleRuntimeOccurrence(fenceInput(occurrence));
@@ -229,7 +232,7 @@ export class SchedulerOccurrenceRecovery {
       heartbeatAt: now,
       leaseExpiresAt: now + this.#heartbeatLeaseMs,
       progressAt: now,
-      phase,
+      phase: phase === "precheck" ? "claiming" : phase,
       ...(patch.executionMode === undefined ? {} : { executionMode: patch.executionMode })
     });
     if (occurrence === undefined) {
@@ -252,7 +255,7 @@ export class SchedulerOccurrenceRecovery {
       heartbeatAt: now,
       leaseExpiresAt: now + this.#heartbeatLeaseMs,
       progressAt: now,
-      ...(resumedPhase === undefined ? {} : { phase: resumedPhase })
+      ...(resumedPhase === undefined ? {} : { phase: resumedPhase === "precheck" ? "claiming" : resumedPhase })
     });
     if (occurrence === undefined) {
       this.#fenceTracked(tracked);
@@ -262,6 +265,26 @@ export class SchedulerOccurrenceRecovery {
     tracked.stall = undefined;
     if (resumedPhase === undefined) this.#runtime.progress(runId, occurrence.lastProgressAt);
     else this.#runtime.transition(runId, resumedPhase, { progressAt: occurrence.lastProgressAt });
+    return true;
+  }
+
+  /** Commit the timed retry and retire its lease together so that stale-owner
+   * recovery cannot interrupt a one-shot whose retry has already been saved. */
+  defer(runId: string, persistRetry?: () => void): boolean {
+    const tracked = this.#tracked.get(runId);
+    if (tracked === undefined) return false;
+    const release = () => this.#store.releaseScheduleRuntimeOccurrence(fenceInput(tracked.occurrence));
+    const released = persistRetry === undefined ? release() : this.#store.transaction(() => {
+      if (!release()) return false;
+      persistRetry();
+      return true;
+    });
+    if (!released) {
+      this.#fenceTracked(tracked);
+      return false;
+    }
+    this.#tracked.delete(runId);
+    this.#runtime.finish(runId);
     return true;
   }
 

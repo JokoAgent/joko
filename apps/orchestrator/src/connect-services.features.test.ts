@@ -1134,6 +1134,8 @@ describe("Connect typed feature boundaries", () => {
       inFlight: 1,
       slotsInUse: 0,
       maxConcurrentRuns: 8,
+      prechecksInUse: 0,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{
         scheduleId: "schedule-queued",
         scheduleName: "Queued",
@@ -1158,6 +1160,8 @@ describe("Connect typed feature boundaries", () => {
       inFlight: 1,
       slotsInUse: 0,
       maxConcurrentRuns: 8,
+      prechecksInUse: 0,
+      maxConcurrentPrechecks: 24,
       inFlightRuns: [{ phase: contract.ScheduleRunPhase.QUEUED }],
       waitingTasks: [{ scheduleId: "schedule-waiting" }]
     });

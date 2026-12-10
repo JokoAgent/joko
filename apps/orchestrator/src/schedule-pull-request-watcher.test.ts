@@ -66,7 +66,7 @@ function createFixture(responses: CodeHostProviderResult[]) {
     supports: () => true,
     getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)
   };
-  const dispatch = vi.fn(async () => true);
+  const dispatch = vi.fn<ConstructorParameters<typeof SchedulePullRequestWatcher>[0]["dispatch"]>().mockResolvedValue(true);
   const authority = new SchedulePullRequestAuthorization(
     store,
     { canFollowPullRequestInTask: () => true },
@@ -111,6 +111,26 @@ function prResult(overrides: Partial<CodeHostProviderResult>): CodeHostProviderR
 }
 
 describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
+  it("retains the same pending wakeup until its promotion retry time", async () => {
+    const f = createFixture([prResult({ draft: true }), prResult({ draft: false })]);
+    await f.pollOnce();
+    f.dispatch.mockImplementationOnce(async (_schedule, wakeup) => ({ retryAt: wakeup.observedAt + 15_000 }));
+    f.advance(65_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+    const wakeup = f.dispatch.mock.calls[0]![1];
+    f.advance(10_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(1);
+    f.advance(5_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(2);
+    expect(f.dispatch.mock.calls[1]![1]).toMatchObject({ operationId: wakeup.operationId, observedAt: wakeup.observedAt });
+    f.advance(5_000);
+    await f.pollOnce();
+    expect(f.dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("suppresses mid-flight pending CI ticks and triggers when CI completes or fails", async () => {
     const f = createFixture([
       // Baseline
