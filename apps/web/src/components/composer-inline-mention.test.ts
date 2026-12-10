@@ -28,6 +28,7 @@ import {
 
 describe("inline composer mention syntax", () => {
   it("opens only at a token boundary and tracks the complete run around the caret", () => {
+    expect(detectComposerInlineMention("@", 0, [])).toBeNull();
     expect(detectComposerInlineMention("mail@example.com", 16, [])).toBeNull();
     expect(detectComposerInlineMention("prefix(@src", 11, [])).toBeNull();
     expect(detectComposerInlineMention("check @src/main.ts later", 10, [])).toEqual({

@@ -61,14 +61,14 @@ export function detectComposerInlineMention(
   caret: number,
   confirmedRanges: readonly ComposerInlineMentionRange[]
 ): ComposerInlineMentionActivation | null {
-  if (!Number.isInteger(caret) || caret < 0 || caret > text.length) return null;
+  if (!Number.isInteger(caret) || caret <= 0 || caret > text.length) return null;
   if (confirmedRanges.some((range) => {
     if (!Number.isSafeInteger(range.from) || !Number.isSafeInteger(range.to) || range.from < 0
       || range.to <= range.from || range.to > text.length || caret < range.from || caret > range.to
       || text[range.from] !== "@") return false;
     return isConfirmedMentionRangeIntact(text, range.from, range.to);
   })) return null;
-  let candidate = text.lastIndexOf("@", Math.max(0, caret - 1));
+  let candidate = text.lastIndexOf("@", caret - 1);
   while (candidate >= 0) {
     if (candidate === 0 || /\s/u.test(text[candidate - 1] ?? "")) {
       const parsed = parseMentionRun(text, candidate, caret);

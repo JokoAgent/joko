@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { JSONContent } from "@tiptap/core";
-import { act, forwardRef, useImperativeHandle, useRef } from "react";
+import { act, forwardRef, useImperativeHandle, useLayoutEffect, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +34,11 @@ vi.mock("./ComposerRichTextEditor.js", () => ({
   ComposerRichTextEditor: forwardRef(function Editor(props: MockEditorProps, ref) {
     const elementRef = useRef<HTMLDivElement>(null);
     editorProps = props;
+    useLayoutEffect(() => {
+      const element = elementRef.current;
+      const text = composerDocumentPlainText(props.document);
+      if (element && element.textContent !== text) element.textContent = text;
+    }, [props.document]);
     useImperativeHandle(ref, () => ({
       focus: () => elementRef.current?.focus(),
       focusFromBlankSurface: () => elementRef.current?.focus(),
@@ -49,7 +54,7 @@ vi.mock("./ComposerRichTextEditor.js", () => ({
       suppressContentEditableWarning
       tabIndex={0}
       onKeyDown={(event) => { props.onKeyDown(event.nativeEvent, props.document); }}
-    >{composerDocumentPlainText(props.document)}</div>;
+    />;
   })
 }));
 vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
