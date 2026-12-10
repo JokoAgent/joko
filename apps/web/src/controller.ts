@@ -5359,6 +5359,8 @@ export function useAppController(): AppController {
     getScheduleHookOperation: async (operationId, signal) => taskGateway().getScheduleHookOperation(operationId, signal),
     listScheduleRunHistory: async (scheduleId, pageToken, pageSize) => taskGateway().listScheduleRunHistory(scheduleId, pageToken, pageSize),
     listScheduleEventSources: async (signal) => taskGateway().listScheduleEventSources(signal),
+    listScheduleDeliveryTargets: (targetId, boundSessionId, scheduleId, signal) =>
+      taskGateway().listScheduleDeliveryTargets(targetId, boundSessionId, scheduleId, signal),
     getSchedulerRuntime: async (signal) => taskGateway().getSchedulerRuntime(signal),
     ...queueApi,
     restartBrowser: (browserId) => gateway().restartBrowser(browserId),

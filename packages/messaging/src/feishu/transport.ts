@@ -233,16 +233,20 @@ export class FeishuTransport {
     readonly text: string;
     readonly replyToMessageId?: string;
     readonly signal?: AbortSignal;
+    readonly assertCurrent?: () => void;
   }): Promise<MessagingSendReceipt> {
     this.#assertAddress(input.address);
     if (input.text.length < 1 || input.text.length > FEISHU_TEXT_LIMIT) {
       throw invalidInput(`Feishu text must contain 1-${FEISHU_TEXT_LIMIT} UTF-16 code units.`);
     }
+    input.assertCurrent?.();
+    const guard: [] | [() => void] = input.assertCurrent ? [input.assertCurrent] : [];
     const providerMessageId = await this.#api.sendText(
       input.address,
       input.text,
       input.replyToMessageId,
-      input.signal
+      input.signal,
+      ...guard
     );
     return { providerMessageId, address: input.address };
   }

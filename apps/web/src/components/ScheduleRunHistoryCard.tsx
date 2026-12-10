@@ -78,6 +78,8 @@ export function ScheduleRunHistoryCard({ run, sessionAvailable, locale, t, pendi
       {run.pullRequestUrl !== undefined && <a href={run.pullRequestUrl} target="_blank" rel="noreferrer">{t("scheduler.pullRequestRun")}</a>}
       {durationMs !== undefined && <span>{t("scheduler.runDuration", { duration: formatScheduleDuration(durationMs) })}</span>}
       {cost !== undefined && <span>{cost}</span>}
+      {run.groupDeliveryState && <span>{t("scheduler.deliveryGroup")} · {t(`scheduler.delivery.${run.groupDeliveryState}`)}</span>}
+      {run.channelDeliveryState && <span>{t("scheduler.deliveryChannel")} · {t(`scheduler.delivery.${run.channelDeliveryState}`)}</span>}
       {run.sessionId.length > 0 && !sessionAvailable && <span>{t("scheduler.runTaskUnavailable")}</span>}
     </div>
     {run.resultText !== undefined && <p className="schedule-history-card__result">{run.resultText}</p>}

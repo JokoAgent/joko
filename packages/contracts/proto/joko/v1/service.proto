@@ -218,6 +218,7 @@ service QueueService {
 service SchedulerService {
   rpc ListSchedules(ListSchedulesRequest) returns (ListSchedulesResponse);
   rpc ListScheduleEventSources(ListScheduleEventSourcesRequest) returns (ListScheduleEventSourcesResponse);
+  rpc ListScheduleDeliveryTargets(ListScheduleDeliveryTargetsRequest) returns (ListScheduleDeliveryTargetsResponse);
   rpc GetSchedule(GetScheduleRequest) returns (GetScheduleResponse);
   rpc ListScheduleRunHistory(ListScheduleRunHistoryRequest) returns (ListScheduleRunHistoryResponse);
   rpc GetSchedulerRuntime(GetSchedulerRuntimeRequest) returns (GetSchedulerRuntimeResponse);
@@ -3918,6 +3919,21 @@ message GetProjectArchivePreviewResponse {
 
 message ListScheduleEventSourcesRequest {}
 message ListScheduleEventSourcesResponse { repeated RoutineSource sources = 1; }
+
+message ListScheduleDeliveryTargetsRequest {
+  string target_id = 1;
+  // Set for an explicitly task-bound automation.
+  string bound_session_id = 2;
+  // Set while editing an existing automation.
+  string schedule_id = 3;
+}
+
+message ListScheduleDeliveryTargetsResponse {
+  repeated ScheduleResultDeliveryTarget groups = 1;
+  repeated ScheduleResultDeliveryTarget channels = 2;
+  // Present for the local owner. Previously selected keys can be stale.
+  ScheduleResultDeliverySelection selected = 3;
+}
 
 message ListSetupExtensionPackagesRequest {
   // The receiving node may also return its local handles and registered Git market candidates.

@@ -12,6 +12,7 @@ import type {
 } from "@joko/store";
 
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
+import type { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import {
   boundOneShotScheduleProvider,
   scheduleExtensionSnapshot,
@@ -56,6 +57,7 @@ import {
 import type { SessionHost } from "./session-host.js";
 
 export interface ScheduleCoordinatorOptions {
+  readonly resultDelivery?: ScheduleResultDelivery;
   readonly tickMs?: number;
   readonly misfireGraceMs?: number;
   readonly now?: () => number;
@@ -150,6 +152,7 @@ export class ScheduleCoordinator {
   readonly #recovery: SchedulerOccurrenceRecovery;
   readonly #pullRequests: SchedulePullRequestWatcher | undefined;
   readonly pluginEvents: SchedulePluginEventQueue;
+  readonly resultDelivery: ScheduleResultDelivery | undefined;
   retryPendingScheduleDeletion?: (operationId: string) => void;
   readonly #activeOccurrences = new Map<string, Map<AbortController, string>>();
   readonly #deletionFences = new Map<string, string>();
@@ -174,6 +177,7 @@ export class ScheduleCoordinator {
   constructor(store: OperationalStore, host: SessionHost, options: ScheduleCoordinatorOptions = {}) {
     this.#store = store;
     this.#host = host;
+    this.resultDelivery = options.resultDelivery;
     this.#tickMs = options.tickMs ?? 1_000;
     this.#misfireGraceMs = options.misfireGraceMs ?? 5 * 60_000;
     this.#now = options.now ?? Date.now;
@@ -526,6 +530,7 @@ export class ScheduleCoordinator {
       else this.#resetGateLogState();
       this.#pullRequests?.tick();
       this.pluginEvents.tick();
+      this.resultDelivery?.drain();
     } finally {
       this.#ticking = false;
     }
@@ -834,6 +839,7 @@ export class ScheduleCoordinator {
     const now = this.#now();
     const runId = scheduledRunId(operationId);
     const quietArchiveSince = this.#store.readRevision();
+    const admitDelivery = extension?.executionMode === "agent" ? this.resultDelivery?.capture(schedule, runId) : undefined;
     this.#recovery.transition(runId, "claiming");
     const misfired = options.ignoreMisfire !== true && now - scheduledAt > this.#misfireGraceMs;
     let worktree: ScheduleWorktreeConfiguration | undefined;
@@ -1180,6 +1186,7 @@ export class ScheduleCoordinator {
       operationId,
       schedule,
       sessionId,
+      ...(admitDelivery === undefined ? {} : { admitDelivery }),
       scheduledAt,
       ...(restoredArchivedTarget || createdFreshSession ? { quietArchiveSince } : {}),
       ...(boundBackendId === undefined ? {} : { boundBackendId }),

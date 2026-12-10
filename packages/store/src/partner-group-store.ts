@@ -83,6 +83,11 @@ export class PartnerGroupStore {
   changes(afterSequence: number, limit = 100): readonly PartnerGroupChangeNotice[] {
     return (this.#db.prepare("SELECT * FROM group_changes WHERE sequence > ? ORDER BY sequence LIMIT ?").all(integer(afterSequence, 0), Math.min(integer(limit, 1), 100)) as Row[]).map(row => this.#change(row));
   }
+  configurationChangeSequence(groupId: string): number {
+    const row = this.#db.prepare(`SELECT COALESCE(MAX(sequence), 0) AS sequence FROM group_changes
+      WHERE group_id = ? AND change IN ('created', 'updated', 'deleted')`).get(identity(groupId)) as Row;
+    return integer(row["sequence"], 0);
+  }
   appendChange(groupId: string, change: PartnerGroupChange): PartnerGroupChangeNotice {
     return this.#write(() => {
       const group = this.find(identity(groupId)), revision = group?.revision ?? 0, directoryRevision = this.directoryRevision() + 1, createdAt = this.#time();

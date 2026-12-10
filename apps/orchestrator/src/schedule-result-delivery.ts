@@ -1,0 +1,335 @@
+import { isPartnerGroupNoReplyText, redactSecrets } from "@joko/core";
+import {
+  AuthorizationError, isTargetDeleted, operationBodyHash, scheduleDeliveryDefinition, scheduleDeliveryGrantKey,
+  scheduleDeliveryKinds, StoreError, type ConnectionRecord, type MessagingDeliveryRecord, type OperationalStore,
+  type ScheduleDeliveryKind, type ScheduleDeliveryState, type ScheduleRecord, type ScheduleRunRecord
+} from "@joko/store";
+import type { MessagingManager } from "./messaging-manager.js";
+import type { PartnerGroupManager } from "./partner-group-manager.js";
+import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
+import { isProjectScheduleTargetTrusted } from "./project-automation-config.js";
+import { scheduleExtensionSnapshot } from "./schedule-extensions.js";
+
+export const scheduleResultDedupePrefix = "schedule-result:";
+const pendingScope = "schedule.result-delivery.pending.v1";
+
+export interface ScheduleResultRoute {
+  readonly id: string;
+  readonly senderId: string;
+  readonly key: string;
+  readonly destination: string;
+  readonly sender: string;
+}
+
+interface Selection { readonly groupKey: string; readonly channelKey: string }
+interface Grant {
+  readonly ownerId: string;
+  readonly ownerStamp: string;
+  readonly scope: string;
+  readonly definition: string;
+  readonly choice: string;
+  readonly route: ScheduleResultRoute;
+  readonly pinnedBinding?: string;
+}
+interface Job {
+  readonly scheduleId: string;
+  readonly runId: string;
+  readonly kind: ScheduleDeliveryKind;
+  readonly route: ScheduleResultRoute;
+  readonly grantRevision: string;
+  readonly sessionId: string;
+  readonly sessionBinding: string;
+  readonly attempts: number;
+  readonly retryAt?: number;
+  readonly textHash?: string;
+  readonly part?: { readonly id: string; readonly count: number; readonly index: number; readonly hash: string };
+}
+type Groups = Pick<PartnerGroupManager, "scheduleResultTargets" | "scheduleResultReceipt" | "postScheduleResult">;
+type Channels = Pick<MessagingManager, "scheduleResultTargets" | "enqueueScheduleResultPart" | "wakeDeliveries">;
+
+function jobKey(kind: ScheduleDeliveryKind, runId: string) { return `${kind}:${runId}`; }
+function field(kind: ScheduleDeliveryKind) { return kind === "group" ? "groupKey" : "channelKey"; }
+function scopedChoice(route: ScheduleResultRoute, scope: string, ownerStamp: string) {
+  return operationBodyHash([route.key, scope, ownerStamp]);
+}
+function object(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function receipts(history: ScheduleRunRecord) { return object(object(history.detail)["resultDelivery"]); }
+
+/** Consent and pending work are node-private. Each occurrence joins the index
+ * in its admission transaction. Recovery never infers consent from old runs. */
+export class ScheduleResultDelivery {
+  constructor(
+    private readonly store: OperationalStore,
+    private readonly groups: () => Groups | undefined,
+    private readonly channels: Channels | undefined,
+    private readonly desktopOwner: (id: string) => ConnectionRecord | undefined,
+    private readonly now = Date.now
+  ) {}
+
+  #ownerStamp(id: string) {
+    try {
+      const owner = this.desktopOwner(id);
+      return owner?.id === id && owner.state === "active"
+        ? operationBodyHash([owner.id, owner.deviceId, owner.pairedAt, owner.authKeyDigest]) : undefined;
+    } catch { return undefined; }
+  }
+
+  #binding(sessionId: string) {
+    const session = this.store.findSession(sessionId)?.descriptor;
+    if (!session || session.deletedAt !== undefined || session.archived || this.store.findPendingSessionLifecycleCleanup(sessionId)
+      || this.store.findPendingScheduleDeletionCleanupForSession(sessionId)) return undefined;
+    return operationBodyHash([session.id, session.targetId, session.backendId, session.binding.opaqueRef, session.binding.generation]);
+  }
+
+  #scope(targetId: string, boundSessionId: string) {
+    const target = this.store.findTarget(targetId);
+    if (!target || !target.descriptor.trusted || isTargetDeleted(target)) return undefined;
+    const binding = boundSessionId ? this.#binding(boundSessionId) : null;
+    if (boundSessionId && (!binding || this.store.getSession(boundSessionId).descriptor.targetId !== targetId)) return undefined;
+    return operationBodyHash([targetId, target.descriptor.backendId, target.descriptor.workspaceRoot,
+      target.descriptor.trusted, target.descriptor.remoteWorkspace, binding]);
+  }
+
+  #grant(scheduleId: string, kind: ScheduleDeliveryKind) {
+    return this.store.findSetting<Grant>("service", scheduleId, scheduleDeliveryGrantKey(kind));
+  }
+
+  #routes(kind: ScheduleDeliveryKind, boundSessionId: string, id?: string): ScheduleResultRoute[] {
+    if (kind === "group") return this.groups()?.scheduleResultTargets(id) ?? [];
+    return boundSessionId ? this.channels?.scheduleResultTargets(boundSessionId, id) ?? [] : [];
+  }
+
+  options(ownerId: string, targetId: string, boundSessionId: string, scheduleId: string) {
+    const owner = this.#ownerStamp(ownerId);
+    if (!owner) return { groups: [], channels: [] };
+    const scope = this.#scope(targetId, boundSessionId);
+    const targets = (kind: ScheduleDeliveryKind) => scope === undefined ? [] : this.#routes(kind, boundSessionId).map(route => ({
+      key: scopedChoice(route, scope, owner), destination: route.destination, sender: route.sender
+    }));
+    return {
+      groups: targets("group"), channels: targets("channel"),
+      selected: {
+        groupKey: scheduleId ? this.#grant(scheduleId, "group")?.value.choice ?? "" : "",
+        channelKey: scheduleId ? this.#grant(scheduleId, "channel")?.value.choice ?? "" : ""
+      }
+    };
+  }
+
+  configure(ownerId: string, schedule: ScheduleRecord, selection: Selection): void {
+    this.store.transaction(store => {
+      const ownerStamp = this.#ownerStamp(ownerId);
+      if (!ownerStamp) throw new AuthorizationError("Only the local desktop owner can authorize Schedule result delivery.");
+      const bound = schedule.sessionMode === "bound" ? schedule.sessionId ?? "" : "";
+      const scope = this.#scope(schedule.targetId, bound);
+      const pinnedBinding = schedule.sessionId ? this.#binding(schedule.sessionId) : undefined;
+      for (const kind of scheduleDeliveryKinds) {
+        const choice = selection[field(kind)], key = scheduleDeliveryGrantKey(kind);
+        if (!choice) {
+          store.deleteSetting("service", schedule.id, key);
+          continue;
+        }
+        if (!scope || schedule.sessionId && !pinnedBinding || isPartnerRoutineSchedule(schedule)
+          || scheduleExtensionSnapshot(schedule.executionSnapshot).executionMode !== "agent"
+          || !isProjectScheduleTargetTrusted(store, schedule.executionSnapshot, schedule.targetId)) {
+          throw new StoreError("Schedule result delivery requires an available agent automation.");
+        }
+        const route = this.#routes(kind, bound).find(candidate => scopedChoice(candidate, scope, ownerStamp) === choice);
+        if (!route) throw new StoreError("The Schedule destination or sender changed. Select it again.");
+        const grant: Grant = { ownerId, ownerStamp, scope, choice, route, definition: scheduleDeliveryDefinition(schedule),
+          ...(pinnedBinding === undefined ? {} : { pinnedBinding }) };
+        const previous = this.#grant(schedule.id, kind);
+        if (!previous || operationBodyHash(previous.value) !== operationBodyHash(grant)) store.setSetting("service", schedule.id, key, grant);
+      }
+    });
+  }
+
+  #current(scheduleId: string, kind: ScheduleDeliveryKind, revision: string, allowConsumed: boolean): boolean {
+    try {
+      const saved = this.#grant(scheduleId, kind), schedule = this.store.findSchedule(scheduleId);
+      if (!saved || saved.revision.toString() !== revision || !schedule || this.store.findPendingScheduleDeletionCleanupForSchedule(scheduleId)
+        || !schedule.enabled && !(allowConsumed && schedule.kind === "one_shot" && schedule.nextRunAt === undefined)) return false;
+      const grant = saved.value, bound = schedule.sessionMode === "bound" ? schedule.sessionId ?? "" : "";
+      if (this.#ownerStamp(grant.ownerId) !== grant.ownerStamp || grant.definition !== scheduleDeliveryDefinition(schedule)
+        || this.#scope(schedule.targetId, bound) !== grant.scope
+        || grant.pinnedBinding !== undefined && (!schedule.sessionId || this.#binding(schedule.sessionId) !== grant.pinnedBinding)
+        || !isProjectScheduleTargetTrusted(this.store, schedule.executionSnapshot, schedule.targetId)) return false;
+      return this.#routes(kind, bound, grant.route.id).some(route => route.key === grant.route.key && route.senderId === grant.route.senderId);
+    } catch { return false; }
+  }
+
+  capture(schedule: ScheduleRecord, runId: string): ((sessionId: string) => void) | undefined {
+    const captured = scheduleDeliveryKinds.flatMap(kind => {
+      const saved = this.#grant(schedule.id, kind);
+      if (!saved) return [];
+      const revision = saved.revision.toString();
+      return [{ kind, grant: saved.value, revision, eligible: saved.value.definition === scheduleDeliveryDefinition(schedule)
+        && this.#current(schedule.id, kind, revision, false) }];
+    });
+    if (!captured.length) return undefined;
+    return sessionId => {
+      const history = this.store.findScheduleRunByRunId(runId);
+      if (history?.scheduleId !== schedule.id || history.sessionId !== sessionId) return;
+      const session = this.store.getSession(sessionId).descriptor, binding = this.#binding(sessionId);
+      for (const { kind, grant, revision, eligible } of captured) {
+        if (receipts(history)[kind] !== undefined) continue;
+        let job: Job = { scheduleId: schedule.id, runId, kind, route: grant.route, grantRevision: revision,
+          sessionId, sessionBinding: binding ?? "", attempts: 0 };
+        const originalTask = schedule.sessionId !== undefined ? session.id === schedule.sessionId
+          : session.automationOrigin?.scheduleId === schedule.id && session.automationOrigin.runId === runId;
+        if (!eligible || !binding || !originalTask || !this.#current(schedule.id, kind, revision, true)) {
+          this.#receipt(job, "blocked");
+          continue;
+        }
+        if (schedule.sessionMode === "persistent" && grant.pinnedBinding === undefined) {
+          const pinned = this.store.setSetting<Grant>("service", schedule.id, scheduleDeliveryGrantKey(kind), { ...grant, pinnedBinding: binding });
+          job = { ...job, grantRevision: pinned.revision.toString() };
+        }
+        this.#save(job);
+        this.#receipt(job, "pending");
+      }
+    };
+  }
+
+  #save(job: Job) {
+    this.store.setSetting("service", pendingScope, jobKey(job.kind, job.runId), job);
+  }
+
+  #receipt(job: Job, state: ScheduleDeliveryState, messageId?: string) {
+    this.store.setScheduleDeliveryReceipt(job.runId, job.kind, {
+      state, grantRevision: job.grantRevision, destinationId: job.route.id, senderId: job.route.senderId,
+      ...(job.part ? { deliveryId: job.part.id } : {}), ...(messageId === undefined ? {} : { messageId })
+    });
+  }
+
+  #finish(job: Job, state: ScheduleDeliveryState, messageId?: string) {
+    this.store.transaction(store => {
+      const partlySent = job.part && (job.part.index > 0 || store.findMessagingDelivery(job.part.id)?.status === "sent");
+      this.#receipt(job, partlySent && (state === "blocked" || state === "failed" || state === "skipped") ? "partial" : state, messageId);
+      store.deleteSetting("service", pendingScope, jobKey(job.kind, job.runId));
+    });
+  }
+
+  #authorized(job: Job): boolean {
+    return this.#binding(job.sessionId) === job.sessionBinding && this.#current(job.scheduleId, job.kind, job.grantRevision, true);
+  }
+
+  #text(job: Job, history: ScheduleRunRecord): string {
+    const delivery = receipts(history);
+    if (history.status !== "success" || history.scheduleId !== job.scheduleId || history.sessionId !== job.sessionId || delivery["silent"] === true) return "";
+    const run = this.store.findRun(job.runId)?.descriptor;
+    if (!run || run.source !== "schedule" || run.state !== "completed" || run.sessionId !== job.sessionId) return "";
+    const event = this.store.findLatestAssistantReplyForRuns(job.sessionId, [job.runId]);
+    if (!event || event.payload.type !== "message_complete" || event.payload.role !== "assistant" || event.payload.partnerPrivateOrigin !== undefined
+      || event.generation !== this.store.getSession(job.sessionId).descriptor.binding.generation
+      || run.activeAttemptId !== undefined && event.attemptId !== run.activeAttemptId
+      || !this.store.findVisibleSessionMessageOrigin({ sessionId: job.sessionId, eventId: event.id, role: "assistant" })) return "";
+    const text = redactSecrets(event.payload.blocks.flatMap(block => block.kind === "text" ? [block.text] : []).join("\n\n")).trim();
+    return delivery["group"] !== undefined && isPartnerGroupNoReplyText(text) ? "" : text;
+  }
+
+  canSend(delivery: MessagingDeliveryRecord): boolean {
+    try {
+      if (!delivery.dedupeKey.startsWith(scheduleResultDedupePrefix)) return false;
+      const runId = delivery.dedupeKey.slice(scheduleResultDedupePrefix.length);
+      const job = this.store.findSetting<Job>("service", pendingScope, jobKey("channel", runId))?.value;
+      const claim = this.store.findMessagingDelivery(delivery.id);
+      if (!job?.part || job.part.id !== delivery.id || job.part.hash !== delivery.payloadHash || job.part.index !== delivery.partIndex
+        || job.part.count !== delivery.partCount || job.route.id !== delivery.conversationId || job.route.senderId !== delivery.connectionId
+        || claim?.status !== "dispatching" || claim.claimToken !== delivery.claimToken || !this.#authorized(job)) return false;
+      const history = this.store.findScheduleRunByRunId(runId);
+      return !!history && operationBodyHash(this.#text(job, history)) === job.textHash;
+    } catch { return false; }
+  }
+
+  drain(): void {
+    for (const { key } of this.store.listSettings("service", pendingScope)) {
+      const job = this.store.getSetting<Job>("service", pendingScope, key).value;
+      if (job.retryAt !== undefined && job.retryAt > this.now()) continue;
+      try {
+        this.#advance(job);
+      } catch {
+        // Re-read after an interrupted receipt write. The group DB or the
+        // messaging outbox may already own the effect.
+        const current = this.store.findSetting<Job>("service", pendingScope, key)?.value;
+        if (!current) continue;
+        const attempts = current.attempts + 1;
+        if (attempts >= 5) {
+          const uncertain = current.kind === "group" && current.textHash !== undefined || current.part !== undefined
+            && this.store.findMessagingDelivery(current.part.id)?.status === "dispatching";
+          this.#finish(current, uncertain ? "unknown" : "failed");
+        } else this.#save({ ...current, attempts, retryAt: this.now() + 1_000 * 2 ** attempts });
+      }
+    }
+  }
+
+  #advance(job: Job) {
+    const history = this.store.findScheduleRunByRunId(job.runId);
+    if (!history || history.scheduleId !== job.scheduleId) {
+      this.#finish(job, "blocked");
+      return;
+    }
+    if (job.kind === "group" && job.textHash !== undefined) {
+      const groups = this.groups();
+      if (!groups) throw new Error("Partner groups are unavailable.");
+      const messageId = groups.scheduleResultReceipt(job.route, job.runId, this.#fingerprint(job));
+      if (messageId) { this.#finish(job, "sent", messageId); return; }
+    }
+    let index = 0;
+    if (job.part) {
+      const part = this.store.findMessagingDelivery(job.part.id);
+      if (!part || part.status === "unknown") { this.#finish(job, "unknown"); return; }
+      if (part.status === "dispatching") return;
+      if (part.status === "failed" || part.status === "cancelled") {
+        this.#finish(job, part.errorCode === "cancelled" || part.status === "cancelled" ? "blocked" : "failed");
+        return;
+      }
+      if (part.status === "sent") {
+        index = job.part.index + 1;
+        if (index === job.part.count) { this.#finish(job, "sent", part.providerMessageId); return; }
+      } else {
+        if (!this.#authorized(job)) this.#finish(job, "blocked");
+        return;
+      }
+    }
+    if (history.finishedAt === undefined && history.status !== "success") return;
+    if (history.status !== "success") { this.#finish(job, "skipped"); return; }
+    if (!this.#authorized(job)) {
+      this.#finish(job, job.kind === "group" && job.textHash !== undefined ? "unknown" : "blocked");
+      return;
+    }
+    const text = this.#text(job, history);
+    if (!text) { this.#finish(job, "skipped"); return; }
+    const textHash = operationBodyHash(text);
+    if (job.textHash !== undefined && job.textHash !== textHash) { this.#finish(job, "blocked"); return; }
+    const prepared = { ...job, textHash };
+    if (job.kind === "group") {
+      const groups = this.groups();
+      if (!groups) throw new Error("Partner groups are unavailable.");
+      // Separate SQLite owners. Commit uncertainty before crossing into the
+      // group DB. Its message and change notice share one idempotent commit.
+      this.store.transaction(() => { this.#save(prepared); this.#receipt(prepared, "unknown"); });
+      const id = groups.postScheduleResult(job.route, job.runId, this.#fingerprint(prepared), text, () => {
+        if (!this.#authorized(prepared)) throw new AuthorizationError("Schedule delivery authority changed.");
+      });
+      this.#finish(prepared, "sent", id);
+    } else {
+      const channels = this.channels;
+      if (!channels) { this.#finish(job, "blocked"); return; }
+      const queued = this.store.transaction(() => {
+        const part = channels.enqueueScheduleResultPart(job.route, job.sessionId, job.runId, text, index);
+        if (!part) { this.#finish(job, "skipped"); return false; }
+        const next = { ...prepared, part, attempts: 0 };
+        this.#save(next);
+        this.#receipt(next, "pending");
+        return true;
+      });
+      if (queued) channels.wakeDeliveries(job.route.senderId);
+    }
+  }
+
+  #fingerprint(job: Job) {
+    return operationBodyHash([job.scheduleId, job.runId, job.route.key, job.grantRevision, job.sessionBinding, job.textHash]).slice("sha256:".length);
+  }
+}

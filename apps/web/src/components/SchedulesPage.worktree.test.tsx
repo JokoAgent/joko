@@ -22,7 +22,7 @@ afterEach(async () => {
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");
 });
 
-it("saves installed plugin event types and field conditions from the mounted Schedule editor", async () => {
+it("saves an installed plugin event, its field conditions and the selected group sender from the Schedule editor", async () => {
   const saveSchedule = vi.fn(async () => undefined);
   const controller = {
     state: { snapshot: { ...emptySnapshot(), workspaces: [workspace] }, activeProfile: { id: "owner", serverId: "server" },
@@ -32,11 +32,16 @@ it("saves installed plugin event types and field conditions from the mounted Sch
     providerGroups: { taskModels: { list: async () => ({ config: { groups: [] } }) } },
     listScheduleEventSources: async () => [{ id: "extension:calendar", name: "Team calendar", status: 1,
       events: [{ type: "change", name: "Changed", fields: ["room"] }, { type: "delete", name: "Deleted", fields: ["room"] }] }],
+    listScheduleDeliveryTargets: async () => ({ groups: [{ key: "chosen-group-and-sender", destination: "Calendar team", sender: "Morgan" }],
+      channels: [], selected: { groupKey: "", channelKey: "" } }),
     saveSchedule
   } as unknown as AppController;
   const { container } = await render(controller);
   await act(async () => findButton(container, "New schedule").click());
   await act(async () => setValue(findSelectByLabel(container, "Add event source"), "extension:calendar", "change"));
+  const destination = findSelectByLabel(container, "Group result delivery");
+  expect(destination.textContent).toContain("Calendar team as Morgan");
+  await act(async () => setValue(destination, "chosen-group-and-sender", "change"));
   await act(async () => findInputByLabel(container, "Deleted").click());
   await act(async () => findButton(container, "Add condition").click());
   await act(async () => setValue(findSelectByLabel(container, "Field"), "room", "change"));
@@ -45,7 +50,8 @@ it("saves installed plugin event types and field conditions from the mounted Sch
   await act(async () => setValue(findInputByLabel(container, "Name"), "Calendar updates", "input"));
   await act(async () => setValue(container.querySelector<HTMLTextAreaElement>("textarea")!, "Review these changes", "input"));
   await act(async () => container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click());
-  expect(saveSchedule).toHaveBeenCalledWith(undefined, expect.objectContaining({ pluginEventSources: [{
+  expect(saveSchedule).toHaveBeenCalledWith(undefined, expect.objectContaining({
+    resultDelivery: { groupKey: "chosen-group-and-sender", channelKey: "" }, pluginEventSources: [{
     sourceId: "extension:calendar", events: ["change"], filters: [{ field: "room", operator: "contains", value: "design" }]
   }] }));
 });

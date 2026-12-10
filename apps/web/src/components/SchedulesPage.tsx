@@ -1140,7 +1140,7 @@ export function readCollapsedGroups(): ReadonlySet<string> {
   } catch { return new Set(); }
 }
 
-export function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, workspaces: explicitWorkspaces, worktreeApi, deviceSelector, allowHooks = true, t, onClose, onSave }: {
+export function ScheduleEditor({ controller, open, schedule, initialDraft, targets, sessions, models, backends, extraDirectories, workspaces: explicitWorkspaces, worktreeApi, deviceSelector, allowHooks = true, allowResultDelivery = true, t, onClose, onSave }: {
   readonly controller: AppController;
   readonly open: boolean;
   readonly schedule?: ScheduleView;
@@ -1161,6 +1161,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
     readonly onChangeDevice: (profileId: string) => void;
   };
   readonly allowHooks?: boolean;
+  readonly allowResultDelivery?: boolean;
   readonly t: Translator;
   readonly onClose: () => void;
   readonly onSave: (draft: ScheduleDraft) => Promise<void>;
@@ -1185,6 +1186,30 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
   const [worktreeError, setWorktreeError] = useState<string>();
   const worktreeProbeSequenceRef = useRef(0);
   const projectOwned = schedule?.source === "project";
+  const boundSessionId = draft.sessionMode === "bound" ? draft.sessionId : "";
+  const deliveryOwner = open && allowResultDelivery && draft.executionMode === "agent" && draft.targetId
+    ? JSON.stringify([authenticatedConnectionKey(controller.state), schedule?.id, draft.targetId, draft.sessionMode, boundSessionId]) : "";
+  const [deliveryOptions, setDeliveryOptions] = useState<{
+    owner: string; response: Awaited<ReturnType<AppController["listScheduleDeliveryTargets"]>>; groupKey: string; channelKey: string
+  }>();
+  const [deliveryError, setDeliveryError] = useState("");
+  useEffect(() => {
+    setDeliveryOptions(undefined);
+    setDeliveryError("");
+    if (!deliveryOwner || !controllerRef.current.listScheduleDeliveryTargets) return;
+    const abort = new AbortController();
+    void controllerRef.current.listScheduleDeliveryTargets(draft.targetId, boundSessionId, schedule?.id ?? "", abort.signal).then(response => {
+      if (!abort.signal.aborted && response.selected) setDeliveryOptions({
+        owner: deliveryOwner, response, groupKey: response.selected.groupKey, channelKey: response.selected.channelKey
+      });
+    }).catch(() => { if (!abort.signal.aborted) setDeliveryError(deliveryOwner); });
+    return () => abort.abort();
+  }, [deliveryOwner, draft.targetId, boundSessionId, schedule?.id]);
+  const delivery = deliveryOptions?.owner === deliveryOwner ? deliveryOptions : undefined;
+  const deliveryValid = !delivery || (
+    (!delivery.groupKey || delivery.response.groups.some(item => item.key === delivery.groupKey))
+    && (!delivery.channelKey || delivery.response.channels.some(item => item.key === delivery.channelKey))
+  );
   const worktreeTarget = targets.find((candidate) => candidate.id === draft.targetId);
   const worktreeWorkspace = workspaces.find((candidate) => candidate.id === worktreeTarget?.workspaceId);
   const worktreeTargetId = open && worktreeWorkspace?.kind === "userProject" && draft.executionMode === "agent" && draft.sessionMode === "fresh"
@@ -1288,7 +1313,7 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
     && draft.sessionMode === "bound" && draft.executionMode === "agent" && draft.kind !== "once";
   const followPullRequest = draft.followPullRequest;
   const validPullRequest = followPullRequest == null || canFollowPullRequest && schedulePullRequestUrl(followPullRequest.url) !== undefined;
-  const valid = draft.name.trim().length > 0 && draft.targetId.length > 0 &&
+  const valid = deliveryValid && draft.name.trim().length > 0 && draft.targetId.length > 0 &&
     (draft.sessionMode !== "bound" || draft.sessionId.length > 0) &&
     (draft.executionMode === "script" ? draft.scriptCommand.trim().length > 0 && validScriptTimeout : draft.inputText.trim().length > 0) &&
     worktreeValid && validPullRequest &&
@@ -1323,7 +1348,9 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
       if (!valid || saving || hookBusy || !hookValid) return;
       setSaving(true);
       setSaveError(undefined);
-      void onSave(draft).catch((cause: unknown) => setSaveError(cause instanceof Error ? cause.message : String(cause))).finally(() => setSaving(false));
+      const resultDelivery = delivery && (delivery.groupKey || delivery.channelKey || delivery.response.selected?.groupKey || delivery.response.selected?.channelKey)
+        ? { groupKey: delivery.groupKey, channelKey: delivery.channelKey } : undefined;
+      void onSave({ ...draft, resultDelivery }).catch((cause: unknown) => setSaveError(cause instanceof Error ? cause.message : String(cause))).finally(() => setSaving(false));
     }}>
       {schedule === undefined && <fieldset className="schedule-editor__execution"><legend>{t("scheduler.templateHeading")}</legend>
         <div className="schedule-editor__grid">
@@ -1528,6 +1555,22 @@ export function ScheduleEditor({ controller, open, schedule, initialDraft, targe
         {draft.executionMode === "script" && <label><CheckboxControl checked={draft.scriptDispatchSessions} onChange={(event) => setDraft((current) => ({ ...current, scriptDispatchSessions: event.target.checked }))} />{t("scheduler.scriptDispatchSessions")}</label>}
         {draft.executionMode === "agent" && <label><CheckboxControl disabled={!execution.planModeSupported} checked={draft.planMode} onChange={(event) => setDraft((current) => ({ ...current, planMode: event.target.checked }))} />{t("scheduler.planMode")}</label>}
       </div>
+      {delivery && <div className="schedule-editor__grid">
+        {(["group", "channel"] as const).map(kind => {
+          const field = kind === "group" ? "groupKey" : "channelKey";
+          const choices = kind === "group" ? delivery.response.groups : delivery.response.channels;
+          const key = delivery[field];
+          if (!choices.length && !key) return null;
+          return <label className="field" key={kind}><span>{t(kind === "group" ? "scheduler.deliveryGroup" : "scheduler.deliveryChannel")}</span>
+            <SelectControl value={key} disabled={saving} onChange={event => setDeliveryOptions({ ...delivery, [field]: event.target.value })}>
+              <option value="">{t("scheduler.deliveryOff")}</option>
+              {key && !choices.some(item => item.key === key) && <option value={key} disabled>{t("scheduler.deliveryStale")}</option>}
+              {choices.map(item => <option key={item.key} value={item.key}>{t("scheduler.deliveryAs", { destination: item.destination, sender: item.sender })}</option>)}
+            </SelectControl>
+          </label>;
+        })}
+      </div>}
+      {deliveryOwner && deliveryError === deliveryOwner && <p className="muted">{t("scheduler.deliveryUnavailable")}</p>}
       {allowHooks && <ScheduleHookEditor controller={controller} scheduleId={schedule?.targetId === draft.targetId && schedule.backendId === draft.backendId ? schedule.id : undefined} draft={draft} open={open} saving={saving} t={t}
         onChange={hook => setDraft(current => ({ ...current, preRunHook: hook }))} onBusyChange={setHookBusy} onValidityChange={setHookValid} />}
       {draft.executionMode === "agent" && editableExtraDirectories.length > 0 && <div className="schedule-editor__directories"><strong>{t("projects.extraDirectories")}</strong>{editableExtraDirectories.map((directory) => <label key={directory.id}><CheckboxControl checked={draft.extraDirectoryIds.includes(directory.id)} onChange={(event) => setDraft((current) => ({ ...current, extraDirectoryIds: event.target.checked ? [...new Set([...current.extraDirectoryIds, directory.id])] : current.extraDirectoryIds.filter((id) => id !== directory.id) }))} /><span>{directory.serverPath}<small>{directoryAccess.includes(directory.access) ? t(directory.access === "readWrite" ? "projects.readWrite" : "projects.readOnly") : t("projects.directoryAccessUnavailable")}</small></span></label>)}</div>}

@@ -2,7 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PartnerGroupStore, PartnerStore } from "@joko/store";
+import { OperationalStore, PartnerGroupStore, PartnerStore } from "@joko/store";
+import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { PartnerGroupManager, type PartnerGroupRuntime } from "./partner-group-manager.js";
 import type { PlanDecision } from "./partner-group-division.js";
 
@@ -43,6 +44,92 @@ async function fixture(withPlan = false) {
 }
 
 describe("Partner group execution owner", () => {
+  it("delivers the admitted run once across a lost group receipt and fences grants, senders and silent results", async () => {
+    const f = await fixture();
+    const store = new OperationalStore(":memory:");
+    cleanups.push(async () => store.close());
+    store.upsertBackend({ id: "agent", adapterKind: "fixture", displayName: "Agent", version: "1", instanceGeneration: 0,
+      health: "healthy", installationState: "installed", authenticationState: "not_required", capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+    store.upsertTarget({ id: "target", backendId: "agent", displayName: "Target", workspaceRoot: "/project", managed: false, trusted: true });
+    store.createSession({ id: "task", backendId: "agent", targetId: "target", binding: { opaqueRef: "native-task", generation: 1 },
+      title: "Task", fastMode: false, permissionMode: "ask", planMode: false, archived: false, pinned: false, createdAt: 1, updatedAt: 1 });
+    const schedule = store.upsertSchedule({ id: "schedule", name: "Daily report", backendId: "agent", targetId: "target",
+      sessionId: "task", sessionMode: "bound", kind: "one_shot", nextRunAt: 100, timezone: "UTC", enabled: true,
+      prompt: { text: "Report", images: [], files: [], mentions: [], disposition: "prompt" }, overlapPolicy: "queue", misfirePolicy: "skip",
+      executionSnapshot: { scheduler: { format: 1, silentWhenIdle: false, notify: { desktop: false }, executionMode: "agent" } } });
+    let now = 100, ownerActive = true;
+    const service = () => new ScheduleResultDelivery(store, () => f.manager, undefined, id => ownerActive && id === "desktop"
+      ? { id, deviceId: "device", name: "Desktop", authKeyDigest: "fixture-digest", state: "active", pairedAt: 1, revision: 1n } : undefined, () => now);
+    let delivery = service();
+    const options = () => delivery.options("desktop", "target", "task", schedule.id);
+    const choice = { groupKey: options().groups.find(item => item.sender === "Writer")!.key, channelKey: "" };
+    expect(delivery.options("peer", "target", "task", schedule.id).groups).toEqual([]);
+    expect(() => delivery.configure("peer", schedule, choice)).toThrow(/owner/i);
+    expect(() => delivery.configure("desktop", schedule, { ...choice, groupKey: "guessed" })).toThrow(/destination|sender/i);
+    delivery.configure("desktop", schedule, choice);
+    const admit = (id: string, consume = false) => {
+      const current = store.getSchedule(schedule.id), capture = delivery.capture(current, id);
+      store.transaction(() => {
+        store.createRun({ id, sessionId: "task", source: "schedule", state: "running", createdAt: now });
+        if (consume) {
+          const { nextRunAt: _consumedTime, ...rest } = current;
+          store.upsertSchedule({ ...rest, enabled: false, lastRunAt: now }, "consume_one_shot");
+        }
+        store.recordScheduleRun(schedule.id, id, "running", undefined, now);
+        capture?.("task");
+      });
+    };
+    const complete = (id: string, text: string, silent = false) => {
+      store.appendEvent({ id: `event-${id}`, backendId: "agent", targetId: "target", sessionId: "task", runId: id,
+        generation: 1, traceId: id, emittedAt: ++now,
+        payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text }] } });
+      store.updateRunState({ runId: id, state: "completed", endedAt: now, traceId: id, ...(silent ? { markScheduleRunRead: true } : {}) });
+    };
+    const receipt = (id: string, state: string) => expect(store.findScheduleRunByRunId(id)?.detail).toMatchObject({ resultDelivery: { group: { state } } });
+    admit("once", true);
+    complete("once", "The first report");
+    const realPost = f.manager.postScheduleResult.bind(f.manager);
+    vi.spyOn(f.manager, "postScheduleResult").mockImplementationOnce((...args) => {
+      realPost(...args);
+      throw new Error("Lost acknowledgement after commit");
+    });
+    delivery.drain();
+    receipt("once", "unknown");
+    now += 10_000;
+    delivery = service();
+    delivery.drain();
+    receipt("once", "sent");
+    expect(f.storage.messages(f.group.id).messages).toMatchObject([{ authorKind: "partner", authorPartnerId: f.members[0]!.id, content: "The first report" }]);
+    expect(f.calls).toEqual([]);
+
+    const recurring = store.upsertSchedule({ ...store.getSchedule(schedule.id), kind: "manual", enabled: true });
+    delivery.configure("desktop", recurring, choice);
+    admit("silent"); complete("silent", "Private report", true);
+    admit("sentinel"); complete("sentinel", "  NO_REPLY  ");
+    admit("read"); complete("read", "User already opened this run");
+    store.markScheduleRunRead(schedule.id, store.findScheduleRunByRunId("read")!.id);
+    delivery.drain();
+    receipt("silent", "skipped"); receipt("sentinel", "skipped"); receipt("read", "sent");
+    admit("owner"); complete("owner", "Revoked");
+    ownerActive = false;
+    delivery.drain();
+    receipt("owner", "blocked");
+    ownerActive = true;
+    admit("edit"); complete("edit", "Obsolete prompt");
+    store.upsertSchedule({ ...store.getSchedule(schedule.id), name: "Changed" });
+    store.upsertSchedule({ ...store.getSchedule(schedule.id), name: recurring.name });
+    delivery.configure("desktop", store.getSchedule(schedule.id), choice);
+    delivery.drain();
+    receipt("edit", "blocked");
+    admit("sender"); complete("sender", "Retired sender");
+    const writer = f.profiles.getPartner(f.members[0]!.id);
+    f.profiles.updatePartner(writer.id, writer.revision, { displayName: "New writer" });
+    delivery.drain();
+    receipt("sender", "blocked");
+    expect(() => delivery.configure("desktop", store.getSchedule(schedule.id), choice)).toThrow();
+    expect(f.storage.messages(f.group.id).messages).toHaveLength(2);
+  });
+
   it.each(["auto", "sequential"] as const)("keeps unaddressed messages quiet in a mention-only group with %s speaking", async speakingMode => {
     const f = await fixture(true);
     await f.manager.update(f.group.id, f.group.revision, { replyMode: "mentioned", speakingMode }, () => undefined);

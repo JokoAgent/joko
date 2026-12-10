@@ -126,6 +126,10 @@ import {
   serializeJson
 } from "./serialization.js";
 import {
+  scheduleDeliveryDefinition, scheduleDeliveryGrantKey, scheduleDeliveryKinds,
+  type ScheduleDeliveryKind, type ScheduleDeliveryState
+} from "./schedule-delivery.js";
+import {
   isTargetDeleted,
   remoteHostFailureIsRetryable,
   mobilePushPlatform,
@@ -6508,6 +6512,7 @@ export class OperationalStore {
 
   listMessagingConversations(input: {
     readonly connectionId?: string;
+    readonly sessionId?: string;
     readonly statuses?: readonly MessagingConversationRecord["status"][];
   } = {}): MessagingConversationRecord[] {
     this.assertOpen();
@@ -6516,6 +6521,10 @@ export class OperationalStore {
     if (input.connectionId !== undefined) {
       clauses.push("connection_id = ?");
       params.push(input.connectionId);
+    }
+    if (input.sessionId !== undefined) {
+      clauses.push("session_id = ?");
+      params.push(input.sessionId);
     }
     if (input.statuses !== undefined && input.statuses.length > 0) {
       const statuses = [...new Set(input.statuses.map(messagingConversationStatus))];
@@ -10691,6 +10700,13 @@ export class OperationalStore {
           asSqlInteger(this.requireActiveRevision()),
           input.runId
         );
+        if (input.markScheduleRunRead === true) {
+          // A run born silent stays silent across a restart. A later manual
+          // acknowledgement only sets readAt and cannot suppress a delivery.
+          this.database.prepare(`UPDATE schedule_run_history
+            SET detail_json = json_set(detail_json, '$.resultDelivery.silent', json('true'))
+            WHERE run_id = ? AND json_type(detail_json, '$.resultDelivery') = 'object'`).run(input.runId);
+        }
       }
       const session = this.getSession(current.descriptor.sessionId);
       const sourceEvent = this.appendEvent({
@@ -17215,7 +17231,7 @@ export class OperationalStore {
       && !new TaskShareStore(this).list().some(share => share.sessionId === session.id && share.status === "active");
   }
 
-  upsertSchedule(input: UpsertScheduleInput): ScheduleRecord {
+  upsertSchedule(input: UpsertScheduleInput, occurrence?: "consume_one_shot"): ScheduleRecord {
     return this.write(() => {
       if (this.findPendingScheduleDeletionCleanupForSchedule(input.id) !== undefined) {
         throw new StoreError("Schedule deletion is in progress.");
@@ -17320,7 +17336,24 @@ export class OperationalStore {
           serializeJson(previousRule) !== serializeJson(storedSchedulePullRequestRule(input.executionSnapshot) ?? null)
         )) this.deleteSetting("service", input.id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
       }
-      return this.getSchedule(input.id);
+      const saved = this.getSchedule(input.id);
+      if (existing !== undefined) {
+        const consumed = occurrence === "consume_one_shot" && saved.kind === "one_shot"
+          && !saved.enabled && saved.nextRunAt === undefined;
+        for (const kind of scheduleDeliveryKinds) {
+          const key = scheduleDeliveryGrantKey(kind);
+          const grant = this.findSetting<{ definition: string }>("service", saved.id, key);
+          if (!grant) continue;
+          if (scheduleDeliveryDefinition(saved) !== grant.value.definition || existing.sessionId !== saved.sessionId
+            || saved.kind === "one_shot" && existing.nextRunAt !== saved.nextRunAt && !consumed) {
+            this.deleteSetting("service", saved.id, key);
+          } else if (existing.enabled !== saved.enabled && !consumed) {
+            // A pause fences captured occurrences even if the owner resumes before settlement.
+            this.setSetting("service", saved.id, key, grant.value);
+          }
+        }
+      }
+      return saved;
     });
   }
 
@@ -17483,6 +17516,7 @@ export class OperationalStore {
         throw new RevisionConflictError("Schedule", id, current.revision, this.findSchedule(id)?.revision ?? 0n);
       }
       this.deleteSetting("service", id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
+      for (const kind of scheduleDeliveryKinds) this.deleteSetting("service", id, scheduleDeliveryGrantKey(kind));
       this.deleteSetting("service", SCHEDULE_PLUGIN_EVENT_SCOPE, id);
       const linkedSessions = (this.database.prepare(`
         SELECT id FROM product_sessions WHERE automation_schedule_id = ? ORDER BY id
@@ -17632,9 +17666,14 @@ export class OperationalStore {
         throw new StoreError("Schedule occurrence identity was reused with a different fire time.");
       }
       const pullRequestUrl = isRecord(existing.detail) ? existing.detail["pullRequestUrl"] : undefined;
+      const resultDelivery = isRecord(existing.detail) ? existing.detail["resultDelivery"] : undefined;
       const detail = scheduleRunDetailWithReadAt(
         input.detail === undefined ? existing.detail
-          : typeof pullRequestUrl === "string" ? { ...(isRecord(input.detail) ? input.detail : {}), pullRequestUrl } : input.detail,
+          : typeof pullRequestUrl === "string" || isRecord(resultDelivery) ? {
+            ...(isRecord(input.detail) ? input.detail : {}),
+            ...(typeof pullRequestUrl === "string" ? { pullRequestUrl } : {}),
+            ...(isRecord(resultDelivery) ? { resultDelivery } : {})
+          } : input.detail,
         existing.readAt ?? (status.toLowerCase() === "skipped" ? input.finishedAt ?? input.firedAt : undefined)
       );
       this.database.prepare(`
@@ -17664,6 +17703,22 @@ export class OperationalStore {
       .get(asSqlInteger(id)) as Row | undefined;
     if (row === undefined) throw new NotFoundError("Schedule run", id.toString());
     return scheduleRunFromRow(row);
+  }
+
+  setScheduleDeliveryReceipt(runId: string, kind: ScheduleDeliveryKind, receipt: {
+    readonly state: ScheduleDeliveryState;
+    readonly destinationId: string;
+    readonly senderId: string;
+    readonly grantRevision: string;
+    readonly deliveryId?: string;
+    readonly messageId?: string;
+  }): void {
+    this.write(() => {
+      this.database.prepare(`UPDATE schedule_run_history
+        SET detail_json = json_set(CASE WHEN json_type(detail_json) = 'object' THEN detail_json ELSE '{}' END, ?, json(?)),
+          revision = ? WHERE run_id = ?`).run(`$.resultDelivery.${kind}`, serializeJson(receipt),
+        asSqlInteger(this.requireActiveRevision()), runId);
+    });
   }
 
   preparePortableReplacementCleanup(input: {

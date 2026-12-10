@@ -185,6 +185,22 @@ export class PartnerMessagingRuntime {
     return { binding, partner, connection, assertCurrent };
   }
 
+  scheduleResultSender(conversation: MessagingConversationRecord): { name: string; identity: string } | undefined {
+    const destination = this.#destination(conversation);
+    if (!destination || !conversation.sessionId) return undefined;
+    const { partner, binding, connection } = destination;
+    if (conversation.partnerId !== partner.id || conversation.partnerBindingRevision !== binding.revision) return undefined;
+    if (conversation.conversationKind === "direct") {
+      if (conversation.providerConversationId !== connection.ownerProviderUserId || conversation.sessionId !== partner.canonicalSessionId) return undefined;
+      this.options.partners.canonicalCaller(conversation.sessionId);
+    } else {
+      const link = this.options.profiles.getSessionLink(conversation.sessionId);
+      if (link?.partnerId !== partner.id || link.role !== "channel"
+        || link.channelKey !== channelKey(connection, binding.revision, conversation.id)) return undefined;
+    }
+    return { name: partner.displayName, identity: `${partner.id}:${binding.revision}:${partner.revision}` };
+  }
+
   async resolve(conversation: MessagingConversationRecord, event: MessagingInboundEvent): Promise<MessagingConversationRecord | undefined> {
     const destination = this.#destination(conversation);
     if (!destination) return undefined;

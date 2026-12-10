@@ -50,7 +50,7 @@ export interface FeishuApiPort {
   }): Promise<MessagingDownloadedAttachment>;
   resolveReplyContext(messageId: string, expectedChatId: string, signal?: AbortSignal): Promise<MessagingReplyContext | null>;
   listHistory(address: MessagingAddress, limit: number, signal?: AbortSignal): Promise<readonly FeishuHistoryMessage[]>;
-  sendText(address: MessagingAddress, text: string, replyToMessageId?: string, signal?: AbortSignal): Promise<string>;
+  sendText(address: MessagingAddress, text: string, replyToMessageId?: string, signal?: AbortSignal, assertCurrent?: () => void): Promise<string>;
   sendAttachment(address: MessagingAddress, attachment: FeishuOutboundAttachment, replyToMessageId?: string, signal?: AbortSignal): Promise<string>;
   sendCard(address: MessagingAddress, card: unknown, signal?: AbortSignal, replyToMessageId?: string): Promise<string>;
   sendRichReply(address: MessagingAddress, text: string, images: readonly FeishuOutboundAttachment[], replyToMessageId?: string, signal?: AbortSignal, fallbackProgressMessageId?: string): Promise<string>;
@@ -191,9 +191,10 @@ export class FeishuApi implements FeishuApiPort {
     address: MessagingAddress,
     text: string,
     replyToMessageId?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    assertCurrent?: () => void
   ): Promise<string> {
-    return this.#sendMessage(address, "text", JSON.stringify({ text }), replyToMessageId, signal);
+    return this.#sendMessage(address, "text", JSON.stringify({ text }), replyToMessageId, signal, assertCurrent);
   }
 
   async sendAttachment(
@@ -292,12 +293,14 @@ export class FeishuApi implements FeishuApiPort {
     messageType: string,
     content: string,
     replyToMessageId: string | undefined,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    assertCurrent?: () => void
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
     const replyTarget = replyToMessageId ?? (address.providerThreadId === null
       ? undefined
-      : await this.#read(() => this.#resolveThreadAnchor(address, signal)));
+      : await this.#read(() => this.#resolveThreadAnchor(address, signal, assertCurrent !== undefined)));
+    assertCurrent?.();
     return this.#effect(async () => {
       const response = replyTarget === undefined
         ? await this.#client.im.v1.message.create({
@@ -310,20 +313,20 @@ export class FeishuApi implements FeishuApiPort {
         });
       assertBusinessSuccess(response, "message delivery");
       const messageId = response.data?.message_id;
-      if (messageId === undefined || messageId === "") throw providerRejected("Feishu delivery returned no message identity.");
+      if (typeof messageId !== "string" || !messageId.trim()) throw unconfirmedDelivery("Feishu delivery returned no message identity.");
       const returnedThreadId = response.data?.thread_id?.trim();
       if (address.providerThreadId !== null && returnedThreadId && returnedThreadId !== address.providerThreadId) {
-        throw providerRejected("Feishu topic delivery landed in a different topic.");
+        throw unconfirmedDelivery("Feishu topic delivery landed in a different topic.");
       }
       const returnedChatId = response.data?.chat_id?.trim();
       if (address.conversationKind === "group" && returnedChatId && returnedChatId !== address.providerConversationId) {
-        throw providerRejected("Feishu delivery landed in a different conversation.");
+        throw unconfirmedDelivery("Feishu delivery landed in a different conversation.");
       }
       return requiredFeishuIdentifier(messageId, "message");
     }, signal);
   }
 
-  async #resolveThreadAnchor(address: MessagingAddress, signal?: AbortSignal): Promise<string> {
+  async #resolveThreadAnchor(address: MessagingAddress, signal?: AbortSignal, verifyChat = false): Promise<string> {
     signal?.throwIfAborted();
     const response = await this.#client.im.v1.message.list({
       params: {
@@ -334,7 +337,11 @@ export class FeishuApi implements FeishuApiPort {
       }
     });
     assertBusinessSuccess(response, "thread lookup");
-    const messageId = response.data?.items?.find((item) => item.deleted !== true)?.message_id;
+    const anchor = response.data?.items?.find((item) => item.deleted !== true);
+    if (verifyChat && (anchor?.chat_id !== address.providerConversationId || (anchor.thread_id && anchor.thread_id !== address.providerThreadId))) {
+      throw providerRejected("Feishu could not verify the conversation for this topic.");
+    }
+    const messageId = anchor?.message_id;
     if (messageId === undefined || messageId === "") throw providerRejected("Feishu topic has no reply anchor.");
     return requiredFeishuIdentifier(messageId, "thread message");
   }
@@ -411,6 +418,10 @@ function mapProviderError(error: unknown, effectful: boolean): MessagingTranspor
 
 function providerRejected(message: string): MessagingTransportError {
   return new MessagingTransportError("provider_rejected", message, { retryable: false, effect: "none" });
+}
+
+function unconfirmedDelivery(message: string): MessagingTransportError {
+  return new MessagingTransportError("provider_rejected", message, { retryable: false, effect: "unknown" });
 }
 
 function cancelledFeishu(dispatched: boolean): MessagingTransportError {

@@ -1,4 +1,4 @@
-import { decodeModelSpeed, schedulePullRequestRuleFromProto, schedulePullRequestUrl } from "@joko/contracts";
+import { decodeModelSpeed, scheduleDeliveryState, schedulePullRequestRuleFromProto, schedulePullRequestUrl, type ScheduleDeliveryStatus } from "@joko/contracts";
 import {
   PermissionMode,
   ScheduleExecutionMode,
@@ -59,6 +59,8 @@ export interface MobileAutomationRun {
   readonly durationMs?: number;
   readonly resultText?: string;
   readonly pullRequestUrl?: string;
+  readonly groupDeliveryState?: ScheduleDeliveryStatus;
+  readonly channelDeliveryState?: ScheduleDeliveryStatus;
   readonly error?: string;
   readonly zeroCost: boolean;
   readonly costAttribution: "exact" | "direct" | "mixed" | "zero" | "unavailable";
@@ -282,6 +284,8 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
   const durationMs = run.duration === undefined ? undefined : requiredDuration(run.duration, "Automation run");
   const readAt = optionalTimestamp(run.readAt, "Automation run read receipt");
   const pullRequestUrl = schedulePullRequestUrl(run.pullRequestUrl);
+  const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState);
+  const channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
   return {
     triggerId,
     runId,
@@ -292,6 +296,8 @@ export function projectMobileAutomationRun(run: ScheduleRunHistory): MobileAutom
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(durationMs === undefined ? {} : { durationMs }),
     ...(pullRequestUrl === undefined ? {} : { pullRequestUrl }),
+    ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
+    ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
     ...(run.resultText.length === 0 ? {} : { resultText: boundedText(run.resultText, "Automation result", 131_072) }),
     ...(run.error?.message ? { error: boundedText(run.error.message, "Automation run error") } : {}),
     zeroCost: run.zeroCost,

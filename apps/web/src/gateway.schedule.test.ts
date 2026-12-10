@@ -111,6 +111,7 @@ describe("schedule gateway snapshots", () => {
 
     await gateway.saveSchedule(undefined, {
       name: "Shanghai morning",
+      resultDelivery: { groupKey: "owner-selected-group-and-sender", channelKey: "" },
       backendId: "backend-one",
       targetId: "target-one",
       sessionMode: "fresh",
@@ -184,6 +185,9 @@ describe("schedule gateway snapshots", () => {
       misfirePolicy: "skip"
     };
     await gateway.saveSchedule(undefined, scriptDraft);
+    expect(payloads[0]?.value.resultDelivery).toMatchObject({ groupKey: "owner-selected-group-and-sender", channelKey: "" });
+    expect(payloads[0]?.value.schedule).not.toHaveProperty("resultDelivery");
+    expect(payloads[1]?.value.resultDelivery).toBeUndefined();
     const scriptSchedule = payloads[1]?.value.schedule;
     expect(scriptSchedule).toMatchObject({ sessionId: "session-bound", sessionMode: 3 });
     expect(scriptSchedule.execution).toMatchObject({

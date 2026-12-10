@@ -994,6 +994,31 @@ message ScheduleRunHistory {
   google.protobuf.Timestamp read_at = 16;
   google.protobuf.Duration duration = 17;
   string pull_request_url = 18;
+  optional ScheduleResultDeliveryState group_delivery_state = 19;
+  optional ScheduleResultDeliveryState channel_delivery_state = 20;
+}
+
+enum ScheduleResultDeliveryState {
+  SCHEDULE_RESULT_DELIVERY_STATE_UNSPECIFIED = 0;
+  SCHEDULE_RESULT_DELIVERY_STATE_PENDING = 1;
+  SCHEDULE_RESULT_DELIVERY_STATE_SENT = 2;
+  SCHEDULE_RESULT_DELIVERY_STATE_UNKNOWN = 3;
+  SCHEDULE_RESULT_DELIVERY_STATE_BLOCKED = 4;
+  SCHEDULE_RESULT_DELIVERY_STATE_SKIPPED = 5;
+  SCHEDULE_RESULT_DELIVERY_STATE_FAILED = 6;
+  SCHEDULE_RESULT_DELIVERY_STATE_PARTIAL = 7;
+}
+
+message ScheduleResultDeliveryTarget {
+  // Owner-scoped selection of one destination and one sender incarnation.
+  string key = 1;
+  string destination = 2;
+  string sender = 3;
+}
+
+message ScheduleResultDeliverySelection {
+  string group_key = 1;
+  string channel_key = 2;
 }
 
 enum ScheduleRunPhase {

@@ -3366,6 +3366,20 @@ describe("MessagingManager", () => {
       .find((conversation) => conversation.conversationKind === "group");
     expect(groupConversation).toMatchObject({ providerConversationId: "oc_group", providerThreadId: "omt_topic" });
     if (groupConversation?.sessionId === undefined) throw new Error("Missing Feishu group task.");
+    const [scheduleRoute] = fixture.manager.scheduleResultTargets(groupConversation.sessionId, groupConversation.id);
+    expect(scheduleRoute).toMatchObject({ id: groupConversation.id, senderId: enabled.id, sender: "cli_app" });
+    expect(fixture.manager.scheduleResultTargets("unrelated-task", groupConversation.id)).toEqual([]);
+    const blockedPart = fixture.manager.enqueueScheduleResultPart(scheduleRoute!, groupConversation.sessionId, "unapproved-run", "Must stay private", 0)!;
+    fixture.manager.wakeDeliveries(enabled.id);
+    await vi.waitFor(() => expect(fixture.store.getMessagingDelivery(blockedPart.id).status).toBe("failed"));
+    expect(transport.sentText.some(entry => entry.text === "Must stay private")).toBe(false);
+    const approvedPart = fixture.manager.enqueueScheduleResultPart(scheduleRoute!, groupConversation.sessionId, "approved-run", "Scheduled report", 0)!;
+    fixture.manager.setScheduleResultGuard(delivery => delivery.id === approvedPart.id);
+    fixture.manager.wakeDeliveries(enabled.id);
+    await vi.waitFor(() => expect(fixture.store.getMessagingDelivery(approvedPart.id).status).toBe("sent"));
+    expect(transport.sentText.filter(entry => entry.text === "Scheduled report")).toMatchObject([
+      { address: { providerConversationId: "oc_group", providerThreadId: "omt_topic" } }
+    ]);
     expect(fixture.store.getSession(groupConversation.sessionId).descriptor.permissionMode).toBe("bypassPermissions");
     expect(transport.historyLoads).toEqual([
       expect.objectContaining({ providerConversationId: "oc_group", providerThreadId: "omt_topic" })

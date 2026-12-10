@@ -392,6 +392,7 @@ import {
   ScheduleRecurrenceSchema,
   ScheduleRunCostAttribution,
   ScheduleRunOutcome,
+  scheduleDeliveryState,
   ScheduleRunPhase,
   ScheduleGeneratedSessionDisposition,
   ScheduleScriptCapability,
@@ -5114,14 +5115,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       misfirePolicy: draft.misfirePolicy === "skip" ? ScheduleMisfirePolicy.SKIP : ScheduleMisfirePolicy.RUN_ONCE,
       enabled: draft.enabled
     });
+    const delivery = draft.resultDelivery === undefined ? {} : { resultDelivery: draft.resultDelivery };
     if (scheduleId === undefined) {
-      await this.submit({ case: "createSchedule", value: { schedule } }, true);
+      await this.submit({ case: "createSchedule", value: { schedule, ...delivery } }, true);
       return;
     }
     if (draft.original?.id !== scheduleId || draft.original.revision === undefined) {
       throw new GatewayError("Reopen the schedule to edit its current revision.");
     }
-    await this.submit({ case: "updateSchedule", value: { scheduleId, schedule } }, true, [{
+    await this.submit({ case: "updateSchedule", value: { scheduleId, schedule, ...delivery } }, true, [{
       entity: { kind: EntityKind.SCHEDULE, id: scheduleId }, expectedRevision: { value: draft.original.revision }
     }]);
   }
@@ -8566,6 +8568,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         }
       })
     };
+  }
+
+  async listScheduleDeliveryTargets(targetId: string, boundSessionId: string, scheduleId: string, signal?: AbortSignal) {
+    const client = createClient(SchedulerService, this.requireTransport());
+    const combined = combinedAbortSignal(this.#abort?.signal, signal);
+    return client.listScheduleDeliveryTargets({ targetId, boundSessionId, scheduleId }, combined === undefined ? undefined : { signal: combined });
   }
 
   async listScheduleEventSources(signal?: AbortSignal) {
@@ -18543,8 +18551,11 @@ function mapSchedule(schedule: Schedule): ScheduleView {
 
 function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"][number] {
   const pullRequestUrl = schedulePullRequestUrl(run.pullRequestUrl);
+  const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState), channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
   return {
     id: run.triggerId,
+    ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
+    ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
     runId: run.runId,
     sessionId: run.sessionId,
     state: scheduleRunHistoryState(run),

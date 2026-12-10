@@ -3858,6 +3858,13 @@ export function createConnectServices(application: OrchestratorApplication, proj
       authenticate(context);
       return { sources: dependencies.scheduleCoordinator.pluginEvents.listSources().map(toProtoRoutineSource) };
     },
+    listScheduleDeliveryTargets: (request, context) => {
+      const owner = authenticate(context);
+      if (!dependencies.connections.isLocalDesktopHostConnection(owner)) return { groups: [], channels: [] };
+      if (request.scheduleId) requirePublicSchedule(dependencies.store, request.scheduleId);
+      return dependencies.scheduleCoordinator.resultDelivery?.options(owner.id, request.targetId, request.boundSessionId, request.scheduleId)
+        ?? { groups: [], channels: [] };
+    },
     listSchedules: (request, context) => {
       authenticate(context);
       let records = dependencies.store.listSchedules({
@@ -20981,9 +20988,10 @@ async function dispatchMutation(
         commit: (store) => {
           assertScriptScheduleWorkspace(store, candidate);
           account?.assertCurrent();
-          store.upsertSchedule(account === undefined ? candidate : {
+          const saved = store.upsertSchedule(account === undefined ? candidate : {
             ...candidate, executionSnapshot: { ...asRecord(candidate.executionSnapshot), nativeSubscriptionAccountKey: account.accountKey }
           });
+          configureScheduleResultDelivery(dependencies, connection, saved, payload.value.resultDelivery);
           return { accepted: true, resultCase: "schedule", entityId: id } satisfies OperationOutcome;
         }
       });
@@ -21027,11 +21035,12 @@ async function dispatchMutation(
         commit: (store) => {
           assertScriptScheduleWorkspace(store, candidate);
           account?.assertCurrent();
-          store.upsertSchedule({
+          const saved = store.upsertSchedule({
             ...candidate,
             ...(account === undefined ? {} : { executionSnapshot: { ...asRecord(candidate.executionSnapshot), nativeSubscriptionAccountKey: account.accountKey } }),
             expectedRevision: existing.revision
           });
+          configureScheduleResultDelivery(dependencies, connection, saved, payload.value.resultDelivery);
           return { accepted: true, resultCase: "schedule", entityId: existing.id } satisfies OperationOutcome;
         }
       });
@@ -26797,6 +26806,14 @@ async function deleteSettingOperation(
     }
   });
   return presented(execution);
+}
+
+function configureScheduleResultDelivery(dependencies: ConnectServiceDependencies, connection: ConnectionRecord, schedule: ScheduleRecord,
+  selection: contract.ScheduleResultDeliverySelection | undefined): void {
+  if (selection === undefined) return;
+  const delivery = dependencies.scheduleCoordinator.resultDelivery;
+  if (!delivery) throw new ConnectError("Schedule result delivery is unavailable.", Code.FailedPrecondition);
+  delivery.configure(connection.id, schedule, selection);
 }
 
 function requirePublicSchedule(store: OperationalStore, scheduleId: string): void {

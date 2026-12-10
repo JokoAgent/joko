@@ -5713,8 +5713,24 @@ function fromProtoScheduleExecution(value: ScheduleExecutionSnapshot | undefined
   return withScheduleExtensionSnapshot(base, extension);
 }
 
+function deliveryState(receipt: unknown): contract.ScheduleResultDeliveryState | undefined {
+  const states = contract.ScheduleResultDeliveryState;
+  switch (objectValue(receipt)["state"]) {
+    case "pending": return states.PENDING;
+    case "sent": return states.SENT;
+    case "unknown": return states.UNKNOWN;
+    case "blocked": return states.BLOCKED;
+    case "skipped": return states.SKIPPED;
+    case "failed": return states.FAILED;
+    case "partial": return states.PARTIAL;
+    default: return undefined;
+  }
+}
+
 function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | undefined): ScheduleRunHistory {
   const detail = objectValue(record.detail);
+  const delivery = objectValue(detail["resultDelivery"]);
+  const groupDeliveryState = deliveryState(delivery["group"]), channelDeliveryState = deliveryState(delivery["channel"]);
   const script = objectValue(detail["script"]);
   const error = run?.descriptor.error ?? (isPublicError(record.detail)
     ? record.detail
@@ -5725,6 +5741,8 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
   const preRun = scheduleHistoryPreRunResult(detail["preRunHook"]);
   return message<ScheduleRunHistory>("joko.v1.ScheduleRunHistory", {
     triggerId: record.id.toString(10),
+    ...(groupDeliveryState === undefined ? {} : { groupDeliveryState }),
+    ...(channelDeliveryState === undefined ? {} : { channelDeliveryState }),
     runId: record.runId,
     scheduledFor: toProtoTimestamp(record.firedAt),
     triggeredAt: toProtoTimestamp(record.firedAt),

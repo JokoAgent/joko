@@ -11,6 +11,7 @@ import {
   DiscordTransport,
   FeishuTransport,
   MessagingTransportError,
+  splitFeishuText,
   SlackTransport,
   TelegramTransport,
   WeComTransport,
@@ -63,6 +64,7 @@ import {
   type WeChatRawMessage,
   type WeChatTransportOptions
 } from "@joko/messaging";
+import { scheduleResultDedupePrefix, type ScheduleResultRoute } from "./schedule-result-delivery.js";
 import {
   IMessageTransport, iMessageAddress, iMessageOutboundGuid, parseIMessageConfiguration, splitIMessageText,
   type IMessageBatch, type IMessageConfiguration, type IMessageEcho, type IMessageTransportOptions
@@ -616,6 +618,7 @@ export class MessagingManager {
   #closed = false;
   #closeFlight?: Promise<void>;
   #partnerRuntime: PartnerMessagingRuntime | undefined;
+  #scheduleResultCurrent: ((delivery: MessagingDeliveryRecord) => boolean) | undefined;
   #unsubscribeProgress: (() => void) | undefined;
   readonly #feishuProgress = new Map<string, { readonly connectionId: string; readonly generation: number; readonly controller: AbortController;
     readonly blocks: Map<string, string>; flushed: string; timer?: ReturnType<typeof setTimeout>; inFlight: boolean }>();
@@ -746,6 +749,78 @@ export class MessagingManager {
   }
 
   setPartnerRuntime(runtime: PartnerMessagingRuntime): void { this.#partnerRuntime = runtime; }
+  setScheduleResultGuard(current: (delivery: MessagingDeliveryRecord) => boolean): void { this.#scheduleResultCurrent = current; }
+
+  scheduleResultTargets(sessionId: string, conversationId?: string): ScheduleResultRoute[] {
+    if (!sessionId) return [];
+    const session = this.#store.findSession(sessionId)?.descriptor;
+    if (!session || session.archived || session.deletedAt !== undefined || this.#store.findPendingSessionLifecycleCleanup(sessionId)) return [];
+    const conversations = conversationId === undefined
+      ? this.#store.listMessagingConversations({ sessionId, statuses: ["active"] })
+      : [this.#store.findMessagingConversation(conversationId)];
+    const targets: ScheduleResultRoute[] = [];
+    for (const conversation of conversations) {
+      if (conversation?.status !== "active" || conversation.sessionId !== sessionId || conversation.sessionGeneration !== session.binding.generation
+        || conversation.targetId !== session.targetId || conversation.backendId !== session.backendId) continue;
+      const connection = this.#store.findMessagingConnection(conversation.connectionId);
+      if (!connection?.enabled || connection.generation !== conversation.channelGeneration
+        || (connection.channel !== "feishu" && connection.channel !== "lark") || !connection.credentialReferenceId
+        || !connection.credentialGeneration || !connection.providerAccountId) continue;
+      try {
+        const config = decodeFeishuConnection(connection);
+        if (connection.providerAccountId !== config.appId) continue;
+        if (conversation.conversationKind === "direct") {
+          if (conversation.providerConversationId !== connection.ownerProviderUserId || conversation.providerThreadId !== "") continue;
+        } else {
+          const activation = config.groupActivation[conversation.providerConversationId];
+          if (conversation.conversationKind !== "group" || (activation !== "mention" && activation !== "always")) continue;
+        }
+        const binding = this.#partnerRuntime?.binding(connection.id);
+        let sender = config.appId;
+        let senderScope: string;
+        if (binding?.partnerId || conversation.partnerId) {
+          const partner = this.#partnerRuntime?.scheduleResultSender(conversation);
+          if (!partner) continue;
+          sender = `${partner.name} (${config.appId})`;
+          senderScope = partner.identity;
+        } else {
+          const route = this.#store.resolveMessagingRoute(connection.id);
+          if (route.scopeKey !== conversation.routeScopeKey || route.targetId !== session.targetId || route.backendId !== session.backendId) continue;
+          senderScope = operationBodyHash([binding?.revision ?? 0, route.scopeKey, route.revision]);
+        }
+        const address = addressFor(connection, conversation);
+        targets.push({
+          id: conversation.id, senderId: connection.id, sender,
+          destination: `${channelDisplayName(connection.channel)} · ${address.providerConversationId}${address.providerThreadId ? ` / ${address.providerThreadId}` : ""}`,
+          key: operationBodyHash(["schedule-channel", address, connection.generation, connection.credentialGeneration,
+            config.appId, connection.ownerProviderUserId, senderScope, conversation.id, conversation.revision,
+            sessionId, session.binding.generation, session.binding.opaqueRef])
+        });
+      } catch {
+        // A retired route or Partner has no selectable sender.
+      }
+    }
+    return targets;
+  }
+
+  enqueueScheduleResultPart(route: ScheduleResultRoute, sessionId: string, runId: string, text: string, index: number) {
+    const current = this.scheduleResultTargets(sessionId, route.id).find(item => item.key === route.key && item.senderId === route.senderId);
+    if (!current) throw invalid("The selected Schedule messaging destination changed.");
+    const connection = this.#store.getMessagingConnection(current.senderId);
+    if (connection.channel !== "feishu" && connection.channel !== "lark") throw unavailableChannel();
+    const conversation = this.#store.getMessagingConversation(current.id);
+    const parts = splitFeishuText(boundedOutboundText(safeMessagingProgressText(text).trim(), connection.channel));
+    if (!parts.length) return undefined;
+    const body = parts[index];
+    if (body === undefined) throw invalid("The Schedule result part changed.");
+    const payload = { format: 1, address: addressFor(connection, conversation), text: body };
+    const delivery = this.#store.enqueueMessagingDelivery({
+      connectionId: connection.id, expectedChannelGeneration: connection.generation, conversationId: conversation.id,
+      dedupeKey: `${scheduleResultDedupePrefix}${runId}`, kind: "text", partIndex: index, partCount: parts.length,
+      payloadHash: operationBodyHash(payload), payload
+    });
+    return { id: delivery.id, index, count: parts.length, hash: delivery.payloadHash };
+  }
   wakeDeliveries(connectionId: string): void { this.#assertReady(); this.#scheduleDeliveryDrain(connectionId); }
 
   enqueuePartnerMessage(input: { readonly operationId: string; readonly partnerId: string; readonly connectionId: string; readonly conversationId: string;
@@ -4878,6 +4953,9 @@ export class MessagingManager {
         const context = transport.channel === "wechat" ? this.#weChatSendContext(connection, delivery) : undefined;
         const assertDeliveryCurrent = () => {
           signal.throwIfAborted(); this.#requireWorkerConnection(connection.id, connection.generation); this.#partnerRuntime?.assertOutboundCurrent(delivery);
+          if (delivery.dedupeKey.startsWith(scheduleResultDedupePrefix) && !this.#scheduleResultCurrent?.(delivery)) {
+            throw new MessagingTransportError("cancelled", "Schedule result delivery authority changed.", { effect: "none", retryable: false });
+          }
           if (replyConversation?.sessionId !== undefined) {
             const current = this.#store.getMessagingConversation(delivery.conversationId);
             if (current.sessionId !== replyConversation.sessionId || current.status !== "active"
@@ -5358,6 +5436,8 @@ async function dispatchMessagingDelivery(
       ...(payload.replyToMessageId === undefined ? {} : { replyToMessageId: payload.replyToMessageId }),
       ...(payload.callbackMessageId === undefined ? {} : { callbackMessageId: payload.callbackMessageId }),
       ...(transport.channel === "telegram" && delivery.kind === "text" ? { format: "markdown" as const, assertCurrent } : {}),
+      ...((transport.channel === "feishu" || transport.channel === "lark") && delivery.dedupeKey.startsWith(scheduleResultDedupePrefix)
+        ? { assertCurrent } : {}),
       ...(transport.channel === "wechat" || transport.channel === "imessage" ? { assertCurrent, deliveryId: delivery.id } : {}),
       signal
     });

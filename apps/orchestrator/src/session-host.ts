@@ -4821,6 +4821,7 @@ export class SessionHost {
     readonly operationId: string;
     readonly schedule: ScheduleRecord;
     readonly sessionId: string;
+    readonly admitDelivery?: (sessionId: string) => void;
     readonly scheduledAt: number;
     readonly boundBackendId?: string;
     readonly nextRunAt?: number;
@@ -4942,6 +4943,7 @@ export class SessionHost {
           input.pullRequestUrl === undefined ? validationFailure : { ...validationFailure, pullRequestUrl: input.pullRequestUrl },
           input.scheduledAt
         );
+        if (validationFailure === undefined) input.admitDelivery?.(sessionId);
         this.markScheduledWorktreeAdmitted(store, sessionId, input.schedule.id, runId);
         if (input.quietArchiveSince !== undefined) {
           this.trackQuietScheduleArchive(input.schedule.id, runId, sessionId, input.quietArchiveSince, "agent");
@@ -24238,7 +24240,7 @@ function advanceSchedule(
     lastRunAt: firedAt,
     expectedRevision: schedule.revision,
     now: Date.now()
-  });
+  }, schedule.kind === "one_shot" ? "consume_one_shot" : undefined);
 }
 
 function timedExtensionInteractionTimeout(interaction: InteractionPayload): number | undefined {

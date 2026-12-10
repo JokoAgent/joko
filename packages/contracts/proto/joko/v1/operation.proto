@@ -1125,11 +1125,15 @@ message ScheduleInput {
 
 message CreateScheduleMutation {
   ScheduleInput schedule = 1;
+  // Consent belongs to the authenticated mutation, outside portable ScheduleInput.
+  ScheduleResultDeliverySelection result_delivery = 2;
 }
 
 message UpdateScheduleMutation {
   string schedule_id = 1;
   ScheduleInput schedule = 2;
+  // When present, replaces both selections. An empty key clears that grant.
+  ScheduleResultDeliverySelection result_delivery = 3;
 }
 
 message DeleteScheduleMutation {

@@ -7,7 +7,8 @@ import {
   type PartnerGroupMember, type PartnerGroupMention, type PartnerGroupMessage, type PartnerGroupNoticeCode,
   type PartnerGroupPlan, type PartnerGroupRecord, type PartnerGroupSpeaker, type PartnerGroupSummary
 } from "@joko/core";
-import { PartnerGroupStore, type PartnerProfileRecord } from "@joko/store";
+import { operationBodyHash, PartnerGroupStore, type PartnerProfileRecord } from "@joko/store";
+import type { ScheduleResultRoute } from "./schedule-result-delivery.js";
 import type { PartnerManager } from "./partner-manager.js";
 import { buildMemberTurnPrompt, clampGroupText, resolveGroupMentions, rotateResponders } from "./partner-group-discussion.js";
 import { buildPlanStepBrief, type PlanDecision, type PlanDecisionInput } from "./partner-group-division.js";
@@ -131,6 +132,49 @@ export class PartnerGroupManager {
   }
   #available(member: Member): member is Member & { readonly profile: PartnerProfileRecord } {
     return member.status === "active" && member.profile?.initializationState === "ready";
+  }
+
+  scheduleResultTargets(groupId?: string): ScheduleResultRoute[] {
+    this.#assertStarted();
+    const storage = this.options.storage;
+    const groups = groupId === undefined ? storage.list() : [storage.find(groupId)];
+    const routes: ScheduleResultRoute[] = [];
+    for (const group of groups) {
+      if (group?.lifecycle !== "active") continue;
+      const epoch = storage.configurationChangeSequence(group.id);
+      const roster = storage.memberships(group.id).map(member => [member.partnerId, member.joinedAt]);
+      for (const member of this.#members(group)) {
+        if (!this.#available(member) || member.profile.pauseCleanupPending) continue;
+        routes.push({
+          id: group.id, senderId: member.partnerId, destination: group.name, sender: member.name,
+          key: operationBodyHash(["partner-group", group.id, group.createdAt, group.name, epoch, roster,
+            member.partnerId, member.profile.revision])
+        });
+      }
+    }
+    return routes;
+  }
+
+  scheduleResultReceipt(route: ScheduleResultRoute, runId: string, fingerprint: string): string | undefined {
+    this.#assertStarted();
+    const message = this.options.storage.messageForClient(route.id, `schedule-result:${runId}`, fingerprint);
+    if (message && (message.authorKind !== "partner" || message.authorPartnerId !== route.senderId)) changed();
+    return message?.id;
+  }
+
+  postScheduleResult(route: ScheduleResultRoute, runId: string, fingerprint: string, text: string, assertCurrent: () => void): string {
+    return this.options.storage.transaction(storage => {
+      assertCurrent();
+      const current = this.scheduleResultTargets(route.id).find(item => item.key === route.key && item.senderId === route.senderId);
+      if (!current) return changed();
+      const { message, created } = storage.appendMessage(route.id, {
+        ...emptyMessage(), clientId: `schedule-result:${runId}`, requestFingerprint: fingerprint,
+        authorKind: "partner", authorPartnerId: current.senderId, authorName: current.sender,
+        content: clampGroupText(text, PARTNER_GROUP_REPLY_MAX_CHARS)
+      });
+      if (created) this.#emit(route.id, "messages");
+      return message.id;
+    });
   }
   #visible(group: PartnerGroupRecord, controller: boolean): boolean {
     return !controller || this.#members(group).every(member => member.status !== "archived" && member.status !== "deleting" && member.status !== "missing");

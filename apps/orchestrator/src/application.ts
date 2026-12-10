@@ -365,6 +365,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { ScheduleResultDelivery } from "./schedule-result-delivery.js";
 import { hostScheduleExecutionLimit } from "./scheduler-runtime-state.js";
 import {
   ScheduleHookScriptInstaller,
@@ -3032,7 +3033,13 @@ export async function createOrchestratorApplication(
     locale: () => persistedLocale(store),
     onActivityTransition: runtimeActivity.markBlockingActivity
   });
+  const resultDelivery = new ScheduleResultDelivery(store, () => partnerGroups, messaging, id => {
+    const connection = store.getConnection(id);
+    return connections.isLocalDesktopHostConnection(connection) ? connection : undefined;
+  });
+  messaging.setScheduleResultGuard(delivery => resultDelivery.canSend(delivery));
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
+    resultDelivery,
     maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,

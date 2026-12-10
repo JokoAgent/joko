@@ -27,6 +27,24 @@ const topicAddress: MessagingAddress = {
 };
 
 describe("FeishuApi", () => {
+  it("rechecks consent after topic lookup and treats a missing send receipt as uncertain", async () => {
+    let allowed = true;
+    const list = vi.fn(async () => {
+      allowed = false;
+      return { code: 0, data: { items: [{ message_id: "om_anchor", chat_id: "oc_group", thread_id: "omt_topic" }] } };
+    });
+    const reply = vi.fn(async () => ({ code: 0, data: {} }));
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
+      client: { im: { v1: { message: { list, reply } } } } as unknown as Lark.Client });
+    await expect(api.sendText(topicAddress, "Scheduled result", undefined, undefined, () => {
+      if (!allowed) throw new Error("Grant was revoked");
+    })).rejects.toThrow("Grant was revoked");
+    expect(reply).not.toHaveBeenCalled();
+    await expect(api.sendText(topicAddress, "Scheduled result", undefined, undefined, () => undefined))
+      .rejects.toMatchObject({ options: { effect: "unknown", retryable: false } });
+    expect(reply).toHaveBeenCalledOnce();
+  });
+
   it("keeps cancellation before dispatch separate from in-flight and confirmed delivery", async () => {
     const address: MessagingAddress = { ...topicAddress, providerConversationId: "ou_owner", providerThreadId: null, conversationKind: "direct" };
     const accepted = new AbortController();

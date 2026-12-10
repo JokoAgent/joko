@@ -754,6 +754,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
         workspaces={editorBucket.workspaces}
         worktreeApi={editorWorktreeApi}
         allowHooks={editorBucket.isActive}
+        allowResultDelivery={editorBucket.isActive}
         deviceSelector={editorState.mode === "new" ? {
           devices: onlineBuckets,
           selectedProfileId: editorBucket.profile.id,

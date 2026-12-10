@@ -3029,6 +3029,8 @@ export interface SchedulePreRunResultView {
 }
 
 export interface ScheduleRunHistoryView {
+  readonly groupDeliveryState?: ScheduleDeliveryStateView;
+  readonly channelDeliveryState?: ScheduleDeliveryStateView;
   readonly id: string;
   readonly runId: string;
   readonly sessionId: string;
@@ -3115,7 +3117,10 @@ export interface SchedulerRuntimeView {
   readonly waiting: readonly ScheduleRuntimeWaitingView[];
 }
 
+export type ScheduleDeliveryStateView = import("@joko/contracts").ScheduleDeliveryStatus;
+
 export interface ScheduleDraft {
+  readonly resultDelivery?: { readonly groupKey: string; readonly channelKey: string } | undefined;
   readonly original?: Pick<ScheduleView, "id" | "revision" | "input" | "inputText"> & Partial<Pick<ScheduleView, "timezone" | "expireAt">>;
   readonly taskModelGroupId?: string;
   readonly name: string;
@@ -6895,6 +6900,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getScheduleHookOperation(operationId: string, signal?: AbortSignal): Promise<ScheduleHookOperationView>;
   listScheduleRunHistory(scheduleId: string, pageToken?: string, pageSize?: number): Promise<ScheduleHistoryPageView>;
   listScheduleEventSources(signal?: AbortSignal): Promise<readonly import("@joko/contracts").RoutineSource[]>;
+  listScheduleDeliveryTargets(targetId: string, boundSessionId: string, scheduleId: string,
+    signal?: AbortSignal): Promise<import("@joko/contracts").ListScheduleDeliveryTargetsResponse>;
   getSchedulerRuntime(signal?: AbortSignal): Promise<SchedulerRuntimeView>;
   cancelQueueItem(queueItemId: string): Promise<void>;
   setQueueItemEditLock(queueItemId: string, lockToken: string, locked: boolean): Promise<void>;

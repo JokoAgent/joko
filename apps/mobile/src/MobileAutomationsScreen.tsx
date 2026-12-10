@@ -918,6 +918,10 @@ function RunCard({ run, schedule, colors, client, disabled, onRun, onOpenTask, s
     {run.pullRequestUrl !== undefined && <Info label={mobileMessage(locale, "automation.info.pullRequest")}
       value={run.pullRequestUrl.replace("https://github.com/", "")} colors={colors} />}
     {run.resultText && <Text style={[styles.body, { color: colors.ink }]}>{run.resultText}</Text>}
+    {run.groupDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.group")}
+      value={mobileMessage(locale, `automation.delivery.${run.groupDeliveryState}`)} colors={colors} />}
+    {run.channelDeliveryState && <Info label={mobileMessage(locale, "automation.delivery.channel")}
+      value={mobileMessage(locale, `automation.delivery.${run.channelDeliveryState}`)} colors={colors} />}
     {run.error && <Text accessibilityRole="alert" style={[styles.body, { color: colors.negative }]}>{run.error}</Text>}
     {run.preRun && <View style={[styles.preRun, { borderColor: colors.border }]}>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "automation.preRun.summary", {

@@ -10,6 +10,7 @@ import {
   ScheduleOverlapPolicy,
   ScheduleRunCostAttribution,
   ScheduleRunHistorySchema,
+  ScheduleResultDeliveryState,
   ScheduleRunOutcome,
   ScheduleRunPhase,
   ScheduleExecutionSnapshotSchema,
@@ -82,6 +83,13 @@ function schedule(
 }
 
 describe("mobile Automation projection", () => {
+  it("keeps group and channel delivery receipts distinct and omits unavailable receipts", () => {
+    const receipt = projectMobileAutomationRun(run("delivery", {
+      groupDeliveryState: ScheduleResultDeliveryState.SENT, channelDeliveryState: ScheduleResultDeliveryState.UNKNOWN
+    }));
+    expect(receipt).toMatchObject({ groupDeliveryState: "sent", channelDeliveryState: "unknown" });
+    expect(projectMobileAutomationRun(run("legacy"))).not.toHaveProperty("groupDeliveryState");
+  });
   it("projects, sorts, filters and groups exact dialogue and project Schedules", () => {
     const dialogue = schedule("dialogue", { state: ScheduleState.DISABLED, lastTriggeredAt: timestamp(5_000) });
     const project = schedule("project", {
