@@ -1,21 +1,14 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { isTargetDeleted, type OperationalStore, type StoredTarget } from "@joko/store";
+import type { OperationalStore } from "@joko/store";
 import type { MakerMemoryController } from "./maker-memory.js";
 import { partnerMemoryDescription } from "./partner-memory.js";
-import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
+import { ordinaryMemoryTarget, savedMemoryProjects } from "./memory-projects.js";
 
 const curated = ["user", "feedback", "project", "reference"] as const;
 interface Entry {
   id: string; kind: string; slug: string; title: string; description: string; body: string; revision: bigint;
-}
-
-function ordinaryTarget(target: StoredTarget) {
-  const meta = target.metadata && typeof target.metadata === "object" ? target.metadata as Record<string, unknown> : {};
-  return target.descriptor.trusted && !target.descriptor.remoteWorkspace && !isTargetDeleted(target)
-    && !isPersonalDevelopmentTarget(target) && meta.state !== "archived" && meta.state !== "deleting"
-    && meta.partnerId == null && !(typeof meta.kind === "string" && meta.kind.startsWith("partner_"));
 }
 
 function wire(entry: Entry, includeBody: boolean) {
@@ -28,18 +21,16 @@ export class SavedMemory {
   constructor(private readonly store: OperationalStore, private readonly memory: MakerMemoryController) {}
 
   scopes(): contract.SavedMemoryScope[] {
-    const counts = this.store.curatedMemoryTargetCounts();
-    return [create(contract.SavedMemoryScopeSchema, { count: this.memory.personal.list().length }), ...this.store.listTargets()
-      .filter(target => counts.has(target.descriptor.id) && ordinaryTarget(target))
-      .map(target => create(contract.SavedMemoryScopeSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
-        targetRevision: target.revision, count: counts.get(target.descriptor.id) }))];
+    return [create(contract.SavedMemoryScopeSchema, { count: this.memory.personal.list().length }), ...savedMemoryProjects(this.store)
+      .map(({ target, count }) => create(contract.SavedMemoryScopeSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
+        targetRevision: target.revision, count }))];
   }
 
   #scope(scope?: contract.SavedMemoryScope) {
     if (!scope) throw new ConnectError("Choose a memory scope.", Code.InvalidArgument);
     if (scope.targetId === undefined && scope.targetRevision === 0n) return undefined;
     const target = scope.targetId && this.store.findTarget(scope.targetId);
-    if (!target || !ordinaryTarget(target)) throw new ConnectError("Project memory is unavailable.", Code.NotFound);
+    if (!target || !ordinaryMemoryTarget(target)) throw new ConnectError("Project memory is unavailable.", Code.NotFound);
     if (scope.targetRevision !== target.revision) throw new ConnectError("The project changed. Reload its memory.", Code.Aborted);
     return target.descriptor.id;
   }

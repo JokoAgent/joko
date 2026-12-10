@@ -751,6 +751,8 @@ describe("SessionHost", () => {
       }).value;
       host.requestQueueDrain(second.sessionId);
       await eventually(() => store.getQueueItem(guest.queueItemId).state === "backend_accepted");
+      await expect(second.call("memory_scopes")).rejects.toThrow("Only an owner");
+      await expect(second.call("memory_list", { project: "other-project" })).rejects.toThrow("Only an owner");
       const pendingCard = async () => {
         const opened = () => store.listInteractions({ sessionId: second.sessionId, status: "open" });
         await eventually(() => opened().length === 1);
@@ -788,6 +790,67 @@ describe("SessionHost", () => {
         details: { mcpStructuredContent: { hits: [{ id: personalId, scope: "user" }] } } });
       await expect(second.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: true });
       expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(3);
+
+      const directoryResult = await second.call("memory_scopes");
+      expect(directoryResult).toMatchObject({ isError: false, details: { mcpStructuredContent: { scopes: [
+        { kind: "user", count: 1 }, { kind: "project", count: 1, current: false, project: expect.any(String) }
+      ] } } });
+      const directoryResultPayload = directoryResult.details!["mcpStructuredContent"] as { scopes: { project: string | null }[] };
+      const project = directoryResultPayload.scopes[1]!.project!;
+      const digest = store.putMakerMemoryEntry({ targetId: "target-one", kind: "digest", backendId: adapter.id,
+        slug: "digest-other-task", title: "Language", description: "Private summary", body: "Confidential discussion" });
+      await expect(second.call("memory_list", { project })).resolves.toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { entries: [{ id: projectId, scope: "project" }] } } });
+      await expect(second.call("memory_search", { project, query: "Language" })).resolves.toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { hits: [{ id: projectId }] } } });
+      await expect(second.call("memory_read", { project, entry_id: digest.id })).resolves.toMatchObject({ isError: true });
+      await expect(second.call("memory_delete", { project, entry_id: digest.id })).resolves.toMatchObject({ isError: true });
+      expect(memory.read("target-one", digest.id).body).toBe("Confidential discussion");
+
+      const setDestinationPolicy = (effect: contract.PolicyEffect) => store.setSetting("service", "orchestrator", "settings.policy",
+        create(contract.PolicySettingsSchema, { rules: [{ policyRuleId: "destination-memory", targetId: "target-one", effect,
+          subjectKind: contract.PolicySubjectKind.MCP, toolProviderId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_write",
+          ceiling: contract.PermissionRisk.CRITICAL, enabled: true }] }));
+      const edit = { ...preference, project, mode: "update", body: "This project uses Japanese." };
+      setDestinationPolicy(contract.PolicyEffect.DENY);
+      await expect(second.call("memory_write", edit)).rejects.toThrow("destination");
+      setDestinationPolicy(contract.PolicyEffect.ASK);
+      const confirmDestination = async () => {
+        const opened = () => store.listInteractions({ sessionId: second.sessionId, status: "open" });
+        await eventually(() => opened().length === 1);
+        const card = opened()[0]!;
+        expect(card.payload).toMatchObject({ kind: "permission", toolName: `${MAKER_MEMORY_PROVIDER_ID}/memory_write` });
+        return card;
+      };
+      const approved = second.call("memory_write", edit);
+      const approvedCard = await confirmDestination();
+      host.resolveInteraction(approvedCard.id, approvedCard.generation, allow, randomUUID(), undefined, connection.id);
+      await expect(approved).resolves.toMatchObject({ isError: false });
+      expect(memory.read("target-one", projectId).body).toBe(edit.body);
+      expect(memory.list("target-two")).toHaveLength(0);
+
+      const stale = expect(second.call("memory_write", { ...edit, body: "Stale edit" })).rejects.toThrow("destination");
+      const staleCard = await confirmDestination();
+      store.upsertTarget({ ...store.getTarget("target-one").descriptor, displayName: "Renamed project" });
+      host.resolveInteraction(staleCard.id, staleCard.generation, allow, randomUUID(), undefined, connection.id);
+      await stale;
+      await expect(second.call("memory_read", { project, entry_id: projectId })).rejects.toThrow("no longer available");
+      expect(memory.read("target-one", projectId).body).toBe(edit.body);
+
+      const otherBackend = "memory-disabled-backend";
+      store.upsertBackend({ ...store.getBackend(adapter.id).descriptor, id: otherBackend });
+      store.upsertTarget({ ...store.getTarget("target-one").descriptor, backendId: otherBackend });
+      const relisted = await second.call("memory_scopes");
+      const next = (relisted.details!["mcpStructuredContent"] as typeof directoryResultPayload).scopes[1]!.project;
+      const disabled = second.call("memory_write", { ...edit, project: next, body: "Disabled edit" });
+      const disabledCard = await confirmDestination();
+      await memory.update({ backendId: otherBackend, backendEnabled: false });
+      host.resolveInteraction(disabledCard.id, disabledCard.generation, allow, randomUUID(), undefined, connection.id);
+      await expect(disabled).resolves.toMatchObject({ isError: true });
+      expect(memory.read("target-one", projectId).body).toBe(edit.body);
+      await expect(second.call("memory_scopes")).resolves.toMatchObject({ details: {
+        mcpStructuredContent: { scopes: [{ kind: "user" }] }
+      } });
     } finally {
       await router.dispose();
       memory.dispose();

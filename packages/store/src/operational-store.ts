@@ -20349,7 +20349,7 @@ export class OperationalStore {
   searchMakerMemory(
     targetId: string,
     query: string,
-    options: { readonly kind?: MakerMemoryKind; readonly limit?: number } = {}
+    options: { readonly kind?: MakerMemoryKind; readonly limit?: number; readonly curatedOnly?: boolean } = {}
   ): MakerMemorySearchHit[] {
     this.assertOpen();
     const normalizedTarget = nonBlank(targetId, "Memory Target ID");
@@ -20359,7 +20359,8 @@ export class OperationalStore {
     }
     const tokens = [...new Set(normalizedQuery.match(/[\p{L}\p{N}_-]+/gu) ?? [])];
     const match = tokens.length === 0 ? undefined : tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ");
-    const kindClause = options.kind === undefined ? "" : "AND entry.kind = ?";
+    const kindClause = (options.kind === undefined ? "" : "AND entry.kind = ?")
+      + (options.curatedOnly ? " AND entry.kind <> 'digest'" : "");
     const scope: Array<string | number> = [normalizedTarget];
     if (options.kind !== undefined) scope.push(makerMemoryKind(options.kind));
     const limit = normalizeLimit(options.limit, 10);

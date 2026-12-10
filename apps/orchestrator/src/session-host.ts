@@ -175,6 +175,7 @@ import {
 import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
+import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
@@ -19428,7 +19429,8 @@ export class SessionHost {
     const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
     const computerApproval = computerPromptEachTime;
     const maintenance = memoryTool && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL);
-    const ordinaryMemoryInput = () => memoryTool && !maintenance && args["scope"] !== "project"
+    const projectMemoryRequest = memoryTool && (toolName === "memory_scopes" || args["project"] !== undefined);
+    const ordinaryMemoryInput = () => memoryTool && !maintenance && (args["scope"] !== "project" || projectMemoryRequest)
       && !authority && target.trusted && currentQueue?.disposition === "prompt" && currentQueue.state !== "dispatch_unknown"
       && currentQueue.body.messagingOrigin === undefined && this.isOrdinaryLocalSession(this.#store.getSession(sessionId))
       && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
@@ -19436,6 +19438,17 @@ export class SessionHost {
       && this.#store.getRun(currentQueue.runId).descriptor.source === "user"
       && (guestMemory || this.isOwnerRunInput(currentQueue));
     const personalMemory = ordinaryMemoryInput();
+    if (projectMemoryRequest && (!personalMemory || guestMemory || !ordinaryMemoryTarget(this.#store.getTarget(target.id))
+      || maintenance || toolName === "memory_scopes" && Object.keys(args).length !== 0)) {
+      throw new AuthorizationError("Only an owner input in a trusted local project can manage other project memory.");
+    }
+    const selectedProject = projectMemoryRequest && args["project"] !== undefined
+      ? savedMemoryProjects(this.#store).find(row => row.key === args["project"])?.target : undefined;
+    if (projectMemoryRequest && args["project"] !== undefined && (!selectedProject || args["scope"] !== undefined && args["scope"] !== "project")) {
+      throw new AuthorizationError("The selected project is no longer available. List memory scopes again.");
+    }
+    const destinationAction = selectedProject && projectMemoryPolicy(this.#store, selectedProject.descriptor, serverId, toolName);
+    if (destinationAction === "deny") throw new AuthorizationError("The destination project's memory policy denied this tool.");
     const memoryAccess = maintenance || guestMemory || personalMemory ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
     const memoryMaintenance = maintenance ? memoryAccess : undefined;
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
@@ -19459,6 +19472,12 @@ export class SessionHost {
         throw new AuthorizationError("The original memory input is no longer current.");
       }
       memoryAccess?.assertCurrent();
+      if (selectedProject) {
+        const currentTarget = this.#store.getTarget(selectedProject.descriptor.id);
+        if (currentTarget.revision !== selectedProject.revision || !ordinaryMemoryTarget(currentTarget)) {
+          throw new AuthorizationError("The destination project's memory permission changed.");
+        }
+      }
       if (messageQueue) {
         if (!this.#messagingQueueGuard) throw new StoreError('The originating message channel is unavailable.');
         const source = this.#store.getQueueItem(messageQueue.id), run = this.#store.getRun(messageQueue.runId).descriptor;
@@ -19483,6 +19502,7 @@ export class SessionHost {
       ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
     const admission = { assertCurrent: guard,
       ...(personalMemory ? { personalMemory: true as const } : {}),
+      ...(projectMemoryRequest ? { ownerMemoryProjects: selectedProject ? { selectedTargetId: selectedProject.descriptor.id } : {} } : {}),
       ...(memoryMaintenance === undefined ? {} : { memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId } }),
       ...(currentQueue?.attemptId === undefined ? {} : {
       inputQueueItem: { id: currentQueue.id, runId: currentQueue.runId, attemptId: currentQueue.attemptId }
@@ -19494,14 +19514,14 @@ export class SessionHost {
     if (delegated?.authorizationRevision !== undefined) revision = delegated.authorizationRevision;
     guard();
     if (delegated?.verdict === "block") throw new StoreError(delegated.reason ?? "The delegated task denied this MCP action.");
-    if (!guestMemory && !contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
+    if (!guestMemory && destinationAction !== "ask" && !contactApproval && !computerApproval && messaging?.verdict !== 'ask' && (delegated?.verdict === "allow" && ordered?.action !== "ask" || delegated?.verdict !== "ask" && delegated?.verdict !== "allow" && decision.action === "allow")) return admission;
     const approvalQueue = messageQueue ?? (memoryAccess !== undefined || contactWrite || computerApproval ? currentQueue : undefined);
     const approve = async () => {
       guard();
       const context = this.makeContext(sessionId, target, stored.descriptor.binding.generation, stored.descriptor.binding,
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
-      const answer = await context.requestInteraction({ id: `${guestMemory ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
-        title: guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
+      const answer = await context.requestInteraction({ id: `${guestMemory || selectedProject ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
+        title: selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         summary: memoryMaintenance !== undefined && toolName === MEMORY_REVIEW_TOOL
           ? "Send this workspace's curated memory to the configured auxiliary model for a review. Provider usage may apply."
           : redactSecrets(JSON.stringify(args)).slice(0, 8000),

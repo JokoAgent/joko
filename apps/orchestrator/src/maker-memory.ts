@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
 import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
+import { projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 import { MANAGED_TEXT_USER_LIMIT } from "./personalization-inference.js";
@@ -216,6 +217,12 @@ export class MakerMemoryController {
   }
   targetMemoryEnabled(targetId: string): boolean { return this.#targetPreferences?.enabled(targetId) ?? true; }
 
+  toolMemoryProjects() {
+    return savedMemoryProjects(this.#store).filter(({ target }) => this.enabledForTarget(target.descriptor.id)
+      && this.enabledForBackend(target.descriptor.backendId)
+      && projectMemoryPolicy(this.#store, target.descriptor, MAKER_MEMORY_PROVIDER_ID, "memory_scopes") !== "deny");
+  }
+
   settings(): StoredMemorySettings {
     const stored = this.#store.findSetting<unknown>("service", this.#scopeId, MAKER_MEMORY_SETTING_KEY);
     return stored === undefined ? defaults() : validateStoredSettings(stored.value);
@@ -381,8 +388,8 @@ export class MakerMemoryController {
     return this.#store.findMakerMemoryEntry(targetId, kind, slug) !== undefined;
   }
 
-  search(targetId: string, query: string, kind?: MakerMemoryKind): readonly MakerMemorySearchHit[] {
-    return this.#store.searchMakerMemory(targetId, query, { ...(kind === undefined ? {} : { kind }), limit: 10 });
+  search(targetId: string, query: string, kind?: MakerMemoryKind, curatedOnly = false): readonly MakerMemorySearchHit[] {
+    return this.#store.searchMakerMemory(targetId, query, { ...(kind === undefined ? {} : { kind }), limit: 10, curatedOnly });
   }
 
   write(targetId: string, input: MemoryWriteInput,
@@ -555,18 +562,24 @@ export class MakerMemoryController {
 const memoryScope = { type: "string", enum: ["user", "project"],
   description: "Personal memory across projects on this private service, or memory in the current workspace." };
 
+const projectSelector = stringProperty("Optional project key from memory_scopes. Select it to manage that project's curated entries.");
+
 export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
-  tool("memory_list", "List memory metadata in the available scopes. Workspace digests are never auto-injected.", objectSchema({ scope: memoryScope }), false),
+  tool("memory_scopes", "List personal and saved project memory scopes available to the owner.", objectSchema({}), false),
+  tool("memory_list", "List memory metadata in the available scopes. Workspace digests are never auto-injected.", objectSchema({ scope: memoryScope, project: projectSelector }), false),
   tool("memory_read", "Read one memory entry by opaque ID.", objectSchema({
+    project: projectSelector,
     scope: memoryScope,
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), false),
   tool("memory_search", "Search the available memory scopes, including this workspace's compression digests.", objectSchema({
+    project: projectSelector,
     scope: memoryScope,
     query: stringProperty("Keyword query (1-256 characters)."),
     type: { type: "string", enum: ["user", "feedback", "project", "reference", "digest"] }
   }, ["query"]), false),
   tool("memory_write", "Create, update, or append a memory entry. New user entries default to personal memory when available. Other new entries default to this workspace. Updates follow the existing entry.", objectSchema({
+    project: projectSelector,
     scope: memoryScope,
     type: { type: "string", enum: [...CURATED_KINDS] },
     name: stringProperty("Stable lowercase filename slug without an extension."),
@@ -576,6 +589,7 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     mode: { type: "string", enum: ["create", "update", "append"] }
   }, ["type", "name", "title", "description", "body"]), true),
   tool("memory_delete", "Delete one memory entry by opaque ID.", objectSchema({
+    project: projectSelector,
     scope: memoryScope,
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), true),
@@ -614,19 +628,33 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     context: BridgeToolCallContext
   ): Promise<McpCallResult> {
     signal?.throwIfAborted();
-    const targetId = context.targetId;
+    if (!this.#memory.enabledForTarget(context.targetId)) throw new Error("Memory is disabled for this workspace.");
+    const projects = context.localProductScope && this.#memory.available ? context.ownerMemoryProjects : undefined;
+    const selected = input["project"] !== undefined;
+    if (selected && (!projects?.selectedTargetId || input["scope"] !== undefined && input["scope"] !== "project"
+      || !this.#memory.toolMemoryProjects().some(({ target, key }) =>
+        target.descriptor.id === projects.selectedTargetId && key === input["project"]))) {
+      throw new Error("The selected project memory is unavailable.");
+    }
+    const targetId = projects?.selectedTargetId ?? context.targetId;
     if (!this.#memory.enabledForTarget(targetId)) throw new Error("Memory is disabled for this workspace.");
-    const scope = input["scope"];
+    const scope = selected ? "project" : input["scope"];
     if (scope !== undefined && scope !== "user" && scope !== "project") throw new Error("Unknown memory scope.");
-    if (input["project"] !== undefined) throw new Error("The project scope belongs to the current workspace.");
     const personal = scope !== "project" && context.personalMemory && context.localProductScope && this.#memory.available
       ? this.#memory.personal : undefined;
     if (scope === "user" && !personal) throw new Error("Personal memory is unavailable for this input.");
     switch (name) {
+      case "memory_scopes":
+        if (!projects || selected || Object.keys(input).length) throw new Error("Only an owner task can list project memory scopes.");
+        return privateResult({ scopes: [{ kind: "user", project: null, count: this.#memory.personal.list().length, current: false },
+          ...this.#memory.toolMemoryProjects().map(({ target, count, key }) => ({
+            kind: "project", project: key, name: target.descriptor.displayName, count, current: target.descriptor.id === context.targetId
+          }))] });
       case "memory_list":
         return privateResult({ entries: [
           ...(personal?.list() ?? []).map(entry => publicEntry(entry, false, "user")),
-          ...(scope === "user" ? [] : this.#memory.list(targetId).map(entry => publicEntry(entry)))
+          ...(scope === "user" ? [] : (selected ? CURATED_KINDS.flatMap(kind => this.#memory.list(targetId, kind))
+            : this.#memory.list(targetId)).map(entry => publicEntry(entry)))
         ] });
       case "memory_read":
       case "memory_delete": {
@@ -635,7 +663,9 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         if (personal && entry) return name === "memory_read" ? privateResult({ entry: publicEntry(entry, true, "user") })
           : privateResult({ deleted: personal.delete(id) });
         if (scope === "user") throw new Error("Personal memory entry does not exist.");
-        return name === "memory_read" ? privateResult({ entry: publicEntry(this.#memory.read(targetId, id), true) })
+        const projectEntry = this.#memory.read(targetId, id);
+        if (selected && projectEntry.kind === "digest") throw new Error("Only curated entries are available across projects.");
+        return name === "memory_read" ? privateResult({ entry: publicEntry(projectEntry, true) })
           : privateResult({ deleted: this.#memory.delete(targetId, id) });
       }
       case "memory_search": {
@@ -650,7 +680,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
           return [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
             scope: "user", snippet: field.slice(start, start + 160) }];
         });
-        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind))].slice(0, 10) });
+        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind, selected))].slice(0, 10) });
       }
       case "memory_write": {
         const fields = memoryWriteFields(input);

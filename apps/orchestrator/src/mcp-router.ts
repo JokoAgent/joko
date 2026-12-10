@@ -282,6 +282,7 @@ export interface BridgeToolPolicyDeclaration {
 export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
   readonly personalMemory?: true;
+  readonly ownerMemoryProjects?: { readonly selectedTargetId?: string };
   readonly inputQueueItem?: { readonly id: string; readonly runId: string; readonly attemptId: string };
   readonly memoryMaintenance?: {
     readonly sourceOperationId: string;
@@ -305,6 +306,7 @@ export interface BridgeToolCallContext {
   readonly inputQueueItem?: NativeBridgeToolAdmission["inputQueueItem"];
   readonly localProductScope?: true;
   readonly personalMemory?: true;
+  readonly ownerMemoryProjects?: NativeBridgeToolAdmission["ownerMemoryProjects"];
   readonly memoryMaintenance?: NativeBridgeToolAdmission["memoryMaintenance"];
   readonly authorizeDocumentPath?: DocumentPathAuthorizer;
   readonly sessionId: string;
@@ -1555,6 +1557,8 @@ export class McpRouter {
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.ownerMemoryProjects
+                ? { ownerMemoryProjects: admission.ownerMemoryProjects } : {}),
               ...(grant.productScope !== undefined && admission?.memoryMaintenance !== undefined
                 ? { memoryMaintenance: admission.memoryMaintenance } : {}),
               ...(authorizeDocumentPath === undefined ? {} : { authorizeDocumentPath: async request => {
