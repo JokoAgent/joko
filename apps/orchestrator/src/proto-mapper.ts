@@ -387,6 +387,7 @@ export interface SessionMappingContext {
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
+  readonly composerDraftSync?: boolean;
   readonly provisionalDraftId?: string;
   readonly localWorkspace?: { readonly workspaceId: string; readonly path: string };
   readonly taskActivity?: import("./session-task-activity.js").SessionTaskActivityProjection;
@@ -743,6 +744,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
     archived: session.archived,
     hidden: session.hidden === true,
     inboxSnoozeAllowed: context.inboxSnoozeAllowed,
+    composerDraftSync: context.composerDraftSync,
     snooze: session.snooze === undefined || context.inboxSnoozeAllowed !== true ? undefined
       : message<contract.SessionSnooze>("joko.v1.SessionSnooze", {
         setAt: toProtoTimestamp(session.snooze.setAt),

@@ -47,6 +47,28 @@ afterEach(() => {
 });
 
 describe("OperationalStore", () => {
+  it("keeps the cleared draft revision across reopening the original database", () => {
+    const f = createFixture(), id = "session-1";
+    expect(f.store.writeComposerDraft(id, 0n, "web", Uint8Array.of(1))?.revision).toBe(1n);
+    expect(f.store.writeComposerDraft(id, 1n, "phone")?.revision).toBe(2n);
+    const path = f.store.filePath;
+    f.store.close();
+    f.replaceStore(new OperationalStore(path));
+    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "phone", digest: "", body: undefined });
+    expect(f.store.writeComposerDraft(id, 1n, "web", Uint8Array.of(2))).toBeUndefined();
+  });
+
+  it("expires an old composer draft and rejects an offline write based on its old revision", () => {
+    const f = createFixture(), id = "session-1", file = f.store.filePath;
+    f.store.close();
+    let now = 1234;
+    f.replaceStore(new OperationalStore(file, { now: () => now }));
+    f.store.writeComposerDraft(id, 0n, "web", Uint8Array.of(42));
+    now += 30 * 24 * 60 * 60 * 1000;
+    expect(f.store.writeComposerDraft(id, 1n, "phone", Uint8Array.of(43))).toBeUndefined();
+    expect(f.store.readComposerDraft(id, true)).toEqual({ revision: 2n, writerDeviceId: "", digest: "", body: undefined });
+  });
+
   it("uses exact SQLite result codes for corruption", () => {
     const sqliteError = (errcode: number) => Object.assign(new Error("SQLite error"), { code: "ERR_SQLITE_ERROR", errcode });
     expect([11, 267, 523, 779, 26].every(code => isOperationalSqliteCorruption(sqliteError(code)))).toBe(true);

@@ -15602,6 +15602,13 @@ export class MobileClient {
     return current();
   }
 
+  openPairedDraft(id: string, key: string, signal: AbortSignal) {
+    const credential = this.#credential, task = this.#selectedSession(), owner = this.#abort;
+    if (!credential || !owner || !this.#foreground || this.#joinedTask || this.#state.status !== "connected"
+      || this.taskHeaderSourceKey() !== key || task?.sessionId !== id || !task.composerDraftSync || !task.nativeBinding) return;
+    return this.network.pairedDraft?.(credential, id, task.nativeBinding.runtimeGeneration, AbortSignal.any([signal, owner.signal]));
+  }
+
   taskHeaderSourceKey(): string | undefined {
     if (this.#joinedTask) return this.#taskAuthorityKey();
     if (!this.#taskAuthorityKey()) return undefined;

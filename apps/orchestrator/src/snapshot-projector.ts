@@ -109,6 +109,7 @@ export interface SnapshotProjectorOptions {
   readonly resolveHistoryForkSourceAllowed?: (session: StoredSession) => boolean;
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
+  readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveSessionModelOptions?: (session: StoredSession) => SessionMappingContext["modelOptions"];
   readonly canRetryFailedQueueInput?: (item: QueueItemRecord) => boolean;
   /** Server identity placed in every snapshot. A factory can refresh server_time per request. */
@@ -143,6 +144,7 @@ export interface SessionProjectionContextOptions {
   readonly historyForkSourceAllowed?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
+  readonly composerDraftSync?: boolean;
   readonly activeRun?: StoredRun;
   readonly runtimeAttached?: boolean;
   readonly resolveContextDefaults?: SnapshotProjectorOptions["resolveSessionContextDefaults"];
@@ -196,6 +198,7 @@ export function sessionProjectionContext(
     historyForkSourceAllowed: options.historyForkSourceAllowed,
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
+    composerDraftSync: options.composerDraftSync,
     ...(session.descriptor.deletedAt !== undefined ? {} : { provisionalDraftId: readProvisionalSession(store, session.descriptor.id)?.draftId }),
     ...(localWorkspace === undefined ? {} : { localWorkspace: { workspaceId: localWorkspace.workspaceId, path: localWorkspace.path } }),
     ...(options.activeRun === undefined ? {} : { activeRun: options.activeRun }),
@@ -676,6 +679,7 @@ export class SnapshotProjector {
         sideChatSourceAllowed: this.options.resolveSideChatSourceAllowed?.(session.descriptor.id),
         historyForkSourceAllowed: this.options.resolveHistoryForkSourceAllowed?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
+        composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),
         ...(activeRun === undefined ? {} : { activeRun }),
         runtimeAttached: activeRun !== undefined,

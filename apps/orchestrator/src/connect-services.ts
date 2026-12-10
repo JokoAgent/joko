@@ -169,6 +169,7 @@ import {
   type ArtifactCleanupJob
 } from "./artifact-maintenance.js";
 import { NATIVE_PI_SETTINGS_DEFAULTS, type OrchestratorApplication, type SessionContextDefaultsResolver } from "./application.js";
+import { composerDraftService } from "./composer-draft-service.js";
 import { projectBackgroundTaskHistory } from "./background-task-history.js";
 import { withObservedNativeUserPresentation } from "./native-history.js";
 import {
@@ -1307,6 +1308,8 @@ export function registerConnectServices(router: ConnectRouter, application: Orch
     { readMaxBytes: 128 * 1024, writeMaxBytes: 8 * 1024 * 1024 });
   router.service(contract.ServerAccessService, withConnectErrors(createServerAccessConnectService(application)), { readMaxBytes: 65536 });
   const services = createConnectServices(application, projectionShutdownSignal);
+  router.service(contract.ComposerDraftService, withConnectErrors(composerDraftService(application)),
+    { readMaxBytes: contract.pairedDraftWireBytes + 8192, writeMaxBytes: contract.pairedDraftWireBytes + 8192 });
   if (application.hostedAgents) router.service(contract.HostedAgentService, createHostedAgentConnectService(application.hostedAgents.connectOptions()),
     { readMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES, writeMaxBytes: HOSTED_AGENT_WIRE_ENVELOPE_BYTES });
   if (application.inputHandoff && application.nativeInputHandoff && application.devicePeers) router.service(contract.InputHandoffService,
@@ -2126,6 +2129,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
         resolveHistoryForkSourceAllowed: session => dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
+        resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
         resolveSessionRuntimeModel: ({ sessionId }) =>
           dependencies.sessionHost.getSessionRuntimeControl(sessionId).effective
@@ -8947,6 +8951,7 @@ function eventContext(
         sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
         historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
+        composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
         ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
         runtimeAttached: sessionActiveRun !== undefined,
@@ -9121,6 +9126,7 @@ export function mapSession(
     sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
     historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
+    composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
     ...(sessionActiveRun === undefined ? {} : { activeRun: sessionActiveRun }),
     runtimeAttached: sessionActiveRun !== undefined,

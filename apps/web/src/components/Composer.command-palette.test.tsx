@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import type { JSONContent } from "@tiptap/core";
 import { create } from "@bufbuild/protobuf";
-import { PersonalDevelopmentDoctorRunSchema, PersonalDevelopmentStateSchema } from "@joko/contracts";
+import { ComposerDraftStateSchema, pairedDraftBytes, PairedComposerDraftSchema, PersonalDevelopmentDoctorRunSchema, PersonalDevelopmentStateSchema } from "@joko/contracts";
+import { sha256HexSync } from "../web-crypto.js";
 import { act, createRef, forwardRef, useImperativeHandle, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -1281,6 +1282,23 @@ async function mount(
     shell: () => host.querySelector<HTMLButtonElement>('button[aria-label="composer.shellEnter"]')!
   };
 }
+
+it("loads an unsent paired draft into the mounted editor without submitting it", async () => {
+  vi.useFakeTimers();
+  const view = await mountRewindDraft(draft(""));
+  const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "edited on the phone" } }] });
+  const head = { revision: 1n, digest: sha256HexSync(pairedDraftBytes(baseSession.id, body)), writerDeviceId: "phone" };
+  const read = vi.fn(async (include: boolean) => create(ComposerDraftStateSchema, { ...head, ...(include && { draft: body }) }));
+  const write = vi.fn();
+  const openPairedDraft = vi.fn(async () => ({ read, write, checkpoint: vi.fn(async () => undefined) }));
+  await view.render({ ...baseSession, composerDraftSync: true }, { ...view.api, openPairedDraft });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(read).toHaveBeenCalledWith(true);
+  expect(view.editor().value).toBe("edited on the phone");
+  expect(view.drafts.get(baseSession.id)?.text).toBe("edited on the phone");
+  expect(write).not.toHaveBeenCalled();
+  expect(view.api.send).not.toHaveBeenCalled();
+});
 
 async function mountRewindDraft(initialDraft: ComposerDraft) {
   const view = await mount(initialDraft);

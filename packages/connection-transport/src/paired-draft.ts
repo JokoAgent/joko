@@ -1,0 +1,142 @@
+import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
+import { ComposerDraftService, LocalOnlyDraft, pairedDraftBytes, type ComposerDraftState, type PairedComposerDraft } from "@joko/contracts";
+
+export interface DraftCheckpoint {
+  revision: string;
+  digest: string;
+  pending?: string;
+}
+export interface PairedDraftPort {
+  read(includeDraft: boolean): Promise<ComposerDraftState>;
+  write(expectedRevision: bigint, draft?: PairedComposerDraft): Promise<ComposerDraftState>;
+}
+export interface PairedDraftBinding extends PairedDraftPort {
+  checkpoint(next?: DraftCheckpoint): Promise<DraftCheckpoint | undefined>;
+}
+
+/** An acknowledgement can arrive after the next edit began at that same revision. */
+export function shouldRecordDraftCheckpoint(prior: DraftCheckpoint | undefined, next: DraftCheckpoint): boolean {
+  if (!prior) return true;
+  const previous = BigInt(prior.revision), incoming = BigInt(next.revision);
+  return incoming > previous || (incoming === previous && prior.pending === undefined && next.pending !== undefined);
+}
+
+export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort {
+  const client = createClient(ComposerDraftService, transport), scope = { sessionId, generation };
+  function checked(state?: ComposerDraftState) {
+    signal.throwIfAborted();
+    if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
+    return state;
+  }
+  return {
+    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft }, { signal })).state),
+    write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...scope, expectedRevision,
+      change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal })).state)
+  };
+}
+
+export function pairedDraftDirection(base: DraftCheckpoint | undefined, head: Pick<ComposerDraftState, "revision" | "digest">, local: string) {
+  if (local === head.digest) {
+    // Reassert the reverted edit with a CAS. An older in-flight write cannot
+    // then supersede it even if its original request has not reached the host.
+    return base?.pending !== undefined && base.pending !== local && BigInt(base.revision) === head.revision ? "push" : "equal";
+  }
+  if (!base) return local === "" ? "pull" : head.revision === 0n ? "push" : "conflict";
+  if (head.revision === BigInt(base.revision) && head.digest === base.digest) return "push";
+  // A prior CAS was committed but its receipt did not reach this editor.
+  if (base.pending === head.digest && head.revision === BigInt(base.revision) + 1n) return "push";
+  return local === base.digest ? "pull" : "conflict";
+}
+
+export type DraftNotice = { kind: "local" | "waiting" }
+  | { kind: "conflict"; revision: string; resolve: (choice: "push" | "pull") => void };
+
+export function draftLabels(locale: string) {
+  return locale === "zh-CN"
+    ? { local: "此设备无法完整同步这份草稿", waiting: "草稿等待同步", conflict: "两个设备都修改了草稿", push: "保留本机版本", pull: "采用配对设备版本" }
+    : { local: "This device cannot sync the entire draft", waiting: "Draft sync pending", conflict: "Both devices edited this draft",
+      push: "Keep this version", pull: "Use paired version" };
+}
+
+/** One lifetime per hydrated editor value. The existing local store is the offline outbox. */
+export function followPairedDraft(options: {
+  sessionId: string;
+  open(signal: AbortSignal): Promise<PairedDraftBinding | undefined>;
+  current(): boolean;
+  encode(signal: AbortSignal): Promise<PairedComposerDraft | undefined>;
+  install(draft: PairedComposerDraft | undefined, signal: AbortSignal): Promise<boolean>;
+  digest(bytes: Uint8Array): string;
+  notify(notice?: DraftNotice): void;
+}): () => void {
+  const lifetime = new AbortController(), { signal } = lifetime;
+  const current = () => !signal.aborted && options.current();
+  let timer: ReturnType<typeof setTimeout>, busy = false, stopped = false;
+  let binding: PairedDraftBinding | undefined;
+  let local: { draft?: PairedComposerDraft; digest: string } | undefined;
+  let choice: { revision: bigint; direction: "push" | "pull" } | undefined;
+  const digest = (body?: PairedComposerDraft) => body ? options.digest(pairedDraftBytes(options.sessionId, body)) : "";
+  const schedule = (ms: number) => { clearTimeout(timer); timer = setTimeout(() => { void tick(); }, ms); };
+  async function tick() {
+    if (busy || stopped || signal.aborted) return;
+    if (!current()) { schedule(1000); return; }
+    busy = true;
+    try {
+      binding ??= await options.open(signal);
+      if (!binding) { stopped = true; return; }
+      if (!current()) return;
+      const head = await binding.read(false);
+      if (!current()) return;
+      if (!local) {
+        const draft = await options.encode(signal);
+        local = { draft, digest: digest(draft) };
+      }
+      const base = await binding.checkpoint();
+      if (!current()) return;
+      const receipt = { revision: head.revision.toString(), digest: head.digest };
+      let direction = pairedDraftDirection(base, head, local.digest);
+      const selected = choice;
+      choice = undefined;
+      if (direction === "conflict" && selected?.revision === head.revision) direction = selected.direction;
+      if (direction === "conflict") {
+        options.notify({ kind: "conflict", revision: receipt.revision, resolve(direction) {
+          if (!current()) return;
+          choice = { direction, revision: head.revision };
+          if (!busy) schedule(0);
+        } });
+        return;
+      }
+      if (direction === "push") {
+        await binding.checkpoint({ ...receipt, pending: local.digest });
+        if (!current()) return;
+        const ack = await binding.write(head.revision, local.draft);
+        if (ack.revision !== head.revision + 1n || ack.digest !== local.digest) throw new Error("Draft acknowledgement changed.");
+        await binding.checkpoint({ revision: ack.revision.toString(), digest: ack.digest });
+      } else if (direction === "pull") {
+        const full = await binding.read(true);
+        if (!current() || full.revision !== head.revision || full.digest !== head.digest) return;
+        if (digest(full.draft) !== full.digest) throw new Error("Incomplete draft.");
+        if (!await options.install(full.draft, signal)) return;
+        await binding.checkpoint(receipt);
+        stopped = true;
+      } else if (base?.revision !== receipt.revision || base.digest !== receipt.digest || base.pending !== undefined) {
+        await binding.checkpoint(receipt);
+      }
+      if (current()) options.notify();
+    } catch (error) {
+      if (!current()) return;
+      const code = ConnectError.from(error).code;
+      if (code === Code.Unimplemented || code === Code.PermissionDenied || code === Code.Unauthenticated) {
+        stopped = true;
+        options.notify();
+      } else if (error instanceof LocalOnlyDraft) {
+        stopped = true;
+        options.notify({ kind: "local" });
+      } else options.notify({ kind: "waiting" });
+    } finally {
+      busy = false;
+      if (!signal.aborted && !stopped) schedule(choice ? 0 : 3000);
+    }
+  }
+  schedule(550);
+  return () => { lifetime.abort(); clearTimeout(timer); };
+}

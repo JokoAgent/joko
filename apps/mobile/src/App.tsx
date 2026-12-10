@@ -88,6 +88,10 @@ import {
   mobileLoadingIllustration,
 } from "./connection-artwork";
 import { MOBILE_FILE_SHARE_MAXIMUM_BYTES, mobileNetwork } from "./network";
+import { draftLabels, followPairedDraft, type DraftNotice } from "@joko/connection-transport";
+import { sha256 as pairedSha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex as pairedHex } from "@noble/hashes/utils.js";
+import { decodeMobileDraft, encodeMobileDraft } from "./paired-composer-draft";
 import { mobileDeviceNameSource } from "./mobile-device-name";
 import { mobileDiscovery } from "./native-lan-discovery";
 import {
@@ -6346,6 +6350,54 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       if (taskMountedRef.current && attachmentGenerationRef.current === generation) setAttachmentBusy(false);
     }
   };
+  const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
+  const pairedLabels = draftLabels(locale);
+  const pairedReady = session?.composerDraftSync === true && state.taskSource?.kind !== "joined" && ordinaryReadingTask
+    && composerOwnerReady && state.status === "connected" && !state.busy && !queueEdit && !voice.busy && !attachmentBusy
+    && !composerComposing && !imageEditorLease && !photoLibraryLease && !state.window;
+  useLayoutEffect(() => {
+    setPairedNotice(undefined);
+    const identity = draftIdentity, key = headerSourceKey, authority = attachmentControls?.surfaceOwnerKey;
+    if (!pairedReady || !identity || !key) return;
+    const current = () => taskMountedRef.current && AppState.currentState === "active" && client.taskHeaderSourceKey() === key
+      && client.state.status === "connected" && !client.state.busy && !queueEditRef.current && !composerComposingRef.current
+      && !attachmentNativeActivityRef.current && composerDraftRef.current === draft
+      && attachmentOwnerRef.current === authority && !imageEditorLeaseRef.current && !photoLibraryLeaseRef.current;
+    const local = async () => {
+      await mobileComposerDrafts.flush(identity);
+      const snapshot = await mobileComposerDrafts.readSnapshot(identity);
+      if (!current() || !mobileComposerDraftsEqual(snapshot.draft ?? emptyMobileComposerDraft(), draft)) throw new Error("The local editor changed.");
+      return snapshot;
+    };
+    return followPairedDraft({
+      sessionId: identity.sessionId, current, notify: setPairedNotice, digest: bytes => pairedHex(pairedSha256(bytes)),
+      open: async signal => {
+        const port = client.openPairedDraft(identity.sessionId, key, signal);
+        return port && { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) => mobileComposerDrafts.pairedDraftCheckpoint(identity, next) };
+      },
+      encode: async signal => { await local(); return encodeMobileDraft(draft, identity.profileId, mobileAttachmentFiles, signal); },
+      install: async (body, signal) => {
+        const snap = await local();
+        const staged = await decodeMobileDraft(body, identity.profileId, mobileAttachmentFiles, client.taskAttachmentControls(true)?.policy, randomUUID, signal);
+        let adopted = false;
+        try {
+          adopted = !signal.aborted && current() && mobileComposerDrafts.saveIfRevision(identity, staged.draft, snap.revision);
+          if (!adopted) return false;
+        } finally { if (!adopted) await staged.discard(); }
+        composerDraftRef.current = staged.draft;
+        setDraft(staged.draft);
+        composerSelectionRef.current = { start: staged.draft.text.length, end: staged.draft.text.length };
+        setComposerSelection(composerSelectionRef.current);
+        await mobileComposerDrafts.flush(identity);
+        const retained = mobileComposerDrafts.readSync(identity);
+        for (const prior of draft.attachments) if (!retained?.attachments.some(item => item.attachmentId === prior.attachmentId)) {
+          await mobileAttachmentFiles.remove(identity.profileId, prior);
+        }
+        return true;
+      }
+    });
+  }, [pairedReady, draftIdentityKey, headerSourceKey, attachmentControls?.surfaceOwnerKey, draft, client]);
+
   const openImageEditor = async (attachmentId: string): Promise<void> => {
     const identity = draftIdentityRef.current;
     const attachment = composerDraftRef.current.attachments.find((candidate) => candidate.attachmentId === attachmentId);
@@ -8325,6 +8377,13 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         colors={colors} onClose={dismissRuntimeCommandPalette}
         onRefresh={loadRuntimeCommandCatalog} onRetry={loadRuntimeCommandCatalog}
         onSelect={(candidate) => { void commitRuntimeCommand(candidate); }} />
+      {pairedReady && pairedNotice && <View style={styles.queueCard}>
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{pairedLabels[pairedNotice.kind]}</Text>
+        {pairedNotice.kind === "conflict" && <View style={styles.queueActions}>
+          <Action compact colors={colors} label={pairedLabels.push} onPress={() => pairedNotice.resolve("push")} />
+          <Action compact colors={colors} label={pairedLabels.pull} onPress={() => pairedNotice.resolve("pull")} />
+        </View>}
+      </View>}
       {draft.todoQuote && !queueEdit && <View style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: colors.border }]}>
         <Text style={{ color: colors.ink }}>{draft.todoQuote.title}</Text><Action label={mobileMessage(locale, 'common.close')} colors={colors} compact disabled={!composerOwnerReady || state.busy || voice.busy}
           onPress={() => { const { todoQuote: _todo, ...next } = composerDraftRef.current; if (draftIdentityRef.current) saveNormalDraft(next, draftIdentityRef.current); }} />

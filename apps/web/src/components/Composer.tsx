@@ -30,6 +30,10 @@ import { usePartnerConversation } from "./PartnerConversation.js";
 import type { ArtifactReferenceCatalogItemView, AttachmentDraft, BackendView, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ComposerMessageMentionDraft, ComposerSelectionQuoteDraft, DeliveryMode, ExtraDirectoryView, QueueControlView, QueueItemView, RuntimeCommandView, SessionResourceView, SessionView, UsageTokensView, WorkspaceView } from "../model.js";
 import { browserCommentPreviewTag, removeBrowserCommentAndRepairChains } from "../browser-comment-draft.js";
 import { mergeRejectedComposerDraft } from "../composer-draft-recovery.js";
+import { checkPairedDraftRoundTrip } from "@joko/contracts";
+import { draftLabels, followPairedDraft, type DraftNotice } from "@joko/connection-transport";
+import { decodeWebDraft, encodeWebDraft } from "../paired-composer-draft.js";
+import { sha256HexSync as draftDigest } from "../web-crypto.js";
 import { appendQuoteToComposerDocument, appendTextToComposerDocument, composerDirectoryReferencesAllowed, composerDocumentEndsWithWhitespace, composerDocumentIsEmpty, composerDocumentKeepingQuotes, composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, normalizeComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { advertisedQueueDeliveryModes } from "./backend-control-capabilities.js";
 import { upsertComposerMention } from "../message-reference.js";
@@ -622,6 +626,58 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     setResourceCommandPending(false);
   }, [sendOwner]);
   const voiceSendFlight = useRef<object | undefined>(undefined);
+  const pairedInput = useMemo<ComposerDraft>(() => ({
+    text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds,
+    deliveryMode: draftDeliveryMode ?? deliveryMode, builtinSkillIntent: builtinSkillIntentForText(text, builtinSkillIntentRef.current)
+  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, extraDirectoryIds, deliveryMode, draftDeliveryMode]);
+  const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
+  const pairedLabels = draftLabels(controller.state.effectiveLocale);
+  const pairedReady = session.composerDraftSync === true && !guest && !partnerPresentation && !composerLocked
+    && !effectiveBashMode && controller.state.connectionState === "connected" && !rewindDraftContinuation;
+  useLayoutEffect(() => {
+    setPairedNotice(undefined);
+    const open = controller.openPairedDraft;
+    if (!pairedReady || !open || hydratedDraftOwnerRef.current !== voiceDictionaryOwnerKey) return;
+    const token = operationGuard.capture(session.id), epoch = sendEpochRef.current;
+    const current = () => composerMountedRef.current && sendEpochRef.current === epoch && epoch !== undefined
+      && hydratedDraftOwnerRef.current === voiceDictionaryOwnerKey && operationGuardRef.current === operationGuard
+      && operationGuard.ownsActivation(token) && operationGuard.draftUnchanged(token) && !operationGuard.activeSubmission(session.id)
+      && !composerIsComposingRef.current && editorDocumentRef.current === pairedInput.editorDocument && attachmentsRef.current === pairedInput.attachments;
+    const local = async () => {
+      flushPendingDraftSave(voiceDictionaryOwnerKey);
+      await draftSaveChainRef.current;
+      const snap = await controller.readDraftSnapshot(session.id);
+      if (!current() || (snap.draft ? !sameObjectiveInvocationDraft(snap.draft, pairedInput) : !composerDraftIsEmpty(pairedInput))) {
+        throw new Error("The local editor changed.");
+      }
+      return snap;
+    };
+    return followPairedDraft({ sessionId: session.id, open: signal => open(session.id, session.generation, signal),
+      current, digest: draftDigest, notify: setPairedNotice,
+      encode: async signal => { await local(); return encodeWebDraft(pairedInput, signal); },
+      install: async (body, signal) => {
+        const snap = await local(), next = decodeWebDraft(body, pairedInput.deliveryMode, attachmentPolicy);
+        checkPairedDraftRoundTrip(body, await encodeWebDraft(next, signal));
+        signal.throwIfAborted();
+        if (!current()) return false;
+        const rev = await controller.saveDraftIfRevision(session.id, next, snap.revision);
+        if (rev === undefined || signal.aborted || !current() || !operationGuard.consumeUnchangedDraft(token)) return false;
+        pendingDraftSaveRef.current = undefined;
+        hydratedDraftRevisionRef.current = rev;
+        editorRevisionRef.current++;
+        resetHistoryNavigation();
+        closePalette();
+        const document = next.editorDocument!, files = next.attachments.map(withAttachmentPreview);
+        revokeAttachments(attachmentsRef.current);
+        attachmentsRef.current = files; editorDocumentRef.current = document; textRef.current = next.text;
+        setAttachments(files); setEditorDocument(document); setText(next.text);
+        onDraftMutation?.();
+        return true;
+      }
+    });
+  }, [pairedReady, pairedInput, attachmentPolicy, controller.openPairedDraft, controller.readDraftSnapshot,
+    controller.saveDraftIfRevision, voiceRoot, operationGuard, voiceDictionaryOwnerKey, session.id, session.generation, controller.state.connectionGeneration]);
+
   const sendDraftRef = useRef<(mode?: DeliveryMode, completedDocument?: JSONContent) => void>(() => undefined);
   const canFinishVoiceSend = !readOnly && controller.state.connectionState === "connected" && submissionKind === undefined && !effectiveBashMode && !modelRouteUnavailable && supportedModes.includes(deliveryMode)
     && attachmentsAllowed([...attachments, ...browserComments.map(item => item.screenshot)], attachmentPolicy)
@@ -3056,6 +3112,13 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controllerRef.current, target, t("session.unnamed"))}
           />
         </PromptRecommendationEditorFrame>
+        {pairedReady && pairedNotice && <div role="status">
+          {pairedLabels[pairedNotice.kind]}
+          {pairedNotice.kind === "conflict" && <>
+            <button type="button" onClick={() => pairedNotice.resolve("push")}>{pairedLabels.push}</button>
+            <button type="button" onClick={() => pairedNotice.resolve("pull")}>{pairedLabels.pull}</button>
+          </>}
+        </div>}
         {voice.draftError !== undefined && <p className="composer__error" role="alert">{voice.draftError}</p>}
         {voiceUpdate?.state === "done" && voice.speakerNotice && <small role="status">{voice.speakerNotice}</small>}
         {!readOnly && <ModelSourceNotice key={JSON.stringify([voiceDictionaryOwnerKey, sendRouteKey])} controller={controller} backend={backend} selection={session.model} model={session.model} t={t} />}

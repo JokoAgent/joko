@@ -426,6 +426,7 @@ message Session {
   SessionPairedWorkerOrigin paired_worker_origin = 37;
   // The project host can prepare a visible history fork without calling the source Backend.
   optional bool history_fork_source_allowed = 38;
+  optional bool composer_draft_sync = 39;
 }
 
 message PairedWorkerSourceLabels {

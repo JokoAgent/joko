@@ -38,7 +38,7 @@ CREATE TABLE schema_version (
       ) STRICT;
 `;
 
-export const BASELINE_SCHEMA = `
+const schemaBeforeComposerDrafts = `
 CREATE TABLE artifacts (
         id TEXT PRIMARY KEY,
         sha256 TEXT NOT NULL,
@@ -3135,11 +3135,27 @@ INSERT INTO message_embedding_state(singleton, enabled, cutoff_cursor, model_id,
 `;
 
 /** Exact first-release database identity, including DDL and durable JSON shapes. */
-export const SCHEMA_BASELINE_ID = createHash("sha256")
-  .update(
-    `schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${BASELINE_SCHEMA}`
-  )
-  .digest("hex");
+const composerDraftSchema = `
+CREATE TABLE composer_drafts (
+  session_id TEXT PRIMARY KEY REFERENCES product_sessions(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+  updated_at INTEGER NOT NULL,
+  writer_device_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  body BLOB,
+  CHECK ((body IS NULL AND digest = '') OR (body IS NOT NULL AND length(digest) = 64 AND length(body) BETWEEN 1 AND 22020096))
+) STRICT;
+CREATE INDEX composer_drafts_recent ON composer_drafts(updated_at DESC, session_id) WHERE body IS NOT NULL;
+CREATE TRIGGER retire_composer_draft AFTER UPDATE OF deleted_at ON product_sessions
+WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL BEGIN
+  UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '' WHERE session_id = NEW.id;
+END;
+`;
+export const BASELINE_SCHEMA = schemaBeforeComposerDrafts + composerDraftSchema;
+function baselineId(schema: string): string {
+  return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
+}
+export const SCHEMA_BASELINE_ID = baselineId(BASELINE_SCHEMA);
 
 let expectedSchemaCatalogId: string | undefined;
 
@@ -3265,6 +3281,19 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const pragma = database.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined;
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
+    if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && row?.["baseline_id"] === baselineId(schemaBeforeComposerDrafts)) {
+      database.exec("BEGIN IMMEDIATE");
+      try {
+        database.exec(composerDraftSchema);
+        assertExactSchemaCatalog(database);
+        database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
+        database.exec("COMMIT");
+      } catch (error) {
+        database.exec("ROLLBACK");
+        throw error;
+      }
+      return;
+    }
     if (
       storedVersion !== SCHEMA_VERSION ||
       userVersion !== SCHEMA_VERSION ||

@@ -1,0 +1,61 @@
+import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { ComposerDraftStateSchema } from "@joko/contracts";
+import { describe, expect, it, vi } from "vitest";
+import { followPairedDraft, pairedDraftDirection, shouldRecordDraftCheckpoint } from "./paired-draft.js";
+
+describe("paired composer reconciliation", () => {
+  const base = { revision: "4", digest: "old" };
+  it("replays an offline edit or clear only against its original base", () => {
+    const original = { revision: 4n, digest: "old" }, cleared = { revision: 5n, digest: "" };
+    expect(pairedDraftDirection(base, original, "offline")).toBe("push");
+    expect(pairedDraftDirection(base, original, "")).toBe("push");
+    expect(pairedDraftDirection(base, cleared, "old")).toBe("pull");
+    expect(pairedDraftDirection(base, cleared, "offline")).toBe("conflict");
+    expect(pairedDraftDirection(undefined, cleared, "legacy")).toBe("conflict");
+  });
+  it("recovers a lost acknowledgement with a newer local edit", () => {
+    const pending = { ...base, pending: "sent" };
+    expect(pairedDraftDirection(pending, { revision: 4n, digest: "old" }, "old")).toBe("push");
+    expect(pairedDraftDirection(pending, { revision: 5n, digest: "sent" }, "old")).toBe("push");
+    expect(shouldRecordDraftCheckpoint(pending, base)).toBe(false);
+    expect(shouldRecordDraftCheckpoint(pending, { revision: "5", digest: "old" })).toBe(true);
+    expect(pairedDraftDirection(pending, { revision: 5n, digest: "sent" }, "next")).toBe("push");
+    expect(pairedDraftDirection(pending, { revision: 6n, digest: "sent" }, "next")).toBe("conflict");
+    expect(pairedDraftDirection(undefined, { revision: 9n, digest: "remote" }, "")).toBe("pull");
+    expect(pairedDraftDirection(undefined, { revision: 0n, digest: "" }, "legacy")).toBe("push");
+  });
+});
+
+it("leaves a legacy node's local draft alone and stops polling the missing method", async () => {
+  vi.useFakeTimers();
+  const read = vi.fn().mockRejectedValue(new ConnectError("old service", Code.Unimplemented));
+  const encode = vi.fn(), install = vi.fn(), write = vi.fn(), checkpoint = vi.fn();
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, open: async () => ({ read, write, checkpoint }),
+    digest: () => "", encode, install, notify: () => undefined });
+  try {
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(encode).not.toHaveBeenCalled();
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(install).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it("discards a reply after switching editors", async () => {
+  vi.useFakeTimers();
+  let resolve!: (head: ReturnType<typeof headState>) => void;
+  function headState() { return create(ComposerDraftStateSchema, { revision: 1n, digest: "a".repeat(64) }); }
+  const install = vi.fn(), encode = vi.fn();
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, digest: () => "", install, encode, notify: () => undefined,
+    open: async () => ({ read: () => new Promise(done => { resolve = done; }), write: vi.fn(), checkpoint: vi.fn() }) });
+  try {
+    await vi.advanceTimersByTimeAsync(550);
+    stop();
+    resolve(headState());
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(install).not.toHaveBeenCalled();
+    expect(encode).not.toHaveBeenCalled();
+  } finally { stop(); vi.useRealTimers(); }
+});

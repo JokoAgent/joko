@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package joko.v1;
+
+message ComposerDraftReference {
+  string source_session_id = 1;
+  string message_id = 2;
+  string event_id = 3;
+  string label = 4;
+  // Presence denotes a copied selection. Absence denotes a whole-message chip.
+  optional string excerpt = 5;
+  string role = 6;
+}
+
+message ComposerDraftSpan {
+  oneof value {
+    string text = 1;
+    ComposerDraftReference reference = 2;
+    string pasted_text = 3;
+  }
+}
+
+message ComposerDraftFile {
+  string name = 1;
+  string media_type = 2;
+  bytes data = 3;
+}
+
+message PairedComposerDraft {
+  repeated ComposerDraftSpan spans = 1;
+  repeated ComposerDraftFile files = 2;
+}
+
+message ComposerDraftState {
+  uint64 revision = 1;
+  string digest = 2;
+  string writer_device_id = 3;
+  PairedComposerDraft draft = 4;
+}
+
+message GetComposerDraftRequest {
+  string session_id = 1;
+  optional uint64 generation = 2;
+  bool include_draft = 3;
+}
+message GetComposerDraftResponse { ComposerDraftState state = 1; }
+
+message WriteComposerDraftRequest {
+  string session_id = 1;
+  optional uint64 generation = 2;
+  optional uint64 expected_revision = 3;
+  oneof change {
+    PairedComposerDraft save = 4;
+    bool clear = 5;
+  }
+}
+message WriteComposerDraftResponse { ComposerDraftState state = 1; }
+
+service ComposerDraftService {
+  rpc GetComposerDraft(GetComposerDraftRequest) returns (GetComposerDraftResponse);
+  rpc WriteComposerDraft(WriteComposerDraftRequest) returns (WriteComposerDraftResponse);
+}

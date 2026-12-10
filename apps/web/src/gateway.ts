@@ -98,6 +98,7 @@ import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
 import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus } from "@joko/contracts";
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
+import { pairedDraftPort, type PairedDraftPort } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
@@ -1157,6 +1158,7 @@ export interface OrchestratorGateway extends Omit<OperationApi, "openBrowserPage
   deviceAuthorizationOwner?(): import('@joko/connection-transport/device-authorization').DeviceAuthorizationOwner;
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort;
+  pairedDraft?(id: string, generation: bigint, signal: AbortSignal): PairedDraftPort | undefined;
   taskCopyChannel?(signal?: AbortSignal): import("./task-copy-ui.js").TaskCopyChannel;
   readSetupOverrides?(signal: AbortSignal, requireSetupItems?: boolean, receiving?: boolean): Promise<import("@joko/contracts").SetupSettingsOverrides | undefined>;
   readSetupGlobalSkills?(signal: AbortSignal): Promise<readonly SkillDescriptorView[] | undefined>;
@@ -1633,6 +1635,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       else this.#callbacks.onError?.(gatewayError);
       throw gatewayError;
     }
+  }
+
+  pairedDraft(id: string, generation: bigint, signal: AbortSignal): PairedDraftPort | undefined {
+    if (this.#taskSharing) return undefined;
+    const scope = this.captureActionScope(signal);
+    return pairedDraftPort(scope.transport, id, generation, scope.signal);
   }
 
   taskActivity(): import('@joko/connection-transport').TaskActivityPort {
@@ -16960,6 +16968,7 @@ function mapSession(
     ...(sessionModels === undefined ? {} : { modelOptions: sessionModels.map(model => mapModel(model,
       providers.get(providerKey(session.backendId, model.key?.providerId ?? "")))) }),
     ...(session.inboxSnoozeAllowed === undefined ? {} : { inboxSnoozeAllowed: session.inboxSnoozeAllowed }),
+    ...(session.composerDraftSync === true ? { composerDraftSync: true } : {}),
     ...(session.snooze?.setAt === undefined ? {} : { snooze: { setAt: timestampMs(session.snooze.setAt),
       ...(session.snooze.until === undefined ? {} : { until: timestampMs(session.snooze.until) }) } }),
     createdAt: timestampMs(session.createdAt),

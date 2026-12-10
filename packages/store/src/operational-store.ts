@@ -4146,6 +4146,38 @@ export class OperationalStore {
     });
   }
 
+  readComposerDraft(sessionId: string, includeBody = false) {
+    this.assertOpen();
+    const row = this.database.prepare(`SELECT revision, writer_device_id, digest, updated_at, ${includeBody ? "body" : "NULL"} AS body
+      FROM composer_drafts WHERE session_id = ?`).get(sessionId);
+    if (row?.["digest"] && Number(row["updated_at"]) <= this.now() - 30 * 24 * 60 * 60 * 1000) {
+      this.write(() => this.database.prepare("UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = '' WHERE session_id = ?").run(sessionId));
+      return { revision: BigInt(Number(row["revision"])) + 1n, writerDeviceId: "", digest: "", body: undefined };
+    }
+    return {
+      revision: BigInt(Number(row?.["revision"] ?? 0)),
+      writerDeviceId: String(row?.["writer_device_id"] ?? ""),
+      digest: String(row?.["digest"] ?? ""),
+      body: row?.["body"] instanceof Uint8Array ? row["body"] : undefined
+    };
+  }
+
+  writeComposerDraft(sessionId: string, expected: bigint, deviceId: string, body?: Uint8Array) {
+    return this.write(() => {
+      const current = this.readComposerDraft(sessionId);
+      if (current.revision !== expected) return undefined;
+      const digest = body === undefined ? "" : createHash("sha256").update(body).digest("hex");
+      this.database.prepare(`INSERT INTO composer_drafts(session_id, revision, updated_at, writer_device_id, digest, body)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision, updated_at = excluded.updated_at,
+        writer_device_id = excluded.writer_device_id, digest = excluded.digest, body = excluded.body`)
+        .run(sessionId, expected + 1n, this.now(), deviceId, digest, body ?? null);
+      if (body) this.database.prepare(`UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '', writer_device_id = ''
+        WHERE session_id IN (SELECT session_id FROM composer_drafts WHERE body IS NOT NULL AND session_id <> ?
+          ORDER BY updated_at DESC, session_id LIMIT -1 OFFSET 199)`).run(sessionId);
+      return this.readComposerDraft(sessionId);
+    });
+  }
+
   findSession(id: string): StoredSession | undefined {
     try { return this.getSession(id); }
     catch (error) { if (error instanceof NotFoundError && error.resource === "Session" && error.id === id) return undefined; throw error; }

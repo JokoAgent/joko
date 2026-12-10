@@ -1580,6 +1580,7 @@ export interface TaskTagDeletePreviewView {
 }
 
 export interface SessionView {
+  readonly composerDraftSync?: boolean;
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;

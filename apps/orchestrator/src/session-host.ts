@@ -13066,6 +13066,16 @@ export class SessionHost {
       && this.isOrdinarySession(stored, allowArchived);
   }
 
+  canSyncComposerDraft(stored: StoredSession): boolean {
+    const { id, targetId } = stored.descriptor;
+    const target = this.#store.getTarget(targetId);
+    return target.descriptor.trusted && !isTargetDeleted(target) && this.isOrdinarySession(stored) && readProvisionalSession(this.#store, id) === undefined
+      && readPersonalDevelopmentPurpose(this.#store, id) === undefined && !isPersonalDevelopmentTarget(target)
+      && !isExtensionTaskControlled(this.#store, id) && this.#store.findCollaborationWorkerBySession(id) === undefined
+      && this.#store.findActiveCollaborationGoalByLeadSession(id) === undefined
+      && !this.#sessionLifecycleFences.has(id) && this.#store.findPendingSessionLifecycleCleanup(id) === undefined;
+  }
+
   canSnoozeSession(stored: StoredSession): boolean {
     const id = stored.descriptor.id;
     return this.isOrdinarySession(stored, false, true) && readProvisionalSession(this.#store, id) === undefined

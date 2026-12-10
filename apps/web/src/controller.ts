@@ -354,6 +354,7 @@ export interface AppController extends OperationApi {
   deviceAuthorizationOwner?(): DeviceAuthorizationOwner;
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort | undefined;
+  openPairedDraft?(id: string, generation: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
   readonly readDesktopMenuBarUsage?: (source: DesktopMenuBarSource, signal: AbortSignal, refreshAccounts?: boolean) => Promise<DesktopMenuBarUsage>;
   readonly taskSharing?: TaskSharingApi;
   readonly inputHandoff?: InputHandoffApi;
@@ -4320,6 +4321,15 @@ export function useAppController(): AppController {
       }
     };
   }, [draftStore, newTaskDraftScope, composerDraftScope, artifactGateway]);
+  const openPairedDraft = useCallback<NonNullable<AppController["openPairedDraft"]>>(async (id, generation, signal) => {
+    const port = taskGateway().pairedDraft?.(id, generation, signal);
+    if (!port || !draftServerId || !draftProfileId || !draftStore) return;
+    return withDraftSurface(id, async surface => {
+      signal.throwIfAborted();
+      return { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) =>
+        draftStore.pairedDraftCheckpoint(draftServerId, draftProfileId, id, surface, next) };
+    }, "current-task");
+  }, [taskGateway, draftServerId, draftProfileId, draftStore, withDraftSurface]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");
@@ -5211,6 +5221,7 @@ export function useAppController(): AppController {
     })),
     readDraft,
     saveDraft,
+    openPairedDraft,
     readDraftSnapshot,
     saveDraftIfRevision,
     readPendingMessageFork,

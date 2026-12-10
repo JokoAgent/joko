@@ -1,5 +1,6 @@
 import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ConnectionProfile, LocalePreference, MachineCacheView, NewSessionLocalDraft, PendingExtensionSuggestionView, PendingExtensionUseView, PermissionMode, Theme } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
+import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
@@ -1298,6 +1299,21 @@ export class LocalState {
       }
     }
     await removeProfileStorage(id, original);
+  }
+
+  async pairedDraftCheckpoint(server: string, profile: string, id: string, surface: SessionDraftSurface,
+    next?: import("@joko/connection-transport").DraftCheckpoint) {
+    const key = sessionDraftKey(server, profile, id, surface) + "\u0000paired";
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], next ? "readwrite" : "readonly"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE);
+    const [prior, retired, owner] = await Promise.all([
+      requestResult<import("@joko/connection-transport").DraftCheckpoint | undefined>(store.get(key)),
+      readDraftRetirement(store, server, profile, id), requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile))
+    ]);
+    if (next && !retired && owner?.serverId === server && shouldRecordDraftCheckpoint(prior, next)) store.put(next, key);
+    await done;
+    if (retired || owner?.serverId !== server) throw new Error("The original task profile is unavailable.");
+    return prior;
   }
 
   async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application"): Promise<void> {

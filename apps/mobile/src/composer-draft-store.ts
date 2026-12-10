@@ -1,3 +1,4 @@
+import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import {
   cloneMobileComposerDraft,
@@ -160,6 +161,19 @@ export class MobileComposerDraftStore {
     await this.#removeIfCurrent(exact);
   }
 
+  async pairedDraftCheckpoint(identity: MobileComposerDraftIdentity, next?: import("@joko/connection-transport").DraftCheckpoint) {
+    const exact = normalizeIdentity(identity), key = storageKey(exact) + ".paired";
+    if (this.#retiredProfiles.has(exact.profileId)) throw new Error("The draft profile was retired.");
+    this.#identities.set(identityKey(exact), exact);
+    let prior: import("@joko/connection-transport").DraftCheckpoint | undefined;
+    await this.#enqueue(exact, async () => {
+      const raw = await this.driver.getItem(key);
+      prior = raw === null ? undefined : JSON.parse(raw);
+      if (next && shouldRecordDraftCheckpoint(prior, next)) await this.driver.setItem(key, JSON.stringify(next));
+    });
+    return prior;
+  }
+
   async clearProfile(profileId: string): Promise<void> {
     assertLocalId(profileId, "connection profile");
     this.#retiredProfiles.add(profileId);
@@ -167,7 +181,7 @@ export class MobileComposerDraftStore {
     const known = [];
     for (const [key, identity] of this.#identities) {
       if (identity.profileId !== profileId) continue;
-      known.push(storageKey(identity));
+      known.push(storageKey(identity), storageKey(identity) + ".paired");
       this.#cancelTimer(key);
       this.#memory.delete(key); this.#dirty.delete(key); this.#cleared.delete(key);
       this.#identities.delete(key); this.#revisions.delete(key);

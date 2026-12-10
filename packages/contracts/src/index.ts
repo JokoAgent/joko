@@ -200,6 +200,8 @@ export * from "./provider-account-reset-messages.js";
 export * from "./document-output.js";
 export * from "./pi-generated-images.js";
 export * from "./gen/joko/v1/task_activity_pb.js";
+export * from "./gen/joko/v1/composer_draft_pb.js";
+export * from "./paired-composer-draft.js";
 export * from "./task-activity-messages.js";
 export * from "./task-inbox.js";
 export * from "./offline-task-inbox.js";
