@@ -3505,6 +3505,7 @@ export class SessionHost {
 
   /** An occurrence can return only its own temporary or previously archived task to archive. */
   trackQuietScheduleArchive(scheduleId: string, runId: string, sessionId: string, since: bigint, decision: QuietScheduleArchive["decision"]): void {
+    if (this.#store.findPendingScheduleDeletionCleanupForSchedule(scheduleId)) return;
     const session = this.#store.findSession(sessionId);
     if (!session) return;
     const schedule = this.#store.findSchedule(scheduleId);
@@ -3540,6 +3541,10 @@ export class SessionHost {
       const { sessionId, scheduleId, runId } = candidate;
       const pending = store.findSessionLifecycleCleanup(operationId);
       if (pending?.sessionId === sessionId && (pending.disposition === "archive" || pending.disposition === "delete")) return pending;
+      if (store.findPendingScheduleDeletionCleanupForSchedule(scheduleId)) {
+        store.deleteSetting("service", QUIET_SCHEDULE_ARCHIVE_SCOPE, operationId);
+        return;
+      }
       const history = store.findScheduleRunByRunId(runId);
       const run = store.findRun(runId)?.descriptor;
       const session = store.findSession(sessionId);
