@@ -182,14 +182,12 @@ export class PartnerConnectionsManager {
       allowed.has(item.id) || overrides.get(item.nativeName) === "on" ? "on" : "off");
     return { mode: "explicit", overrides: Object.freeze(Object.fromEntries(overrides)), assertCurrent };
   }
-  runtimeIdentity(session: SessionDescriptor, workerHome?: string): string | undefined {
-    const link = this.profiles.getSessionLink(session.id);
-    const profile = workerHome !== undefined ? this.profiles.findPartnerByHomeTarget(workerHome) : link && this.profiles.getPartner(link.partnerId);
-    if (!profile || profile.lifecycle === "deleted" || workerHome === undefined && profile.homeTargetId !== session.targetId
-      && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId) return undefined;
+  runtimeIdentity(session: SessionDescriptor): string | undefined {
+    const link = this.profiles.getSessionLink(session.id); if (!link) return undefined;
+    const profile = this.profiles.getPartner(link.partnerId);
+    if (profile.homeTargetId !== session.targetId && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId || profile.lifecycle === "deleted") return undefined;
     const saved = this.preferences.read(profile.homeTargetId);
-    return createHash("sha256").update(JSON.stringify([...(workerHome === undefined ? [] : [workerHome]), saved.mcp, saved.toolsets, saved.skills,
-      this.catalog(profile.canonicalSessionId, profile.homeTargetId).revision])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([saved.mcp, saved.toolsets, saved.skills, this.catalog(profile.canonicalSessionId, profile.homeTargetId).revision])).digest("hex");
   }
 }
 type ConnectionMethods = Pick<ServiceImpl<typeof contract.PartnerService>, "getPartnerConnections" | "updatePartnerConnections">;

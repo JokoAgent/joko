@@ -101,11 +101,13 @@ export class CollaborationPartners {
     const lead = this.store.getSession(goal.leadSessionId).descriptor;
     const session = this.store.findSession(sessionId)?.descriptor;
     const profile = this.profiles.getPartner(selected.id);
+    // SessionHost advances the native generation before attaching the runtime.
+    // Runtime grants fence the current binding independently of Goal bookkeeping.
     if (goal.status !== "active" || goal.sessionGeneration !== lead.binding.generation || !this.eligibleLead(lead)
       || worker.targetId !== targetId || !preparing && worker.runtimeReleased || ["archived", "stopping", "stopped"].includes(worker.status)
       || !this.localProject(targetId) || !this.localBackend(backendId ?? session?.backendId ?? worker.backendId)
       || !this.eligible(profile) || session && (session.targetId !== targetId || session.remoteWorkspace || session.archived || session.deletedAt !== undefined)
-      || !preparing && (!session || session.binding.generation !== worker.sessionGeneration || session.backendId !== worker.backendId)) {
+      || !preparing && !session) {
       throw new StoreError("The Worker no longer owns this Partner resource selection.");
     }
     // A shared Lead can relay Worker replies to its guests. Its Worker uses

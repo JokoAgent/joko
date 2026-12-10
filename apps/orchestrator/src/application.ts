@@ -2314,8 +2314,7 @@ export async function createOrchestratorApplication(
       if (!partnerTodos) throw new Error("Partner affairs are unavailable."); return partnerTodos.quoteContext(sessionId, quote);
     },
     resolveServiceRuntimeConfiguration: session => {
-      const workerHome = collaborationPartners.workerHome(session.id, session.targetId, session.backendId);
-      const connections = partnerConnections?.runtimeIdentity(session, workerHome), skills = partnerSkills?.runtimeIdentity(session);
+      const connections = partnerConnections?.runtimeIdentity(session), skills = partnerSkills?.runtimeIdentity(session);
       if (session.backendId === piBackendId && session.remoteWorkspace === undefined) {
         const partner = partnerStore.findPartnerByHomeTarget(session.targetId);
         if (partner?.canonicalSessionId === session.id && partner.lifecycle === "active" && partner.initializationState === "ready") {
