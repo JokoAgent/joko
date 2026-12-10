@@ -24,14 +24,14 @@ export function checkPairedDraftRoundTrip(expected?: PairedComposerDraft, actual
   throw new LocalOnlyDraft("The receiving editor cannot preserve this draft.");
 }
 
-export function pairedDraftBytes(sessionId: string, body: PairedComposerDraft): Uint8Array {
+export function pairedDraftBytes(sessionId: string | undefined, body: PairedComposerDraft): Uint8Array {
   const invalid = () => new LocalOnlyDraft("This draft cannot be transferred in full.");
   if (!body.spans.length && !body.files.length || body.spans.length > 1024 || body.files.length > pairedDraftFileCount) throw invalid();
   let chars = 0, references = 0, bytes = 0;
   for (const { value } of body.spans) {
     if (value.case === "reference") {
       const ref = value.value;
-      if (++references > 32 || !isTaskMessageReferenceAnchor(ref) || ref.sourceSessionId !== sessionId
+      if (!sessionId || ++references > 32 || !isTaskMessageReferenceAnchor(ref) || ref.sourceSessionId !== sessionId
         || !ref.label.trim() || ref.label.length > 256 || /[\u0000-\u001f\u007f]/u.test(ref.label)
         || (ref.excerpt === undefined ? ref.role !== "" : (!ref.excerpt.trim() || ref.excerpt.length > 4000
           || ref.role !== "assistant" && ref.role !== "user"))) throw invalid();

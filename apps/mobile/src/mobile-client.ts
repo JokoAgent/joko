@@ -6062,7 +6062,7 @@ export class MobileClient {
     if (!this.storage.profileDrafts) cleanup.push(
       ["task drafts", () => this.composerDrafts?.clearProfile(profileId)],
       ["interaction drafts", () => this.clearInteractionDraftsForProfile?.(profileId)],
-      ["new-task draft", () => this.newTaskDrafts?.clear({ profileId })],
+      ["new-task draft", () => this.newTaskDrafts?.clear({ profileId }, true)],
       ["staged attachment bytes", () => this.attachmentFiles?.clearProfile(profileId)]
     );
     const failures: string[] = [];
@@ -15694,6 +15694,20 @@ export class MobileClient {
     }
     this.#set({ owner: owner.snapshot });
     return current();
+  }
+
+  newComposerOwnerKey(): string | undefined {
+    if (this.#joinedTask || this.#state.taskSource?.kind === "joined" || !this.network.newComposerDraft || !this.newTaskDrafts) return;
+    return this.#automationOwnerKey();
+  }
+
+  openNewComposerDraft(key: string, signal: AbortSignal): import("@joko/connection-transport").PairedDraftBinding | undefined {
+    const credential = this.#credential, owner = this.#abort, drafts = this.newTaskDrafts;
+    if (!credential || !owner || !drafts || this.newComposerOwnerKey() !== key) return;
+    const port = this.network.newComposerDraft?.(credential, AbortSignal.any([signal, owner.signal]));
+    const pin = JSON.stringify([mobileCredentialKey(credential), credential.endpointPublicKey ?? ""]);
+    const current = () => !owner.signal.aborted && this.#credential === credential && this.#activeProfileId === credential.profileId;
+    return port && { ...port, checkpoint: next => drafts.pairedCheckpoint({ profileId: credential.profileId }, pin, current, next) };
   }
 
   openPairedDraft(id: string, key: string, signal: AbortSignal) {

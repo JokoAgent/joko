@@ -25,7 +25,16 @@ export function shouldRecordDraftCheckpoint(prior: DraftCheckpoint | undefined, 
 }
 
 export function pairedDraftPort(transport: Transport, sessionId: string, generation: bigint, signal: AbortSignal): PairedDraftPort {
-  const client = createClient(ComposerDraftService, transport), scope = { sessionId, generation };
+  return composerDraftRpcPort(transport, { sessionId, generation }, signal);
+}
+
+export function newComposerDraftPort(transport: Transport, serverId: string, signal: AbortSignal): PairedDraftPort {
+  return composerDraftRpcPort(transport, { newComposer: { serverId } }, signal);
+}
+
+function composerDraftRpcPort(transport: Transport, scope: { sessionId: string; generation: bigint } | { newComposer: { serverId: string } },
+  signal: AbortSignal): PairedDraftPort {
+  const client = createClient(ComposerDraftService, transport);
   function checked(state?: ComposerDraftState) {
     signal.throwIfAborted();
     if (!state || state.digest !== "" && !/^[a-f0-9]{64}$/u.test(state.digest)) throw new Error("Invalid draft receipt.");
@@ -72,9 +81,42 @@ export function draftLabels(locale: string) {
       push: "Keep this version", pull: "Use paired version" };
 }
 
+/** Capture the editor's base before submission. Only an accepted input may consume it. */
+export function prepareNewComposerClear(
+  open: (signal: AbortSignal) => Promise<PairedDraftBinding | undefined>,
+  encode: (signal: AbortSignal) => Promise<PairedComposerDraft | undefined>,
+  digest: (bytes: Uint8Array) => string
+): () => Promise<void> {
+  const signal = new AbortController().signal;
+  const source = (async () => {
+    const binding = await open(signal);
+    if (!binding) return;
+    const base = await binding.checkpoint();
+    if (!base) return;
+    const draft = await encode(signal);
+    if (!draft) return;
+    return { binding, base, submitted: digest(pairedDraftBytes(undefined, draft)) };
+  })().catch(() => undefined);
+
+  return async () => {
+    const saved = await source;
+    if (!saved) return;
+    const { binding, base } = saved;
+    const head = await binding.read(false);
+    if (head.digest !== saved.submitted) return;
+    const revision = BigInt(base.revision);
+    if (!(head.revision === revision && head.digest === base.digest)
+      && !(head.revision === revision + 1n && head.digest === base.pending)) return;
+    const ack = await binding.write(head.revision);
+    if (ack.revision === head.revision + 1n && ack.digest === "") {
+      await binding.checkpoint({ revision: ack.revision.toString(), digest: "" });
+    }
+  };
+}
+
 /** One lifetime per hydrated editor value. The existing local store is the offline outbox. */
 export function followPairedDraft(options: {
-  sessionId: string;
+  sessionId?: string;
   open(signal: AbortSignal): Promise<PairedDraftBinding | undefined>;
   current(): boolean;
   encode(signal: AbortSignal): Promise<PairedComposerDraft | undefined>;

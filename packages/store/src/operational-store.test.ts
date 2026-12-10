@@ -48,32 +48,37 @@ afterEach(() => {
 
 describe("OperationalStore", () => {
   it.each([
-    ["before composer drafts", "98050f3ca641033d817d6c83f4045bf531a67ec9353634398ddb237cf48f952c", false],
-    ["with composer drafts", "de5d6145f6d754ce5c35b134697a5dcd3621cbb6874643f24255e34d19bc7c2f", true]
-  ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts) => {
+    ["before composer drafts", "98050f3ca641033d817d6c83f4045bf531a67ec9353634398ddb237cf48f952c", false, false],
+    ["with composer drafts", "de5d6145f6d754ce5c35b134697a5dcd3621cbb6874643f24255e34d19bc7c2f", true, false],
+    ["with repository memory", "21fd80b5f08a99a2d2d2a8196a06e636b925950c802489da144a173646a4dd42", true, true]
+  ] as const)("upgrades the %s baseline without changing existing memory or draft data", (_name, baseline, hasDrafts, hasRepositories) => {
     const f = createFixture(), file = f.store.filePath;
     const fields = { targetId: "target-1", kind: "project" as const, slug: "release", title: "Release", description: "Checklist", body: "Original" };
-    const entry = f.store.putMakerMemoryEntry(fields);
+    const repositoryKey = "sha256:" + "1".repeat(64);
+    const entry = f.store.putMakerMemoryEntry({ ...fields, repositoryKey: hasRepositories ? repositoryKey : undefined });
     const draft = hasDrafts ? f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42)) : undefined;
     f.store.close();
     const old = new DatabaseSync(file);
-    old.exec("DROP TABLE maker_memory_repository_entries");
+    old.exec("DROP TABLE new_composer_drafts");
+    if (!hasRepositories) old.exec("DROP TABLE maker_memory_repository_entries");
     if (!hasDrafts) old.exec("DROP TRIGGER retire_composer_draft; DROP TABLE composer_drafts");
     old.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(baseline);
     old.close();
 
     f.replaceStore(new OperationalStore(file));
     expect(f.store.getMakerMemoryEntry(entry.id)).toEqual(entry);
-    expect(f.store.makerMemoryRepositoryKey(entry.id)).toBeUndefined();
+    expect(f.store.makerMemoryRepositoryKey(entry.id)).toBe(hasRepositories ? repositoryKey : undefined);
     if (draft) expect(f.store.readComposerDraft("session-1", true)).toEqual({ ...draft, body: Uint8Array.of(42) });
     else expect(f.store.writeComposerDraft("session-1", 0n, "phone", Uint8Array.of(42))?.revision).toBe(1n);
-    const repositoryKey = "sha256:" + "1".repeat(64);
+    const form = { newComposerServerId: "owner-node" };
+    expect(f.store.writeComposerDraft(form, 0n, "web", Uint8Array.of(7))?.revision).toBe(1n);
     const shared = f.store.putMakerMemoryEntry({ ...fields, slug: "linked", repositoryKey });
     f.store.close();
     f.replaceStore(new OperationalStore(file));
     expect(f.store.makerMemoryRepositoryKey(shared.id)).toBe(repositoryKey);
     expect(f.store.getMakerMemoryEntry(entry.id)).toEqual(entry);
     expect(f.store.readComposerDraft("session-1", true).body).toEqual(Uint8Array.of(42));
+    expect(f.store.readComposerDraft(form, true).body).toEqual(Uint8Array.of(7));
   });
 
   it("keeps the cleared draft revision across reopening the original database", () => {

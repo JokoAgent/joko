@@ -356,6 +356,7 @@ export interface AppController extends OperationApi {
   serverAccess?(): import('@joko/connection-transport/server-access').ServerAccessClient;
   taskActivity?(): import('@joko/connection-transport').TaskActivityPort | undefined;
   openPairedDraft?(id: string, generation: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
+  openNewComposerDraft?(signal: AbortSignal): Promise<import("@joko/connection-transport").PairedDraftBinding | undefined>;
   readonly readDesktopMenuBarUsage?: (source: DesktopMenuBarSource, signal: AbortSignal, refreshAccounts?: boolean) => Promise<DesktopMenuBarUsage>;
   readonly taskSharing?: TaskSharingApi;
   readonly inputHandoff?: InputHandoffApi;
@@ -4322,6 +4323,17 @@ export function useAppController(): AppController {
       }
     };
   }, [draftStore, newTaskDraftScope, composerDraftScope, artifactGateway]);
+  const openNewComposerDraft = useCallback<NonNullable<AppController["openNewComposerDraft"]>>(async signal => {
+    const profile = state.activeProfile, active = activeProfileRef.current, route = routeRef.current;
+    const query = new URLSearchParams(window.location.search);
+    if (!profile || !active || !draftStore || route.kind !== "newSession" || route.contactsDraft || route.recommendationNonce
+      || state.sessionAccess || state.taskSource?.kind === "joined" || partnerWindowOwnerRef.current
+      || query.has("partnerWindow") || query.has("sessionWindow") || extensionSettingsProfileKey(active) !== extensionSettingsProfileKey(profile)) return;
+    const port = taskGateway().newComposerDraft?.(profile, signal);
+    return port && { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) =>
+      draftStore.newComposerCheckpoint(profile, next) };
+  }, [state.activeProfile, state.sessionAccess, state.taskSource?.kind, draftStore, taskGateway]);
+
   const openPairedDraft = useCallback<NonNullable<AppController["openPairedDraft"]>>(async (id, generation, signal) => {
     const port = taskGateway().pairedDraft?.(id, generation, signal);
     const profile = state.activeProfile;
@@ -5267,6 +5279,7 @@ export function useAppController(): AppController {
     readDraft,
     saveDraft,
     openPairedDraft,
+    openNewComposerDraft,
     readDraftSnapshot,
     saveDraftIfRevision,
     readPendingMessageFork,

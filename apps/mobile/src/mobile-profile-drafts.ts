@@ -4,7 +4,7 @@ import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connec
 import type { MobileComposerDraftStore } from "./composer-draft-store";
 import type { MobileInteractionDraftStore } from "./interaction-draft-store";
 import type { MobileAttachmentFiles } from "./mobile-attachment-files";
-import type { MobileNewTaskDraftStore } from "./new-task-draft-store";
+import { MobileNewTaskDraftStore } from "./new-task-draft-store";
 import { MobileWorkerStorage } from "./mobile-worker-storage";
 
 export interface MobileProfileDraftStores {
@@ -77,8 +77,8 @@ export async function clearMobileProfileDrafts(driver: MobilePlainStorageDriver,
   }
   for (const other of otherProfiles) scopes.delete(other.profileId);
   scopes.add(profileId);
+  await (live?.newTask ?? new MobileNewTaskDraftStore(driver)).clear({ profileId }, true);
   if (live) {
-    await live.newTask.clear({ profileId });
     for (const scope of scopes) {
       await Promise.all([live.composer.clearProfile(scope), live.interactions.clearProfile(scope), live.attachments.clearProfile(scope)]);
     }

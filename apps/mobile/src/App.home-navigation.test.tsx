@@ -113,6 +113,7 @@ const newTaskDrafts = new MobileNewTaskDraftStore({ getItem: async key => newTas
   setItem: async (key, value) => { newTaskDraftValues.set(key, value); }, removeItem: async key => { newTaskDraftValues.delete(key); } });
 const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
+const openNewComposerDraft = vi.fn<MobileClient["openNewComposerDraft"]>();
 const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrowser"]>();
 const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
@@ -183,6 +184,8 @@ const client = new Proxy({
   readTaskHeaderRole: async () => pendingHeaderRole ?? observedHeaderRole,
   taskCollaborationApi: () => collaborationApi,
   newTaskCollaborationDraft: projectNewTaskWorker,
+  newComposerOwnerKey: () => openNewComposerDraft.getMockImplementation() && "node/form",
+  openNewComposerDraft,
   newTaskNativeSessionBrowser,
   newTaskModels: () => empty,
   taskModelGroupTransport,
@@ -596,6 +599,33 @@ it("does not reposition the already mounted task list when the selected task cha
     homeListProps.onContentSizeChange(400, 1_450);
   });
   expect(scrollHomeTo).not.toHaveBeenCalled();
+});
+
+it("pushes the selected phone copy from the ordinary new form without creating a task", async () => {
+  const { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } = await import("@joko/contracts");
+  const { createHash } = await import("node:crypto");
+  const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "Phone input" } }] });
+  const digest = createHash("sha256").update(pairedDraftBytes(undefined, body)).digest("hex");
+  const write = vi.fn(async () => create(ComposerDraftStateSchema, { revision: 5n, digest }));
+  openNewComposerDraft.mockReturnValue({ read: async () => create(ComposerDraftStateSchema, { revision: 4n, digest: "a".repeat(64) }),
+    checkpoint: async () => undefined, write });
+  onTestFinished(() => { openNewComposerDraft.mockReset(); });
+  const identity = { profileId: "profile" };
+  newTaskDrafts.save(identity, { targetId: "", name: "Phone title", input: plainTextMobileComposerDraft("Phone input") });
+  const show = (showIncomingShareEmpty: boolean) => act(async () => root.render(createElement(NewTaskScreen, {
+    colors, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty
+  })));
+  await show(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+  expect(openNewComposerDraft).not.toHaveBeenCalled();
+  await show(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+  expect(write).not.toHaveBeenCalled();
+  await press("Keep this version");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(write).toHaveBeenCalledWith(4n, body);
+  expect(newTaskDrafts.readSync(identity)?.name).toBe("Phone title");
+  expect(createNewTask).not.toHaveBeenCalled();
 });
 
 it("browses and imports a Pi snapshot independently of the first-message form", async () => {

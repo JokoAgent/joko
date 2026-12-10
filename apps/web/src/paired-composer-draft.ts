@@ -50,6 +50,16 @@ export async function encodeWebDraft(source: ComposerDraft, signal: AbortSignal)
   return body.spans.length || body.files.length ? body : undefined;
 }
 
+export async function encodeNewComposerDraft(source: ComposerDraft, signal: AbortSignal) {
+  const body = await encodeWebDraft(source, signal);
+  if (body?.spans.some(span => span.value.case === "reference")) throw new LocalOnlyDraft();
+  const spans = body && create(PairedComposerDraftSchema, { spans: body.spans });
+  const restored = decodeWebDraft(spans, "prompt", { images: false, files: false });
+  if (source.text !== restored.text || JSON.stringify(normalizeComposerDocument(source.editorDocument, source.text))
+    !== JSON.stringify(restored.editorDocument)) throw new LocalOnlyDraft();
+  return body;
+}
+
 export function decodeWebDraft(body: PairedComposerDraft | undefined, deliveryMode: DeliveryMode, policy: ComposerAttachmentPolicy): ComposerDraft {
   const blocks: JSONContent[] = [], inline: JSONContent[] = [];
   for (const { value } of body?.spans ?? []) {

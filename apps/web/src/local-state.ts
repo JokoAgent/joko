@@ -1,6 +1,7 @@
 import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ConnectionProfile, LocalePreference, MachineCacheView, NewSessionLocalDraft, PendingExtensionSuggestionView, PendingExtensionUseView, PermissionMode, Theme } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
+import { LocalOnlyDraft } from "@joko/contracts";
 import type { DraftCheckpoint } from "@joko/connection-transport";
 import type { PendingPairedDraft, PairedDraftTask } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
@@ -1325,6 +1326,22 @@ export class LocalState {
     if (finish && current) store.delete("paired-outbox:" + key);
     await done;
     return current && (finish || !!draft && draft.revision === row.revision);
+  }
+
+  async newComposerCheckpoint(profile: ConnectionProfile, next?: DraftCheckpoint) {
+    const pin = extensionSettingsProfileKey(profile);
+    const key = newSessionDraftKey(profile.serverId + "\u0000" + profile.id) + "\u0000paired";
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], next ? "readwrite" : "readonly"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE);
+    const [row, owner] = await Promise.all([requestResult<{ pin: string; receipt: DraftCheckpoint } | undefined>(store.get(key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))]);
+    const current = owner && extensionSettingsProfileKey(owner) === pin;
+    const samePairing = !row || row.pin === pin;
+    if (current && samePairing && next && shouldRecordDraftCheckpoint(row?.receipt, next)) store.put({ pin, receipt: next }, key);
+    await done;
+    if (!current) throw new Error("The original new-task profile is unavailable.");
+    if (!samePairing) throw new LocalOnlyDraft("The new-task draft belongs to another pairing.");
+    return row?.receipt;
   }
 
   async pairedDraftCheckpoint(profile: ConnectionProfile, id: string, generation: bigint, surface: SessionDraftSurface, next?: DraftCheckpoint) {

@@ -24,7 +24,7 @@ it("shares only the original task's draft between live paired editors and fences
     };
     const a = pair("web"), b = pair("mobile");
     const client = createClient(ComposerDraftService, createRouterTransport(router =>
-      router.service(ComposerDraftService, composerDraftService({ store, connections, sessionHost: { canSyncComposerDraft: () => true } }))));
+      router.service(ComposerDraftService, composerDraftService({ store, connections, serverId: "task", sessionHost: { canSyncComposerDraft: () => true } }))));
     const auth = (token: string) => ({ headers: { authorization: `Bearer ${token}` } });
     const task = { sessionId: "task", generation: 1n };
     const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: " unsent\n" } }],
@@ -65,7 +65,28 @@ it("shares only the original task's draft between live paired editors and fences
     await client.writeComposerDraft(update, auth(b.authKey));
     expect((await client.getComposerDraft({ ...task, includeDraft: true }, auth(a.authKey))).state?.draft).toEqual(updated);
     await expect(client.writeComposerDraft(update, auth(b.authKey))).rejects.toMatchObject({ code: Code.Aborted });
+
+    // Deliberately use the same spelling for the node and a real task.
+    const form = { newComposer: { serverId: "task" } };
+    expect((await client.getComposerDraft(form, auth(b.authKey))).state?.revision).toBe(0n);
+    await expect(client.getComposerDraft(form)).rejects.toThrow();
+    await expect(client.getComposerDraft({ newComposer: { serverId: "other-node" } }, auth(a.authKey)))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(client.getComposerDraft({ ...task, ...form }, auth(a.authKey))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client.writeComposerDraft({ ...form, generation: 1n, expectedRevision: 0n, change: save.change }, auth(a.authKey)))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(client.writeComposerDraft({ ...form, expectedRevision: 0n, change: { case: "save", value: foreign } }, auth(a.authKey)))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    await client.writeComposerDraft({ ...form, expectedRevision: 0n, change: save.change }, auth(a.authKey));
+    expect((await client.getComposerDraft({ ...form, includeDraft: true }, auth(b.authKey))).state?.draft).toEqual(draft);
+    await client.writeComposerDraft({ ...form, expectedRevision: 1n, change: update.change }, auth(b.authKey));
+    expect((await client.getComposerDraft({ ...form, includeDraft: true }, auth(a.authKey))).state?.draft).toEqual(updated);
+    await client.writeComposerDraft({ ...form, expectedRevision: 2n, change: { case: "clear", value: true } }, auth(a.authKey));
+    await expect(client.writeComposerDraft({ ...form, expectedRevision: 2n, change: save.change }, auth(b.authKey)))
+      .rejects.toMatchObject({ code: Code.Aborted });
+    expect((await client.getComposerDraft({ ...task, includeDraft: true }, auth(a.authKey))).state?.draft).toEqual(updated);
     connections.revokeDevice(b.connection.deviceId);
     await expect(client.getComposerDraft(task, auth(b.authKey))).rejects.toThrow();
+    await expect(client.getComposerDraft(form, auth(b.authKey))).rejects.toThrow();
   } finally { store.close(); }
 });

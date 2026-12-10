@@ -1,5 +1,8 @@
 import type { JSONContent } from "@tiptap/core";
-import { automaticTaskProviderGroupPrefix, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
+import { automaticTaskProviderGroupPrefix, checkPairedDraftRoundTrip, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
+import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
+import { decodeWebDraft, encodeNewComposerDraft } from "../paired-composer-draft.js";
+import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
 import { WorktreeBranchSync } from "./WorktreeBranchSync.js";
@@ -83,7 +86,7 @@ import type { DelayedNewSessionDraft, FirstInputAcceptance, FirstInputDispositio
 import { applyProjectConfiguration, inspectProjectConfiguration, localProjectConversion,
   type ProjectConversionCandidate, type ProjectConversionPlanner } from "../project-configuration-conversion.js";
 import { ProjectConfigurationDialog, type ProjectConfigurationDecision } from "./ProjectConfigurationDialog.js";
-import { randomUuid } from "../web-crypto.js";
+import { randomUuid, sha256HexSync } from "../web-crypto.js";
 import { resourceKindsForBackend } from "../resource-capabilities.js";
 import { composerDocumentIsPlainTextInvocation } from "../skill-learning-command.js";
 import { resolveRecentProject, subscribeRecentProjectsChange, type RecentProject } from "../recent-projects.js";
@@ -326,6 +329,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [pastedTextTarget, setPastedTextTarget] = useState<ComposerPastedTextDialogTarget>();
   const [hydrated, setHydrated] = useState(false);
   const [hydratedProfileScope, setHydratedProfileScope] = useState<string>();
+  const [pairedHydration, setPairedHydration] = useState<string>();
   const [hydrationRevision, setHydrationRevision] = useState(0);
   const [recommendationReturn, setRecommendationReturn] = useState<PendingExtensionSuggestionView>();
   const [recommendationBusy, setRecommendationBusy] = useState(false);
@@ -417,6 +421,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
   const selectionKey = selection === undefined ? "" : newSessionSelectionValue(selection);
   const profileScope = `${controller.state.activeProfile?.serverId ?? ""}\u0000${controller.state.activeProfile?.id ?? ""}`;
+  const pairedPin = controller.state.activeProfile && extensionSettingsProfileKey(controller.state.activeProfile);
   const preparationOwner = useMemo(() => ({}), [profileScope, controller.state.connectionGeneration]);
   const preparationOwnerRef = useRef(preparationOwner); preparationOwnerRef.current = preparationOwner;
   const provisionalTask = useMemo(() => new ProvisionalDraftTask({
@@ -1182,6 +1187,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const hydrationOwnerScope = profileScope;
     setHydrated(false);
     setHydratedProfileScope(undefined);
+    setPairedHydration(undefined);
     contactsDialogueRef.current = undefined;
     setContactsTrust(undefined);
     setRecommendationReturn(undefined);
@@ -1302,6 +1308,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setRefreshWorktreeRemote(draft?.worktree?.refreshRemote ?? false);
       setDraftError(hydrationError);
       setHydratedProfileScope(hydrationOwnerScope);
+      if (draftResult.status === "fulfilled" && pendingResult.status === "fulfilled" && !pending
+        && !draft?.contactsDialogue && contactsDraft === undefined && recommendationNonce === undefined) {
+        setPairedHydration(pairedPin);
+      }
       setHydrationRevision((current) => current + 1);
     })().catch((error: unknown) => {
       if (!cancelled) setDraftError(messageOf(error));
@@ -1312,7 +1322,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       cancelled = true;
       requestController.abort();
     };
-  }, [initialDialogueBackendId, initialTargetId, profileScope, recommendationNonce, recommendationHydrationRetryRevision, contactsDraft, contactsOwnerCurrent]);
+  }, [initialDialogueBackendId, initialTargetId, profileScope, pairedPin, recommendationNonce, recommendationHydrationRetryRevision, contactsDraft, contactsOwnerCurrent]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -1618,6 +1628,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     latestDraftRef.current = { controller: sourceControllerRef.current, draft };
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      if (latestDraftRef.current?.draft !== draft) return;
       void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft).then(() => { if (!cancelled) setDraftError(undefined); }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
@@ -1750,6 +1761,55 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ownerWindow?.addEventListener("pagehide", retire); ownerWindow?.addEventListener("pageshow", activate);
     return () => { retire(); ownerWindow?.removeEventListener("pagehide", retire); ownerWindow?.removeEventListener("pageshow", activate); };
   }, [submissionScope, voiceRoot]);
+  const pairedSkillIntent = builtinSkillIntentForText(text, builtinSkillIntentRef.current);
+  const pairedInput = useMemo<ComposerDraft>(() => ({
+    text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, deliveryMode: "prompt",
+    builtinSkillIntent: pairedSkillIntent
+  }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, pairedSkillIntent]);
+  const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
+  const pairedLabels = draftLabels(controller.state.effectiveLocale);
+  const pairedReady = !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
+    && controller.state.connectionState === "connected" && !controller.state.sessionAccess && !controller.state.partnerWindowOwner
+    && !contactsDraft && !recommendationNonce && !regionCaptureAttachment && !recommendationBusy && startKind === "fresh"
+    && !personalDevelopmentLaunch && !objectiveDialog && !composerBuiltInCommand(text, commandOptions)
+    && !submitting && !voice.active && !pastedTextTarget && (selection?.kind !== "target" || selected?.trusted === true && !selected.archived);
+  useLayoutEffect(() => {
+    setPairedNotice(undefined);
+    const open = controller.openNewComposerDraft;
+    const epoch = submissionEpochRef.current;
+    if (!pairedReady || !open || !epoch) return;
+    const current = () => mountedRef.current && pageRef.current?.isConnected === true
+      && submissionEpochRef.current === epoch && !submittingRef.current && !submissionRef.current
+      && !commandComposingRef.current && !voice.isActive() && controllerRef.current.openNewComposerDraft === open
+      && editorDocumentRef.current === editorDocument && attachmentsRef.current === attachments
+      && mentionsRef.current === mentions && inlineMentionRangesRef.current === inlineMentionRanges
+      && browserCommentsRef.current === browserComments;
+    return followPairedDraft({
+      current, open, digest: sha256HexSync, notify: setPairedNotice,
+      encode: signal => encodeNewComposerDraft(pairedInput, signal),
+      install: async (body, signal) => {
+        const next = decodeWebDraft(body, "prompt", attachmentPolicy);
+        checkPairedDraftRoundTrip(body, await encodeNewComposerDraft(next, signal));
+        signal.throwIfAborted();
+        const latest = latestDraftRef.current;
+        if (!current() || !latest || latest.draft.editorDocument !== editorDocument) return false;
+        const document = next.editorDocument!, files = next.attachments.map(withAttachmentPreview);
+        const merged = { ...latest.draft, editorDocument: document, text: next.text, attachments: files };
+        latestDraftRef.current = { controller: latest.controller, draft: merged };
+        revokeAttachments(attachmentsRef.current);
+        editorDocumentRef.current = document;
+        textRef.current = next.text;
+        attachmentsRef.current = files;
+        setPrewarmInputIntent(false);
+        setEditorDocument(document);
+        setText(next.text);
+        setAttachments(files);
+        await enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, merged);
+        return true;
+      }
+    });
+  }, [pairedReady, pairedInput, attachmentPolicy, controller.openNewComposerDraft, submissionScope]);
+
   useLayoutEffect(() => () => attachmentPicker.retire(), [attachmentPicker, submissionScope]);
   useLayoutEffect(() => {
     if (submissionOriginRef.current !== undefined && !submissionOriginRef.current.isCurrent()) submissionAbortRef.current?.abort();
@@ -2410,8 +2470,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setDraftError(undefined);
       voiceDictionaryLearning.clear();
     };
+    const clearPaired = pairedReady && useComposer && !firstInputDisposition && controller.openNewComposerDraft
+      && sourceDraft === pairedInput.editorDocument && sourceText === pairedInput.text
+      ? prepareNewComposerClear(controller.openNewComposerDraft, signal => encodeNewComposerDraft(pairedInput, signal), sha256HexSync)
+      : undefined;
     const acceptFirstInput = (acceptance?: FirstInputAcceptance): void => {
       if (acceptance === undefined) return;
+      if (acceptance.kind === "sent") void clearPaired?.().catch(() => undefined);
+      if (!clearDraftOnAccepted && onAccepted === undefined) return;
       clearAcceptedSource();
       void provisionalTask.accepted().catch(() => undefined);
       onAccepted?.(acceptance);
@@ -2426,7 +2492,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       ...(contactsDialogue === undefined ? {} : { contactsDialogueRequestId: contactsDialogue.requestId }),
       ...(beforeFirstInput === undefined ? {} : { beforeFirstInput }),
       ...(firstInputDisposition === undefined ? {} : { firstInputDisposition }),
-      ...(onAccepted === undefined && !clearDraftOnAccepted
+      ...(onAccepted === undefined && !clearDraftOnAccepted && !clearPaired
         ? {}
         : { onFirstInputAccepted: acceptFirstInput }),
       isCurrent: () => submissionScopeRef.current === sourceScope && submissionEpochRef.current === sourceEpoch && submissionRef.current === attempt
@@ -3187,6 +3253,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               } : undefined}
             />}
             {attachmentError !== undefined && <p className="composer__error" role="alert"><AlertTriangle aria-hidden="true" />{attachmentError}</p>}
+            {pairedReady && pairedNotice && <div role="status">
+              {pairedLabels[pairedNotice.kind]}
+              {pairedNotice.kind === "conflict" && <>
+                <button type="button" onClick={() => pairedNotice.resolve("push")}>{pairedLabels.push}</button>
+                <button type="button" onClick={() => pairedNotice.resolve("pull")}>{pairedLabels.pull}</button>
+              </>}
+            </div>}
             <ComposerRichTextEditor
               ref={richEditorRef}
               document={editorDocument}

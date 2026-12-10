@@ -1,3 +1,5 @@
+import { shouldRecordDraftCheckpoint, type DraftCheckpoint } from "@joko/connection-transport";
+import { LocalOnlyDraft } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { normalizeMobileObjectiveInput, type MobileObjectiveInput } from "./mobile-objective";
@@ -117,6 +119,7 @@ export interface MobileNewTaskDraftSnapshot {
 }
 
 const storagePrefix = "joko.mobile.new-task-draft.v1";
+const checkpointKey = (profileId: string) => "joko.mobile.new-composer-checkpoint.v1." + encodeURIComponent(profileId);
 const persistDebounceMilliseconds = 400;
 const maximumStoredCharacters = 12_110_000;
 
@@ -145,6 +148,21 @@ export class MobileNewTaskDraftStore {
   subscribeErrors(listener: MobileNewTaskDraftErrorListener): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  }
+
+  async pairedCheckpoint(identity: MobileNewTaskDraftIdentity, pin: string, current: () => boolean, next?: DraftCheckpoint) {
+    const exact = normalizeIdentity(identity), key = checkpointKey(exact.profileId);
+    let prior: DraftCheckpoint | undefined, differentPairing = false;
+    await this.#enqueue(exact, async () => {
+      const raw = await this.driver.getItem(key);
+      if (!current()) throw new Error("The paired draft owner changed.");
+      const row = raw === null ? undefined : JSON.parse(raw) as { pin: string; receipt: DraftCheckpoint };
+      if (row && row.pin !== pin) { differentPairing = true; return; }
+      prior = row?.receipt;
+      if (next && shouldRecordDraftCheckpoint(prior, next)) await this.driver.setItem(key, JSON.stringify({ pin, receipt: next }));
+    });
+    if (differentPairing) throw new LocalOnlyDraft("The new-task draft belongs to another pairing.");
+    return prior;
   }
 
   readSync(identity: MobileNewTaskDraftIdentity): MobileNewTaskDraft | null {
@@ -446,7 +464,7 @@ export class MobileNewTaskDraftStore {
     return cloneEditableDraft(editable);
   }
 
-  async clear(identity: MobileNewTaskDraftIdentity): Promise<void> {
+  async clear(identity: MobileNewTaskDraftIdentity, forgetPairing = false): Promise<void> {
     const exact = normalizeIdentity(identity);
     const key = identityKey(exact);
     this.#cancelTimer(key);
@@ -457,6 +475,7 @@ export class MobileNewTaskDraftStore {
     this.#identities.set(key, exact);
     this.#publish();
     await this.#removeIfCurrent(exact);
+    if (forgetPairing) await this.#enqueue(exact, () => this.driver.removeItem(checkpointKey(exact.profileId)));
   }
 
   async flush(identity?: MobileNewTaskDraftIdentity): Promise<void> {

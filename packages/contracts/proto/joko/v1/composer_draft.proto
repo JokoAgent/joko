@@ -40,7 +40,7 @@ message ComposerDraftFileChange {
 
 message ComposerDraftPatch {
   repeated ComposerDraftSpan spans = 1;
-  // The final attachment order. Indices refer only to this task's expected revision.
+  // Indices refer to attachments in the expected revision of this composer.
   repeated ComposerDraftFileChange files = 2;
   string expected_digest = 3;
 }
@@ -53,11 +53,18 @@ message ComposerDraftState {
   repeated string file_digests = 5;
 }
 
+// The ordinary creation form of this paired node's owner. Exclusive with
+// session_id and generation. No Session exists for this scope.
+message NewComposerScope {
+  string server_id = 1;
+}
+
 message GetComposerDraftRequest {
   string session_id = 1;
   optional uint64 generation = 2;
   bool include_draft = 3;
   bool include_file_digests = 4;
+  NewComposerScope new_composer = 5;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -70,6 +77,7 @@ message WriteComposerDraftRequest {
     bool clear = 5;
     ComposerDraftPatch patch = 6;
   }
+  NewComposerScope new_composer = 7;
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }
 

@@ -3,10 +3,29 @@ import { createHash } from "node:crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ComposerDraftStateSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
-import { followPairedDraft, pairedDraftDirection, shouldRecordDraftCheckpoint } from "./paired-draft.js";
+import { followPairedDraft, pairedDraftDirection, prepareNewComposerClear, shouldRecordDraftCheckpoint } from "./paired-draft.js";
 
 describe("paired composer reconciliation", () => {
   const base = { revision: "4", digest: "old" };
+  it("clears only the submitted new-task draft at its acknowledged or pending revision", async () => {
+    const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "submitted" } }] });
+    const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const digest = hash(pairedDraftBytes(undefined, draft));
+    const head = create(ComposerDraftStateSchema, { revision: 4n, digest: "old" });
+    const checkpoint = vi.fn().mockResolvedValue({ ...base, pending: digest });
+    const write = vi.fn().mockResolvedValue(create(ComposerDraftStateSchema, { revision: 6n }));
+    const open = async () => ({ read: async () => head, write, checkpoint });
+    const clear = prepareNewComposerClear(open, async () => draft, hash);
+    await clear();
+    expect(write).not.toHaveBeenCalled();
+    head.revision = 5n; head.digest = digest;
+    await clear();
+    expect(write).toHaveBeenCalledWith(5n);
+    expect(checkpoint).toHaveBeenCalledWith({ revision: "6", digest: "" });
+    head.revision = 7n;
+    await clear();
+    expect(write).toHaveBeenCalledTimes(1);
+  });
   it("replays an offline edit or clear only against its original base", () => {
     const original = { revision: 4n, digest: "old" }, cleared = { revision: 5n, digest: "" };
     expect(pairedDraftDirection(base, original, "offline")).toBe("push");

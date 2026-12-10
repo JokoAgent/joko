@@ -88,7 +88,7 @@ import {
   mobileLoadingIllustration,
 } from "./connection-artwork";
 import { MOBILE_FILE_SHARE_MAXIMUM_BYTES, mobileNetwork } from "./network";
-import { draftLabels, followPairedDraft, type DraftNotice } from "@joko/connection-transport";
+import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { sha256 as pairedSha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex as pairedHex } from "@noble/hashes/utils.js";
 import { decodeMobileDraft, encodeMobileDraft } from "./paired-composer-draft";
@@ -2591,6 +2591,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }));
   const [loadedProfileId, setLoadedProfileId] = useState<string | undefined>();
   const [draftReady, setDraftReady] = useState(false);
+  const [pairedHydration, setPairedHydration] = useState<string>();
   const [error, setError] = useState("");
   const [incomingShareNotice, setIncomingShareNotice] = useState("");
   const [newObjectiveVisible, setNewObjectiveVisible] = useState(false);
@@ -2723,6 +2724,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }), [profileId]);
   useEffect(() => {
     mountedRef.current = true;
+    setPairedHydration(undefined);
     if (!identity) {
       const input = emptyMobileComposerDraft();
       imagePasteLeaseRef.current = undefined;
@@ -2754,6 +2756,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       setDraft(next);
       setComposerSelection({ start: input.text.length, end: input.text.length });
       setLoadedProfileId(identity.profileId);
+      setPairedHydration(identity.profileId);
       setDraftReady(true);
     }).catch((failure) => {
       if (!current || !mountedRef.current) return;
@@ -2764,6 +2767,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       current = false;
       mountedRef.current = false;
       uploadLeaveDecisionRef.current?.dispose();
+      uploadLeaveDecisionRef.current = undefined;
       attachmentAbortRef.current?.abort();
       attachmentNativeActivityRef.current = false;
       imagePasteLeaseRef.current = undefined;
@@ -3784,10 +3788,67 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     draftRef.current = next;
     setDraft(next);
   };
+  const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
+  const pairedLabels = draftLabels(locale);
+  const pairedKey = client.newComposerOwnerKey?.();
+  const pairedReady = !!profileId && ownerReady && pairedHydration === profileId && !!pairedKey && voiceSurfaceActive
+    && !state.busy && !retained && !retainedDraft?.conversation && !pendingCreate && !draft.collaboration
+    && !newCollaborationVisible && !newObjectiveVisible && !incomingShareBatch && !showIncomingShareEmpty
+    && !shortcutLaunch && !consumedTextNonceRef.current && !voice.busy && !attachmentBusy && !mentionBusy
+    && !composerComposing && !composerAtomId && !imageEditorLease && !photoLibraryLease && !uploadingSubmission;
+  useLayoutEffect(() => {
+    setPairedNotice(undefined);
+    if (!pairedReady || !profileId || !pairedKey) return;
+    const identity = { profileId }, authority = attachmentControls?.surfaceOwnerKey;
+    const current = () => mountedRef.current && AppState.currentState === "active" && profileIdRef.current === profileId
+      && client.newComposerOwnerKey() === pairedKey && !client.state.busy && !uploadLeaveDecisionRef.current
+      && !uploadingSubmissionRef.current && !attachmentNativeActivityRef.current && !imageEditorLeaseRef.current
+      && !photoLibraryLeaseRef.current && attachmentOwnerRef.current === authority && draftRef.current === draft
+      && mobileNewTaskDrafts.revision(identity) === newTaskRevision;
+    const local = async () => {
+      await mobileNewTaskDrafts.flush(identity);
+      const snap = await mobileNewTaskDrafts.readSnapshot(identity);
+      if (!current() || snap.revision !== newTaskRevision || snap.draft?.submission
+        || !mobileComposerDraftsEqual(snap.draft?.input ?? emptyMobileComposerDraft(), draft.input)) {
+        throw new Error("The new-task editor changed.");
+      }
+      return snap;
+    };
+    return followPairedDraft({
+      current, notify: setPairedNotice, digest: bytes => pairedHex(pairedSha256(bytes)),
+      open: async signal => client.openNewComposerDraft(pairedKey, signal),
+      encode: async signal => { await local(); return encodeMobileDraft(draft.input, profileId, mobileAttachmentFiles, signal); },
+      install: async (body, signal) => {
+        const snap = await local();
+        const staged = await decodeMobileDraft(body, profileId, mobileAttachmentFiles,
+          client.newTaskAttachmentControls(draft.targetId)?.policy, randomUUID, signal);
+        const next = { ...draft, input: staged.draft };
+        let adopted = false;
+        try {
+          adopted = !signal.aborted && current() && mobileNewTaskDrafts.saveIfRevision(identity, next, snap.revision);
+          if (!adopted) return false;
+        } finally { if (!adopted) await staged.discard(); }
+        draftRef.current = next;
+        const end = staged.draft.text.length;
+        selectionRef.current = { start: end, end };
+        setComposerSelection(selectionRef.current);
+        setDraft(next);
+        await mobileNewTaskDrafts.flush(identity);
+        const retained = mobileNewTaskDrafts.readSync(identity);
+        for (const prior of draft.input.attachments) if (!retained?.input.attachments.some(a => a.attachmentId === prior.attachmentId)) {
+          await mobileAttachmentFiles.remove(profileId, prior);
+        }
+        return true;
+      }
+    });
+  }, [pairedReady, pairedKey, profileId, draft, newTaskRevision, attachmentControls?.surfaceOwnerKey]);
+
   const submit = (): void => {
     if (!identity || voice.busy) return;
     const submission = draftRef.current;
     if (submission.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
+    const clearPaired = pairedReady && pairedKey ? prepareNewComposerClear(async signal => client.openNewComposerDraft(pairedKey, signal),
+      signal => encodeMobileDraft(submission.input, identity.profileId, mobileAttachmentFiles, signal), bytes => pairedHex(pairedSha256(bytes))) : undefined;
     const decision = new MobileUploadLeaveDecision();
     uploadLeaveDecisionRef.current?.dispose(); uploadLeaveDecisionRef.current = decision;
     setError("");
@@ -3799,9 +3860,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         uploadingSubmissionRef.current = uploading; setUploadingSubmission(uploading);
       } }
     }, submission.worktree, ...(submission.taskModelGroup ? [submission.taskModelGroup] as const : []))).then((result) => {
+      if (result.definitive && result.sent) void clearPaired?.().catch(() => undefined);
       if (result.sessionId && result.definitive && !mobileNewTaskDrafts.readSync(identity)?.submission && mountedRef.current
         && client.state.activeProfileId === identity.profileId && client.state.selectedId === result.sessionId) onCreated();
-    }).catch((failure) => { if (mountedRef.current && !decision.controller.signal.aborted) setError(errorText(failure)); });
+    }).catch((failure) => { if (mountedRef.current && !decision.controller.signal.aborted) setError(errorText(failure)); })
+      .finally(() => { if (uploadLeaveDecisionRef.current === decision) uploadLeaveDecisionRef.current = undefined; });
   };
   if (identity && retained && retainedDraft?.conversation) return <MobilePendingNewTaskConversation
     key={`${identity.profileId}:${retained.createOperationId}`} client={client} store={mobileNewTaskDrafts} identity={identity}
@@ -4013,6 +4076,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       editable={ownerReady && !state.busy && !attachmentBusy && !voice.busy && retained === undefined} maxLength={256} />
     <View style={styles.field}>
       <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "newTask.firstMessage")}</Text>
+      {pairedReady && pairedNotice && <View style={styles.queueCard}>
+        <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>{pairedLabels[pairedNotice.kind]}</Text>
+        {pairedNotice.kind === "conflict" && <View style={styles.queueActions}>
+          <Action compact colors={colors} label={pairedLabels.push} onPress={() => pairedNotice.resolve("push")} />
+          <Action compact colors={colors} label={pairedLabels.pull} onPress={() => pairedNotice.resolve("pull")} />
+        </View>}
+      </View>}
       {(voice.available || voice.checking || voice.busy || sessionMentionControls || workspaceMentionControls || attachmentControls
         || ownerReady || draft.input.mentions.length > 0 || draft.input.atoms.length > 0
         || draft.input.attachments.length > 0) && <View style={styles.composerTools}>

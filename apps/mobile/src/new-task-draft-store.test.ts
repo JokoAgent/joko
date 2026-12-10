@@ -29,6 +29,19 @@ const authority = {
   createOperationId: "operation-create"
 };
 
+it("retains a new-composer receipt across a form clear and retires it when the pairing is forgotten", async () => {
+  const { driver } = memoryDriver(), store = new MobileNewTaskDraftStore(driver);
+  const receipt = { revision: "7", digest: "a".repeat(64) }, live = () => true;
+  await store.pairedCheckpoint(first, "node-a", live, receipt);
+  await store.clear(first);
+  const reopened = new MobileNewTaskDraftStore(driver);
+  expect(await reopened.pairedCheckpoint(first, "node-a", live)).toEqual(receipt);
+  await expect(reopened.pairedCheckpoint(first, "node-b", live)).rejects.toThrow();
+  expect(await reopened.pairedCheckpoint(second, "node-b", live)).toBeUndefined();
+  await reopened.clear(first, true);
+  expect(await reopened.pairedCheckpoint(first, "node-b", live)).toBeUndefined();
+});
+
 it("restores the original model group revision and the distinct Backend adopted by its task receipt", async () => {
   const { driver } = memoryDriver(), store = new MobileNewTaskDraftStore(driver);
   const taskModelGroup = { groupId: "work", revision: "4", targetId: "target", serverId: authority.serverId };

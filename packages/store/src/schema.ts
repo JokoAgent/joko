@@ -3159,7 +3159,19 @@ CREATE TABLE maker_memory_repository_entries (
 ) STRICT;
 CREATE INDEX maker_memory_repository_members ON maker_memory_repository_entries(repository_key, entry_id);
 `;
-export const BASELINE_SCHEMA = schemaBeforeMemoryRepositories + memoryRepositorySchema;
+const schemaBeforeNewComposer = schemaBeforeMemoryRepositories + memoryRepositorySchema;
+const newComposerSchema = `
+CREATE TABLE new_composer_drafts (
+  server_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+  updated_at INTEGER NOT NULL,
+  writer_device_id TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  body BLOB,
+  CHECK ((body IS NULL AND digest = '') OR (body IS NOT NULL AND length(digest) = 64 AND length(body) BETWEEN 1 AND 22020096))
+) STRICT;
+`;
+export const BASELINE_SCHEMA = schemaBeforeNewComposer + newComposerSchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3289,8 +3301,10 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const pragma = database.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined;
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
-    const upgrade = row?.["baseline_id"] === baselineId(schemaBeforeComposerDrafts) ? composerDraftSchema + memoryRepositorySchema
-      : row?.["baseline_id"] === baselineId(schemaBeforeMemoryRepositories) ? memoryRepositorySchema : undefined;
+    const previous = row?.["baseline_id"];
+    const upgrade = previous === baselineId(schemaBeforeComposerDrafts) ? composerDraftSchema + memoryRepositorySchema + newComposerSchema
+      : previous === baselineId(schemaBeforeMemoryRepositories) ? memoryRepositorySchema + newComposerSchema
+      : previous === baselineId(schemaBeforeNewComposer) ? newComposerSchema : undefined;
     if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {

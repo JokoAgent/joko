@@ -3,6 +3,9 @@
 import { act, forwardRef, useImperativeHandle } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import { sha256HexSync } from "../web-crypto.js";
 
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
@@ -98,6 +101,31 @@ afterEach(async () => {
 });
 
 describe("new-task native draft recovery", () => {
+  it("installs the chosen phone version in the ordinary form and preserves local creation settings", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+    const api = controller({ discover: async () => [], draft: freshWorktreeDraft(false), saveDraft: save,
+      profile: connectionProfile("paired", "node") });
+    const body = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "From phone" } }] });
+    const digest = sha256HexSync(pairedDraftBytes(undefined, body));
+    const write = vi.fn();
+    api.openNewComposerDraft = async () => ({
+      read: async full => create(ComposerDraftStateSchema, { revision: 1n, digest, draft: full ? body : undefined }),
+      checkpoint: async () => undefined, write
+    });
+    const submit = vi.fn(async () => undefined);
+    const { container } = await renderPage(api, submit);
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    const before = save.mock.lastCall![0];
+    const choose = required([...container.querySelectorAll("button")].find(button => button.textContent === "Use paired version") ?? null);
+    expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe(before.text);
+    await act(async () => { choose.click(); await vi.advanceTimersByTimeAsync(1); });
+    expect(composerDocumentPlainText(latestEditorProps!.document!)).toBe("From phone");
+    expect(save.mock.lastCall![0]).toMatchObject({ text: "From phone", selection: before.selection, worktree: before.worktree });
+    expect(submit).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("retains the built-in creator intent through hydration, first-send failure and retry", async () => {
     const draft: NewSessionLocalDraft = { ...restoredDraft(), nativeStart: { kind: "fresh" },
       text: "/joko-plugin-creator Build a timer", editorDocument: plainTextToComposerDocument("/joko-plugin-creator Build a timer"), builtinSkillIntent: "plugin_creator" };
