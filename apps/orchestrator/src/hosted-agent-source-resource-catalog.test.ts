@@ -78,7 +78,8 @@ it("maps approved original-node global and personal text to the exact native kin
     expect(() => text.find(seed => seed.id === "original-global")!.assertCurrent()).not.toThrow();
     const wrongOwner = new HostedAgentSourceResourceCatalog({ store, resources, nativeBackends: new Map([["pi", otherNative.id]]) });
     await expect(wrongOwner.skills(context, context.signal, "pi")).rejects.toThrow(/catalog owner changed/u);
-    await expect(resources.runtimeTextSnapshot(source.id, "native-project", context.signal, undefined, context)).rejects.toThrow(/runtime owner/u);
+    await expect(resources.runtimeTextSnapshot(source.id, "native-project", context.signal, undefined, context))
+      .rejects.toThrow("The private resource execution owner changed.");
     await expect(resources.runtimeTextSnapshot(source.id, target.id, context.signal, undefined, undefined,
       { backendId: native.id, assertCurrent: () => {} })).rejects.toThrow(/exact runtime owner/u);
   } finally { await snapshot?.dispose(); store.close(); await rm(root, { recursive: true, force: true }); }
