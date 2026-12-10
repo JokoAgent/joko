@@ -47,7 +47,7 @@ export interface ProviderPreset {
 }
 
 type CatalogModel = readonly [id: string, name: string, context: number, output: number,
-  image: boolean, reasoning: boolean, efforts: readonly string[], piEffortAliases?: Readonly<Record<string, string>>];
+  image: boolean, reasoning: boolean, efforts: readonly string[], piEffortAliases?: Readonly<Record<string, string>>, defaultEffort?: string];
 interface CatalogGroup {
   readonly source: string;
   readonly endpoint: string;
@@ -229,10 +229,10 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
     const protocol = compatibilityForWireProtocol(group.api);
     if (protocol === undefined || !backend.providerRuntimeSupport?.protocols.includes(protocol)
       || protocol !== compatibility && !supportsProviderField(backend, "modelCompatibility")) continue;
-    for (const [modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases] of group.models) {
+    for (const [modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases, reasoningDefaultEffort] of group.models) {
       if (known.has(modelId) || publicProviderModel(id, modelId)?.status === "retired") continue;
       known.add(modelId);
-      const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases,
+      const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases, reasoningDefaultEffort,
         piApi: group.api, route: { baseUrl: group.endpoint, wireProtocol: group.api } },
       id, endpoint, compatibility, backend, kind);
       suggestions.push({ ...selection,

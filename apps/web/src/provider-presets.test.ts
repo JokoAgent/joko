@@ -25,6 +25,19 @@ it("offers Command Code through the selected Backend's native protocol with its 
   }
 });
 
+it("configures the Hy4 native off mapping and high reasoning default on both Pi gateways", () => {
+  for (const providerId of ["openrouter", "vercel-ai-gateway"]) {
+    const runtime = providerPresetRuntime(providerPresets.find(item => item.id === providerId)!, pi)!;
+    for (const id of ["tencent/hy4", "tencent/hy4-preview"]) {
+      const model = runtime.models.find(item => item.modelId === id)!;
+      expect(model.defaultEffort).toBe("high");
+      expect(model.thinkingLevels.filter(item => item.nativeLevel !== undefined)).toEqual([
+        { effortId: "off", nativeLevel: providerId === "openrouter" ? "none" : "off" }, { effortId: "high", nativeLevel: "high" }
+      ]);
+    }
+  }
+});
+
 it("offers Step plans, regional M4 limits and the OpenRouter visual model on their declared Backends", () => {
   const runtime = (id: string, backend = pi) => providerPresetRuntime(providerPresets.find(item => item.id === id)!, backend);
   for (const [id, endpoint] of [["stepfun", "https://api.stepfun.com"], ["stepfun-plan-cn", "https://api.stepfun.com/step_plan"]] as const) {

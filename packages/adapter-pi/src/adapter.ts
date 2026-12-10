@@ -8187,7 +8187,7 @@ function usageFromStats(
 
 function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] | undefined, supportsFastMode: boolean,
   contextWindowMax: number | undefined, nativeCatalogPrices: boolean): ProviderModel {
-  const metadata = createPiModelCatalogAdditions().referenceCatalogMetadata({ id: model.id, provider: model.provider, api: model.api,
+  const metadata = createPiModelCatalogAdditions().referenceCatalogMetadata({ id: model.id, provider: model.provider, api: model.api, reasoning: model.reasoning,
     ...(typeof model["baseUrl"] === "string" ? { baseUrl: model["baseUrl"] } : {}) });
   const thinkingLevelMap = isRecord(model.thinkingLevelMap)
     ? model.thinkingLevelMap as Readonly<Record<string, string | null>>
@@ -8211,6 +8211,7 @@ function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] 
     ...(model.api === undefined ? {} : { referenceApi: model.api, protocolMode: "matching" as const }),
     ...(Array.isArray(model.input) ? { declaredInputModalities: [...model.input], declaredSupportsImages: model.input.includes("image") } : {}),
     ...(thinkingLevels.includes(metadata?.defaultEffort ?? "medium") ? { defaultEffort: metadata?.defaultEffort ?? "medium" } : {}),
+    ...(metadata?.displayThinkingLevels === undefined ? {} : { displayThinkingLevels: metadata.displayThinkingLevels.filter(level => thinkingLevels.includes(level)) }),
     contextWindow,
     ...(defaultWorkingContextTokens === undefined ? {} : { defaultWorkingContextTokens }),
     ...(contextWindowMax === undefined || contextWindowMax < contextWindow ? {} : { contextWindowMax }),

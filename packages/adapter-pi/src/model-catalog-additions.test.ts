@@ -19,6 +19,21 @@ async function nativeRuntime() {
 }
 
 describe("Pi model catalog additions", () => {
+  it("uses high as the only enabled Hy4 reasoning effort on both native gateways", async () => {
+    const runtime = await nativeRuntime(), additions = createPiModelCatalogAdditions();
+    for (const providerId of ["openrouter", "vercel-ai-gateway"]) {
+      const provider = runtime.getProvider(providerId)!;
+      const models = additions.extendProvider(provider).getModels();
+      for (const id of ["tencent/hy4", "tencent/hy4-preview"]) {
+        const model = models.find(row => row.id === id)!;
+        const original = provider.getModels().find(row => row.id === id)!;
+        expect(model.thinkingLevelMap).toMatchObject({ minimal: null, low: null, medium: null, high: "high", xhigh: null, max: null });
+        expect(model.thinkingLevelMap?.off).toBe(original.thinkingLevelMap?.off);
+        expect(additions.referenceCatalogMetadata(model)).toMatchObject({ defaultEffort: "high", displayThinkingLevels: ["high"] });
+        expect(additions.referenceCatalogMetadata({ ...model, baseUrl: "https://custom.test" })).toBeUndefined();
+      }
+    }
+  });
   it("provides exact native routes for the additional public models and preserves provider-specific prices", async () => {
     const runtime = await nativeRuntime(), additions = createPiModelCatalogAdditions();
     const models = (providerId: string) => additions.extendProvider(runtime.getProvider(providerId)!).getModels();

@@ -11,6 +11,7 @@ type CatalogMetadata = Readonly<{
   defaultVisible?: boolean;
   supportsFastMode?: boolean;
   defaultEffort?: string;
+  displayThinkingLevels?: readonly string[];
 }>;
 
 /**
@@ -104,6 +105,12 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
   function isAstra(model: { readonly id: string; readonly api?: string }): boolean {
     return (model.api === "openai-responses" || model.api === "openai-codex-responses")
       && /(^|\/)gpt-6-astra(?:\[1m\])?$/i.test(model.id);
+  }
+
+  function isSingleEffortHy4(model: { id: string; provider?: string; baseUrl?: string; api?: string; reasoning?: boolean }): boolean {
+    if (model.reasoning !== true || !["tencent/hy4", "tencent/hy4-preview", "tencent/hy4-flash"].includes(model.id)) return false;
+    return model.provider === "openrouter" && model.api === "openai-completions" && exactBaseUrl(model.baseUrl) === routes.openrouter.baseUrl
+      || model.provider === "vercel-ai-gateway" && model.api === "anthropic-messages" && exactBaseUrl(model.baseUrl) === routes["vercel-ai-gateway"].baseUrl;
   }
 
   function withServiceTier<T>(options: T, priority: boolean): T & { readonly serviceTier: "priority" | "default" } {
@@ -206,7 +213,11 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
 
   function projectModels(provider: NativeProvider): readonly NativeModel[] {
     if (routeFor(provider) === undefined) return provider.getModels();
-    const native = provider.getModels();
+    const models = provider.getModels();
+    const native = provider.id === "openrouter" || provider.id === "vercel-ai-gateway"
+      ? models.map(model => model.provider === provider.id && isSingleEffortHy4(model) ? exactModel(model, {
+        thinkingLevelMap: { ...model.thinkingLevelMap, minimal: null, low: null, medium: null, high: "high", xhigh: null, max: null }
+      }) : model) : models;
     if (provider.id === "openai" || provider.id === "openai-codex") {
       return native.map(model => {
         if (model.id !== "gpt-6-astra" || !isAstra(model)) return model;
@@ -463,11 +474,12 @@ export function createPiModelCatalogAdditionsFactory(nativeOptions: {
   }
 
   function referenceCatalogMetadata(
-    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string }
+    model: { readonly id: string; readonly api?: string; readonly provider?: string; readonly baseUrl?: string; readonly reasoning?: boolean }
   ): CatalogMetadata | undefined {
     const provider = model.provider ?? "";
     const route = routes[provider as keyof typeof routes];
     if (route === undefined || exactBaseUrl(model.baseUrl, provider) !== route.baseUrl) return undefined;
+    if (isSingleEffortHy4(model)) return { defaultEffort: "high", displayThinkingLevels: ["high"] };
     if (model.id === "gpt-6-astra" && (provider === "openai" || provider === "openai-codex")) {
       return {
         ...priced(
