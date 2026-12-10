@@ -14,7 +14,7 @@ export interface RealtimeConnection {
 }
 export function realtimeHeaders(input: Readonly<Record<string, string>>, authorization: string): Record<string, string> {
   const headers = Object.fromEntries(Object.entries(input).filter(([name]) =>
-    !/^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i.test(name)));
+    !/^(authorization|proxy-authorization|cookie|host|connection|content-type|content-length|upgrade|sec-websocket-.*|x-api-key|x-goog-api-key|api-key|xi-api-key|openai-beta|chatgpt-account-id|openai-account-id|originator|session_id)$/i.test(name)));
   return { ...headers, authorization };
 }
 

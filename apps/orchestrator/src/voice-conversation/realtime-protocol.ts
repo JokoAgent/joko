@@ -39,8 +39,10 @@ export function realtimeModelAllowed(model: PiManagedModel, ownerBase: string, c
   const mode = model.mode ?? model.discoveredMetadata?.mode;
   if (mode !== "realtime" && mode !== "audio_realtime") return false;
   try {
+    const owner = new URL(ownerBase);
     const url = new URL(model.baseUrl ?? ownerBase);
-    if (url.origin !== new URL(ownerBase).origin || url.origin !== credentialOrigin || url.search || url.hash || url.username || url.password
+    if (owner.search || owner.hash || owner.username || owner.password
+      || url.origin !== owner.origin || url.origin !== credentialOrigin || url.search || url.hash || url.username || url.password
       || (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) return false;
     const input = model.declaredInputModalities ?? model.discoveredMetadata?.inputModalities;
     const output = model.declaredOutputModalities ?? model.discoveredMetadata?.outputModalities;

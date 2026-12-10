@@ -7,6 +7,8 @@ import { referenceSpeechVoices } from './reference-voices.js';
 import { alibabaSystemVoices } from './alibaba-voices.js';
 import { loadDashscopeVoices } from './dashscope-voices.js';
 import type { SpeechConnection } from './speech.js';
+import type { RealtimeConnection } from './models.js';
+import { officialRealtimeProtocol } from './realtime-protocol.js';
 
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue =>
@@ -42,17 +44,29 @@ async function readJson(response: Response, signal: AbortSignal): Promise<Record
   }
 }
 
+function privateRealtimeVoiceBase(connection: RealtimeConnection, modelId: string): string {
+  const url = new URL(connection.url);
+  if (connection.protocol !== 'qwen-audio-realtime' || url.protocol !== 'wss:' || url.username || url.password || url.hash
+    || url.pathname !== '/api-ws/v1/realtime' || url.searchParams.size !== 1 || url.searchParams.get('model') !== modelId)
+    throw new Error('voice_catalog_unavailable');
+  url.protocol = 'https:';
+  if (officialRealtimeProtocol(url, modelId) !== 'qwen-audio-realtime' || url.hostname.startsWith('token-plan.'))
+    throw new Error('voice_catalog_unavailable');
+  return url.origin + '/api/v1';
+}
+
 /** Account-owned lists stay in memory, never in the public model Registry or user settings.
  * No universal OpenAI /voices endpoint exists. A catalog entry is not execution proof;
  * in particular ElevenLabs high_quality_base_model_ids is not an availability allowlist.
  */
 export async function loadSpeechVoices(
-  connection: SpeechConnection,
+  connection: SpeechConnection | RealtimeConnection,
   modelId: string,
   fetcher: typeof fetch,
   assertCurrent: () => void,
 ): Promise<SpeechVoiceCatalog> {
   assertCurrent();
+  const baseUrl = 'url' in connection ? privateRealtimeVoiceBase(connection, modelId) : connection.baseUrl;
   if (connection.protocol === 'openai' || connection.protocol === 'qwen-tts') {
     const voices =
       connection.protocol === 'qwen-tts'
@@ -88,11 +102,11 @@ export async function loadSpeechVoices(
     return json;
   };
   try {
-    let baseEnd = connection.baseUrl.length;
-    while (baseEnd > 0 && connection.baseUrl.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
-    const base = connection.baseUrl.slice(0, baseEnd);
-    if (connection.protocol === 'dashscope-tts')
-      return await loadDashscopeVoices(modelId, base, request, assertCurrent);
+    let baseEnd = baseUrl.length;
+    while (baseEnd > 0 && baseUrl.charCodeAt(baseEnd - 1) === 47) baseEnd -= 1;
+    const base = baseUrl.slice(0, baseEnd);
+    if (connection.protocol === 'dashscope-tts' || connection.protocol === 'qwen-audio-realtime')
+      return await loadDashscopeVoices(modelId, base, request, assertCurrent, connection.protocol);
     if (connection.protocol === 'minimax') {
       // https://platform.minimax.io/docs/api-reference/voice-management-get
       const json = await request(new URL(`${base}/get_voice`), { voice_type: 'all' });

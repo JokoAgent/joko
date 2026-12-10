@@ -15,9 +15,10 @@ export async function loadDashscopeVoices(
   baseUrl: string,
   request: (url: URL, body: unknown) => Promise<RecordValue>,
   assertCurrent: () => void,
+  protocol: 'dashscope-tts' | 'qwen-audio-realtime' = 'dashscope-tts',
 ): Promise<SpeechVoiceCatalog> {
-  const system = alibabaSystemVoices(modelId, 'dashscope-tts', baseUrl);
-  if (!isCosyVoiceHttpModel(modelId) && !isQwenAudioHttpModel(modelId))
+  const system = protocol === 'dashscope-tts' ? alibabaSystemVoices(modelId, protocol, baseUrl) : [];
+  if (protocol === 'dashscope-tts' && !isCosyVoiceHttpModel(modelId) && !isQwenAudioHttpModel(modelId))
     return { voices: [], source: 'manual' };
   const voices = new Map(system.map((voice) => [voice.id, voice]));
   const seen = new Set<string>();

@@ -70,6 +70,36 @@ it('requires a conversational model on the original credential origin and both a
   expect(officialRealtimeProtocol(new URL('https://token-plan.cn-beijing.maas.aliyuncs.com/v1'), 'qwen-audio-3.1-realtime-plus')).toBeUndefined();
 });
 
+it('lists private voices only on the ordinary DashScope origin that owns the realtime key', async () => {
+  const modelId = 'qwen-audio-3.0-realtime-plus', f = await fixture(modelId);
+  const selection = { ...f.speech, protocol: 'qwen-audio-realtime', voice: 'longanqian' };
+  const voices = () => f.control(contract.DesktopVoiceConversationAction.VOICES, { selection });
+  const origin = 'https://workspace.ap-southeast-1.maas.aliyuncs.com';
+  try {
+    f.speechRoute(origin + '/compatible-mode/v1');
+    f.fetcher.mockResolvedValueOnce(Response.json({ output: { voice_list: [
+      { voice_id: 'chosen', voice_name: 'My voice' },
+      { voice_id: 'elsewhere', target_model: 'qwen-audio-3.1-realtime-plus', status: 'OK' }
+    ] } })).mockResolvedValueOnce(Response.json({ output: { target_model: modelId, status: 'OK' } }));
+    expect((await voices()).voices).toMatchObject({ source: 'provider', voices: [{ id: 'chosen', name: 'My voice' }] });
+    expect(f.fetcher.mock.calls.map(([url, init]) => [url, init?.method, init?.redirect, init?.headers, JSON.parse(String(init?.body))]))
+      .toEqual([{ action: 'list_voice', page_index: 0, page_size: 100 }, { action: 'query_voice', voice_id: 'chosen' }].map(input => [
+        origin + '/api/v1/services/audio/tts/customization', 'POST', 'error',
+        { authorization: 'Bearer private-speech-key', 'content-type': 'application/json' }, { model: 'voice-enrollment', input }
+      ]));
+    f.fetcher.mockImplementationOnce(async () => { f.rotate(); return Response.json({ output: { voice_list: [] } }); });
+    await expect(voices()).rejects.toBeDefined();
+    f.fetcher.mockClear();
+    for (const base of ['https://token-plan.cn-beijing.maas.aliyuncs.com', 'https://token-plan.ap-southeast-1.maas.aliyuncs.com',
+      'https://coding.dashscope.aliyuncs.com', 'https://dashscope-us.aliyuncs.com', 'https://dashscope-intl.aliyuncs.com:8443',
+      'https://custom.example', 'http://127.0.0.1:8080']) {
+      f.speechRoute(base + '/v1');
+      await expect(voices()).rejects.toBeDefined();
+    }
+    expect(f.fetcher).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
 async function localRealtimeCall(delays?: readonly number[], handshakeAllowed?: () => boolean) {
   const f = await fixture('wire-audio', delays);
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0,

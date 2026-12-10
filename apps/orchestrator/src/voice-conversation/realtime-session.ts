@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Agent, ProxyAgent, WebSocket } from "undici";
 import { DesktopRealtimeCaptureState as CaptureState, OPENAI_REALTIME_SPEED, type DesktopRealtimePlaybackPosition } from "@joko/contracts";
@@ -47,9 +47,19 @@ interface AudioRead {
 interface OutputItem {
   response: string; generation: number; itemId: string; contentIndex: number;
   samples: number; delivered: number; done: boolean; reconciled: boolean;
+  interruptedAfterMs?: number;
 }
 type Transcript = (id: string, role: "user" | "assistant", text: string) => void;
 interface RealtimeDraft { id: string; role: "user" | "assistant"; text: string; createdAt: number }
+interface ResumeContext { instructions: string; turns: ReadonlyArray<Pick<RealtimeDraft, "role" | "text">> }
+
+function textItem(role: "user" | "assistant" | "system", text: string, id?: string) {
+  return { type: "conversation.item.create", item: {
+    type: "message", role, ...(id ? { id } : {}), content: [{ type: role === "assistant" ? "output_text" : "input_text", text }]
+  } };
+}
+
+function nativeEventId(): string { return "event_" + randomBytes(16).toString("hex"); }
 
 const LONG_TASK_RESULT_CHARS = 600;
 const MAX_COALESCED_RESULT_CHARS = 24_000;
@@ -254,12 +264,16 @@ export class RealtimeVoiceSession {
   // Undefined means no request. Null means a continuation or multiple unassigned inputs.
   #queuedInput?: string | null;
   #requestedInput?: string | null;
+  #nativeRequest?: { response: string; trigger?: string };
   #wireResponse?: string;
   #discardRequested = false;
   #continuation = false;
   constructor(readonly binding: RealtimeConnection, readonly selectedVoice: string, readonly instructions: string,
     readonly assertCurrent: () => void, readonly transcript: Transcript, readonly dial: RealtimeDial,
-    handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: { readonly context: () => string; readonly delays?: readonly number[] }) {
+    handoff?: (inputId: string) => Promise<boolean>, readonly recovery?: {
+      readonly context: () => string | ResumeContext; readonly delays?: readonly number[];
+      readonly omitAssistantTurn?: (itemId: string) => void;
+    }) {
     if (handoff) this.#handoffs = new RealtimeTaskHandoffs(binding.protocol === "glm-realtime",
       id => { const input = this.#inputs.get(id); return input?.committed ? input.state : undefined; },
       id => { this.check(); return handoff(id); },
@@ -306,7 +320,10 @@ export class RealtimeVoiceSession {
           else if (wasReady) this.close();
         };
         let speed = this.binding.protocol === "openai-realtime" ? this.binding.speed ?? OPENAI_REALTIME_SPEED.default : undefined;
-        const instructions = resume && this.recovery ? `${this.instructions}\n${this.recovery.context()}` : this.instructions;
+        const native = this.binding.protocol === "qwen-audio-realtime";
+        const context = resume ? this.recovery?.context() : undefined;
+        const instructions = context === undefined ? this.instructions
+          : this.instructions + "\n" + (typeof context === "string" ? context : context.instructions);
         const configure = () => {
           if (this.#closed || signal.aborted || this.#wire !== wire) return;
           try {
@@ -315,20 +332,28 @@ export class RealtimeVoiceSession {
               return;
             }
             const turn = { type: "server_vad", silence_duration_ms: 1_200 };
-            const session = this.binding.protocol === "openai-realtime" ? {
+            if (native) {
+              this.#send({ type: "session.update", session: {
+                modalities: ["text", "audio"], output_audio_format: "pcm", voice: this.selectedVoice,
+                turn_detection: this.#preview ? null : { ...turn, threshold: 0.5 },
+                ...(this.#preview ? {} : { instructions, input_audio_format: "pcm",
+                  tools: this.#handoffs ? [{ type: "function", function: handoffTaskFunction }] : [] })
+              } });
+              return;
+            }
+            const session = {
               type: "realtime", instructions, output_modalities: ["audio"],
               audio: { input: { format: { type: "audio/pcm", rate: 24000 }, transcription: { model: "gpt-4o-mini-transcribe" },
                 turn_detection: this.#preview ? null : { ...turn, create_response: true, interrupt_response: true } },
                 output: { format: { type: "audio/pcm", rate: 24000 }, voice: this.selectedVoice, speed } }
-            } : { instructions, voice: this.selectedVoice, modalities: ["text", "audio"], input_audio_format: "pcm",
-              output_audio_format: "pcm", turn_detection: this.#preview ? null : { ...turn, threshold: 0.5 } };
-            const tools = this.binding.protocol === "qwen-audio-realtime"
-              ? [{ type: "function", function: handoffTaskFunction }] : [{ type: "function", ...handoffTaskFunction }];
+            };
+            const tools = [{ type: "function", ...handoffTaskFunction }];
             this.#send({ type: "session.update", session: this.#handoffs ? { ...session, tools } : session });
           } catch { this.close(); }
         };
         socket.addEventListener("open", configure, { once: true });
-        socket.addEventListener("close", event => disconnected(!isNonRecoverableRealtimeCloseCode(event.code)), { once: true });
+        socket.addEventListener("close", event => disconnected(!isNonRecoverableRealtimeCloseCode(event.code)
+          && !(native && event.reason === "response_idle_timeout")), { once: true });
         socket.addEventListener("error", () => {
           if (signal.aborted || this.#wire !== wire) return;
           if (isNonRecoverableRealtimeHttpStatus(httpStatus)) { disconnected(false); return; }
@@ -345,7 +370,12 @@ export class RealtimeVoiceSession {
             if (item.type === "session.updated") {
               if (this.binding.protocol === "glm-realtime" && (item.session?.model && item.session.model !== GLM_REALTIME_MODEL ||
                 item.session?.turn_detection?.create_response === true)) throw new Error("realtime_configuration");
-              if (!this.#ready) this.#connectedAt = Date.now();
+              if (!this.#ready) {
+                if (native && context && typeof context !== "string") {
+                  for (const turn of context.turns) this.#send(textItem(turn.role, turn.text));
+                }
+                this.#connectedAt = Date.now();
+              }
               this.#ready = true; signal.removeEventListener("abort", aborted); resolve();
             }
             else if (item.type === "error") {
@@ -356,7 +386,12 @@ export class RealtimeVoiceSession {
                 configure();
                 return;
               }
-              if (!this.#isCancellationReply(item.error)) disconnected(recoverableProviderError(item.error));
+              const raw = item.error;
+              const error = native && typeof raw?.type !== "string" && typeof raw?.message === "string"
+                && raw.message.includes("InternalError.Algo.InvalidParameter") ? { ...raw, type: "invalid_request_error" } : raw;
+              if (native && error?.code === "response_idle_timeout") disconnected(false);
+              else if (!this.#isCancellationReply(error) && !(native && this.#rejectedNativeRequest(error)))
+                disconnected(recoverableProviderError(error));
             }
             else if (!this.#preview && this.#ready && item.type === "response.done" && item.response?.status === "failed"
               && item.response?.id === this.#wireResponse) disconnected(recoverableProviderError(item.response.status_details?.error));
@@ -390,6 +425,7 @@ export class RealtimeVoiceSession {
     this.#standby = false; this.#reconnect(true);
   }
   #recover(): void {
+    this.#nativeRequest = undefined;
     this.#drafts.clear(); this.#captionInput = undefined;
     this.#handoffs?.clear();
     for (const input of this.#inputs.values()) if (input.state === "pending") input.state = "failed";
@@ -431,6 +467,19 @@ export class RealtimeVoiceSession {
     const socket = this.#socket;
     if (this.#closed || this.#lifetime.signal.aborted || socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 512_000) throw new Error("realtime_unavailable");
     socket.send(JSON.stringify(this.binding.protocol === "glm-realtime" ? { ...message, client_timestamp: Date.now() } : message));
+  }
+  #rejectedNativeRequest(error?: { type?: string; code?: string; param?: string; event_id?: string }): boolean {
+    if (!this.#ready || this.#preview || error?.type !== "invalid_request_error" || !recoverableProviderError({ code: error.code })) return false;
+    if (error.param === "response.cancel" || error.code === "response_cancel_not_active") return false;
+    const pending = this.#nativeRequest;
+    if (pending && (error.event_id ? error.event_id === pending.response || error.event_id === pending.trigger
+      : !error.param || error.param === "response" || error.param === "response.create")) {
+      this.#nativeRequest = undefined;
+      this.#requestedInput = undefined;
+      this.#discardRequested = false;
+      this.#requestReply();
+    }
+    return true;
   }
   #isCancellationReply(error?: { code?: string; type?: string; param?: string; event_id?: string }): boolean {
     if (!error) return false;
@@ -489,6 +538,7 @@ export class RealtimeVoiceSession {
       const origin = requested ? this.#requestedInput : this.#queuedInput;
       if (!requested) this.#queuedInput = undefined;
       this.#responses.add(response);
+      this.#nativeRequest = undefined;
       this.#drafts.delete("assistant");
       this.#wireResponse = this.#response = response;
       this.#requestedInput = undefined;
@@ -659,7 +709,13 @@ export class RealtimeVoiceSession {
       if (this.binding.protocol === "openai-realtime") {
         const heard = playing ? Math.min(position.sampleOffset, item.delivered) : 0;
         this.#send({ type: "conversation.item.truncate", item_id: item.itemId, content_index: item.contentIndex, audio_end_ms: Math.floor(heard / 24) });
-      } else this.#deleteCompletedItem(item);
+      } else {
+        if (this.binding.protocol === "qwen-audio-realtime") {
+          item.interruptedAfterMs = playing ? Math.floor(Math.min(position.sampleOffset, item.delivered) / 24) : 0;
+          this.recovery?.omitAssistantTurn?.(item.itemId);
+        }
+        this.#deleteCompletedItem(item);
+      }
       item.reconciled = true;
     }
     this.#dropAudio(through);
@@ -685,21 +741,20 @@ export class RealtimeVoiceSession {
     this.check();
     if (!this.#preview || this.#handoffs || this.recovery || this.#previewResponse !== undefined || !text.trim() || text.length > 512) throw new Error("realtime_preview");
     this.#previewResponse = ""; this.#requestedInput = null;
-    this.#send({ type: "conversation.item.create", item: { type: "message", role: "user", content: [
-      { type: "input_text", text: "Read this sample aloud exactly as written: " + text }
-    ] } });
-    this.#send({ type: "response.create" });
+    this.#send(textItem("user", "Read this sample aloud exactly as written: " + text));
+    this.#createResponse(false);
   }
   get previewComplete(): boolean { return this.#previewDone && this.#chunks.length === 0; }
 
   #requestReply(): void {
     if (!this.#ready || this.#socket?.readyState !== WebSocket.OPEN || this.#captureState === CaptureState.DICTATION
       || this.#speaking || this.#wireResponse || this.#requestedInput !== undefined || this.#handoffs?.waiting) return;
+    let needsNarrationInput = false;
     if (this.#queuedInput === undefined && this.#pendingResults.size) {
       const resultsToFlush = [...this.#pendingResults.entries()].map(([taskId, text]) => ({ taskId, text }));
-      this.#send({ type: "conversation.item.create", item: { type: "message", role: "system", content: [
-        { type: "input_text", text: buildCoalescedTaskResultPayload(resultsToFlush) }
-      ] } });
+      this.#send(textItem("system", buildCoalescedTaskResultPayload(resultsToFlush)));
+      // A pending function result already supplies fresh input for this continuation.
+      needsNarrationInput = !this.#continuation;
       this.#pendingResults.clear();
       this.#continuation = true;
     }
@@ -708,12 +763,27 @@ export class RealtimeVoiceSession {
     } else if (!this.#continuation || this.#queuedInput !== undefined) return;
     this.#requestedInput = this.#queuedInput ?? null;
     this.#queuedInput = undefined; this.#continuation = false;
-    this.#send({ type: "response.create" });
+    this.#createResponse(needsNarrationInput);
+  }
+  #createResponse(needsNarrationInput: boolean): void {
+    if (this.binding.protocol !== "qwen-audio-realtime") { this.#send({ type: "response.create" }); return; }
+    const response = nativeEventId();
+    const trigger = needsNarrationInput ? nativeEventId() : undefined;
+    this.#nativeRequest = { response, trigger };
+    if (trigger) {
+      const hint = "Report only the latest system taskResult. Follow its narrationRequirement in the user's language. Do not call tools.";
+      this.#send({ ...textItem("user", hint, "qt_" + randomBytes(12).toString("hex")), event_id: trigger });
+    }
+    this.#send({ type: "response.create", event_id: response });
   }
   #deleteCompletedItem(item: OutputItem): void {
     if (this.binding.protocol === "openai-realtime" || !item.done || this.#deletedItems.has(item.itemId)) return;
     this.#send({ type: "conversation.item.delete", item_id: item.itemId });
     this.#deletedItems.add(item.itemId);
+    if (item.interruptedAfterMs !== undefined) {
+      const heard = item.interruptedAfterMs ? `after ${item.interruptedAfterMs} ms of confirmed playback` : "before any confirmed playback";
+      this.#send(textItem("system", `Playback of the previous reply stopped ${heard}. Its exact spoken words are unknown. Answer the user's latest request.`));
+    }
   }
   #dropAudio(through: number): void {
     if (through >= this.#responseGeneration) this.#drafts.delete("assistant");
