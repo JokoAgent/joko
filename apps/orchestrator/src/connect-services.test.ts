@@ -186,6 +186,7 @@ describe("Connect service composition", () => {
       contract.DesktopVoiceConversationService,
       contract.MobilePartnerVoiceService,
       contract.ServerAccessService,
+      contract.ComposerDraftService,
       contract.ConnectionService,
       contract.AppDefaultModelService,
       contract.HelpService,
