@@ -139,6 +139,26 @@ describe("CollaborationGoalPanel", () => {
       expect.objectContaining({ label: "Reviewer", role: "review", assignment: "" }), expect.any(AbortSignal));
   });
 
+  it("uses the chosen Partner version and its saved model when the Lead assigns a local Worker", async () => {
+    const partner = { id: "partner-editor", displayName: "Editor", profileVersion: 4n };
+    const createCollaborationWorker = vi.fn().mockResolvedValue(tree());
+    await render(panel(controller({ listCollaborationPartners: vi.fn(async () => [partner]), createCollaborationWorker })));
+    const form = required(host.querySelector<HTMLFormElement>(".collaboration-panel__create-worker form"));
+    const label = (key: string) => required([...form.querySelectorAll("label")].find(item => item.textContent?.startsWith(key)));
+    await act(async () => {
+      const select = required(label("collaboration.workerPartner").querySelector("select"));
+      select.value = partner.id;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      changeValue(required(label("collaboration.workerLabel").querySelector("input")), "Reviewer");
+      changeValue(required(label("collaboration.workerRole").querySelector("input")), "review");
+    });
+    await act(async () => { button("collaboration.addWorker", form).click(); await settle(); });
+    const draft = createCollaborationWorker.mock.calls[0]?.[1];
+    expect(draft).toMatchObject({ label: "Reviewer", partner, targetId: "target-one" });
+    expect(draft).not.toHaveProperty("providerId");
+    expect(draft).not.toHaveProperty("modelId");
+  });
+
   it("retries the selected computer and project with the original operation and releases the confirmed binding", async () => {
     const device = { name: "Build computer", kind: "service" as const, platform: "linux", capabilities: ["collaboration_workers"] as const,
       route: { targetDeviceId: "build-device", relationId: "paired", relationRevision: 4n, targetDeviceRevision: 6n, routeGeneration: 8n } };

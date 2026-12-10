@@ -958,6 +958,7 @@ test("Partners exposes revision-fenced durable profiles without private home or 
 
 test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authority without private runtime data", () => {
   assert.deepEqual([...methodNames(contract.CollaborationService)], [
+    "listCollaborationPartners",
     "listCollaborationExecutionTargets",
     "managePairedWorker",
     "getPairedWorkerOperation",

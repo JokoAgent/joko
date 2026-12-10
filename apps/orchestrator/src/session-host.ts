@@ -699,6 +699,7 @@ export interface CreateServiceSessionInput {
   /** The Goal owner adopts its original reservation with an explicitly routed native Worker. */
   readonly onGroupWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
   readonly workerModelGroup?: { readonly groupId: string; readonly hasImages: boolean };
+  readonly workerPartnerIdentity?: string;
   readonly targetId: string;
   /** Private Partner primary route; the home Target keeps its workspace identity. */
   readonly runtimeBackendId?: string;
@@ -2555,6 +2556,10 @@ export class SessionHost {
     }
     if ((input.onPairedWorkerAdmitted || input.onGroupWorkerAdmitted) && (input.serviceKind !== "collaboration" || !input.assertServiceScope)) {
       throw new StoreError("A Worker requires its original execution authority.");
+    }
+    if (input.workerPartnerIdentity !== undefined && (input.serviceKind !== "collaboration" || !input.assertServiceScope
+      || !input.onGroupWorkerAdmitted || input.onPairedWorkerAdmitted || input.nativeStart || input.catalogImport)) {
+      throw new StoreError("A Partner requires the original local Worker reservation.");
     }
     if (input.workerModelGroup !== undefined && (input.serviceKind !== "collaboration" || !input.assertServiceScope
       || !input.onGroupWorkerAdmitted || input.onPairedWorkerAdmitted || input.nativeStart || input.catalogImport
@@ -14815,6 +14820,10 @@ export class SessionHost {
         && (groupAssignment.profile.backendId !== registeredTarget.descriptor.backendId || groupAssignment.profile.providerId !== initialProfile?.providerId
           || groupAssignment.profile.modelId !== initialProfile?.modelId);
       const assertWorkerGroup = () => {
+        if ("workerPartnerIdentity" in input && input.workerPartnerIdentity !== undefined
+          && groupAssignment && (groupAssignment.member.kind !== "local" || groupAssignment.snapshot.ownerNodeId !== undefined)) {
+          throw new AuthorizationError("A local Partner requires a local Worker model computer.");
+        }
         if (!groupAssignment || !routedWorker()) return;
         const { member, profile } = groupAssignment;
         if (!("onGroupWorkerAdmitted" in input) || !input.onGroupWorkerAdmitted || member.kind === "share"
@@ -14907,9 +14916,10 @@ export class SessionHost {
       const presentationCreatedAt = input.catalogImport?.createdAt ?? now;
       const presentationAt = input.catalogImport?.modifiedAt ?? now;
       const appendSystemPrompt = nativeStart.kind === "attach" ? undefined : input.appendSystemPrompt;
-      let creationRuntimePrompt = appendSystemPrompt;
-      let resolvedCreationPrompt = false;
-      let nativeAppendSystemPrompt = this.decorateRuntimePrompt(appendSystemPrompt);
+      const identity = "workerPartnerIdentity" in input ? input.workerPartnerIdentity : undefined;
+      let creationRuntimePrompt = identity === undefined ? appendSystemPrompt : [identity, appendSystemPrompt].filter(Boolean).join("\n\n");
+      let resolvedCreationPrompt = identity !== undefined;
+      let nativeAppendSystemPrompt = this.decorateRuntimePrompt(creationRuntimePrompt);
       if (input.worktree !== undefined
         && (nativeStart.kind !== "new" || nativeStart.parentNativeReference !== undefined)) {
         throw new JokoError({

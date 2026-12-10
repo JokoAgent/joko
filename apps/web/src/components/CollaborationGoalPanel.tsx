@@ -1,5 +1,5 @@
 import { randomUuid } from "../web-crypto.js";
-import { ConnectError } from "@connectrpc/connect";
+import { Code, ConnectError } from "@connectrpc/connect";
 import { ErrorInfoSchema, PAIRED_WORKER_SELECTION_CHANGED_CODE } from "@joko/contracts";
 import {
   Archive,
@@ -24,6 +24,7 @@ import type { AppController } from "../controller.js";
 import type {
   CollaborationGoalTreeView,
   CollaborationGoalView,
+  CollaborationPartnerView,
   CollaborationQueueEntryView,
   CollaborationWorkerDraftView,
   CollaborationWorkerView,
@@ -44,6 +45,7 @@ import "./collaboration-goal-panel.css";
 const POLL_INTERVAL_MS = 2_500;
 
 interface GoalDraft {
+  readonly partner?: CollaborationPartnerView;
   readonly title: string;
   readonly objective: string;
   readonly maximumWorkers: string;
@@ -51,6 +53,7 @@ interface GoalDraft {
 const EMPTY_GOAL_DRAFT: GoalDraft = { title: "", objective: "", maximumWorkers: "" };
 
 interface WorkerDraft {
+  readonly partner?: CollaborationPartnerView;
   readonly label: string;
   readonly role: string;
   readonly assignment: string;
@@ -240,6 +243,21 @@ export function CollaborationGoalPanel({
 
   const workerViewer = tree !== undefined && tree.goal.leadSessionId !== session.id;
   const collaborationReadOnly = readOnly || workerViewer;
+  const [roster, setRoster] = useState<{ owner: string; partners: readonly CollaborationPartnerView[] }>();
+  useEffect(() => {
+    const load = latestControllerRef.current.listCollaborationPartners;
+    if (!load || !open || collaborationReadOnly || session.remoteWorkspace) return;
+    const abort = new AbortController();
+    void load(session.id, session.generation, abort.signal).then(partners => {
+      if (!abort.signal.aborted) setRoster({ owner: ownerKey, partners });
+    }).catch(error => {
+      if (!abort.signal.aborted) {
+        setRoster(undefined);
+        if (ConnectError.from(error).code !== Code.Unimplemented) setActionError(errorMessage(error, t("collaboration.loadFailed")));
+      }
+    });
+    return () => abort.abort();
+  }, [open, collaborationReadOnly, ownerKey, session.id, session.generation, session.remoteWorkspace]);
 
   const runMutation = async (key: string, action: (signal: AbortSignal) => Promise<CollaborationGoalTreeView>): Promise<boolean> => {
     if (actionAbortRef.current !== undefined || collaborationReadOnly) return false;
@@ -325,6 +343,15 @@ export function CollaborationGoalPanel({
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
   const localProject = draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
   const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true;
+  const partners = roster?.owner === ownerKey && !collaborationReadOnly ? roster.partners : [];
+  const partnerPicker = (label: string, value: CollaborationPartnerView | undefined, change: (partner?: CollaborationPartnerView) => void) =>
+    (partners.length > 0 || value) && <label>{label}<select disabled={pendingAction !== undefined} value={value?.id ?? ""}
+      onChange={event => change(partners.find(item => item.id === event.currentTarget.value))}>
+      <option value="">{t("common.none")}</option>
+      {value && !partners.some(item => item.id === value.id) && <option disabled value={value.id}>{value.displayName}</option>}
+      {partners.map(item => <option key={item.id} value={item.id}>{item.displayName}</option>)}
+    </select></label>;
+  const leadPicker = partnerPicker(t("collaboration.leadPartner"), goalDraft.partner, partner => setGoalDraft(current => ({ ...current, partner })));
   const draftWorkspace = controller.state.snapshot.workspaces.find(workspace => workspace.id === draftTarget?.workspaceId);
   const inheritedDirectory = draftTarget?.id === session.targetId
     ? session.localWorkspace?.path ?? session.worktree?.workingPath ?? draftWorkspace?.serverPath
@@ -344,7 +371,8 @@ export function CollaborationGoalPanel({
       title,
       objective,
       maximumWorkers,
-      signal
+      signal,
+      ...(goalDraft.partner ? [goalDraft.partner] as const : [] as const)
     )).then((succeeded) => { if (succeeded) setGoalDraft(current => current === goalDraft ? EMPTY_GOAL_DRAFT : current); });
   };
 
@@ -363,6 +391,7 @@ export function CollaborationGoalPanel({
     }
     if (draftTarget === undefined || !speedSupported || (workerDraft.taskModelGroupId && !canSelectGroup)) return;
     const draft: CollaborationWorkerDraftView = {
+      ...(workerDraft.partner && { partner: workerDraft.partner }),
       ...(workerDraft.parentWorkerId === "" ? {} : { parentWorkerId: workerDraft.parentWorkerId }),
       label,
       role,
@@ -415,6 +444,7 @@ export function CollaborationGoalPanel({
 
     {!loading && tree === undefined && loadError === undefined && <form className="collaboration-panel__empty" onSubmit={createGoal}>
       <Bot aria-hidden="true" />
+      {leadPicker}
       <div><strong>{t("collaboration.noGoal")}</strong><p>{t("collaboration.noGoalBody")}</p></div>
       <label>{t("collaboration.goalTitle")}<input required maxLength={256} value={goalDraft.title} onChange={(event) => { const value = event.currentTarget.value; setGoalDraft((current) => ({ ...current, title: value })); }} /></label>
       <label className="is-wide">{t("collaboration.goalObjective")}<textarea required maxLength={32_000} rows={3} value={goalDraft.objective} onChange={(event) => { const value = event.currentTarget.value; setGoalDraft((current) => ({ ...current, objective: value })); }} /></label>
@@ -450,7 +480,9 @@ export function CollaborationGoalPanel({
             });
           }}>{goals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title} · {t(`collaboration.goalState.${goal.status}`)}</option>)}</select>
         </label>
-        <div className="collaboration-panel__goal-copy"><strong>{tree.goal.title}</strong><p>{tree.goal.objective}</p><small>{t("collaboration.goalSummary", { count: tree.workers.length, active: tree.workers.filter(workerOccupiesRuntime).length })} · {t("collaboration.updatedAt", { time: formatTime(tree.goal.updatedAt, locale) })}</small></div>
+        <div className="collaboration-panel__goal-copy"><strong>{tree.goal.title}</strong><p>{tree.goal.objective}</p>
+          {tree.goal.leadPartner && <small>{t("collaboration.leadPartner")} · {tree.goal.leadPartner.displayName}</small>}
+          <small>{t("collaboration.goalSummary", { count: tree.workers.length, active: tree.workers.filter(workerOccupiesRuntime).length })} · {t("collaboration.updatedAt", { time: formatTime(tree.goal.updatedAt, locale) })}</small></div>
         <div className="collaboration-panel__goal-actions">
           {goalActive && <Button disabled={collaborationReadOnly || pendingAction !== undefined || !goalCanComplete} onClick={() => void runMutation("complete-goal", (signal) => latestControllerRef.current.setCollaborationGoalStatus(tree.goal, "completed", signal))}>{t("collaboration.endGoal")}</Button>}
           {goalActive && <Button tone="danger" disabled={collaborationReadOnly || pendingAction !== undefined} onClick={() => setStopConfirmation(tree.goal)}><CircleStop aria-hidden="true" />{t("collaboration.stopGoal")}</Button>}
@@ -472,7 +504,7 @@ export function CollaborationGoalPanel({
             >
               {depth > 0 && <ChevronRight aria-hidden="true" />}
               <StatusDot state={worker.status === "dispatchUnknown" ? "waiting" : worker.status} label={t(`collaboration.workerState.${worker.status}`)} />
-              <span><strong>{worker.label}</strong><small>{worker.role}</small></span>
+              <span><strong>{worker.label}</strong><small>{[worker.role, worker.partner?.displayName].filter(Boolean).join(" · ")}</small></span>
               {worker.focused && <Pill tone="accent">{t("collaboration.focused")}</Pill>}
               {worker.runtimeReleased && <Pill>{t("collaboration.runtimeReleased")}</Pill>}
             </button>)}
@@ -496,7 +528,7 @@ export function CollaborationGoalPanel({
                 const targetId = event.currentTarget.value;
                 const nextTarget = workerTargets.find((candidate) => candidate.id === targetId);
                 const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextTarget?.backendId);
-                setWorkerDraft((current) => ({ ...current, targetId, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "" }));
+                setWorkerDraft((current) => ({ ...current, targetId, partner: undefined, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "" }));
               }}>{workerTargets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>
               {localProject && <>
                 <label className="is-wide">{t("collaboration.workerDirectory")}<input value={workerDraft.workingDirectory} maxLength={32768} placeholder={inheritedDirectory ?? t("collaboration.workerInheritDirectory")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, workingDirectory: value })); }} /></label>
@@ -505,6 +537,8 @@ export function CollaborationGoalPanel({
                 {workerDraft.createWorktree && <label>{t("collaboration.workerSourceRef")}<input value={workerDraft.sourceRef} maxLength={1024} placeholder="HEAD" onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, sourceRef: value })); }} /></label>}
                 {workerDraft.createWorktree && draftWorkspace?.dirty && <p className="is-wide" role="status">{t("collaboration.workerDirtySource")}</p>}
               </>}
+              {localProject && draftTarget.trusted && partnerPicker(t("collaboration.workerPartner"), workerDraft.partner,
+                partner => setWorkerDraft(current => ({ ...current, partner, modelKey: "", taskModelGroupId: undefined, effort: "", fastMode: false })))}
               {canSelectGroup && <SavedModelGroupSelect controller={controller} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
                 onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
               <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
@@ -629,6 +663,7 @@ export function CollaborationGoalPanel({
     </>}
     {tree !== undefined && !hasActiveGoal && !workerViewer && <form className="collaboration-panel__empty" onSubmit={createGoal}>
       <Bot aria-hidden="true" />
+      {leadPicker}
       <div><strong>{t("collaboration.newGoal")}</strong><p>{t("collaboration.noGoalBody")}</p></div>
       <label>{t("collaboration.goalTitle")}<input required maxLength={256} value={goalDraft.title} onChange={(event) => { const value = event.currentTarget.value; setGoalDraft((current) => ({ ...current, title: value })); }} /></label>
       <label className="is-wide">{t("collaboration.goalObjective")}<textarea required maxLength={32_000} rows={3} value={goalDraft.objective} onChange={(event) => { const value = event.currentTarget.value; setGoalDraft((current) => ({ ...current, objective: value })); }} /></label>

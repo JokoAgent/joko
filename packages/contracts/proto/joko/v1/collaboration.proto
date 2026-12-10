@@ -246,6 +246,22 @@ enum CollaborationSessionRole {
   COLLABORATION_SESSION_ROLE_WORKER = 2;
 }
 
+// The service resolves the selected version from its local Partner directory.
+// display_name is presentation data supplied by the service.
+message CollaborationPartner {
+  string id = 1;
+  uint64 profile_version = 2;
+  string display_name = 3;
+}
+
+message ListCollaborationPartnersRequest {
+  string lead_session_id = 1;
+  uint64 expected_session_generation = 2;
+}
+message ListCollaborationPartnersResponse {
+  repeated CollaborationPartner partners = 1;
+}
+
 message CollaborationGoal {
   string goal_id = 1;
   string lead_id = 2;
@@ -263,6 +279,7 @@ message CollaborationGoal {
   google.protobuf.Timestamp updated_at = 14;
   optional google.protobuf.Timestamp completed_at = 15;
   Revision revision = 16;
+  CollaborationPartner lead_partner = 17;
 }
 
 message CollaborationWorkerRoute {
@@ -314,6 +331,7 @@ message CollaborationWorker {
   google.protobuf.Timestamp updated_at = 18;
   Revision revision = 19;
   CollaborationWorkerWorkspace workspace = 20;
+  CollaborationPartner partner = 21;
 }
 
 message CollaborationDispatch {
@@ -375,6 +393,7 @@ message CreateCollaborationGoalRequest {
   string title = 4;
   string objective = 5;
   optional uint32 maximum_workers = 6;
+  CollaborationPartner lead_partner = 7;
 }
 
 message CreateCollaborationGoalResponse {
@@ -406,7 +425,7 @@ message CreateCollaborationWorkerRequest {
   optional string provider_id = 10;
   optional string model_id = 11;
   optional string effort = 12;
-  bool fast_mode = 13;
+  optional bool fast_mode = 13;
   PermissionMode permission_mode = 14;
   bool plan_mode = 15;
   CollaborationWorkerWorkspaceRequest workspace = 16;
@@ -414,6 +433,8 @@ message CreateCollaborationWorkerRequest {
   // Select an eligible local model on the Target's Backend. Supply either
   // this group ID or a concrete provider_id/model_id pair.
   optional string task_model_group_id = 18;
+  // With no explicit model or group, use this profile's primary route.
+  CollaborationPartner partner = 19;
 }
 
 message CreateCollaborationWorkerResponse {

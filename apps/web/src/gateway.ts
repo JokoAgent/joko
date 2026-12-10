@@ -922,6 +922,7 @@ import type {
   CollaborationGoalStatusView,
   CollaborationGoalTreeView,
   CollaborationGoalView,
+  CollaborationPartnerView,
   CollaborationExecutionView,
   PairedWorkerActionView,
   PairedWorkerView,
@@ -10784,6 +10785,14 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }) } };
   }
 
+  async listCollaborationPartners(leadSessionId: string, expectedSessionGeneration: bigint, signal: AbortSignal) {
+    const scope = this.captureActionScope(signal);
+    const result = await createClient(CollaborationService, scope.transport).listCollaborationPartners(
+      { leadSessionId, expectedSessionGeneration }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    return result.partners.map(mapCollaborationPartner);
+  }
+
   async listCollaborationGoals(
     sessionId: string,
     includeArchived = false,
@@ -10837,10 +10846,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     title: string,
     objective: string,
     maximumWorkers?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    leadPartner?: CollaborationPartnerView
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(CollaborationService, scope.transport).createCollaborationGoal({
+      ...(leadPartner && { leadPartner }),
       operationId: randomUuid(),
       leadSessionId,
       expectedSessionGeneration,
@@ -10851,6 +10862,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     scope.signal.throwIfAborted();
     const tree = mapCollaborationGoalTree(response.tree);
     if (tree.goal.leadSessionId !== leadSessionId || tree.goal.sessionGeneration !== expectedSessionGeneration
+      || !samePartner(tree.goal.leadPartner, leadPartner)
       || tree.goal.title !== title || tree.goal.objective !== objective
       || tree.goal.maximumWorkers !== maximumWorkers || tree.goal.status !== "active") {
       throw new GatewayError("Orchestrator returned a collaboration Goal owned by another lead task.");
@@ -10907,7 +10919,9 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     signal?: AbortSignal
   ): Promise<CollaborationGoalTreeView> {
     const scope = this.captureActionScope(signal);
+    const partnerDefault = !!draft.partner && !draft.taskModelGroupId && !draft.providerId && !draft.modelId;
     const response = await createClient(CollaborationService, scope.transport).createCollaborationWorker({
+      ...(draft.partner && { partner: draft.partner }),
       operationId: randomUuid(),
       goalId: goal.id,
       callerLeadSessionId: goal.leadSessionId,
@@ -10921,7 +10935,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       ...(draft.providerId === undefined ? {} : { providerId: draft.providerId }),
       ...(draft.modelId === undefined ? {} : { modelId: draft.modelId }),
       ...(draft.effort === undefined ? {} : { effort: draft.effort }),
-      ...encodeModelSpeed(draft.fastMode),
+      ...(partnerDefault && draft.fastMode === false ? {} : encodeModelSpeed(draft.fastMode)),
       permissionMode: protoPermission(draft.permissionMode),
       planMode: draft.planMode,
       ...(draft.workspace === undefined ? {} : { workspace: draft.workspace })
@@ -10931,12 +10945,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const worker = mapCollaborationWorker(response.worker);
     if (worker.goalId !== goal.id || worker.parentWorkerId !== draft.parentWorkerId
       || worker.label !== draft.label || worker.role !== draft.role || worker.assignment !== draft.assignment
-      || worker.route.targetId !== draft.targetId || worker.route.taskModelGroupId !== draft.taskModelGroupId
-      || (draft.taskModelGroupId === undefined && (worker.route.providerId !== draft.providerId
+      || !samePartner(worker.partner, draft.partner) || worker.route.targetId !== draft.targetId
+      || (!partnerDefault && worker.route.taskModelGroupId !== draft.taskModelGroupId)
+      || (partnerDefault && (!worker.route.modelId || (draft.effort !== undefined && worker.route.effort !== draft.effort)))
+      || (!partnerDefault && draft.taskModelGroupId === undefined && (worker.route.providerId !== draft.providerId
         || worker.route.modelId !== draft.modelId || worker.route.effort !== draft.effort))
-      || worker.route.fastMode !== draft.fastMode || worker.route.permissionMode !== draft.permissionMode
+      || ((!partnerDefault || draft.fastMode !== false) && worker.route.fastMode !== draft.fastMode)
+      || worker.route.permissionMode !== draft.permissionMode
       || worker.route.planMode !== draft.planMode
       || !tree.workers.some((candidate) => candidate.id === worker.id && candidate.revision === worker.revision
+        && samePartner(candidate.partner, worker.partner)
         && candidate.route.targetId === worker.route.targetId && candidate.route.backendId === worker.route.backendId
         && candidate.route.taskModelGroupId === worker.route.taskModelGroupId && candidate.route.providerId === worker.route.providerId
         && candidate.route.modelId === worker.route.modelId)) {
@@ -24389,6 +24407,17 @@ function collaborationPermission(value: ProtoPermissionMode): PermissionMode {
   throw new GatewayError("Orchestrator returned an unknown collaboration worker permission mode.");
 }
 
+function mapCollaborationPartner(value: CollaborationPartnerView): CollaborationPartnerView {
+  if (!validCollaborationRouteIdentity(value.id) || !value.displayName.trim() || value.profileVersion < 1n || !validCollaborationGeneration(value.profileVersion)) {
+    throw new GatewayError("Orchestrator returned an incomplete collaboration Partner.");
+  }
+  return { id: value.id, displayName: value.displayName, profileVersion: value.profileVersion };
+}
+
+function samePartner(left: CollaborationPartnerView | undefined, right: CollaborationPartnerView | undefined): boolean {
+  return left?.id === right?.id && left?.profileVersion === right?.profileVersion;
+}
+
 function mapCollaborationGoal(value: ProtoCollaborationGoal | undefined): CollaborationGoalView {
   const revision = requiredCollaborationRevision(value?.revision, "Goal");
   if (value === undefined || !validCollaborationOwnedIdentity(value.goalId)
@@ -24414,6 +24443,7 @@ function mapCollaborationGoal(value: ProtoCollaborationGoal | undefined): Collab
   }
   return {
     id: value.goalId,
+    ...(value.leadPartner && { leadPartner: mapCollaborationPartner(value.leadPartner) }),
     revision,
     leadId: value.leadId,
     leadSessionId: value.leadSessionId,
@@ -24469,6 +24499,7 @@ function mapCollaborationWorker(value: ProtoCollaborationWorker | undefined): Co
   }
   return {
     id: value.workerId,
+    ...(value.partner && { partner: mapCollaborationPartner(value.partner) }),
     ...(value.workspace === undefined ? {} : { workspace: {
       workingDirectory: value.workspace.workingDirectory,
       ...(value.workspace.worktreePath === undefined ? {} : { worktreePath: value.workspace.worktreePath }),

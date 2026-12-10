@@ -2,7 +2,8 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { WorkerHardLimitError } from "@joko/runtime-governance";
-import { CollaborationWorkerLabelConflictError } from "@joko/store";
+import { CollaborationWorkerLabelConflictError, PartnerStoreError } from "@joko/store";
+import type { AssignedPartner } from "./collaboration-partners.js";
 import type {
   CollaborationDispatchRecord,
   CollaborationDispatchStatus,
@@ -111,6 +112,12 @@ export function createCollaborationConnectService<Actor>(
         return executionTargets(actor, request, signal, () => { assertCaller(); assertLead(); });
       }));
     },
+    listCollaborationPartners: (request, context) => {
+      authenticate(context);
+      return collaborationRpc(() => create(contract.ListCollaborationPartnersResponseSchema, {
+        partners: (owner().partners?.list(request.leadSessionId, safeNumber(request.expectedSessionGeneration, "expected_session_generation")) ?? []).map(toProtoPartner)
+      }));
+    },
     listCollaborationGoals: (request, context) => {
       authenticate(context);
       return collaborationRpc(() => create(contract.ListCollaborationGoalsResponseSchema, {
@@ -140,6 +147,7 @@ export function createCollaborationConnectService<Actor>(
       authenticate(context);
       return collaborationRpc(() => create(contract.CreateCollaborationGoalResponseSchema, {
         tree: toProtoTree(owner().createGoal({
+          ...(request.leadPartner && { leadPartner: partnerSelection(request.leadPartner) }),
           operationId: request.operationId,
           leadSessionId: request.leadSessionId,
           expectedSessionGeneration: safeNumber(
@@ -167,6 +175,8 @@ export function createCollaborationConnectService<Actor>(
     createCollaborationWorker: async (request, context) => {
       return collaborationRpc(() => withCaller(context, async (_actor, assertCaller, signal) => {
         const result = await owner().createWorker({
+          ...(request.partner && { partner: partnerSelection(request.partner),
+            ...(request.fastMode === undefined && !request.ultrafastMode && { inheritPartnerSpeed: true as const }) }),
           operationId: request.operationId,
           goalId: request.goalId,
           callerLeadSessionId: request.callerLeadSessionId,
@@ -459,8 +469,17 @@ function toProtoTree(view: CollaborationGoalTreeView): contract.CollaborationGoa
   });
 }
 
-function toProtoGoal(goal: CollaborationGoalRecord): contract.CollaborationGoal {
+function partnerSelection(value: contract.CollaborationPartner) {
+  return { id: value.id, profileVersion: safeNumber(value.profileVersion, "profile_version") };
+}
+
+function toProtoPartner(value: AssignedPartner) {
+  return { id: value.id, profileVersion: BigInt(value.profileVersion), displayName: value.displayName };
+}
+
+function toProtoGoal(goal: CollaborationGoalRecord & { readonly leadPartner?: AssignedPartner }): contract.CollaborationGoal {
   return create(contract.CollaborationGoalSchema, {
+    ...(goal.leadPartner && { leadPartner: toProtoPartner(goal.leadPartner) }),
     goalId: goal.id,
     leadId: goal.leadId,
     leadSessionId: goal.leadSessionId,
@@ -482,6 +501,7 @@ function toProtoGoal(goal: CollaborationGoalRecord): contract.CollaborationGoal 
 
 function toProtoWorker(worker: CollaborationWorkerProjection): contract.CollaborationWorker {
   return create(contract.CollaborationWorkerSchema, {
+    ...(worker.partner && { partner: toProtoPartner(worker.partner) }),
     workerId: worker.id,
     goalId: worker.goalId,
     ...(worker.parentWorkerId === undefined ? {} : { parentWorkerId: worker.parentWorkerId }),
@@ -652,6 +672,7 @@ function collaborationConnectError(error: unknown): unknown {
     );
   }
   if (error instanceof NotFoundError) return new ConnectError(error.message, Code.NotFound);
+  if (error instanceof PartnerStoreError) return new ConnectError(error.message, error.code === "PARTNER_NOT_FOUND" ? Code.NotFound : Code.FailedPrecondition);
   if (error instanceof OperationConflictError) return new ConnectError(error.message, Code.AlreadyExists);
   if (error instanceof OperationPreviouslyFailedError || error instanceof InvalidStateTransitionError) {
     return new ConnectError(error.message, Code.FailedPrecondition);

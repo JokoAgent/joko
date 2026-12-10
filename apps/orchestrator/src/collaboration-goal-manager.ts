@@ -37,18 +37,20 @@ import {
 
 import { serviceSessionIdForOperation, type EnqueueResult, type SessionHost } from "./session-host.js";
 import { boundTaskModelGroupId } from "./task-model-groups.js";
+import { assignedPartner, COLLABORATION_PARTNER_KEY, partnerSnapshot, type AssignedPartner, type CollaborationPartners, type SelectedPartner } from "./collaboration-partners.js";
 import {
   assertWorkerWorkspacePlan, planWorkerWorkspace, readWorkerWorkspaceBinding,
   WORKER_WORKSPACE_PLAN_KEY, type WorkerWorkspacePlan, type WorkerWorkspaceRequest, type WorkerWorkspaceView
 } from "./collaboration-worker-workspace.js";
 
 export interface CollaborationWorkerProjection extends CollaborationWorkerRecord {
+  readonly partner?: AssignedPartner;
   readonly workspace?: WorkerWorkspaceView;
   readonly taskModelGroupId?: string;
 }
 
 export interface CollaborationGoalTreeView {
-  readonly goal: CollaborationGoalRecord;
+  readonly goal: CollaborationGoalRecord & { readonly leadPartner?: AssignedPartner };
   readonly pairedWorkers?: readonly ReturnType<typeof publicPairedWorker>[];
   readonly workers: readonly CollaborationWorkerProjection[];
   readonly queue: readonly {
@@ -59,7 +61,7 @@ export interface CollaborationGoalTreeView {
 }
 
 export interface CollaborationGoalAccessView {
-  readonly goal: CollaborationGoalRecord;
+  readonly goal: CollaborationGoalTreeView["goal"];
   readonly role: "lead" | "worker";
   readonly workerId?: string;
 }
@@ -83,6 +85,7 @@ export class CollaborationGoalManagerError extends Error {
 }
 
 export interface CollaborationGoalManagerOptions {
+  readonly partners?: CollaborationPartners;
   readonly assertWorkerAdmission?: (leadSessionId: string) => void;
   readonly store: OperationalStore;
   readonly sessionHost: Pick<
@@ -119,6 +122,7 @@ class WorkerModelComputerUnavailable extends Error {}
 /** Owns Goal/lead/worker lifecycle and binds every lead message to the exact
  * durable worker Queue item before Backend dispatch can begin. */
 export class CollaborationGoalManager {
+  readonly partners: CollaborationPartners | undefined;
   readonly #modelComputerRetries = new Map<string, NodeJS.Timeout>();
   readonly #assertWorkerAdmission: CollaborationGoalManagerOptions["assertWorkerAdmission"];
   readonly #store: OperationalStore;
@@ -133,6 +137,7 @@ export class CollaborationGoalManager {
   #closed = false;
 
   constructor(options: CollaborationGoalManagerOptions) {
+    this.partners = options.partners;
     this.#assertWorkerAdmission = options.assertWorkerAdmission;
     this.#store = options.store;
     this.#sessionHost = options.sessionHost;
@@ -178,7 +183,7 @@ export class CollaborationGoalManager {
   listGoals(options: {
     readonly leadSessionId?: string;
     readonly includeArchived?: boolean;
-  } = {}): readonly CollaborationGoalRecord[] {
+  } = {}): readonly CollaborationGoalTreeView["goal"][] {
     this.#assertOpen();
     const statuses: readonly CollaborationGoalStatus[] | undefined = options.includeArchived === true
       ? undefined
@@ -186,7 +191,7 @@ export class CollaborationGoalManager {
     return this.#store.listCollaborationGoals({
       ...(options.leadSessionId === undefined ? {} : { leadSessionId: options.leadSessionId }),
       ...(statuses === undefined ? {} : { statuses })
-    });
+    }).map(goal => this.#projectGoal(goal));
   }
 
   listGoalAccessForSession(input: {
@@ -206,7 +211,7 @@ export class CollaborationGoalManager {
     if (worker !== undefined) {
       const goal = this.#store.getCollaborationGoal(worker.goalId);
       if (goal.status === "archived" && input.includeArchived !== true) return [];
-      return [{ goal, role: "worker", workerId: worker.id }];
+      return [{ goal: this.#projectGoal(goal), role: "worker", workerId: worker.id }];
     }
     return led.map((goal) => ({ goal, role: "lead" }));
   }
@@ -314,6 +319,7 @@ export class CollaborationGoalManager {
   }
 
   createGoal(input: {
+    readonly leadPartner?: SelectedPartner;
     readonly operationId: string;
     readonly leadSessionId: string;
     readonly expectedSessionGeneration: number;
@@ -331,6 +337,8 @@ export class CollaborationGoalManager {
       },
       (store) => {
         if (incomingPairedWorker(store, input.leadSessionId)) throw new AuthorizationError("An executing Worker cannot lead a nested Goal.");
+        const partner = input.leadPartner && this.#capturePartner(input.leadPartner, input.leadSessionId,
+          store.getSession(input.leadSessionId).descriptor.targetId);
         const goal = store.createCollaborationGoal({
           id: goalId,
           leadId: collaborationId("lead", this.#idFactory()),
@@ -341,6 +349,7 @@ export class CollaborationGoalManager {
           ...(input.maximumWorkers === undefined ? {} : { maximumWorkers: input.maximumWorkers }),
           createdAt: this.#now()
         });
+        if (partner) store.setSetting("service", goal.id, COLLABORATION_PARTNER_KEY, partnerSnapshot(partner));
         return { goalId: goal.id };
       }
     );
@@ -422,6 +431,8 @@ export class CollaborationGoalManager {
   }
 
   async createWorker(input: {
+    readonly partner?: SelectedPartner;
+    readonly inheritPartnerSpeed?: true;
     readonly operationId: string;
     readonly goalId: string;
     readonly callerLeadSessionId: string;
@@ -479,6 +490,14 @@ export class CollaborationGoalManager {
       if (goal.leadSessionId !== input.callerLeadSessionId || lead.binding.generation !== goal.sessionGeneration) {
         throw new AuthorizationError("The worker must be created by the current Goal lead.");
       }
+      const capturePartner = () => input.partner && this.#capturePartner(input.partner, lead.id, target.descriptor.id);
+      const partner = capturePartner();
+      const usePartnerModel = partner && input.taskModelGroupId === undefined
+        && input.route.providerId === undefined && input.route.modelId === undefined;
+      const primary = usePartnerModel ? partner.capabilities.modelChain[0] : undefined;
+      if (usePartnerModel && (!primary || !primary.taskModelGroupId && primary.backendId !== target.descriptor.backendId)) {
+        throw new StoreError("Choose a model for this project Backend or a project matching the Partner's primary model.");
+      }
       if (input.images && (!input.assignment.trim() || target.descriptor.remoteWorkspace
         || this.#store.getBackend(target.descriptor.backendId).descriptor.capabilities.get("input.image")?.supported !== true)) {
         throw new StoreError("Initial images require an assignment and a local Worker Backend that accepts images.");
@@ -506,6 +525,8 @@ export class CollaborationGoalManager {
             assertCurrent();
             this.#assertWorkerAdmission?.(input.callerLeadSessionId);
             const goalLimitCountsRuntimes = assertExtensionWorkerPlan(store, input.callerLeadSessionId, input);
+            const currentPartner = capturePartner();
+            if (currentPartner) store.setSetting("service", workerId, COLLABORATION_PARTNER_KEY, partnerSnapshot(currentPartner));
             const paired = pairedWorkers(store);
             assertPairedWorkerLabelAvailable(goal.id, input.label, paired);
             const incomingCount = activeIncomingWorkers(store).length;
@@ -529,6 +550,8 @@ export class CollaborationGoalManager {
               createOperationId: input.operationId,
               backendId: target.descriptor.backendId,
               ...input.route,
+              ...(primary && !primary.taskModelGroupId && { providerId: primary.providerId, modelId: primary.modelId }),
+              ...(primary && { effort: input.route.effort ?? primary.effort, fastMode: input.inheritPartnerSpeed ? primary.fastMode : input.route.fastMode }),
               targetId: target.descriptor.id,
               ...(input.parentWorkerId === undefined ? {} : { parentWorkerId: input.parentWorkerId }),
               label: input.label,
@@ -1545,8 +1568,12 @@ export class CollaborationGoalManager {
       const workspace = this.#store.findSetting<WorkerWorkspacePlan>("service", workerId, WORKER_WORKSPACE_PLAN_KEY)?.value;
       const operation = this.#store.getOperation(worker.createOperationId);
       if (operation.status === "failed") throw new OperationPreviouslyFailedError(operation.id, operation.error);
+      const selection = assignedPartner(this.#store, workerId);
+      if (isRecord(operation.body) && operation.body["partner"] && !selection) throw new StoreError("The Worker Partner reservation is missing.");
+      const partner = selection && this.#capturePartner(selection, goal.leadSessionId, worker.targetId);
+      const inheritedGroup = worker.providerId === undefined ? partner?.capabilities.modelChain[0]?.taskModelGroupId : undefined;
       const taskModelGroupId = isRecord(operation.body) && typeof operation.body["taskModelGroupId"] === "string"
-        ? operation.body["taskModelGroupId"] : undefined;
+        ? operation.body["taskModelGroupId"] : inheritedGroup;
       const assertScope = () => {
         assertCaller?.();
         this.#assertWorkerAdmission?.(goal.leadSessionId);
@@ -1557,6 +1584,7 @@ export class CollaborationGoalManager {
           throw new AuthorizationError("The Worker no longer has its original Lead and trusted project.");
         }
         if (workspace) assertWorkerWorkspacePlan(this.#store, workspace);
+        if (selection) this.#capturePartner(selection, lead.id, current.targetId);
         if (taskModelGroupId !== undefined && (project.descriptor.remoteWorkspace || project.descriptor.backendId !== current.backendId)) {
           throw new AuthorizationError("The Worker model group requires its original local project Backend.");
         }
@@ -1586,6 +1614,7 @@ export class CollaborationGoalManager {
       const created = prior ? { value: { sessionId: prior.session.descriptor.id } } : await this.#sessionHost.createServiceSession({
         operationId: sessionOperationId,
         serviceKind: "collaboration",
+        ...(partner && { workerPartnerIdentity: partner.identitySource }),
         ...(taskModelGroupId === undefined ? {} : { workerModelGroup: {
           groupId: taskModelGroupId, hasImages: this.#store.readCollaborationInitialImages(workerId) !== undefined
         } }),
@@ -2043,6 +2072,16 @@ export class CollaborationGoalManager {
     return worker;
   }
 
+  #capturePartner(selection: SelectedPartner, leadId: string, targetId: string) {
+    if (!this.partners) throw new StoreError("Local collaboration Partners are unavailable.");
+    return this.partners.capture(selection, leadId, targetId);
+  }
+
+  #projectGoal(goal: CollaborationGoalRecord): CollaborationGoalTreeView["goal"] {
+    const leadPartner = assignedPartner(this.#store, goal.id);
+    return leadPartner ? { ...goal, leadPartner } : goal;
+  }
+
   #tree(goalId: string, reachable?: WorkerReachability): CollaborationGoalTreeView {
     const goal = this.#store.getCollaborationGoal(goalId);
     const workers = this.#store.listCollaborationWorkers({ goalId, includeArchived: true }).map(worker => this.projectWorker(worker));
@@ -2053,7 +2092,7 @@ export class CollaborationGoalManager {
       return { dispatch, ...(queueItem === undefined ? {} : { queueItem }) };
     });
     return {
-      goal,
+      goal: this.#projectGoal(goal),
       workers,
       pairedWorkers: pairedWorkers(this.#store, goalId).map(row => publicPairedWorker(this.#store, row, reachable?.(row.worker))),
       queue,
@@ -2067,7 +2106,8 @@ export class CollaborationGoalManager {
   projectWorker(worker: CollaborationWorkerRecord): CollaborationWorkerProjection {
     const session = worker.sessionId ? this.#store.findSession(worker.sessionId)?.descriptor : undefined;
     const taskModelGroupId = session && boundTaskModelGroupId(this.#store, session.id, session);
-    const projected = taskModelGroupId === undefined ? worker : { ...worker, taskModelGroupId };
+    const partner = assignedPartner(this.#store, worker.id);
+    const projected = { ...worker, ...(partner && { partner }), ...(taskModelGroupId && { taskModelGroupId }) };
     const binding = session ? readWorkerWorkspaceBinding(this.#store, session.id) : undefined;
     if (!binding) return projected;
     const plan = this.#store.findSetting<WorkerWorkspacePlan>("service", worker.id, WORKER_WORKSPACE_PLAN_KEY)?.value;
@@ -2242,6 +2282,8 @@ function servicePrompt(text: string, images: PromptInput["images"] = []): Prompt
 }
 
 function createWorkerOperationBody(input: {
+  readonly partner?: SelectedPartner;
+  readonly inheritPartnerSpeed?: true;
   readonly goalId: string;
   readonly callerLeadSessionId: string;
   readonly expectedGoalRevision: bigint;

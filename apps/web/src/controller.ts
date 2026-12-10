@@ -5714,10 +5714,10 @@ export function useAppController(): AppController {
     readPartnerWorkbenchDocument: (owner, path, signal) => gateway().readPartnerWorkbenchDocument(owner, path, signal),
     listCollaborationGoals: (sessionId, includeArchived, signal) =>
       gateway().listCollaborationGoals(sessionId, includeArchived, signal),
+    listCollaborationPartners: (id, generation, signal) => gateway().listCollaborationPartners?.(id, generation, signal) ?? Promise.resolve([]),
     getCollaborationGoal: (goalId, viewerSessionId, signal) =>
       gateway().getCollaborationGoal(goalId, viewerSessionId, signal),
-    createCollaborationGoal: (leadSessionId, expectedSessionGeneration, title, objective, maximumWorkers, signal) =>
-      gateway().createCollaborationGoal(leadSessionId, expectedSessionGeneration, title, objective, maximumWorkers, signal),
+    createCollaborationGoal: (...args) => gateway().createCollaborationGoal(...args),
     setCollaborationGoalStatus: (goal, status, signal) => gateway().setCollaborationGoalStatus(goal, status, signal),
     listCollaborationExecutionTargets: (goal, device, signal) => {
       const current = gateway();

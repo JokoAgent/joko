@@ -947,7 +947,10 @@ export type CollaborationWorkerStatusView =
 export type CollaborationDispatchStatusView = "preparing" | "queued" | "merged" | "cancelled" | "dispatchUnknown";
 export type CollaborationInterruptStopOutcomeView = "stopped" | "notRunning" | "unconfirmed" | "alreadyQueued" | "requested";
 
+export type CollaborationPartnerView = Pick<import("@joko/contracts").CollaborationPartner, "id" | "displayName" | "profileVersion">;
+
 export interface CollaborationGoalView {
+  readonly leadPartner?: CollaborationPartnerView;
   readonly id: string;
   readonly revision: bigint;
   readonly leadId: string;
@@ -979,6 +982,7 @@ export interface CollaborationWorkerRouteView {
 }
 
 export interface CollaborationWorkerView {
+  readonly partner?: CollaborationPartnerView;
   readonly workspace?: { readonly workingDirectory: string; readonly worktreePath?: string; readonly sourceRef?: string };
   readonly id: string;
   readonly revision: bigint;
@@ -1048,6 +1052,7 @@ export type PairedWorkerActionView = {
 } | { readonly kind: "send" | "interrupt" | "release" | "archive" | "retry"; readonly worker: PairedWorkerView; readonly message?: string };
 
 export interface CollaborationWorkerDraftView {
+  readonly partner?: CollaborationPartnerView;
   readonly taskModelGroupId?: string;
   readonly workspace?: { readonly workingDirectory?: string; readonly createWorktree: boolean; readonly sourceRef?: string };
   readonly parentWorkerId?: string;
@@ -7362,10 +7367,11 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   resolvePartnerWorkbenchReference(owner: PartnerWorkbenchOwnerView, ref: string, signal?: AbortSignal): Promise<{ readonly kind: "https" | "file"; readonly value: string; readonly workspaceId?: string; readonly relativePath?: string; readonly directory: boolean }>;
   readPartnerWorkbenchDocument(owner: PartnerWorkbenchOwnerView, path: string, signal?: AbortSignal): Promise<{ readonly path: string; readonly text: string; readonly truncated: boolean }>;
   listCollaborationGoals(sessionId: string, includeArchived?: boolean, signal?: AbortSignal): Promise<readonly CollaborationGoalView[]>;
+  listCollaborationPartners?(sessionId: string, generation: bigint, signal: AbortSignal): Promise<readonly CollaborationPartnerView[]>;
   listCollaborationExecutionTargets?(goal: CollaborationGoalView, device: DevicePeerRouteIdentityView | undefined, signal: AbortSignal): Promise<CollaborationExecutionView>;
   managePairedWorker?(goal: CollaborationGoalView, operationId: string, action: PairedWorkerActionView, signal: AbortSignal): Promise<CollaborationGoalTreeView & { readonly openingRejected?: boolean; readonly interruptOutcome?: CollaborationInterruptStopOutcomeView }>;
   getCollaborationGoal(goalId: string, viewerSessionId: string, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
-  createCollaborationGoal(leadSessionId: string, expectedSessionGeneration: bigint, title: string, objective: string, maximumWorkers?: number, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
+  createCollaborationGoal(leadSessionId: string, expectedSessionGeneration: bigint, title: string, objective: string, maximumWorkers?: number, signal?: AbortSignal, leadPartner?: CollaborationPartnerView): Promise<CollaborationGoalTreeView>;
   setCollaborationGoalStatus(goal: CollaborationGoalView, status: Exclude<CollaborationGoalStatusView, "active">, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
   createCollaborationWorker(goal: CollaborationGoalView, draft: CollaborationWorkerDraftView, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;
   updateCollaborationWorker(goal: CollaborationGoalView, worker: CollaborationWorkerView, patch: { readonly label?: string; readonly role?: string; readonly assignment?: string }, signal?: AbortSignal): Promise<CollaborationGoalTreeView>;

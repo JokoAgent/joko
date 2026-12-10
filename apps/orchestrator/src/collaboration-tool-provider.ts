@@ -5,7 +5,7 @@ import { pairedLeadTools, type PairedWorkerLeadTools } from "./paired-worker-lea
 import { pairedWorkers } from "./paired-worker-controller.js";
 import type { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { sessionReferenceMessage } from "./session-reference-text.js";
-import { serviceSessionIdForOperation } from "./session-host.js";
+import { serviceSessionIdForOperation, type SessionHost } from "./session-host.js";
 import {
   AuthorizationError,
   StoreError,
@@ -76,6 +76,10 @@ const WORKER_ROUTE_PROPERTIES = Object.freeze({
 });
 
 const WORKER_SPEC_PROPERTIES = Object.freeze({
+  partner: objectSchema({
+    id: ID_SCHEMA,
+    profile_version: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
+  }, ["id", "profile_version"]),
   label: { type: "string", minLength: 1, maxLength: 64 },
   role: { type: "string", minLength: 1, maxLength: 128 },
   assignment: MESSAGE_SCHEMA,
@@ -106,6 +110,8 @@ export const COLLABORATION_GOAL_NESTED_TOOLS: readonly CollaborationNestedTool[]
       maximum_workers: { type: "integer", minimum: 1, maximum: 128 }
     }, ["title", "objective"])
   ),
+  nestedTool("list_worker_partners", "List local Partners available for this Goal. Use the returned id and profile_version in the Worker's partner selection.",
+    "lead", true, objectSchema({})),
   nestedTool(
     "create_worker",
     "Create one visible, durable worker task when the user asks for a new worker. Omit assignment to leave it ready. The receipt reports the initial task's delivery state.",
@@ -336,13 +342,16 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
   readonly tools = BRIDGE_TOOLS;
   readonly #store: OperationalStore;
   readonly #manager: CollaborationGoalManager;
+  readonly #ownerInput?: Pick<SessionHost, "captureOwnerInputConnection">;
   readonly #paired?: PairedWorkerExecution;
   readonly #leadDevices?: PairedWorkerLeadTools;
   readonly #captureImages?: ReturnType<typeof createCollaborationImageHandoff>;
 
   constructor(options: { readonly store: OperationalStore; readonly manager: CollaborationGoalManager; readonly paired?: PairedWorkerExecution;
+    readonly ownerInput?: Pick<SessionHost, "captureOwnerInputConnection">;
     readonly leadDevices?: PairedWorkerLeadTools; readonly captureImages?: ReturnType<typeof createCollaborationImageHandoff> }) {
     this.#store = options.store;
+    this.#ownerInput = options.ownerInput;
     this.#paired = options.paired;
     this.#leadDevices = options.leadDevices;
     this.#captureImages = options.captureImages;
@@ -524,6 +533,11 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       signal?.throwIfAborted(); context.assertCurrent?.();
       if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
     };
+    if (name === "list_worker_partners") {
+      assertKeys(input, []);
+      this.#partnerOwner(context)();
+      return { partners: (this.#manager.partners?.list(lead.session.id, lead.session.binding.generation) ?? []).map(publicPartner) };
+    }
     if (name === "create_worker") {
       return this.#createWorker(input, lead, operationId(context, name), context, signal, nativeAttachments);
     }
@@ -538,6 +552,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
           throw new CollaborationToolError("INVALID_ARGS", `workers[${index}] must be an object.`);
         }
         validateWorkerSpecInput(value, nativeAttachments);
+        if (value["partner"] !== undefined) this.#partnerOwner(context)();
         return value;
       });
       const labels = specifications.map((value) => requiredText(value, "label", 64).toLocaleLowerCase("en-US"));
@@ -829,6 +844,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     }
   }
 
+  #partnerOwner(context: BridgeToolCallContext): () => void {
+    if (!this.#ownerInput || !context.localProductScope || !context.inputQueueItem) {
+      throw new AuthorizationError("Selecting a collaboration Partner requires a local task owner's input.");
+    }
+    return this.#ownerInput.captureOwnerInputConnection(context.sessionId, context.inputQueueItem).assertCurrent;
+  }
+
   async #createWorker(
     input: Readonly<Record<string, unknown>>,
     lead: Extract<Caller, { readonly kind: "lead" }>,
@@ -838,6 +860,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     nativeAttachments: boolean
   ) {
     validateWorkerSpecInput(input, nativeAttachments);
+    const partner = workerPartner(input);
+    const assertPartnerOwner = partner && this.#partnerOwner(context);
     const currentGoal = this.#manager.getTree(lead.goalId).goal;
     const previous = this.#store.findOperation(operationIdValue);
     const original = previous?.kind === "create_collaboration_worker" && isRecord(previous.body) ? previous.body : undefined;
@@ -848,7 +872,8 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     const modelId = optionalId(input["model_id"], "model_id");
     const taskModelGroupId = optionalText(input["model_group"], "model_group", 96);
     const caller = this.#store.getSession(lead.session.id).descriptor;
-    const inheritedProvider = taskModelGroupId === undefined && providerId === undefined && caller.providerId !== undefined && caller.modelId !== undefined
+    const inheritLead = !partner && taskModelGroupId === undefined;
+    const inheritedProvider = inheritLead && providerId === undefined && caller.providerId !== undefined && caller.modelId !== undefined
       ? { providerId: caller.providerId, modelId: caller.modelId }
       : providerId === undefined ? {} : { providerId, modelId: modelId! };
     const permission = optionalEnum(
@@ -857,7 +882,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       ["ask", "acceptEdits", "auto", "bypassPermissions"] as const
     ) ?? caller.permissionMode;
     const parentWorkerId = optionalId(input["parent_worker_id"], "parent_worker_id");
-    const effort = optionalText(input["effort"], "effort", 64) ?? (taskModelGroupId === undefined ? caller.effort : undefined);
+    const effort = optionalText(input["effort"], "effort", 64) ?? (inheritLead ? caller.effort : undefined);
     const workingDirectory = optionalText(input["working_directory"], "working_directory", 32768);
     const worktree = input["worktree"] === undefined ? undefined : requiredRecord(input, "worktree");
     const sourceRef = worktree ? optionalText(worktree["source_ref"], "worktree.source_ref", 1024) : undefined;
@@ -865,6 +890,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
     const images = references && this.#captureImages!(references, context, signal ?? new AbortController().signal);
     const creation = {
       operationId: operationIdValue,
+      ...(partner && { partner, ...(input["fast_mode"] === undefined && { inheritPartnerSpeed: true as const }) }),
       ...(signal === undefined ? {} : { signal }),
       goalId: lead.goalId,
       callerLeadSessionId: lead.session.id,
@@ -883,12 +909,13 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         targetId: optionalId(input["target_id"], "target_id") ?? caller.targetId,
         ...inheritedProvider,
         ...(effort === undefined ? {} : { effort }),
-        fastMode: optionalFastMode(input["fast_mode"]) ?? (taskModelGroupId === undefined ? caller.fastMode : false),
+        fastMode: optionalFastMode(input["fast_mode"]) ?? (inheritLead ? caller.fastMode : false),
         permissionMode: permission as PermissionMode,
         planMode: optionalBoolean(input["plan_mode"], "plan_mode") ?? caller.planMode
       }
     };
     const created = await this.#manager.createWorker(creation, () => {
+      assertPartnerOwner?.();
       signal?.throwIfAborted(); context.assertCurrent?.();
       if (nativeAttachments) { context.assertNativeRoot?.(); context.nativeRootQueueInput?.assertCurrent(); }
     });
@@ -1116,6 +1143,10 @@ function publicWorkerResult(result: {
   return { tree: publicTree(result.tree), worker: publicWorker(result.tree.workers.find(worker => worker.id === result.worker.id) ?? result.worker) };
 }
 
+function publicPartner(partner: NonNullable<CollaborationWorkerProjection["partner"]>) {
+  return { id: partner.id, profile_version: partner.profileVersion, display_name: partner.displayName };
+}
+
 function publicTree(tree: CollaborationGoalTreeView): Readonly<Record<string, unknown>> {
   return {
     goal: {
@@ -1123,6 +1154,7 @@ function publicTree(tree: CollaborationGoalTreeView): Readonly<Record<string, un
       revision: tree.goal.revision.toString(10),
       lead_id: tree.goal.leadId,
       lead_session_id: tree.goal.leadSessionId,
+      ...(tree.goal.leadPartner && { lead_partner: publicPartner(tree.goal.leadPartner) }),
       title: tree.goal.title,
       objective: tree.goal.objective,
       status: tree.goal.status,
@@ -1159,6 +1191,7 @@ function publicWorker(worker: CollaborationWorkerProjection): Readonly<Record<st
     revision: worker.revision.toString(10),
     goal_id: worker.goalId,
     parent_worker_id: worker.parentWorkerId ?? null,
+    ...(worker.partner && { partner: publicPartner(worker.partner) }),
     session_id: worker.sessionId ?? null,
     session_generation: worker.sessionGeneration ?? null,
     label: worker.label,
@@ -1308,12 +1341,22 @@ function imageReferences(value: unknown): readonly string[] | undefined {
   return value;
 }
 
+function workerPartner(input: Readonly<Record<string, unknown>>) {
+  if (input["partner"] === undefined) return undefined;
+  const value = requiredRecord(input, "partner");
+  assertKeys(value, ["id", "profile_version"]);
+  const profileVersion = optionalInteger(value["profile_version"], "partner.profile_version", 1, Number.MAX_SAFE_INTEGER);
+  if (profileVersion === undefined) throw new CollaborationToolError("INVALID_ARGS", "Choose a version from list_worker_partners.");
+  return { id: requiredId(value, "id"), profileVersion };
+}
+
 function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>, nativeAttachments: boolean): void {
   assertKeys(input, [
-    "label", "role", "assignment", "parent_worker_id", "target_id", "provider_id", "model_id", "model_group",
+    "label", "role", "assignment", "partner", "parent_worker_id", "target_id", "provider_id", "model_id", "model_group",
     "effort", "fast_mode", "permission_mode", "plan_mode", "working_directory", "worktree", ...(nativeAttachments ? ["images"] : [])
   ]);
   requiredText(input, "label", 64);
+  workerPartner(input);
   requiredText(input, "role", 128);
   optionalText(input["assignment"], "assignment", 32_000, true);
   imageReferences(input["images"]);

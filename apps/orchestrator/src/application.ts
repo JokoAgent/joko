@@ -277,6 +277,7 @@ import { AppDefaultModelTools } from "./app-default-model-tools.js";
 import { SkillPublicationManager } from "./skill-publication-manager.js";
 import { CollaborationManager } from "./collaboration-manager.js";
 import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { CollaborationPartners } from "./collaboration-partners.js";
 import { createCollaborationImageHandoff } from "./collaboration-image-handoff.js";
 import { PairedWorkerController } from "./paired-worker-controller.js";
 import { observeCollaborationLeadActivity } from "./collaboration-lead-activity.js";
@@ -2141,6 +2142,10 @@ export async function createOrchestratorApplication(
   const configuredModelRouteEnabled = (backendId: string, providerId: string, modelId: string): boolean =>
     modelRoutingEnabled(store, backendId, providerId, modelId) && configuredProviderRouteEnabled(backendId, providerId)
     && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false;
+  const collaborationPartners = new CollaborationPartners(store, partnerStore, id => {
+    const home = partnerHomeStorage.findCurrent(id)?.location;
+    return !partnerHomeStorage.changing(id) && (!home || home.kind === "service" && home.deviceId === serverId);
+  }, id => backendRoutingEnabled(store, id) && hostedAgentSources?.sourceKind(id) === undefined);
   const partnerRuntimePrompt = new PartnerRuntimePromptResolver(partnerStore, store, partnerMemoryPreferences,
     (partnerId, assertCurrent) => partnerImportStorage.environment.read(partnerId, assertCurrent), makerMemory,
     (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true);
@@ -2231,7 +2236,8 @@ export async function createOrchestratorApplication(
       || partnerGroupRuntime?.isRetiring(sessionId) === true || partnerNetworkLanes?.isRetiring(sessionId) === true,
     partnerTargetRetired: (targetId) => partnerStore.isPartnerTargetRetired(targetId) || partnerHomeRuntime?.blocksTarget(targetId) === true,
     partnerSessionRestarting: (sessionId) => partnerStore.isPartnerSessionRestarting(sessionId) || partnerMessaging?.isRestarting(sessionId) === true,
-    partnerSessionPaused: (sessionId) => partnerStore.isPartnerSessionPaused(sessionId) || partnerSessionTasks?.isHeld(sessionId) === true || partnerGroupRuntime?.isHeld(sessionId) === true || partnerNetworkLanes?.isHeld(sessionId) === true,
+    partnerSessionPaused: (sessionId) => partnerStore.isPartnerSessionPaused(sessionId) || collaborationPartners.held(sessionId)
+      || partnerSessionTasks?.isHeld(sessionId) === true || partnerGroupRuntime?.isHeld(sessionId) === true || partnerNetworkLanes?.isHeld(sessionId) === true,
     partnerSessionPolicy: (sessionId) => {
       const link = partnerStore.getSessionLink(sessionId);
       const profile = link?.role === 'routine' ? partnerStore.getPartner(link.partnerId) : partnerStore.findPartnerByCanonicalSession(sessionId);
@@ -2245,6 +2251,8 @@ export async function createOrchestratorApplication(
     decorateRuntimePrompt: answerDeliveryPrompt,
     resolveServiceCreationPrompt: input => {
       const existing = store.findSession(input.sessionId)?.descriptor;
+      const identity = existing && collaborationPartners.identityFor({ ...existing, backendId: input.target.backendId, remoteWorkspace: input.target.remoteWorkspace });
+      if (identity !== undefined) return [identity, existing?.appendSystemPrompt].filter(Boolean).join("\n\n");
       if (partnerStore.getSessionLink(input.sessionId) !== undefined || existing !== undefined
         && (store.sessionCreationServiceKind(existing.id) !== undefined || store.findSessionRuntimePolicy(existing.id) !== undefined)) {
         return input.appendSystemPrompt;
@@ -2252,6 +2260,13 @@ export async function createOrchestratorApplication(
       return ordinaryMemoryPrompt(input.target, existing === undefined ? input.appendSystemPrompt : existing.appendSystemPrompt);
     },
     resolveServiceRuntimePrompt: async (session, assertCurrent) => {
+      const identity = collaborationPartners.identityFor(session);
+      if (identity !== undefined) {
+        const base = store.sessionCreationServiceKind(session.id) === undefined
+          ? ordinaryMemoryPrompt({ id: session.targetId, backendId: session.backendId, remoteWorkspace: session.remoteWorkspace }, session.appendSystemPrompt)
+          : session.appendSystemPrompt;
+        return [identity, base].filter(Boolean).join("\n\n");
+      }
       const resolved = await partnerRuntimePrompt.resolve(session, assertCurrent);
       assertCurrent();
       if (resolved !== undefined || partnerStore.getSessionLink(session.id) !== undefined
@@ -2704,6 +2719,7 @@ export async function createOrchestratorApplication(
   const partnerTaskOutputs = new PartnerTaskOutputProjection(store, partnerSessionTasks, partnerStore, workspaceCapture);
   const unregisterPartnerSessionTaskTools = mcpRouter.registerBridgeToolProvider(new PartnerSessionTaskTools(partnerSessionTasks));
   const collaborationGoals = new CollaborationGoalManager({
+    partners: collaborationPartners,
     store,
     sessionHost,
     assertWorkerAdmission: leadSessionId => extensionTasks.assertTeamWorkerCurrent(leadSessionId),
@@ -2725,6 +2741,7 @@ export async function createOrchestratorApplication(
     void pairedWorkerExecution.resumeModelComputerQueues(async backendId => await hostedAgentSources?.refreshWorkerSource(backendId, deviceId) ?? false);
   });
   const collaborationTools: CollaborationToolBridgeProvider = new CollaborationToolBridgeProvider({ store, manager: collaborationGoals,
+    ownerInput: sessionHost,
     paired: pairedWorkerExecution, leadDevices: new PairedWorkerLeadTools(pairedWorkers, sessionHost),
     captureImages: createCollaborationImageHandoff(store, sessionHost, artifacts, workspaces) });
   const unregisterCollaborationGoalTools = mcpRouter.registerBridgeToolProvider(collaborationTools);

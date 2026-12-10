@@ -454,6 +454,7 @@ service PartnerService {
 // durable worker tree. Mutations are revision/generation fenced; dispatches
 // enter the worker Queue before any Backend can observe them.
 service CollaborationService {
+  rpc ListCollaborationPartners(ListCollaborationPartnersRequest) returns (ListCollaborationPartnersResponse);
   rpc ListCollaborationExecutionTargets(ListCollaborationExecutionTargetsRequest) returns (ListCollaborationExecutionTargetsResponse);
   rpc ManagePairedWorker(ManagePairedWorkerRequest) returns (ManagePairedWorkerResponse);
   rpc GetPairedWorkerOperation(GetPairedWorkerOperationRequest) returns (GetPairedWorkerOperationResponse);

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createClient, Code } from "@connectrpc/connect";
+import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
@@ -11,6 +11,11 @@ import type { AdapterContext } from "@joko/core";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { PartnerManager } from "./partner-manager.js";
+import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
+import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { createCollaborationConnectService } from "./collaboration-connect-service.js";
+import { CollaborationPartners } from "./collaboration-partners.js";
+import { CollaborationToolBridgeProvider } from "./collaboration-tool-provider.js";
 import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import { SessionHost } from "./session-host.js";
 import { PartnerGroupManager } from "./partner-group-manager.js";
@@ -55,6 +60,94 @@ async function fixture() {
   const ensure = () => runtime.ensureLane({ group: groups.get(group.id), partner: profiles.getPartner(members[0]!.id), signal: new AbortController().signal, assertCurrent: () => undefined });
   return { root, store, profiles, groups, artifacts, adapter, workspaces, host, runtime, partners, members, group, ensure };
 }
+describe("Local Partners in collaboration Goals", () => {
+  it("binds the selected versions, preserves Worker permissions and honors an explicit route on replay-safe creation", async () => {
+    const f = await fixture(), author = f.members[0]!, original = f.members[1]!;
+    const editor = await f.partners.updatePartner(original.id, original.revision, { capabilities: {
+      ...original.capabilities, permissionMode: "bypassPermissions" } });
+    const members = new CollaborationPartners(f.store, f.profiles, () => true, () => true);
+    const manager = new CollaborationGoalManager({ store: f.store, sessionHost: f.host, partners: members,
+      readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    cleanups.push(() => manager.close());
+    await manager.initialize();
+    await f.host.registerTarget({ id: "review", displayName: "Review", backendId: profile.id, workspaceRoot: f.root, trusted: true, managed: false });
+    const connection = f.store.createConnection({ id: "review-owner", name: "Owner", authKeyDigest: "owner-key" });
+    const lead = (await f.host.createSession({ operationId: "review-lead", targetId: "review", title: "Review", connection,
+      permissionMode: "ask", fastMode: false, planMode: false })).value.sessionId;
+    const rpc = createClient(contract.CollaborationService, createRouterTransport(router =>
+      router.service(contract.CollaborationService, createCollaborationConnectService(manager, () => connection))));
+    const scope = { leadSessionId: lead, expectedSessionGeneration: BigInt(f.store.getSession(lead).descriptor.binding.generation) };
+    const { partners } = await rpc.listCollaborationPartners(scope);
+    expect(editor.initializationState, editor.initializationErrorCode).toBe("ready");
+    expect(partners.map(item => item.id)).toEqual(expect.arrayContaining([author.id, editor.id]));
+    const leadPartner = partners.find(p => p.id === author.id)!, partner = partners.find(p => p.id === editor.id)!;
+    const goal = (await rpc.createCollaborationGoal({ ...scope, operationId: "review-goal", title: "Review", objective: "Check changes", leadPartner })).tree!.goal!;
+    expect(goal.leadPartner).toEqual(leadPartner);
+    expect(members.identityFor(f.store.getSession(lead).descriptor)).toBe(author.identitySource);
+    const native = vi.spyOn(f.adapter, "createSession");
+    const request = { operationId: "review-worker", goalId: goal.goalId, callerLeadSessionId: lead, expectedGoalRevision: goal.revision,
+      label: "Reviewer", role: "Editor", targetId: "review", permissionMode: contract.PermissionMode.ASK,
+      partner: { ...partner, displayName: "Untrusted client label" } };
+    const result = await rpc.createCollaborationWorker(request), worker = result.worker!;
+    expect(worker.partner).toEqual(partner);
+    expect(worker.sessionId).not.toBe(editor.canonicalSessionId);
+    expect(worker.route).toMatchObject({ providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId,
+      effort: "medium", targetId: "review", permissionMode: contract.PermissionMode.ASK });
+    expect(native.mock.calls[0]?.[0].appendSystemPrompt).toContain(editor.identitySource);
+    expect(native.mock.calls[0]?.[0].appendSystemPrompt).toContain("# Collaboration worker");
+    expect(f.profiles.getSessionLink(worker.sessionId!)).toBeUndefined();
+    const updated = await f.partners.updatePartner(editor.id, editor.revision, { identitySource: "A new identity.",
+      capabilities: { ...editor.capabilities, modelChain: [{ ...editor.capabilities.modelChain[0]!, taskModelGroupId: "reviewers" }] } });
+    expect(members.identityFor(f.store.getSession(worker.sessionId!).descriptor)).toBe(editor.identitySource);
+    const created = native.mock.calls.length;
+    expect((await rpc.createCollaborationWorker(request)).worker?.sessionId).toBe(worker.sessionId);
+    await expect(rpc.createCollaborationWorker({ ...request, partner: leadPartner })).rejects.toThrow("different collaboration input");
+    expect((await rpc.listCollaborationPartners({ leadSessionId: worker.sessionId!,
+      expectedSessionGeneration: worker.sessionGeneration })).partners).toEqual([]);
+    await expect(rpc.createCollaborationWorker({ ...request, operationId: "stale-review", label: "Second",
+      expectedGoalRevision: result.tree!.goal!.revision })).rejects.toThrow("Partner");
+    expect(native).toHaveBeenCalledTimes(created);
+    expect(f.store.findOperation("stale-review")).toBeUndefined();
+    const next = { ...request, partner: { id: updated.id, profileVersion: BigInt(updated.profileVersion) }, label: "Second",
+      expectedGoalRevision: result.tree!.goal!.revision };
+    const serviceCreate = vi.spyOn(f.host, "createServiceSession");
+    await expect(rpc.createCollaborationWorker({ ...next, operationId: "use-saved-group" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(serviceCreate).toHaveBeenCalledWith(expect.objectContaining({ workerModelGroup: { groupId: "reviewers", hasImages: false } }));
+    expect(native).toHaveBeenCalledTimes(created);
+    const exact = await rpc.createCollaborationWorker({ ...next, operationId: "override-saved-group", label: "Explicit",
+      expectedGoalRevision: { value: manager.getTree(goal.goalId).goal.revision },
+      providerId: profile.models[0]!.providerId, modelId: profile.models[0]!.modelId, fastMode: false });
+    expect(exact.worker?.partner?.profileVersion).toBe(BigInt(updated.profileVersion));
+    expect(exact.worker?.route?.taskModelGroupId).toBeUndefined();
+    const tools = new CollaborationToolBridgeProvider({ store: f.store, manager, ownerInput: f.host });
+    const ctx = { sessionId: lead, targetId: "review", generation: Number(scope.expectedSessionGeneration), providerGeneration: 1,
+      localProductScope: true as const, effectIdentity: "d".repeat(64), requestIdentity: "d".repeat(64), requestBodyHash: "sha256:" + "d".repeat(64) };
+    const roster = { name: "list_worker_partners", args: {} };
+    expect((await tools.callTool("call_tool", roster, undefined, ctx)).isError).toBe(true);
+    f.adapter.injectFault(lead, "hang");
+    const inputId = f.host.enqueueInput({ operationId: "assign-worker", connection, sessionId: lead,
+      prompt: { text: "Assign Author to the review.", images: [], files: [], mentions: [], disposition: "prompt" } }).value.queueItemId;
+    await vi.waitFor(() => {
+      const current = f.store.getQueueItem(inputId);
+      expect(["dispatching", "backend_accepted"], JSON.stringify(current.error)).toContain(current.state);
+      expect(f.store.getRun(current.runId).descriptor.activeAttemptId).toBe(current.attemptId);
+      expect(current.attemptId).toBeDefined();
+    });
+    const item = f.store.getQueueItem(inputId), turn = { ...ctx, inputQueueItem: { id: inputId, runId: item.runId, attemptId: item.attemptId! } };
+    expect(f.store.getAttempt(item.attemptId!).descriptor).toMatchObject({ generation: ctx.generation, runId: item.runId });
+    const listed = await tools.callTool("call_tool", roster, undefined, turn);
+    expect(listed.structuredContent?.["data"], JSON.stringify(listed.structuredContent)).toMatchObject({
+      partners: expect.arrayContaining([{ id: author.id, display_name: author.displayName, profile_version: author.profileVersion }]) });
+    const call = { name: "create_worker", args: { label: "Author", role: "write", partner: { id: author.id, profile_version: author.profileVersion } } };
+    const receipt = await tools.callTool("call_tool", call, undefined, turn);
+    expect(receipt.structuredContent?.["data"], JSON.stringify(receipt.structuredContent)).toMatchObject({
+      worker: { partner: { id: author.id, profile_version: author.profileVersion }, route: { model_id: author.capabilities.modelChain[0]!.modelId } } });
+    await f.partners.setLifecycle(editor.id, updated.revision, "paused");
+    expect(members.held(worker.sessionId!)).toBe(true);
+    expect(() => members.identityFor(f.store.getSession(worker.sessionId!).descriptor)).toThrow("unavailable");
+  });
+});
+
 describe("Hidden Partner group native execution", () => {
   it("uses the lane's saved group version and native visited identities when choosing a fallback", async () => {
     const f = await fixture(), partner = f.members[0]!, exact = partner.capabilities.modelChain[0]!;
