@@ -244,11 +244,11 @@ packagedIt("searches completed and paged older messages through packaged Desktop
 
   await page.locator(".conversation-search-filter > summary").click();
   const filter = page.locator(".conversation-search-filter");
-  await chooseSearchFilter(page, 2, 2);
+  await chooseSearchFilter(page, "Agent", "Secondary search Backend");
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
   await alphaResult.waitFor({ state: "hidden", timeout: 30_000 });
-  await chooseSearchFilter(page, 2, 0);
-  await chooseSearchFilter(page, 1, 1);
+  await chooseSearchFilter(page, "Agent", "All agents");
+  await chooseSearchFilter(page, "Status", "Archived");
   await betaResult.waitFor({ state: "hidden", timeout: 30_000 });
   await submit(manager.clients.operation, manager.connectionId, archiveMutation(betaSessionId, true));
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -258,15 +258,15 @@ packagedIt("searches completed and paged older messages through packaged Desktop
     .waitFor({ state: 'visible', timeout: 30_000 });
   await searchInput.fill("mosaicneedle");
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
-  await chooseSearchFilter(page, 1, 2);
+  await chooseSearchFilter(page, "Status", "All");
   await openSearchFilter(page);
   const betaProjectName = fixture.application.store.getTarget(fixture.targetId(SECONDARY_BACKEND_ID)).descriptor.displayName;
   await filter.locator(".conversation-search-filter__projects label").filter({ has: page.getByText(betaProjectName, { exact: true }) }).click();
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
   await alphaResult.waitFor({ state: "hidden", timeout: 30_000 });
   await filter.locator(".conversation-search-filter__header button").click();
-  await chooseSearchFilter(page, 0, 2);
-  await searchInput.fill("mosaicneedle unmatched");
+  await chooseSearchFilter(page, "Sort by", "Oldest activity");
+  await searchInput.fill("+ mosaicneedle unmatched");
   await page.locator(".conversation-search-result").first().waitFor({ state: "hidden", timeout: 30_000 });
   await searchInput.fill("mosaicneedle");
   await betaResult.waitFor({ state: "visible", timeout: 30_000 });
@@ -370,13 +370,13 @@ packagedIt("searches completed and paged older messages through packaged Desktop
   await closeDesktop();
 });
 
-async function chooseSearchFilter(page: Page, filterIndex: number, optionIndex: number): Promise<void> {
+async function chooseSearchFilter(page: Page, field: string, option: string): Promise<void> {
   await openSearchFilter(page);
-  const trigger = page.locator('.conversation-search-filter button[data-select-control="true"]').nth(filterIndex);
+  const trigger = page.locator(".conversation-search-filter label").filter({ has: page.getByText(field, { exact: true }) }).getByRole("combobox");
   const bounds = await trigger.boundingBox();
   if (bounds === null) throw new Error("Search filter trigger has no visible bounds.");
   await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  await page.locator('.select-control__listbox [role="option"]').nth(optionIndex).click();
+  await page.getByRole("listbox").getByRole("option", { name: option, exact: true }).click();
 }
 
 async function openSearchFilter(page: Page): Promise<void> {

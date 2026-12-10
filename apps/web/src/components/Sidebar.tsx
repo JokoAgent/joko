@@ -6551,7 +6551,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
         {!remoteMode && onExportPortableSession !== undefined && <button type="button" role="menuitem" onClick={() => run(onExportPortableSession)}><FileOutput aria-hidden="true" />{t("session.exportPortable")}</button>}
         {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "right"); }}><PanelRight aria-hidden="true" />{t("session.splitRight")}</button>}
         {!remoteMode && !session.archived && <button type="button" role="menuitem" onClick={() => { close(false); onSplitSession(session, "bottom"); }}><Rows2 aria-hidden="true" />{t("session.splitDown")}</button>}
-        {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut">{shortcutHint}</kbd></button>}
+        {(remoteMode || !session.archived) && <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onOpenSessionWindow)}><ExternalLink aria-hidden="true" /><span>{t("session.openNewWindow")}</span><kbd className="session-menu__shortcut" aria-hidden="true">{shortcutHint}</kbd></button>}
         <div className="menu-separator" role="separator" />
         {!remoteMode && onSnooze && session.inboxSnoozeAllowed && <button type="button" role="menuitem" onClick={() => run(onSnooze)}>
           <Clock aria-hidden="true" />{t(taskSnoozeDeadline(session.snooze) > Date.now() ? "inbox.wake" : "inbox.snooze")}
