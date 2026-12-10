@@ -623,6 +623,7 @@ final class JokoConnectionUITests: XCTestCase {
         let composer = app.webViews.textViews["Task message"].firstMatch
         wait(composer, "exists == true AND enabled == true", timeout: 25)
         tap(composer, atCenter: true)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
         composer.press(forDuration: 0.8)
         let paste = try XCTUnwrap(visibleTextMenuAction("Paste"), "The system text menu must offer Paste.")
         paste.tap()

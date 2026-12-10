@@ -169,6 +169,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     theme
   }, forwardedRef) {
     const [holdAvailable, setHoldAvailable] = useState(false);
+    const [editorFocused, setEditorFocused] = useState(false);
     const holdEnabled = !!holdToTalk?.enabled && editable && emptyHoldToTalkDraft(draft);
     const placeholder = holdAvailable && holdEnabled
       ? locale === "zh-CN" ? "输入消息，或按住说话" : "Type a message or hold to talk"
@@ -292,6 +293,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       activeInstanceIdRef.current = "";
       clearHeartbeat();
       cancelPendingImagePaste();
+      setEditorFocused(false);
       callbacksRef.current.onCompositionChange?.(false);
       callbacksRef.current.onBlur?.();
       callbacksRef.current.onError(message);
@@ -402,10 +404,12 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         return;
       }
       if (message.type === "focus") {
+        setEditorFocused(true);
         callbacksRef.current.onFocus?.();
         return;
       }
       if (message.type === "blur") {
+        setEditorFocused(false);
         callbacksRef.current.onCompositionChange?.(false);
         callbacksRef.current.onBlur?.();
         return;
@@ -589,7 +593,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         thirdPartyCookiesEnabled={false}
       />
       {holdToTalk && Platform.OS === "ios" && <MobileComposerHoldToTalk key={ownerKey} ownerKey={ownerKey}
-        enabled={holdEnabled} onText={holdToTalk.onText} onAvailabilityChange={setHoldAvailable}
+        enabled={holdEnabled && !editorFocused} onText={holdToTalk.onText} onAvailabilityChange={setHoldAvailable}
         locale={locale} theme={theme} onError={onError} />}
     </View>;
   }

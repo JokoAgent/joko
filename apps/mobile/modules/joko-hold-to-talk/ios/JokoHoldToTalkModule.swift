@@ -28,6 +28,7 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
   var enabled = false {
     didSet {
       isAccessibilityElement = enabled
+      press.isEnabled = enabled
       if !enabled, #available(iOS 26, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
     }
   }
@@ -36,6 +37,7 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
     let press = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
     press.minimumPressDuration = 0.3
     press.allowableMovement = 24
+    press.isEnabled = enabled
     press.delegate = self
     return press
   }()
