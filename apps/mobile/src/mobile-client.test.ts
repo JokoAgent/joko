@@ -142,6 +142,9 @@ import type {
   MobileExtensionLibraryTrashEntry
 } from "./mobile-extension-library";
 
+import { DiscoverNativeSessionsResponseSchema, NativeSessionCandidateSchema, NativeSessionCandidateState } from "@joko/contracts";
+import { collectNativeSessionPages } from "./network";
+
 const credential: PairedCredential = {
   profileId: "mobile-profile", origin: "http://192.168.1.20:4318", serverId: "node-1", connectionId: "mobile-connection",
   deviceId: "mobile-device", displayName: "Phone", authKey: "private-key"
@@ -1899,6 +1902,114 @@ describe("mobile current task delegated reads", () => {
     caller.abort(); expect(signal.aborted).toBe(true); app.setForeground(false);
     expect(app.taskDelegatedControls()).toBeUndefined(); resolve({ runs: [], nextPageToken: "" });
     await expect(pending).rejects.toThrow("owner changed");
+  });
+});
+
+describe("new-task native session browser", () => {
+  function fixture(resume = true) {
+    const projection = clone(SnapshotSchema, automationAuthoringOwnerSnapshot);
+    for (const name of [capabilityNames.sessionDiscovery, ...(resume ? [capabilityNames.sessionResume] : [])]) {
+      projection.backends[0]!.capabilities!.capabilities.push(create(CapabilitySchema, { name, support: CapabilitySupport.SUPPORTED }));
+    }
+    const row = create(NativeSessionCandidateSchema, { name: "History", nativeSessionId: "native-id",
+      nativeReference: "opaque-snapshot", externalHistory: true, state: NativeSessionCandidateState.READY });
+    const network = projectedNetwork(projection);
+    network.discoverNativeSessions = vi.fn(async () => [row]);
+    return { projection, network, row };
+  }
+
+  it("reads every page and rejects repeated tokens", async () => {
+    const signal = new AbortController().signal;
+    const page = (ref: string, next: string, totalSize = 2n) => create(DiscoverNativeSessionsResponseSchema, {
+      sessions: [{ nativeReference: ref }], page: { nextPageToken: next, totalSize }
+    });
+    const read = vi.fn(async (token: string) => token ? page("b", "") : page("a", "next"));
+    expect((await collectNativeSessionPages(read, signal)).map(row => row.nativeReference)).toEqual(["a", "b"]);
+    expect(read.mock.calls).toEqual([[""], ["next"]]);
+    await expect(collectNativeSessionPages(async token => page(token || "a", "next", 3n), signal)).rejects.toThrow();
+  });
+
+  it("replays the exact attachment after restart and opens the managed Pi copy with both drafts intact", async () => {
+    const { network, projection, row } = fixture();
+    const storage = await storedReceiptFixture(credential), drafts = memoryDraftStores();
+    const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "imported" };
+    drafts.newTask.save(identity, { name: "Unrelated draft", targetId: "target", input: newTaskStructuredInput() });
+    drafts.composer.save(task, plainTextMobileComposerDraft("Unsent follow-up"));
+    await Promise.all([drafts.newTask.flush(identity), drafts.composer.flush(task)]);
+    const before = drafts.newTask.readSync(identity), composer = drafts.composer.readSync(task);
+    const signal = new AbortController().signal;
+    const first = client(network, storage, undefined, undefined, () => "original-op", undefined, drafts);
+    await first.start();
+    const source = first.newTaskNativeSessionBrowser("target")!;
+    expect(await source.list(signal)).toEqual([row]);
+    expect(network.submit).not.toHaveBeenCalled();
+    vi.mocked(network.submit).mockRejectedValueOnce(new Error("Response lost"));
+    await expect(source.open(row, signal)).rejects.toThrow();
+    expect(await storage.loadPending()).toMatchObject([{ kind: "native-attach", operationId: "original-op", targetId: "target" }]);
+    projection.targets[0]!.version!.revision!.value += 1n;
+    await expect(first.newTaskNativeSessionBrowser("target")!.open(row, signal)).rejects.toThrow("target revision");
+    expect(network.submit).toHaveBeenCalledTimes(1);
+    projection.targets[0]!.version!.revision!.value -= 1n;
+    first.dispose();
+    const [original] = await storage.loadPending();
+    const foreign = { ...original!, nativeAttach: { ...original!.nativeAttach!,
+      ownerDigest: pairedOwnerDigest({ ...otherCredential, connectionId: credential.connectionId }) } };
+    await storage.savePending([foreign, original!]);
+
+    const second = client(network, storage, undefined, undefined, () => "different-op", undefined, drafts);
+    await second.start();
+    expect(second.state.pending).toEqual([original]);
+    row.name = "Renamed during reconnect";
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, id, mutation) => {
+      const session = create(SessionSchema, { ...snapshot.sessions[0]!, sessionId: task.sessionId,
+        nativeBinding: create(NativeSessionBindingSchema, { backendId: "backend", opaqueReference: "managed-copy", runtimeGeneration: 1n }) });
+      projection.sessions.push(session);
+      row.boundSessionId = session.sessionId;
+      return { ...successfulOperation(id, { case: "session", value: session }), mutation };
+    });
+    await expect(second.newTaskNativeSessionBrowser("target")!.open(row, signal)).resolves.toBe(task.sessionId);
+    const calls = vi.mocked(network.submit).mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.slice(0, 3)).toEqual(calls[1]!.slice(0, 3));
+    expect(calls[1]!.slice(0, 3)).toMatchObject([credential, "original-op", {
+      preconditions: [{ entity: { id: "target", kind: EntityKind.TARGET }, expectedRevision: { value: 3n, etag: "target-r3" } }],
+      payload: { case: "createSession", value: { backendId: "backend", targetId: "target", displayName: "History",
+        permissionMode: PermissionMode.ASK, nativeStart: { kind: { case: "attach", value: { opaqueNativeReference: "opaque-snapshot" } } } } }
+    }]);
+    expect(await storage.loadPending()).toEqual([foreign]);
+    expect(second.state.selectedId).toBe(task.sessionId);
+    expect(drafts.newTask.readSync(identity)).toEqual(before);
+    expect(drafts.composer.readSync(task)).toEqual(composer);
+  });
+
+  it("opens a bound task with discovery alone and fences unavailable or retired selections", async () => {
+    const { network, projection, row } = fixture(false);
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const source = app.newTaskNativeSessionBrowser("target")!, signal = new AbortController().signal;
+    expect(source.canAttach).toBe(false);
+    await expect(source.open(row, signal)).rejects.toThrow();
+    row.boundSessionId = "session";
+    await expect(source.open(row, signal)).resolves.toBe("session");
+    await expect(source.list(signal)).rejects.toThrow();
+    projection.workspaces[0]!.trusted = false;
+    await app.refresh();
+    expect(app.newTaskNativeSessionBrowser("target")).toBeUndefined();
+    expect(network.prepareTarget).not.toHaveBeenCalled();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch if the pairing retires during preparation", async () => {
+    const { network, row } = fixture();
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    row.state = NativeSessionCandidateState.ERROR;
+    await expect(app.newTaskNativeSessionBrowser("target")!.open(row, new AbortController().signal)).rejects.toThrow();
+    expect(network.prepareTarget).not.toHaveBeenCalled();
+    row.state = NativeSessionCandidateState.READY;
+    vi.mocked(network.prepareTarget).mockImplementationOnce(async () => app.setForeground(false));
+    await expect(app.newTaskNativeSessionBrowser("target")!.open(row, new AbortController().signal)).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
   });
 });
 

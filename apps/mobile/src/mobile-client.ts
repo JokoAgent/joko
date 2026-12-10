@@ -33,6 +33,9 @@ import { resolveMobileSharedRuntimeControls } from "./mobile-runtime-controls";
 import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
+import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
+import { nativeAttachDigest, nativeAttachMutation, nativeAttachReceiptMatches, nativeReferenceDigest,
+  type MobileNativeSessionBrowser } from "./mobile-native-attach";
 import { sameMobileModelSourceProject } from "./mobile-model-source-project";
 import { CreateRemoteTargetMutationSchema, CreateDevicePeerTargetMutationSchema } from "@joko/contracts";
 import { resolveMobileSharedContextControls } from "./mobile-context-controls";
@@ -6824,6 +6827,7 @@ export class MobileClient {
     const current = () => epoch === undefined || (this.#current(epoch) && ownsView());
     const matches = (item: PendingOperation) => item.connectionId === pending.connectionId
       && item.taskJoinId === pending.taskJoinId && item.operationId === pending.operationId
+      && item.nativeAttach?.ownerDigest === pending.nativeAttach?.ownerDigest
       && item.pairedOperation?.ownerDigest === pending.pairedOperation?.ownerDigest && item.collaborationOwnerDigest === pending.collaborationOwnerDigest;
     const update = (items: readonly PendingOperation[]): PendingOperation[] => {
       if (change === "remove") return items.filter(item => !matches(item));
@@ -6858,7 +6862,7 @@ export class MobileClient {
 
   async #retireUndispatchedReceipt(pending: PendingOperation): Promise<void> {
     const retained = (item: PendingOperation) => item.operationId !== pending.operationId || item.connectionId !== pending.connectionId
-      || item.taskJoinId !== pending.taskJoinId || item.kind !== pending.kind;
+      || item.taskJoinId !== pending.taskJoinId || item.kind !== pending.kind || item.nativeAttach?.ownerDigest !== pending.nativeAttach?.ownerDigest;
     const write = this.#pendingWrite.then(async () => {
       const remaining = this.#allPending.filter(retained);
       if (remaining.length !== this.#allPending.length) {
@@ -10910,6 +10914,96 @@ export class MobileClient {
     const defaults = await this.network.getObjectiveDefaults?.(credential, signal);
     current();
     return defaults;
+  }
+
+  newTaskNativeSessionBrowser(targetId: string): MobileNativeSessionBrowser | undefined {
+    const credential = this.#credential, owner = this.#state.owner, key = this.#newTaskAuthorityKey(targetId);
+    const target = owner?.targets.find(t => t.targetId === targetId);
+    const backend = owner?.backends.find(b => b.backendId === target?.backendId);
+    const workspace = owner?.workspaces.find(w => w.workspaceId === target?.workspaceId && w.targetId === targetId);
+    if (!credential || !key || this.#joinedTask || owner?.scope?.kind.case !== "owner" || !target?.location?.kind.case
+      || !workspace?.trusted || !backend || !this.network.discoverNativeSessions
+      || !mobileScopedSessionCapability(backend, capabilityNames.sessionDiscovery, target)) return undefined;
+    const canAttach = mobileScopedSessionCapability(backend, capabilityNames.sessionResume, target);
+    const ownerKey = JSON.stringify([key, this.#epoch, owner.generation.toString(), canAttach]);
+    const current = () => credential === this.#credential && this.newTaskNativeSessionBrowser(targetId)?.ownerKey === ownerKey;
+    const check = (signal: AbortSignal) => {
+      signal.throwIfAborted();
+      if (!current()) throw new Error("The project or paired connection changed. Browse its sessions again.");
+    };
+    const list = async (signal: AbortSignal) => {
+      check(signal);
+      const rows = await this.network.discoverNativeSessions!(credential, targetId, signal);
+      check(signal);
+      return rows;
+    };
+    const scopedSignal = (caller: AbortSignal) => this.#abort ? AbortSignal.any([caller, this.#abort.signal]) : caller;
+    return { ownerKey, canAttach, list: caller => list(scopedSignal(caller)), open: async (chosen, caller) => {
+      const signal = scopedSignal(caller);
+      check(signal);
+      if (this.#state.pending.some(p => p.kind === "create") || this.newTaskDrafts?.readSync({ profileId: credential.profileId })?.submission) {
+        throw new Error("Finish the pending task creation before opening another task.");
+      }
+      const action = this.#claimMutation();
+      try {
+        const row = uniqueValue(await list(signal), r => r.nativeReference === chosen.nativeReference);
+        if (!row || row.nativeSessionId !== chosen.nativeSessionId || !!row.externalHistory !== !!chosen.externalHistory
+          || chosen.boundSessionId !== undefined && chosen.boundSessionId !== row.boundSessionId) {
+          throw new Error("The native session changed. Reload the list.");
+        }
+        let id = row.boundSessionId;
+        if (id === undefined) {
+          if (!canAttach || row.state !== NativeSessionCandidateState.READY) throw new Error("This native session cannot be attached.");
+          id = await this.#attachNativeSession(credential, target, row, { signal, isCurrent: current });
+        }
+        check(signal);
+        if (!this.#state.owner?.sessions.some(s => s.sessionId === id)) {
+          const fresh = await this.network.readOwner(credential, this.deviceNameSource(), signal);
+          check(signal);
+          this.#assertOwner(credential, fresh, this.#state.node!);
+          if (fresh.snapshot.scope?.kind.case !== "owner" || fresh.snapshot.generation !== owner.generation
+            || this.#newTaskAuthorityKey(targetId, fresh.snapshot) !== key
+            || !fresh.snapshot.workspaces.some(w => w.workspaceId === target.workspaceId && w.targetId === targetId && w.trusted)) {
+            throw new Error("The project changed while opening its task.");
+          }
+          if ((fresh.snapshot.revision?.value ?? 0n) >= (this.#state.owner?.revision?.value ?? 0n)) {
+            this.#set({ owner: fresh.snapshot });
+          }
+          check(signal);
+        }
+        const session = uniqueValue(this.#state.owner!.sessions, s => s.sessionId === id);
+        if (!id || !session || session.state === SessionState.CLOSED || session.targetId !== targetId || session.backendId !== target.backendId) {
+          throw new Error("The bound task is unavailable in this project.");
+        }
+        await this.select(id, caller);
+        // Selecting intentionally retires the discovery epoch and reloads the task.
+        if (this.#credential !== credential || this.#joinedTask || this.#state.selectedId !== id
+          || !this.newTaskNativeSessionBrowser(targetId) || this.#selectedSession()?.targetId !== targetId
+          || this.#selectedSession()?.backendId !== target.backendId) throw new Error("The selected task changed.");
+        return id;
+      } finally { this.#releaseMutation(action); }
+    } };
+  }
+
+  async #attachNativeSession(credential: PairedCredential, target: Target, row: NativeSessionCandidate,
+    authority: TrackedMutationAuthority): Promise<string> {
+    const ownerDigest = pairedOwnerDigest(credential), referenceDigest = nativeReferenceDigest(row.nativeReference);
+    const previous = this.#state.pending.find(p => p.kind === "native-attach" && p.targetId === target.targetId
+      && p.backendId === target.backendId && p.nativeAttach?.ownerDigest === ownerDigest && p.nativeAttach.referenceDigest === referenceDigest);
+    const displayName = previous?.nativeAttach?.displayName ?? (row.name.trim() || row.nativeSessionId || "Native session").slice(0, 256);
+    const mutation = nativeAttachMutation(target, row.nativeReference, displayName);
+    const requestDigest = nativeAttachDigest(mutation);
+    if (previous && previous.nativeAttach?.requestDigest !== requestDigest) throw new Error("The original attachment used a different target revision.");
+    await this.network.prepareTarget(credential, target, authority.signal);
+    authority.signal.throwIfAborted();
+    if (!authority.isCurrent()) throw new Error("The project or paired connection changed during preparation.");
+    const result = await this.#submitTerminal(mutation, { kind: "native-attach", targetId: target.targetId, backendId: target.backendId,
+      nativeAttach: { ownerDigest, referenceDigest, displayName, requestDigest } }, previous?.operationId ?? this.newId(), false, false,
+      { ...authority, retireUndispatched: !previous });
+    if (!result.definitive || !result.accepted || result.operation?.result?.payload.case !== "session") {
+      throw new Error(result.operation?.error?.message || this.#state.error || "Check the attachment and try again.");
+    }
+    return result.operation.result.payload.value.sessionId;
   }
 
   newTaskWorktreeOwnerKey(targetId: string): string | undefined {
@@ -18878,15 +18972,18 @@ export class MobileClient {
     if (!requestCurrent()) return { accepted: false, definitive: false };
     const credential = this.#ready();
     const epoch = this.#epoch;
-    const pending: PendingOperation = { ...identity, connectionId: credential.connectionId, operationId, state: "unknown",
+    const retained = identity.kind === "native-attach" ? this.#state.pending.find(item => item.kind === identity.kind
+      && item.operationId === operationId && item.connectionId === credential.connectionId
+      && item.nativeAttach?.requestDigest === identity.nativeAttach?.requestDigest && ownsPendingOperation(item, credential)) : undefined;
+    const pending: PendingOperation = retained ?? { ...identity, connectionId: credential.connectionId, operationId, state: "unknown",
       ...(this.#joinedTask ? { taskJoinId: this.#joinedTask.source.joined.joinId } : {}) };
     // Keep the request locked while its receipt is written, including during
     // a foreground reconnect. Server reconciliation starts at dispatch.
     if (authority?.retireUndispatched) this.#preparingInteractionReceipts.add(pending);
-    this.#set({ pending: [...this.#state.pending, pending], ...(markBusy ? { busy: true } : {}), error: undefined });
+    this.#set({ pending: retained ? this.#state.pending : [...this.#state.pending, pending], ...(markBusy ? { busy: true } : {}), error: undefined });
     let persisted: boolean;
     try {
-      persisted = await this.#persistPending(pending, "add", epoch);
+      persisted = retained !== undefined || await this.#persistPending(pending, "add", epoch);
     } catch (error) {
       this.#preparingInteractionReceipts.delete(pending);
       if (this.#current(epoch)) this.#set({ pending: this.#state.pending.filter(item => item !== pending), ...(markBusy ? { busy: false } : {}) });
@@ -19065,6 +19162,7 @@ export class MobileClient {
       return mutation?.case === "resumeQueue" && mutation.value.sessionId === pending.sessionId;
     }
     if (this.#joinedTask || operation.operationId !== pending.operationId || operation.connectionId !== pending.connectionId) return false;
+    if (pending.kind === "native-attach") return nativeAttachReceiptMatches(operation, pending.nativeAttach?.requestDigest);
     if (pending.kind === "inbox-complete") {
       const request = operation.mutation?.payload;
       const result = operation.result?.payload;
@@ -19817,6 +19915,7 @@ function upsertProfile(
 
 function ownsPendingOperation(operation: PendingOperation, profile: MobileConnectionProfile | undefined): boolean {
   if (!profile || operation.connectionId !== profile.connectionId) return false;
+  if (operation.kind === "native-attach") return operation.nativeAttach?.ownerDigest === pairedOwnerDigest(profile);
   if (operation.kind === "collaboration-paired") return !!operation.pairedOperation && ownsMobilePairedOperation(operation.pairedOperation, profile);
   if (operation.kind.startsWith("collaboration-")) return operation.collaborationOwnerDigest === pairedOwnerDigest(profile);
   return true;

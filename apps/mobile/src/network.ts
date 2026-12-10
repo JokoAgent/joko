@@ -1,4 +1,5 @@
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
+import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { encodeModelSpeed, MobilePartnerVoiceService, type ControlDesktopVoiceConversationRequest, type ControlDesktopVoiceConversationResponse } from "@joko/contracts";
 import { createProviderAccountResetApi } from "@joko/connection-transport";
 import { streamTaskActivity } from "@joko/connection-transport";
@@ -216,6 +217,7 @@ export interface MobilePushCapabilityResult {
 }
 
 export interface MobileNetwork {
+  discoverNativeSessions?(credential: PairedCredential, targetId: string, signal: AbortSignal): Promise<readonly NativeSessionCandidate[]>;
   controlPartnerVoice?(credential: PairedCredential, partnerId: string, control: ControlDesktopVoiceConversationRequest,
     signal?: AbortSignal): Promise<ControlDesktopVoiceConversationResponse>;
   deviceAuthorizationTransport?(invitation: import('@joko/connection-transport/device-authorization').DeviceTarget): Transport;
@@ -716,6 +718,38 @@ function mobileWorktreeEligibility(value: WorktreeEligibility): MobileTargetWork
   if (value === WorktreeEligibility.UNSAFE) return "unsafe";
   if (value === WorktreeEligibility.UNAVAILABLE) return "unavailable";
   throw new Error("The Joko node returned an unspecified Worktree eligibility.");
+}
+
+export async function collectNativeSessionPages(
+  readPage: (pageToken: string) => Promise<DiscoverNativeSessionsResponse>, signal: AbortSignal
+): Promise<readonly NativeSessionCandidate[]> {
+  const rows: NativeSessionCandidate[] = [];
+  const references = new Set<string>();
+  const tokens = new Set<string>();
+  let token = "";
+  let total: bigint | undefined;
+  for (let page = 0; page < 100; page++) {
+    signal.throwIfAborted();
+    const response = await readPage(token);
+    signal.throwIfAborted();
+    const size = response.page?.totalSize;
+    if (size === undefined || size < 0n || size > 50_000n || response.sessions.length > 500 || total !== undefined && size !== total) {
+      throw new Error("The native session list changed. Reload the project’s sessions.");
+    }
+    total = size;
+    for (const row of response.sessions) {
+      if (!row.nativeReference || references.has(row.nativeReference)) throw new Error("Ambiguous native session reference.");
+      references.add(row.nativeReference);
+      rows.push(row);
+    }
+    token = response.page!.nextPageToken;
+    if (!token && BigInt(rows.length) === total) return rows;
+    if (!token || !response.sessions.length || tokens.has(token) || BigInt(rows.length) >= total) {
+      throw new Error("The node returned an inconsistent native session page.");
+    }
+    tokens.add(token);
+  }
+  throw new Error("Native session discovery exceeded the page limit.");
 }
 
 export async function collectSchedulePages(
@@ -2992,6 +3026,12 @@ export const mobileNetwork: MobileNetwork = {
       .listSubagentTranscript({ sessionId, subagentRunId: runId, childId, page: { pageToken, pageSize: 200 } }, options(signal));
     if (response.entries.some((entry) => !entry.entryId || entry.sequence < 0n)) throw new Error("The delegated transcript contains an invalid entry.");
     return { entries: response.entries, nextPageToken: response.page?.nextPageToken ?? "", tailPageToken: response.tailPageToken };
+  },
+  async discoverNativeSessions(credential, targetId, signal) {
+    const client = createClient(SessionService, credentialTransport(credential));
+    return collectNativeSessionPages(pageToken => client.discoverNativeSessions({
+      targetId, page: { pageSize: 500, pageToken }
+    }, { signal }), signal);
   },
   async readHistory(credential, sessionId, before, signal) {
     const response = await createClient(SessionService, credentialTransport(credential)).listSessionTimeline({

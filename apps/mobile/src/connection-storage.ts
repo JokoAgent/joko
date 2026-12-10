@@ -27,7 +27,8 @@ export interface PendingOperation {
   readonly operationId: string;
   readonly connectionId: string;
   readonly taskJoinId?: string;
-  readonly kind: "create" | "send" | "logout" | "revoke" | "device-rename" | "rename" | "pin" | "archive" | "delete" | "snooze" | "inbox-complete"
+  readonly nativeAttach?: import("./mobile-native-attach").NativeAttachReceipt;
+  readonly kind: "native-attach" | "create" | "send" | "logout" | "revoke" | "device-rename" | "rename" | "pin" | "archive" | "delete" | "snooze" | "inbox-complete"
     | "message-delete" | "queue-cancel" | "queue-edit-lock" | "queue-edit"
     | "queue-interaction-lock" | "queue-reorder" | "queue-resume" | "queue-retry" | "interaction-resolve" | "interaction-dismiss"
     | "session-model" | "session-permission" | "session-plan" | "session-compact" | "session-branch" | "session-stop"
@@ -562,7 +563,7 @@ function isPending(value: unknown): value is PendingOperation {
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
   if (typeof record.operationId !== "string" || typeof record.connectionId !== "string"
-    || !["create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "inbox-complete", "message-delete",
+    || !["native-attach", "create", "send", "logout", "revoke", "device-rename", "rename", "pin", "archive", "delete", "snooze", "inbox-complete", "message-delete",
       "queue-cancel", "queue-edit-lock", "queue-edit", "queue-interaction-lock", "queue-reorder", "queue-resume", "queue-retry",
       "interaction-resolve", "interaction-dismiss", "session-model", "session-permission", "session-plan", "session-compact", "session-stop",
       "task-tag", "objective-set", "objective-pause", "objective-resume", "objective-clear",
@@ -575,6 +576,13 @@ function isPending(value: unknown): value is PendingOperation {
       "extension-setup-credential", "extension-setup-complete", "extension-setup-cancel",
       "extension-setup-revoke"].includes(String(record.kind))
     || (record.state !== "unknown" && record.state !== "accepted")) return false;
+  if (record.kind === "native-attach") {
+    const attach = record.nativeAttach as Record<string, unknown> | undefined;
+    if (!attach || !validReceiptIdentity(record.targetId) || !validReceiptIdentity(record.backendId)
+      || record.taskJoinId !== undefined || typeof attach.displayName !== "string" || attach.displayName.length > 256
+      || typeof attach.ownerDigest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(attach.ownerDigest)
+      || [attach.referenceDigest, attach.requestDigest].some(hash => typeof hash !== "string" || !/^[a-f0-9]{64}$/u.test(hash))) return false;
+  } else if (record.nativeAttach !== undefined) return false;
   if (record.sessionId !== undefined && typeof record.sessionId !== "string") return false;
   if (record.taskJoinId !== undefined && !validReceiptIdentity(record.taskJoinId)) return false;
   if (record.eventId !== undefined && typeof record.eventId !== "string") return false;
@@ -688,9 +696,9 @@ function isPending(value: unknown): value is PendingOperation {
     && (record.scheduleId !== undefined || record.triggerId !== undefined)) return false;
   if (!["schedule-run-restart", "schedule-run-read", "schedule-run-delete"].includes(String(record.kind))
     && record.triggerId !== undefined) return false;
-  if (!["schedule-create", "schedule-update", "schedule-project-reconcile", "session-rewind", "workspace-rewind", "session-fork", "session-side-chat"].includes(String(record.kind))
+  if (!["native-attach", "schedule-create", "schedule-update", "schedule-project-reconcile", "session-rewind", "workspace-rewind", "session-fork", "session-side-chat"].includes(String(record.kind))
     && record.targetId !== undefined) return false;
-  if (!["session-rewind", "workspace-rewind", "session-fork", "session-side-chat", "objective-set", "objective-pause", "objective-resume", "objective-clear",
+  if (!["native-attach", "session-rewind", "workspace-rewind", "session-fork", "session-side-chat", "objective-set", "objective-pause", "objective-resume", "objective-clear",
     "collaboration-enable", "collaboration-create", "collaboration-release", "collaboration-archive", "collaboration-end", "collaboration-paired"].includes(String(record.kind))
     && (record.backendId !== undefined || record.workspaceId !== undefined || record.changeSetId !== undefined
       || record.sourceGeneration !== undefined && record.kind !== "queue-retry" && record.kind !== "inbox-complete")) return false;

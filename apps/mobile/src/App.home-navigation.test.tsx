@@ -113,6 +113,7 @@ const newTaskDrafts = new MobileNewTaskDraftStore({ getItem: async key => newTas
   setItem: async (key, value) => { newTaskDraftValues.set(key, value); }, removeItem: async key => { newTaskDraftValues.delete(key); } });
 const newTaskFlush = vi.spyOn(newTaskDrafts, "flush");
 const createNewTask = vi.fn<MobileClient["create"]>(async () => ({ created: false, sent: false, definitive: true }));
+const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrowser"]>();
 const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
 const onBack = vi.fn(), onSearchFocus = vi.fn(), onNavigated = vi.fn();
@@ -182,6 +183,7 @@ const client = new Proxy({
   readTaskHeaderRole: async () => pendingHeaderRole ?? observedHeaderRole,
   taskCollaborationApi: () => collaborationApi,
   newTaskCollaborationDraft: projectNewTaskWorker,
+  newTaskNativeSessionBrowser,
   newTaskModels: () => empty,
   taskModelGroupTransport,
   refreshNewTaskGroupMedia: async () => {},
@@ -594,6 +596,33 @@ it("does not reposition the already mounted task list when the selected task cha
     homeListProps.onContentSizeChange(400, 1_450);
   });
   expect(scrollHomeTo).not.toHaveBeenCalled();
+});
+
+it("browses and imports a Pi snapshot independently of the first-message form", async () => {
+  const { NativeSessionCandidateSchema, NativeSessionCandidateState } = await import("@joko/contracts");
+  const row = create(NativeSessionCandidateSchema, { nativeReference: "opaque", name: "Earlier work",
+    externalHistory: true, state: NativeSessionCandidateState.READY });
+  const list = vi.fn(async () => [row]), open = vi.fn(async () => "existing-task");
+  newTaskNativeSessionBrowser.mockReturnValue({ ownerKey: "profile/project", canAttach: true, list, open });
+  onTestFinished(() => { newTaskNativeSessionBrowser.mockReset(); });
+  state = { ...state, owner: create(SnapshotSchema, { ...state.owner!,
+    backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: { capabilities: [
+      create(CapabilitySchema, { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })] } })],
+    targets: state.owner!.targets.map(target => create(TargetSchema, { ...target, state: TargetState.ACTIVE })) }) };
+  const identity = { profileId: "profile" };
+  newTaskDrafts.save(identity, { targetId: "project", name: "Draft", input: plainTextMobileComposerDraft("Keep this") });
+  await newTaskDrafts.flush(identity);
+  const draft = newTaskDrafts.readSync(identity);
+  await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack,
+    onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+  expect(list).not.toHaveBeenCalled();
+  await press("Browse native sessions");
+  expect(open).not.toHaveBeenCalled();
+  await press("Import file snapshot · Earlier work");
+  expect(open).toHaveBeenCalledWith(row, expect.anything());
+  expect(onNew).toHaveBeenCalledTimes(1);
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(newTaskDrafts.readSync(identity)).toEqual(draft);
 });
 
 it("keeps a different source's new-task Worker form out of the phone screen and the create request", async () => {

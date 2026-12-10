@@ -279,6 +279,8 @@ import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
 import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
+import type { MobileNativeSessionBrowser } from "./mobile-native-attach";
+import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
 import { MobileAccountUsageSummary } from "./MobileAccountUsageSummary";
 import { mobileUsageProviderKey, mobileAccountResetControls } from "./mobile-account-usage";
 import { useMobileAccountUsage } from "./use-mobile-account-usage";
@@ -2510,6 +2512,57 @@ function SavedPendingOperations({ profile, colors, locale }: {
   </Text>;
 }
 
+function NativeSessionPicker({ browser, colors, locale, disabled, onOpened }: {
+  browser: MobileNativeSessionBrowser; colors: Colors; locale: MobileSupportedLocale; disabled: boolean; onOpened: () => void;
+}) {
+  const [rows, setRows] = useState<readonly NativeSessionCandidate[]>();
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(30);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const flight = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => flight.current?.abort(), []);
+  const run = async (action: (signal: AbortSignal) => Promise<void>) => {
+    if (disabled || flight.current) return;
+    const controller = new AbortController();
+    flight.current = controller;
+    setBusy(true); setError("");
+    try { await action(controller.signal); }
+    catch (failure) { if (!controller.signal.aborted) setError(errorText(failure, locale)); }
+    finally { flight.current = undefined; if (!controller.signal.aborted) setBusy(false); }
+  };
+  const filtered = rows?.filter(row => (row.name + " " + row.nativeSessionId).toLowerCase().includes(query.trim().toLowerCase()));
+  return <View style={styles.field}>
+    <Action label={mobileMessage(locale, rows ? "common.refresh" : "newTask.nativeBrowse")} compact colors={colors} disabled={disabled || busy}
+      onPress={() => void run(async signal => {
+        setRows(undefined); setLimit(30);
+        const result = await browser.list(signal);
+        if (!signal.aborted) setRows(result);
+      })} />
+    {rows && <Action label={mobileMessage(locale, "common.cancel")} compact colors={colors} disabled={busy}
+      onPress={() => { setRows(undefined); setQuery(""); setError(""); }} />}
+    {!!rows?.length && <Field label={mobileMessage(locale, "common.search")} placeholder="" value={query} colors={colors}
+      onChange={value => { setQuery(value); setLimit(30); }} />}
+    {filtered?.length === 0 && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.nativeEmpty")}</Text>}
+    {filtered?.slice(0, limit).map(row => {
+      const bound = !!row.boundSessionId, ready = row.state === NativeSessionCandidateState.READY && browser.canAttach;
+      const name = row.name || row.nativeSessionId || mobileMessage(locale, "common.unknown");
+      const action = bound ? "newTask.nativeOpen" : row.externalHistory ? "newTask.nativeCopy" : "newTask.nativeAttach";
+      return <View key={row.nativeReference}>
+        <Action label={mobileMessage(locale, action, { name })} compact colors={colors} disabled={disabled || busy || (!bound && !ready)}
+          onPress={() => void run(async signal => { await browser.open(row, signal); onOpened(); })} />
+        <Text style={[styles.caption, { color: colors.muted }]}>{[
+          row.nativeSessionId, mobileMessage(locale, "newTask.nativeMessages", { count: row.messageCount.toString() }),
+          row.modifiedAt && timestampLabel(row.modifiedAt, locale), !bound && !ready && mobileMessage(locale, "common.unavailable")
+        ].filter(Boolean).join(" · ")}</Text>
+      </View>;
+    })}
+    {filtered && filtered.length > limit && <Action label={mobileMessage(locale, "common.more")} compact colors={colors}
+      onPress={() => setLimit(value => value + 30)} />}
+    {!!error && <Banner text={error} colors={colors} />}
+  </View>;
+}
+
 export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImportedExistingTask,
   showIncomingShareEmpty, voiceSurfaceActive = true, shortcutLaunch, onShortcutLaunchConsumed }: ScreenProps & {
   onBack: () => void; onCreated: () => void; onImportedExistingTask: () => void;
@@ -2597,6 +2650,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     state.owner?.backends.some((backend) => backend.backendId === target.backendId
       && backend.capabilities?.capabilities.some((capability) => capability.name === capabilityNames.inputText && capability.support === CapabilitySupport.SUPPORTED))) ?? [];
   const targetAvailable = targets.some((target) => target.targetId === draft.targetId);
+  const nativeBrowser = targetAvailable ? client.newTaskNativeSessionBrowser?.(draft.targetId) : undefined;
   const worktreeOwnerKey = targetAvailable ? client.newTaskWorktreeOwnerKey?.(draft.targetId) : undefined;
   useEffect(() => {
     if (!draftReady || !targetAvailable || draft.taskModelGroup || !client.restoreNewTaskModel) return;
@@ -3944,6 +3998,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       <Text style={[styles.caption, { color: colors.muted }]}>{state.owner?.backends.find((backend) => backend.backendId === target.backendId)?.displayName}</Text>
     </Pressable>)}
     {draft.targetId && !targetAvailable && <Banner text={mobileMessage(locale, "newTask.retainedProject")} colors={colors} />}
+    {ownerReady && nativeBrowser && <NativeSessionPicker key={nativeBrowser.ownerKey} browser={nativeBrowser} colors={colors} locale={locale}
+      disabled={state.busy || attachmentBusy || mentionBusy || voice.busy || retained !== undefined || pendingCreate}
+      onOpened={() => {
+        if (mountedRef.current && profileIdRef.current === profileId && draftRef.current.targetId === draft.targetId) onCreated();
+      }} />}
     {ownerReady && targetAvailable && (worktreeOwnerKey || draft.worktree) && <MobileNewTaskWorktree
       key={worktreeOwnerKey ?? `retained-${profileId}-${draft.targetId}`} ownerKey={worktreeOwnerKey}
       value={draft.worktree} colors={colors} locale={locale}
