@@ -78,6 +78,7 @@ export interface NewTaskWorktreeBarProps {
   readonly onSelectSourceRef: (sourceRef: string | undefined) => void;
   readonly onSetRefreshRemote: (refresh: boolean) => void;
   readonly onRefreshWorkspaceSummary: () => void;
+  readonly onBranchUpdated: (signal: AbortSignal) => Promise<void>;
   readonly onSnoozeClutter: () => void;
   readonly onAskAiToClean: (prompt: string) => void;
 }
@@ -110,6 +111,7 @@ export function NewTaskWorktreeBar({
   onSelectSourceRef,
   onSetRefreshRemote,
   onRefreshWorkspaceSummary,
+  onBranchUpdated,
   onSnoozeClutter,
   onAskAiToClean
 }: NewTaskWorktreeBarProps): JSX.Element {
@@ -283,6 +285,7 @@ export function NewTaskWorktreeBar({
           onSelectSourceRef={onSelectSourceRef}
           onSetRefreshRemote={onSetRefreshRemote}
           onRefreshWorkspaceSummary={onRefreshWorkspaceSummary}
+          onBranchUpdated={onBranchUpdated}
           onSnoozeClutter={onSnoozeClutter}
           onAskAiToClean={onAskAiToClean}
         />

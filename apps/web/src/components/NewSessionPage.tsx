@@ -3023,6 +3023,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             onSelectSourceRef={setWorktreeSourceRef}
             onSetRefreshRemote={setRefreshWorktreeRemote}
             onRefreshWorkspaceSummary={() => setWorktreeProbeRevision((value) => value + 1)}
+            onBranchUpdated={async signal => {
+              const sequence = worktreeProbeSequenceRef.current;
+              const [sources, summary] = await Promise.all([
+                controller.listTargetWorktreeSources(selected.id, signal),
+                controller.getTargetWorktreeWorkspaceSummary(selected.id, signal)
+              ]);
+              if (signal.aborted || sequence !== worktreeProbeSequenceRef.current || summary.targetId !== selected.id) return;
+              setWorktreeSources(sources);
+              setWorktreeSummary(summary);
+            }}
             onSnoozeClutter={() => {
               if (typeof controller.snoozeWorktreeClutter === "function") {
                 void controller.snoozeWorktreeClutter(selected.id);

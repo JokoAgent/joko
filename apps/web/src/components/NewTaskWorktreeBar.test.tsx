@@ -244,6 +244,7 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
           onSelectSourceRef={vi.fn()}
           onSetRefreshRemote={vi.fn()}
           onRefreshWorkspaceSummary={vi.fn()}
+          onBranchUpdated={vi.fn()}
           onSnoozeClutter={vi.fn()}
           onAskAiToClean={vi.fn()}
         />

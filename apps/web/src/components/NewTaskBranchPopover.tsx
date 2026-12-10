@@ -160,6 +160,7 @@ export interface NewTaskBranchPopoverProps {
   readonly onSelectSourceRef: (sourceRef: string | undefined) => void;
   readonly onSetRefreshRemote: (refresh: boolean) => void;
   readonly onRefreshWorkspaceSummary: () => void;
+  readonly onBranchUpdated: (signal: AbortSignal) => Promise<void>;
   readonly onSnoozeClutter: () => void;
   readonly onAskAiToClean: (prompt: string) => void;
 }
@@ -196,6 +197,7 @@ export function NewTaskBranchPopover({
   onSelectSourceRef,
   onSetRefreshRemote,
   onRefreshWorkspaceSummary,
+  onBranchUpdated,
   onSnoozeClutter,
   onAskAiToClean
 }: NewTaskBranchPopoverProps): JSX.Element {
@@ -794,9 +796,7 @@ export function NewTaskBranchPopover({
             sourceRef={selectedSource.ref}
             disabled={disabled}
             t={t}
-            onUpdated={async () => {
-              onRefreshWorkspaceSummary();
-            }}
+            onUpdated={onBranchUpdated}
           />
         </div>
       )}
