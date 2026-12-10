@@ -9,6 +9,7 @@ vi.mock("electron", () => ({ app: {}, screen: {} }));
 import {
   DesktopRemoteDesktopInput,
   lockDesktopRemoteDesktopScreen,
+  requestMacConsoleLock,
   type DesktopRemoteDesktopInputRuntime,
   type DesktopRemoteDesktopLockRuntime
 } from "../src/remote-desktop-input.js";
@@ -117,6 +118,17 @@ describe("Desktop Remote Desktop terminal lock helper", () => {
     const signal = new AbortController().signal;
     await expect(lockDesktopRemoteDesktopScreen(() => true, signal, runtime)).resolves.toBeUndefined();
     expect(runtime.execute).toHaveBeenCalledWith("trusted-input-helper", ["--lock-screen"], signal);
+  });
+
+  it("accepts resumed activity only for an idle-conditioned lock", async () => {
+    const runtime = lockRuntime();
+    const signal = new AbortController().signal;
+    vi.mocked(runtime.execute).mockResolvedValue({ stdout: "wait 12\n" });
+    await expect(requestMacConsoleLock(() => true, signal, 30, runtime)).resolves.toEqual({ waitSeconds: 12 });
+    expect(runtime.execute).toHaveBeenCalledWith("trusted-input-helper", ["--lock-if-idle", "30"], signal);
+    vi.mocked(runtime.execute).mockResolvedValueOnce({ stdout: "wait 31" });
+    await expect(requestMacConsoleLock(() => true, signal, 30, runtime)).rejects.toThrow("REMOTE_DESKTOP_LOCK_FAILED");
+    await expect(lockDesktopRemoteDesktopScreen(() => true, signal, runtime)).rejects.toThrow("REMOTE_DESKTOP_LOCK_FAILED");
   });
 
   it("rechecks ending authority after helper preparation before dispatch", async () => {

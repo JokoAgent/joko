@@ -24,6 +24,7 @@ export interface MacApplicationMenuOptions {
   readonly toggleSidebarAccelerator?: string | null;
   readonly onCommand?: (command: DesktopApplicationMenuCommand) => void;
   readonly openPerformanceRecording?: () => void;
+  readonly screenGuardMenu?: MenuItemConstructorOptions;
   /** Main supplies Electron's native localized role label. */
   readonly roleLabel?: (role: ZoomRole) => string;
   readonly appName?: string;
@@ -69,6 +70,7 @@ export function buildMacApplicationMenuTemplate(
         },
         { label: labels.checkForUpdates, click: () => dispatch("check-for-updates") },
         ...(options.openPerformanceRecording ? [{ label: labels.performanceRecording, click: options.openPerformanceRecording }] : []),
+        ...(options.screenGuardMenu ? [options.screenGuardMenu] : []),
         { type: "separator" },
         { role: "services" },
         { type: "separator" },

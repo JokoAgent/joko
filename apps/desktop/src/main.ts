@@ -412,6 +412,7 @@ import {
   createDesktopRemoteDesktopSettingsStore,
   type DesktopRemoteDesktopSettingsStore
 } from "./remote-desktop-settings.js";
+import { installMacScreenGuard } from "./mac-screen-guard.js";
 import {
   atomicWritePrivateFile,
   atomicWriteUserSelectedFile,
@@ -1000,6 +1001,7 @@ const requestWindowsTrayQuit = createWindowsTrayQuitAction({
 });
 let desktopDevicePeerAgentLifecycle: DesktopDevicePeerAgentLifecycle | undefined;
 let desktopRemoteDesktopSettings: DesktopRemoteDesktopSettingsStore | undefined;
+let macScreenGuardMenu: (() => Electron.MenuItemConstructorOptions) | undefined;
 let desktopRemoteDesktopHost: DesktopRemoteDesktopHost | undefined;
 const capturedDesktopRemoteDesktopHosts = new Set<DesktopRemoteDesktopHost>();
 let desktopRemoteDesktopBroadcastGeneration = 0;
@@ -1356,6 +1358,13 @@ if (!app.requestSingleInstanceLock()) {
       join(app.getPath("userData"), "remote-desktop-settings.json")
     );
     await desktopRemoteDesktopSettings.initialize();
+    if (process.platform === "darwin" && Number(operatingSystemRelease().split(".")[0]) >= 23) {
+      macScreenGuardMenu = await installMacScreenGuard(join(app.getPath("userData"), "away-guard.json"),
+        () => applicationMenuLocale, () => {
+          installDesktopApplicationMenu();
+          refreshTrayContextMenu();
+        });
+    }
     await desktopRemoteDesktopViewerPreferences.initialize();
     registerIpc();
     if (process.platform === "darwin" || process.platform === "win32") {
@@ -7312,6 +7321,7 @@ function buildTrayContextMenu(): Menu {
   const remoteDesktopState = desktopRemoteDesktopHost?.state;
   const template: Electron.MenuItemConstructorOptions[] = [
     { label: labels.open, click: showMainWindow },
+    ...(macScreenGuardMenu ? [macScreenGuardMenu()] : []),
     { type: "separator" },
     {
       label: remoteDesktopLabels.allow,
@@ -7406,6 +7416,7 @@ function installDesktopApplicationMenu(): void {
     ...configuration,
     shortcutRecording: configuration.shortcutRecording || !ready,
     onCommand: dispatchApplicationMenuCommand,
+    screenGuardMenu: macScreenGuardMenu?.(),
     roleLabel: nativeMenuRoleLabel,
     openPerformanceRecording: () => {
       const window = BrowserWindow.getFocusedWindow();

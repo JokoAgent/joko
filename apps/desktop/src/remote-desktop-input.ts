@@ -471,6 +471,16 @@ export interface DesktopRemoteDesktopLockRuntime {
 export async function lockDesktopRemoteDesktopScreen(
   current: () => boolean,
   signal: AbortSignal,
+  runtime?: DesktopRemoteDesktopLockRuntime
+): Promise<void> {
+  await requestMacConsoleLock(current, signal, undefined, runtime);
+}
+
+/** Only an idle request may be skipped when owner input resumes during helper preparation. */
+export async function requestMacConsoleLock(
+  current: () => boolean,
+  signal: AbortSignal,
+  idleSeconds?: number,
   runtime: DesktopRemoteDesktopLockRuntime = {
     platform: process.platform,
     resolveBinary: resolveDesktopRemoteDesktopInputBinary,
@@ -478,8 +488,11 @@ export async function lockDesktopRemoteDesktopScreen(
       timeout: 5_000, maxBuffer: 1_024, windowsHide: true, signal: cancellation
     })
   }
-): Promise<void> {
+): Promise<"locked" | { waitSeconds: number }> {
   if (runtime.platform !== "darwin") throw new Error("REMOTE_DESKTOP_LOCK_UNAVAILABLE");
+  if (idleSeconds !== undefined && (!Number.isSafeInteger(idleSeconds) || idleSeconds < 1 || idleSeconds > 0x7fff_ffff)) {
+    throw new RangeError("Invalid idle lock delay.");
+  }
   const check = (): void => {
     if (signal.aborted || !current()) throw new Error("REMOTE_DESKTOP_LOCK_EXPIRED");
   };
@@ -487,9 +500,17 @@ export async function lockDesktopRemoteDesktopScreen(
   try {
     const binary = await runtime.resolveBinary();
     check();
-    const { stdout } = await runtime.execute(binary, ["--lock-screen"], signal);
+    const args = idleSeconds === undefined ? ["--lock-screen"] : ["--lock-if-idle", String(idleSeconds)];
+    const { stdout } = await runtime.execute(binary, args, signal);
     check();
-    if (stdout.trim() !== "locked") throw new Error("REMOTE_DESKTOP_LOCK_FAILED");
+    const result = stdout.trim();
+    if (result === "locked") return "locked";
+    if (idleSeconds !== undefined) {
+      const match = /^wait ([1-9]\d{0,9})$/.exec(result);
+      const waitSeconds = Number(match?.[1]);
+      if (Number.isSafeInteger(waitSeconds) && waitSeconds <= idleSeconds) return { waitSeconds };
+    }
+    throw new Error("REMOTE_DESKTOP_LOCK_FAILED");
   } catch {
     check();
     // execFile errors can contain native stdout/stderr. Keep only the code.

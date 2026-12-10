@@ -182,18 +182,21 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-state
   exit(0)
 }
 
-if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen" {
-  func ownedSession() -> [String: Any]? {
-    guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
-      (state[kCGSessionUserIDKey as String] as? NSNumber)?.uint32Value == geteuid(),
-      state[kCGSessionOnConsoleKey as String] as? Bool == true,
-      state[kCGSessionLoginDoneKey as String] as? Bool == true,
-      state["CGSSessionScreenIsLocked"] as? Bool != nil else { return nil }
-    return state
-  }
-  guard let state = ownedSession(), inputCaller.code() != nil else { exit(2) }
+let idleLock = CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--lock-if-idle"
+if idleLock || (CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-screen") {
+  guard let state = ownedConsoleSession(), inputCaller.code() != nil else { exit(2) }
   if state["CGSSessionScreenIsLocked"] as? Bool == true { print("locked"); exit(0) }
-  guard AXIsProcessTrusted(), ownedSession() != nil else { exit(2) }
+  guard AXIsProcessTrusted(), unlockedSession() else { exit(2) }
+  if idleLock {
+    guard #available(macOS 14.0, *), let threshold = Int32(CommandLine.arguments[2]), threshold > 0,
+      let anyInput = CGEventType(rawValue: UInt32.max) else { exit(2) }
+    let idle = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyInput)
+    guard idle.isFinite, idle >= 0 else { exit(2) }
+    if idle < Double(threshold) {
+      print("wait \(Int(ceil(Double(threshold) - idle)))")
+      exit(0)
+    }
+  }
   let lockSource = CGEventSource(stateID: .privateState)
   var pressed = Set<CGKeyCode>()
   func lockKey(_ code: CGKeyCode, _ down: Bool) {
@@ -211,7 +214,7 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-scree
   lockKey(12, false); lockKey(55, false); lockKey(59, false)
   let deadline = Date().addingTimeInterval(3)
   while Date() < deadline {
-    guard let current = ownedSession(), inputCaller.code() != nil else { exit(2) }
+    guard let current = ownedConsoleSession(), inputCaller.code() != nil else { exit(2) }
     if current["CGSSessionScreenIsLocked"] as? Bool == true { print("locked"); exit(0) }
     usleep(50_000)
   }
@@ -1092,6 +1095,7 @@ func applyEvent(_ event: [String: Any]) {
       wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0)?.post(tap: .cghidEventTap)
   } else if kind == "text", let text = event["text"] as? String {
     for character in text.prefix(4_096) {
+      guard unlockedSession() else { releaseAll(); exit(77) }
       var units = Array(String(character).utf16)
       for down in [true, false] {
         let unicode = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
@@ -1127,7 +1131,10 @@ while let line = readLine() {
     let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
     events.count <= 64 else { break }
   lock.lock(); lastSeen = Date()
-  for event in events { apply(event) }
+  for event in events {
+    guard unlockedSession() else { releaseAll(); exit(77) }
+    apply(event)
+  }
   lock.unlock()
   print("ok"); fflush(stdout)
 }
