@@ -7,8 +7,9 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import type { ProjectSkillCandidate } from "@joko/adapter-pi";
 import { CODEX_PROJECT_SKILL_ROOTS } from "@joko/adapter-codex";
 import { redactSecrets, type AdapterContext, type ApprovedSkillSeed, type NativeSkillPolicy, type RuntimeResource } from "@joko/core";
-import { operationBodyHash, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
+import { operationBodyHash, readWorkerWorkspaceBinding, SessionRuntimeHandoffStore, type OperationalStore } from "@joko/store";
 import { readSkillFile } from "./skill-file.js";
+import { workerDirectoryCurrent } from "./collaboration-worker-workspace.js";
 import { resolvePiSkillRoots } from "./project-skill-roots.js";
 import { skillInstallSlotMutationKey, skillResourceMutationKey } from "./skill-mutation-coordinator.js";
 import type { BuiltinSkillCatalog } from "./builtin-skills.js";
@@ -4354,12 +4355,18 @@ export class PiResourceManager {
     const target = this.#store.getTarget(targetId);
     assertTargetNotDeleted(target.metadata);
     if (runtimeOwner !== undefined && this.#privateResourceTarget?.(runtimeOwner) === targetId) {
-      const execution = this.#store.getTarget(runtimeOwner.target.id), backend = this.#store.getBackend(backendId).descriptor;
+      const { sessionId, target: runtimeTarget } = runtimeOwner;
+      const execution = this.#store.getTarget(runtimeTarget.id), backend = this.#store.getBackend(backendId).descriptor;
+      const workerWorkspace = execution.descriptor.workspaceRoot === runtimeTarget.workspaceRoot ? undefined : readWorkerWorkspaceBinding(this.#store, sessionId);
+      const rootMatches = execution.descriptor.workspaceRoot === runtimeTarget.workspaceRoot || workerWorkspace !== undefined
+        && workerWorkspace.owner === undefined && workerWorkspace.targetId === execution.descriptor.id
+        && workerWorkspace.targetRoot === execution.descriptor.workspaceRoot && workerWorkspace.path === runtimeTarget.workspaceRoot && workerDirectoryCurrent(workerWorkspace);
       if (!target.descriptor.trusted || !execution.descriptor.trusted || execution.descriptor.remoteWorkspace !== undefined
-        || execution.descriptor.workspaceRoot !== runtimeOwner.target.workspaceRoot || runtimeOwner.target.backendId !== backendId
+        || !rootMatches || runtimeTarget.backendId !== backendId
         || backend.instanceGeneration !== runtimeOwner.backendInstanceGeneration) throw new Error("The private resource execution owner changed.");
       return;
     }
+    if (runtimeOwner && runtimeOwner.target.id !== targetId) throw new Error("The private resource execution owner changed.");
     if (target.descriptor.backendId !== backendId && (runtimeOwner === undefined || runtimeOwner.target.id !== targetId
       || runtimeOwner.target.backendId !== backendId || !new SessionRuntimeHandoffStore(this.#store).admitsTarget({
         sessionId: runtimeOwner.sessionId, targetId, backendId, generation: runtimeOwner.generation,

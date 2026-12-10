@@ -1,5 +1,5 @@
 import type { SessionDescriptor } from "@joko/core";
-import { isTargetDeleted, PartnerStoreError, StoreError, type OperationalStore, type PartnerProfileRecord, type PartnerStore } from "@joko/store";
+import { isTargetDeleted, PartnerStoreError, StoreError, TaskShareStore, type OperationalStore, type PartnerProfileRecord, type PartnerStore } from "@joko/store";
 import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { incomingPairedWorker } from "./paired-worker-execution.js";
 
@@ -8,6 +8,7 @@ export interface AssignedPartner extends SelectedPartner { readonly displayName:
 
 // Membership follows the Goal or Worker. Private Home permissions remain with PartnerStore.
 export const COLLABORATION_PARTNER_KEY = "collaboration.partner.v1";
+export const PRIVATE_WORKER_RESOURCES_KEY = "collaboration.private_worker_resources";
 export function assignedPartner(store: OperationalStore, memberId: string): AssignedPartner | undefined {
   return store.findSetting<AssignedPartner>("service", memberId, COLLABORATION_PARTNER_KEY)?.value;
 }
@@ -16,6 +17,7 @@ export function partnerSnapshot({ id, profileVersion, displayName }: PartnerProf
 }
 
 export class CollaborationPartners {
+  readonly #preparing = new Map<string, { workerId: string; assertCurrent: () => void }>();
   constructor(readonly store: OperationalStore, readonly profiles: PartnerStore,
     readonly localHome: (id: string) => boolean, readonly localBackend: (id: string) => boolean) {}
 
@@ -66,6 +68,61 @@ export class CollaborationPartners {
   private membership(sessionId: string): AssignedPartner | undefined {
     const id = this.store.findCollaborationWorkerBySession(sessionId)?.id ?? this.store.findActiveCollaborationGoalByLeadSession(sessionId)?.id;
     return id === undefined ? undefined : assignedPartner(this.store, id);
+  }
+
+  /** Native resource preparation precedes publication of a new or woken runtime. */
+  prepareWorker(sessionId: string, workerId: string, assertCurrent: () => void): () => void {
+    assertCurrent();
+    if (this.#preparing.has(sessionId)) throw new StoreError("Worker resource preparation is already active.");
+    const lease = { workerId, assertCurrent };
+    this.#preparing.set(sessionId, lease);
+    return () => { if (this.#preparing.get(sessionId) === lease) this.#preparing.delete(sessionId); };
+  }
+
+  private worker(sessionId: string) {
+    const preparing = this.#preparing.get(sessionId);
+    return preparing ? this.store.getCollaborationWorker(preparing.workerId) : this.store.findCollaborationWorkerBySession(sessionId);
+  }
+
+  hasWorkerPartner(sessionId: string): boolean {
+    const worker = this.worker(sessionId);
+    return worker !== undefined && assignedPartner(this.store, worker.id) !== undefined;
+  }
+
+  /** Only the selected Partner's runtime resources follow the Worker. Its
+   * session, project filesystem, permissions and collaboration tools stay local to the Goal. */
+  workerHome(sessionId: string, targetId: string, backendId?: string): string | undefined {
+    const preparing = this.#preparing.get(sessionId);
+    const worker = this.worker(sessionId);
+    const selected = worker && assignedPartner(this.store, worker.id);
+    if (!worker || !selected) return undefined;
+    preparing?.assertCurrent();
+    const goal = this.store.getCollaborationGoal(worker.goalId);
+    const lead = this.store.getSession(goal.leadSessionId).descriptor;
+    const session = this.store.findSession(sessionId)?.descriptor;
+    const profile = this.profiles.getPartner(selected.id);
+    if (goal.status !== "active" || goal.sessionGeneration !== lead.binding.generation || !this.eligibleLead(lead)
+      || worker.targetId !== targetId || !preparing && worker.runtimeReleased || ["archived", "stopping", "stopped"].includes(worker.status)
+      || !this.localProject(targetId) || !this.localBackend(backendId ?? session?.backendId ?? worker.backendId)
+      || !this.eligible(profile) || session && (session.targetId !== targetId || session.remoteWorkspace || session.archived || session.deletedAt !== undefined)
+      || !preparing && (!session || session.binding.generation !== worker.sessionGeneration || session.backendId !== worker.backendId)) {
+      throw new StoreError("The Worker no longer owns this Partner resource selection.");
+    }
+    // A shared Lead can relay Worker replies to its guests. Its Worker uses
+    // project resources without access to the private Partner Home.
+    if (new TaskShareStore(this.store).list().some(share => share.status === "active" && share.sessionId === lead.id)) return undefined;
+    return profile.homeTargetId;
+  }
+
+  admitWorkerHome(sessionId: string, targetId: string, backendId?: string): string | undefined {
+    const home = this.workerHome(sessionId, targetId, backendId);
+    if (home === undefined) return undefined;
+    const { leadSessionId } = this.store.getCollaborationGoal(this.worker(sessionId)!.goalId);
+    // Sharing exposes the Lead transcript, including reports based on private resources.
+    if (!this.store.findSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY)) {
+      this.store.setSetting("session", leadSessionId, PRIVATE_WORKER_RESOURCES_KEY, true);
+    }
+    return home;
   }
 
   held(sessionId: string): boolean {

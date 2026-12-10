@@ -455,6 +455,31 @@ describe("McpRouter", () => {
       unregister(); expect(router.toolsetCatalog()[0]!.revision).not.toBe(after);
     } finally { await router.dispose(); store.close(); await rm(root, { recursive: true, force: true }); }
   });
+  it("intersects Worker toolsets with project policy and retires the old grant after a Home selection change", async () => {
+    let revision = "first";
+    const { root, store, router, factory } = await fixture({ targetReferences: () => ({ workerReferenceScope: revision,
+      mcpIds: new Set(revision === "first" ? ["reference"] : []), toolsetIds: new Set(["optional-policy"]) }) });
+    try {
+      await router.upsert({ id: "reference", displayName: "Reference", enabled: true, transport: "streamable_http", endpoint: "http://127.0.0.1:4321/mcp", credentialBindings: [] });
+      router.registerBridgeToolProvider({ id: "optional", generation: 1, available: true,
+        configurablePolicy: { id: "optional-policy", displayName: "Optional", description: "Optional tools", productDefaultEnabled: false },
+        tools: [{ serverId: "optional", name: "probe", description: "Probe", inputSchema: { type: "object" }, requiresPermission: false }],
+        callTool: async () => ({ content: [{ type: "text", text: "Result" }], isError: false }) });
+      const input = { endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId: "session-1", targetId: "target-1", expectedPiGeneration: 1 };
+      const original = router.createPiBridgeSnapshot({ ...input, includeToolPolicy: () => false });
+      expect(original.mcpBridge.tools.map(tool => tool.serverId)).toEqual(["reference"]);
+      expect(router.createPiBridgeSnapshot({ ...input, includeToolPolicy: () => true }).mcpBridge.tools.map(tool => tool.serverId))
+        .toEqual(["optional", "reference"]);
+      const request = { authorization: `Bearer ${original.mcpBridge.token}`, requestId: "worker-reference", generation: 1,
+        sessionId: input.sessionId, targetId: input.targetId, serverId: "reference", toolName: "echo" };
+      await expect(router.executeBridgeCall(request)).resolves.toMatchObject({ isError: false });
+      revision = "next";
+      expect(original.assertCurrent).toThrow("Worker connection selection changed");
+      await expect(router.executeBridgeCall({ ...request, requestId: "stale-worker-reference" })).rejects.toThrow("Worker connection selection changed");
+      expect(factory.calledTools).toHaveLength(1);
+      expect(router.createPiBridgeSnapshot({ ...input, includeToolPolicy: () => true }).mcpBridge.tools.map(tool => tool.serverId)).toEqual(["optional"]);
+    } finally { await router.dispose(); store.close(); await rm(root, { recursive: true, force: true }); }
+  });
   it("adopts standard MCP embedded and linked audio with explicit artwork through the producing resource connection", async () => {
     const { root, store, router, factory, artifacts } = await fixture();
     const audioUri = "https://media.example.test/track?access=ephemeral-value";

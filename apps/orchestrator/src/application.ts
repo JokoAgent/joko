@@ -193,6 +193,7 @@ import {
   resolveAuthenticatedLspTarget
 } from "./lsp-tool-bridge.js";
 import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { projectMemoryPolicy } from "./memory-projects.js";
 import { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 import { PartnerConnectionPreferences, PartnerConnectionsManager } from "./partner-connections.js";
 import { PartnerRuntimePromptResolver } from "./partner-runtime-prompt.js";
@@ -822,7 +823,10 @@ export async function createOrchestratorApplication(
     }
     return partnerGroupRuntime?.homeTarget(sessionId, targetId) ?? partnerNetworkLanes?.homeTarget(sessionId, targetId);
   };
-  const privateResourceTarget = (context: AdapterContext) => privateHomeTarget(context.sessionId, context.target.id);
+  const runtimeResourceTarget = (sessionId: string, targetId: string, backendId?: string) =>
+    privateHomeTarget(sessionId, targetId) ?? collaborationPartners.admitWorkerHome(sessionId, targetId, backendId);
+  const privateResourceTarget = (context: AdapterContext) => context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only"
+    ? privateHomeTarget(context.sessionId, context.target.id) : runtimeResourceTarget(context.sessionId, context.target.id, context.target.backendId);
   let voiceDictionaryPeerStore: VoiceDictionaryPeerStore;
   try {
     voiceDictionaryPeerStore = new VoiceDictionaryPeerStore(join(config.dataDirectory, "voice-dictionary-peers.db"));
@@ -919,6 +923,10 @@ export async function createOrchestratorApplication(
     readMaximum: () => runtimeGovernance.agentResource().maxConcurrentCommands
   });
   const serverId = durableServerId(store);
+  const collaborationPartners = new CollaborationPartners(store, partnerStore, id => {
+    const home = partnerHomeStorage.findCurrent(id)?.location;
+    return !partnerHomeStorage.changing(id) && (!home || home.kind === "service" && home.deviceId === serverId);
+  }, id => backendRoutingEnabled(store, id) && hostedAgentSources?.sourceKind(id) === undefined);
   const advertisedOrigin = () => advertisedLinkspanOrigin(store, config.publicOrigin);
   const connections = new ConnectionManager(store);
   nativeInputHandoff = new NativeInputHandoffHost(connections);
@@ -1217,7 +1225,16 @@ export async function createOrchestratorApplication(
     onAppToolCall: async input => mcpApps?.capture(input),
     onAppConnectionOpen: connection => { mcpApps?.host.registerConnection(connection); },
     onAppConnectionRelease: async connection => { if (mcpApps) await mcpApps.host.releaseConnection(connection); else await connection.close(); },
-    targetReferences: (targetId, sessionId) => partnerConnections?.targetReferences(sessionId === undefined ? targetId : privateHomeTarget(sessionId, targetId) ?? targetId),
+    targetReferences: (targetId, sessionId) => {
+      if (sessionId !== undefined && collaborationPartners.hasWorkerPartner(sessionId)) {
+        const home = collaborationPartners.admitWorkerHome(sessionId, targetId);
+        return home === undefined ? { workerReferenceScope: "project" } : {
+          ...partnerConnections?.targetReferences(home),
+          workerReferenceScope: JSON.stringify([home, partnerConnectionPreferences.read(home).revision?.toString()])
+        };
+      }
+      return partnerConnections?.targetReferences(sessionId === undefined ? targetId : privateHomeTarget(sessionId, targetId) ?? targetId);
+    },
     isGroupSession: sessionId => partnerStore.getSessionLink(sessionId)?.role === "group",
     capturePartnerLearningSave: source => partnerLearning?.captureSave(source),
     resultArtifacts: artifacts,
@@ -1398,6 +1415,8 @@ export async function createOrchestratorApplication(
   });
   const includePiBridgeProvider = (context: AdapterContext, providerId: string): boolean => {
     if (providerId !== MAKER_MEMORY_PROVIDER_ID || context.target.remoteWorkspace !== undefined) return true;
+    if (!context.hostedExecution && context.runtimePolicy !== "review_read_only"
+      && collaborationPartners.workerHome(context.sessionId, context.target.id, context.target.backendId) !== undefined) return true;
     if (makerMemory.enabledForBackend(context.target.backendId)) return true;
     const kind = (store.getTarget(context.target.id).metadata as { kind?: unknown } | null)?.kind;
     return kind === "partner_home" || kind === "partner_workbench" || kind === "partner_session_task" || kind === "partner_group";
@@ -1409,7 +1428,17 @@ export async function createOrchestratorApplication(
       return auxiliaryTextForMemory;
     },
     redact: value => credentials.redactText(value)
-  }));
+  }, (sessionId, targetId) => collaborationPartners.workerHome(sessionId, targetId)));
+  const runtimeMemoryPrompt = (context: AdapterContext) => {
+    const { sessionId, target } = context;
+    const home = collaborationPartners.workerHome(sessionId, target.id, target.backendId);
+    if (home === undefined) return makerMemory.runtimePrompt(target.id);
+    if (!makerMemory.targetMemoryEnabled(target.id) || [target, store.getTarget(home).descriptor].some(owner => {
+      const action = projectMemoryPolicy(store, owner, MAKER_MEMORY_PROVIDER_ID, "memory_list");
+      return action === "deny" || action === "ask";
+    })) return undefined;
+    return makerMemory.runtimePrompt(home);
+  };
   const unregisterPluginAuthoringTools = mcpRouter.registerBridgeToolProvider(new PluginAuthoringTools({ store, resources: piResources, artifacts,
     workingRoot: join(config.dataDirectory, "plugin-authoring"), captureWorkspace: context => {
       if (!sessionHostForHelperTools) throw new Error("The task Workspace authority is not ready.");
@@ -1580,12 +1609,12 @@ export async function createOrchestratorApplication(
     hostCapabilities: piHostCapabilities,
     hostToolCapabilities,
     managedResources: resourceSnapshot,
-    resolveTargetResources: (context) => piResources.targetRuntimeSnapshot("pi", privateResourceTarget(context) ?? context.target.id),
+    resolveTargetResources: (context) => piResources.targetRuntimeSnapshot("pi", privateHomeTarget(context.sessionId, context.target.id) ?? context.target.id),
     resolveProjectExtensionExclusions: (context) => extensionProjects.excludedNativeEntries(globalExtensionEntries, resourceSnapshot.resources, context.target.id),
     resolveNativeSkills: (context, signal) => piResources.runtimeSkillSnapshot(piBackendId, context.target.id, signal, partnerConnections?.targetSkillReferences(privateResourceTarget(context) ?? context.target.id), context),
     resolveNativeSkillPolicy: context => partnerConnections?.nativeSkillPolicy(context),
     resolveMakerMemoryPrompt: (context, bridge) => bridge?.tools.some(tool => tool.serverId === MAKER_MEMORY_PROVIDER_ID)
-      ? makerMemory.runtimePrompt(context.target.id)
+      ? runtimeMemoryPrompt(context)
       : undefined,
     resolveModelAutoCompactionThreshold: (context, selection) => modelWorkingContext?.configuredAutoCompactionThreshold({
       backendId: context.target.backendId, ...selection
@@ -2143,10 +2172,6 @@ export async function createOrchestratorApplication(
   const configuredModelRouteEnabled = (backendId: string, providerId: string, modelId: string): boolean =>
     modelRoutingEnabled(store, backendId, providerId, modelId) && configuredProviderRouteEnabled(backendId, providerId)
     && hostedAgentSources?.modelAvailable(backendId, providerId, modelId) !== false;
-  const collaborationPartners = new CollaborationPartners(store, partnerStore, id => {
-    const home = partnerHomeStorage.findCurrent(id)?.location;
-    return !partnerHomeStorage.changing(id) && (!home || home.kind === "service" && home.deviceId === serverId);
-  }, id => backendRoutingEnabled(store, id) && hostedAgentSources?.sourceKind(id) === undefined);
   const partnerRuntimePrompt = new PartnerRuntimePromptResolver(partnerStore, store, partnerMemoryPreferences,
     (partnerId, assertCurrent) => partnerImportStorage.environment.read(partnerId, assertCurrent), makerMemory,
     (session, partnerId) => partnerGroupRuntime?.validTarget(session, partnerId) === true || partnerNetworkLanes?.validTarget(session, partnerId) === true);
@@ -2239,6 +2264,7 @@ export async function createOrchestratorApplication(
     partnerSessionRestarting: (sessionId) => partnerStore.isPartnerSessionRestarting(sessionId) || partnerMessaging?.isRestarting(sessionId) === true,
     partnerSessionPaused: (sessionId) => partnerStore.isPartnerSessionPaused(sessionId) || collaborationPartners.held(sessionId)
       || partnerSessionTasks?.isHeld(sessionId) === true || partnerGroupRuntime?.isHeld(sessionId) === true || partnerNetworkLanes?.isHeld(sessionId) === true,
+    workerMemoryHome: (sessionId, targetId, backendId) => collaborationPartners.admitWorkerHome(sessionId, targetId, backendId),
     partnerSessionPolicy: (sessionId) => {
       const link = partnerStore.getSessionLink(sessionId);
       const profile = link?.role === 'routine' ? partnerStore.getPartner(link.partnerId) : partnerStore.findPartnerByCanonicalSession(sessionId);
@@ -2288,7 +2314,8 @@ export async function createOrchestratorApplication(
       if (!partnerTodos) throw new Error("Partner affairs are unavailable."); return partnerTodos.quoteContext(sessionId, quote);
     },
     resolveServiceRuntimeConfiguration: session => {
-      const connections = partnerConnections?.runtimeIdentity(session), skills = partnerSkills?.runtimeIdentity(session);
+      const workerHome = collaborationPartners.workerHome(session.id, session.targetId, session.backendId);
+      const connections = partnerConnections?.runtimeIdentity(session, workerHome), skills = partnerSkills?.runtimeIdentity(session);
       if (session.backendId === piBackendId && session.remoteWorkspace === undefined) {
         const partner = partnerStore.findPartnerByHomeTarget(session.targetId);
         if (partner?.canonicalSessionId === session.id && partner.lifecycle === "active" && partner.initializationState === "ready") {
@@ -3246,7 +3273,7 @@ export async function createOrchestratorApplication(
   partnerConnections = new PartnerConnectionsManager(partners, partnerStore, store, partnerConnectionPreferences, mcpRouter,
     (sessionId, targetId, id) => toolPolicies.enabledForSession(sessionId, targetId, id), piResources,
     (partnerId, signal, backendId) => partnerSkills!.referenceMetadata(partnerId, signal, backendId),
-    privateHomeTarget);
+    runtimeResourceTarget);
   partnerSkills = new PartnerSkillsManager(partners, partnerStore, store, piResources, skillMutations,
     sessionId => sessionHost.requestServiceRuntimeRefresh(sessionId), privateHomeTarget);
   partnerHomeRuntime = new PartnerHomeRuntimeAdapter({ serverId, store, profiles: partnerStore, partners, host: sessionHost,
@@ -4937,7 +4964,10 @@ function createTargetAwarePiBridgeGeneration(
       if (released) throw new Error("Pi MCP bridge generation is released.");
       const key = `${context.sessionId}\u0000${context.target.id}\u0000${context.generation}`;
       const existing = scoped.get(key);
-      if (existing !== undefined) return existing.snapshot.mcpBridge;
+      if (existing !== undefined) {
+        try { existing.snapshot.assertCurrent(); return existing.snapshot.mcpBridge; }
+        catch { existing.release(); scoped.delete(key); }
+      }
       const lease = retainPiMcpBridge(router.createPiBridgeSnapshot({
         endpoint,
         sessionId: context.sessionId,

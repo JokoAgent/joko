@@ -255,7 +255,7 @@ export interface BridgeToolProvider {
   includeForTarget?(targetId: string): boolean;
   /** Private Session-scoped resources may resolve to a Partner Home while work runs elsewhere. */
   includeForSession?(sessionId: string, targetId: string): boolean;
-  toolsForSession?(sessionId: string): readonly McpToolDescriptor[];
+  toolsForSession?(sessionId: string, targetId: string): readonly McpToolDescriptor[];
   readonly tools: readonly McpToolDescriptor[];
   callTool(
     name: string,
@@ -283,6 +283,7 @@ export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
   readonly personalMemory?: true;
   readonly repositoryMemory?: true;
+  readonly workerMemoryHome?: string;
   readonly ownerMemoryProjects?: { readonly selectedTargetId?: string };
   readonly inputQueueItem?: { readonly id: string; readonly runId: string; readonly attemptId: string };
   readonly memoryMaintenance?: {
@@ -294,6 +295,7 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  readonly workerMemoryHome?: string;
   readonly repositoryMemory?: true;
   readonly assertCurrent?: () => void;
   /** Apply the same credential redaction and size limit before storing a result receipt. */
@@ -365,6 +367,7 @@ interface BridgeGrant {
   readonly audioResultMappings: ReadonlyMap<string, McpAudioResultMapping>;
   readonly publishCompleteOutput: boolean;
   readonly expectedPiGeneration?: number;
+  readonly workerReferenceScope?: string;
   readonly productScope?: {
     readonly sessionId: string;
     readonly targetId: string;
@@ -495,6 +498,7 @@ export interface McpRouterOptions {
   readonly targetReferences?: (targetId: string, sessionId?: string) => {
     readonly mcpIds?: ReadonlySet<string>;
     readonly toolsetIds?: ReadonlySet<string>;
+    readonly workerReferenceScope?: string;
   } | undefined;
   readonly isGroupSession?: (sessionId: string) => boolean;
   readonly capturePartnerLearningSave?: (source: PartnerLearningTurnSource) => PartnerLearningSaveCapture | undefined;
@@ -1171,9 +1175,10 @@ export class McpRouter {
       if (input.includeBridgeProvider?.(provider.id) === false) continue;
       if (provider.canonicalPartnerOnly === true && input.sessionId !== undefined && this.#isGroupSession?.(input.sessionId) === true) continue;
       if (provider.configurablePolicy !== undefined) {
-        const enabled = references?.toolsetIds === undefined
-          ? input.includeToolPolicy?.(provider.configurablePolicy.id) ?? provider.configurablePolicy.productDefaultEnabled
-          : references.toolsetIds.has(provider.configurablePolicy.id);
+        const { id, productDefaultEnabled } = provider.configurablePolicy;
+        const sessionEnabled = () => input.includeToolPolicy?.(id) ?? productDefaultEnabled;
+        const enabled = references?.toolsetIds === undefined ? sessionEnabled()
+          : references.toolsetIds.has(id) && (references.workerReferenceScope === undefined || sessionEnabled());
         if (!enabled) continue;
       }
       if (provider.includeForSession !== undefined && input.sessionId !== undefined && input.targetId !== undefined) {
@@ -1184,7 +1189,8 @@ export class McpRouter {
         throw new Error("Bridge Tool Provider generation is invalid.");
       }
       serverGenerations.set(provider.id, provider.generation);
-      for (const tool of input.sessionId === undefined ? provider.tools : provider.toolsForSession?.(input.sessionId) ?? provider.tools) {
+      const sessionTools = input.sessionId === undefined || input.targetId === undefined ? undefined : provider.toolsForSession?.(input.sessionId, input.targetId);
+      for (const tool of sessionTools ?? provider.tools) {
         tools.push({
           serverId: tool.serverId,
           name: tool.name,
@@ -1214,9 +1220,11 @@ export class McpRouter {
     const productScope = input.sessionId === undefined || input.targetId === undefined
       ? undefined
       : { sessionId: input.sessionId, targetId: input.targetId };
+    const workerReferenceScope = references?.workerReferenceScope;
     const authorityDigest = bridgeGrantAuthorityDigest({
       expectedPiGeneration: input.expectedPiGeneration,
       productScope,
+      workerReferenceScope,
       serverGenerations,
       tools,
       appToolCatalogs,
@@ -1233,6 +1241,7 @@ export class McpRouter {
       publishCompleteOutput: productScope !== undefined && input.publishCompleteOutput === true,
       ...(input.expectedPiGeneration === undefined ? {} : { expectedPiGeneration: input.expectedPiGeneration }),
       ...(productScope === undefined ? {} : { productScope }),
+      ...(workerReferenceScope === undefined ? {} : { workerReferenceScope }),
       ...(nativeAuth === undefined ? {} : { nativeAuth }),
       expiresAt
     };
@@ -1258,6 +1267,7 @@ export class McpRouter {
       assertCurrent: () => {
         this.#purgeGrants();
         if (this.#grants.get(key) !== grant) throw new Error("MCP bridge grant is revoked or expired.");
+        this.#assertWorkerReferences(grant);
       },
       renew: (renewalTtlMs?: number) => {
         this.#purgeGrants();
@@ -1379,7 +1389,9 @@ export class McpRouter {
     if (input.serverId === CONTACT_TOOL_PROVIDER_ID && contactsToolEffect(input.toolName, input.arguments) !== "read"
       && this.#nativeToolAdmission === undefined) throw new Error("The Contacts approval owner is unavailable.");
     const admission = await this.#nativeToolAdmission?.(input.sessionId, input.serverId, input.toolName, input.arguments ?? {}, input.signal ?? new AbortController().signal, ownerOnly);
+    if (admission?.workerMemoryHome && (input.hostedExecutor || !grant.productScope)) throw new Error("Partner memory requires a local Worker grant.");
     const assertDelegated = () => {
+      this.#assertWorkerReferences(grant);
       input.assertCallerCurrent?.(); admission?.assertCurrent();
       if ((ownerOnly || input.serverId === MAKER_MEMORY_PROVIDER_ID) && !admission && this.#store.hasAdmittedTaskGuestInput(input.sessionId))
         throw new Error("This tool requires the task owner.");
@@ -1560,6 +1572,7 @@ export class McpRouter {
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.repositoryMemory ? { repositoryMemory: true as const } : {}),
+              ...(admission?.workerMemoryHome ? { workerMemoryHome: admission.workerMemoryHome } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.ownerMemoryProjects
                 ? { ownerMemoryProjects: admission.ownerMemoryProjects } : {}),
               ...(grant.productScope !== undefined && admission?.memoryMaintenance !== undefined
@@ -2676,7 +2689,7 @@ export class McpRouter {
         || provider.generation !== expectedGeneration) {
         throw new Error("Bridge Tool Provider generation is unavailable or fenced.");
       }
-      const currentTools = provider.toolsForSession?.(context.sessionId) ?? provider.tools;
+      const currentTools = provider.toolsForSession?.(context.sessionId, context.targetId) ?? provider.tools;
       if (!currentTools.some(tool => tool.serverId === provider.id && tool.name === toolName)) {
         throw new Error("Bridge Tool is not part of the fenced discovery snapshot.");
       }
@@ -2904,7 +2917,16 @@ export class McpRouter {
     if (candidate === undefined || candidate.digest.byteLength !== digest.byteLength || !timingSafeEqual(candidate.digest, digest)) {
       throw new Error("MCP bridge credential is invalid or expired.");
     }
+    this.#assertWorkerReferences(candidate);
     return candidate;
+  }
+
+  #assertWorkerReferences(grant: BridgeGrant): void {
+    const scope = grant.productScope;
+    if (grant.workerReferenceScope !== undefined && scope !== undefined
+      && this.#targetReferences?.(scope.targetId, scope.sessionId)?.workerReferenceScope !== grant.workerReferenceScope) {
+      throw new Error("The Worker connection selection changed.");
+    }
   }
 
   #purgeGrants(): void {
@@ -3341,6 +3363,7 @@ function boundedBridgeRequestId(value: string): boolean {
 function bridgeGrantAuthorityDigest(input: {
   readonly expectedPiGeneration?: number;
   readonly productScope?: BridgeGrant["productScope"];
+  readonly workerReferenceScope?: string | undefined;
   readonly serverGenerations: ReadonlyMap<string, number>;
   readonly tools: readonly PiMcpToolDescriptor[];
   readonly appToolCatalogs: ReadonlyMap<string, AppToolCatalog>;
@@ -3351,6 +3374,7 @@ function bridgeGrantAuthorityDigest(input: {
     format: 1,
     ...(input.expectedPiGeneration === undefined ? {} : { expectedPiGeneration: input.expectedPiGeneration }),
     ...(input.productScope === undefined ? {} : { productScope: input.productScope }),
+    ...(input.workerReferenceScope === undefined ? {} : { workerReferenceScope: input.workerReferenceScope }),
     serverGenerations: [...input.serverGenerations]
       .sort(([left], [right]) => left.localeCompare(right, "en"))
       .map(([serverId, generation]) => ({ serverId, generation })),

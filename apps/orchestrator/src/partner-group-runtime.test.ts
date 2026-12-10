@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import * as contract from "@joko/contracts";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { OperationalStore, PartnerGroupStore, PartnerStore, type PartnerProfileRecord } from "@joko/store";
+import { OperationalStore, PartnerGroupStore, PartnerStore, TaskShareStore, type PartnerProfileRecord } from "@joko/store";
 import type { AdapterContext } from "@joko/core";
 import { ArtifactStore } from "./artifact-store.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
@@ -23,6 +24,10 @@ import { PartnerGroupAttachments } from "./partner-group-attachments.js";
 import { PartnerGroupWorkspaces } from "./partner-group-workspaces.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { createPublicServer } from "./server.js";
+import { CredentialManager } from "./credential-manager.js";
+import { CredentialVault } from "./credential-vault.js";
+import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
+import { McpRouter } from "./mcp-router.js";
 import type { OrchestratorApplication } from "./application.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -43,10 +48,12 @@ async function fixture() {
   const store = new OperationalStore(join(root, "operations.db")), profiles = new PartnerStore(join(root, "profiles.db")), groups = new PartnerGroupStore(join(root, "groups.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const adapter = new OwnerProbeAdapter(profiles), workspaces = { register: vi.fn(async (input: Parameters<import("./workspace-service.js").WorkspaceService["register"]>[0]) => input), unregister: vi.fn() };
+  const collaborationPartners = new CollaborationPartners(store, profiles, () => true, () => true);
   let runtime: PartnerGroupSessionRuntime;
   const host = new SessionHost(store, artifacts, [adapter], { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || runtime?.isHeld(id) === true,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || runtime?.isRetiring(id) === true,
-    partnerTargetRetired: id => profiles.isPartnerTargetRetired(id) });
+    partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
+    workerMemoryHome: (...args) => collaborationPartners.admitWorkerHome(...args) });
   runtime = new PartnerGroupSessionRuntime(groups, profiles, store, host, workspaces); await host.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: host, workspaceService: workspaces, homesRoot: join(root, "homes"),
     ownedIndependentSessions: id => runtime.ownedSessions(id) });
@@ -58,14 +65,14 @@ async function fixture() {
   expect(members.map(member => ({ state: member.initializationState, error: member.initializationErrorCode }))).toEqual([{ state: "ready", error: undefined }, { state: "ready", error: undefined }]);
   const group = groups.create({ requestId: "runtime-group-create", expectedDirectoryRevision: groups.directoryRevision(), name: "Review", memberIds: members.map(member => member.id) });
   const ensure = () => runtime.ensureLane({ group: groups.get(group.id), partner: profiles.getPartner(members[0]!.id), signal: new AbortController().signal, assertCurrent: () => undefined });
-  return { root, store, profiles, groups, artifacts, adapter, workspaces, host, runtime, partners, members, group, ensure };
+  return { root, store, profiles, groups, artifacts, adapter, workspaces, host, runtime, partners, collaborationPartners, members, group, ensure };
 }
 describe("Local Partners in collaboration Goals", () => {
   it("binds the selected versions, preserves Worker permissions and honors an explicit route on replay-safe creation", async () => {
     const f = await fixture(), author = f.members[0]!, original = f.members[1]!;
     const editor = await f.partners.updatePartner(original.id, original.revision, { capabilities: {
       ...original.capabilities, permissionMode: "bypassPermissions" } });
-    const members = new CollaborationPartners(f.store, f.profiles, () => true, () => true);
+    const members = f.collaborationPartners;
     const manager = new CollaborationGoalManager({ store: f.store, sessionHost: f.host, partners: members,
       readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
     cleanups.push(() => manager.close());
@@ -145,6 +152,90 @@ describe("Local Partners in collaboration Goals", () => {
     await f.partners.setLifecycle(editor.id, updated.revision, "paused");
     expect(members.held(worker.sessionId!)).toBe(true);
     expect(() => members.identityFor(f.store.getSession(worker.sessionId!).descriptor)).toThrow("unavailable");
+  });
+
+  it("loads private Partner resources for the original local Worker and keeps shared Leads in project scope", async () => {
+    const { store, host, profiles, partners, collaborationPartners, adapter, root, members } = await fixture();
+    const partner = members[0]!;
+    const manager = new CollaborationGoalManager({ store, sessionHost: host, partners: collaborationPartners, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+    cleanups.push(() => manager.close());
+    await manager.initialize();
+    const targetId = "worker-project";
+    await host.registerTarget({ id: targetId, displayName: "Project", backendId: profile.id, workspaceRoot: root, trusted: true, managed: false });
+    const connection = store.createConnection({ id: "resource-owner", name: "Owner", authKeyDigest: "resource-owner-key" });
+    const rpc = createClient(contract.CollaborationService, createRouterTransport(router =>
+      router.service(contract.CollaborationService, createCollaborationConnectService(manager, () => connection))));
+    const createWorker = async (label: string, shared: boolean) => {
+      const { sessionId: leadId } = (await host.createSession({ operationId: `${label}-lead`, connection, targetId, title: label,
+        permissionMode: "ask", fastMode: false, planMode: false })).value;
+      if (shared) new TaskShareStore(store).create({ sessionId: leadId, shareId: "worker-shared-lead", invitationSha256Hex: "1".repeat(64) });
+      const scope = { leadSessionId: leadId, expectedSessionGeneration: BigInt(store.getSession(leadId).descriptor.binding.generation) };
+      const goal = (await rpc.createCollaborationGoal({ ...scope, operationId: `${label}-goal`, title: label, objective: "Review changes" })).tree!.goal!;
+      const { worker } = await rpc.createCollaborationWorker({ operationId: `${label}-worker`, goalId: goal.goalId, callerLeadSessionId: leadId,
+        expectedGoalRevision: goal.revision, label, role: "reviewer", targetId, permissionMode: contract.PermissionMode.ASK,
+        partner: { id: partner.id, profileVersion: BigInt(partner.profileVersion) } });
+      return { leadId, workerId: worker!.workerId, sessionId: worker!.sessionId! };
+    };
+    const prepare = adapter.createSession.bind(adapter);
+    const startupScopes: Array<{ target: string; workspace: string; home?: string }> = [];
+    vi.spyOn(adapter, "createSession").mockImplementation((input, context) => {
+      if (collaborationPartners.hasWorkerPartner(context.sessionId)) {
+        expect(store.findSession(context.sessionId)).toBeUndefined();
+        const home = collaborationPartners.admitWorkerHome(context.sessionId, context.target.id, context.target.backendId);
+        startupScopes.push({ target: context.target.id, workspace: context.target.workspaceRoot, ...(home === undefined ? {} : { home }) });
+      }
+      return prepare(input, context);
+    });
+    const privateWorker = await createWorker("Private", false), sharedWorker = await createWorker("Shared", true);
+    const home = partner.homeTargetId, workspace = store.getTarget(targetId).descriptor.workspaceRoot;
+    expect(startupScopes).toEqual([{ target: targetId, workspace, home }, { target: targetId, workspace }]);
+    expect(host.canShareSession(privateWorker.leadId)).toBe(false);
+    expect(host.canShareSession(sharedWorker.leadId)).toBe(true);
+    const active = store.getCollaborationWorker(privateWorker.workerId);
+    const { worker: released } = await manager.releaseWorker({ operationId: "release-private-worker", workerId: active.id,
+      callerLeadSessionId: privateWorker.leadId, expectedRevision: active.revision, expectedSessionGeneration: active.sessionGeneration! });
+    expect(() => collaborationPartners.workerHome(privateWorker.sessionId, targetId)).toThrow("Worker no longer owns");
+    const resume = adapter.resumeSession.bind(adapter);
+    const resumeProbe = vi.spyOn(adapter, "resumeSession").mockImplementation((binding, context) => {
+      expect(collaborationPartners.workerHome(context.sessionId, context.target.id)).toBe(home);
+      return resume(binding, context);
+    });
+    await manager.wakeWorker({ operationId: "wake-private-worker", workerId: active.id, callerLeadSessionId: privateWorker.leadId,
+      expectedRevision: released.revision, expectedSessionGeneration: released.sessionGeneration! });
+    expect(resumeProbe).toHaveBeenCalledOnce();
+    resumeProbe.mockRestore();
+
+    const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "worker-memory.key")), storagePath: join(root, "worker-memory.json") });
+    await credentials.initialize();
+    const router = new McpRouter({ store, credentials }); await router.initialize();
+    const memory = new MakerMemoryController({ store, partnerProfiles: profiles });
+    cleanups.push(async () => { await router.dispose(); memory.dispose(); });
+    router.registerBridgeToolProvider(new MakerMemoryBridgeProvider(memory, undefined, (sessionId, projectId) => collaborationPartners.workerHome(sessionId, projectId)));
+    router.setNativeToolAdmission((...args) => host.authorizeNativeBridgeTool(...args));
+    const note = { name: "review-note", title: "Review note", description: "Review", body: "Partner-specific guidance" };
+    const privateNote = memory.write(home, { ...note, kind: "project" });
+    const digest = store.putMakerMemoryEntry({ targetId: home, backendId: profile.id, kind: "digest", slug: "internal", title: "Internal", description: "Internal", body: "Raw history" });
+    memory.write(targetId, { ...note, kind: "project", body: "Project guidance" });
+
+    const { sessionId } = privateWorker, generation = store.getSession(sessionId).descriptor.binding.generation;
+    const { mcpBridge } = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId, targetId, expectedPiGeneration: generation });
+    expect(mcpBridge.tools.map(tool => tool.name).sort()).toEqual(["memory_delete", "memory_list", "memory_read", "memory_search", "memory_write"]);
+    const call = (toolName: string, args: Record<string, unknown> = {}) => router.executeBridgeCall({
+      authorization: `Bearer ${mcpBridge.token}`, requestId: randomUUID(), sessionId, targetId, generation,
+      serverId: MAKER_MEMORY_PROVIDER_ID, toolName, arguments: args });
+    await expect(call("memory_list")).rejects.toThrow("Only curated Partner memory");
+    vi.spyOn(adapter, "send").mockResolvedValue(undefined);
+    const { queueItemId } = host.enqueueInput({ operationId: "owner-worker-memory", connection, sessionId,
+      prompt: { text: "Review the project", disposition: "prompt", images: [], files: [], mentions: [] } }).value;
+    await vi.waitFor(() => expect(store.getQueueItem(queueItemId).state).toBe("backend_accepted"), { timeout: 5_000 });
+    await expect(call("memory_list")).resolves.toMatchObject({ isError: false, details: { mcpStructuredContent: { entries: [{ id: privateNote.id }] } } });
+    await expect(call("memory_read", { entry_id: digest.id })).resolves.toMatchObject({ isError: true });
+    await expect(call("memory_list", { scope: "user" })).rejects.toThrow("Only curated Partner memory");
+    await expect(call("memory_write", { ...note, type: "project", mode: "update", body: "Revised guidance" })).resolves.toMatchObject({ isError: false });
+    expect(memory.read(home, privateNote.id).body).toBe("Revised guidance");
+    expect(memory.list(targetId)[0]!.body).toBe("Project guidance");
+    await partners.setLifecycle(partner.id, partner.revision, "paused");
+    await expect(call("memory_list")).rejects.toThrow("Worker no longer owns");
   });
 });
 

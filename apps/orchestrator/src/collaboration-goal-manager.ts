@@ -710,6 +710,7 @@ export class CollaborationGoalManager {
       }
       const lease = await this.#capacity.acquire(current.goalId, current.id);
       let effectClaimed = false;
+      let releasePartnerResources: (() => void) | undefined;
       try {
         const claim = this.#store.claimDeferredEffectOperation<{ readonly workerId: string }>(
           operation,
@@ -753,6 +754,9 @@ export class CollaborationGoalManager {
         const prepared = this.#store.getCollaborationWorker(current.id);
         if (prepared.sessionId === undefined) throw new StoreError("The collaboration worker has no Session.");
         assertCurrent();
+        if (assignedPartner(this.#store, prepared.id)) {
+          releasePartnerResources = this.partners?.prepareWorker(prepared.sessionId, prepared.id, assertCurrent);
+        }
         await this.#sessionHost.resume(prepared.sessionId);
         assertCurrent();
         const resumedSession = this.#store.getSession(prepared.sessionId);
@@ -791,6 +795,8 @@ export class CollaborationGoalManager {
           "COLLABORATION_WORKER_WAKE_UNKNOWN",
           worker.lastError?.message ?? "Worker wake outcome could not be confirmed."
         );
+      } finally {
+        releasePartnerResources?.();
       }
     });
   }
@@ -1564,6 +1570,7 @@ export class CollaborationGoalManager {
       if (!recovering) throw new OperationPreviouslyFailedError(worker.createOperationId, sessionOperation.error);
       return worker;
     }
+    let releasePartnerResources: (() => void) | undefined;
     try {
       const workspace = this.#store.findSetting<WorkerWorkspacePlan>("service", workerId, WORKER_WORKSPACE_PLAN_KEY)?.value;
       const operation = this.#store.getOperation(worker.createOperationId);
@@ -1611,6 +1618,7 @@ export class CollaborationGoalManager {
         });
       };
       const prior = sessionOperation?.status === "completed" ? this.#store.committedCollaborationWorkerSession(worker.createOperationId) : undefined;
+      if (partner && !prior) releasePartnerResources = this.partners!.prepareWorker(serviceSessionIdForOperation(sessionOperationId), workerId, assertScope);
       const created = prior ? { value: { sessionId: prior.session.descriptor.id } } : await this.#sessionHost.createServiceSession({
         operationId: sessionOperationId,
         serviceKind: "collaboration",
@@ -1688,6 +1696,8 @@ export class CollaborationGoalManager {
       }
       if (!recovering) throw error;
       return worker;
+    } finally {
+      releasePartnerResources?.();
     }
   }
 

@@ -167,10 +167,10 @@ export class PartnerConnectionsManager {
         || this.store.getTarget(context.target.id).revision !== target.revision || !target.descriptor.trusted
         || backend.instanceGeneration !== context.backendInstanceGeneration
         || this.store.getBackend(backend.id).descriptor.instanceGeneration !== backend.instanceGeneration) throw new Error("The private skill runtime owner changed.");
-      if (context.target.remoteWorkspace?.kind === "device_peer") {
+      if (context.target.remoteWorkspace?.kind === "device_peer" || homeTargetId !== context.target.id) {
         const currentSkills = this.targetSkillReferences(homeTargetId);
         if (currentSkills === undefined || currentSkills.size !== allowed.size || [...allowed].some(id => !currentSkills.has(id))) {
-          throw new Error("The paired Partner Skill selection changed.");
+          throw new Error("The private Partner Skill selection changed.");
         }
       }
     };
@@ -182,12 +182,14 @@ export class PartnerConnectionsManager {
       allowed.has(item.id) || overrides.get(item.nativeName) === "on" ? "on" : "off");
     return { mode: "explicit", overrides: Object.freeze(Object.fromEntries(overrides)), assertCurrent };
   }
-  runtimeIdentity(session: SessionDescriptor): string | undefined {
-    const link = this.profiles.getSessionLink(session.id); if (!link) return undefined;
-    const profile = this.profiles.getPartner(link.partnerId);
-    if (profile.homeTargetId !== session.targetId && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId || profile.lifecycle === "deleted") return undefined;
+  runtimeIdentity(session: SessionDescriptor, workerHome?: string): string | undefined {
+    const link = this.profiles.getSessionLink(session.id);
+    const profile = workerHome !== undefined ? this.profiles.findPartnerByHomeTarget(workerHome) : link && this.profiles.getPartner(link.partnerId);
+    if (!profile || profile.lifecycle === "deleted" || workerHome === undefined && profile.homeTargetId !== session.targetId
+      && this.groupHomeTarget(session.id, session.targetId) !== profile.homeTargetId) return undefined;
     const saved = this.preferences.read(profile.homeTargetId);
-    return createHash("sha256").update(JSON.stringify([saved.mcp, saved.toolsets, saved.skills, this.catalog(profile.canonicalSessionId, profile.homeTargetId).revision])).digest("hex");
+    return createHash("sha256").update(JSON.stringify([...(workerHome === undefined ? [] : [workerHome]), saved.mcp, saved.toolsets, saved.skills,
+      this.catalog(profile.canonicalSessionId, profile.homeTargetId).revision])).digest("hex");
   }
 }
 type ConnectionMethods = Pick<ServiceImpl<typeof contract.PartnerService>, "getPartnerConnections" | "updatePartnerConnections">;

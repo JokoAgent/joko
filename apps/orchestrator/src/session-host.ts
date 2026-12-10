@@ -176,6 +176,7 @@ import { activeNativeTimeline } from "./snapshot-projector.js";
 import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
+import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
@@ -1228,6 +1229,7 @@ export class SessionHost {
   readonly #partnerSessionRetiring: (sessionId: string) => boolean;
   readonly #partnerSessionRestarting: (sessionId: string) => boolean;
   readonly #partnerSessionPaused: (sessionId: string) => boolean;
+  readonly #workerMemoryHome?: (sessionId: string, targetId: string, backendId: string) => string | undefined;
   readonly #partnerSessionPolicy: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
   readonly #sideChatSourceAllowed: (sessionId: string) => boolean;
   readonly #captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
@@ -1416,6 +1418,7 @@ export class SessionHost {
       readonly partnerSessionRetiring?: (sessionId: string) => boolean;
       readonly partnerSessionRestarting?: (sessionId: string) => boolean;
       readonly partnerSessionPaused?: (sessionId: string) => boolean;
+      readonly workerMemoryHome?: (sessionId: string, targetId: string, backendId: string) => string | undefined;
       readonly partnerSessionPolicy?: (sessionId: string) => PartnerSessionPolicyObservation | undefined;
       readonly sideChatSourceAllowed?: (sessionId: string) => boolean;
       readonly captureHistoryForkTarget?: (backendId: string, providerId: string, modelId: string, controllerDeviceId: string) => (() => void) | undefined;
@@ -1514,6 +1517,7 @@ export class SessionHost {
     this.#partnerSessionRetiring = options.partnerSessionRetiring ?? (() => false);
     this.#partnerSessionRestarting = options.partnerSessionRestarting ?? (() => false);
     this.#partnerSessionPaused = options.partnerSessionPaused ?? (() => false);
+    this.#workerMemoryHome = options.workerMemoryHome;
     this.#partnerSessionPolicy = options.partnerSessionPolicy ?? (() => undefined);
     this.#sideChatSourceAllowed = options.sideChatSourceAllowed ?? (() => true);
     this.#captureHistoryForkTarget = options.captureHistoryForkTarget;
@@ -4438,6 +4442,7 @@ export class SessionHost {
       && this.#store.findSessionRuntimePolicy(sessionId) === undefined
       && readProvisionalSession(this.#store, sessionId) === undefined && readPersonalDevelopmentPurpose(this.#store, sessionId) === undefined
       && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
+      && this.#store.findSetting("session", sessionId, PRIVATE_WORKER_RESOURCES_KEY) === undefined
       && this.#store.findPendingSessionLifecycleCleanup(sessionId) === undefined
       && (serviceKind === undefined || serviceKind === "partner" && this.#partnerSessionPolicy(sessionId)?.status === "ready");
   }
@@ -19471,9 +19476,22 @@ export class SessionHost {
     if (projectMemoryRequest && args["project"] !== undefined && (!selectedProject || args["scope"] !== undefined && args["scope"] !== "project")) {
       throw new AuthorizationError("The selected project is no longer available. List memory scopes again.");
     }
-    const destinationAction = selectedProject && projectMemoryPolicy(this.#store, selectedProject.descriptor, serverId, toolName);
+    const resolveWorkerHome = () => this.#workerMemoryHome?.(sessionId, target.id, stored.descriptor.backendId);
+    const workerMemoryHome = memoryTool ? resolveWorkerHome() : undefined;
+    const workerMemoryInput = (item: QueueItemRecord | undefined): boolean => {
+      if (!item || item.disposition !== "prompt") return false;
+      const worker = this.#store.findCollaborationWorkerBySession(sessionId);
+      return worker !== undefined && (this.isOwnerRunInput(item) || this.isCurrentWorkerAssignment(sessionId, worker.id, item.id));
+    };
+    if (workerMemoryHome && (guestMemory || maintenance || projectMemoryRequest || args["scope"] === "user" || authority || messageQueue
+      || !workerMemoryInput(currentQueue))) {
+      throw new AuthorizationError("Only curated Partner memory is available to this Worker.");
+    }
+    const destination = workerMemoryHome ? this.#store.getTarget(workerMemoryHome) : selectedProject;
+    const destinationAction = destination && projectMemoryPolicy(this.#store, destination.descriptor, serverId, toolName);
     if (destinationAction === "deny") throw new AuthorizationError("The destination project's memory policy denied this tool.");
-    const memoryAccess = maintenance || guestMemory || personalMemory || repositoryMemory ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
+    const memoryAccess = maintenance || guestMemory || personalMemory || repositoryMemory || workerMemoryHome
+      ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
     const memoryMaintenance = maintenance ? memoryAccess : undefined;
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
@@ -19492,14 +19510,15 @@ export class SessionHost {
       if (memoryTool && this.#store.hasAdmittedTaskGuestInput(sessionId) !== guestMemory) {
         throw new AuthorizationError("The memory request belongs to a different turn.");
       }
-      if (memoryAccess && (memoryQueues().length !== 1 || (personalMemory || repositoryMemory) && !ordinaryMemoryInput()
+      if (memoryAccess && (memoryQueues().length !== 1 || workerMemoryHome && !workerMemoryInput(currentQueue)
+        || (personalMemory || repositoryMemory) && !ordinaryMemoryInput()
         || (repositoryMemory || projectMemoryRequest) && !ordinaryProject())) {
         throw new AuthorizationError("The original memory input is no longer current.");
       }
       memoryAccess?.assertCurrent();
-      if (selectedProject) {
-        const currentTarget = this.#store.getTarget(selectedProject.descriptor.id);
-        if (currentTarget.revision !== selectedProject.revision || !ordinaryMemoryTarget(currentTarget)
+      if (destination) {
+        const currentTarget = this.#store.getTarget(destination.descriptor.id);
+        if (currentTarget.revision !== destination.revision || (workerMemoryHome ? resolveWorkerHome() !== workerMemoryHome : !ordinaryMemoryTarget(currentTarget))
           || projectMemoryPolicy(this.#store, currentTarget.descriptor, serverId, toolName) !== destinationAction) {
           throw new AuthorizationError("The destination project's memory permission changed.");
         }
@@ -19529,6 +19548,7 @@ export class SessionHost {
     const admission = { assertCurrent: guard,
       ...(personalMemory ? { personalMemory: true as const } : {}),
       ...(repositoryMemory ? { repositoryMemory: true as const } : {}),
+      ...(workerMemoryHome ? { workerMemoryHome } : {}),
       ...(projectMemoryRequest ? { ownerMemoryProjects: selectedProject ? { selectedTargetId: selectedProject.descriptor.id } : {} } : {}),
       ...(memoryMaintenance === undefined ? {} : { memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId } }),
       ...(currentQueue?.attemptId === undefined ? {} : {
