@@ -365,6 +365,7 @@ import { LocalModelCatalogSettings } from "./local-model-catalog-settings.js";
 import { localMediaModelName } from "./model-catalog-media-display.js";
 import { createRuntimeActivityTracker, type RuntimeActivityTracker } from "./runtime-activity-tracker.js";
 import { ScheduleCoordinator } from "./schedule-coordinator.js";
+import { hostScheduleExecutionLimit } from "./scheduler-runtime-state.js";
 import {
   ScheduleHookScriptInstaller,
   createScheduleHookScriptGenerator
@@ -3032,6 +3033,7 @@ export async function createOrchestratorApplication(
     onActivityTransition: runtimeActivity.markBlockingActivity
   });
   const scheduler = new ScheduleCoordinator(store, sessionHost, {
+    maxConcurrentRuns: hostScheduleExecutionLimit,
     onActivityTransition: runtimeActivity.markBlockingActivity,
     isPairedPiBackend: (backendId) => hostedAgentSources?.isReadyPairedPiBackend(backendId) === true,
     pullRequestProviders: authority => composeCodeHostProviders(dependencies.codeHostProviders, authority, codeHostCredentials),

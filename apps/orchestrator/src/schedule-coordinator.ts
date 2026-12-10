@@ -66,7 +66,7 @@ export interface ScheduleCoordinatorOptions {
   readonly validatePreRunHookBinding?: typeof validateScheduleHookScriptBinding;
   readonly executeScript?: (input: ScheduleScriptInput) => Promise<ScheduleScriptExecutionResult>;
   readonly scriptBroker?: ScheduleScriptCapabilityBroker;
-  readonly maxConcurrentRuns?: number;
+  readonly maxConcurrentRuns?: number | (() => number);
   readonly maxConcurrentPrechecks?: number;
   readonly schedulerInstanceId?: string;
   readonly processId?: number;

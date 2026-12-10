@@ -1,7 +1,25 @@
 import { randomUUID } from "node:crypto";
+import { availableParallelism, freemem, totalmem } from "node:os";
 
 export const DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS = 8;
 export const DEFAULT_SCHEDULE_MAX_CONCURRENT_PRECHECKS = 24;
+
+const GiB = 1024 ** 3;
+
+export function hostScheduleExecutionLimit(
+  host = { totalBytes: totalmem(), freeBytes: freemem(), cpus: availableParallelism(), platform: process.platform },
+  override = process.env.JOKO_MAX_CONCURRENT_RUNS
+): number {
+  const requested = Number(override);
+  if (Number.isInteger(requested) && requested >= 1) return Math.min(64, requested);
+  const memoryGiB = host.totalBytes / GiB;
+  const memoryLimit = memoryGiB >= 64 ? 20 : memoryGiB >= 32 ? 14 : memoryGiB >= 24 ? 12 : 8;
+  const limit = Math.max(8, Math.min(memoryLimit, host.cpus * 2));
+  const freeFraction = host.freeBytes / host.totalBytes;
+  const severe = host.freeBytes < GiB / 4 && freeFraction < 0.01;
+  const low = host.platform !== "darwin" && host.freeBytes < GiB && freeFraction < 0.05;
+  return severe || low ? Math.floor(limit / 2) : limit;
+}
 
 type ScheduleSlotPool = "execution" | "precheck";
 
@@ -57,7 +75,7 @@ export interface SchedulerRuntimeSnapshot {
 export interface SchedulerRuntimeStateOptions {
   readonly instanceId?: string;
   readonly processId?: number;
-  readonly maxConcurrentRuns?: number;
+  readonly maxConcurrentRuns?: number | (() => number);
   readonly maxConcurrentPrechecks?: number;
   readonly now?: () => number;
   readonly onChange?: (snapshot: SchedulerRuntimeSnapshot) => void;
@@ -80,7 +98,7 @@ interface MutableInflightRun {
 export class SchedulerRuntimeState {
   readonly #instanceId: string;
   readonly #processId: number | undefined;
-  readonly #maxConcurrentRuns: number;
+  readonly #maxConcurrentRuns: number | (() => number);
   readonly #maxConcurrentPrechecks: number;
   readonly #now: () => number;
   readonly #onChange: ((snapshot: SchedulerRuntimeSnapshot) => void) | undefined;
@@ -92,7 +110,8 @@ export class SchedulerRuntimeState {
   constructor(options: SchedulerRuntimeStateOptions = {}) {
     this.#instanceId = nonBlank(options.instanceId ?? randomUUID(), "Scheduler instance ID");
     this.#processId = options.processId;
-    this.#maxConcurrentRuns = concurrencyLimit(options.maxConcurrentRuns ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS);
+    this.#maxConcurrentRuns = typeof options.maxConcurrentRuns === "function" ? options.maxConcurrentRuns
+      : concurrencyLimit(options.maxConcurrentRuns ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS);
     this.#maxConcurrentPrechecks = concurrencyLimit(options.maxConcurrentPrechecks ?? DEFAULT_SCHEDULE_MAX_CONCURRENT_PRECHECKS);
     this.#now = options.now ?? Date.now;
     this.#onChange = options.onChange;
@@ -188,7 +207,7 @@ export class SchedulerRuntimeState {
   }
 
   hasCapacity(pool: ScheduleSlotPool = "execution"): boolean {
-    const limit = pool === "precheck" ? this.#maxConcurrentPrechecks : this.#maxConcurrentRuns;
+    const limit = pool === "precheck" ? this.#maxConcurrentPrechecks : this.#executionLimit();
     return this.slotsInUse(pool) < limit;
   }
 
@@ -243,12 +262,18 @@ export class SchedulerRuntimeState {
       ...(this.#processId === undefined ? {} : { processId: this.#processId }),
       inFlight: inFlightRuns.length,
       slotsInUse: this.slotsInUse(),
-      maxConcurrentRuns: this.#maxConcurrentRuns,
+      maxConcurrentRuns: this.#executionLimit(),
       prechecksInUse: this.slotsInUse("precheck"),
       maxConcurrentPrechecks: this.#maxConcurrentPrechecks,
       inFlightRuns,
       waitingSchedules
     };
+  }
+
+  #executionLimit(): number {
+    if (typeof this.#maxConcurrentRuns === "number") return this.#maxConcurrentRuns;
+    try { return concurrencyLimit(this.#maxConcurrentRuns()); }
+    catch { return DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS; }
   }
 
   #emit(): void {

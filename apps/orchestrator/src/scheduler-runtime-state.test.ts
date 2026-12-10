@@ -2,10 +2,36 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS,
+  hostScheduleExecutionLimit,
   SchedulerRuntimeState
 } from "./scheduler-runtime-state.js";
 
 describe("SchedulerRuntimeState", () => {
+  it("uses the current execution limit for admission and display while keeping active runs and prechecks", () => {
+    let limit = 2;
+    const state = new SchedulerRuntimeState({ maxConcurrentRuns: () => limit });
+    state.begin({ scheduleId: "schedule", runId: "first", source: "automatic" });
+    expect(state.hasCapacity()).toBe(true);
+    limit = 1;
+    expect(state.hasCapacity()).toBe(false);
+    expect(state.hasCapacity("precheck")).toBe(true);
+    expect(state.snapshot()).toMatchObject({ inFlight: 1, slotsInUse: 1, maxConcurrentRuns: 1, maxConcurrentPrechecks: 24 });
+    limit = NaN;
+    expect(state.snapshot().maxConcurrentRuns).toBe(DEFAULT_SCHEDULE_MAX_CONCURRENT_RUNS);
+  });
+
+  it("derives the host execution limit from CPUs, platform memory pressure and the explicit override", () => {
+    const GiB = 1024 ** 3;
+    const host = { totalBytes: 64 * GiB, freeBytes: 8 * GiB, cpus: 16, platform: "linux" as NodeJS.Platform };
+    expect(hostScheduleExecutionLimit(host, "")).toBe(20);
+    expect(hostScheduleExecutionLimit({ ...host, cpus: 6 }, "")).toBe(12);
+    expect(hostScheduleExecutionLimit({ ...host, totalBytes: 32 * GiB, freeBytes: GiB / 2 }, "")).toBe(7);
+    expect(hostScheduleExecutionLimit({ ...host, platform: "darwin", freeBytes: GiB / 2 }, "")).toBe(20);
+    expect(hostScheduleExecutionLimit({ ...host, platform: "darwin", freeBytes: GiB / 8 }, "")).toBe(10);
+    expect(hostScheduleExecutionLimit(host, "2")).toBe(2);
+    expect(hostScheduleExecutionLimit(host, "100")).toBe(64);
+  });
+
   it("uses the eight-slot default and records automatic slot wait", () => {
     let now = 10_000;
     const state = new SchedulerRuntimeState({ instanceId: "scheduler-a", processId: 42, now: () => now });
