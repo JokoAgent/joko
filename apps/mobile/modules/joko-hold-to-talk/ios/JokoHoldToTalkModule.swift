@@ -61,7 +61,8 @@ final class JokoHoldToTalkTarget: ExpoView, UIGestureRecognizerDelegate {
     next?.addGestureRecognizer(press)
   }
 
-  func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === press else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
     guard #available(iOS 26, *) else { return false }
     return enabled && window != nil && !HoldToTalkDriver.shared.active
   }
