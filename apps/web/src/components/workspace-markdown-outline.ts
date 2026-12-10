@@ -12,16 +12,11 @@ export const MAX_OUTLINE_HEADING_RAW_LENGTH = 2_048;
 const FRONTMATTER_OPEN_RE = /^---\s*$/;
 const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)\s*$/;
 const BLOCKQUOTE_PREFIX_RE = /^ {0,3}>[ \t]?/;
-const LIST_MARKER_PREFIX_RE = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const LIST_MARKER_PREFIX_RE = /^( {0,3}(?:[-+*]|\d{1,9}[.)]))([ \t]+|$)/;
 const ATX_HEADING_PREFIX_RE = /^ {0,3}(#{1,6})(?:[ \t]+|[ \t]*$)/;
 const ESCAPABLE_PUNCT = new Set("\\`*_{}[]()#+-.!~|<>");
 
-interface FenceState {
-  readonly char: "`" | "~";
-  readonly length: number;
-  readonly blockquoteDepth: number;
-  readonly listContentIndent: number;
-}
+type Container = "quote" | number;
 
 /**
  * Pure linear-time ATX heading extractor for Markdown documents.
@@ -44,85 +39,32 @@ export function extractMarkdownOutline(source: string): readonly MarkdownOutline
     }
   }
 
-  let fence: FenceState | undefined;
-  let inHtmlComment = false;
-  let htmlCommentBlockquoteDepth = 0;
+  const containers: Container[] = [];
+  let block: "comment" | ReturnType<typeof matchFenceOpen>;
 
   for (; index < lines.length; index += 1) {
     const rawLine = lines[index] ?? "";
-
-    if (fence !== undefined) {
-      let rest = rawLine;
-      let bqMatched = 0;
-      while (bqMatched < fence.blockquoteDepth) {
-        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-        if (!bq) break;
-        bqMatched += 1;
-        rest = rest.slice(bq[0].length);
-      }
-
-      if (bqMatched < fence.blockquoteDepth) {
-        fence = undefined;
-      } else if (fence.listContentIndent > 0) {
-        if (rest.trim().length === 0) continue;
-        const { consumed, rest: afterIndent } = stripLeadingColumns(rest, fence.listContentIndent);
-        if (consumed < fence.listContentIndent) {
-          const unindentedCloser = isFenceCloseLine(rest, fence.char, fence.length);
-          fence = undefined;
-          if (unindentedCloser) continue;
-        } else {
-          if (isFenceCloseLine(afterIndent, fence.char, fence.length)) {
-            fence = undefined;
-          }
-          continue;
-        }
-      } else {
-        if (isFenceCloseLine(rest, fence.char, fence.length)) {
-          fence = undefined;
-        }
-        continue;
-      }
+    const continuation = continueContainers(rawLine, containers);
+    if (continuation.depth < containers.length) {
+      containers.length = continuation.depth;
+      block = undefined;
     }
-
-    if (inHtmlComment) {
-      let rest = rawLine;
-      let bqMatched = 0;
-      while (bqMatched < htmlCommentBlockquoteDepth) {
-        const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-        if (!bq) break;
-        bqMatched += 1;
-        rest = rest.slice(bq[0].length);
-      }
-      if (bqMatched < htmlCommentBlockquoteDepth) {
-        inHtmlComment = false;
-      } else {
-        if (rest.includes("-->")) inHtmlComment = false;
-        continue;
-      }
-    }
-
-    const peeled = peelContainerPrefix(rawLine);
-    const htmlCommentOpen = matchHtmlCommentOpen(peeled.rest);
-    if (htmlCommentOpen !== undefined) {
-      if (!htmlCommentOpen.closedOnLine) {
-        inHtmlComment = true;
-        htmlCommentBlockquoteDepth = peeled.blockquoteDepth;
+    if (block !== undefined) {
+      if (block === "comment" ? continuation.rest.includes("-->") : isFenceCloseLine(continuation.rest, block.char, block.length)) {
+        block = undefined;
       }
       continue;
     }
 
-    const opened = matchFenceOpen(peeled.rest);
-    if (opened !== undefined) {
-      fence = {
-        ...opened,
-        blockquoteDepth: peeled.blockquoteDepth,
-        listContentIndent: peeled.listContentIndent
-      };
+    const rest = openContainers(continuation.rest, containers);
+    const comment = matchHtmlCommentOpen(rest);
+    if (comment !== undefined) {
+      if (!comment.closedOnLine) block = "comment";
       continue;
     }
+    block = matchFenceOpen(rest);
+    if (block !== undefined) continue;
 
-    // Only recognize top-level ATX headings (outside blockquotes/lists) so list/quote examples do not pollute the outline.
-    if (peeled.blockquoteDepth > 0 || peeled.listContentIndent > 0) continue;
     const headingMatch = ATX_HEADING_PREFIX_RE.exec(rawLine);
     if (!headingMatch) continue;
     const bodyStart = headingMatch[0].length;
@@ -174,31 +116,42 @@ function stripLeadingColumns(text: string, maxCols: number): { readonly consumed
   return { consumed: cols, rest: text.slice(idx) };
 }
 
-function peelContainerPrefix(line: string): {
-  readonly rest: string;
-  readonly blockquoteDepth: number;
-  readonly listContentIndent: number;
-} {
+function continueContainers(line: string, containers: readonly Container[]): { rest: string; depth: number } {
   let rest = line;
-  let blockquoteDepth = 0;
-  let listContentIndent = 0;
+  let depth = 0;
+  for (const container of containers) {
+    if (container === "quote") {
+      const prefix = BLOCKQUOTE_PREFIX_RE.exec(rest);
+      if (!prefix) break;
+      rest = rest.slice(prefix[0].length);
+    } else {
+      const indent = stripLeadingColumns(rest, container);
+      if (indent.consumed < container && indent.rest !== "") break;
+      rest = indent.rest;
+    }
+    depth += 1;
+  }
+  return { rest, depth };
+}
+
+function openContainers(line: string, containers: Container[]): string {
+  let rest = line;
   while (true) {
-    const bq = BLOCKQUOTE_PREFIX_RE.exec(rest);
-    if (bq) {
-      blockquoteDepth += 1;
-      listContentIndent = 0;
-      rest = rest.slice(bq[0].length);
+    const quote = BLOCKQUOTE_PREFIX_RE.exec(rest);
+    if (quote) {
+      containers.push("quote");
+      rest = rest.slice(quote[0].length);
       continue;
     }
     const list = LIST_MARKER_PREFIX_RE.exec(rest);
-    if (list) {
-      listContentIndent = advanceColumns(list[0], listContentIndent);
-      rest = rest.slice(list[0].length);
-      continue;
-    }
-    break;
+    if (!list || /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(rest)) return rest;
+    const marker = list[1]!;
+    const whitespace = list[2]!;
+    const padding = advanceColumns(whitespace, marker.length) - marker.length;
+    const contentIndent = padding > 4 ? 1 : Math.max(1, padding);
+    containers.push(marker.length + contentIndent);
+    rest = rest.slice(marker.length + (padding > 4 ? 1 : whitespace.length));
   }
-  return { rest, blockquoteDepth, listContentIndent };
 }
 
 function matchHtmlCommentOpen(rest: string): { readonly closedOnLine: boolean } | undefined {

@@ -77,6 +77,18 @@ describe("extractMarkdownOutline", () => {
     ]);
   });
 
+  it.each([
+    ["- Notes", "  <!--", "  ## Example", ""],
+    ["1. Notes", "", "   ~~~md", "   ## Example"],
+    ["> - Notes", ">   - Nested", ">     <!--", ">     ## Example"],
+    ["- Notes", "  > A quotation", "  > ~~~md", "  > ## Example"]
+  ])("recognizes the next real section after leaving %s", (...prefix) => {
+    const source = [...prefix, "## Next section", "", "### Details"].join("\n");
+    expect(extractMarkdownOutline(source).map(({ text, line }) => [text, line])).toEqual([
+      ["Next section", 5], ["Details", 7]
+    ]);
+  });
+
   it("preserves intraword underscores, inline code spans, and math comparisons while stripping HTML tags and emphasis", () => {
     expect(stripInlineMarkdown("foo_bar_baz and _italic_ with `x_y * <z>` and a < b > c <span>tag</span>")).toBe(
       "foo_bar_baz and italic with x_y * <z> and a < b > c tag"
