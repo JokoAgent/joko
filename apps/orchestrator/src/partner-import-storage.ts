@@ -153,7 +153,8 @@ function strings(value: unknown): value is string[] { return Array.isArray(value
 export function validateImportReceipt(value: unknown): asserts value is ImportReceipt {
   if (record(value) && value.nativePackage !== undefined) validateNativePartnerPackage(value.nativePackage);
   const required = ["version", "selectionHash", "submissionHash", "deferSetup", "result", "entryNames", "copied", "environmentSaved", "checkpointSaved", "checkpointCleared", "partnerCreated", "cancelled", "routines"];
-  if (!record(value) || !fields(value, required, ["creationRejected", "nativePackage", "bots"]) || value.version !== 1 || typeof value.selectionHash !== "string" || !/^[a-f0-9]{64}$/.test(value.selectionHash)
+  if (!record(value) || !fields(value, required, ["creationRejected", "nativePackage", "bots", "grokOwnerHash"]) || value.version !== 1 || typeof value.selectionHash !== "string" || !/^[a-f0-9]{64}$/.test(value.selectionHash)
+    || value.grokOwnerHash !== undefined && (typeof value.grokOwnerHash !== "string" || !/^[a-f0-9]{64}$/.test(value.grokOwnerHash))
     || typeof value.submissionHash !== "string" || !/^[a-f0-9]{64}$/.test(value.submissionHash)
     || ["deferSetup", "environmentSaved", "checkpointSaved", "checkpointCleared", "partnerCreated", "cancelled"].some(key => typeof value[key] !== "boolean")
     || value.creationRejected !== undefined && value.creationRejected !== "IMPORT_NAME_EXISTS"

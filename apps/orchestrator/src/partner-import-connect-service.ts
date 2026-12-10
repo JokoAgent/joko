@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
-import { AgentImportError, type AgentImportPreview, type AgentImportResult, type AgentImportSource } from "@joko/agent-import";
+import { AgentImportError, getGrokBotExportPrompt, type AgentImportPreview, type AgentImportResult, type AgentImportSource } from "@joko/agent-import";
 import type { PartnerImportManager, PartnerImportController } from "./partner-import-manager.js";
 import { partnerPackageRoutineRhythm } from "./partner-package-types.js";
 
@@ -9,9 +9,9 @@ export function createPartnerImportConnectService(manager: PartnerImportManager 
   authenticate: (context: HandlerContext) => { readonly id: string }): ServiceImpl<typeof contract.PartnerImportService> {
   const owner = () => { if (!manager) throw new ConnectError("Partner import is unavailable.", Code.Unimplemented); return manager; };
   const scope = (context: HandlerContext, controllerId = "saved"): PartnerImportController => {
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(controllerId)) throw new ConnectError("Invalid import controller.", Code.InvalidArgument);
     const id = authenticate(context).id;
-    const value = { ownerKey: `${id}:${controllerId}`, assertCurrent: () => {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(controllerId)) throw new ConnectError("Invalid import controller.", Code.InvalidArgument);
+    const value = { ownerKey: `${id}:${controllerId}`, connectionId: id, assertCurrent: () => {
       context.signal.throwIfAborted(); if (authenticate(context).id !== id) throw new ConnectError("Import owner changed.", Code.Canceled);
     } }; value.assertCurrent(); return value;
   };
@@ -43,7 +43,16 @@ export function createPartnerImportConnectService(manager: PartnerImportManager 
     invitePartnerPackage: (request, context) => invoke(context, request.controllerId, async controller =>
       create(contract.InvitePartnerPackageResponseSchema, { result: result(await owner().invitePackage(request, request.locale, controller)) })),
     listPartnerImportSources: (request, context) => invoke(context, request.controllerId, async controller =>
-      create(contract.ListPartnerImportSourcesResponseSchema, { sources: (await owner().sources(controller)).map(toProtoImportSource) })),
+      create(contract.ListPartnerImportSourcesResponseSchema, {
+        sources: (await owner().sources(controller, request.includeGrokBot)).map(toProtoImportSource),
+        ...(request.includeGrokBot && request.grokBotExportLocale !== undefined
+          ? { grokBotExportPrompt: getGrokBotExportPrompt(request.grokBotExportLocale) } : {}),
+      })),
+    registerGrokBotExport: (request, context) => invoke(context, request.controllerId, async controller =>
+      create(contract.RegisterGrokBotExportResponseSchema, {
+        uploadId: request.uploadId, nextOffset: request.offset + request.chunk.byteLength,
+        sources: (await owner().registerGrokBotExport(request, controller)).map(toProtoImportSource),
+      })),
     previewPartnerImport: (request, context) => invoke(context, request.controllerId, async controller =>
       create(contract.PreviewPartnerImportResponseSchema, { preview: toProtoImportPage(await owner().preview(request.sourceId, controller), 0) })),
     readPartnerImportPreview: (request, context) => invoke(context, request.controllerId, controller =>
@@ -65,8 +74,11 @@ export function createPartnerImportConnectService(manager: PartnerImportManager 
 }
 
 function toProtoImportSource(value: AgentImportSource): contract.PartnerImportSource {
-  return create(contract.PartnerImportSourceSchema, { ...value,
-    kind: value.kind === "package" ? contract.PartnerImportSourceKind.PACKAGE : value.kind === "hermes" ? contract.PartnerImportSourceKind.HERMES : contract.PartnerImportSourceKind.OPENCLAW });
+  const kinds = {
+    hermes: contract.PartnerImportSourceKind.HERMES, openclaw: contract.PartnerImportSourceKind.OPENCLAW,
+    package: contract.PartnerImportSourceKind.PACKAGE, "grok-bot": contract.PartnerImportSourceKind.GROK_BOT,
+  } satisfies Record<AgentImportSource["kind"], contract.PartnerImportSourceKind>;
+  return create(contract.PartnerImportSourceSchema, { id: value.id, name: value.name, kind: kinds[value.kind] });
 }
 function toProtoImportPage(value: AgentImportPreview, offset: number): contract.PartnerImportPreviewPage {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > value.entries.length) throw new AgentImportError("INVALID_SELECTION");

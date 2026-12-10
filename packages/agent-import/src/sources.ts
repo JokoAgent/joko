@@ -94,7 +94,7 @@ function agentRows(config: Record<string, unknown>): Record<string, unknown>[] {
 }
 
 /** Only installed default roots are discovered. Custom locations require a host folder grant. */
-export async function discoverImportSources(deps: SourceReaderDeps, reader = createImportSourceReader(deps)): Promise<ImportSource[]> {
+export async function discoverImportSources(deps: SourceReaderDeps, reader = createImportSourceReader(deps), includeGrokBot = true): Promise<ImportSource[]> {
   deps.assertOwner();
   const results: ImportSource[] = [];
   const hermesRoot = sourcePath(deps.home, deps.env.HERMES_HOME || path.join(deps.home, '.hermes'), deps.home);
@@ -122,7 +122,7 @@ export async function discoverImportSources(deps: SourceReaderDeps, reader = cre
         workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) });
     }
   }
-  results.push(...await discoverGrokBotSources(deps.home, createImportBudget(undefined, deps.assertOwner)));
+  if (includeGrokBot) results.push(...await discoverGrokBotSources(deps.home, createImportBudget(undefined, deps.assertOwner)));
   deps.assertOwner(); return results;
 }
 

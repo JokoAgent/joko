@@ -7,6 +7,7 @@ enum PartnerImportSourceKind {
   PARTNER_IMPORT_SOURCE_KIND_HERMES = 1;
   PARTNER_IMPORT_SOURCE_KIND_OPENCLAW = 2;
   PARTNER_IMPORT_SOURCE_KIND_PACKAGE = 3;
+  PARTNER_IMPORT_SOURCE_KIND_GROK_BOT = 4;
 }
 enum PartnerImportCategory {
   PARTNER_IMPORT_CATEGORY_UNSPECIFIED = 0;
@@ -86,8 +87,30 @@ message PartnerImportResult {
   bool saved = 6;
   repeated string saved_entry_ids = 7;
 }
-message ListPartnerImportSourcesRequest { string controller_id = 1; }
-message ListPartnerImportSourcesResponse { repeated PartnerImportSource sources = 1; }
+message ListPartnerImportSourcesRequest {
+  string controller_id = 1;
+  bool include_grok_bot = 2;
+  optional string grok_bot_export_locale = 3;
+}
+message ListPartnerImportSourcesResponse {
+  repeated PartnerImportSource sources = 1;
+  optional string grok_bot_export_prompt = 2;
+}
+// Selected file bytes or UTF-8 paste bytes. No client-supplied host path.
+message RegisterGrokBotExportRequest {
+  string controller_id = 1;
+  string upload_id = 2;
+  uint32 total_bytes = 3;
+  uint32 offset = 4;
+  bytes chunk = 5;
+  bool zip = 6;
+}
+message RegisterGrokBotExportResponse {
+  string upload_id = 1;
+  uint32 next_offset = 2;
+  // Populated only after the entire export has been validated.
+  repeated PartnerImportSource sources = 3;
+}
 message PreviewPartnerImportRequest { string source_id = 1; string controller_id = 2; }
 message PreviewPartnerImportResponse { PartnerImportPreviewPage preview = 1; }
 message ReadPartnerImportPreviewRequest { string preview_id = 1; uint32 offset = 2; string controller_id = 3; }
@@ -142,6 +165,7 @@ service PartnerImportService {
   rpc ListPartnerPackages(ListPartnerPackagesRequest) returns (ListPartnerPackagesResponse);
   rpc InvitePartnerPackage(InvitePartnerPackageRequest) returns (InvitePartnerPackageResponse);
   rpc ListPartnerImportSources(ListPartnerImportSourcesRequest) returns (ListPartnerImportSourcesResponse);
+  rpc RegisterGrokBotExport(RegisterGrokBotExportRequest) returns (RegisterGrokBotExportResponse);
   rpc PreviewPartnerImport(PreviewPartnerImportRequest) returns (PreviewPartnerImportResponse);
   rpc ReadPartnerImportPreview(ReadPartnerImportPreviewRequest) returns (ReadPartnerImportPreviewResponse);
   rpc StartPartnerImport(StartPartnerImportRequest) returns (StartPartnerImportResponse);

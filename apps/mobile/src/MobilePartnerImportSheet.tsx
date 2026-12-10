@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel,
+import { PartnerImportCategory, PartnerImportStatus, PartnerImportCheckStatus, PartnerImportSourceKind, areImportEntriesSelected, partnerImportMessages, importCategoryLabel, importCheckLabel, importReasonLabel, importSourceLabel,
   type PartnerImportEditor, type PartnerImportResult } from "@joko/contracts";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { MobilePartnerPhotoPicker } from "./MobilePartnerPhotoPicker";
@@ -32,6 +32,7 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
   };
   useEffect(() => { if (!visible && Platform.OS !== "ios") dismiss(); }, [visible]);
   const result = state.result; const saved = new Set(result?.savedEntryIds); const entries = state.preview?.entries ?? [];
+  const grok = state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT;
   const botsSelected = entries.some(entry => entry.category === PartnerImportCategory.BOTS && state.selected.has(entry.id));
   const incomplete = state.preview ? [...state.selected].some(id => !saved.has(id)) : result?.checks.some(check => check.status === PartnerImportCheckStatus.NEEDS_ATTENTION && !saved.has(check.entryId) && check.entryId !== "import");
   const opened = useRef<string | undefined>(undefined);
@@ -78,7 +79,7 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
               {action(m.retry, () => void editor.retry(), state.busy || !foreground)}{action(m.continueSetup, () => void editor.retry(true), state.busy || !foreground || !result.saved)}</>}
             {result?.canonicalSessionId && action(m.open, () => void open(), state.busy || preparing || !foreground)}
           </> : !state.preview ? <>
-            {state.sources?.map(source => <View key={source.id}>{action(source.name, () => void editor.choose(source.id), state.busy || !foreground)}</View>)}
+            {state.sources?.map(source => <View key={source.id}>{action(importSourceLabel(source), () => void editor.choose(source.id), locked)}</View>)}
             {state.sources?.length === 0 && body(m.empty)}{state.error && action(m.refresh, () => void editor.load(), state.busy || !foreground)}
           </> : state.category !== undefined ? <>
             {action(m.back, () => editor.filter())}{body(importCategoryLabel(state.category, m))}
@@ -92,6 +93,7 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
               {entry.issues.map(issue => <View key={issue}>{body(importReasonLabel(issue, m))}</View>)}
             </View>)}{controls(state.page, filtered.length)}
           </> : <>
+            {grok && action(m.back, () => editor.showSources(), locked)}
             {body(m.name)}<TextInput accessibilityLabel={m.name} value={state.name} editable={!locked} maxLength={200} onChangeText={name => editor.edit({ name })}
               style={[styles.input, { borderColor: colors.border, backgroundColor: colors.surface, color: colors.ink }]} />
             <MobilePartnerPhotoPicker key={state.preview.id} value={state.avatarImageBase64 ? { base64: state.avatarImageBase64 } : "orbit"}
@@ -104,12 +106,13 @@ export function MobilePartnerImportSheet({ editor, colors, locale, onClose, onSa
               return <View key={category} style={styles.section}>{checkbox(group.map(entry => entry.id), checked, importCategoryLabel(category, m), count > 0 && !checked)}
                 {action(`${importCategoryLabel(category, m)} · ${count} / ${group.length} ›`, () => editor.filter(category), locked)}</View>;
             })}
-            {entries.some(entry => entry.category === PartnerImportCategory.AUTOMATIONS && state.selected.has(entry.id)) && <View style={styles.row}>
+            {!grok && entries.some(entry => entry.category === PartnerImportCategory.AUTOMATIONS && state.selected.has(entry.id)) && <View style={styles.row}>
               <View style={styles.grow}>{body(m.takeover)}</View><Switch accessibilityLabel={m.takeover} value={state.takeover} disabled={locked} onValueChange={takeover => editor.edit({ takeover })} /></View>}
             {botsSelected && <View style={styles.row}><View style={styles.grow}>{body(m.takeoverBots)}</View>
               <Switch accessibilityLabel={m.takeoverBots} value={state.takeoverBots} disabled={locked}
                 onValueChange={takeoverBots => editor.edit({ takeoverBots })} /></View>}
-            {body(m.deferred)}{action(m.submit, () => void editor.start(), locked || !state.name.trim() || botsSelected && !state.takeoverBots)}
+            {grok ? entries.some(entry => entry.category === PartnerImportCategory.AUTOMATIONS) && body(m.grokPaused) : body(m.deferred)}
+            {action(m.submit, () => void editor.start(), locked || !state.name.trim() || botsSelected && !state.takeoverBots)}
           </>}
         </ScrollView>
       </MobileKeyboardAvoidingView>

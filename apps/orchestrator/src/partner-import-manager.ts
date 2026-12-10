@@ -13,6 +13,8 @@ import { PartnerStoreError, type PartnerProfileRecord } from "@joko/store";
 import { parseRoutineInput } from "./partner-routine-definition.js";
 import { readOpenClawCronDatabase } from "@joko/agent-import";
 import type { PartnerImportStorage } from "./partner-import-storage.js";
+import { GrokBotExportRegistry } from "./partner-import-grok.js";
+import type { RegisterGrokBotExportRequest } from "@joko/contracts";
 import { importedPartnerId } from "./partner-import-effects.js";
 import { PARTNER_PACKAGE_IDS, applyNativeLocale, readNativePartnerPackage } from "./partner-package-reader.js";
 import { localizedPartnerPackageEntry, type PartnerPackageEntry, type PartnerPackageIdentity } from "./partner-package-types.js";
@@ -20,6 +22,9 @@ import { localizedPartnerPackageEntry, type PartnerPackageEntry, type PartnerPac
 /** Controller identity is authenticated by the service, independent of model-supplied arguments. */
 export interface PartnerImportController {
   readonly ownerKey: string;
+  readonly connectionId?: string;
+  /** Supplied only by the service after resolving and fencing the owning Partner runtime. */
+  readonly receiptPartnerId?: string;
   assertCurrent(): void;
 }
 export interface PartnerImportReview {
@@ -43,9 +48,10 @@ const PREVIEW_TTL_MS = 30 * 60_000;
 
 /** Service-owned immutable previews and same-intent work outlive the creation sheet. */
 export class PartnerImportManager {
+  readonly #grokExports = new GrokBotExportRegistry(() => this.#now(), PREVIEW_TTL_MS);
   readonly #sources = new Map<string, OwnedValue<ImportSource>>();
   readonly #previews = new Map<string, OwnedValue<ImportSnapshot>>();
-  readonly #jobs = new Map<string, { promise: Promise<AgentImportResult>; submissionHash: string }>();
+  readonly #jobs = new Map<string, { promise: Promise<AgentImportResult>; submissionHash: string; grokOwnerHash?: string }>();
   readonly #deletedPartners = new Set<string>();
   readonly #packageLanes = new Map<string, Promise<AgentImportResult>>();
   readonly #nativeActivations = new Map<string, Promise<AgentImportResult | undefined>>();
@@ -126,14 +132,23 @@ export class PartnerImportManager {
     try { return this.#present(await job); } finally { if (this.#packageLanes.get(identity.packageId) === job) this.#packageLanes.delete(identity.packageId); }
   }
 
-  async sources(scope: PartnerImportController): Promise<readonly AgentImportSource[]> {
+  registerGrokBotExport(request: RegisterGrokBotExportRequest, scope: PartnerImportController): Promise<AgentImportSource[]> {
+    return this.#grokExports.register(request, scope.ownerKey, this.#readers(this.#controller(scope)));
+  }
+
+  async sources(scope: PartnerImportController, includeGrokBot = true): Promise<readonly AgentImportSource[]> {
     const assertOwner = this.#controller(scope); assertOwner(); this.#prune();
     const deps = this.#readers(assertOwner); const reader = createImportSourceReader(deps);
-    const sources = await discoverImportSources(deps, reader); assertOwner();
-    const result: AgentImportSource[] = [];
-    for (const [id, source] of this.#sources) if (source.owner === scope.ownerKey) this.#sources.delete(id);
+    const sources = await discoverImportSources(deps, reader, includeGrokBot); assertOwner();
+    const result = includeGrokBot ? this.#grokExports.list(scope.ownerKey) : [];
+    const grokIds = new Map<string, string>();
+    for (const [id, source] of this.#sources) if (source.owner === scope.ownerKey) {
+      if (source.value.kind === "grok-bot") grokIds.set(source.value.agentId, id);
+      this.#sources.delete(id);
+    }
     for (const source of sources) {
-      const name = await reader.readName(source); assertOwner(); const id = randomUUID();
+      const name = await reader.readName(source); assertOwner();
+      const id = (source.kind === "grok-bot" ? grokIds.get(source.agentId) : undefined) ?? randomUUID();
       this.#sources.set(id, { owner: scope.ownerKey, expires: this.#now() + PREVIEW_TTL_MS, value: source, bytes: 0 });
       result.push({ id, kind: source.kind, name: name || `${source.kind} ${result.length + 1}` });
     }
@@ -179,10 +194,12 @@ export class PartnerImportManager {
 
   async preview(sourceId: string, scope: PartnerImportController): Promise<AgentImportPreview> {
     const assertOwner = this.#controller(scope); assertOwner(); this.#prune();
-    const source = this.#owned(this.#sources, sourceId, scope.ownerKey);
-    const snapshot = await inspectImportSource(source, this.#readers(assertOwner)); assertOwner();
+    const registered = await this.#grokExports.preview(sourceId, scope.ownerKey, assertOwner);
+    assertOwner();
+    const source = registered?.source ?? this.#owned(this.#sources, sourceId, scope.ownerKey);
+    const snapshot = registered ?? await inspectImportSource(source, this.#readers(assertOwner)); assertOwner();
     for (const [id, previous] of this.#previews) if (previous.owner === scope.ownerKey) this.#previews.delete(id);
-    let bytes = 0;
+    let bytes = snapshot.grokBotReview ? Buffer.byteLength(JSON.stringify(snapshot.grokBotReview)) + (snapshot.avatarImageBase64?.length ?? 0) : 0;
     await reserveSnapshotItems(snapshot.items, { reserve: count => { bytes += count; if (bytes > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE"); }, reserveFile: count => { bytes += count + 256; if (bytes > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE"); } }, assertOwner);
     const retained = [...this.#previews.values()];
     if (retained.length >= 4 || retained.reduce((total, value) => total + value.bytes, bytes) > MAX_SNAPSHOT_BYTES) throw new AgentImportError("SOURCE_SNAPSHOT_TOO_LARGE");
@@ -203,12 +220,21 @@ export class PartnerImportManager {
       entries: snapshot.items.map(item => ({ ...item.view, name: redact(item.view.name), ...(item.view.description !== undefined ? { description: redact(item.view.description) } : {}) })) };
   }
 
+  #receipt(requestId: string, scope: PartnerImportController): ImportReceipt | undefined {
+    const receipt = this.options.storage.readReceipt(requestId);
+    const hash = receipt?.grokOwnerHash ?? this.#jobs.get(requestId)?.grokOwnerHash;
+    if (hash !== undefined && scope.receiptPartnerId !== importedPartnerId(requestId) && hash !== fingerprint(scope.connectionId ?? scope.ownerKey)) {
+      throw new AgentImportError("IMPORT_RECEIPT_MISSING");
+    }
+    return receipt;
+  }
+
   async status(requestId: string, scope: PartnerImportController): Promise<AgentImportResult | undefined> {
     const assertOwner = this.#controller(scope); assertOwner();
-    let receipt = this.options.storage.readReceipt(requestId);
+    let receipt = this.#receipt(requestId, scope);
     if (receipt !== undefined && !receipt.checkpointSaved && this.#shouldRecoverRunning(receipt)) {
       await this.#recoverRunning(receipt, assertOwner);
-      receipt = this.options.storage.readReceipt(requestId);
+      receipt = this.#receipt(requestId, scope);
     }
     assertOwner();
     return receipt ? this.#present(receipt.result) : (this.#jobs.has(requestId) ? { requestId, partnerId: importedPartnerId(requestId), status: "running", checks: [], saved: false, savedEntryIds: [] } : undefined);
@@ -220,7 +246,7 @@ export class PartnerImportManager {
     approve?: (review: PartnerImportReview) => Promise<void>): Promise<AgentImportResult> {
     const assertController = this.#controller(scope); assertController();
     const submissionHash = importSubmissionFingerprint(selection);
-    const prior = this.options.storage.readReceipt(selection.requestId);
+    const prior = this.#receipt(selection.requestId, scope);
     if (prior && prior.submissionHash !== submissionHash) throw new AgentImportError("REQUEST_ALREADY_USED");
     if (prior?.creationRejected || prior?.cancelled || prior?.result.status === "complete") { assertController(); return this.#present(prior.result); }
     let snapshot: ImportSnapshot; let creationJson: string;
@@ -243,12 +269,13 @@ export class PartnerImportManager {
       assertController();
       if (this.#owned(this.#previews, selection.previewId, scope.ownerKey) !== snapshot) throw new AgentImportError("SELECTION_CHANGED");
     }
-    const result = await this.#dispatch(snapshot, selection, creationJson); assertController(); return this.#present(result);
+    const grokOwnerHash = !prior && snapshot.source.kind === "grok-bot" ? fingerprint(scope.connectionId ?? scope.ownerKey) : prior?.grokOwnerHash;
+    const result = await this.#dispatch(snapshot, selection, creationJson, false, false, grokOwnerHash); assertController(); return this.#present(result);
   }
 
   async retry(requestId: string, scope: PartnerImportController, resumeSetup = false): Promise<AgentImportResult> {
     const assertController = this.#controller(scope); assertController();
-    const receipt = this.options.storage.readReceipt(requestId);
+    const receipt = this.#receipt(requestId, scope);
     if (!receipt) throw new AgentImportError("IMPORT_RECEIPT_MISSING");
     if (receipt.cancelled || receipt.creationRejected) return this.#present(receipt.result);
     if (receipt.nativePackage && receipt.result.saved && receipt.result.canonicalSessionId === undefined && !receipt.checkpointCleared) {
@@ -259,7 +286,7 @@ export class PartnerImportManager {
     const pending = (await this.options.storage.environment.read(receipt.result.partnerId, assertController))?.pendingImport;
     if (!pending) throw new AgentImportError("PREVIEW_EXPIRED");
     const snapshot = await deserializeImportSnapshotAsync(pending.snapshotJson, assertController); assertController();
-    const result = await this.#dispatch(snapshot, pending.selection, pending.creationJson, false, resumeSetup); assertController(); return this.#present(result);
+    const result = await this.#dispatch(snapshot, pending.selection, pending.creationJson, false, resumeSetup, receipt.grokOwnerHash); assertController(); return this.#present(result);
   }
 
   async useCurrentSettings(partnerId: string, entryIds: readonly string[], scope: PartnerImportController): Promise<void> {
@@ -305,12 +332,12 @@ export class PartnerImportManager {
     if (!receipt) throw new AgentImportError("IMPORT_RECEIPT_MISSING"); return receipt.result;
   }
 
-  async #dispatch(snapshot: ImportSnapshot, selection: AgentImportSelection, creationJson: string, reconcileOnly = false, resumeSetup = false): Promise<AgentImportResult> {
+  async #dispatch(snapshot: ImportSnapshot, selection: AgentImportSelection, creationJson: string, reconcileOnly = false, resumeSetup = false, grokOwnerHash?: string): Promise<AgentImportResult> {
     this.#assert();
     const submissionHash = importSubmissionFingerprint(selection);
     const running = this.#jobs.get(selection.requestId);
     if (running) {
-      if (running.submissionHash !== submissionHash) throw new AgentImportError("REQUEST_ALREADY_USED");
+      if (running.submissionHash !== submissionHash || running.grokOwnerHash !== grokOwnerHash) throw new AgentImportError("REQUEST_ALREADY_USED");
       return this.#accepted(selection.requestId, running.promise);
     }
     const partnerId = importedPartnerId(selection.requestId);
@@ -336,6 +363,7 @@ export class PartnerImportManager {
       readSkillConfig: async (source, budget) => createImportSourceReader(this.#readers(assertOwner), budget).readConfig(path.dirname(source.configFile), source.configFile),
       saveReceipt: async receipt => {
         assertOwner(); receipt.entryNames = Object.fromEntries(selected.map(item => [item.view.id, redact()(item.view.name)]));
+        if (grokOwnerHash !== undefined) receipt.grokOwnerHash = grokOwnerHash;
         return this.options.storage.saveReceipt(receipt);
       },
       validateItems: async items => {
@@ -395,7 +423,7 @@ export class PartnerImportManager {
       receipt.result.checks = [...receipt.result.checks.filter(check => check.entryId !== "import"), { entryId: "import", status: "needs-attention", message: importFailureCode(error) }];
       this.options.storage.saveReceipt(receipt); return receipt.result;
     }).finally(() => { if (this.#jobs.get(selection.requestId)?.promise === job) this.#jobs.delete(selection.requestId); });
-    this.#jobs.set(selection.requestId, { promise: job, submissionHash }); void job.catch(() => {});
+    this.#jobs.set(selection.requestId, { promise: job, submissionHash, grokOwnerHash }); void job.catch(() => {});
     return this.#accepted(selection.requestId, job);
   }
 
@@ -467,7 +495,7 @@ export class PartnerImportManager {
       ready.checkpointSaved = true;
       this.options.storage.saveReceipt(ready);
     }
-    await this.#dispatch(snapshot, checkpoint.selection, checkpoint.creationJson, true);
+    await this.#dispatch(snapshot, checkpoint.selection, checkpoint.creationJson, true, false, ready.grokOwnerHash);
   }
 
   async #clearCheckpoint(receipt: ImportReceipt): Promise<void> {
@@ -504,7 +532,7 @@ export class PartnerImportManager {
   }
 
   async close(): Promise<void> {
-    this.#retired = true; this.#sources.clear(); this.#previews.clear();
+    this.#retired = true; this.#sources.clear(); this.#previews.clear(); this.#grokExports.clear();
     await Promise.allSettled([...this.#jobs.values()].map(job => job.promise).concat([...this.#nativeActivations.values()].map(job => job.then(value => value!))));
   }
 }

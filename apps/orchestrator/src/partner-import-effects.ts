@@ -200,7 +200,7 @@ export async function createPartnerImportEffects(options: {
   return {
     partnerId: importedPartnerId,
     async validateItems(items: ImportItem[]) {
-      if (snapshot.nativePackage) return;
+      if (snapshot.nativePackage || snapshot.source.kind === "grok-bot") return;
       for (const item of items) if (item.automation) {
         const delivery = importDelivery(snapshot.source, item.automation.original, items);
         item.automation.deliveries = delivery.deliveries;
@@ -362,7 +362,8 @@ export async function createPartnerImportEffects(options: {
           }
           if (item.view.category === "skills") value.skillFiles[skillSlug(item)] = (item.files ?? []).map(file => ({ ...file, bytes: file.bytes.toString("base64") }));
         }
-        value.sourceAutomations = snapshot.source.kind === "package" ? [] : items.flatMap(item => item.automation ? [{ entryId: item.view.id, kind: snapshot.source.kind as "hermes" | "openclaw", original: item.automation.original }] : []);
+        const kind = snapshot.source.kind;
+        value.sourceAutomations = kind === "package" ? [] : items.flatMap(item => item.automation ? [{ entryId: item.view.id, kind, original: item.automation.original }] : []);
         value.contentRedactions = retainedImportRedactions(items, publicationRedactions);
       });
       await applyProfile(partnerId, items);
@@ -371,10 +372,13 @@ export async function createPartnerImportEffects(options: {
     async createRoutine(partnerId: string, input: ImportedRoutineInput, creationId: string, item: ImportItem) {
       const partner = assertPartner(partnerId); if (!item.automation) throw new AgentImportError("SOURCE_AUTOMATION_INVALID");
       const routineId = routines.creationId(partnerId, creationId);
-      if (snapshot.source.kind !== "package") await update(partnerId, value => { value.automations[routineId] ??= { kind: snapshot.source.kind as "hermes" | "openclaw", original: item.automation!.original,
+      const kind = snapshot.source.kind;
+      // Grok exports describe a routine. Only its translated Joko definition can drive execution.
+      const original = kind === "grok-bot" ? {} : item.automation.original;
+      if (kind !== "package") await update(partnerId, value => { value.automations[routineId] ??= { kind, original,
         sourceRoot: snapshot.source.root, sourceWorkspace: snapshot.source.workspace, sourceId: item.automation!.sourceId,
         handover: item.view.enabled ? "pending" : "ready", issues: [...(item.view.issues ?? [])], deliveries: item.automation!.deliveries,
-        completed: Number((item.automation!.original.repeat as { completed?: unknown } | undefined)?.completed ?? 0) || 0 }; });
+        completed: Number((original.repeat as { completed?: unknown } | undefined)?.completed ?? 0) || 0 }; });
       const routine = snapshot.nativePackage
         ? await routines.installPackage(partnerId, publicRoutine({ ...input, enabled: false }), creationId, () => { assertPartner(partnerId); })
         : await routines.save({ partnerId, partnerRevision: partner.revision, requestId: creationId, definition: publicRoutine({ ...input, enabled: false }) });

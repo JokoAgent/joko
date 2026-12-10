@@ -12,6 +12,8 @@ export interface ImportReceipt {
   version: 1;
   selectionHash: string;
   submissionHash: string;
+  /** Authenticated origin of a Grok import, retained across controller and service restarts. */
+  grokOwnerHash?: string;
   deferSetup: boolean;
   result: { -readonly [Key in keyof AgentImportResult]: AgentImportResult[Key] } & { checks: Array<AgentImportResult['checks'][number]>; savedEntryIds: string[] };
   /** Already-redacted names: status reads never decrypt the pending snapshot. */

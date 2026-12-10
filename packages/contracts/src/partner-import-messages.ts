@@ -1,6 +1,11 @@
-import { PartnerImportCategory, PartnerImportCheckStatus } from "./gen/joko/v1/partner_import_pb.js";
+import { PartnerImportCategory, PartnerImportCheckStatus, PartnerImportSourceKind, type PartnerImportSource } from "./gen/joko/v1/partner_import_pb.js";
 
 const en = {
+  grokImport: "Import a Grok Bot export", grokPrompt: "Export prompt to copy into Grok Bot", grokFile: "Choose an export file",
+  grokPaste: "Paste the export reply", grokRead: "Read pasted export",
+  grokPaused: "Imported routines start paused in Joko. Review the original schedules before enabling them here.",
+  grokInvalid: "Choose a Grok Bot export file or paste the complete export reply.",
+  grokSecrets: "The export contains credentials. Remove them and export again.",
   title: "Import a local agent", empty: "No supported local agents were found on this node.", name: "Partner name", back: "Back", close: "Close",
   selectAll: "Select all", search: "Search items", previous: "Previous", next: "Next", submit: "Save Partner", retry: "Retry missing items",
   refresh: "Check status", continueSetup: "Verify and continue setup", open: "Open task", running: "Saving selected items…", saved: "Saved", partial: "Some selected items need attention",
@@ -16,6 +21,10 @@ const en = {
   budget: "This source exceeds the supported import budget.", private: "This original requires private access from the Partner task.",
 };
 const zh: typeof en = {
+  grokImport: "导入 Grok Bot 导出内容", grokPrompt: "复制到 Grok Bot 的导出提示词", grokFile: "选择导出文件",
+  grokPaste: "粘贴导出回复", grokRead: "读取粘贴内容",
+  grokPaused: "导入的日程在 Joko 中默认暂停。启用前请先核对 Grok Bot 中的原日程。",
+  grokInvalid: "请选择 Grok Bot 导出文件，或粘贴完整的导出回复。", grokSecrets: "导出内容含有凭据，请移除后重新导出。",
   title: "导入本机 Agent", empty: "当前节点没有找到支持的本机 Agent。", name: "Partner 名称", back: "返回", close: "关闭",
   selectAll: "全选", search: "搜索项目", previous: "上一页", next: "下一页", submit: "保存 Partner", retry: "重试未完成项目",
   refresh: "检查状态", continueSetup: "验证并继续设置", open: "打开任务", running: "正在保存所选项目…", saved: "已保存", partial: "部分所选项目需要处理",
@@ -36,6 +45,9 @@ const tw: typeof en = { ...zh, title: "匯入本機 Agent", empty: "目前節點
   offline: "連線目前節點後可匯入。", personality: "身分", memory: "記憶", skills: "技能", connections: "連線", automations: "排程", bots: "訊息機器人", copied: "已儲存", verified: "已驗證", active: "已啟用", attention: "需要處理",
   setup: "已儲存，設定待繼續", changed: "來源或 Partner 已改變，請重新整理後繼續。", mapping: "來源模型或工具策略需要對應，可在 Partner 任務中選擇採用目前設定。", budget: "來源超出支援的匯入預算。", private: "此原件需從 Partner 任務私密存取。" };
 export function partnerImportMessages(locale: string): typeof en { return locale === "zh-TW" ? tw : locale.startsWith("zh") ? zh : en; }
+export function importSourceLabel(source: PartnerImportSource): string {
+  return source.kind === PartnerImportSourceKind.GROK_BOT ? `${source.name} · Grok Bot` : source.name;
+}
 export function importCategoryLabel(category: PartnerImportCategory, m: typeof en): string {
   return ({ [PartnerImportCategory.PERSONALITY]: m.personality, [PartnerImportCategory.MEMORY]: m.memory,
     [PartnerImportCategory.SKILLS]: m.skills, [PartnerImportCategory.CONNECTIONS]: m.connections, [PartnerImportCategory.AUTOMATIONS]: m.automations,
@@ -46,6 +58,8 @@ export function importCheckLabel(status: PartnerImportCheckStatus, m: typeof en)
     [PartnerImportCheckStatus.PAUSED]: m.paused, [PartnerImportCheckStatus.NEEDS_ATTENTION]: m.attention } as Record<number, string>)[status] ?? m.attention;
 }
 export function importReasonLabel(reason: string | undefined, m: typeof en): string {
+  if (reason === "SOURCE_EXPORT_INVALID") return m.grokInvalid;
+  if (reason === "SOURCE_EXPORT_CONTAINS_SECRETS") return m.grokSecrets;
   if (reason === "IMPORT_SETUP_DEFERRED") return m.setup;
   if (reason?.includes("NEEDS_MAPPING")) return m.mapping;
   if (reason?.includes("CHANGED") || reason === "PREVIEW_EXPIRED") return m.changed;

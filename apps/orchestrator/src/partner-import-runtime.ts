@@ -113,7 +113,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     const redact = createEnvironmentRedactor(importedContentRedactions(environment));
     const success = (value: unknown) => { assertOwner(); return { content: [{ type: "text" as const, text: JSON.stringify(value) }], isError: false }; };
     const receipt = this.#receipt(partnerId);
-    const controller = { ownerKey: `task_${context.sessionId}_${context.generation}`, assertCurrent: assertOwner };
+    const controller = { ownerKey: `task_${context.sessionId}_${context.generation}`, receiptPartnerId: partnerId, assertCurrent: assertOwner };
     if (name === "setup_status") return success({ ...receipt.result, entryNames: receipt.entryNames });
     if (name === "continue_setup") return success(await this.options.imports.retry(receipt.result.requestId, controller, true));
     if (name === "use_current_settings") {
@@ -239,7 +239,7 @@ export class PartnerImportRuntime implements BridgeToolProvider, PartnerImported
     const comparable = { ...source, name: redact(source.name), prompt: redact(source.prompt) };
     const current = JSON.stringify(parseRoutineInput({ ...routine, enabled: false }));
     if (current !== JSON.stringify(comparable) || definition && current !== JSON.stringify(parseRoutineInput({ ...definition, enabled: false }))) throw new AgentImportError("TARGET_AUTOMATION_CHANGED");
-    await this.options.imports.retry(pending.selection.requestId, { ownerKey: `routine_${routine.id}`, assertCurrent: assertOwner }, true);
+    await this.options.imports.retry(pending.selection.requestId, { ownerKey: `routine_${routine.id}`, receiptPartnerId: routine.partnerId, assertCurrent: assertOwner }, true);
     await this.options.imports.waitForRequest(pending.selection.requestId); assertOwner();
     await this.assertReady(routine.partnerId, routine.id, assertOwner);
     const updated = this.options.routines.list(routine.partnerId).find(value => value.id === routine.id);

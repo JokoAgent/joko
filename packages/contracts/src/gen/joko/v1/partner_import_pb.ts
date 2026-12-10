@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/partner_import.proto.
  */
 export const file_joko_v1_partner_import: GenFile = /*@__PURE__*/
-  fileDesc("Chxqb2tvL3YxL3BhcnRuZXJfaW1wb3J0LnByb3RvEgdqb2tvLnYxIl8KE1BhcnRuZXJJbXBvcnRTb3VyY2USCgoCaWQYASABKAkSLgoEa2luZBgCIAEoDjIgLmpva28udjEuUGFydG5lckltcG9ydFNvdXJjZUtpbmQSDAoEbmFtZRgDIAEoCSKJAgoSUGFydG5lckltcG9ydEVudHJ5EgoKAmlkGAEgASgJEg0KBWluZGV4GAIgASgNEjAKCGNhdGVnb3J5GAMgASgOMh4uam9rby52MS5QYXJ0bmVySW1wb3J0Q2F0ZWdvcnkSDAoEbmFtZRgEIAEoCRIYCgtkZXNjcmlwdGlvbhgFIAEoCUgAiAEBEhAKCHNlbGVjdGVkGAYgASgIEhQKB2VuYWJsZWQYByABKAhIAYgBARISCgpkZXBlbmRzX29uGAggAygJEhYKDmV4Y2x1c2l2ZV93aXRoGAkgAygJEg4KBmlzc3VlcxgKIAMoCUIOCgxfZGVzY3JpcHRpb25CCgoIX2VuYWJsZWQigwIKGFBhcnRuZXJJbXBvcnRQcmV2aWV3UGFnZRIKCgJpZBgBIAEoCRIsCgZzb3VyY2UYAiABKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRTb3VyY2USDAoEbmFtZRgDIAEoCRIgChNhdmF0YXJfaW1hZ2VfYmFzZTY0GAQgASgJSACIAQESLAoHZW50cmllcxgFIAMoCzIbLmpva28udjEuUGFydG5lckltcG9ydEVudHJ5Eg0KBXRvdGFsGAYgASgNEhgKC25leHRfb2Zmc2V0GAcgASgNSAGIAQFCFgoUX2F2YXRhcl9pbWFnZV9iYXNlNjRCDgoMX25leHRfb2Zmc2V0IjYKF1BhcnRuZXJJbXBvcnRFbnRyeVJhbmdlEg0KBWZpcnN0GAEgASgNEgwKBGxhc3QYAiABKA0ikQIKFlBhcnRuZXJJbXBvcnRTZWxlY3Rpb24SEgoKcHJldmlld19pZBgBIAEoCRISCgpyZXF1ZXN0X2lkGAIgASgJEgwKBG5hbWUYAyABKAkSIAoTYXZhdGFyX2ltYWdlX2Jhc2U2NBgEIAEoCUgAiAEBEhEKCWVudHJ5X2lkcxgFIAMoCRI2CgxlbnRyeV9yYW5nZXMYBiADKAsyIC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRFbnRyeVJhbmdlEhAKCHRha2VvdmVyGAcgASgIEhMKC2RlZmVyX3NldHVwGAggASgIEhUKDXRha2VvdmVyX2JvdHMYCSABKAhCFgoUX2F2YXRhcl9pbWFnZV9iYXNlNjQiNQoVUGFydG5lckltcG9ydFByb2dyZXNzEg0KBXNhdmVkGAEgASgNEg0KBXRvdGFsGAIgASgNIskBChJQYXJ0bmVySW1wb3J0Q2hlY2sSEAoIZW50cnlfaWQYASABKAkSMQoGc3RhdHVzGAIgASgOMiEuam9rby52MS5QYXJ0bmVySW1wb3J0Q2hlY2tTdGF0dXMSFAoHbWVzc2FnZRgDIAEoCUgAiAEBEjAKCHByb2dyZXNzGAQgASgLMh4uam9rby52MS5QYXJ0bmVySW1wb3J0UHJvZ3Jlc3MSEQoEbmFtZRgFIAEoCUgBiAEBQgoKCF9tZXNzYWdlQgcKBV9uYW1lIvwBChNQYXJ0bmVySW1wb3J0UmVzdWx0EhIKCnJlcXVlc3RfaWQYASABKAkSEgoKcGFydG5lcl9pZBgCIAEoCRIhChRjYW5vbmljYWxfc2Vzc2lvbl9pZBgDIAEoCUgAiAEBEiwKBnN0YXR1cxgEIAEoDjIcLmpva28udjEuUGFydG5lckltcG9ydFN0YXR1cxIrCgZjaGVja3MYBSADKAsyGy5qb2tvLnYxLlBhcnRuZXJJbXBvcnRDaGVjaxINCgVzYXZlZBgGIAEoCBIXCg9zYXZlZF9lbnRyeV9pZHMYByADKAlCFwoVX2Nhbm9uaWNhbF9zZXNzaW9uX2lkIjgKH0xpc3RQYXJ0bmVySW1wb3J0U291cmNlc1JlcXVlc3QSFQoNY29udHJvbGxlcl9pZBgBIAEoCSJRCiBMaXN0UGFydG5lckltcG9ydFNvdXJjZXNSZXNwb25zZRItCgdzb3VyY2VzGAEgAygLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0U291cmNlIkcKG1ByZXZpZXdQYXJ0bmVySW1wb3J0UmVxdWVzdBIRCglzb3VyY2VfaWQYASABKAkSFQoNY29udHJvbGxlcl9pZBgCIAEoCSJSChxQcmV2aWV3UGFydG5lckltcG9ydFJlc3BvbnNlEjIKB3ByZXZpZXcYASABKAsyIS5qb2tvLnYxLlBhcnRuZXJJbXBvcnRQcmV2aWV3UGFnZSJcCh9SZWFkUGFydG5lckltcG9ydFByZXZpZXdSZXF1ZXN0EhIKCnByZXZpZXdfaWQYASABKAkSDgoGb2Zmc2V0GAIgASgNEhUKDWNvbnRyb2xsZXJfaWQYAyABKAkiVgogUmVhZFBhcnRuZXJJbXBvcnRQcmV2aWV3UmVzcG9uc2USMgoHcHJldmlldxgBIAEoCzIhLmpva28udjEuUGFydG5lckltcG9ydFByZXZpZXdQYWdlImYKGVN0YXJ0UGFydG5lckltcG9ydFJlcXVlc3QSMgoJc2VsZWN0aW9uGAEgASgLMh8uam9rby52MS5QYXJ0bmVySW1wb3J0U2VsZWN0aW9uEhUKDWNvbnRyb2xsZXJfaWQYAiABKAkiSgoaU3RhcnRQYXJ0bmVySW1wb3J0UmVzcG9uc2USLAoGcmVzdWx0GAEgASgLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0UmVzdWx0IjMKHUdldFBhcnRuZXJJbXBvcnRTdGF0dXNSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkiTgoeR2V0UGFydG5lckltcG9ydFN0YXR1c1Jlc3BvbnNlEiwKBnJlc3VsdBgBIAEoCzIcLmpva28udjEuUGFydG5lckltcG9ydFJlc3VsdCJFChlSZXRyeVBhcnRuZXJJbXBvcnRSZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSFAoMcmVzdW1lX3NldHVwGAIgASgIIkoKGlJldHJ5UGFydG5lckltcG9ydFJlc3BvbnNlEiwKBnJlc3VsdBgBIAEoCzIcLmpva28udjEuUGFydG5lckltcG9ydFJlc3VsdCJUChRQYXJ0bmVyUGFja2FnZU1vZHVsZRIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhkKEW9wdGlvbmFsX3Rvb2xfaWRzGAMgAygJIlYKElBhcnRuZXJQYWNrYWdlVG9vbBIKCgJpZBgBIAEoCRIPCgdwdXJwb3NlGAIgASgJEiMKG3JlcXVpcmVzX3VzZXJfYXV0aG9yaXphdGlvbhgDIAEoCCI3ChhQYXJ0bmVyUGFja2FnZUNhcGFiaWxpdHkSDAoEaWNvbhgBIAEoCRINCgVsYWJlbBgCIAEoCSLZAwoTUGFydG5lclBhY2thZ2VFbnRyeRISCgpwYWNrYWdlX2lkGAEgASgJEhcKD3BhY2thZ2VfdmVyc2lvbhgCIAEoCRIUCgxwYWNrYWdlX2hhc2gYAyABKAkSDAoEbmFtZRgEIAEoCRITCgtkZXNjcmlwdGlvbhgFIAEoCRIOCgZhdmF0YXIYBiABKAkSDgoGYnViYmxlGAcgASgJEjcKDGNhcGFiaWxpdGllcxgIIAMoCzIhLmpva28udjEuUGFydG5lclBhY2thZ2VDYXBhYmlsaXR5Ei0KBnNraWxscxgJIAMoCzIdLmpva28udjEuUGFydG5lclBhY2thZ2VNb2R1bGUSMAoJa25vd2xlZGdlGAogAygLMh0uam9rby52MS5QYXJ0bmVyUGFja2FnZU1vZHVsZRIRCglyZW1lbWJlcnMYCyADKAkSKgoFdG9vbHMYDCADKAsyGy5qb2tvLnYxLlBhcnRuZXJQYWNrYWdlVG9vbBIvCghyb3V0aW5lcxgNIAMoCzIdLmpva28udjEuUGFydG5lclBhY2thZ2VNb2R1bGUSMgoMaW5zdGFsbGF0aW9uGA4gASgLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0UmVzdWx0IiwKGkxpc3RQYXJ0bmVyUGFja2FnZXNSZXF1ZXN0Eg4KBmxvY2FsZRgBIAEoCSJMChtMaXN0UGFydG5lclBhY2thZ2VzUmVzcG9uc2USLQoHZW50cmllcxgBIAMoCzIcLmpva28udjEuUGFydG5lclBhY2thZ2VFbnRyeSKHAQobSW52aXRlUGFydG5lclBhY2thZ2VSZXF1ZXN0EhIKCnBhY2thZ2VfaWQYASABKAkSFwoPcGFja2FnZV92ZXJzaW9uGAIgASgJEhQKDHBhY2thZ2VfaGFzaBgDIAEoCRIOCgZsb2NhbGUYBCABKAkSFQoNY29udHJvbGxlcl9pZBgFIAEoCSJMChxJbnZpdGVQYXJ0bmVyUGFja2FnZVJlc3BvbnNlEiwKBnJlc3VsdBgBIAEoCzIcLmpva28udjEuUGFydG5lckltcG9ydFJlc3VsdCq9AQoXUGFydG5lckltcG9ydFNvdXJjZUtpbmQSKgomUEFSVE5FUl9JTVBPUlRfU09VUkNFX0tJTkRfVU5TUEVDSUZJRUQQABIlCiFQQVJUTkVSX0lNUE9SVF9TT1VSQ0VfS0lORF9IRVJNRVMQARInCiNQQVJUTkVSX0lNUE9SVF9TT1VSQ0VfS0lORF9PUEVOQ0xBVxACEiYKIlBBUlRORVJfSU1QT1JUX1NPVVJDRV9LSU5EX1BBQ0tBR0UQAyqlAgoVUGFydG5lckltcG9ydENhdGVnb3J5EicKI1BBUlRORVJfSU1QT1JUX0NBVEVHT1JZX1VOU1BFQ0lGSUVEEAASJwojUEFSVE5FUl9JTVBPUlRfQ0FURUdPUllfUEVSU09OQUxJVFkQARIiCh5QQVJUTkVSX0lNUE9SVF9DQVRFR09SWV9NRU1PUlkQAhIiCh5QQVJUTkVSX0lNUE9SVF9DQVRFR09SWV9TS0lMTFMQAxInCiNQQVJUTkVSX0lNUE9SVF9DQVRFR09SWV9DT05ORUNUSU9OUxAEEicKI1BBUlRORVJfSU1QT1JUX0NBVEVHT1JZX0FVVE9NQVRJT05TEAUSIAocUEFSVE5FUl9JTVBPUlRfQ0FURUdPUllfQk9UUxAGKq4BChNQYXJ0bmVySW1wb3J0U3RhdHVzEiUKIVBBUlRORVJfSU1QT1JUX1NUQVRVU19VTlNQRUNJRklFRBAAEiEKHVBBUlRORVJfSU1QT1JUX1NUQVRVU19SVU5OSU5HEAESIgoeUEFSVE5FUl9JTVBPUlRfU1RBVFVTX0NPTVBMRVRFEAISKQolUEFSVE5FUl9JTVBPUlRfU1RBVFVTX05FRURTX0FUVEVOVElPThADKp4CChhQYXJ0bmVySW1wb3J0Q2hlY2tTdGF0dXMSKwonUEFSVE5FUl9JTVBPUlRfQ0hFQ0tfU1RBVFVTX1VOU1BFQ0lGSUVEEAASJgoiUEFSVE5FUl9JTVBPUlRfQ0hFQ0tfU1RBVFVTX0NPUElFRBABEigKJFBBUlRORVJfSU1QT1JUX0NIRUNLX1NUQVRVU19WRVJJRklFRBACEi8KK1BBUlRORVJfSU1QT1JUX0NIRUNLX1NUQVRVU19ORUVEU19BVFRFTlRJT04QAxIqCiZQQVJUTkVSX0lNUE9SVF9DSEVDS19TVEFUVVNfVEFLRU5fT1ZFUhAEEiYKIlBBUlRORVJfSU1QT1JUX0NIRUNLX1NUQVRVU19QQVVTRUQQBTLNBgoUUGFydG5lckltcG9ydFNlcnZpY2USYAoTTGlzdFBhcnRuZXJQYWNrYWdlcxIjLmpva28udjEuTGlzdFBhcnRuZXJQYWNrYWdlc1JlcXVlc3QaJC5qb2tvLnYxLkxpc3RQYXJ0bmVyUGFja2FnZXNSZXNwb25zZRJjChRJbnZpdGVQYXJ0bmVyUGFja2FnZRIkLmpva28udjEuSW52aXRlUGFydG5lclBhY2thZ2VSZXF1ZXN0GiUuam9rby52MS5JbnZpdGVQYXJ0bmVyUGFja2FnZVJlc3BvbnNlEm8KGExpc3RQYXJ0bmVySW1wb3J0U291cmNlcxIoLmpva28udjEuTGlzdFBhcnRuZXJJbXBvcnRTb3VyY2VzUmVxdWVzdBopLmpva28udjEuTGlzdFBhcnRuZXJJbXBvcnRTb3VyY2VzUmVzcG9uc2USYwoUUHJldmlld1BhcnRuZXJJbXBvcnQSJC5qb2tvLnYxLlByZXZpZXdQYXJ0bmVySW1wb3J0UmVxdWVzdBolLmpva28udjEuUHJldmlld1BhcnRuZXJJbXBvcnRSZXNwb25zZRJvChhSZWFkUGFydG5lckltcG9ydFByZXZpZXcSKC5qb2tvLnYxLlJlYWRQYXJ0bmVySW1wb3J0UHJldmlld1JlcXVlc3QaKS5qb2tvLnYxLlJlYWRQYXJ0bmVySW1wb3J0UHJldmlld1Jlc3BvbnNlEl0KElN0YXJ0UGFydG5lckltcG9ydBIiLmpva28udjEuU3RhcnRQYXJ0bmVySW1wb3J0UmVxdWVzdBojLmpva28udjEuU3RhcnRQYXJ0bmVySW1wb3J0UmVzcG9uc2USaQoWR2V0UGFydG5lckltcG9ydFN0YXR1cxImLmpva28udjEuR2V0UGFydG5lckltcG9ydFN0YXR1c1JlcXVlc3QaJy5qb2tvLnYxLkdldFBhcnRuZXJJbXBvcnRTdGF0dXNSZXNwb25zZRJdChJSZXRyeVBhcnRuZXJJbXBvcnQSIi5qb2tvLnYxLlJldHJ5UGFydG5lckltcG9ydFJlcXVlc3QaIy5qb2tvLnYxLlJldHJ5UGFydG5lckltcG9ydFJlc3BvbnNlYgZwcm90bzM");
+  fileDesc("Chxqb2tvL3YxL3BhcnRuZXJfaW1wb3J0LnByb3RvEgdqb2tvLnYxIl8KE1BhcnRuZXJJbXBvcnRTb3VyY2USCgoCaWQYASABKAkSLgoEa2luZBgCIAEoDjIgLmpva28udjEuUGFydG5lckltcG9ydFNvdXJjZUtpbmQSDAoEbmFtZRgDIAEoCSKJAgoSUGFydG5lckltcG9ydEVudHJ5EgoKAmlkGAEgASgJEg0KBWluZGV4GAIgASgNEjAKCGNhdGVnb3J5GAMgASgOMh4uam9rby52MS5QYXJ0bmVySW1wb3J0Q2F0ZWdvcnkSDAoEbmFtZRgEIAEoCRIYCgtkZXNjcmlwdGlvbhgFIAEoCUgAiAEBEhAKCHNlbGVjdGVkGAYgASgIEhQKB2VuYWJsZWQYByABKAhIAYgBARISCgpkZXBlbmRzX29uGAggAygJEhYKDmV4Y2x1c2l2ZV93aXRoGAkgAygJEg4KBmlzc3VlcxgKIAMoCUIOCgxfZGVzY3JpcHRpb25CCgoIX2VuYWJsZWQigwIKGFBhcnRuZXJJbXBvcnRQcmV2aWV3UGFnZRIKCgJpZBgBIAEoCRIsCgZzb3VyY2UYAiABKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRTb3VyY2USDAoEbmFtZRgDIAEoCRIgChNhdmF0YXJfaW1hZ2VfYmFzZTY0GAQgASgJSACIAQESLAoHZW50cmllcxgFIAMoCzIbLmpva28udjEuUGFydG5lckltcG9ydEVudHJ5Eg0KBXRvdGFsGAYgASgNEhgKC25leHRfb2Zmc2V0GAcgASgNSAGIAQFCFgoUX2F2YXRhcl9pbWFnZV9iYXNlNjRCDgoMX25leHRfb2Zmc2V0IjYKF1BhcnRuZXJJbXBvcnRFbnRyeVJhbmdlEg0KBWZpcnN0GAEgASgNEgwKBGxhc3QYAiABKA0ikQIKFlBhcnRuZXJJbXBvcnRTZWxlY3Rpb24SEgoKcHJldmlld19pZBgBIAEoCRISCgpyZXF1ZXN0X2lkGAIgASgJEgwKBG5hbWUYAyABKAkSIAoTYXZhdGFyX2ltYWdlX2Jhc2U2NBgEIAEoCUgAiAEBEhEKCWVudHJ5X2lkcxgFIAMoCRI2CgxlbnRyeV9yYW5nZXMYBiADKAsyIC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRFbnRyeVJhbmdlEhAKCHRha2VvdmVyGAcgASgIEhMKC2RlZmVyX3NldHVwGAggASgIEhUKDXRha2VvdmVyX2JvdHMYCSABKAhCFgoUX2F2YXRhcl9pbWFnZV9iYXNlNjQiNQoVUGFydG5lckltcG9ydFByb2dyZXNzEg0KBXNhdmVkGAEgASgNEg0KBXRvdGFsGAIgASgNIskBChJQYXJ0bmVySW1wb3J0Q2hlY2sSEAoIZW50cnlfaWQYASABKAkSMQoGc3RhdHVzGAIgASgOMiEuam9rby52MS5QYXJ0bmVySW1wb3J0Q2hlY2tTdGF0dXMSFAoHbWVzc2FnZRgDIAEoCUgAiAEBEjAKCHByb2dyZXNzGAQgASgLMh4uam9rby52MS5QYXJ0bmVySW1wb3J0UHJvZ3Jlc3MSEQoEbmFtZRgFIAEoCUgBiAEBQgoKCF9tZXNzYWdlQgcKBV9uYW1lIvwBChNQYXJ0bmVySW1wb3J0UmVzdWx0EhIKCnJlcXVlc3RfaWQYASABKAkSEgoKcGFydG5lcl9pZBgCIAEoCRIhChRjYW5vbmljYWxfc2Vzc2lvbl9pZBgDIAEoCUgAiAEBEiwKBnN0YXR1cxgEIAEoDjIcLmpva28udjEuUGFydG5lckltcG9ydFN0YXR1cxIrCgZjaGVja3MYBSADKAsyGy5qb2tvLnYxLlBhcnRuZXJJbXBvcnRDaGVjaxINCgVzYXZlZBgGIAEoCBIXCg9zYXZlZF9lbnRyeV9pZHMYByADKAlCFwoVX2Nhbm9uaWNhbF9zZXNzaW9uX2lkIpIBCh9MaXN0UGFydG5lckltcG9ydFNvdXJjZXNSZXF1ZXN0EhUKDWNvbnRyb2xsZXJfaWQYASABKAkSGAoQaW5jbHVkZV9ncm9rX2JvdBgCIAEoCBIjChZncm9rX2JvdF9leHBvcnRfbG9jYWxlGAMgASgJSACIAQFCGQoXX2dyb2tfYm90X2V4cG9ydF9sb2NhbGUikQEKIExpc3RQYXJ0bmVySW1wb3J0U291cmNlc1Jlc3BvbnNlEi0KB3NvdXJjZXMYASADKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRTb3VyY2USIwoWZ3Jva19ib3RfZXhwb3J0X3Byb21wdBgCIAEoCUgAiAEBQhkKF19ncm9rX2JvdF9leHBvcnRfcHJvbXB0IokBChxSZWdpc3Rlckdyb2tCb3RFeHBvcnRSZXF1ZXN0EhUKDWNvbnRyb2xsZXJfaWQYASABKAkSEQoJdXBsb2FkX2lkGAIgASgJEhMKC3RvdGFsX2J5dGVzGAMgASgNEg4KBm9mZnNldBgEIAEoDRINCgVjaHVuaxgFIAEoDBILCgN6aXAYBiABKAgidgodUmVnaXN0ZXJHcm9rQm90RXhwb3J0UmVzcG9uc2USEQoJdXBsb2FkX2lkGAEgASgJEhMKC25leHRfb2Zmc2V0GAIgASgNEi0KB3NvdXJjZXMYAyADKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRTb3VyY2UiRwobUHJldmlld1BhcnRuZXJJbXBvcnRSZXF1ZXN0EhEKCXNvdXJjZV9pZBgBIAEoCRIVCg1jb250cm9sbGVyX2lkGAIgASgJIlIKHFByZXZpZXdQYXJ0bmVySW1wb3J0UmVzcG9uc2USMgoHcHJldmlldxgBIAEoCzIhLmpva28udjEuUGFydG5lckltcG9ydFByZXZpZXdQYWdlIlwKH1JlYWRQYXJ0bmVySW1wb3J0UHJldmlld1JlcXVlc3QSEgoKcHJldmlld19pZBgBIAEoCRIOCgZvZmZzZXQYAiABKA0SFQoNY29udHJvbGxlcl9pZBgDIAEoCSJWCiBSZWFkUGFydG5lckltcG9ydFByZXZpZXdSZXNwb25zZRIyCgdwcmV2aWV3GAEgASgLMiEuam9rby52MS5QYXJ0bmVySW1wb3J0UHJldmlld1BhZ2UiZgoZU3RhcnRQYXJ0bmVySW1wb3J0UmVxdWVzdBIyCglzZWxlY3Rpb24YASABKAsyHy5qb2tvLnYxLlBhcnRuZXJJbXBvcnRTZWxlY3Rpb24SFQoNY29udHJvbGxlcl9pZBgCIAEoCSJKChpTdGFydFBhcnRuZXJJbXBvcnRSZXNwb25zZRIsCgZyZXN1bHQYASABKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRSZXN1bHQiMwodR2V0UGFydG5lckltcG9ydFN0YXR1c1JlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCSJOCh5HZXRQYXJ0bmVySW1wb3J0U3RhdHVzUmVzcG9uc2USLAoGcmVzdWx0GAEgASgLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0UmVzdWx0IkUKGVJldHJ5UGFydG5lckltcG9ydFJlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIUCgxyZXN1bWVfc2V0dXAYAiABKAgiSgoaUmV0cnlQYXJ0bmVySW1wb3J0UmVzcG9uc2USLAoGcmVzdWx0GAEgASgLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0UmVzdWx0IlQKFFBhcnRuZXJQYWNrYWdlTW9kdWxlEgwKBG5hbWUYASABKAkSEwoLZGVzY3JpcHRpb24YAiABKAkSGQoRb3B0aW9uYWxfdG9vbF9pZHMYAyADKAkiVgoSUGFydG5lclBhY2thZ2VUb29sEgoKAmlkGAEgASgJEg8KB3B1cnBvc2UYAiABKAkSIwobcmVxdWlyZXNfdXNlcl9hdXRob3JpemF0aW9uGAMgASgIIjcKGFBhcnRuZXJQYWNrYWdlQ2FwYWJpbGl0eRIMCgRpY29uGAEgASgJEg0KBWxhYmVsGAIgASgJItkDChNQYXJ0bmVyUGFja2FnZUVudHJ5EhIKCnBhY2thZ2VfaWQYASABKAkSFwoPcGFja2FnZV92ZXJzaW9uGAIgASgJEhQKDHBhY2thZ2VfaGFzaBgDIAEoCRIMCgRuYW1lGAQgASgJEhMKC2Rlc2NyaXB0aW9uGAUgASgJEg4KBmF2YXRhchgGIAEoCRIOCgZidWJibGUYByABKAkSNwoMY2FwYWJpbGl0aWVzGAggAygLMiEuam9rby52MS5QYXJ0bmVyUGFja2FnZUNhcGFiaWxpdHkSLQoGc2tpbGxzGAkgAygLMh0uam9rby52MS5QYXJ0bmVyUGFja2FnZU1vZHVsZRIwCglrbm93bGVkZ2UYCiADKAsyHS5qb2tvLnYxLlBhcnRuZXJQYWNrYWdlTW9kdWxlEhEKCXJlbWVtYmVycxgLIAMoCRIqCgV0b29scxgMIAMoCzIbLmpva28udjEuUGFydG5lclBhY2thZ2VUb29sEi8KCHJvdXRpbmVzGA0gAygLMh0uam9rby52MS5QYXJ0bmVyUGFja2FnZU1vZHVsZRIyCgxpbnN0YWxsYXRpb24YDiABKAsyHC5qb2tvLnYxLlBhcnRuZXJJbXBvcnRSZXN1bHQiLAoaTGlzdFBhcnRuZXJQYWNrYWdlc1JlcXVlc3QSDgoGbG9jYWxlGAEgASgJIkwKG0xpc3RQYXJ0bmVyUGFja2FnZXNSZXNwb25zZRItCgdlbnRyaWVzGAEgAygLMhwuam9rby52MS5QYXJ0bmVyUGFja2FnZUVudHJ5IocBChtJbnZpdGVQYXJ0bmVyUGFja2FnZVJlcXVlc3QSEgoKcGFja2FnZV9pZBgBIAEoCRIXCg9wYWNrYWdlX3ZlcnNpb24YAiABKAkSFAoMcGFja2FnZV9oYXNoGAMgASgJEg4KBmxvY2FsZRgEIAEoCRIVCg1jb250cm9sbGVyX2lkGAUgASgJIkwKHEludml0ZVBhcnRuZXJQYWNrYWdlUmVzcG9uc2USLAoGcmVzdWx0GAEgASgLMhwuam9rby52MS5QYXJ0bmVySW1wb3J0UmVzdWx0KuYBChdQYXJ0bmVySW1wb3J0U291cmNlS2luZBIqCiZQQVJUTkVSX0lNUE9SVF9TT1VSQ0VfS0lORF9VTlNQRUNJRklFRBAAEiUKIVBBUlRORVJfSU1QT1JUX1NPVVJDRV9LSU5EX0hFUk1FUxABEicKI1BBUlRORVJfSU1QT1JUX1NPVVJDRV9LSU5EX09QRU5DTEFXEAISJgoiUEFSVE5FUl9JTVBPUlRfU09VUkNFX0tJTkRfUEFDS0FHRRADEicKI1BBUlRORVJfSU1QT1JUX1NPVVJDRV9LSU5EX0dST0tfQk9UEAQqpQIKFVBhcnRuZXJJbXBvcnRDYXRlZ29yeRInCiNQQVJUTkVSX0lNUE9SVF9DQVRFR09SWV9VTlNQRUNJRklFRBAAEicKI1BBUlRORVJfSU1QT1JUX0NBVEVHT1JZX1BFUlNPTkFMSVRZEAESIgoeUEFSVE5FUl9JTVBPUlRfQ0FURUdPUllfTUVNT1JZEAISIgoeUEFSVE5FUl9JTVBPUlRfQ0FURUdPUllfU0tJTExTEAMSJwojUEFSVE5FUl9JTVBPUlRfQ0FURUdPUllfQ09OTkVDVElPTlMQBBInCiNQQVJUTkVSX0lNUE9SVF9DQVRFR09SWV9BVVRPTUFUSU9OUxAFEiAKHFBBUlRORVJfSU1QT1JUX0NBVEVHT1JZX0JPVFMQBiquAQoTUGFydG5lckltcG9ydFN0YXR1cxIlCiFQQVJUTkVSX0lNUE9SVF9TVEFUVVNfVU5TUEVDSUZJRUQQABIhCh1QQVJUTkVSX0lNUE9SVF9TVEFUVVNfUlVOTklORxABEiIKHlBBUlRORVJfSU1QT1JUX1NUQVRVU19DT01QTEVURRACEikKJVBBUlRORVJfSU1QT1JUX1NUQVRVU19ORUVEU19BVFRFTlRJT04QAyqeAgoYUGFydG5lckltcG9ydENoZWNrU3RhdHVzEisKJ1BBUlRORVJfSU1QT1JUX0NIRUNLX1NUQVRVU19VTlNQRUNJRklFRBAAEiYKIlBBUlRORVJfSU1QT1JUX0NIRUNLX1NUQVRVU19DT1BJRUQQARIoCiRQQVJUTkVSX0lNUE9SVF9DSEVDS19TVEFUVVNfVkVSSUZJRUQQAhIvCitQQVJUTkVSX0lNUE9SVF9DSEVDS19TVEFUVVNfTkVFRFNfQVRURU5USU9OEAMSKgomUEFSVE5FUl9JTVBPUlRfQ0hFQ0tfU1RBVFVTX1RBS0VOX09WRVIQBBImCiJQQVJUTkVSX0lNUE9SVF9DSEVDS19TVEFUVVNfUEFVU0VEEAUytQcKFFBhcnRuZXJJbXBvcnRTZXJ2aWNlEmAKE0xpc3RQYXJ0bmVyUGFja2FnZXMSIy5qb2tvLnYxLkxpc3RQYXJ0bmVyUGFja2FnZXNSZXF1ZXN0GiQuam9rby52MS5MaXN0UGFydG5lclBhY2thZ2VzUmVzcG9uc2USYwoUSW52aXRlUGFydG5lclBhY2thZ2USJC5qb2tvLnYxLkludml0ZVBhcnRuZXJQYWNrYWdlUmVxdWVzdBolLmpva28udjEuSW52aXRlUGFydG5lclBhY2thZ2VSZXNwb25zZRJvChhMaXN0UGFydG5lckltcG9ydFNvdXJjZXMSKC5qb2tvLnYxLkxpc3RQYXJ0bmVySW1wb3J0U291cmNlc1JlcXVlc3QaKS5qb2tvLnYxLkxpc3RQYXJ0bmVySW1wb3J0U291cmNlc1Jlc3BvbnNlEmYKFVJlZ2lzdGVyR3Jva0JvdEV4cG9ydBIlLmpva28udjEuUmVnaXN0ZXJHcm9rQm90RXhwb3J0UmVxdWVzdBomLmpva28udjEuUmVnaXN0ZXJHcm9rQm90RXhwb3J0UmVzcG9uc2USYwoUUHJldmlld1BhcnRuZXJJbXBvcnQSJC5qb2tvLnYxLlByZXZpZXdQYXJ0bmVySW1wb3J0UmVxdWVzdBolLmpva28udjEuUHJldmlld1BhcnRuZXJJbXBvcnRSZXNwb25zZRJvChhSZWFkUGFydG5lckltcG9ydFByZXZpZXcSKC5qb2tvLnYxLlJlYWRQYXJ0bmVySW1wb3J0UHJldmlld1JlcXVlc3QaKS5qb2tvLnYxLlJlYWRQYXJ0bmVySW1wb3J0UHJldmlld1Jlc3BvbnNlEl0KElN0YXJ0UGFydG5lckltcG9ydBIiLmpva28udjEuU3RhcnRQYXJ0bmVySW1wb3J0UmVxdWVzdBojLmpva28udjEuU3RhcnRQYXJ0bmVySW1wb3J0UmVzcG9uc2USaQoWR2V0UGFydG5lckltcG9ydFN0YXR1cxImLmpva28udjEuR2V0UGFydG5lckltcG9ydFN0YXR1c1JlcXVlc3QaJy5qb2tvLnYxLkdldFBhcnRuZXJJbXBvcnRTdGF0dXNSZXNwb25zZRJdChJSZXRyeVBhcnRuZXJJbXBvcnQSIi5qb2tvLnYxLlJldHJ5UGFydG5lckltcG9ydFJlcXVlc3QaIy5qb2tvLnYxLlJldHJ5UGFydG5lckltcG9ydFJlc3BvbnNlYgZwcm90bzM");
 
 /**
  * @generated from message joko.v1.PartnerImportSource
@@ -341,6 +341,16 @@ export type ListPartnerImportSourcesRequest = Message<"joko.v1.ListPartnerImport
    * @generated from field: string controller_id = 1;
    */
   controllerId: string;
+
+  /**
+   * @generated from field: bool include_grok_bot = 2;
+   */
+  includeGrokBot: boolean;
+
+  /**
+   * @generated from field: optional string grok_bot_export_locale = 3;
+   */
+  grokBotExportLocale?: string | undefined;
 };
 
 /**
@@ -358,6 +368,11 @@ export type ListPartnerImportSourcesResponse = Message<"joko.v1.ListPartnerImpor
    * @generated from field: repeated joko.v1.PartnerImportSource sources = 1;
    */
   sources: PartnerImportSource[];
+
+  /**
+   * @generated from field: optional string grok_bot_export_prompt = 2;
+   */
+  grokBotExportPrompt?: string | undefined;
 };
 
 /**
@@ -366,6 +381,79 @@ export type ListPartnerImportSourcesResponse = Message<"joko.v1.ListPartnerImpor
  */
 export const ListPartnerImportSourcesResponseSchema: GenMessage<ListPartnerImportSourcesResponse> = /*@__PURE__*/
   messageDesc(file_joko_v1_partner_import, 9);
+
+/**
+ * Selected file bytes or UTF-8 paste bytes. No client-supplied host path.
+ *
+ * @generated from message joko.v1.RegisterGrokBotExportRequest
+ */
+export type RegisterGrokBotExportRequest = Message<"joko.v1.RegisterGrokBotExportRequest"> & {
+  /**
+   * @generated from field: string controller_id = 1;
+   */
+  controllerId: string;
+
+  /**
+   * @generated from field: string upload_id = 2;
+   */
+  uploadId: string;
+
+  /**
+   * @generated from field: uint32 total_bytes = 3;
+   */
+  totalBytes: number;
+
+  /**
+   * @generated from field: uint32 offset = 4;
+   */
+  offset: number;
+
+  /**
+   * @generated from field: bytes chunk = 5;
+   */
+  chunk: Uint8Array;
+
+  /**
+   * @generated from field: bool zip = 6;
+   */
+  zip: boolean;
+};
+
+/**
+ * Describes the message joko.v1.RegisterGrokBotExportRequest.
+ * Use `create(RegisterGrokBotExportRequestSchema)` to create a new message.
+ */
+export const RegisterGrokBotExportRequestSchema: GenMessage<RegisterGrokBotExportRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_partner_import, 10);
+
+/**
+ * @generated from message joko.v1.RegisterGrokBotExportResponse
+ */
+export type RegisterGrokBotExportResponse = Message<"joko.v1.RegisterGrokBotExportResponse"> & {
+  /**
+   * @generated from field: string upload_id = 1;
+   */
+  uploadId: string;
+
+  /**
+   * @generated from field: uint32 next_offset = 2;
+   */
+  nextOffset: number;
+
+  /**
+   * Populated only after the entire export has been validated.
+   *
+   * @generated from field: repeated joko.v1.PartnerImportSource sources = 3;
+   */
+  sources: PartnerImportSource[];
+};
+
+/**
+ * Describes the message joko.v1.RegisterGrokBotExportResponse.
+ * Use `create(RegisterGrokBotExportResponseSchema)` to create a new message.
+ */
+export const RegisterGrokBotExportResponseSchema: GenMessage<RegisterGrokBotExportResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_partner_import, 11);
 
 /**
  * @generated from message joko.v1.PreviewPartnerImportRequest
@@ -387,7 +475,7 @@ export type PreviewPartnerImportRequest = Message<"joko.v1.PreviewPartnerImportR
  * Use `create(PreviewPartnerImportRequestSchema)` to create a new message.
  */
 export const PreviewPartnerImportRequestSchema: GenMessage<PreviewPartnerImportRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 10);
+  messageDesc(file_joko_v1_partner_import, 12);
 
 /**
  * @generated from message joko.v1.PreviewPartnerImportResponse
@@ -404,7 +492,7 @@ export type PreviewPartnerImportResponse = Message<"joko.v1.PreviewPartnerImport
  * Use `create(PreviewPartnerImportResponseSchema)` to create a new message.
  */
 export const PreviewPartnerImportResponseSchema: GenMessage<PreviewPartnerImportResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 11);
+  messageDesc(file_joko_v1_partner_import, 13);
 
 /**
  * @generated from message joko.v1.ReadPartnerImportPreviewRequest
@@ -431,7 +519,7 @@ export type ReadPartnerImportPreviewRequest = Message<"joko.v1.ReadPartnerImport
  * Use `create(ReadPartnerImportPreviewRequestSchema)` to create a new message.
  */
 export const ReadPartnerImportPreviewRequestSchema: GenMessage<ReadPartnerImportPreviewRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 12);
+  messageDesc(file_joko_v1_partner_import, 14);
 
 /**
  * @generated from message joko.v1.ReadPartnerImportPreviewResponse
@@ -448,7 +536,7 @@ export type ReadPartnerImportPreviewResponse = Message<"joko.v1.ReadPartnerImpor
  * Use `create(ReadPartnerImportPreviewResponseSchema)` to create a new message.
  */
 export const ReadPartnerImportPreviewResponseSchema: GenMessage<ReadPartnerImportPreviewResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 13);
+  messageDesc(file_joko_v1_partner_import, 15);
 
 /**
  * @generated from message joko.v1.StartPartnerImportRequest
@@ -470,7 +558,7 @@ export type StartPartnerImportRequest = Message<"joko.v1.StartPartnerImportReque
  * Use `create(StartPartnerImportRequestSchema)` to create a new message.
  */
 export const StartPartnerImportRequestSchema: GenMessage<StartPartnerImportRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 14);
+  messageDesc(file_joko_v1_partner_import, 16);
 
 /**
  * @generated from message joko.v1.StartPartnerImportResponse
@@ -487,7 +575,7 @@ export type StartPartnerImportResponse = Message<"joko.v1.StartPartnerImportResp
  * Use `create(StartPartnerImportResponseSchema)` to create a new message.
  */
 export const StartPartnerImportResponseSchema: GenMessage<StartPartnerImportResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 15);
+  messageDesc(file_joko_v1_partner_import, 17);
 
 /**
  * @generated from message joko.v1.GetPartnerImportStatusRequest
@@ -504,7 +592,7 @@ export type GetPartnerImportStatusRequest = Message<"joko.v1.GetPartnerImportSta
  * Use `create(GetPartnerImportStatusRequestSchema)` to create a new message.
  */
 export const GetPartnerImportStatusRequestSchema: GenMessage<GetPartnerImportStatusRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 16);
+  messageDesc(file_joko_v1_partner_import, 18);
 
 /**
  * @generated from message joko.v1.GetPartnerImportStatusResponse
@@ -521,7 +609,7 @@ export type GetPartnerImportStatusResponse = Message<"joko.v1.GetPartnerImportSt
  * Use `create(GetPartnerImportStatusResponseSchema)` to create a new message.
  */
 export const GetPartnerImportStatusResponseSchema: GenMessage<GetPartnerImportStatusResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 17);
+  messageDesc(file_joko_v1_partner_import, 19);
 
 /**
  * @generated from message joko.v1.RetryPartnerImportRequest
@@ -543,7 +631,7 @@ export type RetryPartnerImportRequest = Message<"joko.v1.RetryPartnerImportReque
  * Use `create(RetryPartnerImportRequestSchema)` to create a new message.
  */
 export const RetryPartnerImportRequestSchema: GenMessage<RetryPartnerImportRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 18);
+  messageDesc(file_joko_v1_partner_import, 20);
 
 /**
  * @generated from message joko.v1.RetryPartnerImportResponse
@@ -560,7 +648,7 @@ export type RetryPartnerImportResponse = Message<"joko.v1.RetryPartnerImportResp
  * Use `create(RetryPartnerImportResponseSchema)` to create a new message.
  */
 export const RetryPartnerImportResponseSchema: GenMessage<RetryPartnerImportResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 19);
+  messageDesc(file_joko_v1_partner_import, 21);
 
 /**
  * @generated from message joko.v1.PartnerPackageModule
@@ -589,7 +677,7 @@ export type PartnerPackageModule = Message<"joko.v1.PartnerPackageModule"> & {
  * Use `create(PartnerPackageModuleSchema)` to create a new message.
  */
 export const PartnerPackageModuleSchema: GenMessage<PartnerPackageModule> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 20);
+  messageDesc(file_joko_v1_partner_import, 22);
 
 /**
  * @generated from message joko.v1.PartnerPackageTool
@@ -616,7 +704,7 @@ export type PartnerPackageTool = Message<"joko.v1.PartnerPackageTool"> & {
  * Use `create(PartnerPackageToolSchema)` to create a new message.
  */
 export const PartnerPackageToolSchema: GenMessage<PartnerPackageTool> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 21);
+  messageDesc(file_joko_v1_partner_import, 23);
 
 /**
  * @generated from message joko.v1.PartnerPackageCapability
@@ -638,7 +726,7 @@ export type PartnerPackageCapability = Message<"joko.v1.PartnerPackageCapability
  * Use `create(PartnerPackageCapabilitySchema)` to create a new message.
  */
 export const PartnerPackageCapabilitySchema: GenMessage<PartnerPackageCapability> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 22);
+  messageDesc(file_joko_v1_partner_import, 24);
 
 /**
  * @generated from message joko.v1.PartnerPackageEntry
@@ -720,7 +808,7 @@ export type PartnerPackageEntry = Message<"joko.v1.PartnerPackageEntry"> & {
  * Use `create(PartnerPackageEntrySchema)` to create a new message.
  */
 export const PartnerPackageEntrySchema: GenMessage<PartnerPackageEntry> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 23);
+  messageDesc(file_joko_v1_partner_import, 25);
 
 /**
  * @generated from message joko.v1.ListPartnerPackagesRequest
@@ -737,7 +825,7 @@ export type ListPartnerPackagesRequest = Message<"joko.v1.ListPartnerPackagesReq
  * Use `create(ListPartnerPackagesRequestSchema)` to create a new message.
  */
 export const ListPartnerPackagesRequestSchema: GenMessage<ListPartnerPackagesRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 24);
+  messageDesc(file_joko_v1_partner_import, 26);
 
 /**
  * @generated from message joko.v1.ListPartnerPackagesResponse
@@ -754,7 +842,7 @@ export type ListPartnerPackagesResponse = Message<"joko.v1.ListPartnerPackagesRe
  * Use `create(ListPartnerPackagesResponseSchema)` to create a new message.
  */
 export const ListPartnerPackagesResponseSchema: GenMessage<ListPartnerPackagesResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 25);
+  messageDesc(file_joko_v1_partner_import, 27);
 
 /**
  * @generated from message joko.v1.InvitePartnerPackageRequest
@@ -791,7 +879,7 @@ export type InvitePartnerPackageRequest = Message<"joko.v1.InvitePartnerPackageR
  * Use `create(InvitePartnerPackageRequestSchema)` to create a new message.
  */
 export const InvitePartnerPackageRequestSchema: GenMessage<InvitePartnerPackageRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 26);
+  messageDesc(file_joko_v1_partner_import, 28);
 
 /**
  * @generated from message joko.v1.InvitePartnerPackageResponse
@@ -808,7 +896,7 @@ export type InvitePartnerPackageResponse = Message<"joko.v1.InvitePartnerPackage
  * Use `create(InvitePartnerPackageResponseSchema)` to create a new message.
  */
 export const InvitePartnerPackageResponseSchema: GenMessage<InvitePartnerPackageResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_partner_import, 27);
+  messageDesc(file_joko_v1_partner_import, 29);
 
 /**
  * @generated from enum joko.v1.PartnerImportSourceKind
@@ -833,6 +921,11 @@ export enum PartnerImportSourceKind {
    * @generated from enum value: PARTNER_IMPORT_SOURCE_KIND_PACKAGE = 3;
    */
   PACKAGE = 3,
+
+  /**
+   * @generated from enum value: PARTNER_IMPORT_SOURCE_KIND_GROK_BOT = 4;
+   */
+  GROK_BOT = 4,
 }
 
 /**
@@ -986,6 +1079,14 @@ export const PartnerImportService: GenService<{
     methodKind: "unary";
     input: typeof ListPartnerImportSourcesRequestSchema;
     output: typeof ListPartnerImportSourcesResponseSchema;
+  },
+  /**
+   * @generated from rpc joko.v1.PartnerImportService.RegisterGrokBotExport
+   */
+  registerGrokBotExport: {
+    methodKind: "unary";
+    input: typeof RegisterGrokBotExportRequestSchema;
+    output: typeof RegisterGrokBotExportResponseSchema;
   },
   /**
    * @generated from rpc joko.v1.PartnerImportService.PreviewPartnerImport

@@ -1773,9 +1773,7 @@ export async function inspectGrokBotSource(
     ? (envOrOptions as InspectGrokBotOptions)
     : { env: envOrOptions as NodeJS.ProcessEnv, budget: maybeBudget };
   const assertOwner = opts.assertOwner ?? (() => {});
-  const env = opts.env ?? process.env;
   const budget = opts.budget ?? maybeBudget ?? createImportBudget(undefined, assertOwner);
-  const parseRoutine = opts.parseRoutineInput ?? defaultParseRoutineInput;
 
   assertOwner();
   const ref = source.grokBot;
@@ -1787,8 +1785,17 @@ export async function inspectGrokBotSource(
       : [];
   const indexed = parsed[ref.botIndex];
   const bot = indexed?.key === ref.botKey ? indexed : parsed.find(candidate => candidate.key === ref.botKey);
-  if (!bot) throw new AgentImportError('SOURCE_CHANGED');
+  if (!bot || bot.name !== source.name) throw new AgentImportError('SOURCE_CHANGED');
+  return snapshotGrokBot(source, bot, opts);
+}
 
+export async function snapshotGrokBot(
+  source: ImportSource, bot: NormalizedGrokBot, options: InspectGrokBotOptions,
+): Promise<ImportSnapshot> {
+  const assertOwner = options.assertOwner ?? (() => {});
+  assertOwner();
+  const env = options.env ?? process.env;
+  const parseRoutine = options.parseRoutineInput ?? defaultParseRoutineInput;
   const items: ImportItem[] = [];
   const reviewMemories: GrokBotReviewMemory[] = [];
   const reviewRoutines: GrokBotReviewRoutine[] = [];
@@ -1954,7 +1961,8 @@ export async function inspectGrokBotSource(
     workspaceFiles: bot.workspaceFiles,
   };
 
-  const storedSource: ImportSource = ref.origin === 'text'
+  const ref = source.grokBot;
+  const storedSource: ImportSource = ref?.origin === 'text'
     ? { ...source, grokBot: { origin: 'text', botIndex: ref.botIndex, botKey: ref.botKey } }
     : source;
 

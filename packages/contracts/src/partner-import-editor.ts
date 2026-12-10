@@ -1,5 +1,5 @@
-import { PartnerImportStatus, PartnerImportCategory, PartnerImportCheckStatus, type PartnerImportResult, type PartnerImportSource } from "./gen/joko/v1/partner_import_pb.js";
-import { defaultImportSelection, importSelectionInput, toggleImportEntries, type PartnerImportApi, type PartnerImportPreview } from "./partner-import.js";
+import { PartnerImportStatus, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportSourceKind, type PartnerImportResult, type PartnerImportSource } from "./gen/joko/v1/partner_import_pb.js";
+import { defaultImportSelection, grokBotExportByteLimit, importSelectionInput, toggleImportEntries, type PartnerImportApi, type PartnerImportPreview } from "./partner-import.js";
 
 export interface ImportReceiptStorage {
   getItem(key: string): string | null | Promise<string | null>;
@@ -48,7 +48,7 @@ export class PartnerImportEditor {
   #state: PartnerImportEditorState = { selected: new Set(), name: "", takeover: true, takeoverBots: false, busy: false, hydrated: false, absent: false, query: "", page: 0, detailPage: 0 };
   #listeners = new Set<() => void>(); #request?: AbortController; #disposed = false;
   #intent?: ReturnType<typeof importSelectionInput>;
-  constructor(readonly api: PartnerImportApi, private readonly receipts: PartnerImportReceipts) {}
+  constructor(readonly api: PartnerImportApi, private readonly receipts: PartnerImportReceipts, private readonly exportLocale?: string) {}
   get state(): PartnerImportEditorState { return this.#state; }
   get active(): boolean { return !this.#disposed; }
   get locked(): boolean { return this.#disposed || this.state.busy || !!this.state.pendingId || !this.state.hydrated; }
@@ -80,18 +80,56 @@ export class PartnerImportEditor {
     await this.#perform(async signal => {
       const pendingId = await this.receipts.read(); this.#current(signal); this.#set({ pendingId, hydrated: true });
       if (pendingId) await this.#observe(pendingId, signal);
-      else { const sources = await this.api.sources(signal); this.#current(signal); this.#set({ sources }); }
+      else { const sources = await this.api.sources(signal, this.exportLocale); this.#current(signal); this.#set({ sources }); }
     });
   }
   async choose(sourceId: string): Promise<void> {
     if (this.locked) return;
-    await this.#perform(async signal => {
-      const preview = await this.api.preview(sourceId, signal); this.#current(signal);
-      this.#set({ preview, name: preview.name, avatarImageBase64: preview.avatarImageBase64,
-        selected: defaultImportSelection(preview.entries), takeoverBots: false, category: undefined, query: "", page: 0, result: undefined });
-    });
+    await this.#perform(signal => this.#choose(sourceId, signal));
   }
-  edit(patch: Partial<Pick<PartnerImportEditorState, "name" | "avatarImageBase64" | "takeover" | "takeoverBots">>): void { if (!this.locked) this.#set(patch); }
+  async #choose(sourceId: string, signal: AbortSignal): Promise<void> {
+    const expected = this.state.sources?.find(source => source.id === sourceId);
+    if (!expected) throw new Error("PREVIEW_EXPIRED");
+    const preview = await this.api.preview(sourceId, signal); this.#current(signal);
+    if (preview.source?.id !== expected.id || preview.source.kind !== expected.kind) throw new Error("SOURCE_CHANGED");
+    this.#set({ preview, name: preview.name, avatarImageBase64: preview.avatarImageBase64,
+      selected: defaultImportSelection(preview.entries), takeover: expected.kind !== PartnerImportSourceKind.GROK_BOT,
+      takeoverBots: false, category: undefined, query: "", page: 0, result: undefined });
+  }
+  showSources(): void {
+    if (!this.locked) this.#set({ preview: undefined, selected: new Set(), category: undefined, error: undefined });
+  }
+  async registerGrokBot(input: string | Pick<File, "name" | "size" | "arrayBuffer">): Promise<boolean> {
+    if (this.locked || this.state.preview || !this.api.registerGrokBotExport) return false;
+    let accepted = false;
+    await this.#perform(async signal => {
+      const zip = typeof input !== "string" && /\.zip$/i.test(input.name);
+      const limit = grokBotExportByteLimit(zip);
+      let bytes: Uint8Array;
+      if (typeof input === "string") {
+        if (input.length > limit) throw new Error("SOURCE_FILE_TOO_LARGE");
+        if (!input.trim()) throw new Error("SOURCE_EXPORT_INVALID");
+        bytes = new TextEncoder().encode(input);
+      } else {
+        if (!/\.(?:json|zip|md|txt)$/i.test(input.name) || !Number.isSafeInteger(input.size) || input.size <= 0) throw new Error("SOURCE_EXPORT_INVALID");
+        if (input.size > limit) throw new Error("SOURCE_FILE_TOO_LARGE");
+        bytes = new Uint8Array(await input.arrayBuffer());
+        this.#current(signal);
+        if (bytes.byteLength !== input.size) throw new Error("SOURCE_CHANGED");
+      }
+      if (bytes.byteLength > limit) throw new Error("SOURCE_FILE_TOO_LARGE");
+      const sources = await this.api.registerGrokBotExport!(bytes, zip, signal); this.#current(signal);
+      const ids = new Set(sources.map(source => source.id));
+      this.#set({ sources: [...sources, ...(this.state.sources ?? []).filter(source => !ids.has(source.id))] });
+      accepted = true;
+      if (sources.length === 1) await this.#choose(sources[0]!.id, signal);
+    });
+    return accepted;
+  }
+  edit(patch: Partial<Pick<PartnerImportEditorState, "name" | "avatarImageBase64" | "takeover" | "takeoverBots">>): void {
+    if (!this.locked) this.#set(this.state.preview?.source?.kind === PartnerImportSourceKind.GROK_BOT
+      ? { ...patch, takeover: false, takeoverBots: false } : patch);
+  }
   select(ids: readonly string[], enabled: boolean): void {
     if (this.locked || !this.state.preview) return;
     const selected = toggleImportEntries(this.state.preview.entries, this.state.selected, ids, enabled);
@@ -166,7 +204,7 @@ export class PartnerImportEditor {
     await this.receipts.release(requestId); this.#current(signal); this.#intent = undefined;
     this.#set({ pendingId: undefined, result: undefined, absent: false, error: "IMPORT_NAME_EXISTS" });
     if (!this.state.preview && !this.state.sources) {
-      const sources = await this.api.sources(signal); this.#current(signal); this.#set({ sources });
+      const sources = await this.api.sources(signal, this.exportLocale); this.#current(signal); this.#set({ sources });
     }
   }
   /** Only an authoritative absent receipt or a saved canonical task allows a new intent. */
@@ -176,7 +214,7 @@ export class PartnerImportEditor {
     await this.#perform(async signal => {
       await this.receipts.release(this.state.pendingId!); this.#current(signal); this.#intent = undefined;
       this.#set({ pendingId: undefined, result: undefined, preview: undefined, selected: new Set(), absent: false });
-      const sources = await this.api.sources(signal); this.#current(signal); this.#set({ sources });
+      const sources = await this.api.sources(signal, this.exportLocale); this.#current(signal); this.#set({ sources });
     });
   }
 }

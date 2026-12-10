@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperationalStore, PartnerStore, PartnerRoutineStore, TaskShareStore, partnerHomeDirectoryName } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { createPartnerImportApi, PartnerImportService, PartnerImportCategory, PartnerImportCheckStatus, PartnerImportEditor, PartnerImportReceipts,
-  PartnerImportStatus, StartPartnerImportRequestSchema, GetPartnerImportStatusRequestSchema,
+  PartnerImportStatus, PartnerImportSourceKind, GROK_BOT_EXPORT_CHUNK_BYTES, grokBotExportByteLimit, StartPartnerImportRequestSchema, GetPartnerImportStatusRequestSchema,
   DeletePartnerMemoryRequestSchema, DeletePartnerSkillRequestSchema, UpdatePartnerMemoryRequestSchema, UpdatePartnerSkillRequestSchema,
   PermissionRisk, PolicyEffect, PolicySettingsSchema, PolicySubjectKind } from "@joko/contracts";
 import { readImportTree, createImportBudget, prepareImportedAutomation } from "@joko/agent-import";
@@ -137,6 +137,95 @@ function observedImportEffect<Args extends unknown[], Result>(phase: string, act
   };
 }
 describe("native import service and owning effects", () => {
+  it("negotiates Downloads discovery and imports a selected bot with a connection-owned durable receipt", async () => {
+    const f = await fixture();
+    const signal = new AbortController().signal;
+    const raw = createClient(PartnerImportService, createRouterTransport(router => { router.service(PartnerImportService, f.service); }));
+    await mkdir(join(f.root, "Downloads"));
+    await writeFile(join(f.root, "Downloads", "grok-bot-export-local.json"), JSON.stringify({ name: "Local guide", instructions: "From Downloads" }));
+    const legacy = await raw.listPartnerImportSources({ controllerId: "legacy" });
+    expect(legacy.sources.some(source => source.name === "Local guide")).toBe(false);
+    const sources = await f.api.sources(signal, "zh-CN");
+    const discovered = sources.find(source => source.name === "Local guide")!;
+    expect(discovered.kind).toBe(PartnerImportSourceKind.GROK_BOT);
+    expect(f.api.grokBotExportPrompt).toContain("我正在迁移到 Joko");
+    expect((await f.api.preview(discovered.id, signal)).source).toEqual(discovered);
+
+    const reply = "```json\n" + JSON.stringify({ bots: [
+      { name: "First bot", instructions: "First identity" },
+      { name: "Second bot", instructions: "Second identity", memories: ["Unselected memory"],
+        routines: [{ name: "Weekly report", instruction: "Prepare the report", trigger: "schedule", schedule_cron: "0 9 * * 1",
+          timezone: "UTC", active: true, script: "unused-native-script" }] },
+    ] }) + "\n```";
+    const bytes = Buffer.from(" ".repeat(GROK_BOT_EXPORT_CHUNK_BYTES) + reply);
+    const registered = await f.api.registerGrokBotExport!(bytes, false, signal);
+    expect(registered.map(source => source.name)).toEqual(["First bot", "Second bot"]);
+    expect(registered.every(source => source.kind === PartnerImportSourceKind.GROK_BOT)).toBe(true);
+    expect(JSON.stringify(registered)).not.toContain("Second identity");
+    expect(await f.api.sources(signal)).toEqual(expect.arrayContaining([discovered, ...registered]));
+    const source = registered[1]!;
+    await expect(raw.previewPartnerImport({ controllerId: "other-sheet", sourceId: source.id })).rejects.toThrow("PREVIEW_EXPIRED");
+    f.authenticate("device-b");
+    await expect(f.api.preview(source.id, signal)).rejects.toThrow("PREVIEW_EXPIRED");
+    f.authenticate("device-a");
+    const preview = await f.api.preview(source.id, signal);
+    expect(preview.source).toEqual(source);
+    const routine = preview.entries.find(entry => entry.category === PartnerImportCategory.AUTOMATIONS)!;
+    expect(routine).toMatchObject({ enabled: false, selected: false });
+    const identity = preview.entries.find(entry => entry.category === PartnerImportCategory.PERSONALITY)!;
+    const selection = { previewId: preview.id, requestId: "grok_import_receipt_0001", name: source.name,
+      entryIds: [identity.id, routine.id], takeover: false, deferSetup: true };
+    await expect(f.api.start({ ...selection, takeover: true }, signal)).rejects.toThrow("INVALID_SELECTION");
+    expect(f.storage.readReceipt(selection.requestId)).toBeUndefined();
+    await f.api.start(selection, signal);
+    const result = await f.imports.waitForRequest(selection.requestId);
+    expect(result).toMatchObject({ status: "complete", saved: true, canonicalSessionId: expect.any(String) });
+    expect(new Set(result.savedEntryIds)).toEqual(new Set(selection.entryIds));
+    expect(f.partners.getPartner(result.partnerId).identitySource).toBe("Second identity");
+    expect(f.routines.list(result.partnerId)).toMatchObject([{ name: "Weekly report", enabled: false }]);
+    const environment = await f.storage.environment.read(result.partnerId, () => {});
+    expect(Object.values(environment!.automations)).toMatchObject([{ kind: "grok-bot", original: {}, handover: "ready" }]);
+    expect(Object.values(environment!.documents)).not.toContain("Unselected memory");
+    const reopened = await f.reopenImports();
+    f.authenticate("device-b");
+    await expect(reopened.api.status(selection.requestId, signal)).rejects.toThrow("IMPORT_RECEIPT_MISSING");
+    await expect(reopened.api.retry(selection.requestId, true, signal)).rejects.toThrow("IMPORT_RECEIPT_MISSING");
+    await expect(reopened.api.start(selection, signal)).rejects.toThrow("IMPORT_RECEIPT_MISSING");
+    f.authenticate("device-a");
+    expect(await reopened.api.status(selection.requestId, signal)).toMatchObject({ requestId: selection.requestId, partnerId: result.partnerId });
+    expect(await reopened.api.start(selection, signal)).toMatchObject({ canonicalSessionId: result.canonicalSessionId });
+    expect(f.profiles.listPartners()).toHaveLength(1);
+  }, 60_000);
+
+  it("checks byte limits, chunk identity and controller ownership before exposing a file selection", async () => {
+    const f = await fixture();
+    const rpc = createClient(PartnerImportService, createRouterTransport(router => { router.service(PartnerImportService, f.service); }));
+    const totalBytes = GROK_BOT_EXPORT_CHUNK_BYTES + 2;
+    const first = { controllerId: "sheet", uploadId: "grok_upload_chunks_0001", totalBytes, chunk: new Uint8Array(GROK_BOT_EXPORT_CHUNK_BYTES) };
+    await expect(rpc.registerGrokBotExport({ ...first, uploadId: "short" })).rejects.toThrow("INVALID_SELECTION");
+    await expect(rpc.registerGrokBotExport({ ...first, totalBytes: grokBotExportByteLimit(false) + 1 })).rejects.toThrow("SOURCE_FILE_TOO_LARGE");
+    await expect(rpc.registerGrokBotExport({ ...first, zip: true, totalBytes: grokBotExportByteLimit(true) + 1 })).rejects.toThrow("SOURCE_FILE_TOO_LARGE");
+    first.chunk.fill(32);
+    first.chunk.set(Buffer.from('{"name":"Chunked","instructions":"Use this export"'));
+    expect(await rpc.registerGrokBotExport(first)).toMatchObject({ sources: [], nextOffset: GROK_BOT_EXPORT_CHUNK_BYTES });
+    const last = { ...first, offset: GROK_BOT_EXPORT_CHUNK_BYTES, chunk: Buffer.from("}\n") };
+    await expect(rpc.registerGrokBotExport({ ...last, zip: true })).rejects.toThrow("SOURCE_CHANGED");
+    await expect(rpc.registerGrokBotExport({ ...last, controllerId: "other" })).rejects.toThrow("PREVIEW_EXPIRED");
+    f.authenticate("");
+    await expect(rpc.registerGrokBotExport(last)).rejects.toMatchObject({ code: Code.Unauthenticated });
+    f.authenticate("device-b");
+    await expect(rpc.registerGrokBotExport(last)).rejects.toThrow("PREVIEW_EXPIRED");
+    f.authenticate("device-a");
+    expect(await rpc.registerGrokBotExport(last)).toMatchObject({ nextOffset: totalBytes, sources: [{ name: "Chunked", kind: PartnerImportSourceKind.GROK_BOT }] });
+    const signal = new AbortController().signal;
+    await expect(f.api.registerGrokBotExport!(Buffer.from('{"name":"Bad","instructions":"test","api_key":"private-value"}'), false, signal)).rejects.toThrow("SOURCE_EXPORT_CONTAINS_SECRETS");
+    // Stored ZIP containing grok-bot-export.json with one bot and its instructions.
+    const archive = Buffer.from("UEsDBBQAAAAAAAAAAAB8em47TQAAAE0AAAAUAAAAZ3Jvay1ib3QtZXhwb3J0Lmpzb257Im5hbWUiOiJBcmNoaXZlIGd1aWRlIiwiaW5zdHJ1Y3Rpb25zIjoiSW1wb3J0ZWQgZnJvbSB0aGUgc2VsZWN0ZWQgYXJjaGl2ZS4ifVBLAQIUABQAAAAAAAAAAAB8em47TQAAAE0AAAAUAAAAAAAAAAAAAAAAAAAAAABncm9rLWJvdC1leHBvcnQuanNvblBLBQYAAAAAAQABAEIAAAB/AAAAAAA=", "base64");
+    const [source] = await f.api.registerGrokBotExport!(archive, true, signal);
+    expect(source).toMatchObject({ name: "Archive guide", kind: PartnerImportSourceKind.GROK_BOT });
+    expect((await f.api.preview(source!.id, signal)).entries).toMatchObject([{ description: "Imported from the selected archive." }]);
+    expect(f.storage.listReceipts()).toEqual([]);
+  }, 30_000);
   it("keeps imported tools on the local home and reserves setup changes for the canonical task", async () => {
     const f = await fixture(), signal = new AbortController().signal;
     const preview = await f.api.preview((await f.api.sources(signal))[0]!.id, signal);
