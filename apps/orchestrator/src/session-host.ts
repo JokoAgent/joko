@@ -3075,6 +3075,7 @@ export class SessionHost {
       signal.throwIfAborted();
       const current = this.#store.getSession(offered.sessionId);
       if (BigInt(current.descriptor.binding.generation) !== offered.sessionGeneration || !this.#taskModelGroupSwitchAllowed(current)
+        || !this.#providerGroups?.taskModels.binding(offered.sessionId, resolved.settlementRevision)
         || this.#store.findLatestRunForSessionGeneration(offered.sessionId, current.descriptor.binding.generation)?.descriptor.id !== offered.failedRunId
         || this.nextQueueItemForDispatch(offered.sessionId) !== undefined) {
         throw new StoreError("The model group recovery no longer belongs to this ordinary local task.");
@@ -3082,6 +3083,9 @@ export class SessionHost {
       resolved.choice.assertCurrent();
     };
     assertAuthority();
+    if (this.#sessionRuntimeRecoveries.get(offered.sessionId)?.current?.sourceRunId === offered.failedRunId) {
+      this.#clearSessionRuntimeRecovery(offered.sessionId);
+    }
     await this.setSessionRuntimeControl({ sessionId: offered.sessionId, expectedGeneration: resolved.runtimeGeneration,
       patch: resolved.choice.profile, assertAuthority, allowNativeProviderHandoff: true });
     const control = this.getSessionRuntimeControl(offered.sessionId);
@@ -3177,6 +3181,7 @@ export class SessionHost {
         const patch = choice.profile;
         if (patch.backendId !== stored.descriptor.backendId || snapshot.handoffState === "closed") {
           this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch, onStaged: bind }, stored, snapshot);
+          if (this.#sessionRuntimeRecoveries.has(sessionId)) this.#clearSessionRuntimeRecovery(sessionId);
           return;
         }
         const baseline = sessionRuntimeBaseline(stored.descriptor)!;
@@ -3187,6 +3192,7 @@ export class SessionHost {
         if (await this.#requiresNativeProviderHandoff(stored, profile.providerId, assertChoice)) {
           this.#stageSessionRuntimeHandoff({ sessionId, expectedGeneration: input.expectedGeneration, patch: profile,
             onStaged: bind, nativeProvider: true }, stored, snapshot);
+          if (this.#sessionRuntimeRecoveries.has(sessionId)) this.#clearSessionRuntimeRecovery(sessionId);
           return;
         }
         const active = await this.activate(sessionId);
@@ -3234,21 +3240,27 @@ export class SessionHost {
   async #resolveTaskModelGroupSwitch(
     input: { readonly sessionId: string; readonly sessionGeneration: bigint; readonly failedRunId: string },
     signal: AbortSignal
-  ): Promise<{ readonly choice: TaskModelGroupAssignment; readonly revision: bigint; readonly runtimeGeneration: number } | undefined> {
+  ): Promise<{ readonly choice: TaskModelGroupAssignment; readonly revision: bigint; readonly runtimeGeneration: number; readonly settlementRevision: bigint } | undefined> {
     this.#assertOpen();
     const runtime = this.#providerGroups;
-    const binding = runtime?.taskModels.binding(input.sessionId);
     const stored = this.#store.findSession(input.sessionId);
     const run = this.#store.findRun(input.failedRunId)?.descriptor;
-    if (!runtime || !binding || !stored || run?.sessionId !== input.sessionId || run.state !== "failed" || run.source !== "user" || !run.error
+    if (!runtime || !stored || run?.sessionId !== input.sessionId || run.state !== "failed" || run.source !== "user" || !run.error
       || run.endedAt === undefined
       || BigInt(stored.descriptor.binding.generation) !== input.sessionGeneration || !this.#taskModelGroupSwitchAllowed(stored)
       || this.#store.findLatestRunForSessionGeneration(input.sessionId, stored.descriptor.binding.generation)?.descriptor.id !== run.id) return undefined;
     const queue = this.#store.findQueueItemByRunId(input.sessionId, run.id, { includeCleared: true });
     if (!queue || queue.state !== "failed" || queue.disposition !== "prompt" || !this.isOwnerRunInput(queue)
-      || queue.attemptId === undefined || this.#store.getAttempt(queue.attemptId).descriptor.endedAt === undefined
+      || queue.attemptId === undefined
       || hasTurnRouteOverrides(queue.executionOverrides) || this.nextQueueItemForDispatch(input.sessionId) !== undefined
       || this.#store.findRunByParentId(run.id) !== undefined) return undefined;
+    const attempt = this.#store.getAttempt(queue.attemptId);
+    if (attempt.descriptor.endedAt === undefined || attempt.descriptor.runId !== run.id
+      || BigInt(attempt.descriptor.generation) !== input.sessionGeneration) return undefined;
+    // An input may wait in the queue while its owner chooses a group. A group
+    // chosen after the native attempt settled cannot recover that attempt.
+    const binding = runtime.taskModels.binding(input.sessionId, attempt.revision);
+    if (!binding) return undefined;
     const signals = providerGroupFailureSignals(run.error), decision = decideProviderGroupFailure(signals, "run");
     if (decision.action !== "switch"
       || decision.cause !== "usage-limit" && decision.cause !== "overload" && decision.cause !== "unavailable") return undefined;
@@ -3276,9 +3288,10 @@ export class SessionHost {
       return this.#canSelectTaskGroupRoute(stored, effective, source.backendId, source.providerId, model.modelId);
     } });
     if (!choice || this.#store.findSession(input.sessionId)?.revision !== stored.revision
+      || !runtime.taskModels.binding(input.sessionId, attempt.revision)
       || this.getSessionRuntimeControl(input.sessionId).generation !== control.generation || !this.#taskModelGroupSwitchAllowed(stored)
       || this.#store.findLatestRunForSessionGeneration(input.sessionId, stored.descriptor.binding.generation)?.descriptor.id !== run.id) return undefined;
-    return { choice, revision: selection.expectedRevision, runtimeGeneration: control.generation };
+    return { choice, revision: selection.expectedRevision, runtimeGeneration: control.generation, settlementRevision: attempt.revision };
   }
 
   /** A complete owner selection becomes the new durable baseline and cancels temporary routing. */
@@ -8685,6 +8698,9 @@ export class SessionHost {
   }
 
   async #dispatchSessionRuntimeRecovery(sessionId: string, failedRunId: string, token: number): Promise<void> {
+    // A committed owner selection retires the retry. If selection fails, the
+    // original retry can still run after the native model mutation settles.
+    if (this.#exclusiveModelSelections.has(sessionId)) await this.#sessionRuntimeControlTails.get(sessionId);
     const state = this.#sessionRuntimeRecoveries.get(sessionId);
     if (state === undefined || state.token !== token || this.#disposed) return;
     const stored = this.#store.getSession(sessionId);

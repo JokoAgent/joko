@@ -36,7 +36,8 @@ import { mkdtemp } from "./test-paths.js";
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); });
 async function fixture(taskModels = false, openAiAccount?: (backend: string, provider: string, model: string) => LocalOpenAiAccountIdentity | undefined,
-  extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined) {
+  extraBackendId?: string, readAccountUsage: ProviderGroupRuntimeOptions["readAccountUsage"] = async () => undefined,
+  sessionRuntimeRecoveryDelayMs?: (attempt: number) => number) {
   const root = await mkdtemp(join(tmpdir(), "joko-group-host-")), store = new OperationalStore(join(root, "store.db"));
   const artifacts = new ArtifactStore({ rootDirectory: join(root, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [root] }); await artifacts.initialize();
   const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes" ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability) };
@@ -46,7 +47,8 @@ async function fixture(taskModels = false, openAiAccount?: (backend: string, pro
   const registry = new BackendInstanceRegistry(store); await registry.provision(adapters.map((adapter, index) => ({
     instanceId: adapter.id, adapterKind: taskModels ? index === 0 ? "codex" : "pi" : "fake", displayName: adapter.id, create: () => adapter
   })));
-  const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true }); await host.initialize();
+  const host = new SessionHost(store, artifacts, registry.availableAdapters(), { backendDescriptors: registry.descriptors(), backendDescriptorsAlreadyPublished: true,
+    ...(sessionRuntimeRecoveryDelayMs === undefined ? {} : { sessionRuntimeRecoveryDelayMs }) }); await host.initialize();
   const sources = { groupCatalog: () => [], installGroupSwitch: () => {}, installGroupStore: () => {}, sourceKind: () => undefined } as unknown as HostedAgentSources;
   const groups = new ProviderGroupRuntime({ store, registry, sources, nodeId: "group-node", nodeName: () => "This node", ownerGeneration: () => "owner-1",
     now: () => Date.now(), ...(openAiAccount ? { openAiAccount } : {}),
@@ -701,6 +703,56 @@ it("offers a same-computer group source for the exact settled quota error and re
   });
   expect(f.store.listRuns({ sessionId })).toHaveLength(1);
   expect(await f.host.getTaskModelGroupSwitch(request, new AbortController().signal)).toBeUndefined();
+});
+
+it.each([false, true])("retires the old failed input when the owner selects another group (change Backend %s)", async changeBackend => {
+  const f = await fixture(true, undefined, undefined, undefined, () => 60_000);
+  const group = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const sessionId = (await group.create("start-before-reselection")).value.sessionId;
+  const original = f.store.getSession(sessionId).descriptor.binding;
+  const sessionGeneration = BigInt(original.generation);
+  const config = f.groups.taskModels.save(group.config.revision, [
+    group.group, { ...group.group, groupId: "other", name: "Other" }
+  ]);
+  const firstSend = vi.spyOn(f.first, "send").mockImplementationOnce(async (_input, context) => {
+    await context.emit({ type: "error", terminal: true, error: {
+      code: "UPSTREAM_OVERLOAD", message: "The provider is at capacity.", phase: "turn",
+      retryable: true, stateMayHaveChanged: false, recovery: "Retry the original input."
+    } });
+    await context.emit({ type: "done", outcome: "failed" });
+  });
+  const secondSend = vi.spyOn(f.second, "send");
+  const failed = f.send(sessionId, "original-group-input");
+  const recoveryStates = () => f.store.listEvents({ sessionId, order: "asc", limit: 1_000 }).flatMap(event =>
+    event.payload.type === "runtime_recovery" && event.payload.sourceRunId === failed.runId ? [event.payload.state] : []);
+  await until(() => recoveryStates().includes("waiting"));
+  const request = message(contract.GetTaskModelGroupSwitchRequestSchema, { sessionId, sessionGeneration, failedRunId: failed.runId });
+  const signal = new AbortController().signal;
+  const offer = await f.host.getTaskModelGroupSwitch(request, signal);
+  expect(offer?.selected?.source).toMatchObject({ backendId: f.second.id });
+
+  await f.host.selectTaskModelGroup({
+    sessionId, sessionGeneration, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+    selection: message(contract.TaskModelGroupSelectionSchema, { groupId: "other", expectedRevision: config.revision, hasImages: changeBackend }),
+    assertOwner: () => f.store.authorizeConnection(f.connection.id, f.connection.authKeyDigest)
+  });
+  expect(recoveryStates()).toEqual(["waiting", "cancelled"]);
+  expect(await f.host.getTaskModelGroupSwitch(request, signal)).toBeUndefined();
+  const currentGeneration = BigInt(f.host.getSessionRuntimeControl(sessionId).generation);
+  await expect(f.host.applyTaskModelGroupSwitch(message(contract.TaskModelGroupSwitchSchema, {
+    ...offer!, expectedRuntimeGeneration: currentGeneration
+  }), () => f.store.authorizeConnection(f.connection.id, f.connection.authKeyDigest))).rejects.toThrow("offer expired");
+  expect(f.groups.taskModels.binding(sessionId)?.groupId).toBe("other");
+  expect(f.store.getSession(sessionId).descriptor.binding).toEqual(original);
+  expect(f.store.getQueueItem(failed.queueItemId).state).toBe("failed");
+  expect(f.store.findRunByParentId(failed.runId)).toBeUndefined();
+  expect(firstSend).toHaveBeenCalledOnce();
+  expect(secondSend).not.toHaveBeenCalled();
+
+  const next = f.send(sessionId, "new-owner-input");
+  await until(() => f.store.getQueueItem(next.queueItemId).state === "completed");
+  expect((changeBackend ? secondSend : firstSend).mock.calls.at(-1)?.[0].text).toContain("new-owner-input");
+  expect(f.store.listRuns({ sessionId })).toHaveLength(2);
 });
 
 function quotaBoundary(f: Pick<Awaited<ReturnType<typeof fixture>>, "groups" | "registry">, resetAt: number) {

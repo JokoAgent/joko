@@ -232,8 +232,10 @@ export class TaskModelGroups {
     });
   }
 
-  binding(sessionId: string): TaskModelGroupBinding | undefined {
-    return this.options.store.findSetting<TaskModelGroupBinding>("session", sessionId, BINDING_KEY)?.value;
+  binding(sessionId: string, throughRevision?: bigint): TaskModelGroupBinding | undefined {
+    const saved = this.options.store.findSetting<TaskModelGroupBinding>("session", sessionId, BINDING_KEY);
+    return saved !== undefined && (throughRevision === undefined || saved.revision <= throughRevision)
+      ? saved.value : undefined;
   }
 
   ownsRoute(sessionId: string, profile: Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId"> | undefined): boolean {
