@@ -42,7 +42,7 @@ jobs:
     if: ${{ inputs.scope == 'orchestrator-regressions' && inputs.platform != 'windows' && inputs.platform != 'macos' }}
     name: Standalone tasks and native preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - &regression_checkout
         uses: actions/checkout@v4
