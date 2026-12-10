@@ -297,6 +297,18 @@ export class FeishuApi implements FeishuApiPort {
     assertCurrent?: () => void
   ): Promise<string> {
     if (signal?.aborted) throw cancelledFeishu(false);
+    if (assertCurrent && address.conversationKind === "group") {
+      assertCurrent();
+      await this.#read(async () => {
+        const membership = await this.#client.im.v1.chatMembers.isInChat({
+          path: { chat_id: feishuPathSegment(address.providerConversationId, "chat") }
+        });
+        assertBusinessSuccess(membership, "group membership");
+        if (membership.data?.is_in_chat !== true) throw providerRejected("Feishu could not verify membership in the selected group.");
+      });
+      assertCurrent();
+      if (signal?.aborted) throw cancelledFeishu(false);
+    }
     const replyTarget = replyToMessageId ?? (address.providerThreadId === null
       ? undefined
       : await this.#read(() => this.#resolveThreadAnchor(address, signal, assertCurrent !== undefined)));
@@ -338,7 +350,7 @@ export class FeishuApi implements FeishuApiPort {
     });
     assertBusinessSuccess(response, "thread lookup");
     const anchor = response.data?.items?.find((item) => item.deleted !== true);
-    if (verifyChat && (anchor?.chat_id !== address.providerConversationId || (anchor.thread_id && anchor.thread_id !== address.providerThreadId))) {
+    if (verifyChat && (anchor?.chat_id !== address.providerConversationId || anchor.thread_id !== address.providerThreadId)) {
       throw providerRejected("Feishu could not verify the conversation for this topic.");
     }
     const messageId = anchor?.message_id;

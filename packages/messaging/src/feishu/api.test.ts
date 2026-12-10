@@ -35,7 +35,8 @@ describe("FeishuApi", () => {
     });
     const reply = vi.fn(async () => ({ code: 0, data: {} }));
     const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
-      client: { im: { v1: { message: { list, reply } } } } as unknown as Lark.Client });
+      client: { im: { v1: { chatMembers: { isInChat: async () => ({ code: 0, data: { is_in_chat: true } }) },
+        message: { list, reply } } } } as unknown as Lark.Client });
     await expect(api.sendText(topicAddress, "Scheduled result", undefined, undefined, () => {
       if (!allowed) throw new Error("Grant was revoked");
     })).rejects.toThrow("Grant was revoked");
@@ -43,6 +44,23 @@ describe("FeishuApi", () => {
     await expect(api.sendText(topicAddress, "Scheduled result", undefined, undefined, () => undefined))
       .rejects.toMatchObject({ options: { effect: "unknown", retryable: false } });
     expect(reply).toHaveBeenCalledOnce();
+  });
+
+  it("requires current group membership and an exact topic anchor before sending a scheduled result", async () => {
+    const isInChat = vi.fn().mockResolvedValueOnce({ code: 0, data: { is_in_chat: false } })
+      .mockResolvedValue({ code: 0, data: { is_in_chat: true } });
+    const list = vi.fn().mockResolvedValue({ code: 0, data: { items: [{ message_id: "om_first", chat_id: "oc_group" }] } });
+    const reply = vi.fn(), create = vi.fn();
+    const api = new FeishuApi({ appId: "cli_app", appSecret: APP_SECRET, service: "feishu",
+      client: { im: { v1: { chatMembers: { isInChat }, message: { list, reply, create } } } } as unknown as Lark.Client });
+    const send = () => api.sendText(topicAddress, "Scheduled result", undefined, undefined, () => undefined);
+    await expect(send()).rejects.toMatchObject({ options: { effect: "none" } });
+    expect(list).not.toHaveBeenCalled();
+    await expect(send()).rejects.toMatchObject({ options: { effect: "none" } });
+    expect(isInChat).toHaveBeenCalledWith({ path: { chat_id: "oc_group" } });
+    expect(list).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("keeps cancellation before dispatch separate from in-flight and confirmed delivery", async () => {
