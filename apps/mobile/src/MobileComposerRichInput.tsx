@@ -38,6 +38,8 @@ import {
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { mobileRadius } from "./mobile-surface-style";
+import { MobileComposerHoldToTalk } from "./MobileComposerHoldToTalk";
+import { emptyHoldToTalkDraft, type MobileHoldToTalkProps } from "./mobile-hold-to-talk";
 
 export interface MobileComposerRichInputHandle {
   blur(): void;
@@ -73,6 +75,7 @@ export interface MobileComposerRichInputProps {
   readonly draft: MobileComposerDraft;
   readonly editable: boolean;
   readonly height: number;
+  readonly holdToTalk?: Pick<MobileHoldToTalkProps, "enabled" | "onText">;
   readonly locale: MobileSupportedLocale;
   readonly maxHeight: number;
   readonly onBlur?: () => void;
@@ -144,6 +147,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     draft,
     editable,
     height,
+    holdToTalk,
     locale,
     maxHeight,
     onBlur,
@@ -160,10 +164,15 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     onPasteText,
     onSelectionChange,
     ownerKey,
-    placeholder,
+    placeholder: defaultPlaceholder,
     selection,
     theme
   }, forwardedRef) {
+    const [holdAvailable, setHoldAvailable] = useState(false);
+    const holdEnabled = !!holdToTalk?.enabled && editable && emptyHoldToTalkDraft(draft);
+    const placeholder = holdAvailable && holdEnabled
+      ? locale === "zh-CN" ? "输入消息，或按住说话" : "Type a message or hold to talk"
+      : defaultPlaceholder;
     const [surface, setSurface] = useState(createSurfaceIdentity);
     const activeInstanceIdRef = useRef(surface.instanceId);
     const webViewRef = useRef<MobileComposerWebViewHandle | null>(null);
@@ -538,7 +547,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       }
     }, [applyAcceptedDocument, cancelPendingImagePaste, inject, locale, maxHeight, ownerKey, runtimeConfig, startHeartbeat]);
 
-    return <View style={[
+    return <View collapsable={false} style={[
       styles.frame,
       bordered && styles.bordered,
       { backgroundColor: theme.background, borderColor: theme.border, height }
@@ -579,6 +588,9 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         textInteractionEnabled
         thirdPartyCookiesEnabled={false}
       />
+      {holdToTalk && Platform.OS === "ios" && <MobileComposerHoldToTalk key={ownerKey} ownerKey={ownerKey}
+        enabled={holdEnabled} onText={holdToTalk.onText} onAvailabilityChange={setHoldAvailable}
+        locale={locale} theme={theme} onError={onError} />}
     </View>;
   }
 );

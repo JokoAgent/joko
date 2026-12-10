@@ -1,0 +1,6 @@
+The on-device speech recognizer and recording session in JokoHoldToTalk
+include software developed by XD Inc. for Cindy. Copyright 2026 XD Inc.
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+Joko adapts the recording session for its own application and integrates it
+with its mobile composer, permissions, gesture target and recording controls.

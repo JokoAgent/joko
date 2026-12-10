@@ -1,0 +1,8 @@
+{
+  "name": "@joko/mobile-hold-to-talk",
+  "version": "0.1.0",
+  "description": "On-device dictation for an empty iOS task composer.",
+  "private": true,
+  "license": "Apache-2.0",
+  "peerDependencies": { "expo": "*" }
+}

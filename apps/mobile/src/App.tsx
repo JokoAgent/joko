@@ -330,6 +330,7 @@ import { buildMobileMessageActions, buildMobileMessageCopyText, captureMobileMes
   createMobileSideChatMessageDraft, maximumMobileQueueTextEditSplices, mobileQueueTextSplice, queueItemText, retainedQueueRanges,
   type MobileMessageActionId, type MobileMessageReferenceLease } from "./task-actions";
 import { useMobileVoiceInput, type MobileVoiceInputBinding } from "./use-mobile-voice-input";
+import { emptyHoldToTalkDraft } from "./mobile-hold-to-talk";
 import { mobileHandheld } from "./mobile-handheld";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
 import { useMobileVoicePermissionSettings } from "./use-mobile-voice-permission-settings";
@@ -3727,18 +3728,19 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   };
   const submit = (): void => {
     if (!identity || voice.busy) return;
-    if (draft.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
+    const submission = draftRef.current;
+    if (submission.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
     const decision = new MobileUploadLeaveDecision();
     uploadLeaveDecisionRef.current?.dispose(); uploadLeaveDecisionRef.current = decision;
     setError("");
-    mobileNewTaskDrafts.save(identity, draft);
-    void mobileNewTaskDrafts.flush(identity).then(() => client.create(draft.targetId, draft.name, draft.input, undefined, collaborationForm, {
+    mobileNewTaskDrafts.save(identity, submission);
+    void mobileNewTaskDrafts.flush(identity).then(() => client.create(submission.targetId, submission.name, submission.input, undefined, collaborationForm, {
       optimisticConversation: true,
       signal: decision.controller.signal, waitForLeaveDecision: () => decision.waitForLeaveDecision(),
       onUploadingChange: uploading => { if (mountedRef.current && uploadLeaveDecisionRef.current === decision) {
         uploadingSubmissionRef.current = uploading; setUploadingSubmission(uploading);
       } }
-    }, draft.worktree, ...(draft.taskModelGroup ? [draft.taskModelGroup] as const : []))).then((result) => {
+    }, submission.worktree, ...(submission.taskModelGroup ? [submission.taskModelGroup] as const : []))).then((result) => {
       if (result.sessionId && result.definitive && !mobileNewTaskDrafts.readSync(identity)?.submission && mountedRef.current
         && client.state.activeProfileId === identity.profileId && client.state.selectedId === result.sessionId) onCreated();
     }).catch((failure) => { if (mountedRef.current && !decision.controller.signal.aborted) setError(errorText(failure)); });
@@ -4008,6 +4010,18 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ref={composerInputRef} accessibilityLabel={mobileMessage(locale, "newTask.inputLabel")}
         accessibilityHint={mobileMessage(locale, "newTask.inputHint")}
         bordered draft={ownerReady ? draft.input : emptyMobileComposerDraft()} editable={referencesEditable}
+        holdToTalk={{
+          enabled: voiceSurfaceActive && referencesEditable && targetAvailable && !partnerCallActive && !composerComposing
+            && !existingShareDestination && !pendingCreate && state.status === "connected",
+          onText: (action, text) => {
+            if (!mountedRef.current || !identity || client.state.activeProfileId !== identity.profileId
+              || draftRef.current.targetId !== draft.targetId || !referencesEditableRef.current
+              || !emptyHoldToTalkDraft(draftRef.current.input)) return;
+            replaceInput(plainTextMobileComposerDraft(text), { start: text.length, end: text.length });
+            if (action === "send" && client.state.status === "connected" && !client.state.busy) submit();
+            if (action === "edit") composerInputRef.current?.focus();
+          }
+        }}
         height={composerHeight} locale={locale} maxHeight={260}
         ownerKey={`new-task\u001f${profileId ?? "none"}\u001f${draft.targetId}`}
         placeholder={mobileMessage(locale, ownerReady ? "newTask.placeholder" : "newTask.restoring")}
@@ -8351,6 +8365,21 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           : <MobileComposerRichInput key={`task-rich-${draftIdentityKey ?? "none"}`}
             ref={composerInputRef} accessibilityLabel={mobileMessage(locale, "composer.taskMessage")}
             commandPaletteOpen={runtimeCommandPaletteVisible}
+            holdToTalk={{
+              enabled: voiceSurfaceActive && composerPasteEditable && !workerReadOnly && !partnerCall?.active
+                && !composerComposing && !unknown && interactions.length === 0 && !drawerMounted && !messageActionsVisible
+                && !taskActionsVisible && !quoteSelection && state.status === "connected",
+              onText: (action, text) => {
+                const owner = draftIdentityRef.current;
+                if (!taskMountedRef.current || !owner || mobileComposerDraftIdentityKey(owner) !== draftIdentityKey
+                  || client.taskDraftProfileId() !== owner.profileId || client.state.selectedId !== owner.sessionId
+                  || workerReadOnly || queueEditRef.current || !emptyHoldToTalkDraft(composerDraftRef.current)) return;
+                saveNormalDraft(plainTextMobileComposerDraft(text), owner);
+                if (action === "send" && composerPasteEditableRef.current && client.state.status === "connected"
+                  && !client.state.busy) void submitComposer();
+                if (action === "edit") composerInputRef.current?.focus();
+              }
+            }}
             draft={composerOwnerReady ? draft : emptyMobileComposerDraft()}
             editable={composerPasteEditable || retainedComposerEditable} height={composerHeight.visibleHeight} locale={locale}
             maxHeight={composerBounds.maximumHeight} ownerKey={`task\u001f${draftIdentityKey ?? "none"}`}
