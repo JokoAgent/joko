@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
+import { dingTalkMarkdownTitle } from "./text.js";
 
 const DEFAULT_API_BASE_URL = "https://api.dingtalk.com";
 const DEFAULT_OAPI_BASE_URL = "https://oapi.dingtalk.com";
@@ -123,7 +124,7 @@ export class DingTalkApi {
     text: string,
     signal?: AbortSignal
   ): Promise<string> {
-    const markdown = { title: "Joko", text };
+    const markdown = { title: dingTalkMarkdownTitle(text), text };
     return this.#sendReply(
       target,
       { msgtype: "markdown", markdown },

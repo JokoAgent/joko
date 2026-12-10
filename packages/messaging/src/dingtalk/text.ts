@@ -1,5 +1,19 @@
 export const DINGTALK_TEXT_LIMIT = 3_500;
 
+export function dingTalkMarkdownTitle(text: string): string {
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (/^(?:`{3,}|~{3,})/u.test(trimmed)) continue;
+    const title = trimmed.replace(/^(?:#{1,6}|>|[-+*]|\d+\.)\s+/u, "")
+      .replace(/!?\[([^\[\]]*)\]\([^)]+\)/gu, "$1")
+      .replace(/^(\*\*|__|`)(.+)\1$/u, "$2").trim();
+    if (!title || /^[-*_#\s]+$/u.test(title)) continue;
+    const characters = Array.from(title);
+    return characters.length > 64 ? `${characters.slice(0, 63).join("")}…` : title;
+  }
+  return "Joko";
+}
+
 export function splitDingTalkText(source: string): readonly string[] {
   const normalized = source.trim() || "(Empty response)";
   const parts: string[] = [];

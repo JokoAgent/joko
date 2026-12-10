@@ -201,7 +201,7 @@ describe("DingTalkApi", () => {
     await expect(api.sendText(target, md)).resolves.toBe("session-md");
     expect(requests[0]).toEqual({
       path: "/session",
-      body: { msgtype: "markdown", markdown: { title: "Joko", text: md } }
+      body: { msgtype: "markdown", markdown: { title: "Build Report", text: md } }
     });
 
     await expect(api.sendText(target, md)).resolves.toBe("proactive-md");
@@ -211,7 +211,7 @@ describe("DingTalkApi", () => {
         robotCode: APP_KEY,
         userIds: ["owner-1"],
         msgKey: "sampleMarkdown",
-        msgParam: JSON.stringify({ title: "Joko", text: md })
+        msgParam: JSON.stringify({ title: "Build Report", text: md })
       }
     });
 
