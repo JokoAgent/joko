@@ -294,6 +294,27 @@ it.each([
   else expect(credit?.sub).not.toBe("No extra credits");
 });
 
+it("shows cycle capacity until a short window blocks and counts down to the last exhausted window", async () => {
+  const initial = source();
+  const read = async (shortUsed: number, cycleUsed: number, shortReset?: number) => {
+    const accountUsage = { observedAt: now,
+      primaryWindow: { usedPercent: shortUsed, windowMinutes: 300, ...(shortReset === undefined ? {} : { resetAt: shortReset }) },
+      secondaryWindow: { usedPercent: cycleUsed, windowMinutes: 10_080, resetAt: now + 3 * 86_400_000 } };
+    const current = { ...initial, snapshot: { ...initial.snapshot, providers: [{ ...provider, accountUsage }] } };
+    const { view } = await projectDesktopMenuBar({ sources: [current], readings: new Map(), settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now });
+    return { cell: view.sources[0]!, detail: Object.values(view.details)[0]! };
+  };
+  const shortReset = now + 3_600_000;
+  expect((await read(95, 10, shortReset)).cell.value).toBe("90");
+  expect((await read(100, 10, shortReset)).cell).toMatchObject({ value: "0", when: expect.stringContaining("1h") });
+  const both = await read(100, 100, shortReset);
+  expect(both.cell.when).toContain("3d");
+  expect(both.detail.saySecondary).toBeTruthy();
+  const unknown = await read(100, 100);
+  expect(unknown.cell.when).toBe("");
+  expect(unknown.detail.saySecondary).toBeNull();
+});
+
 it("retires expired local and selected-node quota windows in the native menu bar projection", async () => {
   const initial = source();
   const remote = source(true);

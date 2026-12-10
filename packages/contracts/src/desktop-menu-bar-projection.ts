@@ -257,10 +257,17 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
   const windows = source.windows.filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs)
     .map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const limit = limits.reduce<WindowState | null>(
-    (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-    null,
-  );
+  const spent = limits.filter(state => state.remaining <= 0);
+  const cycles = limits.filter(({ window }) => window.kind !== 'session'
+    && (window.windowMinutes <= 0 || window.windowMinutes > 360));
+  // Every exhausted window must reset before the account becomes usable again.
+  const candidates = spent.length ? spent : cycles.length ? cycles : limits;
+  const limit = candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest || state.remaining < tightest.remaining) return state;
+    if (state.remaining === 0 && tightest.remaining === 0
+      && (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)) return state;
+    return tightest;
+  }, null);
   return { windows, limit, remaining: limit ? limit.remaining : null };
 }
 
