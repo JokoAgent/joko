@@ -19,6 +19,7 @@ import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentity
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
 import { nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "./native-task-status-projection.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
+import { flushPairedDraftOutbox, type PairedDraftTask, type PendingPairedDraft } from "./paired-draft-outbox.js";
 import type { NativeTaskStatusCompletionSource } from "./native-task-status-completion.js";
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
@@ -456,7 +457,7 @@ export interface AppController extends OperationApi {
   resetLayoutPreferences(): Promise<ClientLayoutResetResult>;
   dismissExtensionNotification(eventId: string): void;
   readDraft(sessionId: string): Promise<ComposerDraft | undefined>;
-  saveDraft(sessionId: string, draft: ComposerDraft): Promise<void>;
+  saveDraft(sessionId: string, draft: ComposerDraft, paired?: PairedDraftTask): Promise<void>;
   readDraftSnapshot(sessionId: string): Promise<import("./local-state.js").ComposerDraftSnapshot>;
   saveDraftIfRevision(sessionId: string, draft: ComposerDraft, expectedRevision: number): Promise<number | undefined>;
   readPendingMessageFork(sessionId: string, eventId: string): Promise<PendingMessageFork | undefined>;
@@ -4323,21 +4324,65 @@ export function useAppController(): AppController {
   }, [draftStore, newTaskDraftScope, composerDraftScope, artifactGateway]);
   const openPairedDraft = useCallback<NonNullable<AppController["openPairedDraft"]>>(async (id, generation, signal) => {
     const port = taskGateway().pairedDraft?.(id, generation, signal);
-    if (!port || !draftServerId || !draftProfileId || !draftStore) return;
+    const profile = state.activeProfile;
+    if (!port || !profile || !draftStore) return;
     return withDraftSurface(id, async surface => {
       signal.throwIfAborted();
       return { ...port, checkpoint: (next?: import("@joko/connection-transport").DraftCheckpoint) =>
-        draftStore.pairedDraftCheckpoint(draftServerId, draftProfileId, id, surface, next) };
+        draftStore.pairedDraftCheckpoint(profile, id, generation, surface, next) };
     }, "current-task");
-  }, [taskGateway, draftServerId, draftProfileId, draftStore, withDraftSurface]);
+  }, [taskGateway, state.activeProfile, draftStore, withDraftSurface]);
+  useEffect(() => {
+    const profile = state.activeProfile;
+    if (!profile || !draftStore || !artifactGateway?.pairedDraft || state.connectionState !== "connected" || state.sessionAccess
+      || new URLSearchParams(window.location.search).has("sessionWindow") || partnerApplicationWindowIdentity(window.location)) return;
+    const lifetime = new AbortController();
+    const current = (row: PendingPairedDraft) => {
+      const task = snapshotRef.current.sessions.find(item => item.id === row.id), route = routeRef.current;
+      return !lifetime.signal.aborted && gatewayRef.current === artifactGateway && gatewayGenerationRef.current === linkGatewayGeneration
+        && connectionStateRef.current === "connected" && activeProfileRef.current !== undefined
+        && extensionSettingsProfileKey(activeProfileRef.current) === row.owner
+        && task?.composerDraftSync === true && !task.archived && task.generation === row.generation && task.backendId === row.backendId
+        && task.targetId === row.targetId && !((route.kind === "session" || route.kind === "files") && route.sessionId === row.id);
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    let running = false, requested = false, delay = 2000;
+    const run = async () => {
+      if (lifetime.signal.aborted) return;
+      if (running) { requested = true; return; }
+      running = true;
+      const retry = await flushPairedDraftOutbox(draftStore, profile, lifetime.signal, current,
+        row => taskGateway().pairedDraft?.(row.id, row.generation, lifetime.signal)).catch(() => true);
+      running = false;
+      if (!lifetime.signal.aborted && (requested || retry)) {
+        timer = setTimeout(run, requested ? 200 : delay);
+        delay = requested ? 2000 : Math.min(delay * 2, 60_000);
+      }
+      requested = false;
+    };
+    const wake = () => { clearTimeout(timer); delay = 2000; timer = setTimeout(run, 200); };
+    wake();
+    draftStore.pairedDraftChanges?.addEventListener("pending", wake);
+    window.addEventListener("focus", wake);
+    window.addEventListener("online", wake);
+    return () => { lifetime.abort(); clearTimeout(timer); draftStore.pairedDraftChanges?.removeEventListener("pending", wake);
+      window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.route, draftStore, artifactGateway, linkGatewayGeneration, taskGateway]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");
   }, [draftStore, draftServerId, draftProfileId, withDraftSurface]);
-  const saveDraft = useCallback<AppController["saveDraft"]>(async (sessionId, draft) => {
+  const saveDraft = useCallback<AppController["saveDraft"]>(async (sessionId, draft, paired) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before saving a task draft."));
-    return withDraftSurface(sessionId, surface => requireLocal(draftStore).saveDraft(draftServerId, draftProfileId, sessionId, draft, surface), "current-task");
-  }, [draftStore, draftServerId, draftProfileId, withDraftSurface]);
+    const profile = state.activeProfile;
+    return withDraftSurface(sessionId, surface => {
+      const local = requireLocal(draftStore);
+      if (paired && profile && surface === "application") {
+        return local.saveDraft(draftServerId, draftProfileId, sessionId, draft, surface, { ...paired, owner: extensionSettingsProfileKey(profile) });
+      }
+      return local.saveDraft(draftServerId, draftProfileId, sessionId, draft, surface);
+    }, "current-task");
+  }, [draftStore, draftServerId, draftProfileId, state.activeProfile, withDraftSurface]);
   const navigateSessionBranch = useCallback<AppController["navigateSessionBranch"]>((sessionId, target, options) => {
     if (artifactGateway === undefined) return Promise.reject(new Error("Connect to Joko before navigating a task."));
     return artifactGateway.navigateSessionBranch(sessionId, target, options);

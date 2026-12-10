@@ -1283,6 +1283,19 @@ async function mount(
   };
 }
 
+it("saves an offline edit for the original paired task on leaving the editor", async () => {
+  vi.useFakeTimers();
+  const view = await mountRewindDraft(draft(""));
+  const saveDraft = vi.fn(view.api.saveDraft);
+  const api = { ...view.api, saveDraft, state: { ...view.api.state, connectionState: "offline" as const } };
+  await view.render({ ...baseSession, composerDraftSync: true }, api);
+  await input(view.editor(), "keep offline", 12);
+  await view.render({ ...baseSession, id: "another-task" }, api);
+  await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+  expect(saveDraft).toHaveBeenCalledWith(baseSession.id, expect.objectContaining({ text: "keep offline" }),
+    { generation: baseSession.generation, backendId: baseSession.backendId, targetId: baseSession.targetId });
+});
+
 it("loads an unsent paired draft into the mounted editor without submitting it", async () => {
   vi.useFakeTimers();
   const view = await mountRewindDraft(draft(""));

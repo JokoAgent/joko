@@ -1,6 +1,8 @@
 import type { AttachmentDraft, BrowserCommentDraftItem, ComposerDraft, ComposerMentionDraft, ConnectionProfile, LocalePreference, MachineCacheView, NewSessionLocalDraft, PendingExtensionSuggestionView, PendingExtensionUseView, PermissionMode, Theme } from "./model.js";
 import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type ImageAnnotationStroke } from "./image-annotations.js";
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
+import type { DraftCheckpoint } from "@joko/connection-transport";
+import type { PendingPairedDraft, PairedDraftTask } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
@@ -621,7 +623,7 @@ function discardSessionDraftRows(store: IDBObjectStore, serverId: string, profil
   for (const owner of owners) {
     const prefix = `${owner.slice(0, -1)},`;
     store.delete(owner); // Older clients saved one draft per task.
-    const starts = [prefix, `message-edit-v1:${prefix}`];
+    const starts = [prefix, `message-edit-v1:${prefix}`, `paired-outbox:${prefix}`];
     if (profile) starts.push(taskInputProfilePrefix(profile) + prefix);
     for (const start of starts) store.delete(IDBKeyRange.bound(start, `${start}\uffff`));
     store.put(true, `deleted-task-draft-v1:${owner}`);
@@ -667,7 +669,7 @@ function removeProfileDrafts(store: IDBObjectStore, profile: ConnectionProfile):
   const joined = arrayPrefix([profile.id, profile.serverId]);
   const settings = `{"id":${JSON.stringify(profile.id)},"deviceId":`;
   for (const prefix of [
-    session, `message-edit-v1:${session}`, `deleted-task-draft-v1:${session}`,
+    session, `message-edit-v1:${session}`, `deleted-task-draft-v1:${session}`, `paired-outbox:${session}`,
     arrayPrefix(["side-chat-v1", profile.serverId, profile.id]), arrayPrefix(["message-fork-v1", profile.serverId, profile.id]),
     `task-sharing-actions\u0000${JSON.stringify([profile.serverId, profile.id])}\u0000`,
     `task-sharing-actions\u0000${arrayPrefix(["guest-leave", profile.serverId, profile.id])}`,
@@ -753,6 +755,7 @@ function validSessionDraftSurface(surface: string): surface is SessionDraftSurfa
 }
 
 export class LocalState {
+  readonly pairedDraftChanges = new EventTarget();
   readonly #volatileMachineCaches = new Map<string, MachineCacheView>();
   #entryChanges: Promise<unknown> = Promise.resolve();
   async withConnectionEntryLock<T>(profileId: string, action: () => Promise<T>): Promise<T> {
@@ -1301,23 +1304,48 @@ export class LocalState {
     await removeProfileStorage(id, original);
   }
 
-  async pairedDraftCheckpoint(server: string, profile: string, id: string, surface: SessionDraftSurface,
-    next?: import("@joko/connection-transport").DraftCheckpoint) {
-    const key = sessionDraftKey(server, profile, id, surface) + "\u0000paired";
+  async listPendingPairedDrafts(profile: ConnectionProfile): Promise<PendingPairedDraft[]> {
+    const prefix = "paired-outbox:" + JSON.stringify([profile.serverId, profile.id]).slice(0, -1) + ",";
+    const tx = this.#database.transaction(DRAFT_STORE), done = transactionDone(tx);
+    const rows = await requestResult<PendingPairedDraft[]>(tx.objectStore(DRAFT_STORE).getAll(IDBKeyRange.bound(prefix, prefix + "\uffff")));
+    await done;
+    return rows.filter(row => row.owner === extensionSettingsProfileKey(profile));
+  }
+
+  async pendingPairedDraftCurrent(profile: ConnectionProfile, row: PendingPairedDraft, finish = false): Promise<boolean> {
+    const key = sessionDraftKey(profile.serverId, profile.id, row.id, "application");
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], finish ? "readwrite" : "readonly"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE);
+    const [saved, owner, draft] = await Promise.all([requestResult<PendingPairedDraft | undefined>(store.get("paired-outbox:" + key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      !finish && requestResult<ComposerDraftRecord | undefined>(store.get(key))]);
+    const current = !!owner && extensionSettingsProfileKey(owner) === row.owner && saved?.owner === row.owner
+      && saved.id === row.id && saved.revision === row.revision && saved.generation === row.generation
+      && saved.targetId === row.targetId && saved.backendId === row.backendId;
+    if (finish && current) store.delete("paired-outbox:" + key);
+    await done;
+    return current && (finish || !!draft && draft.revision === row.revision);
+  }
+
+  async pairedDraftCheckpoint(profile: ConnectionProfile, id: string, generation: bigint, surface: SessionDraftSurface, next?: DraftCheckpoint) {
+    const server = profile.serverId, pin = extensionSettingsProfileKey(profile);
+    const key = sessionDraftKey(server, profile.id, id, surface) + "\u0000paired:" + generation + ":" + pin;
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], next ? "readwrite" : "readonly"), done = transactionDone(tx);
     const store = tx.objectStore(DRAFT_STORE);
     const [prior, retired, owner] = await Promise.all([
-      requestResult<import("@joko/connection-transport").DraftCheckpoint | undefined>(store.get(key)),
-      readDraftRetirement(store, server, profile, id), requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile))
+      requestResult<DraftCheckpoint | undefined>(store.get(key)),
+      readDraftRetirement(store, server, profile.id, id), requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))
     ]);
-    if (next && !retired && owner?.serverId === server && shouldRecordDraftCheckpoint(prior, next)) store.put(next, key);
+    const current = !!owner && extensionSettingsProfileKey(owner) === pin && !retired;
+    if (next && current && shouldRecordDraftCheckpoint(prior, next)) store.put(next, key);
     await done;
-    if (retired || owner?.serverId !== server) throw new Error("The original task profile is unavailable.");
+    if (!current) throw new Error("The original task profile is unavailable.");
     return prior;
   }
 
-  async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application"): Promise<void> {
-    await this.writeDraft(serverId, profileId, sessionId, draft, undefined, surface);
+  async saveDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, surface: SessionDraftSurface = "application",
+    paired?: PairedDraftTask & { owner: string }): Promise<void> {
+    await this.writeDraft(serverId, profileId, sessionId, draft, undefined, surface, paired);
   }
 
   async saveDraftIfRevision(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, expectedRevision: number, surface: SessionDraftSurface = "application"): Promise<number | undefined> {
@@ -1363,17 +1391,25 @@ export class LocalState {
     await done;
   }
 
-  private async writeDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, expectedRevision: number | undefined, surface: SessionDraftSurface): Promise<number | undefined> {
+  private async writeDraft(serverId: string, profileId: string, sessionId: string, draft: ComposerDraft, expectedRevision: number | undefined,
+    surface: SessionDraftSurface, paired?: PairedDraftTask & { owner: string }): Promise<number | undefined> {
     const persisted = persistComposerDraft(draft);
     const key = sessionDraftKey(serverId, profileId, sessionId, surface);
-    const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
+    const transaction = this.#database.transaction([DRAFT_STORE, PROFILE_STORE], "readwrite");
     const store = transaction.objectStore(DRAFT_STORE), done = transactionDone(transaction);
-    const [existing, retired] = await Promise.all([requestResult(store.get(key)), readDraftRetirement(store, serverId, profileId, sessionId)]);
+    const [existing, retired, profile] = await Promise.all([requestResult(store.get(key)), readDraftRetirement(store, serverId, profileId, sessionId),
+      paired && requestResult<ConnectionProfile | undefined>(transaction.objectStore(PROFILE_STORE).get(profileId))]);
     const revision = currentDraftRecord(existing)?.revision ?? 0;
     if (retired || expectedRevision !== undefined && expectedRevision !== revision) { await done; return undefined; }
     if (revision >= Number.MAX_SAFE_INTEGER) throw new Error("The task draft revision is exhausted.");
     store.put({ revision: revision + 1, draft: persisted }, key);
+    if (surface === "application") {
+      if (paired && profile?.serverId === serverId && extensionSettingsProfileKey(profile) === paired.owner) {
+        store.put({ ...paired, id: sessionId, revision: revision + 1 } satisfies PendingPairedDraft, "paired-outbox:" + key);
+      } else store.delete("paired-outbox:" + key);
+    }
     await done;
+    if (paired && surface === "application") this.pairedDraftChanges.dispatchEvent(new Event("pending"));
     return revision + 1;
   }
 

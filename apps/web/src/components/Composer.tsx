@@ -112,6 +112,7 @@ interface ComposerWorkspaceMentionIndex {
 }
 
 interface PendingComposerDraftSave {
+  readonly paired?: import("../paired-draft-outbox.js").PairedDraftTask;
   readonly ownerKey: string;
   readonly serverId: string | undefined;
   readonly profileId: string | undefined;
@@ -510,7 +511,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     pending.queued = true;
     void enqueueDraftSave(draftSaveChainRef, { current: pending.controller }, pending.sessionId, pending.draft, (error) => {
       if (pending.guard.draftUnchanged(pending.token)) rememberFailedComposerDraftSave(pending, error);
-    }).then(() => {
+    }, undefined, pending.paired).then(() => {
       if (pendingDraftSaveRef.current === pending) pendingDraftSaveRef.current = undefined;
       if (draftSaveSurfaceRef.current !== pending.surface || !pending.guard.ownsActivation(pending.token) || !pending.guard.draftUnchanged(pending.token)) return;
       setSaved(true);
@@ -1096,6 +1097,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
       && sameObjectiveInvocationDraft(persistedRewind.draft, draft)) return;
     persistedRewindDraftRef.current = undefined;
     const pending: PendingComposerDraftSave = {
+      ...(owner.draftRevision > 0 && session.composerDraftSync && !guest && !partnerPresentation && !effectiveBashMode
+        && !rewindDraftContinuation && !submissionKind && !voiceActive
+        ? { paired: { backendId: session.backendId, targetId: session.targetId, generation: session.generation } } : {}),
       ownerKey: voiceDictionaryOwnerKey,
       serverId: controller.state.activeProfile?.serverId,
       profileId: controller.state.activeProfile?.id,
@@ -1115,7 +1119,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     return () => {
       ownerWindow.clearTimeout(timer);
     };
-  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, readOnly, rewindDraftContinuation, session.id, session.generation, submissionKind, text, voiceDictionaryOwnerKey]);
+  }, [controller.saveDraft, attachments, browserComments, deliveryMode, draftDeliveryMode, editorDocument, extraDirectoriesSupported, extraDirectoryIds, hydratedSession, mentions, inlineMentionRanges, readOnly, rewindDraftContinuation, session.id, session.generation, session.backendId, session.targetId, session.composerDraftSync, guest, partnerPresentation, effectiveBashMode, voiceActive, submissionKind, text, voiceDictionaryOwnerKey]);
 
   useEffect(() => {
     const continuation = rewindDraftContinuation;
@@ -3547,14 +3551,15 @@ function enqueueDraftSave(
   sessionId: string,
   draft: ComposerDraft,
   onFailure?: (error: unknown) => void,
-  beforeWrite?: Promise<unknown>
+  beforeWrite?: Promise<unknown>,
+  paired?: PendingComposerDraftSave["paired"]
 ): Promise<void> {
   const saveDraft = controllerRef.current.saveDraft;
   const serverId = controllerRef.current.state.activeProfile?.serverId;
   const profileId = controllerRef.current.state.activeProfile?.id;
   const key = composerDraftSaveKey(serverId, profileId, sessionId);
   const operation = Promise.all([chainRef.current, pendingComposerDraftSave(serverId, profileId, sessionId), beforeWrite])
-    .then(() => saveDraft(sessionId, draft))
+    .then(() => paired ? saveDraft(sessionId, draft, paired) : saveDraft(sessionId, draft))
     .then(() => { failedComposerDraftSaves.delete(key); });
   const recorded = operation.catch((error: unknown) => {
     onFailure?.(error);
