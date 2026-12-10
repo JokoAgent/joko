@@ -1438,7 +1438,7 @@ it("renders the associated PR strip above the task composer and opens the PR web
     ...session,
     codeHostPullRequests: [create(CodeHostPullRequestProjectionSchema, {
       reference: {
-        referenceKey: "github.com/joko/mobile#168",
+        referenceKey: "github.com/joko/mobile#42",
         host: "github.com",
         repositoryOwner: "joko",
         repositoryName: "mobile",

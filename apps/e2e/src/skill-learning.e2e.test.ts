@@ -742,8 +742,8 @@ describe("production Skill learning", () => {
       expect((await starting).run?.state).toBe(SkillLearningState.CANCELLED);
       blocked.release();
       if (phase === "committed Session") {
-        await waitFor(() => paired.clients.skill.getSkillLearningRun({ runId: collecting.runId }),
-          response => response.run?.distillationSessionId !== undefined, "late committed Session receipt");
+        await waitFor(async () => fixture!.application.store.findSessionLifecycleCleanup(`${collecting.runId}_cancel_session`),
+          cleanup => cleanup?.state === "completed", "cleanup of the unused committed Session");
       } else {
         await waitFor(async () => fixture!.application.store.findOperation(`${collecting.runId}_session`)?.status,
           status => status === "failed", "late native creation Operation");
@@ -760,8 +760,10 @@ describe("production Skill learning", () => {
         expect(fixture.application.store.listSessions({ includeArchived: true })).toEqual([]);
       } else {
         expect(creation.status).toBe("completed");
-        expect(cancelled.distillationSessionId).toBe(creation.response?.sessionId);
-        expect(fixture.application.store.listQueueItems({ sessionId: cancelled.distillationSessionId! })).toEqual([]);
+        const sessionId = creation.response!.sessionId;
+        expect(cancelled.distillationSessionId).toBeUndefined();
+        expect(fixture.application.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
+        expect(fixture.application.store.listQueueItems({ sessionId })).toEqual([]);
       }
       expect((await paired.clients.skill.startSkillLearning(request)).run?.state).toBe(SkillLearningState.CANCELLED);
       if (phase !== "committed Session") expect(adapter.createSession).toHaveBeenCalledTimes(1);
@@ -843,10 +845,14 @@ describe("production Skill learning", () => {
       await waitFor(async () => entered, value => value, "collection before service restart");
       const collecting = (await paired.clients.skill.listSkillLearningRuns({})).runs[0]!;
       expect(collecting.state).toBe(SkillLearningState.COLLECTING);
-      // Retire the service owner first, then drain the blocked RPC before the
-      // HTTP fixture's graceful close waits for outstanding requests.
-      await fixture.application.close();
-      blocked.release();
+      const dispose = vi.spyOn(fixture.application.skillLearning!, "dispose");
+      const closing = fixture.application.close();
+      try {
+        await waitFor(async () => dispose.mock.calls.length, count => count === 1, "collection shutdown fence");
+      } finally {
+        blocked.release();
+        await closing;
+      }
       await starting;
       await fixture.close({ removeRoot: false });
       fixture = await RealPiSystemFixture.start({ rootDirectory });

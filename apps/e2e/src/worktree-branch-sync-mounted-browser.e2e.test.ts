@@ -37,7 +37,12 @@ mountedIt("updates the selected branch through the production page and recovers 
   await page.locator(".connection-tabs > button").nth(2).click(); await page.locator("details.device-authorization__manual > summary").click();
   await page.getByLabel("Joko node address").fill(fixture.baseUrl); await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challenge.challengeId));
   await page.getByLabel("Device name").fill("Branch Web"); await page.locator("form.pair-form button[type=submit]").click();
-  await page.getByRole("button", { name: "Update selected branch", exact: true }).waitFor({ state: "visible" });
+  const branchPicker = page.locator(".new-task-worktree-capsule__trigger");
+  const openBranchPicker = async () => {
+    await branchPicker.waitFor();
+    if (await branchPicker.getAttribute("aria-expanded") !== "true") await branchPicker.click();
+  };
+  await branchPicker.waitFor();
   await selectSystemTheme(page);
   await page.locator(".new-task-page [contenteditable=true]").first().fill("Continue independently while the source branch updates.");
   await page.waitForFunction(() => document.querySelector<HTMLButtonElement>(".new-task-page .send-button")?.disabled === false);
@@ -47,6 +52,7 @@ mountedIt("updates the selected branch through the production page and recovers 
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     if (width === 390) await closeCompactNavigationDrawer(page);
+    await openBranchPicker();
     for (const theme of ["light", "dark"] as const) {
       await setBrowserColorScheme(page, theme);
       const button = page.getByRole("button", { name: "Update selected branch", exact: true });
@@ -66,6 +72,8 @@ mountedIt("updates the selected branch through the production page and recovers 
   await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
   await page.locator(".connection-card .profile-card").filter({ hasText: fixture.baseUrl })
     .getByRole("button", { name: "Connect", exact: true }).click();
+  await closeCompactNavigationDrawer(page);
+  await openBranchPicker();
   await page.getByText("Updated commits: 1.", { exact: true }).waitFor({ state: "visible" });
   expect(mutations).toBe(1); expect(await git(repository, "rev-parse", "HEAD")).toBe(next);
   expect(await readFile(join(repository, "other.txt"), "utf8")).toBe("preserve owner edits\n");

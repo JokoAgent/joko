@@ -185,9 +185,9 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
       return queueRunIdFrom(await submit(clients.operation, connectionId, sendInputMutation(sessionId, session!.version!.generation, input)));
     };
     const timeline = async () => (await clients.session.listSessionTimeline({ sessionId, limit: 200 })).events;
+    const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
+      result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
     if (scenario === "prompt receipts") {
-      const terminalRun = (runId: string) => waitFor(() => clients.run.getRun({ runId }),
-        result => result.run?.state === RunState.SUCCEEDED || result.run?.state === RunState.FAILED, "the engine's prompt receipt");
       let originalRunId: string | undefined;
       for (const [input, stopReason] of [["vendor-stop", "end_turn"], ["no-stop", "end_turn"], ["stop_sequence", "stop_sequence"]] as const) {
         const runId = await send(input);
@@ -306,9 +306,13 @@ async function exerciseAcp(scenario: typeof scenarios[number] | "account windows
     ]));
     for (const stopReason of ["max_tokens", "max_turn_requests", "refusal"]) {
       const runId = await send(stopReason);
-      const { run } = await waitFor(() => clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, `completed ACP ${stopReason}`);
-      if (stopReason === "refusal") expect(run?.usage?.tokensComplete).not.toBe(true);
-      else {
+      const { run } = await terminalRun(runId);
+      if (stopReason === "refusal") {
+        expect(run?.state).toBe(RunState.FAILED);
+        expect(run?.error).toMatchObject({ code: "CONTENT_POLICY", retryable: false });
+        expect(run?.usage?.tokensComplete).not.toBe(true);
+      } else {
+        expect(run?.state, run?.error?.message).toBe(RunState.SUCCEEDED);
         const counts = stopReason === "max_tokens"
           ? { inputTokens: 10n, outputTokens: 4n, cacheReadTokens: 5n, cacheWriteTokens: 2n, totalTokens: 21n }
           : { inputTokens: 2n, outputTokens: 2n, cacheReadTokens: 3n, cacheWriteTokens: 1n, totalTokens: 8n };

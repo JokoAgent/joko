@@ -124,10 +124,11 @@ describe("mounted Provider configuration", () => {
     await first.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challenge.challengeId));
     await first.getByLabel("Device name").fill("Provider Web");
     await first.locator("form.pair-form button[type=submit]").click();
-    await first.getByRole("button", { name: "Add provider", exact: true }).waitFor({ state: "visible", timeout: 20_000 });
+    const addProvider = first.locator(".provider-master__footer").getByRole("button", { name: "Add provider", exact: true });
+    await addProvider.waitFor({ state: "visible", timeout: 20_000 });
     firstErrors.splice(0);
 
-    await first.getByRole("button", { name: "Add provider", exact: true }).click();
+    await addProvider.click();
     await first.locator(".provider-add-wizard__custom").click();
     let editor = first.locator(".provider-editor-modal");
     await editor.getByLabel("Display name").first().fill("Mounted Route");

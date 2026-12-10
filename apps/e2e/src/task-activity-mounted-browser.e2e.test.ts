@@ -140,5 +140,11 @@ mountedIt("tracks real task panes across shared-owner tabs and revokes only the 
     await inline.getByText("Another active device is viewing tasks on this node", { exact: true }).waitFor();
     await capture("original-device-revoked"); expect(errors).toEqual([]);
   } catch (error) { await capture("failure").catch(() => undefined); throw error; }
-  finally { await browser.close(); await fixture.close(); }
+  finally {
+    try {
+      await Promise.all(browser.contexts().map(context => context.unrouteAll({ behavior: "wait" })));
+    } finally {
+      try { await browser.close(); } finally { await fixture.close(); }
+    }
+  }
 });

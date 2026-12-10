@@ -173,7 +173,7 @@ describe("mounted Partner collaboration product chain", () => {
       }
       const openRoom = async (page: Page) => {
         await page.bringToFront();
-        await page.locator(".partner-network-section").getByRole("button", { name: /Window recovery/u }).click();
+        await page.locator(".partner-network-section").getByRole("button", { name: "Window recovery Group owner", exact: true }).click();
         await page.locator(".partner-network-main textarea:enabled").waitFor();
         expect(await page.evaluate(() => typeof navigator.locks?.request)).toBe(lock === "IndexedDB" ? "undefined" : "function");
       };
