@@ -823,10 +823,6 @@ export async function createOrchestratorApplication(
     }
     return partnerGroupRuntime?.homeTarget(sessionId, targetId) ?? partnerNetworkLanes?.homeTarget(sessionId, targetId);
   };
-  const runtimeResourceTarget = (sessionId: string, targetId: string, backendId?: string) =>
-    privateHomeTarget(sessionId, targetId) ?? collaborationPartners.admitWorkerHome(sessionId, targetId, backendId);
-  const privateResourceTarget = (context: AdapterContext) => context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only"
-    ? privateHomeTarget(context.sessionId, context.target.id) : runtimeResourceTarget(context.sessionId, context.target.id, context.target.backendId);
   let voiceDictionaryPeerStore: VoiceDictionaryPeerStore;
   try {
     voiceDictionaryPeerStore = new VoiceDictionaryPeerStore(join(config.dataDirectory, "voice-dictionary-peers.db"));
@@ -927,6 +923,10 @@ export async function createOrchestratorApplication(
     const home = partnerHomeStorage.findCurrent(id)?.location;
     return !partnerHomeStorage.changing(id) && (!home || home.kind === "service" && home.deviceId === serverId);
   }, id => backendRoutingEnabled(store, id) && hostedAgentSources?.sourceKind(id) === undefined);
+  const runtimeResourceTarget = (sessionId: string, targetId: string, backendId?: string) =>
+    privateHomeTarget(sessionId, targetId) ?? collaborationPartners.admitWorkerHome(sessionId, targetId, backendId);
+  const privateResourceTarget = (context: AdapterContext) => context.hostedExecution || context.target.remoteWorkspace || context.runtimePolicy === "review_read_only"
+    ? privateHomeTarget(context.sessionId, context.target.id) : runtimeResourceTarget(context.sessionId, context.target.id, context.target.backendId);
   const advertisedOrigin = () => advertisedLinkspanOrigin(store, config.publicOrigin);
   const connections = new ConnectionManager(store);
   nativeInputHandoff = new NativeInputHandoffHost(connections);
