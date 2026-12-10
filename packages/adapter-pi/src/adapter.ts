@@ -1066,12 +1066,19 @@ export class PiBackendAdapter implements
     target: TargetDescriptor,
     generation: number
   ): Promise<NativeSessionBinding> {
+    if (nativeReference.startsWith(EXTERNAL_SESSION_REFERENCE_PREFIX) && !isLocalHistoryProject(target)) {
+      throw piError("PI_EXTERNAL_SESSION_WORKSPACE_MISMATCH", "Pi history import requires a local user project", "session");
+    }
     await this.validateTarget(target);
     await this.#initialize();
     const external = this.#externalSessionReferences.get(nativeReference);
     if (external !== undefined) {
+      if (target.id !== external.targetId) {
+        throw piError("PI_EXTERNAL_SESSION_WORKSPACE_MISMATCH", "Choose the local project that discovered this Pi history", "session");
+      }
       const binding = await this.#sessionStore.importExternalSession(external, {
-        workspaceRoot: runtimeWorkspaceRoot(target),
+        targetId: target.id,
+        workspaceRoot: target.workspaceRoot,
         generation
       });
       // A discovery reference is a one-shot snapshot fence. The copied managed
@@ -5060,9 +5067,9 @@ export class PiBackendAdapter implements
     if (typeof targetOrWorkspace === "object") await this.validateTarget(targetOrWorkspace);
     const [managed, external] = await Promise.all([
       this.#sessionStore.list(workspaceRoot),
-      typeof targetOrWorkspace === "object" && targetOrWorkspace.remoteWorkspace === undefined
-        ? this.#sessionStore.listExternal(this.#externalSessionRoots, runtimeWorkspaceRoot(targetOrWorkspace))
-        : Promise.resolve([])
+      typeof targetOrWorkspace === "object" && isLocalHistoryProject(targetOrWorkspace)
+        ? this.#sessionStore.listExternal(this.#externalSessionRoots, targetOrWorkspace.workspaceRoot, targetOrWorkspace.id)
+        : Promise.resolve({ sessions: [], truncated: false })
     ]);
     const candidates: NativeSessionCandidate[] = managed.map((session) => ({
       nativeReference: session.path,
@@ -5074,16 +5081,22 @@ export class PiBackendAdapter implements
       state: session.state
     }));
     if (typeof targetOrWorkspace === "object" && targetOrWorkspace.remoteWorkspace === undefined) {
-      const scannedWorkspace = runtimeWorkspaceRoot(targetOrWorkspace);
       for (const [reference, source] of this.#externalSessionReferences) {
-        if (samePath(source.workspaceRoot, scannedWorkspace)) this.#externalSessionReferences.delete(reference);
+        if (source.targetId === targetOrWorkspace.id) this.#externalSessionReferences.delete(reference);
       }
     }
-    for (const session of external) {
+    if (external.truncated) {
+      candidates.push({
+        nativeReference: "pi-external-session:scan-limit", name: "Pi history discovery limit reached",
+        messageCount: 0, modifiedAt: 0, state: "error"
+      });
+    }
+    for (const session of external.sessions) {
       this.#externalSessionReferences.set(session.source.reference, session.source);
       candidates.push({
         nativeReference: session.source.reference,
-        ...(session.id === undefined ? {} : { nativeSessionId: session.id }),
+        externalHistoryBinding: this.#sessionStore.externalBindingReference(session.source),
+        nativeSessionId: session.source.nativeSessionId,
         ...(session.name === undefined ? {} : { name: session.name }),
         ...(session.cwd === undefined ? {} : { workspaceRoot: session.cwd }),
         messageCount: session.messageCount,
@@ -8928,6 +8941,11 @@ export function mergeManagedResourceSnapshots(
     ...(global.excludedExtensions?.length || target?.excludedExtensions?.length
       ? { excludedExtensions: [...(global.excludedExtensions ?? []), ...(target?.excludedExtensions ?? [])] } : {})
   };
+}
+
+function isLocalHistoryProject(target: TargetDescriptor): boolean {
+  return target.trusted && !target.managed && target.remoteWorkspace === undefined
+    && !(process.platform === "win32" && target.workspaceRoot.startsWith("\\\\"));
 }
 
 function runtimeWorkspaceRoot(target: TargetDescriptor): string {

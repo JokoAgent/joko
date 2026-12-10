@@ -5750,6 +5750,7 @@ export interface NativeSessionTreeView {
 
 export interface NativeSessionCandidateView {
   readonly id: string;
+  readonly externalHistory?: boolean;
   readonly reference: string;
   readonly name: string;
   readonly workspaceRoot: string;

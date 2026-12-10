@@ -2015,7 +2015,7 @@ export async function createOrchestratorApplication(
           modelEnabled: (providerId, modelId) => modelRoutingEnabled(store, piBackendId, providerId, modelId)
             && (creation.trust === "owner" || creation.modelIds.includes(modelId)) });
         creation.signal.throwIfAborted();
-        return createPiAdapter({ agentHome: snapshot.agentHome, sessionRoot: creation.home,
+        return createPiAdapter({ agentHome: snapshot.agentHome, sessionRoot: creation.home, externalSessionRoots: [],
           readBlob: async blob => ({ data: await creation.readBlob(blob), mimeType: blob.mimeType }),
           ...(config.piExecutable === undefined ? {} : { command: config.piExecutable }),
           providers: snapshot.providers, settings: hostedSettings, environment: snapshot.environment, secretEnvironmentNames: snapshot.secretEnvironmentNames,

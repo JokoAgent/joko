@@ -1862,7 +1862,8 @@ export class SessionHost {
 
   async listNativeSessions(targetId: string): Promise<readonly NativeSessionCandidate[]> {
     this.#assertOpen();
-    const target = this.#store.getTarget(targetId).descriptor;
+    const original = this.assertTargetAcceptsSessionCreation(this.#store, targetId);
+    const target = original.descriptor;
     const adapter = this.requireAdapter(target.backendId);
     const discovery = this.#store.getBackend(target.backendId).descriptor.capabilities.get("session.discovery");
     if (discovery?.supported !== true) {
@@ -1891,6 +1892,10 @@ export class SessionHost {
       this.assertCurrentAdapterGeneration(target.backendId, adapter, generation);
       const sessions = await adapter.listNativeSessions(target);
       this.assertCurrentAdapterGeneration(target.backendId, adapter, generation);
+      const current = this.assertTargetAcceptsSessionCreation(this.#store, targetId);
+      if (current.revision !== original.revision) {
+        throw new RevisionConflictError("Target", targetId, original.revision, current.revision);
+      }
       return sessions;
     } finally {
       release();

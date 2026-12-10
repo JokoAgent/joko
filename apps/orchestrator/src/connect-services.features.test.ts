@@ -3476,6 +3476,13 @@ describe("Connect typed feature boundaries", () => {
       messageCount: 7,
       modifiedAt: 2_000,
       state: "ready" as const
+    }, {
+      nativeReference: "pi-external-session:reviewed",
+      nativeSessionId: "source-id",
+      externalHistoryBinding: "D:\\managed\\bound.jsonl",
+      messageCount: 7,
+      modifiedAt: 2_000,
+      state: "ready" as const
     }]);
     const services = createConnectServices(stubApplication({
       store,
@@ -3499,6 +3506,10 @@ describe("Connect typed feature boundaries", () => {
       boundSessionId: "session-bound"
     });
 
+    expect(decoded.sessions[1]).toMatchObject({
+      nativeSessionId: "source-id", nativeReference: "pi-external-session:reviewed", externalHistory: true,
+      workspaceRoot: "D:\\workspace", boundSessionId: "session-bound"
+    });
     expect(listNativeSessions).toHaveBeenCalledExactlyOnceWith("target-native");
   });
 

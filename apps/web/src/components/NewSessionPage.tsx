@@ -210,6 +210,7 @@ interface FullAccessConfirmation {
 }
 
 interface NewTaskSubmitOptions {
+  readonly importHistoryOnly?: true;
   readonly firstInputDisposition?: FirstInputDisposition;
   readonly allowEmpty?: boolean;
   readonly propagateError?: boolean;
@@ -759,6 +760,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const currentNativeError = nativeDiscoveryCurrent ? nativeError : undefined;
   const currentNativeSelectionWarning = nativeDiscoveryCurrent ? nativeSelectionWarning : undefined;
   const selectedNativeSession = currentNativeSessions.find((candidate) => candidate.reference === nativeReference);
+  const externalHistorySelected = startKind === "attach" && selectedNativeSession?.externalHistory === true;
   const nativeSelectionReady = currentNativeDiscoveryState === "ready"
     && canAttach
     && selectedNativeSession !== undefined
@@ -1643,9 +1645,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && contactsTrust !== undefined && contactsTrust.connectionGeneration === controller.state.connectionGeneration
     && contactsTrust.backendId === backend?.id);
   const groupCatalogReady = !taskModelGroupsAllowed || !taskModelGroupId || groupRevision !== undefined;
-  const canFinishVoiceSend = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && attachmentsAllowed && mentionsAllowed && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
+  const canCreateTask = contactsReady && hydrated && controller.state.connectionState === "connected" && validContext && modelRouteReady && groupCatalogReady && worktreeDecisionReady && fullAccessConfirmation === undefined && !submitting;
+  const canFinishVoiceSend = canCreateTask && !externalHistorySelected && attachmentsAllowed && mentionsAllowed;
   const personalDraft = contactsDraft === undefined && composerBuiltInCommand(text, commandOptions)?.kind === "personalDevelopment";
-  const canSend = (canFinishVoiceSend || personalDraft && personalDevelopmentSupported && hydrated && !submitting)
+  const canSend = !externalHistorySelected && (canFinishVoiceSend || personalDraft && personalDevelopmentSupported && hydrated && !submitting)
     && hasInput && !voice.active;
   const projectConversionApi = window.jokoDesktop?.previewProjectConfiguration;
   const projectConversionProfile = controller.state.activeProfile?.id;
@@ -1735,7 +1738,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const submissionEpochRef = useRef<object | undefined>(undefined);
   const submissionScopeRef = useRef(submissionScope); submissionScopeRef.current = submissionScope;
   const submissionValidityRef = useRef(false);
-  submissionValidityRef.current = contactsReady && hydrated && validContext && modelRouteReady && attachmentsAllowed && mentionsAllowed && worktreeDecisionReady && fullAccessConfirmationRef.current === undefined && controller.state.connectionState === "connected";
+  submissionValidityRef.current = contactsReady && hydrated && validContext && modelRouteReady && (externalHistorySelected || attachmentsAllowed && mentionsAllowed) && worktreeDecisionReady && fullAccessConfirmationRef.current === undefined && controller.state.connectionState === "connected";
   const captureValidity = useRef(submissionValidityRef.current);
   captureValidity.current = contactsReady && hydrated && validContext && modelRouteReady && worktreeDecisionReady
     && fullAccessConfirmationRef.current === undefined && controller.state.connectionState === "connected" && attachmentPolicy.images;
@@ -2282,16 +2285,19 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     beforeFirstInput?: (sessionId: string) => Promise<void>,
     options: NewTaskSubmitOptions = {}
   ): Promise<void> => {
-    const sourceEditorDocument = normalizeComposerDocument(activeDocument, textRef.current);
-    const sourceText = composerDocumentPlainText(sourceEditorDocument);
     const capture = options.captureAttachment;
+    const importing = options.importHistoryOnly === true;
+    if (!capture && externalHistorySelected !== importing) return;
+    const sourceEditorDocument = importing ? emptyComposerDocument() : normalizeComposerDocument(activeDocument, textRef.current);
+    const sourceText = composerDocumentPlainText(sourceEditorDocument);
     const draftComments = browserCommentsRef.current;
     const draftAttachments = attachmentsRef.current;
-    const sourceRanges = capture ? [] : restoreComposerInlineMentionRanges(sourceText, mentionsRef.current, inlineMentionRangesRef.current);
-    const sourceMentions = capture ? [] : composerMentionsFromRanges(mentionsRef.current, sourceRanges);
-    const sourceBrowserComments = capture ? [] : draftComments;
-    const sourceAttachments = capture ? [capture] : draftAttachments;
-    const sourceAttachmentsAllowed = capture ? draftAttachmentsAllowed(sourceAttachments, attachmentPolicy) : attachmentsAllowed;
+    const useComposer = !capture && !importing;
+    const sourceRanges = useComposer ? restoreComposerInlineMentionRanges(sourceText, mentionsRef.current, inlineMentionRangesRef.current) : [];
+    const sourceMentions = useComposer ? composerMentionsFromRanges(mentionsRef.current, sourceRanges) : [];
+    const sourceBrowserComments = useComposer ? draftComments : [];
+    const sourceAttachments = capture ? [capture] : useComposer ? draftAttachments : [];
+    const sourceAttachmentsAllowed = importing || (capture ? draftAttachmentsAllowed(sourceAttachments, attachmentPolicy) : attachmentsAllowed);
     const candidateCommand = contactsDraft === undefined && !capture ? composerBuiltInCommand(sourceText, commandOptions) : undefined;
     const parsedCommand = candidateCommand?.kind === "personalDevelopment" && runtimeCommandOwnsApplicationCommand(availableGlobalCommands,
       candidateCommand.mode === "check" ? "joko-make-doctor" : "joko-make") ? undefined : candidateCommand;
@@ -2333,14 +2339,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const sourceDraft = editorDocumentRef.current;
     const sourceInput: ComposerDraft = {
       text: sourceText,
-      builtinSkillIntent: capture ? undefined : builtinSkillIntentForText(sourceText, builtinSkillIntentRef.current),
+      builtinSkillIntent: useComposer ? builtinSkillIntentForText(sourceText, builtinSkillIntentRef.current) : undefined,
       editorDocument: sourceEditorDocument,
       attachments: sourceAttachments,
       browserComments: sourceBrowserComments,
       mentions: sourceMentions,
       inlineMentionRanges: sourceRanges,
       deliveryMode: "prompt",
-      ...(canSelectExtraDirectories && !capture ? { extraDirectoryIds } : {})
+      ...(canSelectExtraDirectories && useComposer ? { extraDirectoryIds } : {})
     };
     const firstInputDisposition: FirstInputDisposition | undefined = options.firstInputDisposition ?? (learnCommand !== undefined
       ? {
@@ -2416,7 +2422,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const owner: NewSessionSubmissionOwner = {
       ownerDocument,
       signal: request.signal,
-      ...(capture ? { preserveSourceDraft: true as const } : {}),
+      ...(capture || importing && (hasInput || extraDirectoryIds.length > 0) ? { preserveSourceDraft: true as const } : {}),
       ...(contactsDialogue === undefined ? {} : { contactsDialogueRequestId: contactsDialogue.requestId }),
       ...(beforeFirstInput === undefined ? {} : { beforeFirstInput }),
       ...(firstInputDisposition === undefined ? {} : { firstInputDisposition }),
@@ -2488,6 +2494,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     try {
       await draftSaveChainRef.current;
       if (!owner.isCurrent()) return;
+      if (importing && owner.preserveSourceDraft) {
+        const latest = latestDraftRef.current;
+        if (!latest) throw new Error(t("composer.inputUnavailable"));
+        await enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, {
+          ...latest.draft, text: composerDocumentPlainText(sourceDraft), editorDocument: sourceDraft,
+          attachments: draftAttachments, browserComments: draftComments,
+          mentions: mentionsRef.current, inlineMentionRanges: inlineMentionRangesRef.current
+        });
+        if (!owner.isCurrent()) return;
+      }
       if (contactsDialogue !== undefined) {
         const latest = latestDraftRef.current;
         if (latest === undefined || latest.draft.contactsDialogue?.requestId !== contactsDialogue.requestId) throw new Error(t("composer.inputUnavailable"));
@@ -2530,7 +2546,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }
       let effectiveSelection: NewSessionDraftSelection = selection;
       let effectiveExpectedRevision = selection.kind === "target" ? selected?.revision : undefined;
-      if (worktreeMode === "existing" && wtExistingWorktree !== undefined && selected !== undefined) {
+      if (worktreeApplicable && worktreeMode === "existing" && wtExistingWorktree !== undefined && selected !== undefined) {
         if (!capture && !await provisionalTask.retire()) {
           throw new Error(t("newTask.projectConversion.preparationPending"));
         }
@@ -2561,6 +2577,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!owner.isCurrent()) return;
       await onSubmit({
         ...prepared,
+        ...(importing ? { importHistoryOnly: true as const } : {}),
         ...(taskModelGroup === undefined ? {} : { taskModelGroup }),
         selection: effectiveSelection,
         ...(effectiveSelection.kind === "target" && effectiveExpectedRevision !== undefined
@@ -3065,9 +3082,17 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             const disabled = !canAttach || candidate.state === "error" || candidate.boundSessionId !== undefined;
             return <label className={nativeReference === candidate.reference ? "is-active" : ""} key={candidate.reference}>
               <RadioControl name="new-task-native-session" value={candidate.reference} checked={nativeReference === candidate.reference} disabled={submitting || disabled} onChange={() => { setNativeReference(candidate.reference); setNativeSelectionWarning(undefined); }} />
-              <span><strong>{candidate.name || candidate.id || t("common.unknown")}</strong><small>{t("session.nativeMeta", { count: candidate.messageCount, time: candidate.modifiedAt > 0 ? formatRelativeTime(candidate.modifiedAt, controller.state.effectiveLocale) : t("common.unknown") })}</small><small>{candidate.workspaceRoot}</small>{candidate.boundSessionId !== undefined && <em>{t("session.nativeBound", { id: candidate.boundSessionId })}</em>}{candidate.state === "error" && <em>{t("session.nativeError")}</em>}</span>
+              <span><strong>{candidate.name || candidate.id || t("common.unknown")}</strong>
+                {candidate.externalHistory && <small>{t("session.piHistorySource", { id: candidate.id })}</small>}
+                <small>{t("session.nativeMeta", { count: candidate.messageCount, time: candidate.modifiedAt > 0 ? formatRelativeTime(candidate.modifiedAt, controller.state.effectiveLocale) : t("common.unknown") })}</small><small>{candidate.workspaceRoot}</small>{candidate.boundSessionId !== undefined && <em>{t("session.nativeBound", { id: candidate.boundSessionId })}</em>}{candidate.state === "error" && <em>{t("session.nativeError")}</em>}</span>
             </label>;
           })}
+          {externalHistorySelected && nativeSelectionReady && <>
+            <p>{t("session.piHistoryReview")}</p>
+            <Button type="button" disabled={!canCreateTask || voice.active} onClick={() => {
+              void submit(undefined, undefined, undefined, { importHistoryOnly: true, allowEmpty: true });
+            }}>{t("session.importPiHistory")}</Button>
+          </>}
         </section>}
 
         <div className="new-task-composer-wrap">

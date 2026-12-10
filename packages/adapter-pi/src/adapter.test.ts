@@ -8,7 +8,7 @@ import { PassThrough, Writable } from "node:stream";
 import type { AdapterContext, BlobRef, EventPayload, NativeSessionBinding, PartnerLearningTurnSource, PolicySnapshot, ProviderModel, TargetDescriptor } from "@joko/core";
 import { createCommandConcurrencyGate } from "@joko/runtime-governance";
 import { describe, expect, it, vi } from "vitest";
-import { DefaultResourceLoader, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 import { appendVisionBridgeDescriptions, createPiAdapter, escapePiComposerSlashCommand, isRuntimeResourceProvenLoaded, mergeManagedResourceSnapshots, projectPiTreeNodes, resolvePiComposerSlashCommand } from "./adapter.js";
 import { COMMAND_GATE_REQUEST_PREFIX } from "./command-gate-bridge.js";
 import { managedSubagentSessionKey } from "./durable-subagent-runs.js";
@@ -2546,9 +2546,10 @@ describe("PiBackendAdapter", () => {
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-external-workspace-"));
     const otherWorkspace = await mkdtemp(join(tmpdir(), "joko-pi-external-other-workspace-"));
     const sourcePath = join(externalRoot, "upstream.jsonl");
+    const historyText = "继续这段历史 🌱".repeat(8_000);
     const sourceBytes = [
       JSON.stringify({ type: "session", version: 3, id: "upstream-native", cwd: workspace }),
-      JSON.stringify({ type: "message", id: "one", parentId: null, message: { role: "user", content: "continue me" } }),
+      JSON.stringify({ type: "message", id: "one", parentId: null, message: { role: "user", content: historyText } }),
       JSON.stringify({ type: "session_info", id: "two", parentId: "one", name: "Upstream task" })
     ].join("\n") + "\n";
     await writeFile(sourcePath, sourceBytes);
@@ -2565,11 +2566,14 @@ describe("PiBackendAdapter", () => {
       displayName: "External import target",
       workspaceRoot: workspace,
       managed: false,
-      trusted: false
+      trusted: true
     };
     try {
+      expect(await adapter.listNativeSessions({ ...target, trusted: false })).toHaveLength(0);
       const discovered = await adapter.listNativeSessions(target);
       expect(discovered).toHaveLength(1);
+      const other = await adapter.listNativeSessions({ ...target, id: "other-project", workspaceRoot: otherWorkspace });
+      expect(other.map(item => item.nativeSessionId)).toEqual(["other-workspace-native"]);
       const [candidate] = discovered;
       expect(candidate).toMatchObject({
         nativeSessionId: "upstream-native",
@@ -2606,12 +2610,33 @@ describe("PiBackendAdapter", () => {
       expect(importedRecords[0]).toMatchObject({ type: "session", cwd: workspace });
       expect(importedRecords[0]?.id).toBe(binding.nativeSessionId);
       expect(importedRecords[0]).not.toHaveProperty("parentSession");
+      expect(importedRecords[1]).toMatchObject({ id: "one", message: { role: "user", content: historyText } });
+      expect(SessionManager.open(binding.opaqueRef).getEntry("one")).toMatchObject({
+        type: "message", message: { role: "user", content: historyText }
+      });
+      expect(rescanned?.externalHistoryBinding).toBe(binding.opaqueRef);
       await expect(adapter.resolveNativeSessionReference(rescanned!.nativeReference, target, 3))
         .rejects.toMatchObject({ publicError: { code: "PI_EXTERNAL_SESSION_REFERENCE_STALE" } });
+
+      await adapter.dispose();
+      const reopened = createPiAdapter({ agentHome, sessionRoot, externalSessionRoots: [externalRoot] });
+      try {
+        const listed = await reopened.listNativeSessions(target);
+        const source = listed.find(item => item.externalHistoryBinding === binding.opaqueRef)!;
+        expect(source.nativeSessionId).toBe("upstream-native");
+        expect(source.nativeReference).toBe(rescanned!.nativeReference);
+        await expect(reopened.resolveNativeSessionReference(source.nativeReference, target, 3))
+          .resolves.toEqual({ ...binding, generation: 3 });
+        const afterReplay = await reopened.listNativeSessions(target);
+        expect(afterReplay.filter(item => item.externalHistoryBinding === undefined)).toHaveLength(1);
+        expect(await readFile(sourcePath)).toEqual(stableSource);
+      } finally {
+        await reopened.dispose();
+      }
     } finally {
       await adapter.dispose();
     }
-  });
+  }, 45_000);
 
   it("runs the full backend-neutral flow against a real JSONL fake process", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-adapter-"));

@@ -1,6 +1,7 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, type Stats } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, opendir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { CURRENT_SESSION_VERSION, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ImportPortableNativeSessionResult, NativeSessionBinding, PortableNativeMessageIdentity, RemoteWorkspaceBinding } from "@joko/core";
@@ -30,6 +31,9 @@ export interface PiExternalSessionSource {
   /** Canonical source file. It is revalidated before any bytes are copied. */
   readonly path: string;
   readonly workspaceRoot: string;
+  readonly targetId: string;
+  readonly nativeSessionId: string;
+  readonly sha256: string;
   readonly identity: {
     readonly dev: number;
     readonly ino: number;
@@ -65,6 +69,11 @@ export interface PiDetachedForkMaterialization {
 }
 
 const DEFAULT_PORTABLE_SESSION_LIMIT_BYTES = 512 * 1024 * 1024;
+interface ExternalScanBudget {
+  entriesLeft: number;
+  bytesLeft: number;
+  truncated: boolean;
+}
 type PiCustomEntry = Extract<ReturnType<SessionManager["getEntries"]>[number], { type: "custom" }>;
 
 function remoteFreshWorkspaceRoot(workspaceRoot: string, binding: RemoteWorkspaceBinding): string {
@@ -182,18 +191,21 @@ export class PiSessionStore {
    */
   async listExternal(
     roots: readonly string[],
-    workspaceRoot: string
-  ): Promise<readonly PiExternalNativeSessionInfo[]> {
+    workspaceRoot: string,
+    targetId = workspaceRoot
+  ): Promise<{ sessions: PiExternalNativeSessionInfo[]; truncated: boolean }> {
     const canonicalWorkspace = await canonicalWorkspaceRoot(workspaceRoot);
+    const budget: ExternalScanBudget = { entriesLeft: 16_384, bytesLeft: 2 * DEFAULT_PORTABLE_SESSION_LIMIT_BYTES, truncated: false };
     const values: PiExternalNativeSessionInfo[] = [];
     const seenRoots = new Set<string>();
     for (const configuredRoot of roots) {
+      if (budget.entriesLeft <= 0 || budget.bytesLeft <= 0) { budget.truncated = true; break; }
       const root = await canonicalExternalSessionRoot(configuredRoot);
       if (root === undefined) continue;
       const rootKey = pathKey(root);
       if (seenRoots.has(rootKey)) continue;
       seenRoots.add(rootKey);
-      if (pathsOverlap(root, this.sessionsRoot)) {
+      if (pathsOverlap(root, this.root)) {
         throw piError(
           "PI_EXTERNAL_SESSION_ROOT_OVERLAP",
           "External Pi history discovery must not overlap managed Session storage",
@@ -201,41 +213,36 @@ export class PiSessionStore {
           { recovery: "Choose a separate read-only upstream Pi sessions directory." }
         );
       }
-      const files = await collectSessionFiles(root);
+      const files = await collectSessionFiles(root, budget);
       for (const path of files) {
-        const before = await lstat(path);
-        if (!before.isFile() || before.isSymbolicLink()) continue;
-        const parsed = await inspectSessionFile(path);
-        const after = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        if (budget.bytesLeft <= 0) { budget.truncated = true; break; }
+        assertContained(root, path);
+        const before = await lstat(path).catch((error: NodeJS.ErrnoException) => {
           if (error.code === "ENOENT") return undefined;
           throw error;
         });
-        if (
-          after === undefined || !after.isFile() || after.isSymbolicLink() ||
-          !sameFileSnapshot(before, after)
-        ) {
-          throw piError(
-            "PI_EXTERNAL_SESSION_DISCOVERY_RACE",
-            "An upstream Pi history changed while it was being inspected",
-            "session",
-            { retryable: true, recovery: "Retry after the upstream Pi turn has finished writing." }
-          );
-        }
-        if (parsed.cwd === undefined) continue;
-        const candidateWorkspace = await realpath(resolve(parsed.cwd)).catch(() => undefined);
-        if (candidateWorkspace === undefined || !samePath(candidateWorkspace, canonicalWorkspace)) continue;
+        if (before === undefined || !ownedSessionFile(before, DEFAULT_PORTABLE_SESSION_LIMIT_BYTES)) continue;
+        const parsed = await inspectSessionFile(path, { workspaceRoot: canonicalWorkspace, observed: before, budget });
+        if (parsed.state !== "ready" || parsed.id === undefined || parsed.sha256 === undefined) continue;
         const source: PiExternalSessionSource = {
-          reference: externalSessionReference(root, path, before),
+          reference: externalSessionReference(root, path, before, targetId, parsed.sha256),
           root,
           path,
           workspaceRoot: canonicalWorkspace,
+          targetId,
+          nativeSessionId: parsed.id,
+          sha256: parsed.sha256,
           identity: externalFileIdentity(before)
         };
         values.push({ ...parsed, source });
       }
     }
     values.sort((left, right) => right.modifiedAt - left.modifiedAt || left.source.reference.localeCompare(right.source.reference));
-    return values;
+    return { sessions: values, truncated: budget.truncated };
+  }
+
+  externalBindingReference(source: PiExternalSessionSource): string {
+    return join(this.sessionsRoot, "shared", `${externalCopyId(source)}.jsonl`);
   }
 
   /**
@@ -245,11 +252,11 @@ export class PiSessionStore {
    */
   async importExternalSession(
     source: PiExternalSessionSource,
-    options: PiPortableSessionImportOptions
+    options: PiPortableSessionImportOptions & { readonly targetId?: string }
   ): Promise<NativeSessionBinding> {
     const limit = portableSessionLimit(options.maximumBytes);
     const canonicalWorkspace = await canonicalWorkspaceRoot(options.workspaceRoot);
-    if (!samePath(source.workspaceRoot, canonicalWorkspace)) {
+    if (source.targetId !== (options.targetId ?? options.workspaceRoot) || !samePath(source.workspaceRoot, canonicalWorkspace)) {
       throw piError(
         "PI_EXTERNAL_SESSION_WORKSPACE_MISMATCH",
         "The upstream Pi history does not belong to the selected workspace",
@@ -257,8 +264,8 @@ export class PiSessionStore {
         { recovery: "Rescan and select the history from its matching Target." }
       );
     }
-    const root = await canonicalExternalSessionRoot(source.root);
-    if (root === undefined || !samePath(root, source.root) || pathsOverlap(root, this.sessionsRoot)) {
+    const root = await canonicalExternalSessionRoot(source.root, true);
+    if (root === undefined || !samePath(root, source.root) || pathsOverlap(root, this.root)) {
       throw piError(
         "PI_EXTERNAL_SESSION_SOURCE_UNAVAILABLE",
         "The upstream Pi history root is no longer available for import",
@@ -291,36 +298,19 @@ export class PiSessionStore {
     if (pathInfo.size > limit) {
       throw piError("PI_EXTERNAL_SESSION_TOO_LARGE", "The upstream Pi history exceeds the import size limit", "session");
     }
-    const expectedReference = externalSessionReference(root, canonicalPath, pathInfo);
-    if (expectedReference !== source.reference) throw externalSessionChanged();
-
-    const handle = await open(canonicalPath, "r").catch((error) => {
-      throw piError(
-        "PI_EXTERNAL_SESSION_OPEN_FAILED",
-        "The upstream Pi history could not be opened for read-only import",
-        "session",
-        { retryable: true, recovery: "Close conflicting filesystem operations and rescan.", cause: error }
-      );
-    });
-    let bytes: Buffer;
-    try {
-      const before = await handle.stat();
-      if (!before.isFile() || !sameExternalIdentity(source.identity, before) || before.size > limit) {
-        throw externalSessionChanged();
-      }
-      bytes = await handle.readFile();
-      const after = await handle.stat();
-      if (!sameFileSnapshot(before, after) || !sameExternalIdentity(source.identity, after)) {
-        throw externalSessionChanged();
-      }
-    } finally {
-      await handle.close();
+    if (!ownedSessionFile(pathInfo, limit)
+      || externalSessionReference(root, canonicalPath, pathInfo, source.targetId, source.sha256) !== source.reference) {
+      throw externalSessionChanged();
     }
-    return this.importPortableSession(bytes, {
-      workspaceRoot: canonicalWorkspace,
-      generation: options.generation,
-      maximumBytes: limit
+    const snapshot = await inspectSessionFile(canonicalPath, {
+      workspaceRoot: canonicalWorkspace, observed: pathInfo, retainBytes: true
     });
+    if (snapshot.bytes === undefined || snapshot.sha256 !== source.sha256 || snapshot.id !== source.nativeSessionId) {
+      throw externalSessionChanged();
+    }
+    return this.#materializePortableSession(snapshot.bytes, {
+      workspaceRoot: canonicalWorkspace, generation: options.generation, maximumBytes: limit
+    }, source);
   }
 
   async exportPortableSession(
@@ -392,12 +382,20 @@ export class PiSessionStore {
     source: Uint8Array,
     options: PiPortableSessionImportOptions
   ): Promise<ImportPortableNativeSessionResult> {
+    return this.#materializePortableSession(source, options);
+  }
+
+  async #materializePortableSession(
+    source: Uint8Array,
+    options: PiPortableSessionImportOptions,
+    external?: PiExternalSessionSource
+  ): Promise<ImportPortableNativeSessionResult> {
     const limit = portableSessionLimit(options.maximumBytes);
     if (!Number.isSafeInteger(options.generation) || options.generation < 1) {
       throw piError("PI_SESSION_IMPORT_GENERATION_INVALID", "Portable Session generation is invalid", "session");
     }
     const canonicalWorkspace = await canonicalWorkspaceRoot(options.workspaceRoot);
-    const desiredId = options.nativeSessionId ?? randomUUID();
+    const desiredId = external === undefined ? options.nativeSessionId ?? randomUUID() : externalCopyId(external);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(desiredId)) {
       throw piError("PI_SESSION_IMPORT_ID_INVALID", "Portable native Session ID is invalid", "session");
     }
@@ -416,6 +414,13 @@ export class PiSessionStore {
       throw piError("PI_SESSION_IMPORT_DIRECTORY_ALIAS_DENIED", "Portable Session import directory is aliased", "session");
     }
     const digest = createHash("sha256").update(normalized).digest("hex");
+    if (external !== undefined) {
+      const target = this.externalBindingReference(external);
+      await publishExternalCopy(target, normalized, digest);
+      const binding = await this.binding(target, options.generation);
+      if (binding.nativeSessionId !== desiredId) throw externalSessionChanged();
+      return binding;
+    }
     const target = join(canonicalSharedRoot, `${digest.slice(0, 24)}-${randomUUID()}.jsonl`);
     try {
       await writeFile(target, normalized, { flag: "wx", mode: 0o600 });
@@ -748,30 +753,33 @@ export class PiSessionStore {
   }
 }
 
-async function collectSessionFiles(root: string): Promise<string[]> {
+async function collectSessionFiles(root: string, budget?: ExternalScanBudget): Promise<string[]> {
   const canonicalRoot = await realpath(root);
+  if (budget && !samePath(root, canonicalRoot)) throw externalSessionChanged();
   const result: string[] = [];
-  const visit = async (directory: string): Promise<void> => {
+  const visit = async (directory: string, depth: number): Promise<void> => {
+    if (budget && depth > 32) { budget.truncated = true; return; }
     const before = await lstat(directory);
     if (!before.isDirectory() || before.isSymbolicLink()) {
       throw piError("PI_SESSION_DIRECTORY_UNSAFE", "Managed Pi session tree contains a symlink or non-directory", "session");
     }
     const canonicalDirectory = await realpath(directory);
+    if (budget && (!ownedByHostUser(before) || !samePath(directory, canonicalDirectory))) return;
     assertContained(canonicalRoot, canonicalDirectory);
-    const entries = await readdir(directory, { withFileTypes: true });
-    entries.sort((left, right) => left.name.localeCompare(right.name));
     const localFiles: string[] = [];
-    for (const entry of entries) {
+    for await (const entry of await opendir(directory)) {
+      if (budget && budget.entriesLeft-- <= 0) { budget.truncated = true; break; }
       const path = join(directory, entry.name);
       const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined;
         throw error;
       });
-      if (!info || info.isSymbolicLink()) continue;
+      if (!info || info.isSymbolicLink() || budget && !ownedByHostUser(info)) continue;
       const canonical = await realpath(path);
+      if (budget && !samePath(path, canonical)) continue;
       assertContained(canonicalRoot, canonical);
       if (info.isDirectory() && entry.isDirectory()) {
-        await visit(path);
+        await visit(path, depth + 1);
       } else if (info.isFile() && entry.isFile() && extname(entry.name).toLowerCase() === ".jsonl") {
         localFiles.push(canonical);
       }
@@ -785,12 +793,15 @@ async function collectSessionFiles(root: string): Promise<string[]> {
     }
     result.push(...localFiles);
   };
-  await visit(canonicalRoot);
+  await visit(canonicalRoot, 0);
   return result;
 }
 
-async function inspectSessionFile(path: string): Promise<PiNativeSessionInfo> {
-  const fileStat = await stat(path);
+async function inspectSessionFile(
+  path: string,
+  external?: { readonly workspaceRoot: string; readonly observed: Stats; readonly retainBytes?: boolean; readonly budget?: ExternalScanBudget }
+): Promise<PiNativeSessionInfo & { readonly sha256?: string; readonly bytes?: Buffer }> {
+  const fileStat = external?.observed ?? await stat(path);
   let id: string | undefined;
   let cwd: string | undefined;
   let name: string | undefined;
@@ -798,44 +809,52 @@ async function inspectSessionFile(path: string): Promise<PiNativeSessionInfo> {
   let messageCount = 0;
   let firstMessage: string | undefined;
   try {
-    await new Promise<void>((resolvePromise, rejectPromise) => {
-      const stream = createReadStream(path, { highWaterMark: 64 * 1024 });
-      const decoder = new StrictJsonLineDecoder({
-        // A native message line may contain Pi's inline base64 image. Bound it
-        // by both the stable file snapshot and V8's parseable string ceiling.
-        maxRecordBytes: Math.min(Math.max(1, fileStat.size), MAX_SAFE_PI_JSONL_RECORD_BYTES),
-        onValue(value) {
-          if (!isRecord(value) || typeof value.type !== "string") return;
-          if (value.type === "session") {
-            if (typeof value.id === "string") id = value.id;
-            if (typeof value.cwd === "string") cwd = value.cwd;
-            if (typeof value.parentSession === "string") parentSession = value.parentSession;
-            return;
-          }
-          if (value.type === "session_info" && typeof value.name === "string") name = value.name;
-          if (value.type !== "message" || !isRecord(value.message)) return;
-          messageCount += 1;
-          if (firstMessage !== undefined || value.message.role !== "user") return;
+    const hash = external && createHash("sha256");
+    const bytes = external?.retainBytes ? Buffer.allocUnsafe(fileStat.size) : undefined;
+    let records = 0;
+    const decoder = new StrictJsonLineDecoder({
+      maxRecordBytes: Math.min(Math.max(1, fileStat.size), MAX_SAFE_PI_JSONL_RECORD_BYTES),
+      onValue(value) {
+        if (external !== undefined) {
+          records++;
+          if (records === 1 && !externalProjectHeader(value, external.workspaceRoot)
+            || records > 1 && (!isRecord(value) || value.type === "session")
+            || records > 1_000_000) throw externalSessionChanged();
+        }
+        if (!isRecord(value) || typeof value.type !== "string") return;
+        if (value.type === "session") {
+          if (typeof value.id === "string") id = value.id;
+          if (typeof value.cwd === "string") cwd = value.cwd;
+          if (typeof value.parentSession === "string") parentSession = value.parentSession;
+          return;
+        }
+        if (value.type === "session_info" && typeof value.name === "string") name = value.name;
+        if (value.type !== "message" || !isRecord(value.message)) return;
+        messageCount++;
+        if (firstMessage === undefined && value.message.role === "user") {
           firstMessage = extractMessageText(value.message).slice(0, 500) || undefined;
         }
-      });
-      stream.on("data", (chunk: Buffer | string) => {
-        try {
-          decoder.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-        } catch (error) {
-          stream.destroy(error instanceof Error ? error : new Error("Invalid session JSONL"));
-        }
-      });
-      stream.once("error", rejectPromise);
-      stream.once("end", () => {
-        try {
-          decoder.end();
-          resolvePromise();
-        } catch (error) {
-          rejectPromise(error);
-        }
-      });
+      }
     });
+    if (external !== undefined && hash !== undefined) {
+      await readOwnedSessionBytes(path, fileStat, (chunk, offset) => {
+        if (external.budget) {
+          external.budget.bytesLeft -= chunk.length;
+          if (external.budget.bytesLeft < 0) {
+            external.budget.truncated = true;
+            throw piError("PI_EXTERNAL_SCAN_LIMIT", "The Pi history discovery byte limit was reached", "session");
+          }
+        }
+        decoder.push(chunk);
+        hash.update(chunk);
+        if (bytes !== undefined) chunk.copy(bytes, offset);
+      });
+    } else {
+      for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024 })) {
+        decoder.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk as Buffer);
+      }
+    }
+    decoder.end();
     if (!id) throw piError("PI_SESSION_HEADER_MISSING", "Session JSONL does not contain a valid header", "session");
     return {
       path,
@@ -847,7 +866,9 @@ async function inspectSessionFile(path: string): Promise<PiNativeSessionInfo> {
       modifiedAt: fileStat.mtimeMs,
       messageCount,
       firstMessage,
-      state: "ready"
+      state: "ready",
+      ...(hash === undefined ? {} : { sha256: hash.digest("hex") }),
+      ...(bytes === undefined ? {} : { bytes })
     };
   } catch (error) {
     return {
@@ -1075,13 +1096,95 @@ function portableSessionExportChanged(): ReturnType<typeof piError> {
   });
 }
 
+function ownedByHostUser(info: Stats): boolean {
+  const uid = process.geteuid?.() ?? process.getuid?.();
+  return uid === undefined || info.uid === uid;
+}
+
+function ownedSessionFile(info: Stats, limit: number): boolean {
+  return info.isFile() && !info.isSymbolicLink() && ownedByHostUser(info)
+    && Number.isSafeInteger(info.size) && info.size > 0 && info.size <= limit;
+}
+
+function externalProjectHeader(value: unknown, workspace: string): boolean {
+  if (!isRecord(value) || value.type !== "session" || typeof value.id !== "string"
+    || !value.id || value.id.length > 128 || value.id.includes("\0")
+    || typeof value.cwd !== "string" || !isAbsolute(value.cwd) || value.cwd.split(sep === "/" ? "/" : /[\\/]/u).includes("..")
+    || !samePath(value.cwd, workspace)) return false;
+  const version = value.version ?? 1;
+  return typeof version === "number" && Number.isInteger(version) && version >= 1 && version <= CURRENT_SESSION_VERSION;
+}
+
+async function readOwnedSessionBytes(
+  path: string, observed: Stats, consume: (chunk: Buffer, offset: number) => void
+): Promise<void> {
+  const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const handle = await open(path, flags);
+  try {
+    const before = await handle.stat();
+    if (!ownedSessionFile(before, DEFAULT_PORTABLE_SESSION_LIMIT_BYTES) || !sameFileSnapshot(observed, before)
+      || !samePath(await realpath(path), path)) throw externalSessionChanged();
+    let offset = 0;
+    while (offset < before.size) {
+      // The decoder may retain a slice until the next LF. Give each read its own buffer.
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, before.size - offset));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
+      if (bytesRead === 0) throw externalSessionChanged();
+      consume(chunk.subarray(0, bytesRead), offset);
+      offset += bytesRead;
+    }
+    const published = await lstat(path);
+    if (!sameFileSnapshot(before, await handle.stat()) || !ownedSessionFile(published, before.size)
+      || !sameFileSnapshot(before, published) || !samePath(await realpath(path), path)) throw externalSessionChanged();
+  } finally {
+    await handle.close();
+  }
+}
+
+function externalCopyId(source: PiExternalSessionSource): string {
+  const identity = JSON.stringify([source.targetId, pathKey(source.workspaceRoot), source.nativeSessionId]);
+  return "pi-import-" + createHash("sha256").update(identity).digest("hex");
+}
+
+async function publishExternalCopy(target: string, bytes: Buffer, digest: string): Promise<void> {
+  const temp = join(dirname(target), randomUUID() + ".tmp");
+  const handle = await open(temp, "wx", 0o600);
+  try {
+    try { await handle.writeFile(bytes); } finally { await handle.close(); }
+    try {
+      // Publish a complete copy once, including across simultaneous accepts.
+      await link(temp, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw piError("PI_EXTERNAL_SESSION_PUBLISH_FAILED", "The managed Pi history could not be published", "session", {
+          cause: error, recovery: "Check write permissions and hard-link support in managed session storage."
+        });
+      }
+      const conflict = () => piError("PI_EXTERNAL_SESSION_COPY_CONFLICT", "The managed copy has different history", "session", {
+        recovery: "Open the existing managed Pi session for this project."
+      });
+      const observed = await lstat(target);
+      if (!ownedSessionFile(observed, bytes.length) || observed.size !== bytes.length) throw conflict();
+      const existing = createHash("sha256");
+      await readOwnedSessionBytes(target, observed, chunk => { existing.update(chunk); });
+      if (existing.digest("hex") !== digest) throw conflict();
+    }
+  } finally {
+    await unlink(temp);
+  }
+}
+
 function externalSessionReference(
   root: string,
   path: string,
-  identity: { readonly dev: number; readonly ino: number; readonly size: number; readonly mtimeMs: number; readonly ctimeMs: number }
+  identity: { readonly dev: number; readonly ino: number; readonly size: number; readonly mtimeMs: number; readonly ctimeMs: number },
+  targetId: string,
+  sha256: string
 ): string {
   const digest = createHash("sha256")
-    .update("joko-pi-external-session-v1\0")
+    .update("joko-pi-external-session-v2\0")
+    .update(JSON.stringify([targetId, sha256]))
+    .update("\0")
     .update(root)
     .update("\0")
     .update(path)
@@ -1091,7 +1194,32 @@ function externalSessionReference(
   return `pi-external-session:${digest}`;
 }
 
-async function canonicalExternalSessionRoot(path: string): Promise<string | undefined> {
+let windowsRootOwner: { path: string; observed: Stats; expiresAt: number; owned: Promise<boolean> } | undefined;
+
+function windowsUserOwnsRoot(path: string, observed: Stats, fresh: boolean): Promise<boolean> {
+  if (!fresh && windowsRootOwner?.path === path && windowsRootOwner.expiresAt > Date.now()
+    && sameFileSnapshot(windowsRootOwner.observed, observed)) return windowsRootOwner.owned;
+  const systemRoot = process.env["SystemRoot"];
+  if (!systemRoot || !win32.isAbsolute(systemRoot)) return Promise.resolve(false);
+  const command = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$acl = [IO.Directory]::GetAccessControl($env:JOKO_PI_HISTORY_ROOT)",
+    "$sid = $acl.GetOwner([Security.Principal.SecurityIdentifier])",
+    "if (!$sid.Equals([Security.Principal.WindowsIdentity]::GetCurrent().User)) { exit 1 }"
+  ].join("; ");
+  const owned = new Promise<boolean>(done => {
+    execFile(command, ["-NoProfile", "-NonInteractive", "-Command", script], {
+      env: { SystemRoot: systemRoot, JOKO_PI_HISTORY_ROOT: path },
+      windowsHide: true, timeout: 5000, maxBuffer: 4096
+    }, error => done(error === null));
+  });
+  windowsRootOwner = { path, observed, expiresAt: Date.now() + 60_000, owned };
+  return owned;
+}
+
+async function canonicalExternalSessionRoot(path: string, freshOwner = false): Promise<string | undefined> {
+  if (process.platform === "win32" && path.startsWith("\\\\")) return undefined;
   if (!isAbsolute(path) || resolve(path) !== path) {
     throw piError("PI_EXTERNAL_SESSION_ROOT_INVALID", "External Pi history root must be a normalized absolute path", "session");
   }
@@ -1104,7 +1232,7 @@ async function canonicalExternalSessionRoot(path: string): Promise<string | unde
       { retryable: true, cause: error }
     );
   });
-  if (info === undefined) return undefined;
+  if (info === undefined || !ownedByHostUser(info)) return undefined;
   if (!info.isDirectory() || info.isSymbolicLink()) {
     throw piError("PI_EXTERNAL_SESSION_ROOT_UNSAFE", "External Pi history root must be a regular non-symlink directory", "session");
   }
@@ -1114,6 +1242,8 @@ async function canonicalExternalSessionRoot(path: string): Promise<string | unde
   if (!samePath(canonical, path)) {
     throw piError("PI_EXTERNAL_SESSION_ROOT_UNSAFE", "External Pi history root must be canonical and unaliased", "session");
   }
+  if (process.platform === "win32" && (!await windowsUserOwnsRoot(canonical, info, freshOwner)
+    || !sameFileSnapshot(info, await lstat(canonical)))) return undefined;
   return canonical;
 }
 

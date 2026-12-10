@@ -21590,6 +21590,7 @@ function runtimeToolFieldType(value: ToolFieldType): RuntimeToolFieldTypeView {
 function mapNativeSessionCandidate(candidate: NativeSessionCandidate): NativeSessionCandidateView {
   return {
     id: candidate.nativeSessionId,
+    ...(candidate.externalHistory ? { externalHistory: true } : {}),
     reference: candidate.nativeReference,
     name: candidate.name,
     workspaceRoot: candidate.workspaceRoot,

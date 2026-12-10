@@ -919,6 +919,8 @@ export interface SessionWorktreeBinding {
 /** A native session discovered by its owning Adapter for an authorized Target. */
 export interface NativeSessionCandidate {
   readonly nativeReference: string;
+  /** Adapter-owned managed destination used for duplicate lookup. Never project this field to clients. */
+  readonly externalHistoryBinding?: string;
   readonly nativeSessionId?: string;
   readonly name?: string;
   readonly workspaceRoot?: string;

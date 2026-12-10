@@ -24,6 +24,8 @@ message PiNativeSessionCandidate {
   google.protobuf.Timestamp modified_at = 6;
   PiNativeSessionCandidateState state = 7;
   optional string bound_session_id = 8;
+  // Attaching copies a local external history into managed session storage.
+  optional bool external_history = 9;
 }
 
 // Namespaced authoritative Pi projection captured together with a public

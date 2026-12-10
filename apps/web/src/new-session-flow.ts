@@ -19,6 +19,7 @@ type ManagedDialogueFlowApi = Pick<AppController, "createTarget" | "createSessio
 
 export interface DelayedNewSessionDraft extends Omit<NewSessionDraft, "targetId"> {
   readonly selection: NewSessionDraftSelection;
+  readonly importHistoryOnly?: true;
 }
 
 export interface RegionCaptureTaskAttachment {
@@ -196,6 +197,9 @@ export async function createDelayedSessionFromFirstInput(
   onManagedTargetCreated?: (targetId: string) => void,
   lifecycle?: FirstInputLifecycle
 ): Promise<string> {
+  if (draft.importHistoryOnly && (draft.selection.kind !== "target" || draft.nativeStart.kind !== "attach")) {
+    throw new Error("Importing history requires a selected project and native session.");
+  }
   if (draft.selection.kind !== "target" && lifecycle?.disposition?.kind === "learn") {
     throw new Error("Skill learning requires a selected task environment.");
   }
@@ -207,11 +211,18 @@ export async function createDelayedSessionFromFirstInput(
     if (draft.expectedTargetRevision === undefined || draft.expectedTargetRevision < 1n) {
       throw new Error("Project task creation requires the prepared Target revision.");
     }
-    return createSessionFromFirstInput(api, {
+    const session = {
       ...sessionDraft(draft),
       targetId: draft.selection.targetId,
       expectedTargetRevision: draft.expectedTargetRevision
-    }, input, onCreated, lifecycle);
+    };
+    if (draft.importHistoryOnly) {
+      lifecycle?.signal?.throwIfAborted();
+      const { sessionId } = await api.createSession(session);
+      await onCreated(sessionId);
+      return sessionId;
+    }
+    return createSessionFromFirstInput(api, session, input, onCreated, lifecycle);
   }
   const targetDraft: TargetDraft = {
     backendId: draft.selection.backendId,

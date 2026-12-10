@@ -23,6 +23,24 @@ const input: ComposerDraft = {
 };
 
 describe("lazy new-session dispatch", () => {
+  it("opens an accepted project history from the create receipt without dispatching a first input", async () => {
+    const api = {
+      createSession: vi.fn(async () => ({ sessionId: "imported", generation: 1n })),
+      createTarget: vi.fn(), refresh: vi.fn(), send: vi.fn(), restoreFirstInputDraft: vi.fn()
+    };
+    const reveal = vi.fn();
+    const nativeStart = { kind: "attach" as const, reference: "reviewed-snapshot" };
+    await expect(createDelayedSessionFromFirstInput(api, { ...session, nativeStart, importHistoryOnly: true,
+      selection: { kind: "target", targetId: "project" }, expectedTargetRevision: 7n, operationId: "accepted-import" },
+      input, reveal)).resolves.toBe("imported");
+    expect(api.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetId: "project", expectedTargetRevision: 7n, nativeStart, operationId: "accepted-import"
+    }));
+    expect(reveal).toHaveBeenCalledExactlyOnceWith("imported");
+    expect(api.send).not.toHaveBeenCalled();
+    expect(api.createTarget).not.toHaveBeenCalled();
+  });
+
   it("reveals a slash Objective task, refreshes its runtime catalog, then sets the application Objective", async () => {
     const order: string[] = [];
     const objective = objectiveView("objective-session", 21n, "Ship the release");

@@ -3183,8 +3183,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
       return { preview: toProtoTaskTagDeletePreview(dependencies.store.previewTaskTagDeletion(request.taskTagId)) };
     },
     discoverNativeSessions: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const discovered = await discoverNativeSessions(request.targetId);
+      context.signal.throwIfAborted();
+      fenceConnection(connection);
       const result = paginate(discovered.candidates.map((candidate) =>
         mapNativeSessionCandidate(dependencies, discovered.target, candidate, now())), request.page);
       return { sessions: result.values, page: result.page };
@@ -9463,9 +9465,10 @@ function nativeSessionCandidateFields(
 ) {
   const bound = dependencies.store.findLiveSessionByNativeBinding(
     target.descriptor.backendId,
-    candidate.nativeReference
+    candidate.externalHistoryBinding ?? candidate.nativeReference
   );
   return {
+    ...(candidate.externalHistoryBinding === undefined ? {} : { externalHistory: true }),
     nativeSessionId: candidate.nativeSessionId ?? "",
     nativeReference: candidate.nativeReference,
     name: candidate.name ?? "",
@@ -16471,22 +16474,13 @@ async function durablePiSnapshot(
   }
   const candidateGroups = await Promise.all(targets.map(async (target) => {
     const candidates = await (dependencies.sessionHost as ExtendedSessionHost).listNativeSessions(target.targetId).catch(() => []);
-    const workspaceRoot = dependencies.store.getTarget(target.targetId).descriptor.workspaceRoot;
-    return candidates.map((candidate) => {
-      const bound = dependencies.store.findLiveSessionByNativeBinding(target.backendId, candidate.nativeReference);
-      return create(contract.PiNativeSessionCandidateSchema, {
-        nativeSessionId: candidate.nativeSessionId ?? "",
-        nativeReference: candidate.nativeReference,
-        name: candidate.name ?? "",
-        workspaceRoot,
-        messageCount: BigInt(candidate.messageCount),
-        modifiedAt: toProtoTimestamp(normalizeNativeTimestamp(candidate.modifiedAt, at)),
-        state: candidate.state === "ready"
-          ? contract.PiNativeSessionCandidateState.READY
-          : contract.PiNativeSessionCandidateState.ERROR,
-        ...(bound === undefined ? {} : { boundSessionId: bound.descriptor.id })
-      });
-    });
+    const storedTarget = dependencies.store.getTarget(target.targetId);
+    return candidates.map(candidate => create(contract.PiNativeSessionCandidateSchema, {
+      ...nativeSessionCandidateFields(dependencies, storedTarget, candidate, at),
+      state: candidate.state === "ready"
+        ? contract.PiNativeSessionCandidateState.READY
+        : contract.PiNativeSessionCandidateState.ERROR
+    }));
   }));
   return create(contract.PiSnapshotSchema, {
     sessions,

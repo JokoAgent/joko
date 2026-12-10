@@ -859,6 +859,26 @@ describe("new-task native draft recovery", () => {
     expect(container.textContent).not.toContain("Retired native task");
   });
 
+  it("reviews an external Pi history and imports it while retaining the unsent draft", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const saveDraft = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
+    const { container } = await renderPage(controller({ discover: async () => [candidate({ externalHistory: true })], saveDraft }), onSubmit);
+    await flush();
+    expect(container.textContent).toContain("session.piHistorySource");
+    expect(sendButton(container).disabled).toBe(true);
+    expect(onSubmit).not.toHaveBeenCalled();
+    const accept = buttonWithText(container, "session.importPiHistory");
+    expect(accept.disabled).toBe(false);
+    await act(async () => accept.click());
+    expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({ text: "Continue this task" }));
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ selection: { kind: "target", targetId: "target-1" }, importHistoryOnly: true,
+        nativeStart: { kind: "attach", reference: "native://restored" } }),
+      expect.objectContaining({ text: "", attachments: [] }),
+      expect.objectContaining({ preserveSourceDraft: true })
+    );
+  });
+
   it("blocks a restored native reference while discovery is loading and submits only after authoritative validation", async () => {
     const discovery = deferred<readonly NativeSessionCandidateView[]>();
     const onSubmit = vi.fn().mockResolvedValue(undefined);

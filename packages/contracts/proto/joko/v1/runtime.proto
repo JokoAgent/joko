@@ -287,6 +287,8 @@ message NativeSessionCandidate {
   google.protobuf.Timestamp modified_at = 6;
   NativeSessionCandidateState state = 7;
   optional string bound_session_id = 8;
+  // Attaching copies a local external history into managed session storage.
+  optional bool external_history = 9;
 }
 
 enum NativeSessionPlacement {
