@@ -5203,9 +5203,9 @@ export function createConnectServices(application: OrchestratorApplication, proj
     return new SavedMemory(dependencies.store, dependencies.makerMemory);
   };
   const settings = {
-    listSavedMemoryScopes: (_request, context) => ({ scopes: savedMemory(context).scopes() }),
-    browseSavedMemory: (request, context) => savedMemory(context).browse(request),
-    changeSavedMemory: (request, context) => savedMemory(context).change(request),
+    listSavedMemoryScopes: async (_request, context) => ({ scopes: await savedMemory(context).scopes(() => { authenticate(context); }, context.signal) }),
+    browseSavedMemory: (request, context) => savedMemory(context).browse(request, () => { authenticate(context); }, context.signal),
+    changeSavedMemory: (request, context) => savedMemory(context).change(request, () => { authenticate(context); }, context.signal),
     getSettings: async (_request, context) => {
       authenticate(context);
       await refreshNativeMemoryStatuses(dependencies, context.signal);

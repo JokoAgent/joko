@@ -4,7 +4,7 @@ import * as contract from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import type { MakerMemoryController } from "./maker-memory.js";
 import { partnerMemoryDescription } from "./partner-memory.js";
-import { ordinaryMemoryTarget, savedMemoryProjects } from "./memory-projects.js";
+import { ordinaryMemoryTarget, type RepositoryMemoryScope } from "./memory-projects.js";
 
 const curated = ["user", "feedback", "project", "reference"] as const;
 interface Entry {
@@ -20,8 +20,10 @@ function wire(entry: Entry, includeBody: boolean) {
 export class SavedMemory {
   constructor(private readonly store: OperationalStore, private readonly memory: MakerMemoryController) {}
 
-  scopes(): contract.SavedMemoryScope[] {
-    return [create(contract.SavedMemoryScopeSchema, { count: this.memory.personal.list().length }), ...savedMemoryProjects(this.store)
+  async scopes(assertOwner?: () => void, signal?: AbortSignal): Promise<contract.SavedMemoryScope[]> {
+    const projects = await this.memory.projectDirectory(true, undefined, signal);
+    signal?.throwIfAborted(); assertOwner?.();
+    return [create(contract.SavedMemoryScopeSchema, { count: this.memory.personal.list().length }), ...projects
       .map(({ target, count }) => create(contract.SavedMemoryScopeSchema, { targetId: target.descriptor.id, displayName: target.descriptor.displayName,
         targetRevision: target.revision, count }))];
   }
@@ -35,14 +37,18 @@ export class SavedMemory {
     return target.descriptor.id;
   }
 
-  #entries(targetId?: string): Entry[] {
-    if (targetId !== undefined) return curated.flatMap(kind => this.memory.list(targetId, kind));
+  #entries(targetId?: string, repository?: RepositoryMemoryScope): Entry[] {
+    if (targetId !== undefined) return curated.flatMap(kind => this.memory.list(targetId, kind, repository));
     const revision = this.memory.personal.revision;
     return this.memory.personal.list().map(entry => ({ ...entry, revision }));
   }
 
-  browse(request: contract.BrowseSavedMemoryRequest) {
-    const targetId = this.#scope(request.scope), entries = this.#entries(targetId), selection = request.selection;
+  async browse(request: contract.BrowseSavedMemoryRequest, assertOwner?: () => void, signal?: AbortSignal) {
+    const targetId = this.#scope(request.scope), selection = request.selection;
+    const repository = targetId === undefined ? undefined
+      : await this.memory.repositoryScope(targetId, selection.case === "entryId" ? "memory_read" : "memory_list", true, signal);
+    signal?.throwIfAborted(); assertOwner?.();
+    const entries = this.#entries(this.#scope(request.scope), repository);
     if (selection.case === "entryId") {
       const entry = entries.find(item => item.id === selection.value);
       if (!entry) throw new ConnectError("Memory entry no longer exists in this scope.", Code.NotFound);
@@ -54,16 +60,20 @@ export class SavedMemory {
       [entry.title, entry.description, entry.body].some(field => field.toLowerCase().includes(query))).map(entry => wire(entry, false)) };
   }
 
-  change(request: contract.ChangeSavedMemoryRequest) {
+  async change(request: contract.ChangeSavedMemoryRequest, assertOwner?: () => void, signal?: AbortSignal) {
+    const original = this.#scope(request.scope);
+    const repository = original === undefined ? undefined : await this.memory.repositoryScope(original,
+      request.change.case === "deleteEntry" ? "memory_delete" : "memory_write", true, signal);
+    signal?.throwIfAborted(); assertOwner?.(); repository?.assertCurrent();
     const result = this.store.transaction(store => {
       const targetId = this.#scope(request.scope);
-      const entry = this.#entries(targetId).find(item => item.id === request.entryId);
+      const entry = this.#entries(targetId, repository).find(item => item.id === request.entryId);
       if (!entry) throw new ConnectError("Memory entry no longer exists in this scope.", Code.NotFound);
       if (request.expectedRevision !== entry.revision) throw new ConnectError("Memory entry changed. Reload before saving.", Code.Aborted);
       const result = { scope: request.scope, entryId: entry.id };
       if (request.change.case === "deleteEntry" && request.change.value) {
         if (targetId === undefined) this.memory.personal.delete(entry.id);
-        else this.memory.delete(targetId, entry.id);
+        else this.memory.delete(targetId, entry.id, repository);
         return result;
       }
       if (request.change.case !== "edit") throw new ConnectError("Choose a memory edit.", Code.InvalidArgument);
@@ -75,7 +85,8 @@ export class SavedMemory {
       const fields = { title, body, description, kind, mode: "update" as const };
       const saved = targetId === undefined
         ? { ...this.memory.personal.write({ ...fields, name: entry.slug }), revision: this.memory.personal.revision }
-        : store.putMakerMemoryEntry({ ...fields, targetId, slug: entry.slug });
+        : store.putMakerMemoryEntry({ ...fields, targetId: this.memory.read(targetId, entry.id, repository).targetId,
+          slug: entry.slug, repositoryKey: store.makerMemoryRepositoryKey(entry.id) });
       return { ...result, updated: wire(saved, true) };
     });
     this.memory.requestEntriesRefresh();

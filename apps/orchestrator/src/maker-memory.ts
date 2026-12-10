@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { mapWithConcurrency } from "@joko/worktree";
 import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
 import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
 import { MEMORY_SAVE_REQUEST_PREFIXES } from "./i18n/orchestration-language.js";
-import { projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
+import { projectMemoryPolicy, resolveRepositoryMemory, savedMemoryProjects, type RepositoryMemoryScope } from "./memory-projects.js";
+import { captureMemoryRepository } from "./memory-repository.js";
 import type { AuxiliaryTextRouting } from "./auxiliary-text-routing.js";
 import type { PartnerMemoryPreferences } from "./partner-memory-preferences.js";
 import { MANAGED_TEXT_USER_LIMIT } from "./personalization-inference.js";
@@ -116,7 +118,7 @@ interface MemoryWriteWarning {
 }
 const MEMORY_RULES = `# Maker Memory
 
-Use the managed \`joko_memory\` tools for durable memory. Project memory belongs to this workspace. In ordinary local user turns, personal memory (scope "user") holds preferences that apply across projects on this service. Look it up on demand with memory_list or memory_search. The startup index below covers the current workspace.
+Use the managed \`joko_memory\` tools for durable memory. Use memory_list or memory_search with scope "project" on local owner turns to find curated notes shared by registered Git worktrees. In ordinary local user turns, personal memory (scope "user") holds preferences that apply across projects on this service. Look it up on demand with memory_list or memory_search. The startup index below covers the current workspace.
 
 Save only durable information worth recalling later:
 - user: the user's stable goals, role, knowledge, or preferences
@@ -171,6 +173,7 @@ export class MakerMemoryController {
   readonly #onSettingsChanged: () => Promise<void>;
   readonly #targetPreferences: PartnerMemoryPreferences | undefined;
   readonly #partnerProfiles: Pick<PartnerStore, "findPartnerByHomeTarget"> | undefined;
+  readonly #localRepositoryBackend: (id: string) => boolean;
   #generation = 1;
   #makerEnabledAtToolGeneration: boolean;
   #entriesRefresh?: ReturnType<typeof setTimeout>;
@@ -181,6 +184,7 @@ export class MakerMemoryController {
     readonly onSettingsChanged?: () => Promise<void>;
     readonly targetPreferences?: PartnerMemoryPreferences;
     readonly partnerProfiles?: Pick<PartnerStore, "findPartnerByHomeTarget">;
+    readonly localRepositoryBackend?: (id: string) => boolean;
   }) {
     this.#store = input.store;
     this.#scopeId = input.scopeId ?? "orchestrator";
@@ -188,6 +192,7 @@ export class MakerMemoryController {
     this.#onSettingsChanged = input.onSettingsChanged ?? (() => Promise.resolve());
     this.#targetPreferences = input.targetPreferences;
     this.#partnerProfiles = input.partnerProfiles;
+    this.#localRepositoryBackend = input.localRepositoryBackend ?? (() => true);
     this.#makerEnabledAtToolGeneration = this.settings().makerEnabled;
   }
 
@@ -220,7 +225,53 @@ export class MakerMemoryController {
   toolMemoryProjects() {
     return savedMemoryProjects(this.#store).filter(({ target }) => this.enabledForTarget(target.descriptor.id)
       && this.enabledForBackend(target.descriptor.backendId)
+      && this.#localRepositoryBackend(target.descriptor.backendId) && !this.#partnerProfiles?.findPartnerByHomeTarget(target.descriptor.id)
       && projectMemoryPolicy(this.#store, target.descriptor, MAKER_MEMORY_PROVIDER_ID, "memory_scopes") !== "deny");
+  }
+
+  repositoryScope(targetId: string, tool: string, includePeers: boolean, signal?: AbortSignal, capture = captureMemoryRepository) {
+    return resolveRepositoryMemory(this.#store, targetId, MAKER_MEMORY_PROVIDER_ID, tool, target =>
+      this.available && this.enabledForTarget(target.descriptor.id) && this.enabledForBackend(target.descriptor.backendId)
+      && this.#localRepositoryBackend(target.descriptor.backendId) && !this.#partnerProfiles?.findPartnerByHomeTarget(target.descriptor.id),
+    includePeers, signal, capture);
+  }
+
+  async projectDirectory(forSettings: boolean, currentId?: string, signal?: AbortSignal) {
+    const projects = forSettings ? savedMemoryProjects(this.#store) : this.toolMemoryProjects();
+    const counts = this.#store.curatedMemoryRepositoryCounts();
+    if (!counts.length) return projects.map(row => ({ ...row, current: row.target.descriptor.id === currentId }));
+    const probes = new Map<string, ReturnType<typeof captureMemoryRepository>>();
+    const capture = (root: string) => {
+      const proof = probes.get(root) ?? captureMemoryRepository(root, signal);
+      probes.set(root, proof);
+      return proof;
+    };
+    const resolve = (id: string) => this.repositoryScope(id, "memory_scopes", true, signal, capture);
+    const scopes = await mapWithConcurrency(projects, 4, row => resolve(row.target.descriptor.id));
+    const currentProject = projects.findIndex(row => row.target.descriptor.id === currentId);
+    const currentScope = currentProject >= 0 ? scopes[currentProject] : currentId && await resolve(currentId);
+    if (currentScope) currentScope.assertCurrent();
+    const eligible = forSettings ? savedMemoryProjects(this.#store) : this.toolMemoryProjects();
+    const currentKeys = new Set(eligible.map(row => row.key));
+    const seen = new Set<string>();
+    return projects.flatMap((row, i) => {
+      if (!currentKeys.has(row.key)) return [];
+      const id = row.target.descriptor.id, scope = scopes[i];
+      if (!scope) return [{ ...row, current: id === currentId }];
+      scope.assertCurrent();
+      const local = row.count - counts.filter(item => item.targetId === id).reduce((sum, item) => sum + item.count, 0);
+      const shared = counts.filter(item => item.key === scope.key && (item.targetId === id || scope.peers.includes(item.targetId)));
+      const count = local + shared.reduce((sum, item) => sum + item.count, 0);
+      if (!count) return [];
+      if (!local && scope.key) {
+        const group = JSON.stringify([scope.key, shared.map(item => item.targetId).sort()]);
+        if (seen.has(group)) return [];
+        seen.add(group);
+      }
+      const current = id === currentId || Boolean(!local && scope.key && currentScope && currentScope.key === scope.key
+        && shared.every(item => item.targetId === currentId || currentScope.peers.includes(item.targetId)));
+      return [{ ...row, count, current }];
+    });
   }
 
   settings(): StoredMemorySettings {
@@ -364,11 +415,18 @@ export class MakerMemoryController {
     }
   }
 
-  list(targetId: string, kind?: MakerMemoryKind): readonly MakerMemoryEntry[] {
+  list(targetId: string, kind?: MakerMemoryKind, repository?: RepositoryMemoryScope): readonly MakerMemoryEntry[] {
+    repository?.assertCurrent();
+    return [...this.#listTarget(targetId, kind, repository?.key, repository !== undefined), ...(repository && kind !== "digest"
+      ? repository.peers.flatMap(id => this.#listTarget(id, kind, repository.key)) : [])];
+  }
+
+  #listTarget(targetId: string, kind?: MakerMemoryKind, repositoryKey?: string, includeTargetOnly = false): MakerMemoryEntry[] {
     const entries: MakerMemoryEntry[] = [];
     for (;;) {
       const page = this.#store.listMakerMemoryEntries({
         targetId,
+        repositoryKey, includeTargetOnly,
         ...(kind === undefined ? {} : { kind }),
         limit: MEMORY_SCAN_PAGE_SIZE,
         offset: entries.length
@@ -378,27 +436,52 @@ export class MakerMemoryController {
     }
   }
 
-  read(targetId: string, id: string): MakerMemoryEntry {
+  read(targetId: string, id: string, repository?: RepositoryMemoryScope): MakerMemoryEntry {
+    repository?.assertCurrent();
     const entry = this.#store.getMakerMemoryEntry(id);
-    if (entry.targetId !== targetId) throw new Error("Memory entry is outside this workspace scope.");
+    const pinned = repository && this.#store.makerMemoryRepositoryKey(id);
+    if (pinned && pinned !== repository?.key) throw new Error("Memory entry is outside this workspace scope.");
+    if (entry.targetId !== targetId && (!repository || entry.kind === "digest" || !repository.peers.includes(entry.targetId)
+      || this.#store.makerMemoryRepositoryKey(id) !== repository.key)) throw new Error("Memory entry is outside this workspace scope.");
     return entry;
   }
 
-  hasEntry(targetId: string, kind: MemoryWriteInput["kind"], slug: string): boolean {
-    return this.#store.findMakerMemoryEntry(targetId, kind, slug) !== undefined;
+  #namedEntry(targetId: string, kind: MemoryWriteInput["kind"], slug: string, repository?: RepositoryMemoryScope) {
+    const local = this.#store.findMakerMemoryEntry(targetId, kind, slug);
+    const pinned = local && repository && this.#store.makerMemoryRepositoryKey(local.id);
+    if (pinned && pinned !== repository?.key) throw new Error("This memory name belongs to another workspace scope.");
+    if (local || !repository) return local;
+    const matches = repository.peers.map(id => this.#store.findMakerMemoryEntry(id, kind, slug))
+      .filter(entry => entry !== undefined && this.#store.makerMemoryRepositoryKey(entry.id) === repository.key);
+    if (matches.length > 1) throw new Error("Multiple projects have this entry name. Select the original project.");
+    return matches[0];
   }
 
-  search(targetId: string, query: string, kind?: MakerMemoryKind, curatedOnly = false): readonly MakerMemorySearchHit[] {
-    return this.#store.searchMakerMemory(targetId, query, { ...(kind === undefined ? {} : { kind }), limit: 10, curatedOnly });
+  hasEntry(targetId: string, kind: MemoryWriteInput["kind"], slug: string, repository?: RepositoryMemoryScope): boolean {
+    return this.#namedEntry(targetId, kind, slug, repository) !== undefined;
+  }
+
+  search(targetId: string, query: string, kind?: MakerMemoryKind, curatedOnly = false,
+    repository?: RepositoryMemoryScope): readonly MakerMemorySearchHit[] {
+    repository?.assertCurrent();
+    const options = { ...(kind === undefined ? {} : { kind }), limit: 10, curatedOnly };
+    const hits = this.#store.searchMakerMemory(targetId, query, { ...options, repositoryKey: repository?.key, includeTargetOnly: repository !== undefined });
+    if (!repository?.peers.length || kind === "digest") return hits;
+    return hits.concat(repository.peers.flatMap(id => this.#store.searchMakerMemory(id, query, {
+      ...options, curatedOnly: true, repositoryKey: repository.key
+    }))).sort((a, b) => a.score - b.score).slice(0, options.limit);
   }
 
   write(targetId: string, input: MemoryWriteInput,
-    onSaved?: (store: OperationalStore, entry: MakerMemoryEntry, created: boolean) => void): MakerMemoryEntry {
+    onSaved?: (store: OperationalStore, entry: MakerMemoryEntry, created: boolean) => void,
+    repository?: RepositoryMemoryScope): MakerMemoryEntry {
     if (!this.enabledForTarget(targetId)) throw new Error("Maker Memory is disabled.");
     return this.#store.transaction(store => {
-      const prior = store.findMakerMemoryEntry(targetId, input.kind, input.name);
+      repository?.assertCurrent();
+      const prior = this.#namedEntry(targetId, input.kind, input.name, repository);
       const entry = store.putMakerMemoryEntry({
-        targetId,
+        targetId: prior?.targetId ?? targetId,
+        repositoryKey: prior ? repository && store.makerMemoryRepositoryKey(prior.id) : repository?.key,
         kind: input.kind,
         slug: input.name,
         title: input.title,
@@ -411,8 +494,8 @@ export class MakerMemoryController {
     });
   }
 
-  delete(targetId: string, id: string): boolean {
-    this.read(targetId, id);
+  delete(targetId: string, id: string, repository?: RepositoryMemoryScope): boolean {
+    this.read(targetId, id, repository);
     return this.#store.deleteMakerMemoryEntry(id);
   }
 
@@ -643,18 +726,24 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     const personal = scope !== "project" && context.personalMemory && context.localProductScope && this.#memory.available
       ? this.#memory.personal : undefined;
     if (scope === "user" && !personal) throw new Error("Personal memory is unavailable for this input.");
+    const repository = context.repositoryMemory && context.localProductScope && scope !== "user"
+      ? await this.#memory.repositoryScope(targetId, name, true, signal) : undefined;
+    context.assertCurrent?.();
     switch (name) {
-      case "memory_scopes":
+      case "memory_scopes": {
         if (!projects || selected || Object.keys(input).length) throw new Error("Only an owner task can list project memory scopes.");
+        const directory = await this.#memory.projectDirectory(false, context.targetId, signal);
+        context.assertCurrent?.();
         return privateResult({ scopes: [{ kind: "user", project: null, count: this.#memory.personal.list().length, current: false },
-          ...this.#memory.toolMemoryProjects().map(({ target, count, key }) => ({
-            kind: "project", project: key, name: target.descriptor.displayName, count, current: target.descriptor.id === context.targetId
+          ...directory.map(({ target, count, key, current }) => ({
+            kind: "project", project: key, name: target.descriptor.displayName, count, current
           }))] });
+      }
       case "memory_list":
         return privateResult({ entries: [
           ...(personal?.list() ?? []).map(entry => publicEntry(entry, false, "user")),
-          ...(scope === "user" ? [] : (selected ? CURATED_KINDS.flatMap(kind => this.#memory.list(targetId, kind))
-            : this.#memory.list(targetId)).map(entry => publicEntry(entry)))
+          ...(scope === "user" ? [] : (selected ? CURATED_KINDS.flatMap(kind => this.#memory.list(targetId, kind, repository))
+            : this.#memory.list(targetId, undefined, repository)).map(entry => publicEntry(entry)))
         ] });
       case "memory_read":
       case "memory_delete": {
@@ -663,10 +752,10 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         if (personal && entry) return name === "memory_read" ? privateResult({ entry: publicEntry(entry, true, "user") })
           : privateResult({ deleted: personal.delete(id) });
         if (scope === "user") throw new Error("Personal memory entry does not exist.");
-        const projectEntry = this.#memory.read(targetId, id);
+        const projectEntry = this.#memory.read(targetId, id, repository);
         if (selected && projectEntry.kind === "digest") throw new Error("Only curated entries are available across projects.");
         return name === "memory_read" ? privateResult({ entry: publicEntry(projectEntry, true) })
-          : privateResult({ deleted: this.#memory.delete(targetId, id) });
+          : privateResult({ deleted: this.#memory.delete(targetId, id, repository) });
       }
       case "memory_search": {
         const kind = input["type"] === undefined ? undefined : memoryKind(input["type"], true);
@@ -680,14 +769,14 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
           return [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
             scope: "user", snippet: field.slice(start, start + 160) }];
         });
-        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind, selected))].slice(0, 10) });
+        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind, selected, repository))].slice(0, 10) });
       }
       case "memory_write": {
         const fields = memoryWriteFields(input);
         const mode = input["mode"] === undefined ? "create" : writeMode(input["mode"]);
         const updatingPersonal = mode !== "create" && personal?.list().some(entry =>
           entry.kind === fields.kind && entry.slug === fields.name.trim().toLowerCase());
-        if (scope === undefined && updatingPersonal && this.#memory.hasEntry(targetId, fields.kind, fields.name)) {
+        if (scope === undefined && updatingPersonal && this.#memory.hasEntry(targetId, fields.kind, fields.name, repository)) {
           throw new Error("This name exists in both memory scopes. Choose the scope to update.");
         }
         if (personal && (scope === "user" || (mode === "create" ? fields.kind === "user" : updatingPersonal))) {
@@ -699,7 +788,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         }
         const learningSave = context.partnerLearningSave;
         const entry = this.#memory.write(targetId, { ...fields, mode }, learningSave === undefined ? undefined : (store, saved, created) => learningSave.recordSaved(store,
-          { kind: "memory", entryId: saved.id, title: saved.title, action: created ? "created" : "updated" }));
+          { kind: "memory", entryId: saved.id, title: saved.title, action: created ? "created" : "updated" }), repository);
         const warningDetail = this.#memory.writeWarning(entry);
         return privateResult({ entry: publicEntry(entry), ...(warningDetail === undefined ? {} : {
           warning: warningDetail.kind, warningDetail

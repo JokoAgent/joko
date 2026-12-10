@@ -20222,6 +20222,9 @@ export class OperationalStore {
     if ((kind === "digest") !== (backendId !== undefined)) {
       throw new StoreError("Memory Backend ID is required only for compression digests.");
     }
+    if (input.repositoryKey !== undefined && (kind === "digest" || !/^sha256:[a-f0-9]{64}$/u.test(input.repositoryKey))) {
+      throw new StoreError("Invalid curated memory repository.");
+    }
     const { slug, title, description, body } = normalizeMakerMemoryFields(input);
     const mode = input.mode ?? "create";
     if (mode !== "create" && mode !== "update" && mode !== "append") {
@@ -20266,6 +20269,12 @@ export class OperationalStore {
         updatedAt,
         asSqlInteger(this.requireActiveRevision())
       );
+      if (input.repositoryKey !== undefined) {
+        this.database.prepare(`INSERT INTO maker_memory_repository_entries(entry_id, repository_key) VALUES (?, ?)
+          ON CONFLICT(entry_id) DO UPDATE SET repository_key = excluded.repository_key`).run(id, input.repositoryKey);
+      } else {
+        this.database.prepare("DELETE FROM maker_memory_repository_entries WHERE entry_id = ?").run(id);
+      }
       this.database.prepare("DELETE FROM maker_memory_fts WHERE entry_id = ?").run(id);
       this.database.prepare(`
         INSERT INTO maker_memory_fts(entry_id, target_id, kind, title, description, body)
@@ -20313,6 +20322,8 @@ export class OperationalStore {
 
   listMakerMemoryEntries(options: {
     readonly targetId?: string;
+    readonly repositoryKey?: string;
+    readonly includeTargetOnly?: boolean;
     readonly kind?: MakerMemoryKind;
     readonly backendId?: string;
     readonly limit?: number;
@@ -20324,6 +20335,10 @@ export class OperationalStore {
     if (options.targetId !== undefined) {
       clauses.push("target_id = ?");
       params.push(nonBlank(options.targetId, "Memory Target ID"));
+    }
+    if (options.repositoryKey !== undefined || options.includeTargetOnly) {
+      clauses.push(memoryRepositoryFilter("id", options.includeTargetOnly));
+      params.push(options.repositoryKey ?? "");
     }
     if (options.kind !== undefined) {
       clauses.push("kind = ?");
@@ -20378,10 +20393,32 @@ export class OperationalStore {
     return new Map(rows.map(row => [stringValue(row["target_id"]), numberValue(row["count"])]));
   }
 
+  curatedMemoryRepositoryCounts(): { targetId: string; key: string; count: number }[] {
+    this.assertOpen();
+    return this.database.prepare(`SELECT e.target_id, r.repository_key, count(*) AS count
+      FROM maker_memory_repository_entries r JOIN maker_memory_entries e ON e.id = r.entry_id
+      GROUP BY e.target_id, r.repository_key`).all().map(row => ({
+      targetId: stringValue(row["target_id"]), key: stringValue(row["repository_key"]), count: numberValue(row["count"])
+    }));
+  }
+
+  memoryRepositoryTargets(key: string): string[] {
+    this.assertOpen();
+    return this.database.prepare(`SELECT DISTINCT e.target_id FROM maker_memory_repository_entries r
+      JOIN maker_memory_entries e ON e.id = r.entry_id WHERE r.repository_key = ?`).all(key).map(row => stringValue(row["target_id"]));
+  }
+
+  makerMemoryRepositoryKey(id: string): string | undefined {
+    this.assertOpen();
+    const row = this.database.prepare("SELECT repository_key FROM maker_memory_repository_entries WHERE entry_id = ?").get(id);
+    return row && stringValue(row["repository_key"]);
+  }
+
   searchMakerMemory(
     targetId: string,
     query: string,
-    options: { readonly kind?: MakerMemoryKind; readonly limit?: number; readonly curatedOnly?: boolean } = {}
+    options: { readonly kind?: MakerMemoryKind; readonly limit?: number; readonly curatedOnly?: boolean; readonly repositoryKey?: string;
+      readonly includeTargetOnly?: boolean } = {}
   ): MakerMemorySearchHit[] {
     this.assertOpen();
     const normalizedTarget = nonBlank(targetId, "Memory Target ID");
@@ -20392,9 +20429,11 @@ export class OperationalStore {
     const tokens = [...new Set(normalizedQuery.match(/[\p{L}\p{N}_-]+/gu) ?? [])];
     const match = tokens.length === 0 ? undefined : tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" OR ");
     const kindClause = (options.kind === undefined ? "" : "AND entry.kind = ?")
-      + (options.curatedOnly ? " AND entry.kind <> 'digest'" : "");
+      + (options.curatedOnly ? " AND entry.kind <> 'digest'" : "")
+      + (options.repositoryKey === undefined && !options.includeTargetOnly ? "" : " AND " + memoryRepositoryFilter("entry.id", options.includeTargetOnly));
     const scope: Array<string | number> = [normalizedTarget];
     if (options.kind !== undefined) scope.push(makerMemoryKind(options.kind));
+    if (options.repositoryKey !== undefined || options.includeTargetOnly) scope.push(options.repositoryKey ?? "");
     const limit = normalizeLimit(options.limit, 10);
     const top = match === undefined ? [] : this.database.prepare(`
       SELECT
@@ -23331,6 +23370,11 @@ function messagingInteractionFromRow(row: Row): MessagingInteractionRecord {
     updatedAt: numberValue(row["updated_at"]),
     revision: toBigInt(row["revision"])
   };
+}
+
+function memoryRepositoryFilter(column: "entry.id" | "id", includeTargetOnly = false): string {
+  const member = `${column} IN (SELECT entry_id FROM maker_memory_repository_entries WHERE repository_key = ?)`;
+  return includeTargetOnly ? `(${member} OR ${column} NOT IN (SELECT entry_id FROM maker_memory_repository_entries))` : member;
 }
 
 function makerMemoryEntryFromRow(row: Row): MakerMemoryEntry {

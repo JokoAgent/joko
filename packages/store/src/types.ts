@@ -1276,6 +1276,8 @@ export interface MakerMemoryEntry {
 }
 
 export interface PutMakerMemoryEntryInput {
+  /** Supplied only after verifying the physical repository for this curated write. */
+  readonly repositoryKey?: string;
   readonly id?: string;
   readonly targetId: TargetId;
   readonly kind: MakerMemoryKind;

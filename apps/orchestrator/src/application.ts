@@ -1391,6 +1391,7 @@ export async function createOrchestratorApplication(
   });
   const makerMemory = new MakerMemoryController({
     store,
+    localRepositoryBackend: id => hostedAgentSources?.sourceKind(id) === undefined && backendRoutingEnabled(store, id),
     targetPreferences: partnerMemoryPreferences,
     partnerProfiles: partnerStore,
     onSettingsChanged: () => refreshPiGenerationImpl()

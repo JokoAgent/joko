@@ -19450,15 +19450,19 @@ export class SessionHost {
     const computerApproval = computerPromptEachTime;
     const maintenance = memoryTool && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL);
     const projectMemoryRequest = memoryTool && (toolName === "memory_scopes" || args["project"] !== undefined);
-    const ordinaryMemoryInput = () => memoryTool && !maintenance && (args["scope"] !== "project" || projectMemoryRequest)
+    const ordinaryMemoryInput = () => memoryTool && !maintenance
       && !authority && target.trusted && currentQueue?.disposition === "prompt" && currentQueue.state !== "dispatch_unknown"
       && currentQueue.body.messagingOrigin === undefined && this.isOrdinaryLocalSession(this.#store.getSession(sessionId))
       && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
       && this.#store.getRun(currentQueue.runId).descriptor.parentRunId === undefined
       && this.#store.getRun(currentQueue.runId).descriptor.source === "user"
       && (guestMemory || this.isOwnerRunInput(currentQueue));
-    const personalMemory = ordinaryMemoryInput();
-    if (projectMemoryRequest && (!personalMemory || guestMemory || !ordinaryMemoryTarget(this.#store.getTarget(target.id))
+    const ordinary = ordinaryMemoryInput();
+    const personalMemory = ordinary && (args["scope"] !== "project" || projectMemoryRequest);
+    const ordinaryProject = () => ordinaryMemoryTarget(this.#store.getTarget(target.id))
+      && !this.#store.findActiveCollaborationGoalByLeadSession(sessionId);
+    const repositoryMemory = ordinary && !guestMemory && args["scope"] !== "user" && toolName !== "memory_scopes" && ordinaryProject();
+    if (projectMemoryRequest && (!personalMemory || guestMemory || !ordinaryProject()
       || maintenance || toolName === "memory_scopes" && Object.keys(args).length !== 0)) {
       throw new AuthorizationError("Only an owner input in a trusted local project can manage other project memory.");
     }
@@ -19469,7 +19473,7 @@ export class SessionHost {
     }
     const destinationAction = selectedProject && projectMemoryPolicy(this.#store, selectedProject.descriptor, serverId, toolName);
     if (destinationAction === "deny") throw new AuthorizationError("The destination project's memory policy denied this tool.");
-    const memoryAccess = maintenance || guestMemory || personalMemory ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
+    const memoryAccess = maintenance || guestMemory || personalMemory || repositoryMemory ? this.#captureMemoryAccess(stored, currentQueue, toolName, guest) : undefined;
     const memoryMaintenance = maintenance ? memoryAccess : undefined;
     // The native Codex MCP bridge has no Adapter-side permission check for these tools.
     const codexMemoryApproval = memoryMaintenance !== undefined && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "codex";
@@ -19488,13 +19492,15 @@ export class SessionHost {
       if (memoryTool && this.#store.hasAdmittedTaskGuestInput(sessionId) !== guestMemory) {
         throw new AuthorizationError("The memory request belongs to a different turn.");
       }
-      if (memoryAccess && (memoryQueues().length !== 1 || personalMemory && !ordinaryMemoryInput())) {
+      if (memoryAccess && (memoryQueues().length !== 1 || (personalMemory || repositoryMemory) && !ordinaryMemoryInput()
+        || (repositoryMemory || projectMemoryRequest) && !ordinaryProject())) {
         throw new AuthorizationError("The original memory input is no longer current.");
       }
       memoryAccess?.assertCurrent();
       if (selectedProject) {
         const currentTarget = this.#store.getTarget(selectedProject.descriptor.id);
-        if (currentTarget.revision !== selectedProject.revision || !ordinaryMemoryTarget(currentTarget)) {
+        if (currentTarget.revision !== selectedProject.revision || !ordinaryMemoryTarget(currentTarget)
+          || projectMemoryPolicy(this.#store, currentTarget.descriptor, serverId, toolName) !== destinationAction) {
           throw new AuthorizationError("The destination project's memory permission changed.");
         }
       }
@@ -19522,6 +19528,7 @@ export class SessionHost {
       ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
     const admission = { assertCurrent: guard,
       ...(personalMemory ? { personalMemory: true as const } : {}),
+      ...(repositoryMemory ? { repositoryMemory: true as const } : {}),
       ...(projectMemoryRequest ? { ownerMemoryProjects: selectedProject ? { selectedTargetId: selectedProject.descriptor.id } : {} } : {}),
       ...(memoryMaintenance === undefined ? {} : { memoryMaintenance: { sourceOperationId: memoryMaintenance.sourceOperationId } }),
       ...(currentQueue?.attemptId === undefined ? {} : {

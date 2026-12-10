@@ -282,6 +282,7 @@ export interface BridgeToolPolicyDeclaration {
 export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
   readonly personalMemory?: true;
+  readonly repositoryMemory?: true;
   readonly ownerMemoryProjects?: { readonly selectedTargetId?: string };
   readonly inputQueueItem?: { readonly id: string; readonly runId: string; readonly attemptId: string };
   readonly memoryMaintenance?: {
@@ -293,6 +294,7 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  readonly repositoryMemory?: true;
   readonly assertCurrent?: () => void;
   /** Apply the same credential redaction and size limit before storing a result receipt. */
   readonly normalizeResultForStorage?: (result: McpCallResult) => McpCallResult;
@@ -1557,6 +1559,7 @@ export class McpRouter {
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.repositoryMemory ? { repositoryMemory: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.ownerMemoryProjects
                 ? { ownerMemoryProjects: admission.ownerMemoryProjects } : {}),
               ...(grant.productScope !== undefined && admission?.memoryMaintenance !== undefined

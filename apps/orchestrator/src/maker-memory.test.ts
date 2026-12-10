@@ -1,4 +1,6 @@
 import { rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { mkdtempSync } from "./test-paths.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +22,70 @@ afterEach(() => {
 });
 
 describe("MakerMemoryController", () => {
-  it("edits the owner's saved memories by scope and revision without exposing private task or digest entries", () => {
+  it("uses the same curated entries in two registered Git worktrees and isolates clones, guests and old identities", async () => {
+    const { memory, store, directory } = createFixture();
+    const main = path.join(directory, "main"), linked = path.join(directory, "linked"), clone = path.join(directory, "clone");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { windowsHide: true, stdio: "pipe" });
+    await mkdir(main);
+    git(main, "init"); git(main, "-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
+    git(main, "worktree", "add", "--detach", linked);
+    git(directory, "clone", "--local", main, clone);
+    git(main, "remote", "add", "origin", main);
+    const target = store.getTarget("target-a").descriptor;
+    store.upsertTarget({ ...target, workspaceRoot: main });
+    store.upsertTarget({ ...target, id: "target-b", workspaceRoot: linked });
+    store.upsertTarget({ ...target, id: "target-clone", workspaceRoot: clone });
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const call = (id: string, name: string, args: Record<string, unknown>, repositoryMemory?: true) =>
+      bridge.callTool(name, args, undefined, { sessionId: "owner", generation: 1, targetId: id, localProductScope: true, repositoryMemory });
+    const fields = { type: "project", name: "shared-policy", title: "Shared", description: "Release policy", body: "cohortneedle" };
+    const legacy = memory.write("target-a", { ...fields, kind: "reference", name: "legacy" });
+    await call("target-a", "memory_write", fields, true);
+    const shared = store.findMakerMemoryEntry("target-a", "project", fields.name)!;
+    expect(store.makerMemoryRepositoryKey(shared.id)).toMatch(/^sha256:/u);
+    expect(store.makerMemoryRepositoryKey(legacy.id)).toBeUndefined();
+    const list = (id: string, owner?: true) => call(id, "memory_list", { scope: "project" }, owner);
+    expect((await list("target-b", true)).structuredContent).toMatchObject({ entries: [{ id: shared.id }] });
+    expect((await list("target-clone", true)).structuredContent).toEqual({ entries: [] });
+    expect((await list("target-b")).structuredContent).toEqual({ entries: [] });
+    expect((await call("target-b", "memory_search", { query: "cohortneedle" }, true)).structuredContent)
+      .toMatchObject({ hits: [{ id: shared.id }] });
+    await call("target-b", "memory_write", { ...fields, mode: "append", body: "second line" }, true);
+    expect(memory.read("target-a", shared.id).body).toBe("cohortneedle\n\nsecond line");
+    expect(memory.list("target-b")).toEqual([]);
+    const saved = new SavedMemory(store, memory);
+    const scope = create(contract.SavedMemoryScopeSchema, { targetId: "target-b", targetRevision: store.getTarget("target-b").revision });
+    const browse = () => saved.browse(create(contract.BrowseSavedMemoryRequestSchema, { scope, selection: { case: "query", value: "" } }));
+    expect((await browse()).entries.map(row => row.entryId)).toEqual([shared.id]);
+    const change = create(contract.ChangeSavedMemoryRequestSchema, { scope, entryId: shared.id,
+      expectedRevision: memory.read("target-a", shared.id).revision, change: { case: "edit", value: { title: "Revised", body: "Revised owner note" } } });
+    await expect(saved.change(change, () => { throw new Error("Owner disconnected"); })).rejects.toThrow("Owner disconnected");
+    const edited = await saved.change(change);
+    expect(memory.read("target-a", shared.id).title).toBe("Revised");
+    expect(memory.list("target-b")).toEqual([]);
+    await expect(call("target-clone", "memory_read", { entry_id: shared.id }, true)).rejects.toThrow("outside");
+    const captured = await memory.repositoryScope("target-b", "memory_read", true);
+    const pointer = path.join(linked, ".git"), original = path.join(linked, ".git-original");
+    await rename(pointer, original);
+    await writeFile(pointer, "gitdir: ../clone/.git\n");
+    expect(() => captured!.assertCurrent()).toThrow("changed");
+    expect((await browse()).entries).toEqual([]);
+    expect(edited).toMatchObject({ updated: { entryId: shared.id } });
+    const remove = { ...change, expectedRevision: memory.read("target-a", shared.id).revision, change: { case: "deleteEntry" as const, value: true } };
+    await expect(saved.change(remove)).rejects.toThrow("no longer exists");
+    expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
+    await unlink(pointer); await rename(original, pointer);
+    store.upsertTarget({ ...target, workspaceRoot: main, trusted: false });
+    expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
+    store.upsertTarget({ ...target, workspaceRoot: main }, { kind: "partner_home" });
+    expect((await list("target-b", true)).structuredContent).toEqual({ entries: [] });
+    store.upsertTarget({ ...target, workspaceRoot: main }, {});
+    await saved.change(remove);
+    expect(store.makerMemoryRepositoryKey(shared.id)).toBeUndefined();
+    expect(memory.read("target-a", legacy.id).body).toBe(fields.body);
+    memory.dispose();
+  }, 30_000);
+  it("edits the owner's saved memories by scope and revision without exposing private task or digest entries", async () => {
     const { memory, store } = createFixture();
     const saved = new SavedMemory(store, memory);
     try {
@@ -30,27 +95,27 @@ describe("MakerMemoryController", () => {
       memory.write("target-b", fields);
       store.putMakerMemoryEntry({ targetId: "target-a", backendId: "workspace-adapter", kind: "digest", slug: "digest",
         title: "Private digest", description: "Internal", body: "Hidden from settings" });
-      const scopes = saved.scopes();
+      const scopes = await saved.scopes();
       expect(scopes.map(scope => [scope.targetId, scope.count])).toEqual([[undefined, 1], ["target-a", 1]]);
-      const browse = (scope: contract.SavedMemoryScope, query: string) => saved.browse(create(contract.BrowseSavedMemoryRequestSchema,
-        { scope, selection: { case: "query", value: query } })).entries;
+      const browse = async (scope: contract.SavedMemoryScope, query: string) => (await saved.browse(create(contract.BrowseSavedMemoryRequestSchema,
+        { scope, selection: { case: "query", value: query } }))).entries;
       const [personalScope, projectScope] = scopes;
-      const [summary] = browse(personalScope!, "stable");
+      const [summary] = await browse(personalScope!, "stable");
       expect(summary!.entryId).toBe(personal.id);
       expect(summary).not.toHaveProperty("body");
-      expect(browse(projectScope!, "").map(row => row.entryId)).toEqual([project.id]);
+      expect((await browse(projectScope!, "")).map(row => row.entryId)).toEqual([project.id]);
       const edit = create(contract.ChangeSavedMemoryRequestSchema, { scope: personalScope, entryId: personal.id, expectedRevision: summary!.revision,
         change: { case: "edit", value: { title: "Edited", body: "A new preference" } } });
-      const updated = saved.change(edit);
+      const updated = await saved.change(edit);
       expect(updated).toMatchObject({ updated: { body: "A new preference" } });
-      expect(() => saved.change(edit)).toThrow("changed");
-      expect(() => saved.change({ ...edit, scope: projectScope })).toThrow("no longer exists");
-      const [current] = browse(personalScope!, "");
-      saved.change({ ...edit, expectedRevision: current!.revision, change: { case: "deleteEntry", value: true } });
-      expect(browse(personalScope!, "")).toEqual([]);
+      await expect(saved.change(edit)).rejects.toThrow("changed");
+      await expect(saved.change({ ...edit, scope: projectScope })).rejects.toThrow("no longer exists");
+      const [current] = await browse(personalScope!, "");
+      await saved.change({ ...edit, expectedRevision: current!.revision, change: { case: "deleteEntry", value: true } });
+      expect(await browse(personalScope!, "")).toEqual([]);
       expect(memory.read("target-a", project.id).body).toBe("Stable policy");
       store.upsertTarget({ ...store.getTarget("target-a").descriptor, trusted: false });
-      expect(() => browse(projectScope!, "")).toThrow("unavailable");
+      await expect(browse(projectScope!, "")).rejects.toThrow("unavailable");
     } finally { memory.dispose(); }
   });
   it("consolidates exact same-Target sources, updates search and records the learning receipt only once", async () => {
@@ -486,5 +551,5 @@ function createFixture(onSettingsChanged?: () => Promise<void>) {
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { store, memory: new MakerMemoryController({ store, onSettingsChanged }) };
+  return { store, directory, memory: new MakerMemoryController({ store, onSettingsChanged }) };
 }

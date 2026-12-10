@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, open, readFile, writeFile } from "node:fs/promises";
@@ -709,7 +710,16 @@ describe("SessionHost", () => {
       await router.initialize();
       router.registerBridgeToolProvider(new MakerMemoryBridgeProvider(memory));
       router.setNativeToolAdmission((...args) => host.authorizeNativeBridgeTool(...args));
-      await host.registerTarget({ ...store.getTarget("target-one").descriptor, id: "target-two" });
+      const target = store.getTarget("target-one").descriptor;
+      const main = join(directory, "main"), linked = join(directory, "linked");
+      await mkdir(main);
+      const git = (...args: string[]) => execFileSync("git", ["-C", main, ...args], { windowsHide: true, stdio: "pipe" });
+      git("init");
+      git("-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
+      git("worktree", "add", "--detach", linked);
+      await host.registerTarget({ ...target, workspaceRoot: main });
+      await host.registerTarget({ ...target, id: "target-two", workspaceRoot: linked });
+      await host.registerTarget({ ...target, id: "target-independent" });
       const task = async (targetId: string) => {
         const { sessionId } = (await host.createSession({ operationId: randomUUID(), connection, targetId, title: targetId,
           fastMode: false, permissionMode: "bypassPermissions", planMode: false })).value;
@@ -770,6 +780,11 @@ describe("SessionHost", () => {
         entry: { scope: "user", body: preference.body }
       } } });
 
+      const projectRead = second.call("memory_read", { entry_id: projectId, scope: "project" });
+      const guestProjectCard = await pendingCard();
+      host.resolveInteraction(guestProjectCard.id, guestProjectCard.generation, allow, randomUUID(), undefined, connection.id);
+      await expect(projectRead).resolves.toMatchObject({ isError: true });
+
       const update = { ...preference, scope: "user", mode: "update", body: "Reply in Italian." };
       const denied = expect(second.call("memory_write", update)).rejects.toThrow("not approved");
       const denyCard = await pendingCard();
@@ -788,12 +803,16 @@ describe("SessionHost", () => {
       await ownerTurn(second.sessionId);
       await expect(second.call("memory_search", { query: "Italian" })).resolves.toMatchObject({ isError: false,
         details: { mcpStructuredContent: { hits: [{ id: personalId, scope: "user" }] } } });
-      await expect(second.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: true });
-      expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(3);
+      await expect(second.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: false,
+        details: { mcpStructuredContent: { entry: { id: projectId, body: "This workspace uses English." } } } });
+      const independent = await task("target-independent");
+      await ownerTurn(independent.sessionId);
+      await expect(independent.call("memory_read", { entry_id: projectId })).resolves.toMatchObject({ isError: true });
+      expect(store.listInteractions({ sessionId: second.sessionId })).toHaveLength(4);
 
       const directoryResult = await second.call("memory_scopes");
       expect(directoryResult).toMatchObject({ isError: false, details: { mcpStructuredContent: { scopes: [
-        { kind: "user", count: 1 }, { kind: "project", count: 1, current: false, project: expect.any(String) }
+        { kind: "user", count: 1 }, { kind: "project", count: 1, current: true, project: expect.any(String) }
       ] } } });
       const directoryResultPayload = directoryResult.details!["mcpStructuredContent"] as { scopes: { project: string | null }[] };
       const project = directoryResultPayload.scopes[1]!.project!;
@@ -813,6 +832,8 @@ describe("SessionHost", () => {
           ceiling: contract.PermissionRisk.CRITICAL, enabled: true }] }));
       const edit = { ...preference, project, mode: "update", body: "This project uses Japanese." };
       setDestinationPolicy(contract.PolicyEffect.DENY);
+      await expect(second.call("memory_write", { ...preference, scope: "project", mode: "update", body: "Denied implicit edit" }))
+        .resolves.toMatchObject({ isError: true });
       await expect(second.call("memory_write", edit)).rejects.toThrow("destination");
       setDestinationPolicy(contract.PolicyEffect.ASK);
       const confirmDestination = async () => {
@@ -855,7 +876,7 @@ describe("SessionHost", () => {
       await router.dispose();
       memory.dispose();
     }
-  });
+  }, 30_000);
 
   it.each(["ask", "auto", "group"] as const)("binds Contacts approval to the active %s input", async mode => {
     const adapter = new FakeBackendAdapter(MUTABLE_RUNTIME_POLICY_PROFILE);

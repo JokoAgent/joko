@@ -3151,7 +3151,15 @@ WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL BEGIN
   UPDATE composer_drafts SET revision = revision + 1, body = NULL, digest = '' WHERE session_id = NEW.id;
 END;
 `;
-export const BASELINE_SCHEMA = schemaBeforeComposerDrafts + composerDraftSchema;
+const schemaBeforeMemoryRepositories = schemaBeforeComposerDrafts + composerDraftSchema;
+const memoryRepositorySchema = `
+CREATE TABLE maker_memory_repository_entries (
+  entry_id TEXT PRIMARY KEY REFERENCES maker_memory_entries(id) ON DELETE CASCADE,
+  repository_key TEXT NOT NULL
+) STRICT;
+CREATE INDEX maker_memory_repository_members ON maker_memory_repository_entries(repository_key, entry_id);
+`;
+export const BASELINE_SCHEMA = schemaBeforeMemoryRepositories + memoryRepositorySchema;
 function baselineId(schema: string): string {
   return createHash("sha256").update(`schema-version:${SCHEMA_VERSION}\n${DURABLE_JSON_SHAPE_BASELINE}\n${SCHEMA_MARKER_SCHEMA}\n${schema}`).digest("hex");
 }
@@ -3281,10 +3289,12 @@ export function initializeDatabase(database: DatabaseSync, now = Date.now()): vo
     const pragma = database.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined;
     const storedVersion = Number(row?.["version"] ?? -1);
     const userVersion = Number(pragma?.["user_version"] ?? -1);
-    if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && row?.["baseline_id"] === baselineId(schemaBeforeComposerDrafts)) {
+    const upgrade = row?.["baseline_id"] === baselineId(schemaBeforeComposerDrafts) ? composerDraftSchema + memoryRepositorySchema
+      : row?.["baseline_id"] === baselineId(schemaBeforeMemoryRepositories) ? memoryRepositorySchema : undefined;
+    if (storedVersion === SCHEMA_VERSION && userVersion === SCHEMA_VERSION && upgrade !== undefined) {
       database.exec("BEGIN IMMEDIATE");
       try {
-        database.exec(composerDraftSchema);
+        database.exec(upgrade);
         assertExactSchemaCatalog(database);
         database.prepare("UPDATE schema_version SET baseline_id = ? WHERE singleton = 1").run(SCHEMA_BASELINE_ID);
         database.exec("COMMIT");
