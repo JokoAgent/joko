@@ -15963,6 +15963,15 @@ export class OperationalStore {
 
   recoverStartup(traceId = `startup-recovery:${this.idFactory()}`): StartupRecoveryResult {
     this.assertOpen();
+    const startupAt = this.now();
+    const unattendedInputWindowMs = 60 * 60_000;
+    const queuesToPause = this.database.prepare(`
+      SELECT DISTINCT q.session_id FROM queue_items q
+      JOIN runs r ON r.id = q.run_id
+      JOIN queue_controls c ON c.session_id = q.session_id
+      WHERE c.paused = 0 AND q.state = 'accepted' AND r.source = 'user'
+        AND (q.created_at <= 0 OR q.created_at < ? OR q.created_at > ?)
+    `).all(startupAt - unattendedInputWindowMs, startupAt) as Row[];
     const pending = this.database.prepare(`
       SELECT id FROM queue_items
       WHERE state IN ('dispatching', 'backend_accepted')
@@ -16001,7 +16010,7 @@ export class OperationalStore {
     const pendingDerivationCleanup = this.database.prepare(
       "SELECT operation_id FROM native_session_derivations WHERE state = 'cleanup_claimed' LIMIT 1"
     ).get() as Row | undefined;
-    if (pending.length === 0 && pendingRuns.length === 0 && pendingEffects.length === 0 && pendingReviews.length === 0
+    if (queuesToPause.length === 0 && pending.length === 0 && pendingRuns.length === 0 && pendingEffects.length === 0 && pendingReviews.length === 0
       && pendingInteractions.length === 0 && pendingDerivationCleanup === undefined) {
       return {
         recoveredQueueItemIds: [],
@@ -16026,6 +16035,12 @@ export class OperationalStore {
       const recoveredReviewRuns: ReviewRunRecord[] = [];
       const error = dispatchUnknownError();
       const at = this.now();
+      for (const row of queuesToPause) {
+        this.setQueuePaused({
+          sessionId: stringValue(row["session_id"]), paused: true, traceId, at,
+          reason: "Review the restored inputs and resume the queue when ready."
+        });
+      }
       this.database.prepare(`
         UPDATE native_session_derivations
         SET state = 'cleanup_unknown', failure_code = 'interrupted', updated_at = ?, revision = ?

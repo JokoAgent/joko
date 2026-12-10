@@ -3674,6 +3674,41 @@ describe("OperationalStore", () => {
     });
   });
 
+  it.each([
+    ["user", 3_600_001, true],
+    ["user", 3_600_000, false],
+    ["user", -1, true],
+    ["schedule", 7_200_000, false],
+    ["system", 7_200_000, false]
+  ] as const)("recovers %s input aged %i ms with the expected queue pause", (source, age, paused) => {
+    const fixture = createFixture();
+    const now = 15_000_000;
+    const runId = "restore-input";
+    fixture.store.createRun({ id: runId, sessionId: "session-1", source, state: "queued", createdAt: 1 });
+    const attemptId = "restore-attempt";
+    fixture.store.createAttempt({ id: attemptId, runId, ordinal: 1, generation: 0, startedAt: 2 });
+    fixture.store.runOperation({ id: "accept-before-restart", kind: "prompt", body: {} }, store => {
+      store.enqueueQueueItem({ id: "pending-input", sessionId: "session-1", runId, attemptId, operationId: "accept-before-restart",
+        disposition: "prompt", body: fixture.prompt, createdAt: now - age });
+      return { accepted: true };
+    });
+    const file = fixture.store.filePath;
+    fixture.store.close();
+    const restored = new OperationalStore(file, { now: () => now });
+    fixture.replaceStore(restored);
+    restored.recoverStartup();
+    expect(restored.getQueueControl("session-1")).toMatchObject({ paused, resumeOnUserInput: false });
+    expect(restored.getQueueItem("pending-input")).toMatchObject({ state: "accepted", body: fixture.prompt });
+    const revision = restored.getQueueControl("session-1").revision;
+    restored.recoverStartup();
+    expect(restored.getQueueControl("session-1").revision).toBe(revision);
+    if (paused) {
+      expect(restored.claimNextQueueItem({ sessionId: "session-1", backendInstanceGeneration: 0 })).toBeUndefined();
+      restored.setQueuePaused({ sessionId: "session-1", paused: false, traceId: "manual-resume" });
+    }
+    expect(restored.claimNextQueueItem({ sessionId: "session-1", backendInstanceGeneration: 0 })?.id).toBe("pending-input");
+  });
+
   it("persists queue edits, ordering, cancellation, and dispatch pause controls", () => {
     const fixture = createFixture();
     const enqueue = (ordinal: number) => {
