@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
+import { createHash } from "node:crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ComposerDraftStateSchema } from "@joko/contracts";
+import { ComposerDraftStateSchema, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { followPairedDraft, pairedDraftDirection, shouldRecordDraftCheckpoint } from "./paired-draft.js";
 
@@ -40,6 +41,31 @@ it("leaves a legacy node's local draft alone and stops polling the missing metho
     expect(checkpoint).not.toHaveBeenCalled();
     expect(install).not.toHaveBeenCalled();
     expect(write).not.toHaveBeenCalled();
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it.each([true, false])("reconciles an attachment edit with an editor reporting file digests: %s", async supportsPatch => {
+  vi.useFakeTimers();
+  const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const draft = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "latest" } }],
+    files: [{ name: "notes.txt", mediaType: "text/plain", data: Uint8Array.of(65) }] });
+  const old = "a".repeat(64), next = hash(pairedDraftBytes("s", draft));
+  const head = create(ComposerDraftStateSchema, { revision: 3n, digest: old,
+    fileDigests: supportsPatch ? [composerDraftFileDigest(draft.files[0]!, hash)] : [] });
+  const ack = create(ComposerDraftStateSchema, { revision: 4n, digest: next });
+  const write = vi.fn(async () => ack), writePatch = vi.fn(async () => ack);
+  const stop = followPairedDraft({ sessionId: "s", current: () => true, digest: hash, encode: async () => draft, install: vi.fn(), notify: vi.fn(),
+    open: async () => ({ read: async () => head, write, writePatch, checkpoint: async () => ({ revision: "3", digest: old }) }) });
+  try {
+    await vi.advanceTimersByTimeAsync(550);
+    if (supportsPatch) {
+      expect(writePatch).toHaveBeenCalledWith(3n, expect.objectContaining({ expectedDigest: next,
+        files: [expect.objectContaining({ source: { case: "previousIndex", value: 0 } })] }));
+      expect(write).not.toHaveBeenCalled();
+    } else {
+      expect(write).toHaveBeenCalledWith(3n, draft);
+      expect(writePatch).not.toHaveBeenCalled();
+    }
   } finally { stop(); vi.useRealTimers(); }
 });
 

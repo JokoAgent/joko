@@ -31,17 +31,33 @@ message PairedComposerDraft {
   repeated ComposerDraftFile files = 2;
 }
 
+message ComposerDraftFileChange {
+  oneof source {
+    uint32 previous_index = 1;
+    ComposerDraftFile upload = 2;
+  }
+}
+
+message ComposerDraftPatch {
+  repeated ComposerDraftSpan spans = 1;
+  // The final attachment order. Indices refer only to this task's expected revision.
+  repeated ComposerDraftFileChange files = 2;
+  string expected_digest = 3;
+}
+
 message ComposerDraftState {
   uint64 revision = 1;
   string digest = 2;
   string writer_device_id = 3;
   PairedComposerDraft draft = 4;
+  repeated string file_digests = 5;
 }
 
 message GetComposerDraftRequest {
   string session_id = 1;
   optional uint64 generation = 2;
   bool include_draft = 3;
+  bool include_file_digests = 4;
 }
 message GetComposerDraftResponse { ComposerDraftState state = 1; }
 
@@ -52,6 +68,7 @@ message WriteComposerDraftRequest {
   oneof change {
     PairedComposerDraft save = 4;
     bool clear = 5;
+    ComposerDraftPatch patch = 6;
   }
 }
 message WriteComposerDraftResponse { ComposerDraftState state = 1; }

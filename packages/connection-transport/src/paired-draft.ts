@@ -1,5 +1,7 @@
+import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient, type Transport } from "@connectrpc/connect";
-import { ComposerDraftService, LocalOnlyDraft, pairedDraftBytes, type ComposerDraftState, type PairedComposerDraft } from "@joko/contracts";
+import { ComposerDraftPatchSchema, ComposerDraftService, LocalOnlyDraft, composerDraftFileDigest, pairedDraftBytes,
+  type ComposerDraftPatch, type ComposerDraftState, type PairedComposerDraft } from "@joko/contracts";
 
 export interface DraftCheckpoint {
   revision: string;
@@ -9,6 +11,7 @@ export interface DraftCheckpoint {
 export interface PairedDraftPort {
   read(includeDraft: boolean): Promise<ComposerDraftState>;
   write(expectedRevision: bigint, draft?: PairedComposerDraft): Promise<ComposerDraftState>;
+  writePatch?(expectedRevision: bigint, patch: ComposerDraftPatch): Promise<ComposerDraftState>;
 }
 export interface PairedDraftBinding extends PairedDraftPort {
   checkpoint(next?: DraftCheckpoint): Promise<DraftCheckpoint | undefined>;
@@ -29,7 +32,9 @@ export function pairedDraftPort(transport: Transport, sessionId: string, generat
     return state;
   }
   return {
-    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft }, { signal })).state),
+    read: async includeDraft => checked((await client.getComposerDraft({ ...scope, includeDraft, includeFileDigests: !includeDraft }, { signal })).state),
+    writePatch: async (expectedRevision, patch) => checked((await client.writeComposerDraft({ ...scope, expectedRevision,
+      change: { case: "patch", value: patch } }, { signal })).state),
     write: async (expectedRevision, draft) => checked((await client.writeComposerDraft({ ...scope, expectedRevision,
       change: draft ? { case: "save", value: draft } : { case: "clear", value: true } }, { signal })).state)
   };
@@ -50,6 +55,15 @@ export function pairedDraftDirection(base: DraftCheckpoint | undefined, head: Pi
 
 export type DraftNotice = { kind: "local" | "waiting" }
   | { kind: "conflict"; revision: string; resolve: (choice: "push" | "pull") => void };
+
+export function pairedDraftPatch(draft: PairedComposerDraft, expectedDigest: string, previous: readonly string[], digest: (bytes: Uint8Array) => string) {
+  if (!previous.length || !draft.files.length) return undefined;
+  const indices = draft.files.map(file => previous.indexOf(composerDraftFileDigest(file, digest)));
+  if (indices.every(index => index < 0)) return undefined;
+  return create(ComposerDraftPatchSchema, { spans: draft.spans, expectedDigest, files: draft.files.map((file, i) => ({
+    source: indices[i]! < 0 ? { case: "upload" as const, value: file } : { case: "previousIndex" as const, value: indices[i]! }
+  })) });
+}
 
 export function draftLabels(locale: string) {
   return locale === "zh-CN"
@@ -108,7 +122,8 @@ export function followPairedDraft(options: {
       if (direction === "push") {
         await binding.checkpoint({ ...receipt, pending: local.digest });
         if (!current()) return;
-        const ack = await binding.write(head.revision, local.draft);
+        const patch = binding.writePatch && local.draft && pairedDraftPatch(local.draft, local.digest, head.fileDigests, options.digest);
+        const ack = patch && binding.writePatch ? await binding.writePatch(head.revision, patch) : await binding.write(head.revision, local.draft);
         if (ack.revision !== head.revision + 1n || ack.digest !== local.digest) throw new Error("Draft acknowledgement changed.");
         await binding.checkpoint({ revision: ack.revision.toString(), digest: ack.digest });
       } else if (direction === "pull") {

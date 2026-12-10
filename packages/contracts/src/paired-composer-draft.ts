@@ -1,5 +1,5 @@
 import { create, equals, toBinary } from "@bufbuild/protobuf";
-import { ComposerDraftSpanSchema, PairedComposerDraftSchema, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
+import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema, type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
 import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 
 export const pairedDraftFileCount = 20;
@@ -14,6 +14,10 @@ export function appendPairedDraftText(body: PairedComposerDraft, text: string): 
 }
 
 export class LocalOnlyDraft extends Error {}
+
+export function composerDraftFileDigest(file: ComposerDraftFile, digest: (bytes: Uint8Array) => string): string {
+  return digest(toBinary(ComposerDraftFileSchema, file, { writeUnknownFields: false }));
+}
 
 export function checkPairedDraftRoundTrip(expected?: PairedComposerDraft, actual?: PairedComposerDraft): void {
   if (actual === expected || actual && expected && equals(PairedComposerDraftSchema, actual, expected)) return;

@@ -1,6 +1,8 @@
 import { create } from "@bufbuild/protobuf";
+import { createHash } from "node:crypto";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
-import { ComposerDraftService, PairedComposerDraftSchema } from "@joko/contracts";
+import { ComposerDraftService, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
+import { pairedDraftPatch } from "@joko/connection-transport";
 import { OperationalStore } from "@joko/store";
 import { expect, it } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
@@ -47,6 +49,22 @@ it("shares only the original task's draft between live paired editors and fences
       auth(b.authKey))).state).toMatchObject({ revision: 2n, digest: "", writerDeviceId: b.connection.deviceId });
     await expect(client.writeComposerDraft({ ...save, expectedRevision: 1n }, auth(a.authKey))).rejects.toMatchObject({ code: Code.Aborted });
     expect((await client.getComposerDraft({ ...task, includeDraft: true }, auth(a.authKey))).state?.draft).toBeUndefined();
+    await client.writeComposerDraft({ ...save, expectedRevision: 2n }, auth(a.authKey));
+    const head = (await client.getComposerDraft({ ...task, includeFileDigests: true }, auth(b.authKey))).state!;
+    expect(head.draft).toBeUndefined();
+    const updated = create(PairedComposerDraftSchema, { spans: [{ value: { case: "text", value: "Edited" } }],
+      files: [{ name: "new.txt", mediaType: "text/plain", data: Uint8Array.of(66) }, ...draft.files] });
+    const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+    const patch = pairedDraftPatch(updated, digest(pairedDraftBytes("task", updated)), head.fileDigests, digest)!;
+    expect(patch.files.map(file => file.source.case)).toEqual(["upload", "previousIndex"]);
+    const update = { ...task, expectedRevision: head.revision, change: { case: "patch" as const, value: patch } };
+    await expect(client.writeComposerDraft({ ...update, change: { case: "patch", value: { ...patch, expectedDigest: "0".repeat(64) } } },
+      auth(b.authKey))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(client.writeComposerDraft({ ...update, change: { case: "patch", value: { expectedDigest: patch.expectedDigest, spans: patch.spans, files: [
+      { source: { case: "previousIndex", value: 1 } }] } } }, auth(b.authKey))).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await client.writeComposerDraft(update, auth(b.authKey));
+    expect((await client.getComposerDraft({ ...task, includeDraft: true }, auth(a.authKey))).state?.draft).toEqual(updated);
+    await expect(client.writeComposerDraft(update, auth(b.authKey))).rejects.toMatchObject({ code: Code.Aborted });
     connections.revokeDevice(b.connection.deviceId);
     await expect(client.getComposerDraft(task, auth(b.authKey))).rejects.toThrow();
   } finally { store.close(); }

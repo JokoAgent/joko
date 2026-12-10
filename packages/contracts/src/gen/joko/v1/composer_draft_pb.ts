@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/composer_draft.proto.
  */
 export const file_joko_v1_composer_draft: GenFile = /*@__PURE__*/
-  fileDesc("Chxqb2tvL3YxL2NvbXBvc2VyX2RyYWZ0LnByb3RvEgdqb2tvLnYxIpgBChZDb21wb3NlckRyYWZ0UmVmZXJlbmNlEhkKEXNvdXJjZV9zZXNzaW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSEAoIZXZlbnRfaWQYAyABKAkSDQoFbGFiZWwYBCABKAkSFAoHZXhjZXJwdBgFIAEoCUgAiAEBEgwKBHJvbGUYBiABKAlCCgoIX2V4Y2VycHQieQoRQ29tcG9zZXJEcmFmdFNwYW4SDgoEdGV4dBgBIAEoCUgAEjQKCXJlZmVyZW5jZRgCIAEoCzIfLmpva28udjEuQ29tcG9zZXJEcmFmdFJlZmVyZW5jZUgAEhUKC3Bhc3RlZF90ZXh0GAMgASgJSABCBwoFdmFsdWUiQwoRQ29tcG9zZXJEcmFmdEZpbGUSDAoEbmFtZRgBIAEoCRISCgptZWRpYV90eXBlGAIgASgJEgwKBGRhdGEYAyABKAwiawoTUGFpcmVkQ29tcG9zZXJEcmFmdBIpCgVzcGFucxgBIAMoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdFNwYW4SKQoFZmlsZXMYAiADKAsyGi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlIn0KEkNvbXBvc2VyRHJhZnRTdGF0ZRIQCghyZXZpc2lvbhgBIAEoBBIOCgZkaWdlc3QYAiABKAkSGAoQd3JpdGVyX2RldmljZV9pZBgDIAEoCRIrCgVkcmFmdBgEIAEoCzIcLmpva28udjEuUGFpcmVkQ29tcG9zZXJEcmFmdCJsChdHZXRDb21wb3NlckRyYWZ0UmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEhcKCmdlbmVyYXRpb24YAiABKARIAIgBARIVCg1pbmNsdWRlX2RyYWZ0GAMgASgIQg0KC19nZW5lcmF0aW9uIkYKGEdldENvbXBvc2VyRHJhZnRSZXNwb25zZRIqCgVzdGF0ZRgBIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFN0YXRlItYBChlXcml0ZUNvbXBvc2VyRHJhZnRSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSFwoKZ2VuZXJhdGlvbhgCIAEoBEgBiAEBEh4KEWV4cGVjdGVkX3JldmlzaW9uGAMgASgESAKIAQESLAoEc2F2ZRgEIAEoCzIcLmpva28udjEuUGFpcmVkQ29tcG9zZXJEcmFmdEgAEg8KBWNsZWFyGAUgASgISABCCAoGY2hhbmdlQg0KC19nZW5lcmF0aW9uQhQKEl9leHBlY3RlZF9yZXZpc2lvbiJIChpXcml0ZUNvbXBvc2VyRHJhZnRSZXNwb25zZRIqCgVzdGF0ZRgBIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFN0YXRlMs4BChRDb21wb3NlckRyYWZ0U2VydmljZRJXChBHZXRDb21wb3NlckRyYWZ0EiAuam9rby52MS5HZXRDb21wb3NlckRyYWZ0UmVxdWVzdBohLmpva28udjEuR2V0Q29tcG9zZXJEcmFmdFJlc3BvbnNlEl0KEldyaXRlQ29tcG9zZXJEcmFmdBIiLmpva28udjEuV3JpdGVDb21wb3NlckRyYWZ0UmVxdWVzdBojLmpva28udjEuV3JpdGVDb21wb3NlckRyYWZ0UmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("Chxqb2tvL3YxL2NvbXBvc2VyX2RyYWZ0LnByb3RvEgdqb2tvLnYxIpgBChZDb21wb3NlckRyYWZ0UmVmZXJlbmNlEhkKEXNvdXJjZV9zZXNzaW9uX2lkGAEgASgJEhIKCm1lc3NhZ2VfaWQYAiABKAkSEAoIZXZlbnRfaWQYAyABKAkSDQoFbGFiZWwYBCABKAkSFAoHZXhjZXJwdBgFIAEoCUgAiAEBEgwKBHJvbGUYBiABKAlCCgoIX2V4Y2VycHQieQoRQ29tcG9zZXJEcmFmdFNwYW4SDgoEdGV4dBgBIAEoCUgAEjQKCXJlZmVyZW5jZRgCIAEoCzIfLmpva28udjEuQ29tcG9zZXJEcmFmdFJlZmVyZW5jZUgAEhUKC3Bhc3RlZF90ZXh0GAMgASgJSABCBwoFdmFsdWUiQwoRQ29tcG9zZXJEcmFmdEZpbGUSDAoEbmFtZRgBIAEoCRISCgptZWRpYV90eXBlGAIgASgJEgwKBGRhdGEYAyABKAwiawoTUGFpcmVkQ29tcG9zZXJEcmFmdBIpCgVzcGFucxgBIAMoCzIaLmpva28udjEuQ29tcG9zZXJEcmFmdFNwYW4SKQoFZmlsZXMYAiADKAsyGi5qb2tvLnYxLkNvbXBvc2VyRHJhZnRGaWxlImsKF0NvbXBvc2VyRHJhZnRGaWxlQ2hhbmdlEhgKDnByZXZpb3VzX2luZGV4GAEgASgNSAASLAoGdXBsb2FkGAIgASgLMhouam9rby52MS5Db21wb3NlckRyYWZ0RmlsZUgAQggKBnNvdXJjZSKJAQoSQ29tcG9zZXJEcmFmdFBhdGNoEikKBXNwYW5zGAEgAygLMhouam9rby52MS5Db21wb3NlckRyYWZ0U3BhbhIvCgVmaWxlcxgCIAMoCzIgLmpva28udjEuQ29tcG9zZXJEcmFmdEZpbGVDaGFuZ2USFwoPZXhwZWN0ZWRfZGlnZXN0GAMgASgJIpMBChJDb21wb3NlckRyYWZ0U3RhdGUSEAoIcmV2aXNpb24YASABKAQSDgoGZGlnZXN0GAIgASgJEhgKEHdyaXRlcl9kZXZpY2VfaWQYAyABKAkSKwoFZHJhZnQYBCABKAsyHC5qb2tvLnYxLlBhaXJlZENvbXBvc2VyRHJhZnQSFAoMZmlsZV9kaWdlc3RzGAUgAygJIooBChdHZXRDb21wb3NlckRyYWZ0UmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEhcKCmdlbmVyYXRpb24YAiABKARIAIgBARIVCg1pbmNsdWRlX2RyYWZ0GAMgASgIEhwKFGluY2x1ZGVfZmlsZV9kaWdlc3RzGAQgASgIQg0KC19nZW5lcmF0aW9uIkYKGEdldENvbXBvc2VyRHJhZnRSZXNwb25zZRIqCgVzdGF0ZRgBIAEoCzIbLmpva28udjEuQ29tcG9zZXJEcmFmdFN0YXRlIoQCChlXcml0ZUNvbXBvc2VyRHJhZnRSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSFwoKZ2VuZXJhdGlvbhgCIAEoBEgBiAEBEh4KEWV4cGVjdGVkX3JldmlzaW9uGAMgASgESAKIAQESLAoEc2F2ZRgEIAEoCzIcLmpva28udjEuUGFpcmVkQ29tcG9zZXJEcmFmdEgAEg8KBWNsZWFyGAUgASgISAASLAoFcGF0Y2gYBiABKAsyGy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRQYXRjaEgAQggKBmNoYW5nZUINCgtfZ2VuZXJhdGlvbkIUChJfZXhwZWN0ZWRfcmV2aXNpb24iSAoaV3JpdGVDb21wb3NlckRyYWZ0UmVzcG9uc2USKgoFc3RhdGUYASABKAsyGy5qb2tvLnYxLkNvbXBvc2VyRHJhZnRTdGF0ZTLOAQoUQ29tcG9zZXJEcmFmdFNlcnZpY2USVwoQR2V0Q29tcG9zZXJEcmFmdBIgLmpva28udjEuR2V0Q29tcG9zZXJEcmFmdFJlcXVlc3QaIS5qb2tvLnYxLkdldENvbXBvc2VyRHJhZnRSZXNwb25zZRJdChJXcml0ZUNvbXBvc2VyRHJhZnQSIi5qb2tvLnYxLldyaXRlQ29tcG9zZXJEcmFmdFJlcXVlc3QaIy5qb2tvLnYxLldyaXRlQ29tcG9zZXJEcmFmdFJlc3BvbnNlYgZwcm90bzM");
 
 /**
  * @generated from message joko.v1.ComposerDraftReference
@@ -141,6 +141,64 @@ export const PairedComposerDraftSchema: GenMessage<PairedComposerDraft> = /*@__P
   messageDesc(file_joko_v1_composer_draft, 3);
 
 /**
+ * @generated from message joko.v1.ComposerDraftFileChange
+ */
+export type ComposerDraftFileChange = Message<"joko.v1.ComposerDraftFileChange"> & {
+  /**
+   * @generated from oneof joko.v1.ComposerDraftFileChange.source
+   */
+  source: {
+    /**
+     * @generated from field: uint32 previous_index = 1;
+     */
+    value: number;
+    case: "previousIndex";
+  } | {
+    /**
+     * @generated from field: joko.v1.ComposerDraftFile upload = 2;
+     */
+    value: ComposerDraftFile;
+    case: "upload";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message joko.v1.ComposerDraftFileChange.
+ * Use `create(ComposerDraftFileChangeSchema)` to create a new message.
+ */
+export const ComposerDraftFileChangeSchema: GenMessage<ComposerDraftFileChange> = /*@__PURE__*/
+  messageDesc(file_joko_v1_composer_draft, 4);
+
+/**
+ * @generated from message joko.v1.ComposerDraftPatch
+ */
+export type ComposerDraftPatch = Message<"joko.v1.ComposerDraftPatch"> & {
+  /**
+   * @generated from field: repeated joko.v1.ComposerDraftSpan spans = 1;
+   */
+  spans: ComposerDraftSpan[];
+
+  /**
+   * The final attachment order. Indices refer only to this task's expected revision.
+   *
+   * @generated from field: repeated joko.v1.ComposerDraftFileChange files = 2;
+   */
+  files: ComposerDraftFileChange[];
+
+  /**
+   * @generated from field: string expected_digest = 3;
+   */
+  expectedDigest: string;
+};
+
+/**
+ * Describes the message joko.v1.ComposerDraftPatch.
+ * Use `create(ComposerDraftPatchSchema)` to create a new message.
+ */
+export const ComposerDraftPatchSchema: GenMessage<ComposerDraftPatch> = /*@__PURE__*/
+  messageDesc(file_joko_v1_composer_draft, 5);
+
+/**
  * @generated from message joko.v1.ComposerDraftState
  */
 export type ComposerDraftState = Message<"joko.v1.ComposerDraftState"> & {
@@ -163,6 +221,11 @@ export type ComposerDraftState = Message<"joko.v1.ComposerDraftState"> & {
    * @generated from field: joko.v1.PairedComposerDraft draft = 4;
    */
   draft?: PairedComposerDraft | undefined;
+
+  /**
+   * @generated from field: repeated string file_digests = 5;
+   */
+  fileDigests: string[];
 };
 
 /**
@@ -170,7 +233,7 @@ export type ComposerDraftState = Message<"joko.v1.ComposerDraftState"> & {
  * Use `create(ComposerDraftStateSchema)` to create a new message.
  */
 export const ComposerDraftStateSchema: GenMessage<ComposerDraftState> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 4);
+  messageDesc(file_joko_v1_composer_draft, 6);
 
 /**
  * @generated from message joko.v1.GetComposerDraftRequest
@@ -190,6 +253,11 @@ export type GetComposerDraftRequest = Message<"joko.v1.GetComposerDraftRequest">
    * @generated from field: bool include_draft = 3;
    */
   includeDraft: boolean;
+
+  /**
+   * @generated from field: bool include_file_digests = 4;
+   */
+  includeFileDigests: boolean;
 };
 
 /**
@@ -197,7 +265,7 @@ export type GetComposerDraftRequest = Message<"joko.v1.GetComposerDraftRequest">
  * Use `create(GetComposerDraftRequestSchema)` to create a new message.
  */
 export const GetComposerDraftRequestSchema: GenMessage<GetComposerDraftRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 5);
+  messageDesc(file_joko_v1_composer_draft, 7);
 
 /**
  * @generated from message joko.v1.GetComposerDraftResponse
@@ -214,7 +282,7 @@ export type GetComposerDraftResponse = Message<"joko.v1.GetComposerDraftResponse
  * Use `create(GetComposerDraftResponseSchema)` to create a new message.
  */
 export const GetComposerDraftResponseSchema: GenMessage<GetComposerDraftResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 6);
+  messageDesc(file_joko_v1_composer_draft, 8);
 
 /**
  * @generated from message joko.v1.WriteComposerDraftRequest
@@ -250,6 +318,12 @@ export type WriteComposerDraftRequest = Message<"joko.v1.WriteComposerDraftReque
      */
     value: boolean;
     case: "clear";
+  } | {
+    /**
+     * @generated from field: joko.v1.ComposerDraftPatch patch = 6;
+     */
+    value: ComposerDraftPatch;
+    case: "patch";
   } | { case: undefined; value?: undefined };
 };
 
@@ -258,7 +332,7 @@ export type WriteComposerDraftRequest = Message<"joko.v1.WriteComposerDraftReque
  * Use `create(WriteComposerDraftRequestSchema)` to create a new message.
  */
 export const WriteComposerDraftRequestSchema: GenMessage<WriteComposerDraftRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 7);
+  messageDesc(file_joko_v1_composer_draft, 9);
 
 /**
  * @generated from message joko.v1.WriteComposerDraftResponse
@@ -275,7 +349,7 @@ export type WriteComposerDraftResponse = Message<"joko.v1.WriteComposerDraftResp
  * Use `create(WriteComposerDraftResponseSchema)` to create a new message.
  */
 export const WriteComposerDraftResponseSchema: GenMessage<WriteComposerDraftResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_composer_draft, 8);
+  messageDesc(file_joko_v1_composer_draft, 10);
 
 /**
  * @generated from service joko.v1.ComposerDraftService

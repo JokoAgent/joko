@@ -1,10 +1,13 @@
-import { fromBinary } from "@bufbuild/protobuf";
+import { createHash } from "node:crypto";
+import { create, fromBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
-import { ComposerDraftService, LocalOnlyDraft, PairedComposerDraftSchema, pairedDraftBytes, type PairedComposerDraft } from "@joko/contracts";
+import { ComposerDraftService, LocalOnlyDraft, PairedComposerDraftSchema, composerDraftFileDigest, pairedDraftBytes, pairedDraftFileCount, type PairedComposerDraft } from "@joko/contracts";
 import type { OrchestratorApplication } from "./application.js";
 
 export function composerDraftService({ connections, store, sessionHost }: Pick<OrchestratorApplication,
   "connections" | "store"> & { sessionHost: Pick<OrchestratorApplication["sessionHost"], "canSyncComposerDraft"> }): ServiceImpl<typeof ComposerDraftService> {
+  const fileDigests = new Map<string, string[]>();
+  const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const authorize = (context: HandlerContext, sessionId: string, generation?: bigint) => {
     context.signal.throwIfAborted();
     const actor = connections.authenticate(context.requestHeader.get("authorization") ?? undefined);
@@ -36,19 +39,49 @@ export function composerDraftService({ connections, store, sessionHost }: Pick<O
       const { body, ...head } = store.readComposerDraft(request.sessionId, request.includeDraft);
       const draft = body && fromBinary(PairedComposerDraftSchema, body);
       if (draft) references(request.sessionId, draft);
-      return { state: { ...head, draft } };
+      let hashes = fileDigests.get(head.digest);
+      if (request.includeFileDigests && head.digest && !hashes) {
+        const bytes = draft ? undefined : store.readComposerDraft(request.sessionId, true).body;
+        const saved = draft ?? (bytes && fromBinary(PairedComposerDraftSchema, bytes));
+        if (saved) {
+          hashes = saved.files.map(file => composerDraftFileDigest(file, digest));
+          // Cache metadata only. Editor polling does not repeatedly load or hash attachments.
+          if (fileDigests.size >= 200) fileDigests.delete(fileDigests.keys().next().value!);
+          fileDigests.set(head.digest, hashes);
+        }
+      }
+      return { state: { ...head, draft, fileDigests: request.includeFileDigests ? hashes : undefined } };
     },
     writeComposerDraft(request, context) {
       const device = authorize(context, request.sessionId, request.generation);
       if (request.expectedRevision === undefined) throw new ConnectError("Missing draft revision.", Code.InvalidArgument);
       let body: Uint8Array | undefined;
-      if (request.change.case === "save") {
-        try { body = pairedDraftBytes(request.sessionId, request.change.value); }
+      let draft = request.change.case === "save" ? request.change.value : undefined;
+      if (request.change.case === "patch") {
+        const patch = request.change.value;
+        if (patch.files.length > pairedDraftFileCount || !/^[a-f0-9]{64}$/u.test(patch.expectedDigest)) {
+          throw new ConnectError("Invalid draft attachment update.", Code.InvalidArgument);
+        }
+        const base = store.readComposerDraft(request.sessionId, true);
+        if (base.revision !== request.expectedRevision) throw new ConnectError("Draft revision changed.", Code.Aborted);
+        const previous = base.body && fromBinary(PairedComposerDraftSchema, base.body);
+        const files = patch.files.map(({ source }) => {
+          const file = source.case === "upload" ? source.value : source.case === "previousIndex" ? previous?.files[source.value] : undefined;
+          if (!file) throw new ConnectError("Draft attachment is unavailable at the requested revision.", Code.InvalidArgument);
+          return file;
+        });
+        draft = create(PairedComposerDraftSchema, { spans: patch.spans, files });
+      }
+      if (draft) {
+        try { body = pairedDraftBytes(request.sessionId, draft); }
         catch (error) {
           if (error instanceof LocalOnlyDraft) throw new ConnectError(error.message, Code.InvalidArgument);
           throw error;
         }
-        references(request.sessionId, request.change.value);
+        if (request.change.case === "patch" && digest(body) !== request.change.value.expectedDigest) {
+          throw new ConnectError("Draft attachment content changed.", Code.FailedPrecondition);
+        }
+        references(request.sessionId, draft);
       } else if (request.change.case !== "clear" || !request.change.value) {
         throw new ConnectError("Missing draft change.", Code.InvalidArgument);
       }
