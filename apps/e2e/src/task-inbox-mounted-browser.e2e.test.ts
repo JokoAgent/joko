@@ -74,7 +74,7 @@ function deletionDraft(page: Page, id: string): Promise<{ retired: boolean; oper
         const key = String(row.key);
         if (key.startsWith("task-deletion-v1\u0000") && row.value.id === task) result.operationId = row.value.operationId;
         if (key.startsWith("deleted-task-draft-v1:") && JSON.parse(key.slice("deleted-task-draft-v1:".length))[2] === task) result.retired = row.value === true;
-        if (key.startsWith("[") && JSON.parse(key)[2] === task && row.value?.draft) {
+        if (row.value?.draft && key.startsWith("[") && JSON.parse(key)[2] === task) {
           result.text = row.value.draft.text; result.file = row.value.draft.attachments[0]?.name;
         }
         row.continue();

@@ -242,7 +242,8 @@ mountedIt("edits the same original image in task and new-task drafts, restores v
       const database = opening.result, transaction = database.transaction("drafts", "readonly"), cursor = transaction.objectStore("drafts").openCursor(); let found = false;
       cursor.onsuccess = () => {
         const entry = cursor.result; if (entry === null) return;
-        const key = String(entry.key), owned = newTask ? key.startsWith("new-session\u0000") : key.startsWith("[") && (JSON.parse(key) as unknown[])[2] === sessionId;
+        const key = String(entry.key), owned = newTask ? key.startsWith("new-session\u0000")
+          : entry.value?.draft && key.startsWith("[") && (JSON.parse(key) as unknown[])[2] === sessionId;
         if (owned) {
           type Saved = { readonly attachments?: readonly { readonly name: string; readonly annotationStrokes?: readonly unknown[] }[] };
           const record = entry.value as Saved & { readonly draft?: Saved }, image = (record.draft ?? record).attachments?.[0];

@@ -86,7 +86,7 @@ function inputDraft(page: Page, id: string, operationId?: string) {
           state.operationId = row.value.record.operationId; state.digest = row.value.record.mutationDigest;
           state.original = row.value.draft.text; state.file = row.value.draft.attachments[0]?.name;
         }
-        if (key.startsWith("[") && JSON.parse(key)[2] === task && row.value?.draft) state.current = row.value.draft.text;
+        if (row.value?.draft && key.startsWith("[") && JSON.parse(key)[2] === task) state.current = row.value.draft.text;
         row.continue();
       };
       tx.oncomplete = () => { db.close(); resolve(state); }; tx.onerror = () => { db.close(); reject(tx.error); };

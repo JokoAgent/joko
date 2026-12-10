@@ -1843,7 +1843,7 @@ mountedIt.each(["lost receipt", "late receipt"] as const)(
             cursor.onsuccess = () => {
               const row = cursor.result;
               if (row === null) return resolveDraft(undefined);
-              if (typeof row.key === "string" && row.key.startsWith("[")) {
+              if (row.value?.draft && typeof row.key === "string" && row.key.startsWith("[")) {
                 const key: unknown = JSON.parse(row.key);
                 if (Array.isArray(key) && key.length === 4 && key[2] === id) return resolveDraft(row.value?.draft?.text);
               }
