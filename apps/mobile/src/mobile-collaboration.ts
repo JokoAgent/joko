@@ -4,6 +4,7 @@ import { CollaborationGoalStatus, CollaborationGoalTreeSchema, CollaborationWork
   type CollaborationGoal, type CollaborationGoalAccess, type CollaborationGoalTree, type CollaborationSettings, type CollaborationService,
   type CollaborationWorker, type CollaborationReportOrigin } from "@joko/contracts";
 import type { MobileModelControlSelection, MobileModelRoute } from "./mobile-runtime-controls";
+import type { MobileGroupCatalogTransport } from "./mobile-task-model-groups";
 import { mobileExecutionDevices, mobileExecutionTargets, validWorkerPlacement, type MobileWorkerPlacement, type MobilePairedAction } from "./mobile-paired-workers";
 import type { DevicePeerDescriptor, DevicePeerRouteIdentity, ManagePairedWorkerRequest, ManagePairedWorkerResponse, PairedWorker } from "@joko/contracts";
 import { resolveMobileNewTaskDefaultModelAuthority, resolveMobileNewTaskExecutionAuthority } from "./mobile-runtime-controls";
@@ -11,6 +12,7 @@ import { TargetState, type Snapshot } from "@joko/contracts";
 
 export const mobileWorkerRoles = ["developer", "designer", "reviewer", "tester", "merger"] as const;
 export interface MobileWorkerForm {
+  readonly taskModelGroupId?: string;
   readonly placement?: MobileWorkerPlacement;
   readonly workingDirectory?: string;
   readonly sourceScope?: string;
@@ -21,6 +23,7 @@ export interface MobileWorkerForm {
   readonly initialTask: string;
 }
 export interface MobileWorkerTarget {
+  readonly modelGroups?: MobileGroupCatalogTransport;
   readonly placement?: MobileWorkerPlacement;
   readonly id: string;
   readonly name: string;
@@ -99,6 +102,8 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
   }
   if (value.sourceScope !== undefined && (typeof value.sourceScope !== "string" || !value.sourceScope || value.sourceScope.length > 64_000 || value.sourceScope.includes("\0"))) throw new Error("The confirmed collaboration source is invalid.");
   if (value.placement !== undefined && (!validWorkerPlacement(value.placement) || !value.model)) throw new Error("The selected execution computer and model are invalid.");
+  if (value.taskModelGroupId !== undefined && (!identity(value.taskModelGroupId) || value.taskModelGroupId.length > 96
+    || value.model || value.placement)) throw new Error("Choose a model group or a concrete model on the Worker's computer.");
   if (value.workingDirectory !== undefined && (typeof value.workingDirectory !== "string" || value.workingDirectory.length > 4_096
     || value.workingDirectory && (!value.placement?.supportsWorkingDirectory || /[\u0000-\u001f]/u.test(value.workingDirectory)
       || !/^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/iu.test(value.workingDirectory)))) throw new Error("Enter an absolute directory on the selected execution computer.");
@@ -108,6 +113,7 @@ export function normalizeMobileWorkerForm(value: MobileWorkerForm): MobileWorker
     throw new Error("The selected worker model is invalid.");
   }
   return { role: value.role.trim(), targetId: value.targetId, permissionMode: value.permissionMode,
+    ...(value.taskModelGroupId && { taskModelGroupId: value.taskModelGroupId }),
     initialTask: value.initialTask.trim(), ...(value.placement && { placement: { ...value.placement } }), ...(value.workingDirectory && { workingDirectory: value.workingDirectory }),
     ...(value.model === undefined ? {} : { model: { ...value.model } }), ...(value.sourceScope ? { sourceScope: value.sourceScope } : {}) };
 }
@@ -138,6 +144,7 @@ export function projectMobileCollaborationTree(value: CollaborationGoalTree | un
       || !revision(worker.revision) || !text(worker.label, 64) || !text(worker.role, 128)
       || worker.assignment !== "" && !text(worker.assignment, 32_000) || !identity(route.backendId) || !identity(route.targetId)
       || (route.providerId === undefined) !== (route.modelId === undefined)
+      || route.taskModelGroupId !== undefined && (!identity(route.taskModelGroupId) || !route.modelId)
       || route.providerId !== undefined && !identity(route.providerId) || route.modelId !== undefined && !identity(route.modelId)
       || route.effort !== undefined && !identity(route.effort)
       || ![PermissionMode.ASK, PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO, PermissionMode.BYPASS_PERMISSIONS].includes(route.permissionMode)
@@ -248,11 +255,13 @@ export function createMobileCollaborationRpc(rpc: Client<typeof CollaborationSer
       const scope = lead(goal, signal), exact = normalizeMobileWorkerForm(form);
       const response = await rpc.createCollaborationWorker({ ...scope, operationId: id, expectedGoalRevision: goal.revision,
         label, role: exact.role, assignment: exact.initialTask, targetId: exact.targetId, permissionMode: exact.permissionMode, planMode: false,
+        ...(exact.taskModelGroupId && { taskModelGroupId: exact.taskModelGroupId }),
         ...(exact.model === undefined ? {} : { providerId: exact.model.providerId, modelId: exact.model.modelId,
           effort: exact.model.effortId, ...encodeModelSpeed(exact.model.fastMode) }) }, { signal });
       const result = tree(response.tree, goal.goalId, signal), worker = response.worker;
       if (!worker || worker.goalId !== goal.goalId || worker.label !== label || worker.role !== exact.role || worker.assignment !== exact.initialTask
         || worker.route?.targetId !== exact.targetId || worker.route.permissionMode !== exact.permissionMode || worker.route.planMode
+        || worker.route.taskModelGroupId !== exact.taskModelGroupId
         || exact.model !== undefined && (worker.route.providerId !== exact.model.providerId || worker.route.modelId !== exact.model.modelId
           || worker.route.effort !== exact.model.effortId || decodeModelSpeed(worker.route) !== exact.model.fastMode)
         || !result.workers.some(candidate => candidate.workerId === worker.workerId && equals(CollaborationWorkerSchema, candidate, worker))) throw new Error("The created worker does not match the requested role and route.");

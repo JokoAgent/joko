@@ -175,6 +175,7 @@ export function createCollaborationConnectService<Actor>(
           label: request.label,
           role: request.role,
           assignment: request.assignment,
+          ...(request.taskModelGroupId === undefined ? {} : { taskModelGroupId: request.taskModelGroupId }),
           signal,
           ...(request.workspace === undefined ? {} : { workspace: {
             ...(request.workspace.workingDirectory === undefined ? {} : { workingDirectory: request.workspace.workingDirectory }),
@@ -211,7 +212,7 @@ export function createCollaborationConnectService<Actor>(
         });
         return create(contract.UpdateCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
-          worker: toProtoWorker(result.worker)
+          worker: toProtoWorker(owner().projectWorker(result.worker))
         });
       });
     },
@@ -248,7 +249,7 @@ export function createCollaborationConnectService<Actor>(
         }, assertCaller);
         return create(contract.WakeCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
-          worker: toProtoWorker(result.worker)
+          worker: toProtoWorker(owner().projectWorker(result.worker))
         });
       }));
     },
@@ -270,7 +271,7 @@ export function createCollaborationConnectService<Actor>(
         }, assertCaller);
         return create(contract.StopCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
-          worker: toProtoWorker(result.worker)
+          worker: toProtoWorker(owner().projectWorker(result.worker))
         });
       }));
     },
@@ -288,7 +289,7 @@ export function createCollaborationConnectService<Actor>(
         }, assertCaller);
         return create(contract.ReleaseCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
-          worker: toProtoWorker(result.worker)
+          worker: toProtoWorker(owner().projectWorker(result.worker))
         });
       }));
     },
@@ -302,7 +303,7 @@ export function createCollaborationConnectService<Actor>(
         }, assertCaller);
         return create(contract.ArchiveCollaborationWorkerResponseSchema, {
           tree: toProtoTree(result.tree),
-          worker: toProtoWorker(result.worker)
+          worker: toProtoWorker(owner().projectWorker(result.worker))
         });
       }));
     },
@@ -489,6 +490,7 @@ function toProtoWorker(worker: CollaborationWorkerProjection): contract.Collabor
     route: create(contract.CollaborationWorkerRouteSchema, {
       backendId: worker.backendId,
       targetId: worker.targetId,
+      ...(worker.taskModelGroupId === undefined ? {} : { taskModelGroupId: worker.taskModelGroupId }),
       ...(worker.providerId === undefined ? {} : { providerId: worker.providerId }),
       ...(worker.modelId === undefined ? {} : { modelId: worker.modelId }),
       ...(worker.effort === undefined ? {} : { effort: worker.effort }),

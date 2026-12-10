@@ -444,6 +444,8 @@ it("creates real hidden team workers only in the approved immutable plan and rev
   const input = { operationId: "create-plugin-worker", goalId: team.goal.id, callerLeadSessionId: task.taskId, expectedGoalRevision: team.goal.revision,
     label: "Reviewer", role: "Review", assignment: "Review the project.", route: { ...f.route, targetId: target.descriptor.id, permissionMode: "auto" as const, planMode: false } };
   await expect(f.teams.createWorker({ ...input, operationId: "invalid-label", label: "Other" })).rejects.toMatchObject({ code: "PERMISSION_DENIED" });
+  await expect(f.teams.createWorker({ ...input, operationId: "group-outside-plan", taskModelGroupId: "review" }))
+    .rejects.toMatchObject({ code: "PERMISSION_DENIED" });
   const { worker } = await f.teams.createWorker(input);
   expect(f.store.getSession(worker.sessionId!).descriptor.hidden).toBe(true);
   await vi.waitFor(() => expect(f.store.listRuns({ sessionId: worker.sessionId! })[0]?.descriptor.state).toBe("completed"));

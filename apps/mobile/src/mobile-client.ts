@@ -14556,7 +14556,11 @@ export class MobileClient {
     return { devices: async signal => mobileExecutionDevices(await read(undefined, signal)),
       projects: async (device, signal) => mobileExecutionTargets(await read(device, signal), device) };
   }
-  workerTargets() { return mobileWorkerTargets(this.#state.owner); }
+  workerTargets() {
+    const targets = mobileWorkerTargets(this.#state.owner);
+    if (!this.#state.owner?.settings?.workerModelGroupsAvailable) return targets;
+    return targets.map(target => ({ ...target, modelGroups: this.taskModelGroupTransport(target.id) }));
+  }
   workerStorage(): MobileWorkerStorage | undefined { return this.newTaskDrafts ? new MobileWorkerStorage(this.newTaskDrafts.driver) : undefined; }
 
   taskCollaborationApi(): MobileCollaborationApi | undefined { return this.#collaborationApi(false); }
@@ -14584,6 +14588,7 @@ export class MobileClient {
     const validateForm = (input: MobileWorkerForm): MobileWorkerForm => {
       const form = normalizeMobileWorkerForm(input), target = this.workerTargets().find(value => value.id === form.targetId);
       if (!target || !target.permissionModes.includes(form.permissionMode)
+        || form.taskModelGroupId && !target.modelGroups
         || form.model && !resolveMobileExplicitNewTaskModelAuthority(this.#state.owner, target.backendId, form.model)) {
         throw new Error("The worker project, model or permissions changed. Review the retained form.");
       }

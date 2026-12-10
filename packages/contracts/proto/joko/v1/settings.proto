@@ -970,6 +970,7 @@ message SettingsSnapshot {
   ObjectiveLimits objective_defaults = 36;
   ClaudeCompactionPreference claude_compaction_preference = 37;
   ProviderDisplayOrderSettings provider_order = 38;
+  bool worker_model_groups_available = 39;
 }
 
 // Only explicitly set values are populated. Reset flags are never portable.

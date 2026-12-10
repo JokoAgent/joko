@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PermissionMode, type CollaborationWorker, type DevicePeerDescriptor } from "@joko/contracts";
@@ -99,6 +100,17 @@ export function MobileCollaborationSheet(props: {
     } finally { if (current()) { flight.current = false; setBusy(false); } }
   };
   const targets = execution?.targets ?? props.api?.targets ?? props.configure?.targets ?? [];
+  const groupTransport = props.visible && form && !form.placement ? targets.find(target => target.id === form.targetId)?.modelGroups : undefined;
+  const [catalog, setCatalog] = useState<{ key: string; value?: MobileTaskModelGroupCatalog }>();
+  const groupKey = groupTransport?.ownerKey;
+  useEffect(() => {
+    if (!groupTransport) return;
+    const request = new AbortController();
+    void groupTransport.list(request.signal).then(value => {
+      if (!request.signal.aborted) setCatalog({ key: groupTransport.ownerKey, value });
+    }).catch(() => { if (!request.signal.aborted) setCatalog(undefined); });
+    return () => request.abort();
+  }, [groupKey]);
   const onDevice = async (id: string): Promise<void> => {
     const api = props.api, configure = props.configure, signal = request.current?.signal, token = ++routing.current;
     const projectsFor = configure?.execution?.projects ?? (view && api?.projects ? (device: ReturnType<typeof placementRoute>, active: AbortSignal) => api.projects!(view, device, active) : undefined);
@@ -151,6 +163,7 @@ export function MobileCollaborationSheet(props: {
     }).catch(failure => { if (mounted.current && context.current.owner === original && context.current.props.visible) setError(errorText(failure, props.locale)); });
   };
   const content: MobileCollaborationViewProps = { colors: props.colors, locale: props.locale, view, targets, form,
+    modelGroups: catalog && catalog.key === groupKey ? catalog.value : undefined,
     devices, selectedDevice: execution?.device, onDevice: id => { void onDevice(id); },
     onPaired: props.api?.controlPaired && (async (worker, action) => {
       if (!view || props.disabled || busy) return false;

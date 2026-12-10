@@ -36,6 +36,7 @@ import {
 } from "@joko/store";
 
 import { serviceSessionIdForOperation, type EnqueueResult, type SessionHost } from "./session-host.js";
+import { boundTaskModelGroupId } from "./task-model-groups.js";
 import {
   assertWorkerWorkspacePlan, planWorkerWorkspace, readWorkerWorkspaceBinding,
   WORKER_WORKSPACE_PLAN_KEY, type WorkerWorkspacePlan, type WorkerWorkspaceRequest, type WorkerWorkspaceView
@@ -43,6 +44,7 @@ import {
 
 export interface CollaborationWorkerProjection extends CollaborationWorkerRecord {
   readonly workspace?: WorkerWorkspaceView;
+  readonly taskModelGroupId?: string;
 }
 
 export interface CollaborationGoalTreeView {
@@ -428,6 +430,7 @@ export class CollaborationGoalManager {
     readonly label: string;
     readonly role: string;
     readonly assignment: string;
+    readonly taskModelGroupId?: string;
     readonly route: WorkerRouteInput;
     readonly workspace?: WorkerWorkspaceRequest;
     readonly images?: CollaborationImageHandoff;
@@ -459,6 +462,15 @@ export class CollaborationGoalManager {
       const goal = this.#store.getCollaborationGoal(input.goalId);
       this.#assertWorkerAdmission?.(input.callerLeadSessionId);
       assertExtensionWorkerPlan(this.#store, input.callerLeadSessionId, input);
+      if (input.taskModelGroupId !== undefined) {
+        const id = input.taskModelGroupId;
+        if (!id || id !== id.trim() || id.length > 96 || /[\p{Cc}\u2028\u2029]/u.test(id)) {
+          throw new StoreError("Invalid Worker task model group ID.");
+        }
+        if (input.route.providerId !== undefined || input.route.modelId !== undefined) {
+          throw new StoreError("Choose either a Worker task model group or a concrete Provider and model.");
+        }
+      }
       if (isExtensionTaskControlled(this.#store, input.callerLeadSessionId) && input.workspace !== undefined) {
         throw new AuthorizationError("A plugin worker plan cannot expand its approved project directory.");
       }
@@ -1533,6 +1545,8 @@ export class CollaborationGoalManager {
       const workspace = this.#store.findSetting<WorkerWorkspacePlan>("service", workerId, WORKER_WORKSPACE_PLAN_KEY)?.value;
       const operation = this.#store.getOperation(worker.createOperationId);
       if (operation.status === "failed") throw new OperationPreviouslyFailedError(operation.id, operation.error);
+      const taskModelGroupId = isRecord(operation.body) && typeof operation.body["taskModelGroupId"] === "string"
+        ? operation.body["taskModelGroupId"] : undefined;
       const assertScope = () => {
         assertCaller?.();
         this.#assertWorkerAdmission?.(goal.leadSessionId);
@@ -1543,11 +1557,18 @@ export class CollaborationGoalManager {
           throw new AuthorizationError("The Worker no longer has its original Lead and trusted project.");
         }
         if (workspace) assertWorkerWorkspacePlan(this.#store, workspace);
-        assertExtensionWorkerPlan(this.#store, goal.leadSessionId, { ...current, existingWorkerId: current.id, route: current });
+        if (taskModelGroupId !== undefined && (project.descriptor.remoteWorkspace || project.descriptor.backendId !== current.backendId)) {
+          throw new AuthorizationError("The Worker model group requires its original local project Backend.");
+        }
+        assertExtensionWorkerPlan(this.#store, goal.leadSessionId, { ...current, existingWorkerId: current.id, route: current,
+          ...(taskModelGroupId === undefined ? {} : { taskModelGroupId }) });
       };
       const adopt = (store: OperationalStore, session: StoredSession, routed: boolean, originalGroup?: ProviderGroupStore) => {
         return store.completeDeferredEffectOperation(operation.id, operation.bodyHash, () => {
           assertScope();
+          if (taskModelGroupId !== undefined && boundTaskModelGroupId(store, session.descriptor.id, session.descriptor) !== taskModelGroupId) {
+            throw new AuthorizationError("The Worker Session did not bind the requested task model group.");
+          }
           let live: ProviderGroupStore | undefined;
           try { live = routed ? this.#sessionHost.collaborationGroupForSession?.(session.descriptor) : undefined; }
           catch (error) { if (!originalGroup) throw error; }
@@ -1565,8 +1586,11 @@ export class CollaborationGoalManager {
       const created = prior ? { value: { sessionId: prior.session.descriptor.id } } : await this.#sessionHost.createServiceSession({
         operationId: sessionOperationId,
         serviceKind: "collaboration",
+        ...(taskModelGroupId === undefined ? {} : { workerModelGroup: {
+          groupId: taskModelGroupId, hasImages: this.#store.readCollaborationInitialImages(workerId) !== undefined
+        } }),
         ...(!isExtensionTaskControlled(this.#store, goal.leadSessionId) ? {
-          onGroupWorkerAdmitted: (store, session) => { adopt(store, session, true); }
+          onGroupWorkerAdmitted: (store, session) => { adopt(store, session, taskModelGroupId === undefined); }
         } : {}),
         ...(isExtensionTaskControlled(this.#store, goal.leadSessionId) && this.#store.getSession(goal.leadSessionId).descriptor.hidden ? { hidden: true } : {}),
         assertServiceScope: assertScope,
@@ -2042,10 +2066,12 @@ export class CollaborationGoalManager {
 
   projectWorker(worker: CollaborationWorkerRecord): CollaborationWorkerProjection {
     const session = worker.sessionId ? this.#store.findSession(worker.sessionId)?.descriptor : undefined;
+    const taskModelGroupId = session && boundTaskModelGroupId(this.#store, session.id, session);
+    const projected = taskModelGroupId === undefined ? worker : { ...worker, taskModelGroupId };
     const binding = session ? readWorkerWorkspaceBinding(this.#store, session.id) : undefined;
-    if (!binding) return worker;
+    if (!binding) return projected;
     const plan = this.#store.findSetting<WorkerWorkspacePlan>("service", worker.id, WORKER_WORKSPACE_PLAN_KEY)?.value;
-    return { ...worker, workspace: { workingDirectory: binding.path,
+    return { ...projected, workspace: { workingDirectory: binding.path,
       ...(session?.worktree === undefined ? {} : { worktreePath: session.worktree.path }),
       ...(plan?.sourceRef === undefined ? {} : { sourceRef: plan.sourceRef }) } };
   }
@@ -2223,6 +2249,7 @@ function createWorkerOperationBody(input: {
   readonly label: string;
   readonly role: string;
   readonly assignment: string;
+  readonly taskModelGroupId?: string;
   readonly route: WorkerRouteInput;
   readonly workspace?: WorkerWorkspaceRequest;
   readonly images?: CollaborationImageHandoff;

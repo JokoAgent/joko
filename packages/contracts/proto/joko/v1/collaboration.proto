@@ -275,6 +275,8 @@ message CollaborationWorkerRoute {
   PermissionMode permission_mode = 7;
   bool plan_mode = 8;
   bool ultrafast_mode = 9;
+  // Present when the Worker Session owns this group's selected physical route.
+  optional string task_model_group_id = 10;
 }
 
 // The selected Target remains the Project Trust boundary. A local directory
@@ -409,6 +411,9 @@ message CreateCollaborationWorkerRequest {
   bool plan_mode = 15;
   CollaborationWorkerWorkspaceRequest workspace = 16;
   bool ultrafast_mode = 17;
+  // Select an eligible local model on the Target's Backend. Supply either
+  // this group ID or a concrete provider_id/model_id pair.
+  optional string task_model_group_id = 18;
 }
 
 message CreateCollaborationWorkerResponse {

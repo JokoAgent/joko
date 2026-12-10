@@ -696,6 +696,7 @@ export interface CreateServiceSessionInput {
   readonly onPairedWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
   /** The Goal owner adopts its original reservation with an explicitly routed native Worker. */
   readonly onGroupWorkerAdmitted?: (store: OperationalStore, session: StoredSession) => void;
+  readonly workerModelGroup?: { readonly groupId: string; readonly hasImages: boolean };
   readonly targetId: string;
   /** Private Partner primary route; the home Target keeps its workspace identity. */
   readonly runtimeBackendId?: string;
@@ -2547,6 +2548,11 @@ export class SessionHost {
     if ((input.onPairedWorkerAdmitted || input.onGroupWorkerAdmitted) && (input.serviceKind !== "collaboration" || !input.assertServiceScope)) {
       throw new StoreError("A Worker requires its original execution authority.");
     }
+    if (input.workerModelGroup !== undefined && (input.serviceKind !== "collaboration" || !input.assertServiceScope
+      || !input.onGroupWorkerAdmitted || input.onPairedWorkerAdmitted || input.nativeStart || input.catalogImport
+      || input.providerId !== undefined || input.modelId !== undefined)) {
+      throw new StoreError("A Worker model group requires a fresh local Goal Worker and its original reservation.");
+    }
     if ((input.onExtensionAdmitted !== undefined || input.serviceKind === "extension")
       && (input.serviceKind !== "extension" || !input.assertServiceScope || !input.onExtensionAdmitted)) {
       throw new StoreError("Plugin task creation requires its exact installation owner.");
@@ -2576,13 +2582,15 @@ export class SessionHost {
       throw new StoreError("Messaging task adoption requires a new task and its exact channel owner.");
     }
     const target = this.#store.getTarget(input.targetId);
-    this.validateFastSelection(
-      target.descriptor.backendId,
-      input.providerId,
-      input.modelId,
-      input.fastMode,
-      "Creating a handed-off task"
-    );
+    if (input.workerModelGroup === undefined) {
+      this.validateFastSelection(
+        target.descriptor.backendId,
+        input.providerId,
+        input.modelId,
+        input.fastMode,
+        "Creating a handed-off task"
+      );
+    }
     return this.createSessionOnce(input);
   }
 
@@ -4750,6 +4758,21 @@ export class SessionHost {
         });
         const result = { sessionId: input.sessionId, runId, attemptId, queueItemId };
         input.onAdmitted?.(store, result);
+        const groups = this.#providerGroups;
+        if (groups && input.taskMessageOrigin && acceptedPrompt.disposition === "prompt" && !hasTurnRouteOverrides(input.overrides)) {
+          const binding = groups.taskModels.binding(session.id);
+          if (binding && !binding.rotationCommitted && store.findCollaborationDispatchByOperation(input.operationId)?.queueItemId === queueItemId) {
+            const project = store.getTarget(session.targetId);
+            const source = binding.source;
+            if (!project.descriptor.trusted || isTargetDeleted(project) || project.descriptor.remoteWorkspace || session.remoteWorkspace
+              || project.descriptor.backendId !== source.backendId || session.backendId !== source.backendId
+              || !groups.taskModels.ownsRoute(session.id, this.getSessionRuntimeControl(session.id).effective)
+              || !groups.allowsCollaborationMember(source.sourceKey, source.backendId, source.providerId, source.modelId)) {
+              throw new AuthorizationError("The first Worker assignment lost its selected project or model source.");
+            }
+            groups.taskModels.commitBoundRotation(session.id);
+          }
+        }
         if (protectedRequestId !== undefined) {
           const request = store.getMessagingInboundRequest(protectedRequestId);
           if (request.runId !== runId || request.queueItemId !== queueItemId) throw new StoreError("Protected Telegram admission lost its Queue identity.");
@@ -14596,6 +14619,7 @@ export class SessionHost {
     let groupCreationEffectDispatched = false;
     const dedicatedScheduleCreation = "dedicatedSchedule" in input && input.dedicatedSchedule !== undefined;
     const pairedWorkerCreation = "onPairedWorkerAdmitted" in input && input.onPairedWorkerAdmitted !== undefined;
+    const workerGroup = "workerModelGroup" in input ? input.workerModelGroup : undefined;
     try {
       if (pairedWorkerCreation) {
         privateCreationSessionId = serviceSessionIdForOperation(input.operationId);
@@ -14612,21 +14636,31 @@ export class SessionHost {
         descriptor: { ...registeredTarget.descriptor, backendId: runtimeBackendId } };
       const savedGroupId = !authorized && ("automationOrigin" in input && !input.frozenOccurrenceRouting && input.assertServiceScope
         || "serviceKind" in input && input.serviceKind === "partner") ? input.savedModelGroupId : undefined;
-      const taskModelGroup = authorized ? input.taskModelGroup : savedGroupId && registeredTarget.descriptor.trusted
-        && !registeredTarget.descriptor.remoteWorkspace ? this.#providerGroups?.taskModels.savedSelection(savedGroupId) : undefined;
+      const groupId = workerGroup?.groupId ?? savedGroupId;
+      const taskModelGroup = authorized ? input.taskModelGroup : groupId && registeredTarget.descriptor.trusted
+        && !registeredTarget.descriptor.remoteWorkspace ? this.#providerGroups?.taskModels.savedSelection(groupId) : undefined;
+      if (workerGroup && !taskModelGroup) throw new StoreError("The requested Worker model group is unavailable for this project.");
       if (taskModelGroup !== undefined) {
         if (!registeredTarget.descriptor.trusted || registeredTarget.descriptor.remoteWorkspace !== undefined || !this.#providerGroups) {
           throw new StoreError("Model groups require a trusted local task workspace.");
         }
-        taskModelAssignment = await this.#providerGroups.taskModels.resolve(taskModelGroup, {
-          signal: new AbortController().signal,
+        const selection = workerGroup ? { ...taskModelGroup, hasImages: workerGroup.hasImages } : taskModelGroup;
+        taskModelAssignment = await this.#providerGroups.taskModels.resolve(selection, {
+          signal: workerGroup ? this.#taskModelGroupLifetime.signal : new AbortController().signal,
+          requireReady: workerGroup !== undefined,
           accepts: (source, model) => {
             if (!authorized && source.kind !== "local") return false;
             const backend = this.#store.getBackend(source.backendId).descriptor;
+            // A task group can choose a model within the Worker reservation.
+            // Moving execution to another Backend requires its own admission.
+            if (workerGroup && (source.backendId !== registeredTarget.descriptor.backendId
+              || workerGroup.hasImages && (!model.supportsImages || backend.capabilities.get("input.image")?.supported !== true)
+              || input.effort !== undefined && !model.thinkingLevels.includes(input.effort))) return false;
             if (input.permissionMode !== "ask" && !supportsPermissionMode(backend, input.permissionMode)) return false;
             if (input.planMode && backend.capabilities.get("plan_mode")?.supported !== true) return false;
             try {
-              this.assertBackendCreationReady(source.backendId, { providerId: source.providerId, modelId: model.modelId, fastMode: false });
+              this.assertBackendCreationReady(source.backendId, { providerId: source.providerId, modelId: model.modelId,
+                fastMode: workerGroup ? input.fastMode : false });
               return true;
             } catch (error) {
               if (error instanceof JokoError) return false;
@@ -14637,13 +14671,16 @@ export class SessionHost {
         if (taskModelAssignment !== undefined) {
           taskModelAssignment.assertCurrent();
           target = { ...registeredTarget, descriptor: { ...registeredTarget.descriptor, backendId: taskModelAssignment.profile.backendId } };
+        } else if (workerGroup) {
+          throw new StoreError("The Worker model group has no eligible model on the selected project Backend.");
         } else {
           this.validateFastSelection(target.descriptor.backendId, input.providerId, input.modelId, input.fastMode, "Creating a Fast Mode task");
         }
       }
       let routedInput = taskModelAssignment === undefined ? this.resolveNewSessionRoute(target.descriptor.backendId, input) : {
         ...input, providerId: taskModelAssignment.profile.providerId, modelId: taskModelAssignment.profile.modelId,
-        effort: taskModelAssignment.profile.effort, fastMode: taskModelAssignment.profile.fastMode
+        effort: workerGroup && input.effort !== undefined ? input.effort : taskModelAssignment.profile.effort,
+        fastMode: workerGroup ? input.fastMode : taskModelAssignment.profile.fastMode
       };
       const sessionId = stableId("session", input.operationId);
       const initialProfile = routedInput.providerId && routedInput.modelId ? { backendId: target.descriptor.backendId, providerId: routedInput.providerId,
@@ -15012,7 +15049,7 @@ export class SessionHost {
             } catch (error) {
               const evidence = providerGroupFailureSignals(error);
               const closed = evidence.stateMayHaveChanged === false || dedicatedScheduleCreation && !personalNativeCreationDispatched;
-              if (dedicatedScheduleCreation) personalNativeCreationClosed = closed;
+              if (dedicatedScheduleCreation || workerGroup) personalNativeCreationClosed = closed;
               if (!pairedWorkerCreation && !groupAssignment && !taskModelAssignment && !historyFork) throw error;
               if (historyFork) {
                 if (groupCreationEffectDispatched) {
@@ -15197,8 +15234,8 @@ export class SessionHost {
             }
             if (workerWorkspace) store.setSetting("service", sessionId, WORKER_WORKSPACE_BINDING_KEY, workerWorkspace);
             groupAssignment?.commit();
-            if (routedWorker() && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
             taskModelAssignment?.bind(sessionId);
+            if ((workerGroup || routedWorker()) && "onGroupWorkerAdmitted" in input) input.onGroupWorkerAdmitted?.(store, created);
             if (savedGroupId && taskModelAssignment && !creationCancelled) this.#providerGroups!.taskModels.commitBoundRotation(sessionId);
             this.#runtimeHandoffs.finishCreation(claim.operation.id);
             if ("onAdmitted" in input && input.onAdmitted !== undefined) input.onAdmitted(store, created);
@@ -15337,9 +15374,9 @@ export class SessionHost {
             { version: 1, operationId: claim.operation.id, phase: "closed" } satisfies PrivateCreationReceipt);
         } catch { /* A failed native cleanup keeps the original creation unknown. */ }
       }
-      if ((historyFork || dedicatedScheduleCreation) && (!groupCreationEffectDispatched || personalNativeCreationClosed)) {
+      if ((historyFork || dedicatedScheduleCreation || workerGroup) && (!groupCreationEffectDispatched || personalNativeCreationClosed)) {
         this.#runtimeHandoffs.finishCreation(claim.operation.id);
-      } else if (dedicatedScheduleCreation && groupCreationEffectDispatched) {
+      } else if ((dedicatedScheduleCreation || workerGroup) && groupCreationEffectDispatched) {
         this.#runtimeHandoffs.creationPhase(claim.operation.id, "unknown");
       }
       if (acquiredWorktreeSessionId !== undefined && this.#worktrees !== undefined) {
@@ -15352,8 +15389,8 @@ export class SessionHost {
         this.#worktrees?.unregisterWorkerWorkspace(preparedWorkerSessionId);
         this.#store.deleteSetting("service", preparedWorkerSessionId, WORKER_WORKSPACE_BINDING_KEY);
       }
-      if ((preparedWorkerSessionId !== undefined || dedicatedScheduleCreation)
-        && personalNativeCreationDispatched && !personalNativeCreationClosed) {
+      if (!personalNativeCreationClosed && ((preparedWorkerSessionId !== undefined || dedicatedScheduleCreation)
+        && personalNativeCreationDispatched || workerGroup && groupCreationEffectDispatched)) {
         throw new OperationInProgressError(claim.operation.id);
       }
       return this.failClaimedEffect(operationKind, claim.operation.id, claim.operation.bodyHash, error);
@@ -23532,6 +23569,7 @@ function createSessionOperationBody(input: SessionCreationInput): unknown {
     } } : {}),
     ...("runtimeBackendId" in input && input.runtimeBackendId !== undefined ? { runtimeBackendId: input.runtimeBackendId } : {}),
     ...("savedModelGroupId" in input && input.savedModelGroupId ? { savedModelGroupId: input.savedModelGroupId } : {}),
+    ...("workerModelGroup" in input && input.workerModelGroup !== undefined ? { workerModelGroup: input.workerModelGroup } : {}),
     title: input.title,
     ...("provisionalDraftId" in input && input.provisionalDraftId !== undefined ? { provisionalDraftId: input.provisionalDraftId } : {}),
     ...("reuseProvisionalSessionId" in input && input.reuseProvisionalSessionId !== undefined ? { reuseProvisionalSessionId: input.reuseProvisionalSessionId } : {}),

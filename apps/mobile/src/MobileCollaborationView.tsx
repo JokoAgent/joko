@@ -1,6 +1,8 @@
 import { CollaborationGoalStatus, CollaborationInterruptStopOutcome, CollaborationWorkerStatus, PermissionMode, type CollaborationWorker } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
+import type { MobileTaskModelGroupCatalog } from "./mobile-task-model-groups";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { mobileWorkerRoles, normalizeMobileWorkerForm, type MobileCollaborationView, type MobileWorkerForm, type MobileWorkerTarget } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
@@ -12,6 +14,7 @@ import type { DevicePeerDescriptor, PairedWorker } from "@joko/contracts";
 import { mobileRadius } from "./mobile-surface-style";
 
 export interface MobileCollaborationViewProps {
+  readonly modelGroups?: MobileTaskModelGroupCatalog;
   readonly devices?: readonly DevicePeerDescriptor[];
   readonly selectedDevice?: string;
   readonly onDevice?: (id: string) => void;
@@ -55,6 +58,7 @@ export function mobileWorkerFormValid(form: MobileWorkerForm | undefined, target
   const defaultSelection = form.model && target?.defaultModel && form.model.providerId === target.defaultModel.providerId && form.model.modelId === target.defaultModel.modelId
     && form.model.effortId === target.defaultModel.effortId && form.model.fastMode === target.defaultModel.fastMode;
   return !!target && sameWorkerPlacement(form.placement, target.placement) && (!form.workingDirectory || target.placement?.supportsWorkingDirectory === true)
+    && (!form.taskModelGroupId || !!target.modelGroups)
     && target.permissionModes.includes(form.permissionMode) && (!form.model || defaultSelection || !!route
     && (!form.model.effortId || target.canSetEffort && route.efforts.some(value => value.id === form.model!.effortId))
     && (!form.model.fastMode || target.canSetFastMode && route.canSetFastMode !== false && mobileModelSupportsSpeed(route, form.model.fastMode)));
@@ -161,7 +165,9 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
     <Text style={[styles.label, { color: colors.ink }]}>{copy.target}</Text>
     {choices("target", target ? `${target.backendName} · ${target.name}` : form.targetId, targets.map(value => ({ id: value.id, label: `${value.backendName} · ${value.name}`, select: () => props.onTarget(value.id) })))}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.model}</Text>
-    {choices("model", model ? `${model.providerName} · ${model.displayName}` : form.model?.modelId || copy.defaultModel,
+    {!form.placement && <MobileTaskModelGroupPicker catalog={props.modelGroups} value={form.taskModelGroupId} locale={locale}
+      disabled={disabled} colors={colors} onSelect={choice => patch({ taskModelGroupId: choice?.groupId, model: undefined })} />}
+    {!form.taskModelGroupId && choices("model", model ? `${model.providerName} · ${model.displayName}` : form.model?.modelId || copy.defaultModel,
       [...(target?.placement ? [] : [{ id: "default", label: copy.defaultModel, select: () => patch({ model: undefined }) }]), ...(target?.models ?? []).map(value => ({ id: value.key, label: `${value.providerName} · ${value.displayName}`,
         select: () => patch({ model: { providerId: value.providerId, modelId: value.modelId, fastMode: false } }) }))])}
     {model && target?.canSetEffort && model.efforts.length > 0 && choices("effort", `${copy.effort} · ${form.model?.effortId || copy.defaultModel}`,

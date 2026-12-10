@@ -967,6 +967,7 @@ export interface CollaborationGoalView {
 }
 
 export interface CollaborationWorkerRouteView {
+  readonly taskModelGroupId?: string;
   readonly backendId: string;
   readonly targetId: string;
   readonly providerId?: string;
@@ -1047,6 +1048,7 @@ export type PairedWorkerActionView = {
 } | { readonly kind: "send" | "interrupt" | "release" | "archive" | "retry"; readonly worker: PairedWorkerView; readonly message?: string };
 
 export interface CollaborationWorkerDraftView {
+  readonly taskModelGroupId?: string;
   readonly workspace?: { readonly workingDirectory?: string; readonly createWorktree: boolean; readonly sourceRef?: string };
   readonly parentWorkerId?: string;
   readonly label: string;
@@ -5407,6 +5409,7 @@ export interface SettingsView {
   readonly claudeCompactionPreference?: Pick<import("@joko/contracts").ClaudeCompactionPreference, "pct" | "defaultPct" | "customized">;
   readonly revision: bigint;
   readonly taskModelGroupsAvailable?: boolean;
+  readonly workerModelGroupsAvailable?: boolean;
   readonly schedulePullRequestFollowAvailable?: boolean;
   readonly providers: readonly ProviderConfigurationView[];
   readonly credentials: readonly CredentialView[];

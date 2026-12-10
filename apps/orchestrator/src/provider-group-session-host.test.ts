@@ -7,6 +7,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { JokoError, type AdapterContext, type PromptInput } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { OperationalStore, SessionRuntimeHandoffStore } from "@joko/store";
+import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
+import { createCollaborationConnectService } from "./collaboration-connect-service.js";
+import { CollaborationGoalManager } from "./collaboration-goal-manager.js";
+import { CollaborationToolBridgeProvider } from "./collaboration-tool-provider.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { BackendInstanceRegistry } from "./backend-instance-registry.js";
@@ -265,6 +269,110 @@ function taskModelGroup(f: Awaited<ReturnType<typeof fixture>>, strategy: contra
   });
   return { text, image, group, config, selection, preview, create };
 }
+
+it("binds the selected Worker route before its first assignment through RPC and the Lead tool", async () => {
+  const f = await fixture(true);
+  const leadId = (await f.create("worker-group-lead")).value.sessionId;
+  const lead = f.store.getSession(leadId).descriptor;
+  const sources = f.groups.taskModels.list().sources;
+  const localVision = sources.find(row => row.source?.backendId === f.first.id && row.source.modelId === "multimodal")!.source!;
+  const otherBackend = sources.find(row => row.source?.backendId === f.second.id && row.source.modelId === "text")!.source!;
+  const groupId = "review/models";
+  f.groups.taskModels.save(0n, [message(contract.TaskModelGroupSchema, {
+    groupId, name: "Review", strategy: contract.TaskModelGroupStrategy.ORDERED, effortId: "high",
+    candidates: [{ source: otherBackend }, { source: localVision }]
+  })]);
+  const manager = new CollaborationGoalManager({ store: f.store, sessionHost: f.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+  try {
+    const { goal } = manager.createGoal({ operationId: "worker-group-goal", leadSessionId: leadId,
+      expectedSessionGeneration: lead.binding.generation, title: "Review", objective: "Check the selected route." });
+    const rpc = createClient(contract.CollaborationService, createRouterTransport(router =>
+      router.service(contract.CollaborationService, createCollaborationConnectService(manager, () => f.connection))));
+    const start = vi.spyOn(f.first, "createSession");
+    const otherStart = vi.spyOn(f.second, "createSession");
+    const ready = await rpc.createCollaborationWorker({ operationId: "idle-group-worker", goalId: goal.id,
+      callerLeadSessionId: leadId, expectedGoalRevision: { value: goal.revision }, label: "Idle", role: "review",
+      targetId: lead.targetId, permissionMode: contract.PermissionMode.ASK, taskModelGroupId: groupId });
+    const profile = { backendId: f.first.id, providerId: "vision", modelId: "multimodal", effort: "high" };
+    expect(ready.worker?.route).toMatchObject({ ...profile, taskModelGroupId: groupId });
+    expect(ready.tree?.workers[0]?.route).toEqual(ready.worker?.route);
+    expect(f.groups.taskModels.binding(ready.worker!.sessionId!)).toMatchObject({ groupId, rotationCommitted: false });
+    expect(f.store.listQueueItems({ sessionId: ready.worker!.sessionId! })).toHaveLength(0);
+
+    const bridge = new CollaborationToolBridgeProvider({ store: f.store, manager });
+    const invoke = (args: Record<string, unknown>, seed: string) => bridge.callTool("call_tool", { name: "create_worker", args }, undefined, {
+      sessionId: lead.id, targetId: lead.targetId, generation: lead.binding.generation, effectIdentity: seed.repeat(64)
+    });
+    const request = { label: "Reviewer", role: "review", assignment: "Read the assigned change.", model_group: groupId };
+    const enqueue = f.host.enqueueServiceInput.bind(f.host);
+    const firstAssignment = vi.spyOn(f.host, "enqueueServiceInput").mockImplementationOnce(input => {
+      expect(input.prompt.text).toBe(request.assignment);
+      expect(f.store.findCollaborationWorkerBySession(input.sessionId)).toMatchObject(profile);
+      expect(f.groups.taskModels.binding(input.sessionId)).toMatchObject({
+        groupId, source: { sourceKey: localVision.sourceKey, providerId: "vision" }, rotationCommitted: false
+      });
+      return enqueue(input);
+    });
+    const result = await invoke(request, "a");
+    expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false);
+    expect(result.structuredContent?.["data"]).toMatchObject({ worker: { route: { model_group: groupId, model_id: "multimodal" } } });
+    const worker = f.store.listCollaborationWorkers({ goalId: goal.id }).find(row => row.label === request.label)!;
+    expect(f.groups.taskModels.binding(worker.sessionId!)?.rotationCommitted).toBe(true);
+    expect(start.mock.calls.map(([options]) => [options.providerId, options.modelId, options.effort]))
+      .toEqual([["vision", "multimodal", "high"], ["vision", "multimodal", "high"]]);
+    expect(otherStart).not.toHaveBeenCalled();
+    expect((await invoke(request, "a")).isError).toBe(false);
+    expect((await invoke({ ...request, model_group: "different" }, "a")).isError).toBe(true);
+    expect(firstAssignment).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(2);
+    await until(() => f.store.listQueueItems({ sessionId: worker.sessionId! })[0]?.state === "completed");
+    expect(f.store.listQueueItems({ sessionId: worker.sessionId! })).toHaveLength(1);
+
+    const plain = await invoke({ label: "Plain", role: "review" }, "b");
+    expect(plain.isError, JSON.stringify(plain.structuredContent)).toBe(false);
+    const inherited = f.store.listCollaborationWorkers({ goalId: goal.id }).find(row => row.label === "Plain")!;
+    expect(inherited).toMatchObject({ providerId: lead.providerId, modelId: lead.modelId, effort: lead.effort });
+    expect(f.groups.taskModels.binding(inherited.sessionId!)).toBeUndefined();
+  } finally { await manager.close(); }
+});
+
+it("rejects unavailable Worker groups and rolls back a selection withdrawn during native creation", async () => {
+  const f = await fixture(true);
+  const leadId = (await f.create("worker-route-fence-lead")).value.sessionId;
+  const { text, image, config } = taskModelGroup(f, contract.TaskModelGroupStrategy.ORDERED);
+  const group = (groupId: string, source: typeof text) => message(contract.TaskModelGroupSchema, {
+    groupId, name: groupId, strategy: contract.TaskModelGroupStrategy.ORDERED, candidates: [{ source }]
+  });
+  const saved = f.groups.taskModels.save(config.revision, [group("outside", image), group("inside", text)]);
+  const manager = new CollaborationGoalManager({ store: f.store, sessionHost: f.host, readSettings: () => DEFAULT_COLLABORATION_SETTINGS });
+  try {
+    const { goal } = manager.createGoal({ operationId: "worker-route-fence-goal", leadSessionId: leadId,
+      expectedSessionGeneration: f.store.getSession(leadId).descriptor.binding.generation, title: "Routes", objective: "Check admission." });
+    const createWorker = (id: string) => manager.createWorker({ operationId: `create-${id}`, goalId: goal.id, callerLeadSessionId: leadId,
+      expectedGoalRevision: f.store.getCollaborationGoal(goal.id).revision, taskModelGroupId: id, label: id, role: "review",
+      assignment: "Review the changes.", route: { targetId: "target", permissionMode: "ask", planMode: false, fastMode: false } });
+    const nativeCreate = f.first.createSession.bind(f.first);
+    const start = vi.spyOn(f.first, "createSession"), otherStart = vi.spyOn(f.second, "createSession");
+    const enqueue = vi.spyOn(f.host, "enqueueServiceInput");
+    await expect(createWorker("missing")).rejects.toThrow();
+    await expect(createWorker("outside")).rejects.toThrow();
+    expect(start).not.toHaveBeenCalled();
+    expect(otherStart).not.toHaveBeenCalled();
+
+    const close = vi.spyOn(f.first, "closeSession");
+    start.mockImplementationOnce(async (...args) => {
+      const binding = await nativeCreate(...args);
+      f.groups.taskModels.save(saved.revision, []);
+      return binding;
+    });
+    await expect(createWorker("inside")).rejects.toThrow();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(f.store.listSessions({ includeArchived: true }).map(row => row.descriptor.id)).toEqual([leadId]);
+    expect(f.store.listCollaborationWorkers({ goalId: goal.id }).every(row => row.runtimeReleased && !row.sessionId)).toBe(true);
+  } finally { await manager.close(); }
+});
 
 it("rotates across exact accounts and Backends after first input, and binds the picked model to the task", async () => {
   const f = await fixture(true);

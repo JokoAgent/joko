@@ -11,6 +11,7 @@ import { mobileWorkerFormValid, mobileCollaborationCapacity, mobileWorkerStatus,
 import { mobileWorkerRoles, type MobileWorkerForm } from "./mobile-collaboration";
 import { mobileCollaborationCopy } from "./mobile-collaboration-messages";
 import { mobilePermissionModeLabel } from "./mobile-runtime-controls";
+import { mobileMessage } from "./mobile-messages";
 
 export function MobileCollaborationNativeSheet(props: MobileCollaborationNativeSheetProps) {
   return <Host colorScheme={props.dark === undefined ? undefined : props.dark ? "dark" : "light"} seedColor={props.colors.accent}
@@ -92,13 +93,22 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
     </Picker></Section>
     {target?.placement?.supportsWorkingDirectory && <Section title={copy.workingDirectory}><NativeField key={target.placement.deviceId + form.targetId}
       label={copy.workingDirectory} value={form.workingDirectory ?? ""} disabled={block} maxLength={4096} onChange={workingDirectory => patch({ workingDirectory })} /></Section>}
-    <Section title={copy.model}><Picker label={copy.model} selection={model?.key ?? (form.model ? "retained" : "default")} onSelectionChange={value => {
+    <Section title={copy.model}>
+    {!form.placement && (!!form.taskModelGroupId || !!props.modelGroups?.groups.length) &&
+      <Picker label={mobileMessage(locale, "models.group")} selection={form.taskModelGroupId ?? ""} onSelectionChange={value =>
+        patch({ taskModelGroupId: value || undefined, model: undefined })} modifiers={[pickerStyle("menu"), disabled(block)]}>
+        <Text modifiers={[tag("")]}>{mobileMessage(locale, "models.exact")}</Text>
+        {form.taskModelGroupId && !props.modelGroups?.groups.some(group => group.id === form.taskModelGroupId) &&
+          <Text modifiers={[tag(form.taskModelGroupId)]}>{form.taskModelGroupId}</Text>}
+        {props.modelGroups?.groups.map(group => <Text key={group.id} modifiers={[tag(group.id)]}>{group.name}</Text>)}
+      </Picker>}
+    {!form.taskModelGroupId && <Picker label={copy.model} selection={model?.key ?? (form.model ? "retained" : "default")} onSelectionChange={value => {
       const route = target?.models.find(item => item.key === value); patch({ model: route ? { providerId: route.providerId, modelId: route.modelId, fastMode: false } : undefined });
     }} modifiers={[pickerStyle("menu"), disabled(block)]}>
       {!target?.placement && <Text modifiers={[tag("default")]}>{copy.defaultModel}</Text>}
       {form.model && !model && <Text modifiers={[tag("retained")]}>{form.model.providerId} · {form.model.modelId}</Text>}
       {target?.models.map(value => <Text key={value.key} modifiers={[tag(value.key)]}>{value.providerName} · {value.displayName}</Text>)}
-    </Picker>
+    </Picker>}
     {model && target?.canSetEffort && model.efforts.length > 0 && <Picker label={copy.effort} selection={form.model?.effortId ?? "default"} onSelectionChange={value => patch({ model: { ...form.model!, effortId: value === "default" ? undefined : value } })}
       modifiers={[pickerStyle("menu"), disabled(block)]}>
       <Text modifiers={[tag("default")]}>{copy.defaultModel}</Text>{model.efforts.map(value => <Text key={value.id} modifiers={[tag(value.id)]}>{value.label || value.id}</Text>)}

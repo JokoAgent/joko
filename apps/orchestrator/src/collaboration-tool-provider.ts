@@ -65,6 +65,8 @@ interface CollaborationNestedTool {
 
 const WORKER_ROUTE_PROPERTIES = Object.freeze({
   target_id: ID_SCHEMA,
+  model_group: { type: "string", minLength: 1, maxLength: 96,
+    description: "Task model group ID. Selects an eligible local model on the target Backend. Omit provider_id and model_id when using a group." },
   provider_id: ID_SCHEMA,
   model_id: ID_SCHEMA,
   effort: { type: "string", minLength: 1, maxLength: 64 },
@@ -648,7 +650,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       const worker = this.#ownedWorker(lead, requiredId(input, "worker_id"));
       const tree = this.#manager.getTree(lead.goalId);
       return {
-        worker: publicWorker(worker),
+        worker: publicWorker(this.#manager.projectWorker(worker)),
         queue: tree.queue.filter((entry) => entry.dispatch.workerId === worker.id)
           .map((entry) => publicDispatch(entry.dispatch, tree, entry.queueItem))
       };
@@ -844,11 +846,9 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       ? BigInt(original["expectedGoalRevision"]) : undefined;
     const providerId = optionalId(input["provider_id"], "provider_id");
     const modelId = optionalId(input["model_id"], "model_id");
-    if ((providerId === undefined) !== (modelId === undefined)) {
-      throw new CollaborationToolError("INVALID_ARGS", "provider_id and model_id must be supplied together.");
-    }
+    const taskModelGroupId = optionalText(input["model_group"], "model_group", 96);
     const caller = this.#store.getSession(lead.session.id).descriptor;
-    const inheritedProvider = providerId === undefined && caller.providerId !== undefined && caller.modelId !== undefined
+    const inheritedProvider = taskModelGroupId === undefined && providerId === undefined && caller.providerId !== undefined && caller.modelId !== undefined
       ? { providerId: caller.providerId, modelId: caller.modelId }
       : providerId === undefined ? {} : { providerId, modelId: modelId! };
     const permission = optionalEnum(
@@ -857,7 +857,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       ["ask", "acceptEdits", "auto", "bypassPermissions"] as const
     ) ?? caller.permissionMode;
     const parentWorkerId = optionalId(input["parent_worker_id"], "parent_worker_id");
-    const effort = optionalText(input["effort"], "effort", 64) ?? caller.effort;
+    const effort = optionalText(input["effort"], "effort", 64) ?? (taskModelGroupId === undefined ? caller.effort : undefined);
     const workingDirectory = optionalText(input["working_directory"], "working_directory", 32768);
     const worktree = input["worktree"] === undefined ? undefined : requiredRecord(input, "worktree");
     const sourceRef = worktree ? optionalText(worktree["source_ref"], "worktree.source_ref", 1024) : undefined;
@@ -873,6 +873,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
       label: requiredText(input, "label", 64),
       role: requiredText(input, "role", 128),
       assignment: optionalText(input["assignment"], "assignment", 32_000, true) ?? "",
+      ...(taskModelGroupId === undefined ? {} : { taskModelGroupId }),
       ...(images && { images }),
       ...(workingDirectory === undefined && worktree === undefined ? {} : { workspace: {
         ...(workingDirectory === undefined ? {} : { workingDirectory }), createWorktree: worktree !== undefined,
@@ -882,7 +883,7 @@ export class CollaborationToolBridgeProvider implements BridgeToolProvider {
         targetId: optionalId(input["target_id"], "target_id") ?? caller.targetId,
         ...inheritedProvider,
         ...(effort === undefined ? {} : { effort }),
-        fastMode: optionalFastMode(input["fast_mode"]) ?? caller.fastMode,
+        fastMode: optionalFastMode(input["fast_mode"]) ?? (taskModelGroupId === undefined ? caller.fastMode : false),
         permissionMode: permission as PermissionMode,
         planMode: optionalBoolean(input["plan_mode"], "plan_mode") ?? caller.planMode
       }
@@ -1172,6 +1173,7 @@ function publicWorker(worker: CollaborationWorkerProjection): Readonly<Record<st
     route: {
       backend_id: worker.backendId,
       target_id: worker.targetId,
+      ...(worker.taskModelGroupId === undefined ? {} : { model_group: worker.taskModelGroupId }),
       provider_id: worker.providerId ?? null,
       model_id: worker.modelId ?? null,
       effort: worker.effort ?? null,
@@ -1308,7 +1310,7 @@ function imageReferences(value: unknown): readonly string[] | undefined {
 
 function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>, nativeAttachments: boolean): void {
   assertKeys(input, [
-    "label", "role", "assignment", "parent_worker_id", "target_id", "provider_id", "model_id",
+    "label", "role", "assignment", "parent_worker_id", "target_id", "provider_id", "model_id", "model_group",
     "effort", "fast_mode", "permission_mode", "plan_mode", "working_directory", "worktree", ...(nativeAttachments ? ["images"] : [])
   ]);
   requiredText(input, "label", 64);
@@ -1319,6 +1321,10 @@ function validateWorkerSpecInput(input: Readonly<Record<string, unknown>>, nativ
   optionalId(input["target_id"], "target_id");
   const providerId = optionalId(input["provider_id"], "provider_id");
   const modelId = optionalId(input["model_id"], "model_id");
+  const groupId = optionalText(input["model_group"], "model_group", 96);
+  if (groupId !== undefined && (providerId !== undefined || modelId !== undefined)) {
+    throw new CollaborationToolError("INVALID_ARGS", "Choose either model_group or a concrete provider_id and model_id.");
+  }
   if ((providerId === undefined) !== (modelId === undefined)) {
     throw new CollaborationToolError("INVALID_ARGS", "provider_id and model_id must be supplied together.");
   }

@@ -63,6 +63,19 @@ describe("mobile collaboration contract and local recovery", () => {
     const duplicate = tree(); duplicate.workers.push({ ...duplicate.workers[0]!, workerId: "duplicate" });
     expect(() => projectMobileCollaborationTree(duplicate, "goal", "task")).toThrow("worker");
   });
+  it("submits a saved Worker group and requires the same binding on the returned route", async () => {
+    const result = tree(), worker = result.workers[0]!;
+    worker.route = { ...worker.route!, taskModelGroupId: "review", providerId: "selected", modelId: "vision" };
+    const createWorker = vi.fn(async () => ({ tree: result, worker }));
+    const rpc = createMobileCollaborationRpc({ createCollaborationWorker: createWorker } as unknown as Client<typeof CollaborationService>,
+      "task", 7n, signal => signal.throwIfAborted());
+    const draft = { ...form, taskModelGroupId: "review" }, signal = new AbortController().signal;
+    await rpc.createWorker(result.goal!, draft, "developer", "group-worker", signal);
+    expect(createWorker).toHaveBeenCalledWith(expect.objectContaining({ taskModelGroupId: "review" }), { signal });
+    expect(() => normalizeMobileWorkerForm({ ...draft, model: { providerId: "p", modelId: "m", fastMode: false } })).toThrow();
+    worker.route.taskModelGroupId = "other";
+    await expect(rpc.createWorker(result.goal!, draft, "developer", "changed", signal)).rejects.toThrow("requested role and route");
+  });
   it.each(["fast", "ULTRAFAST", 0, null, undefined])("rejects an unknown worker model speed %s", speed => {
     expect(() => normalizeMobileWorkerForm({ ...form, model: { providerId: "provider", modelId: "model",
       fastMode: speed as unknown as NonNullable<MobileWorkerForm["model"]>["fastMode"] } })).toThrow("selected worker model");

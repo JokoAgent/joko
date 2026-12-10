@@ -18,6 +18,29 @@ import { createOrchestratorGateway } from "./gateway.js";
 describe("Collaboration gateway", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("accepts the model selected by the requested Worker group and verifies its receipt", async () => {
+    let group = "review";
+    const requests: Array<{ method: string; input: any }> = [];
+    const gateway = connectedGateway(collaborationTransport(method => {
+      if (method !== "createCollaborationWorker") return collaborationResponse(method);
+      const selected = worker({ route: { ...worker().route, taskModelGroupId: group } });
+      return { tree: activeTree({ workers: [selected] }), worker: selected };
+    }, requests));
+    await gateway.connect();
+    try {
+      const { goal } = await gateway.getCollaborationGoal("goal-one", "lead-session");
+      const draft = { label: "Worker one", role: "Verifier", assignment: "Validate the lifecycle",
+        targetId: "target-one", taskModelGroupId: "review", fastMode: true, permissionMode: "ask" as const, planMode: false };
+      await expect(gateway.createCollaborationWorker(goal, draft)).resolves.toMatchObject({
+        workers: [{ route: { taskModelGroupId: group, providerId: "provider-one", modelId: "model-one" } }] });
+      const request = requests.find(item => item.method === "createCollaborationWorker")!.input;
+      expect(request.taskModelGroupId).toBe("review");
+      expect(request.modelId).toBeUndefined();
+      group = "foreign";
+      await expect(gateway.createCollaborationWorker(goal, draft)).rejects.toThrow("outside the requested Goal");
+    } finally { gateway.disconnect(); }
+  });
+
   it("reads a ready worker's empty initial assignment without treating it as a missing Goal", async () => {
     const value = activeTree({ workers: [worker({ assignment: "", status: CollaborationWorkerStatus.IDLE, idleSince: timestamp(3n) })], queue: [] });
     const gateway = connectedGateway(collaborationTransport(method => method === "getCollaborationGoal" ? { tree: value } : collaborationResponse(method)));

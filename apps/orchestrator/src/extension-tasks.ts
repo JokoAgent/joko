@@ -769,9 +769,11 @@ export function isExtensionTaskControlled(store: OperationalStore, sessionId: st
 export function assertExtensionWorkerPlan(store: OperationalStore, leadSessionId: string, input: {
   readonly label: string; readonly assignment: string; readonly parentWorkerId?: string;
   readonly existingWorkerId?: string; readonly goalId?: string;
+  readonly taskModelGroupId?: string;
   readonly route: { readonly targetId: string; readonly providerId?: string; readonly modelId?: string; readonly effort?: string; readonly fastMode: boolean | "ultrafast"; readonly permissionMode: string; readonly planMode: boolean };
 }): boolean {
   if (!isExtensionTaskControlled(store, leadSessionId)) return false;
+  if (input.taskModelGroupId !== undefined) failure("PERMISSION_DENIED", "The plugin Worker requires its approved concrete model route.");
   const receipt = store.findSetting<TaskReceipt>("service", TASKS, leadSessionId)?.value;
   const config = receipt ? store.findSetting<ExtensionTaskPreferences>("service", PREFS, receipt.extensionId)?.value : undefined;
   const registered = store.findSetting<{ readonly plan: TeamPlan; readonly settledLabels?: readonly string[] }>("service", PLANS, leadSessionId)?.value, plan = registered?.plan;

@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
-import { modelPricesWithOverride, modelTokenPricesAt, type ProviderModel } from "@joko/core";
+import { modelPricesWithOverride, modelTokenPricesAt, type ProviderModel, type SessionDescriptor } from "@joko/core";
 import { RevisionConflictError, StoreError, type OperationalStore } from "@joko/store";
 import { providerGroupDefaultMember, type ProviderGroupDirectory, type ProviderGroupDirectorySource, type ProviderGroupMemberStatus } from "./provider-group-directory.js";
 import { selectProviderGroupMember } from "./provider-group-scheduler.js";
@@ -84,6 +84,22 @@ interface TaskModelGroupBinding {
   readonly selectedSlot?: TaskModelGroupSource;
   readonly rotationCommitted: boolean;
   readonly weightDelta?: Readonly<Record<string, number>>;
+}
+
+function readTaskModelGroupBinding(store: OperationalStore, sessionId: string, throughRevision?: bigint): TaskModelGroupBinding | undefined {
+  const saved = store.findSetting<TaskModelGroupBinding>("session", sessionId, BINDING_KEY);
+  return saved !== undefined && (throughRevision === undefined || saved.revision <= throughRevision) ? saved.value : undefined;
+}
+
+export function boundTaskModelGroupId(
+  store: OperationalStore,
+  sessionId: string,
+  profile: Pick<SessionDescriptor, "backendId" | "providerId" | "modelId"> | undefined
+): string | undefined {
+  const binding = readTaskModelGroupBinding(store, sessionId);
+  if (binding && profile && profile.backendId === binding.source.backendId
+    && profile.providerId === binding.source.providerId && profile.modelId === binding.source.modelId) return binding.groupId;
+  return undefined;
 }
 
 interface ResolveOptions {
@@ -233,15 +249,11 @@ export class TaskModelGroups {
   }
 
   binding(sessionId: string, throughRevision?: bigint): TaskModelGroupBinding | undefined {
-    const saved = this.options.store.findSetting<TaskModelGroupBinding>("session", sessionId, BINDING_KEY);
-    return saved !== undefined && (throughRevision === undefined || saved.revision <= throughRevision)
-      ? saved.value : undefined;
+    return readTaskModelGroupBinding(this.options.store, sessionId, throughRevision);
   }
 
   ownsRoute(sessionId: string, profile: Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId"> | undefined): boolean {
-    const source = this.binding(sessionId)?.source;
-    return source !== undefined && profile !== undefined && profile.backendId === source.backendId
-      && profile.providerId === source.providerId && profile.modelId === source.modelId;
+    return boundTaskModelGroupId(this.options.store, sessionId, profile) !== undefined;
   }
 
   async boundQuota(sessionId: string, signal: AbortSignal): Promise<ProviderGroupQuota | undefined> {

@@ -38,6 +38,7 @@ import { Button, CheckboxControl, IconButton, Modal, Pill, Spinner, StatusDot, c
 import { CollaborationExecutionTargets, PairedWorkerRow, type WorkerDestination } from "./CollaborationExecutionTargets.js";
 import type { Translator } from "./types.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
+import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import "./collaboration-goal-panel.css";
 
 const POLL_INTERVAL_MS = 2_500;
@@ -56,6 +57,7 @@ interface WorkerDraft {
   readonly parentWorkerId: string;
   readonly targetId: string;
   readonly modelKey: string;
+  readonly taskModelGroupId?: string;
   readonly effort: string;
   readonly fastMode: boolean | "ultrafast";
   readonly workingDirectory: string;
@@ -322,6 +324,7 @@ export function CollaborationGoalPanel({
   const draftModels = models.filter((candidate) => candidate.available && candidate.backendId === draftTarget?.backendId);
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
   const localProject = draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
+  const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true;
   const draftWorkspace = controller.state.snapshot.workspaces.find(workspace => workspace.id === draftTarget?.workspaceId);
   const inheritedDirectory = draftTarget?.id === session.targetId
     ? session.localWorkspace?.path ?? session.worktree?.workingPath ?? draftWorkspace?.serverPath
@@ -358,13 +361,14 @@ export function CollaborationGoalPanel({
       });
       return;
     }
-    if (draftTarget === undefined || !speedSupported) return;
+    if (draftTarget === undefined || !speedSupported || (workerDraft.taskModelGroupId && !canSelectGroup)) return;
     const draft: CollaborationWorkerDraftView = {
       ...(workerDraft.parentWorkerId === "" ? {} : { parentWorkerId: workerDraft.parentWorkerId }),
       label,
       role,
       assignment,
       targetId: draftTarget.id,
+      ...(workerDraft.taskModelGroupId ? { taskModelGroupId: workerDraft.taskModelGroupId } : {}),
       ...(draftModel === undefined ? {} : { providerId: draftModel.providerId, modelId: draftModel.modelId }),
       ...(workerDraft.effort === "" ? {} : { effort: workerDraft.effort }),
       fastMode: workerDraft.fastMode,
@@ -492,7 +496,7 @@ export function CollaborationGoalPanel({
                 const targetId = event.currentTarget.value;
                 const nextTarget = workerTargets.find((candidate) => candidate.id === targetId);
                 const nextModel = models.find((candidate) => candidate.available && candidate.backendId === nextTarget?.backendId);
-                setWorkerDraft((current) => ({ ...current, targetId, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "" }));
+                setWorkerDraft((current) => ({ ...current, targetId, taskModelGroupId: undefined, modelKey: nextModel === undefined ? "" : modelKey(nextModel), effort: "", fastMode: false, workingDirectory: "", createWorktree: false, sourceRef: "" }));
               }}>{workerTargets.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select></label>
               {localProject && <>
                 <label className="is-wide">{t("collaboration.workerDirectory")}<input value={workerDraft.workingDirectory} maxLength={32768} placeholder={inheritedDirectory ?? t("collaboration.workerInheritDirectory")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, workingDirectory: value })); }} /></label>
@@ -501,7 +505,9 @@ export function CollaborationGoalPanel({
                 {workerDraft.createWorktree && <label>{t("collaboration.workerSourceRef")}<input value={workerDraft.sourceRef} maxLength={1024} placeholder="HEAD" onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, sourceRef: value })); }} /></label>}
                 {workerDraft.createWorktree && draftWorkspace?.dirty && <p className="is-wide" role="status">{t("collaboration.workerDirtySource")}</p>}
               </>}
-              <label>{t("controls.model")}<select value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
+              {canSelectGroup && <SavedModelGroupSelect controller={controller} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
+                onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
+              <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>{draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
               <label>{t("controls.effort")}<select value={workerDraft.effort} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, effort: value })); }}><option value="">{t("common.none")}</option>{draftModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
               <label>{t("controls.permission")}<select value={workerDraft.permissionMode} onChange={(event) => { const value = event.currentTarget.value as PermissionMode; setWorkerDraft((current) => ({ ...current, permissionMode: value })); }}><option value="ask">{t("permission.ask")}</option>{controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId)?.capabilities.get("permission.modes")?.options.includes("acceptEdits") && <option value="acceptEdits">{t("permission.edits")}</option>}<option value="auto">{t("permission.auto")}</option><option value="bypassPermissions">{t("permission.full")}</option></select></label>
               <ModelSpeedControl value={workerDraft.fastMode} supportsFast={draftModel?.supportsFast === true} supportsUltrafast={draftModel?.supportsUltrafast === true} disabled={pendingAction !== undefined} className="collaboration-panel__choice" t={t} onChange={fastMode => setWorkerDraft(current => ({ ...current, fastMode }))} />

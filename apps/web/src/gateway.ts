@@ -10888,6 +10888,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       callerLeadSessionId: goal.leadSessionId,
       expectedGoalRevision: { value: goal.revision },
       ...(draft.parentWorkerId === undefined ? {} : { parentWorkerId: draft.parentWorkerId }),
+      ...(draft.taskModelGroupId === undefined ? {} : { taskModelGroupId: draft.taskModelGroupId }),
       label: draft.label,
       role: draft.role,
       assignment: draft.assignment,
@@ -10905,11 +10906,15 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const worker = mapCollaborationWorker(response.worker);
     if (worker.goalId !== goal.id || worker.parentWorkerId !== draft.parentWorkerId
       || worker.label !== draft.label || worker.role !== draft.role || worker.assignment !== draft.assignment
-      || worker.route.targetId !== draft.targetId || worker.route.providerId !== draft.providerId
-      || worker.route.modelId !== draft.modelId || worker.route.effort !== draft.effort
+      || worker.route.targetId !== draft.targetId || worker.route.taskModelGroupId !== draft.taskModelGroupId
+      || (draft.taskModelGroupId === undefined && (worker.route.providerId !== draft.providerId
+        || worker.route.modelId !== draft.modelId || worker.route.effort !== draft.effort))
       || worker.route.fastMode !== draft.fastMode || worker.route.permissionMode !== draft.permissionMode
       || worker.route.planMode !== draft.planMode
-      || !tree.workers.some((candidate) => candidate.id === worker.id && candidate.revision === worker.revision)) {
+      || !tree.workers.some((candidate) => candidate.id === worker.id && candidate.revision === worker.revision
+        && candidate.route.targetId === worker.route.targetId && candidate.route.backendId === worker.route.backendId
+        && candidate.route.taskModelGroupId === worker.route.taskModelGroupId && candidate.route.providerId === worker.route.providerId
+        && candidate.route.modelId === worker.route.modelId)) {
       throw new GatewayError("Orchestrator returned a collaboration worker outside the requested Goal.");
     }
     return tree;
@@ -21885,6 +21890,7 @@ function mapSettings(settings: SettingsSnapshot | undefined): SettingsView {
   return {
     revision: settings?.revision?.value ?? 0n,
     taskModelGroupsAvailable: settings.taskModelGroupsAvailable,
+    workerModelGroupsAvailable: settings.workerModelGroupsAvailable,
     schedulePullRequestFollowAvailable: settings.schedulePullRequestFollowAvailable,
     setupOverrides: settings.setupOverrides,
     providerOrder: settings.providerOrder?.order && settings.providerOrder.revision && {
@@ -24408,6 +24414,7 @@ function mapCollaborationWorker(value: ProtoCollaborationWorker | undefined): Co
     || (route.providerId !== undefined && !validCollaborationRouteIdentity(route.providerId))
     || (route.modelId !== undefined && !validCollaborationRouteIdentity(route.modelId))
     || (route.effort !== undefined && !validCollaborationRouteIdentity(route.effort))
+    || (route.taskModelGroupId !== undefined && (!validCollaborationRouteIdentity(route.taskModelGroupId) || !route.modelId))
     || ((route.providerId === undefined) !== (route.modelId === undefined))
     || ((value.sessionId === undefined) !== (value.sessionGeneration === undefined))
     || ((value.sessionId === undefined) !== (value.backendInstanceGeneration === undefined))
@@ -24443,6 +24450,7 @@ function mapCollaborationWorker(value: ProtoCollaborationWorker | undefined): Co
     route: {
       backendId: route.backendId,
       targetId: route.targetId,
+      ...(route.taskModelGroupId === undefined ? {} : { taskModelGroupId: route.taskModelGroupId }),
       ...(route.providerId === undefined ? {} : { providerId: route.providerId }),
       ...(route.modelId === undefined ? {} : { modelId: route.modelId }),
       ...(route.effort === undefined ? {} : { effort: route.effort }),

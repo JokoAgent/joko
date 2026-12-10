@@ -15927,6 +15927,7 @@ function settingsSnapshot(dependencies: ConnectServiceDependencies): contract.Se
       : "No available Backend advertises memory.curated.";
   return create(contract.SettingsSnapshotSchema, {
     taskModelGroupsAvailable: dependencies.taskModelGroupsAvailable === true,
+    workerModelGroupsAvailable: dependencies.taskModelGroupsAvailable === true,
     setupOverrides,
     providerOrder: (() => {
       const { entries, revision } = readProviderDisplayOrder(dependencies.store);
