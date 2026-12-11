@@ -1049,6 +1049,15 @@ describe("SessionHost", () => {
     expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.pending).toBeUndefined();
     await select(second.id);
     await eventually(() => f.store.getRun(originalRun.runId).descriptor.state === "completed");
+    const question = f.store.openInteraction({
+      sessionId, generation: original.binding.generation, runId: originalRun.runId, traceId: "runtime-question",
+      payload: { kind: "question", id: "runtime-question", title: "Check scope", prompt: "Which files should be checked?", fields: [
+        { id: "scope", kind: "single", label: "Scope", required: true, allowOther: false, choices: [{ id: "docs", label: "Documentation only" }] }
+      ] }
+    });
+    f.store.resolveInteraction(question.id, question.generation, {
+      kind: "question", answers: { scope: { kind: "single", selection: { kind: "choice", choiceId: "docs" } } }
+    }, "runtime-question-answer");
     expect(firstClose).not.toHaveBeenCalled(); expect(secondCreate).not.toHaveBeenCalled();
     const switched = send("while-away");
     await eventually(() => f.store.getRun(switched.runId).descriptor.state === "completed");
@@ -1058,18 +1067,27 @@ describe("SessionHost", () => {
     expect(firstClose).toHaveBeenCalledTimes(1); expect(secondCreate).toHaveBeenCalledTimes(1);
     expect(secondSend.mock.calls[0]![0].text).toContain("This conversation was previously driven");
     expect(secondSend.mock.calls[0]![0].text).toContain("before-switch");
+    expect(secondSend.mock.calls[0]![0].text).toContain("[Answered question]\nWhich files should be checked?\nScope\nDocumentation only");
     expect(secondSend.mock.calls[0]![0].text).toMatch(/while-away$/u);
     expect(f.store.getQueueItem(switched.queueItemId).body.text).toBe("while-away");
     expect(f.store.getAttempt(f.store.getQueueItem(switched.queueItemId).attemptId!).descriptor.generation)
       .toBe(f.store.getSession(sessionId).descriptor.binding.generation);
     const cloned = await f.host.deriveSession({ operationId: "clone-handed-off", connection, sourceSessionId: sessionId, kind: "clone", title: "Derived work" });
     expect(f.store.getSession(cloned.value.sessionId).descriptor).toMatchObject({ backendId: second.id, targetId: original.targetId });
+    const plan = f.store.openInteraction({
+      sessionId, generation: f.store.getSession(sessionId).descriptor.binding.generation, runId: switched.runId, traceId: "runtime-plan",
+      payload: { kind: "plan_review", id: "runtime-plan", title: "Review plan", markdown: "Review the docs and the relevant fixtures.", choices: ["refine"] }
+    });
+    f.store.resolveInteraction(plan.id, plan.generation, {
+      kind: "plan_review", decision: "refine", feedback: "Include reference links."
+    }, "runtime-plan-feedback");
     await select(first.id);
     const returned = send("after-return");
     await eventually(() => f.store.getRun(returned.runId).descriptor.state === "completed");
     expect(firstCreate).toHaveBeenCalledTimes(1); expect(firstResume.mock.calls[0]![0].opaqueRef).toBe(original.binding.opaqueRef);
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("worked on this conversation before");
     expect(firstSend.mock.calls.at(-1)![0].text).toContain("while-away");
+    expect(firstSend.mock.calls.at(-1)![0].text).toContain("[Historical plan review]\nRequested a revised plan\nReview the docs and the relevant fixtures.\nInclude reference links.");
     expect(f.store.getSession(sessionId).descriptor.binding.opaqueRef).toBe(original.binding.opaqueRef);
     expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff")
       .map(event => event.payload)).toEqual([

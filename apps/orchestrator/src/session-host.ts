@@ -7903,9 +7903,10 @@ export class SessionHost {
         const parked = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
           ?? (origin.backendId === profile.backendId ? origin : undefined);
         const events = listAllVisibleSessionEvents(this.#store, sessionId);
-        const all = sessionHandoffMessages(events);
+        const findInteraction = (id: string) => this.#store.findInteraction(id);
+        const all = sessionHandoffMessages(events, { findInteraction });
         const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
-          ? sessionHandoffMessages(events, BigInt(parked.cursor)) : all,
+          ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true });

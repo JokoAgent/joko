@@ -12,6 +12,21 @@ import { StoreError } from "./errors.js";
 type JsonRecord = Readonly<Record<string, unknown>>;
 type QuestionPayload = Extract<InteractionPayload, { readonly kind: "question" }>;
 
+export function questionAnswerValues(field: InteractionQuestionField, answer: InteractionQuestionAnswer | undefined): readonly string[] {
+  if (field.kind === "text" && answer?.kind === "text") return [answer.value];
+  if (field.kind === "boolean" && answer?.kind === "boolean") return [String(answer.value)];
+  if (field.kind === "single" && answer?.kind === "single") {
+    const selection = answer.selection;
+    return selection.kind === "other" ? [selection.text]
+      : field.choices.filter(choice => choice.id === selection.choiceId).map(choice => choice.label);
+  }
+  if (field.kind === "multiple" && answer?.kind === "multiple") return [
+    ...field.choices.filter(choice => answer.choiceIds.includes(choice.id)).map(choice => choice.label),
+    ...(answer.otherText === undefined ? [] : [answer.otherText])
+  ];
+  return [];
+}
+
 /**
  * Parse the one current-v1 durable Interaction request shape. This is a Store
  * boundary, so structurally old or widened JSON is rejected instead of being

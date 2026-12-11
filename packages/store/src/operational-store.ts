@@ -106,7 +106,8 @@ import {
 import {
   parseCurrentInteractionDecision,
   parseCurrentInteractionEventPayload,
-  parseCurrentInteractionPayload
+  parseCurrentInteractionPayload,
+  questionAnswerValues
 } from "./interaction-shape.js";
 import { parseCurrentResourceUsageEventPayload } from "./resource-usage-shape.js";
 import { parseCurrentTaskTagEventPayload } from "./task-tag-shape.js";
@@ -22549,21 +22550,8 @@ function visibleMessageText(
         field.label,
         ...(field.description === undefined ? [] : [field.description])
       ]),
-      ...payload.interaction.fields.flatMap((field): readonly string[] => {
-        const answer = questionDecision?.kind === "question" ? questionDecision.answers[field.id] : undefined;
-        if (field.kind === "text" && answer?.kind === "text") return [answer.value];
-        if (field.kind === "boolean" && answer?.kind === "boolean") return [String(answer.value)];
-        if (field.kind === "single" && answer?.kind === "single") {
-          const selection = answer.selection;
-          return selection.kind === "other" ? [selection.text]
-            : field.choices.filter(choice => choice.id === selection.choiceId).map(choice => choice.label);
-        }
-        if (field.kind === "multiple" && answer?.kind === "multiple") return [
-          ...field.choices.filter(choice => answer.choiceIds.includes(choice.id)).map(choice => choice.label),
-          ...(answer.otherText === undefined ? [] : [answer.otherText])
-        ];
-        return [];
-      })
+      ...payload.interaction.fields.flatMap(field =>
+        questionAnswerValues(field, questionDecision?.kind === "question" ? questionDecision.answers[field.id] : undefined))
     ];
   } else if (payload.type === "interaction_opened" && payload.interaction.kind === "plan_review") {
     parts = [payload.interaction.markdown];

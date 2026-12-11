@@ -83,6 +83,7 @@ export {
   REMOTE_HOST_FAILURE_CODES
 } from "./types.js";
 export type * from "./types.js";
+export { questionAnswerValues } from "./interaction-shape.js";
 export { PartnerRoutineStore } from "./partner-routine-store.js";
 export { PartnerGroupStore, PartnerGroupStoreError } from "./partner-group-store.js";
 export type { AppendPartnerGroupMessage } from "./partner-group-store.js";

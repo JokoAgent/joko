@@ -1,5 +1,5 @@
 import { isInternalContinuation, redactSecrets, type ToolWorkDetails } from "@joko/core";
-import type { PersistedEvent } from "@joko/store";
+import { questionAnswerValues, type InteractionRecord, type PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
   readonly role: string;
@@ -16,6 +16,11 @@ export interface BuildHandoffOptions {
   readonly mode: "full" | "delta";
   readonly workStateMessages?: HandoffSourceMessage[];
   readonly includeToolResults?: boolean;
+}
+
+interface HandoffMessageProjectionOptions {
+  readonly afterCursor?: bigint;
+  readonly findInteraction?: (id: string) => InteractionRecord | undefined;
 }
 
 const RECENT_TURNS = 4;
@@ -323,12 +328,11 @@ function splitTurns(messages: HandoffSourceMessage[], opts: BuildHandoffOptions)
         if (text) current.detailLines.push(`[Error] ${truncate(oneLine(text), 200)}`);
         break;
       }
-      case 'ask_user': {
-        current.detailLines.push('[Asked the user a question and got an answer]');
-        break;
-      }
+      case 'ask_user':
       case 'plan_review': {
-        current.detailLines.push('[Submitted a plan for the user to review]');
+        const label = msg.role === 'ask_user' ? '[Answered question]' : '[Historical plan review]';
+        const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
+        current.detailLines.push(text ? label + '\n' + truncate(text, RECENT_TEXT_CAP) : label);
         break;
       }
       default:
@@ -505,7 +509,7 @@ function assembleHandoffText(
 }
 
 /** Project visible events in durable cursor order before applying a parked runtime's watermark. */
-export function sessionHandoffMessages(events: readonly PersistedEvent[], afterCursor?: bigint): HandoffSourceMessage[] {
+export function sessionHandoffMessages(events: readonly PersistedEvent[], options: HandoffMessageProjectionOptions = {}): HandoffSourceMessage[] {
   let latestRefusal: PersistedEvent | undefined;
   const refusedRuns = new Set<string>();
   for (const event of events) {
@@ -520,12 +524,35 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
   const result: HandoffSourceMessage[] = [];
   const partials = new Map<string, { text: string; at: number }>();
   const toolInputs = new Map<string, { toolName: string; input: unknown; work?: ToolWorkDetails }>();
-  const lowerCursor = latestRefusal !== undefined && (afterCursor === undefined || latestRefusal.globalCursor > afterCursor)
-    ? latestRefusal.globalCursor : afterCursor;
+  const openedInteractions = new Map<string, PersistedEvent>();
   for (const event of events) {
-    if ((lowerCursor !== undefined && event.globalCursor <= lowerCursor)
+    if ((latestRefusal !== undefined && event.globalCursor <= latestRefusal.globalCursor)
       || (event.runId !== undefined && refusedRuns.has(event.runId))) continue;
     const payload = event.payload;
+    const withinWindow = options.afterCursor === undefined || event.globalCursor > options.afterCursor;
+    if (payload.type === "interaction_opened") {
+      if (payload.interaction.kind === "question" || payload.interaction.kind === "plan_review") {
+        openedInteractions.set(payload.interaction.id, event);
+      }
+      continue;
+    }
+    if (payload.type === "interaction_resolved" || payload.type === "interaction_dismissed") {
+      const source = openedInteractions.get(payload.interactionId);
+      if (source === undefined || source.sessionId !== event.sessionId || source.generation !== event.generation
+        || source.runId !== event.runId || source.attemptId !== event.attemptId) continue;
+      openedInteractions.delete(payload.interactionId);
+      if (withinWindow && payload.type === "interaction_resolved") {
+        const interaction = options.findInteraction?.(payload.interactionId);
+        if (interaction?.status === "resolved" && interaction.sessionId === source.sessionId
+          && interaction.generation === source.generation && interaction.runId === source.runId
+          && interaction.attemptId === source.attemptId && interaction.operationId === source.operationId) {
+          const entry = handoffInteraction(interaction, event.emittedAt);
+          if (entry !== undefined) result.push(entry);
+        }
+      }
+      continue;
+    }
+    if (!withinWindow) continue;
     const key = event.runId ?? "unscoped";
     const base = { createdAt: event.emittedAt };
     if (payload.type === "message_complete") {
@@ -576,4 +603,23 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
 function handoffToolInput(value: string): unknown {
   const display = redactSecrets(value);
   try { return JSON.parse(display); } catch { return { description: display }; }
+}
+
+function handoffInteraction(interaction: InteractionRecord, createdAt: number): HandoffSourceMessage | undefined {
+  const { payload, decision } = interaction;
+  if (payload.kind === "question" && decision?.kind === "question") {
+    const answers = payload.fields.flatMap(field => {
+      const values = questionAnswerValues(field, decision.answers[field.id]).filter(value => value.trim() !== "");
+      return values.length === 0 ? [] : [field.label + "\n" + values.join("\n")];
+    });
+    const content = [payload.prompt || payload.title, ...answers].map(redactSecrets).join("\n");
+    return { role: "ask_user", content, createdAt };
+  }
+  if (payload.kind === "plan_review" && decision?.kind === "plan_review") {
+    const description = { execute: "Approved for execution in the original task", refine: "Requested a revised plan", stay: "Stayed in plan mode" }[decision.decision];
+    const plan = decision.decision === "stay" ? "" : decision.editedPlan ?? payload.markdown;
+    const content = [description, plan, decision.feedback].filter(Boolean).map(redactSecrets).join("\n");
+    return { role: "plan_review", content, createdAt };
+  }
+  return undefined;
 }

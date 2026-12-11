@@ -1,4 +1,4 @@
-import type { PersistedSessionEvent } from "@joko/store";
+import type { InteractionRecord, PersistedSessionEvent } from "@joko/store";
 import { describe, expect, it } from "vitest";
 import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 
@@ -33,7 +33,7 @@ describe("provider refusals in Session handoff", () => {
       historyEvent(8, "safe", { type: "tool_start", callId: "new", name: "Edit", input: '{"path":"next.txt"}' })
     ];
     const all = sessionHandoffMessages(history);
-    for (const [mode, messages] of [["full", all], ["delta", sessionHandoffMessages(history, 4n)]] as const) {
+    for (const [mode, messages] of [["full", all], ["delta", sessionHandoffMessages(history, { afterCursor: 4n })]] as const) {
       const handoff = buildSessionHandoffText(messages, { ...handoffOptions, mode, workStateMessages: all });
       expect(handoff.match(/The provider declined an earlier turn\. It is closed\./gu)).toHaveLength(1);
       expect(handoff).toContain("Next user text");
@@ -86,6 +86,43 @@ describe("work ledger in Session handoff", () => {
     const ledger = workLedger(history);
     expect(ledger.length).toBeLessThan(4000);
     expect(ledger).toContain("(ledger shortened)");
+  });
+});
+
+describe("resolved interactions in Session handoff", () => {
+  it("uses the original question across the parked cursor and skips closures outside its owner scope", () => {
+    const record = (id: string, runId: string): InteractionRecord => ({
+      id, kind: "question", status: "resolved", generation: 1, sessionId: handoffOptions.sessionId, runId,
+      createdAt: 1, revision: 1n, payload: { kind: "question", id, title: "Choice", prompt: "Choose the scope", fields: [
+        { id: "option", label: "Scope", kind: "single", required: true, allowOther: false, choices: [{ id: "short", label: "Only the sources" }] }
+      ] },
+      decision: { kind: "question", answers: { option: { kind: "single", selection: { kind: "choice", choiceId: "short" } } } }
+    });
+    const question = record("question", "current");
+    const closed = record("closed", "refused");
+    const dismissed = record("dismissed", "current");
+    const history = [
+      historyEvent(1, "refused", { type: "interaction_opened", interaction: closed.payload }),
+      historyEvent(2, "refused", { type: "error", terminal: true, error: refusedError }),
+      historyEvent(3, "current", { type: "interaction_opened", interaction: question.payload }),
+      historyEvent(4, "wrong", { type: "interaction_resolved", interactionId: "question", decision: "Wrong Run" }),
+      historyEvent(5, "current", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Continue the task" }] }),
+      historyEvent(6, "current", { type: "interaction_resolved", interactionId: "question", decision: "Never use the raw decision event" }),
+      historyEvent(7, "refused", { type: "interaction_resolved", interactionId: "closed", decision: "" }),
+      historyEvent(8, "current", { type: "interaction_opened", interaction: dismissed.payload }),
+      historyEvent(9, "current", { type: "interaction_dismissed", interactionId: "dismissed", reason: "Cancelled" }),
+      historyEvent(10, "current", { type: "interaction_resolved", interactionId: "dismissed", decision: "" })
+    ];
+    const found: string[] = [];
+    const findInteraction = (id: string) => {
+      found.push(id);
+      return [question, closed, dismissed].find(row => row.id === id);
+    };
+    const messages = sessionHandoffMessages(history, { afterCursor: 3n, findInteraction });
+    const handoff = buildSessionHandoffText(messages, { ...handoffOptions, mode: "delta" });
+    expect(handoff).toContain("[Answered question]\nChoose the scope\nScope\nOnly the sources");
+    expect(handoff).not.toContain("Never use the raw decision event");
+    expect(found).toEqual(["question"]);
   });
 });
 
