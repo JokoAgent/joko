@@ -625,6 +625,12 @@ jobs:
           pnpm --filter @joko/store exec vitest run src/hosted-agent-store.test.ts src/provider-group-store.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/hosted-store.log"
           pnpm --filter @joko/runtime-governance exec vitest run src/native-transcript-window.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run src/native-session-preview.test.ts
+      - name: Verify native handoff history and provider refusal boundaries
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
+        shell: bash
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-handoff-text.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'hands off at the next send|keeps a closed provider turn out of full and parked runtime handoffs' 2>&1 | tee -a "$RUNNER_TEMP/orchestrator-regressions/handoff-history.log"
       - name: Check immutable Side Chat activation and reconnection
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

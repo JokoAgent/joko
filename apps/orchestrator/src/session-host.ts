@@ -7905,7 +7905,7 @@ export class SessionHost {
         const events = listAllVisibleSessionEvents(this.#store, sessionId);
         const all = sessionHandoffMessages(events);
         const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
-          ? sessionHandoffMessages(events.filter(event => event.globalCursor > BigInt(parked.cursor))) : all,
+          ? sessionHandoffMessages(events, BigInt(parked.cursor)) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true });

@@ -1078,6 +1078,59 @@ describe("SessionHost", () => {
       ]);
   });
 
+  it("keeps a closed provider turn out of full and parked runtime handoffs", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability) };
+    const rejectedText = "Original rejected input";
+    const first = new class extends FakeBackendAdapter {
+      override async send(input: PromptInput, context: AdapterContext): Promise<void> {
+        if (input.text !== rejectedText) return super.send(input, context);
+        await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }] });
+        await context.emit({ type: "tool_start", callId: "before-refusal", name: "Read", input: '{"path":"closed-turn.txt"}' });
+        await context.emit({ type: "tool_result", callId: "before-refusal", name: "Read", output: "Earlier tool bytes", isError: false });
+        await context.emit({ type: "error", terminal: true, error: {
+          code: "CONTENT_POLICY", message: "Private details for original history", phase: "stream", retryable: false,
+          stateMayHaveChanged: true, recovery: ""
+        } });
+        await context.emit({ type: "done", outcome: "failed" });
+      }
+    }({ ...profile, id: "refusal-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "refusal-second" });
+    const f = await createMultiAdapterFixture([first, second]);
+    await f.host.registerTarget({ id: "refusal-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "refusal-device", name: "Handoff owner", authKeyDigest: "digest" });
+    const firstSend = vi.spyOn(first, "send"), secondSend = vi.spyOn(second, "send");
+    const { sessionId } = (await f.host.createSession({ operationId: "refusal-create", connection, targetId: "refusal-target",
+      title: "Keep original history", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const select = (backendId: string) => f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    const send = (operationId: string, text: string) => f.host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const failed = send("refusal-input", rejectedText);
+    await eventually(() => f.store.getRun(failed.runId).descriptor.state === "failed");
+    await select(second.id);
+    const switched = send("refusal-switch", "Read the current project notes");
+    await eventually(() => f.store.getRun(switched.runId).descriptor.state === "completed");
+    await select(first.id);
+    const returned = send("refusal-return", "Continue the notes");
+    await eventually(() => f.store.getRun(returned.runId).descriptor.state === "completed");
+
+    const fullHandoff = secondSend.mock.calls.at(-1)![0].text;
+    const deltaHandoff = firstSend.mock.calls.at(-1)![0].text;
+    expect(fullHandoff).toContain("This conversation was previously driven");
+    expect(deltaHandoff).toContain("worked on this conversation before");
+    expect(deltaHandoff).toContain("Read the current project notes");
+    for (const handoff of [fullHandoff, deltaHandoff]) {
+      expect(handoff).toContain("The provider declined an earlier turn. It is closed.");
+      expect(handoff).not.toContain(rejectedText);
+      expect(handoff).not.toMatch(/closed-turn\.txt|Earlier tool bytes|Private details for original history|search_chat_history/u);
+    }
+    expect(f.store.listEvents({ sessionId, runId: failed.runId, limit: 500 }).some(event =>
+      event.payload.type === "message_complete" && event.payload.blocks.some(block => block.kind === "text" && block.text === rejectedText))).toBe(true);
+    expect(f.store.getQueueItem(returned.queueItemId).body.text).toBe("Continue the notes");
+  });
+
   it.each(["absent", "unknown"] as const)("creates a fresh full handoff only when a parked binding is confirmed %s", async absence => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };

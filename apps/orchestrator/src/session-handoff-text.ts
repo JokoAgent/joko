@@ -6,6 +6,7 @@ export interface HandoffSourceMessage {
   readonly content: unknown;
   readonly createdAt: number;
   readonly toolUseId?: string;
+  readonly providerRefusal?: true;
 }
 export interface BuildHandoffOptions {
   readonly fromLabel: string;
@@ -247,6 +248,7 @@ function splitTurns(messages: HandoffSourceMessage[], opts: BuildHandoffOptions)
   const turns: Turn[] = [];
   let current: Turn | null = null;
   for (const msg of messages) {
+    if (msg.providerRefusal) continue;
     if (msg.role === 'user') {
       const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
       current = { userText: text, detailLines: [], lastAssistantText: '' };
@@ -333,14 +335,15 @@ export function buildSessionHandoffText(
   opts: BuildHandoffOptions,
 ): string {
   const turns = splitTurns(messages, opts);
+  const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
   for (let recentCount = RECENT_TURNS; recentCount >= 1; recentCount--) {
-    const text = assembleHandoffText(turns, messages, opts, recentCount);
+    const text = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
     if (text.length <= HANDOFF_HARD_CAP || recentCount === 1) {
       return capPreservingTerminator(text, opts);
     }
   }
 
-  return capPreservingTerminator(assembleHandoffText(turns, messages, opts, 1), opts);
+  return capPreservingTerminator(assembleHandoffText(turns, messages, opts, 1, providerClosedTurn), opts);
 }
 
 
@@ -359,6 +362,7 @@ function assembleHandoffText(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
   recentCount: number,
+  providerClosedTurn: boolean,
 ): string {
   const recent = turns.slice(-recentCount);
   const earlier = turns.slice(0, -recentCount);
@@ -386,6 +390,10 @@ function assembleHandoffText(
         `when the record conflicts with the workspace, the workspace always wins; ` +
         `when you are unsure about an earlier detail, read the real files and code to confirm rather than guessing from the summary.`,
     );
+  }
+
+  if (providerClosedTurn) {
+    sections.push("[Error] The provider declined an earlier turn. It is closed.");
   }
 
   const work = extractWorkState(opts.workStateMessages ?? messages);
@@ -453,7 +461,7 @@ function assembleHandoffText(
     sections.push('== No new messages while you were away ==');
   }
 
-  if (opts.sessionId) {
+  if (opts.sessionId && !providerClosedTurn) {
     sections.push(
       `== Retrieving earlier verbatim history (use when needed) ==\n` +
         `Session id: ${opts.sessionId}\n` +
@@ -469,11 +477,26 @@ function assembleHandoffText(
   return sections.join('\n\n');
 }
 
-/** Only the visible, redacted product projection enters another native runtime. */
-export function sessionHandoffMessages(events: readonly PersistedEvent[]): HandoffSourceMessage[] {
+/** Project visible events in durable cursor order before applying a parked runtime's watermark. */
+export function sessionHandoffMessages(events: readonly PersistedEvent[], afterCursor?: bigint): HandoffSourceMessage[] {
+  let latestRefusal: PersistedEvent | undefined;
+  const refusedRuns = new Set<string>();
+  for (const event of events) {
+    const { payload, runId } = event;
+    if (runId === undefined) continue;
+    const terminalError = (payload.type === "error" && payload.terminal) || (payload.type === "run_state" && payload.state === "failed")
+      ? payload.error : undefined;
+    if (terminalError?.code !== "CONTENT_POLICY" || refusedRuns.has(runId)) continue;
+    refusedRuns.add(runId);
+    if (latestRefusal === undefined || event.globalCursor > latestRefusal.globalCursor) latestRefusal = event;
+  }
   const result: HandoffSourceMessage[] = [];
   const partials = new Map<string, { text: string; at: number }>();
+  const lowerCursor = latestRefusal !== undefined && (afterCursor === undefined || latestRefusal.globalCursor > afterCursor)
+    ? latestRefusal.globalCursor : afterCursor;
   for (const event of events) {
+    if ((lowerCursor !== undefined && event.globalCursor <= lowerCursor)
+      || (event.runId !== undefined && refusedRuns.has(event.runId))) continue;
     const payload = event.payload;
     const key = event.runId ?? "unscoped";
     const base = { createdAt: event.emittedAt };
@@ -505,5 +528,9 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[]): Hando
   for (const partial of partials.values()) {
     if (partial.text) result.push({ role: "assistant", content: redactSecrets(partial.text), createdAt: partial.at });
   }
-  return result.sort((a,b) => a.createdAt - b.createdAt);
+  result.sort((a, b) => a.createdAt - b.createdAt);
+  if (latestRefusal !== undefined) {
+    result.unshift({ role: "error", content: "", createdAt: latestRefusal.emittedAt, providerRefusal: true });
+  }
+  return result;
 }

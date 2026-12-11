@@ -1,5 +1,61 @@
+import type { PersistedSessionEvent } from "@joko/store";
 import { describe, expect, it } from "vitest";
-import { buildSessionHandoffText } from "./session-handoff-text.js";
+import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
+
+const handoffOptions = { sessionId: "sess-1", fromLabel: "Pi", toLabel: "Claude Code", includeToolResults: true };
+
+function historyEvent(cursor: number, runId: string, payload: PersistedSessionEvent["payload"]): PersistedSessionEvent {
+  return {
+    id: `event-${cursor}`, globalCursor: BigInt(cursor), sequence: BigInt(cursor), revision: 1n,
+    emittedAt: 1, backendId: "pi", targetId: "workspace", sessionId: handoffOptions.sessionId,
+    generation: 1, traceId: "test", runId, payload
+  };
+}
+
+const refusedError = {
+  code: "CONTENT_POLICY", message: "Private provider detail", phase: "stream", retryable: false,
+  stateMayHaveChanged: true, recovery: ""
+};
+
+describe("provider refusals in Session handoff", () => {
+  it.each(["error", "run_state"] as const)("closes the refused run from a durable %s event", kind => {
+    const refusal: PersistedSessionEvent["payload"] = kind === "error"
+      ? { type: "error", terminal: true, error: refusedError }
+      : { type: "run_state", state: "failed", error: refusedError };
+    const history = [
+      historyEvent(1, "refused", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Earlier user text" }] }),
+      historyEvent(2, "refused", { type: "text_delta", blockId: "partial", delta: "Earlier partial text" }),
+      historyEvent(3, "refused", { type: "tool_start", callId: "old", name: "Edit", input: '{"path":"earlier.txt"}' }),
+      historyEvent(4, "refused", refusal),
+      historyEvent(5, "safe", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Next user text" }] }),
+      historyEvent(6, "refused", { type: "run_state", state: "failed", error: refusedError }),
+      historyEvent(7, "refused", { type: "text_delta", blockId: "late", delta: "Late refused output" }),
+      historyEvent(8, "safe", { type: "tool_start", callId: "new", name: "Edit", input: '{"path":"next.txt"}' })
+    ];
+    const all = sessionHandoffMessages(history);
+    for (const [mode, messages] of [["full", all], ["delta", sessionHandoffMessages(history, 4n)]] as const) {
+      const handoff = buildSessionHandoffText(messages, { ...handoffOptions, mode, workStateMessages: all });
+      expect(handoff.match(/The provider declined an earlier turn\. It is closed\./gu)).toHaveLength(1);
+      expect(handoff).toContain("Next user text");
+      expect(handoff).toContain("next.txt");
+      expect(handoff).not.toMatch(/Earlier user text|Earlier partial text|earlier\.txt|Late refused output|Private provider detail|search_chat_history/u);
+    }
+  });
+
+  it("preserves ordinary errors and notices that did not close the run", () => {
+    const error = { ...refusedError, code: "INVALID_REQUEST", message: "Provider content policy mentioned in a regular validation error" };
+    const history = sessionHandoffMessages([
+      historyEvent(1, "ordinary", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Retained user text" }] }),
+      historyEvent(2, "ordinary", { type: "error", terminal: false, error: { ...refusedError, message: "Temporary policy notice" } }),
+      historyEvent(3, "ordinary", { type: "error", terminal: true, error })
+    ]);
+    const handoff = buildSessionHandoffText(history, { ...handoffOptions, mode: "full" });
+    expect(handoff).toContain("Retained user text");
+    expect(handoff).toContain(error.message);
+    expect(handoff).toContain("search_chat_history");
+    expect(handoff).not.toContain("It is closed.");
+  });
+});
 
 describe("buildSessionHandoffText historical image mentions", () => {
   it("escapes historical @image mentions in replay and work ledger when handing off to Claude Code", () => {
