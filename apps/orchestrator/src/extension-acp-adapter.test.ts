@@ -1,8 +1,10 @@
 import { StdioJsonRpcTransport, TransportFault, type JsonRpcRecordChannelHandlers } from "@joko/adapter-codex";
 import type { AdapterContext, HostedExecution } from "@joko/core";
+import type { PersistedSessionEvent } from "@joko/store";
 import { expect, it, vi } from "vitest";
 import { canonicalAcpCwd, ExtensionAcpAdapter, type ExtensionAcpAdapterOptions } from "./extension-acp-adapter.js";
 import { parseExtensionTaskEngines } from "./extension-surface-manifest.js";
+import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
 
 it("keeps ordinary remote execution and personal configuration isolation as separate inspected declarations", () => {
   const engine = { id: "fixture", name: "Fixture", protocol: "acp", entry: "task.mjs" };
@@ -215,6 +217,42 @@ it("releases hosted ACP routes after projection authority is retired and the pro
   expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_result", callId: "live", aborted: true }));
   expect(f.releaseProcess).toHaveBeenCalledOnce();
   expect(f.releaseHosted).toHaveBeenCalledOnce();
+});
+
+it("summarizes ACP tools from their latest reported locations and original command result", async () => {
+  const f = acpLifecycleFixture();
+  const update = (toolCallId: string, sessionUpdate: string, fields: Record<string, unknown>) => {
+    f.receive({ method: "session/update", params: { sessionId: "native", update: { sessionUpdate, toolCallId, ...fields } } });
+  };
+  try {
+    await f.start();
+    await f.send();
+    update("edit", "tool_call", { title: "Reformat sources", locations: [{ path: "src/estimate.ts" }] });
+    update("edit", "tool_call_update", { kind: "edit", locations: [{ path: "src/editor.ts", line: 4 }], status: "completed" });
+    update("cleared", "tool_call", { title: "Proposed change", kind: "edit", locations: [{ path: "src/abandoned.ts" }] });
+    update("cleared", "tool_call_update", { locations: [], status: "completed" });
+    update("read", "tool_call", { title: "Edit", kind: "read", locations: [{ path: "src/read-only.ts" }],
+      rawInput: { path: "src/read-only.ts" }, status: "completed" });
+    update("check", "tool_call", { title: "Run workspace checks", kind: "execute" });
+    update("check", "tool_call_update", { rawInput: { command: ["pnpm", "test"] } });
+    update("check", "tool_call_update", { rawInput: null, status: "failed", rawOutput: "FAIL editor.test.ts" });
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_result", callId: "check", isError: true })));
+
+    const history = f.emit.mock.calls.flatMap(([payload], index): PersistedSessionEvent[] => {
+      if (payload.type !== "tool_start" && payload.type !== "tool_update" && payload.type !== "tool_result") return [];
+      return [{
+        id: "event-" + index, globalCursor: BigInt(index + 1), sequence: BigInt(index + 1), revision: 1n, emittedAt: index,
+        backendId: "engine", sessionId: "hosted", targetId: "project", generation: 1, traceId: "test",
+        runId: "run", payload
+      }];
+    });
+    const messages = sessionHandoffMessages(history);
+    const handoff = buildSessionHandoffText(messages, { sessionId: "hosted", fromLabel: "ACP", toLabel: "Pi", mode: "full" });
+    const ledger = handoff.split("== Work ledger (auto-extracted) ==\n")[1]!.split("\n\n")[0]!;
+    expect(ledger.split("\n")).toEqual(expect.arrayContaining(["- src/editor.ts", "- pnpm test → failed", "- editor.test.ts"]));
+    expect(ledger).not.toMatch(/estimate\.ts|abandoned\.ts|read-only\.ts|workspace checks/u);
+    expect(messages.filter(message => message.role === "tool_use")).toHaveLength(4);
+  } finally { await f.adapter.dispose(); }
 });
 
 it("restores Claude ACP's negotiated manual mode before reporting Ask", async () => {

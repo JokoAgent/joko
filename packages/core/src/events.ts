@@ -24,6 +24,12 @@ import type { AudioArtifactMetadata } from "./audio-artifact.js";
 type ContinuationMarkers = Pick<Extract<EventPayload, { type: "message_complete" }>,
   "automaticContinuation" | "objectiveContinuation" | "inputHandoffContinuation" | "backgroundCommandContinuation">;
 
+/** Backend-reported tool details used to summarize previous work. */
+export interface ToolWorkDetails {
+  readonly kind?: "edit" | "execute" | "other";
+  readonly paths?: readonly string[];
+}
+
 /** Host-authored continuations can be recorded on an accepted input or its completed message. */
 export function isInternalContinuation(value: ContinuationMarkers & { readonly acceptedInput?: ContinuationMarkers }): boolean {
   return [value, value.acceptedInput].some(row => row !== undefined && (row.automaticContinuation !== undefined
@@ -255,7 +261,14 @@ export type EventPayload =
       readonly text: string;
       readonly notificationKind?: "unknown" | "info" | "warning" | "error";
     }
-  | { readonly type: "tool_start"; readonly callId: string; readonly name: string; readonly input: string; readonly nativeHistory?: NativeHistoryEventContext }
+  | {
+      readonly type: "tool_start";
+      readonly callId: string;
+      readonly name: string;
+      readonly input: string;
+      readonly work?: ToolWorkDetails;
+      readonly nativeHistory?: NativeHistoryEventContext;
+    }
   | {
       readonly type: "tool_update";
       readonly callId: string;
@@ -263,6 +276,7 @@ export type EventPayload =
       readonly name: string;
       /** Authoritative input replacement; omission preserves the current input. */
       readonly input?: string;
+      readonly work?: ToolWorkDetails;
       /** Whether output is a delta or an authoritative replacement. */
       readonly outputMode?: "append" | "replace";
       readonly output: string;

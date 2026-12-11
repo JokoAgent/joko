@@ -1,4 +1,4 @@
-import { isInternalContinuation, redactSecrets } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type ToolWorkDetails } from "@joko/core";
 import type { PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
@@ -127,16 +127,16 @@ function objectRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
-function editPathsOf(input: unknown): string[] {
+function editPathsOf(input: unknown, reportedPaths: unknown): string[] {
   const args = objectRecord(input);
-  if (args === undefined) return [];
-  const paths = ["file_path", "path", "notebook_path", "target_file", "filePath", "Path", "TargetFile"].map(key => args[key]);
-  if (Array.isArray(args.changes)) {
+  const paths = ["file_path", "path", "notebook_path", "target_file", "filePath", "Path", "TargetFile"].map(key => args?.[key]);
+  if (Array.isArray(args?.changes)) {
     for (const value of args.changes) {
       const change = objectRecord(value);
       if (change !== undefined) paths.push(change.path ?? change.file_path, objectRecord(change.kind)?.movePath ?? change.new_path ?? change.target_path);
     }
   }
+  if (Array.isArray(reportedPaths)) paths.push(...reportedPaths);
   return paths.flatMap(path => typeof path === "string" && path.trim()
     ? [truncate(path.trim().replace(/[\u0000-\u001f\u007f]/gu, " "), FILE_PATH_CHAR_CAP)] : []);
 }
@@ -195,11 +195,13 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
     const objectContent = objectRecord(msg.content);
     if (msg.role === 'tool_use') {
       if (!objectContent) continue;
-      const name = typeof objectContent.toolName === 'string' ? objectContent.toolName.toLowerCase() : '';
-      if (FILE_EDIT_TOOL_NAMES.has(name)) {
-        for (const path of editPathsOf(objectContent.input)) files.add(path);
-      } else if (COMMAND_TOOL_NAMES.has(name)) {
-        const cmd = commandTextOf(objectContent.input);
+      const name = typeof objectContent.toolName === 'string' ? objectContent.toolName : '';
+      const work = objectRecord(objectContent.work);
+      const kind = work?.kind;
+      if (kind === "edit" || (kind === undefined && FILE_EDIT_TOOL_NAMES.has(name.toLowerCase()))) {
+        for (const path of editPathsOf(objectContent.input, work?.paths)) files.add(path);
+      } else if (kind === "execute" || (kind === undefined && COMMAND_TOOL_NAMES.has(name.toLowerCase()))) {
+        const cmd = commandTextOf(objectContent.input) || (kind === "execute" ? commandTextOf(name.replace(/^(?:Run|Execute)\s+/iu, "")) : "");
         if (!cmd) continue;
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
@@ -517,6 +519,7 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
   }
   const result: HandoffSourceMessage[] = [];
   const partials = new Map<string, { text: string; at: number }>();
+  const toolInputs = new Map<string, { toolName: string; input: unknown; work?: ToolWorkDetails }>();
   const lowerCursor = latestRefusal !== undefined && (afterCursor === undefined || latestRefusal.globalCursor > afterCursor)
     ? latestRefusal.globalCursor : afterCursor;
   for (const event of events) {
@@ -538,13 +541,23 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
     } else if (payload.type === "text_delta") {
       const partial = partials.get(key) ?? { text: "", at: event.emittedAt };
       partial.text += payload.delta; partials.set(key, partial);
-    } else if (payload.type === "tool_start") {
-      let input: unknown = {};
-      try { input = JSON.parse(redactSecrets(payload.input)); } catch { input = { description: redactSecrets(payload.input) }; }
-      result.push({ ...base, role: "tool_use", toolUseId: payload.callId, toolUseScope: JSON.stringify([event.generation, event.runId]),
-        content: { toolName: payload.name, input } });
+    } else if (payload.type === "tool_start" || (payload.type === "tool_update" && payload.work !== undefined)) {
+      const toolUseScope = JSON.stringify([event.generation, event.runId]);
+      const toolKey = JSON.stringify([toolUseScope, payload.callId]);
+      const prior = payload.type === "tool_update" ? toolInputs.get(toolKey) : undefined;
+      const input = payload.input === undefined ? prior?.input ?? {} : handoffToolInput(payload.input);
+      if (prior !== undefined) {
+        prior.input = input;
+        prior.work = payload.work;
+      } else {
+        const content = { toolName: payload.name, input, work: payload.work };
+        toolInputs.set(toolKey, content);
+        result.push({ ...base, role: "tool_use", toolUseId: payload.callId, toolUseScope, content });
+      }
     } else if (payload.type === "tool_result") {
-      result.push({ ...base, role: "tool_result", toolUseId: payload.callId, toolUseScope: JSON.stringify([event.generation, event.runId]),
+      const toolUseScope = JSON.stringify([event.generation, event.runId]);
+      toolInputs.delete(JSON.stringify([toolUseScope, payload.callId]));
+      result.push({ ...base, role: "tool_result", toolUseId: payload.callId, toolUseScope,
         content: { fullText: redactSecrets(payload.output), isError: payload.isError } });
     } else if (payload.type === "error") {
       result.push({ ...base, role: "error", content: redactSecrets(payload.error.message) });
@@ -558,4 +571,9 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
     result.unshift({ role: "error", content: "", createdAt: latestRefusal.emittedAt, providerRefusal: true });
   }
   return result;
+}
+
+function handoffToolInput(value: string): unknown {
+  const display = redactSecrets(value);
+  try { return JSON.parse(display); } catch { return { description: display }; }
 }

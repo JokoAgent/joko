@@ -8,7 +8,7 @@ import {
   assertHostedExecution, CAPABILITIES, CapabilityDrivenBackendAdapter, hostedExecutionEnvironmentNote, JokoError, NATIVE_PROMPT_IMAGE_MEDIA_TYPES, redactSecrets,
   type AdapterContext, type BackendDescriptor, type BlobRef, type Capability, type CreateNativeSessionInput, type EventPayload,
   type HostedExecution, type MessageBlock, type NativeSessionBinding, type NativeSessionState, type PermissionMode, type PromptInput,
-  type ProviderModel, type TargetDescriptor, type UsageSnapshot
+  type ProviderModel, type TargetDescriptor, type ToolWorkDetails, type UsageSnapshot
 } from "@joko/core";
 
 type RpcValue = Parameters<RpcTransport["respond"]>[1];
@@ -100,6 +100,8 @@ interface AcpToolCall {
   readonly name: string;
   turn: AcpTurn | undefined;
   readonly attemptId?: string;
+  input: string;
+  work: ToolWorkDetails;
   content: string;
   rawOutput: string;
 }
@@ -917,20 +919,31 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
       const turn = session.turn;
       if (turn?.cancelled) return;
       const name = redactSecrets(safeIdentifier(update["title"]) ?? "Task engine tool");
-      tool = { name, turn, attemptId: turn?.context.inputAttemptId, content: "", rawOutput: "" };
+      tool = { name, turn, attemptId: turn?.context.inputAttemptId, input: displayAcpValue(update["rawInput"] ?? undefined),
+        work: acpToolWorkDetails(update, {}), content: "", rawOutput: "" };
       session.tools.set(id, tool);
-      await this.emitTool(session, tool, { type: "tool_start", callId: id, name, input: displayAcpValue(update["rawInput"]) });
+      await this.emitTool(session, tool, { type: "tool_start", callId: id, name, input: tool.input,
+        ...(tool.work.kind !== undefined || tool.work.paths !== undefined ? { work: tool.work } : {}) });
     }
     if (session.tools.get(id) !== tool || tool.turn?.cancelled) return;
     const previous = tool.content || tool.rawOutput;
     // ACP updates replace fields they carry and preserve omitted fields.
     if (update["content"] === null || Array.isArray(update["content"])) tool.content = displayAcpToolContent(update["content"]);
     if (Object.hasOwn(update, "rawOutput")) tool.rawOutput = displayAcpValue(update["rawOutput"] ?? undefined);
+    const input = update["rawInput"] == null ? tool.input : displayAcpValue(update["rawInput"]);
+    const work = acpToolWorkDetails(update, tool.work);
+    const replacesInput = input !== tool.input;
+    const replacesWork = JSON.stringify(work) !== JSON.stringify(tool.work);
+    tool.input = input;
+    tool.work = work;
     const status = update["status"], output = tool.content || tool.rawOutput;
-    if (status === "completed" || status === "failed") await this.settleTool(session, id, tool, status);
-    else if (output !== previous) await this.emitTool(session, tool, {
-      type: "tool_update", callId: id, name: tool.name, output, outputMode: "replace"
+    const settled = status === "completed" || status === "failed";
+    if (replacesInput || replacesWork || (!settled && output !== previous)) await this.emitTool(session, tool, {
+      type: "tool_update", callId: id, name: tool.name,
+      ...(replacesInput ? { input } : {}),
+      ...(replacesInput || replacesWork ? { work } : {}), output, outputMode: "replace"
     });
+    if (settled && !tool.turn?.cancelled) await this.settleTool(session, id, tool, status);
   }
 
   private emitTool(session: AcpLiveSession, tool: AcpToolCall, payload: AcpToolEvent): Promise<void> {
@@ -1096,6 +1109,18 @@ function manualMode(option: ConfigOption | undefined, defaultIsManual: boolean):
 
 function displayAcpValue(value: unknown): string {
   return value === undefined ? "" : redactSecrets(typeof value === "string" ? value : JSON.stringify(value)).slice(0, MAXIMUM_TOOL_OUTPUT_CHARS);
+}
+
+function acpToolWorkDetails(update: Readonly<Record<string, unknown>>, previous: ToolWorkDetails): ToolWorkDetails {
+  const reportedKind = safeIdentifier(update["kind"]);
+  const kind = reportedKind === undefined ? previous.kind : reportedKind === "edit" || reportedKind === "execute"
+    ? reportedKind : "other";
+  const locations = update["locations"];
+  const paths = Array.isArray(locations) ? [...new Set(locations.slice(0, 20).flatMap(location => {
+    const path = safeIdentifier(record(location)?.["path"]);
+    return path === undefined ? [] : [redactSecrets(path)];
+  }))] : previous.paths;
+  return { kind, paths };
 }
 
 function displayAcpToolContent(value: readonly unknown[] | null): string {
