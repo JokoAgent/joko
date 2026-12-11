@@ -226,7 +226,7 @@ function GroupAttachments({ message, view, controller, m, t }: { message: groupW
   </div>; })}{open && <TimelineImageLightbox ownerKey={ownerKey} images={images} startImageId={open.id} returnFocus={open.trigger} t={t} loadUrl={load} onDownload={controller.downloadArtifact} onClose={() => setOpen(undefined)} />}
     {textPreview && <TimelineTextAttachmentLightbox ownerKey={`${ownerKey}:${textPreview.artifact.id}`} artifact={textPreview.artifact} returnFocus={textPreview.trigger}
       loadUrl={load} onDownload={controller.downloadArtifact} onClose={() => setTextPreview(undefined)}
-      toolbarActions={<NativeArtifactFileActionsMenu actions={actions} artifact={textPreview.artifact} ownerKey={`${ownerKey}:${textPreview.artifact.id}:preview-file`} t={t} />}
+      toolbarActions={close => <NativeArtifactFileActionsMenu actions={actions} artifact={textPreview.artifact} ownerKey={`${ownerKey}:${textPreview.artifact.id}:preview-file`} onOpened={close} t={t} />}
       labels={{ preview: t("workspace.preview"), loading: t("workspace.loadingPreview"), unavailable: t("workspace.filePreviewUnavailable"), tooLarge: t("workspace.previewTruncated"),
         copy: t("timeline.copy"), copied: t("timeline.blockCopied"), copyFailed: t("timeline.blockCopyFailed"), download: t("workspace.downloadFile"), close: t("common.close") }} />}
   </div>;

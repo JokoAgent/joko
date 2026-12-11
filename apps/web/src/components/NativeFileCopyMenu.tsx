@@ -26,10 +26,11 @@ export interface NativeArtifactFileActions {
 
 export const NativeFileActionsContext = createContext<NativeArtifactFileActions | undefined>(undefined);
 
-export function NativeArtifactFileActionsMenu({ actions, artifact, ownerKey, t }: {
+export function NativeArtifactFileActionsMenu({ actions, artifact, ownerKey, onOpened, t }: {
   readonly actions: NativeArtifactFileActions | undefined;
   readonly artifact: Pick<ArtifactView, "id" | "blobId" | "sourceSessionId" | "sourceRevealAvailable" | "fileName" | "byteSize">;
   readonly ownerKey: string;
+  readonly onOpened?: (() => void) | undefined;
   readonly t: Translator;
 }): JSX.Element | null {
   return <NativeFileActionsMenu
@@ -41,6 +42,7 @@ export function NativeArtifactFileActionsMenu({ actions, artifact, ownerKey, t }
     {...(artifact.sourceSessionId === undefined ? {} : { sourceSessionId: artifact.sourceSessionId })}
     sourceRevealAvailable={artifact.sourceRevealAvailable}
     ownerKey={ownerKey}
+    onOpened={onOpened}
     t={t}
   />;
 }
@@ -93,7 +95,7 @@ type OpenWithState =
   | { readonly phase: "listed"; readonly list: NativeFileOpenApplicationList }
   | { readonly phase: "failed" };
 
-export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteSize, sourceSessionId, sourceRevealAvailable, ownerKey, t }: {
+export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteSize, sourceSessionId, sourceRevealAvailable, ownerKey, onOpened, t }: {
   readonly actions: NativeArtifactFileActions | undefined;
   readonly artifactId: string;
   readonly blobId: string;
@@ -102,6 +104,7 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
   readonly sourceSessionId?: string;
   readonly sourceRevealAvailable: boolean;
   readonly ownerKey: string;
+  readonly onOpened?: (() => void) | undefined;
   readonly t: Translator;
 }): JSX.Element | null {
   const [node, setNode] = useState<HTMLDivElement | null>(null);
@@ -279,12 +282,13 @@ export function NativeFileActionsMenu({ actions, artifactId, blobId, name, byteS
       } else if (kind === "open") {
         const openResult = result as Awaited<ReturnType<OperationApi["openArtifactFile"]>>;
         if (openResult.status === "opened") {
+          if (onOpened !== undefined) { onOpened(); return; }
           setFeedback("opened");
           current.timer = current.document.defaultView?.setTimeout(() => {
             if (owner.current === current && !current.abort.signal.aborted && current.request === undefined) setFeedback(undefined);
           }, 3_000);
         } else if (openResult.status === "unknown") setFeedback("open-unknown");
-        else if (openResult.status === "unavailable" && openWith !== undefined) setFeedback("open-failed");
+        else if (openResult.status === "unavailable") setFeedback("open-failed");
         else if (openResult.status === "failed") setFeedback(openResult.reason === "capacity" ? "open-capacity" : "open-failed");
       } else {
         const revealResult = result as Awaited<ReturnType<OperationApi["revealArtifactSource"]>>;

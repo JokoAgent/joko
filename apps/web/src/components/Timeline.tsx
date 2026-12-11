@@ -2231,7 +2231,7 @@ export function MessageAttachment({ artifact, galleryId, t, onArtifactUrl, onArt
         close: t("common.close")
       }}
       returnFocus={textPreviewTrigger}
-      toolbarActions={<NativeArtifactFileActionsMenu actions={fileActions} artifact={artifact} ownerKey={JSON.stringify([ownerKey, artifact.id, artifact.blobId, "text-preview-native-file"])} t={t} />}
+      toolbarActions={close => <NativeArtifactFileActionsMenu actions={fileActions} artifact={artifact} ownerKey={JSON.stringify([ownerKey, artifact.id, artifact.blobId, "text-preview-native-file"])} onOpened={close} t={t} />}
       loadUrl={onArtifactUrl}
       onDownload={onArtifactDownload}
       onClose={() => setTextPreviewTrigger(undefined)}
@@ -2251,7 +2251,7 @@ function TimelineArtifactReferencePreview({ artifact, trigger, ownerKey, t, onAr
   const fileActions = useContext(NativeFileActionsContext);
   if (timelineArtifactSupportsTextPreview(artifact)) return <TimelineTextAttachmentLightbox
     ownerKey={JSON.stringify([ownerKey, artifact.id])} artifact={artifact} returnFocus={trigger}
-    toolbarActions={<NativeArtifactFileActionsMenu actions={fileActions} artifact={artifact} ownerKey={JSON.stringify([ownerKey, artifact.id, artifact.blobId, "reference-text-native-file"])} t={t} />}
+    toolbarActions={close => <NativeArtifactFileActionsMenu actions={fileActions} artifact={artifact} ownerKey={JSON.stringify([ownerKey, artifact.id, artifact.blobId, "reference-text-native-file"])} onOpened={close} t={t} />}
     loadUrl={onArtifactUrl} onDownload={onArtifactDownload} onClose={onClose}
     labels={{ preview: t("workspace.preview"), loading: t("workspace.loadingPreview"), unavailable: t("workspace.filePreviewUnavailable"),
       tooLarge: t("workspace.previewTruncated"), copy: t("timeline.copy"), copied: t("timeline.blockCopied"),
@@ -2573,14 +2573,14 @@ export function TimelineImageLightbox({ images, startImageId, returnFocus, t, lo
     gallery={{ index, total: images.length, onPrevious: showPrevious, onNext: showNext }}
     showZoomControls
     returnFocus={returnFocus}
-    toolbarActions={<NativeArtifactFileActionsMenu actions={fileActions} artifact={{
+    toolbarActions={close => <NativeArtifactFileActionsMenu actions={fileActions} artifact={{
       id: current.artifactId,
       blobId: current.blobId,
       ...(current.sourceSessionId === undefined ? {} : { sourceSessionId: current.sourceSessionId }),
       sourceRevealAvailable: current.sourceRevealAvailable,
       fileName: current.fileName,
       byteSize: current.byteSize
-    }} ownerKey={JSON.stringify([ownerKey, current.id, current.blobId, "native-file"])} t={t} />}
+    }} ownerKey={JSON.stringify([ownerKey, current.id, current.blobId, "native-file"])} onOpened={close} t={t} />}
     onClose={onClose}
     onDownload={(context) => onDownload(current.blobId, current.fileName, context)}
     onImageError={markImageFailed}

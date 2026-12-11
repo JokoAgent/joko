@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
-import { act, useState, type ComponentProps } from "react";
+import { act, useState, type ComponentProps, type JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ArtifactView, TimelineItemView } from "../model.js";
+import type { ArtifactView, OperationApi, TimelineItemView } from "../model.js";
 import { translate } from "../i18n.js";
 import { DesktopPageSearchBar } from "./DesktopPageSearchBar.js";
-import { Timeline } from "./Timeline.js";
+import { NativeFileActionsContext } from "./NativeFileCopyMenu.js";
+import { MessageAttachment, Timeline, TimelineImageLightbox } from "./Timeline.js";
 import { DesktopPageSearchTextAccess, PAGE_SEARCH_ACTIVE_HIGHLIGHT } from "./desktop-page-search.js";
 import type { Translator } from "./types.js";
 
@@ -121,6 +122,70 @@ afterEach(async () => {
 });
 
 describe("Timeline viewport journeys", () => {
+  it("closes only the current gallery preview after the desktop confirms opening its file", async () => {
+    vi.stubGlobal("jokoDesktop", { capabilities: ["files.open"] });
+    let finishFirst!: (result: JokoDesktopOpenFileResult) => void;
+    const first = new Promise<JokoDesktopOpenFileResult>(resolve => { finishFirst = resolve; });
+    const openFile = vi.fn<OperationApi["openArtifactFile"]>()
+      .mockImplementationOnce(() => first)
+      .mockResolvedValueOnce({ status: "unknown" })
+      .mockResolvedValueOnce({ status: "opened" });
+    const images = ["one", "two"].map(id => ({
+      id, artifactId: id, blobId: `${id}-blob`, sourceRevealAvailable: false, title: id, fileName: `${id}.png`, byteSize: 8
+    }));
+    function Gallery(): JSX.Element {
+      const [trigger, setTrigger] = useState<HTMLElement>();
+      return <NativeFileActionsContext.Provider value={{ openFile }}>
+        <button type="button" onClick={event => setTrigger(event.currentTarget)}>Preview</button>
+        {trigger !== undefined && <TimelineImageLightbox images={images} startImageId="one" ownerKey="artifacts"
+          returnFocus={trigger} t={props.t} loadUrl={props.onArtifactUrl} onDownload={props.onArtifactDownload}
+          onClose={() => setTrigger(undefined)} />}
+      </NativeFileActionsContext.Provider>;
+    }
+    await act(async () => root.render(<Gallery />));
+    const trigger = host.querySelector("button")!;
+    await act(async () => trigger.click());
+    const dialog = () => document.querySelector<HTMLElement>('.workspace-image-lightbox[role="dialog"]')!;
+    const open = () => dialog().querySelector<HTMLButtonElement>('.native-file-actions button[role="menuitem"]')!;
+    await act(async () => open().click());
+    expect(openFile.mock.calls[0]?.[0]).toBe("one-blob");
+    await act(async () => dialog().querySelector<HTMLButtonElement>('[aria-label="timeline.nextImage"]')!.click());
+    await act(async () => finishFirst({ status: "opened" }));
+    expect(dialog()).not.toBeNull();
+    expect(openFile.mock.calls[0]?.[3].signal.aborted).toBe(true);
+
+    await act(async () => open().click());
+    expect(openFile.mock.calls[1]?.[0]).toBe("two-blob");
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("media.fileOpenUnknown");
+    await act(async () => open().click());
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps a text attachment preview open after an unavailable native application", async () => {
+    vi.stubGlobal("jokoDesktop", { capabilities: ["files.open"] });
+    const openFile = vi.fn<OperationApi["openArtifactFile"]>()
+      .mockResolvedValueOnce({ status: "unavailable" })
+      .mockResolvedValueOnce({ status: "opened" });
+    const artifact: ArtifactView = {
+      id: "notes", blobId: "notes-blob", kind: "file", fileName: "notes.txt",
+      title: "Notes", mediaType: "text/plain", byteSize: 5, sourceRevealAvailable: false
+    };
+    await act(async () => root.render(<NativeFileActionsContext.Provider value={{ openFile }}>
+      <MessageAttachment artifact={artifact} t={props.t} onArtifactUrl={async () => "data:text/plain,notes"} onArtifactDownload={props.onArtifactDownload} />
+    </NativeFileActionsContext.Provider>));
+    const preview = host.querySelector<HTMLButtonElement>(".message-attachment__preview")!;
+    await act(async () => preview.click());
+    const dialog = () => document.querySelector<HTMLElement>('.text-attachment-lightbox [role="dialog"]')!;
+    const open = () => dialog().querySelector<HTMLButtonElement>('.native-file-actions button[role="menuitem"]')!;
+    await act(async () => open().click());
+    expect(dialog().querySelector('[role="alert"]')?.textContent).toBe("media.fileOpenFailed");
+    await act(async () => open().click());
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(preview);
+  });
+
   it("copies the ordinary user message and the filename displayed on its attachment card", async () => {
     const writeText = vi.fn(async () => undefined);
     const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");

@@ -1373,6 +1373,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.partner.test.ts src/components/PartnersPage.test.tsx
 
+      - name: Verify confirmed native file open receipts in attachment previews
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeFileCopyMenu.test.tsx src/components/Timeline.viewport.test.tsx -t 'closes only the current gallery|keeps a text attachment preview|retires the chosen Windows'
+
       - name: Check the loaded glTF maximize control and transparent image in Chromium
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
         shell: bash

@@ -117,7 +117,7 @@ it("omits the action when the host does not advertise file clipboard support", a
   expect(node.querySelector("button")).toBeNull();
 });
 
-it("lazily lists Windows applications, keeps the default first, and retires an adopted list after a specific open failure", async () => {
+it.each(["opened", "failed"] as const)("retires the chosen Windows application list and handles its %s receipt", async status => {
   const listing = deferredValue<JokoDesktopListOpenWithAppsResult>();
   const listOpenWithApps = vi.fn<NonNullable<Window["jokoDesktop"]>["listOpenWithApps"]>(() => listing.promise);
   const retireOpenWithApps = vi.fn<NonNullable<Window["jokoDesktop"]>["retireOpenWithApps"]>(async () => undefined);
@@ -131,8 +131,9 @@ it("lazily lists Windows applications, keeps the default first, and retires an a
   const open = vi.fn<OperationApi["openArtifactFile"]>().mockResolvedValue({ status: "opened" });
   const chosen = deferredValue<JokoDesktopOpenFileResult>();
   const openWith = vi.fn<OperationApi["openArtifactFileWithApplication"]>(() => chosen.promise);
+  const opened = vi.fn();
   const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
-  await act(async () => root!.render(<NativeFileActionsMenu actions={{ openFile: open, openFileWithApplication: openWith }} artifactId="artifact" blobId="blob" name="report.txt" byteSize={2} sourceRevealAvailable={false} ownerKey="task" t={t} />));
+  await act(async () => root!.render(<NativeFileActionsMenu actions={{ openFile: open, openFileWithApplication: openWith }} artifactId="artifact" blobId="blob" name="report.txt" byteSize={2} sourceRevealAvailable={false} ownerKey="task" onOpened={opened} t={t} />));
   expect(listOpenWithApps).not.toHaveBeenCalled();
   const menu = node.querySelector<HTMLDetailsElement>(".message-action-menu")!;
   const submenu = node.querySelector<HTMLDetailsElement>(".native-file-actions__open-with")!;
@@ -162,9 +163,10 @@ it("lazily lists Windows applications, keeps the default first, and retires an a
   expect(openWith.mock.calls[0]?.[3]).toMatchObject({ listOccurrence });
   expect(openWith.mock.calls[0]?.[4]).toMatchObject({ label: "Editor" });
   expect(retireOpenWithApps).not.toHaveBeenCalled();
-  await act(async () => chosen.resolve({ status: "failed", reason: "open" }));
+  await act(async () => chosen.resolve(status === "opened" ? { status } : { status, reason: "open" }));
   expect(retireOpenWithApps).toHaveBeenCalledExactlyOnceWith(listOccurrence);
-  expect(node.querySelector('[role="alert"]')?.textContent).toBe("media.fileOpenFailed");
+  expect(opened).toHaveBeenCalledTimes(status === "opened" ? 1 : 0);
+  expect(node.querySelector('[role="alert"]')?.textContent).toBe(status === "failed" ? "media.fileOpenFailed" : undefined);
 });
 
 it("soft-falls back to the default item and invalidates late lists on close, a new list, pagehide, and unmount", async () => {
