@@ -75,6 +75,7 @@ const MANAGED_BRANCH_PREFIX = "joko/ephemeral";
 const SNAPSHOT_REF_PREFIX = "refs/joko/worktree-snapshots";
 const ENTRY_ID_PATTERN = /^[a-f0-9]{24}$/u;
 const MERGED_ARCHIVE_REFRESH_TIMEOUT_MS = 8_000;
+const CREATION_ROLLBACK_TIMEOUT_MS = 15_000;
 
 export interface EphemeralWorktreeServiceOptions {
   readonly storageRoot: string;
@@ -165,6 +166,11 @@ export class EphemeralWorktreeService {
           continue;
         }
         try {
+          if (entry.status === "creating") {
+            await this.#rollbackCreation(entry, control);
+            records.push(sweepRecord(entry, "removed", "interrupted_creation"));
+            continue;
+          }
           if (preservedOwners.has(entry.sessionId)) {
             const release = await this.#releaseEntry(entry, true, control);
             records.push(sweepRecord(entry, "preserved", release.reason ?? "archived_session"));
@@ -182,9 +188,10 @@ export class EphemeralWorktreeService {
             release.reason
           ));
         } catch (error) {
-          const current = store.get(entry.id) ?? entry;
-          await store.set(preservedEntry(current, this.#now()), control)
-            .catch(() => undefined);
+          const current = store.get(entry.id);
+          if (current !== undefined && current.status !== "creating") {
+            await store.set(preservedEntry(current, this.#now()), control).catch(() => undefined);
+          }
           records.push(sweepRecord(entry, "preserved", errorCode(error)));
         }
       }
@@ -241,24 +248,27 @@ export class EphemeralWorktreeService {
       const accepted = validateAcquireRequest(request);
       const store = this.#requireStore();
       const existing = store.entries().find((entry) => entry.sessionId === accepted.sessionId);
+      const detection = await probeWorktreeCwd(accepted.cwd, control);
       if (existing !== undefined) {
-        const detection = await probeWorktreeCwd(accepted.cwd, control);
-        if (existing.status === "creating" || !samePath(existing.repositoryRoot, detection.repositoryRoot)) {
+        if (!samePath(existing.repositoryRoot, detection.repositoryRoot)) {
           throw new WorktreeServiceError(
             "SESSION_CONFLICT",
             "The session already owns a different worktree lease.",
             { sessionId: accepted.sessionId }
           );
         }
-        const restored = await this.#restoreEntry(existing, control, options?.mayRefreshMergedArchive);
-        return Object.freeze({
-          lease: leaseFromEntry(restored.entry),
-          existing: true,
-          ...(restored.mergedRefresh === undefined ? {} : { mergedRefresh: restored.mergedRefresh })
-        });
+        if (existing.status === "creating") {
+          await this.#rollbackCreation(existing, control);
+        } else {
+          const restored = await this.#restoreEntry(existing, control, options?.mayRefreshMergedArchive);
+          return Object.freeze({
+            lease: leaseFromEntry(restored.entry),
+            existing: true,
+            ...(restored.mergedRefresh === undefined ? {} : { mergedRefresh: restored.mergedRefresh })
+          });
+        }
       }
 
-      const detection = await probeWorktreeCwd(accepted.cwd, control);
       if (detection.isLinkedWorktree) {
         throw new WorktreeServiceError("CWD_IS_WORKTREE", "A linked worktree cannot be used as a worktree base.");
       }
@@ -710,19 +720,91 @@ export class EphemeralWorktreeService {
       await store.set(active, control);
       return active;
     } catch (error) {
-      const failed: ManagedWorktreeEntry = { ...creating, status: "failed", updatedAt: this.#now() };
-      await store.set(failed, control).catch(() => undefined);
+      // The cancelled request can no longer publish a lease. Retire only the
+      // unpublished checkout owned by its durable creation record.
+      const rollback = new WorktreeOperationControl({ signal: AbortSignal.timeout(CREATION_ROLLBACK_TIMEOUT_MS) },
+        CREATION_ROLLBACK_TIMEOUT_MS, this.#now);
       try {
-        await this.#destroyEntry(failed, control);
+        await this.#rollbackCreation(creating, rollback);
       } catch {
-        if (isTerminalError(error)) throw error;
+        if (isTerminalError(error) && isWorktreeServiceError(error)) {
+          throw new WorktreeServiceError(error.code, error.message, { ...error.details, cleanupPending: true });
+        }
         throw new WorktreeServiceError(
           "CLEANUP_FAILED",
-          "A failed worktree creation could not be destroyed safely."
+          "A failed worktree creation was retained for safe cleanup."
         );
       }
       throw error;
     }
+  }
+
+  async #rollbackCreation(entry: ManagedWorktreeEntry, control: WorktreeOperationControl): Promise<void> {
+    await withWorktreeSourceLock(entry.path, async () => {
+      const store = this.#requireStore();
+      const current = store.get(entry.id);
+      if (current === undefined) return;
+      if (current.status !== "creating" || current.sessionId !== entry.sessionId || current.branch !== entry.branch
+        || !samePath(current.path, entry.path) || !samePath(current.repositoryRoot, entry.repositoryRoot)
+        || current.source.commit !== entry.source.commit) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The pending worktree creation owner changed.");
+      }
+      await this.#validateManagedPath(current, false);
+      const repository = await probeWorktreeCwd(current.repositoryRoot, control);
+      if (repository.isLinkedWorktree || !samePath(repository.repositoryRoot, current.repositoryRoot)
+        || await cancelWorktreeSourceUses(current.path)) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The pending worktree creation is still in use or its repository changed.");
+      }
+
+      const ref = `refs/heads/${current.branch}`;
+      const listing = async () => (await runGit(["worktree", "list", "--porcelain", "-z"], current.repositoryRoot, control))
+        .stdout.split("\0\0").map(record => record.split("\0"));
+      const matchesSlot = (record: string[]) => {
+        const path = record[0];
+        return path?.startsWith("worktree ") === true && samePath(path.slice(9), current.path);
+      };
+      const registrations = await listing();
+      const registered = registrations.find(matchesSlot);
+      const tip = await runGit(["rev-parse", "--verify", "--quiet", ref],
+        current.repositoryRoot, control, { expectedExitCodes: [1] });
+      if ((tip.exitCode === 0 && tip.stdout.trim() !== current.source.commit)
+        || registrations.some(record => !matchesSlot(record) && record.includes(`branch ${ref}`))) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The pending worktree branch moved or now belongs to another checkout.");
+      }
+      if (await pathExists(current.path)) {
+        const checkout = await probeWorktreeCwd(current.path, control);
+        if (tip.exitCode !== 0 || !registered?.includes(`branch ${ref}`) || !checkout.isLinkedWorktree
+          || !samePath(checkout.repositoryRoot, current.path) || !samePath(checkout.gitCommonDirectory, repository.gitCommonDirectory)
+          || checkout.currentBranch !== current.branch || checkout.headCommit !== current.source.commit
+          || !(await isWorktreeCompletelyClean(current.path, control))) {
+          throw new WorktreeServiceError("CLEANUP_FAILED", "The pending checkout could not be verified clean for removal.");
+        }
+        await this.#validateManagedPath(current, true);
+        await runGit(["worktree", "remove", current.path], current.repositoryRoot, control);
+      }
+      const assertVacant = async () => {
+        if (await pathExists(current.path) || (await listing()).some(record => matchesSlot(record) || record.includes(`branch ${ref}`))) {
+          throw new WorktreeServiceError("CLEANUP_FAILED", "The pending checkout still has a Git registration.");
+        }
+      };
+      if (tip.exitCode === 0) {
+        await runGit(["update-ref", "--stdin"], current.repositoryRoot, control, {
+          refTransaction: {
+            commands: ["start", "option no-deref", `delete ${ref} ${current.source.commit}`, "prepare", ""].join("\n"),
+            beforeCommit: async () => {
+              const symbolic = await runGit(["symbolic-ref", "--quiet", "--no-recurse", ref],
+                current.repositoryRoot, control, { expectedExitCodes: [1] });
+              if (symbolic.exitCode === 0) throw new WorktreeServiceError("SESSION_CONFLICT", "The pending worktree branch became symbolic.");
+              await assertVacant();
+            }
+          }
+        });
+      } else {
+        await assertVacant();
+      }
+      await store.delete(current.id, control);
+      await this.#removeEmptyRepositoryDirectory(current);
+    }, control.signal);
   }
 
   async #releaseEntry(

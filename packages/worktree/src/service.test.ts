@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   lstat,
   mkdir,
@@ -420,6 +421,70 @@ describe("EphemeralWorktreeService", () => {
       .toEqual({ state: "active", dirty: true });
     expect(service.snapshot()).toMatchObject({ initialized: true, residualCount: 0 });
     expect(service.snapshot().active).toHaveLength(1);
+  });
+
+  test.each(["abort", "timeout"] as const)("rolls back a worktree creation after %s without losing the original failure", { timeout: 35_000 }, async mode => {
+    const fixture = await createRepositoryFixture();
+    const hooks = join(fixture.root, "hooks");
+    const entered = join(hooks, "entered");
+    await mkdir(hooks);
+    await git(fixture.repositoryRoot, ["config", "core.hooksPath", hooks]);
+    await writeFile(join(hooks, "post-checkout"), [
+      "#!/bin/sh",
+      'printf ready > "$(dirname "$0")/entered"',
+      mode === "abort" ? "sleep 20" : "",
+      ""
+    ].join("\n"), { mode: 0o755 });
+    const service = new EphemeralWorktreeService({
+      storageRoot: fixture.storageRoot,
+      now: () => mode === "timeout" && existsSync(entered) ? 61_000 : 1
+    });
+    unwrap(await service.initialize());
+    const abort = new AbortController();
+    const request = { sessionId: "unpublished", cwd: fixture.repositoryRoot };
+    const pending = service.acquire(request, { signal: abort.signal, timeoutMs: 60_000 });
+    if (mode === "abort") {
+      try {
+        await vi.waitFor(() => expect(existsSync(entered)).toBe(true), { timeout: 8_000 });
+      } finally {
+        abort.abort();
+      }
+    }
+    expectFailure(await pending, mode === "abort" ? "ABORTED" : "OPERATION_TIMEOUT");
+    expect(service.snapshot()).toMatchObject({ active: [], residualCount: 0 });
+    expect(await persistedEntries(fixture.storageRoot)).toEqual([]);
+    expect(await git(fixture.repositoryRoot, ["for-each-ref", "refs/heads/joko/ephemeral"])).toBe("");
+    expect((await git(fixture.repositoryRoot, ["worktree", "list"])).trim().split("\n")).toHaveLength(1);
+    await git(fixture.repositoryRoot, ["config", "--unset", "core.hooksPath"]);
+    expect(unwrap(await service.acquire(request)).existing).toBe(false);
+  });
+
+  test.each(["clean", "edited", "moved"] as const)("reconciles an interrupted worktree creation on restart when its checkout is %s", { timeout: 30_000 }, async state => {
+    const fixture = await createRepositoryFixture();
+    const first = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await first.initialize());
+    const sessionId = "interrupted-creation";
+    const { lease } = unwrap(await first.acquire({ sessionId, cwd: fixture.repositoryRoot }));
+    first.dispose();
+    await rewriteOnlyEntry(fixture.storageRoot, entry => ({ ...entry, status: "creating" }));
+    const marker = join(lease.path, "user.ignored");
+    if (state === "edited") await writeFile(marker, "keep this edit\n");
+    if (state === "moved") await git(lease.path, ["commit", "--allow-empty", "-m", "late commit"]);
+    const tip = await git(lease.path, ["rev-parse", "HEAD"]);
+
+    const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    const recovered = unwrap(await reopened.initialize({ retainSessionIds: [sessionId] }));
+    expect(recovered.removed).toBe(state === "clean" ? 1 : 0);
+    expect(reopened.snapshot().active).toEqual([]);
+    if (state === "clean") {
+      expect(await persistedEntries(fixture.storageRoot)).toEqual([]);
+      expect(existsSync(lease.path)).toBe(false);
+      expect(await gitBranchExists(fixture.repositoryRoot, lease.branch)).toBe(false);
+    } else {
+      expect(await persistedEntries(fixture.storageRoot)).toMatchObject([{ id: lease.id, status: "creating" }]);
+      expect(await git(lease.path, ["rev-parse", "HEAD"])).toBe(tip);
+      if (state === "edited") expect(await readFile(marker, "utf8")).toBe("keep this edit\n");
+    }
   });
 
   test("derives a distinct lease from one stable HEAD, index, tracked tree, and untracked tree", { timeout: 20_000 }, async () => {
