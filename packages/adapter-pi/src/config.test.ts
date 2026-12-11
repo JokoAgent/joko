@@ -450,6 +450,60 @@ describe("managed Pi catalog", () => {
     expect(providers["custom-path-gateway"].models[1].baseUrl).toBeUndefined();
   });
 
+  it("uses the selected Google wire protocol and only bounds tool IDs on configured Chat routes", async () => {
+    const home = await mkdtemp(join(tmpdir(), "joko-pi-google-chat-routes-"));
+    const google = {
+      id: "google-wire",
+      api: "google-generative-ai" as const,
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      keyless: true,
+      models: [
+        { id: "inherited-chat", api: "openai-completions" as const },
+        { id: "model-chat", api: "openai-completions" as const, baseUrl: "https://GENERATIVELANGUAGE.googleapis.com/v1/" },
+        { id: "model-native", baseUrl: "https://generativelanguage.googleapis.com/v1/openai/" }
+      ]
+    };
+    const openai = {
+      id: "official-openai",
+      api: "openai-completions" as const,
+      baseUrl: "https://api.openai.com/v1/",
+      keyless: true,
+      models: [{ id: "bounded" }, { id: "opaque", compat: { maxToolCallIdLength: null } }]
+    };
+    await provisionManagedCatalog(home, [
+      google,
+      { ...google, id: "google-explicit-path", requestPath: "/custom" },
+      openai,
+      { ...openai, id: "openai-explicit-path", requestPath: "/custom" },
+      { ...openai, id: "external-gateway", baseUrl: "https://gateway.example/v1", models: [
+        { id: "opaque" }, { id: "bounded", compat: { maxToolCallIdLength: 64 } }
+      ] }
+    ]);
+    const runtime = await ModelRuntime.create({ modelsPath: join(home, "models.json"), modelsStorePath: join(home, "library"),
+      allowModelNetwork: false, refreshOnCreate: false,
+      credentials: { read: async () => undefined, list: async () => [], modify: async () => undefined, delete: async () => {} } });
+    for (const [id, version] of [["inherited-chat", "v1beta"], ["model-chat", "v1"]] as const) {
+      const model = runtime.getModel("google-wire", id)!;
+      expect(model).toMatchObject({
+        api: "openai-completions",
+        baseUrl: "https://generativelanguage.googleapis.com/" + version + "/openai",
+        compat: { supportsStore: false }
+      });
+      expect(model.compat ?? {}).not.toHaveProperty("maxToolCallIdLength");
+    }
+    expect(runtime.getModel("google-wire", "model-native")).toMatchObject({
+      api: "google-generative-ai", baseUrl: "https://generativelanguage.googleapis.com/v1"
+    });
+    const explicitGoogle = runtime.getModel("google-explicit-path", "inherited-chat")!;
+    expect(explicitGoogle.baseUrl).toBe(google.baseUrl);
+    expect(explicitGoogle.compat ?? {}).not.toHaveProperty("supportsStore");
+    expect(runtime.getModel("official-openai", "bounded")).toMatchObject({ compat: { maxToolCallIdLength: 64 } });
+    expect(runtime.getModel("official-openai", "opaque")).toMatchObject({ compat: { maxToolCallIdLength: null } });
+    expect(runtime.getModel("openai-explicit-path", "bounded")!.compat ?? {}).not.toHaveProperty("maxToolCallIdLength");
+    expect(runtime.getModel("external-gateway", "bounded")).toMatchObject({ compat: { maxToolCallIdLength: 64 } });
+    expect(runtime.getModel("external-gateway", "opaque")!.compat ?? {}).not.toHaveProperty("maxToolCallIdLength");
+  });
+
   it("derives Copilot model discovery URLs and client headers for GitHub Enterprise tenants", async () => {
     expect(copilotModelsUrl("https://copilot-api.acme.ghe.com")?.href).toBe("https://copilot-api.acme.ghe.com/models");
     expect(copilotModelsUrl("https://COPILOT-API.acme-corp-1.ghe.com/v1/")?.href).toBe("https://copilot-api.acme-corp-1.ghe.com/models");

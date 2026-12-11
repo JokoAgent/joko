@@ -722,10 +722,24 @@ export function rootForV1Endpoint(baseUrl: string): string | undefined {
   }
 }
 
+function officialGoogleApiPath(endpoint: string | undefined): string | undefined {
+  const url = endpoint === undefined ? null : URL.parse(endpoint);
+  if (url?.origin !== "https://generativelanguage.googleapis.com"
+    || url.username || url.password || url.search || url.hash) return undefined;
+  const path = url.pathname.replace(/\/+$/u, "");
+  return /^\/v1(?:beta)?(?:\/openai)?$/u.test(path) ? path : undefined;
+}
+
 function managedPiModelBaseUrl(provider: PiManagedProvider, model: PiManagedModel): string | undefined {
   const api = model.api ?? provider.api ?? "openai-completions";
   const endpoint = (model.baseUrl ?? provider.baseUrl)?.replace(/\/+$/u, "");
   if (provider.requestPath !== undefined) return model.baseUrl;
+  const googlePath = officialGoogleApiPath(endpoint);
+  if (googlePath !== undefined && (api === "google-generative-ai" || api === "openai-completions")) {
+    const nativePath = googlePath.replace(/\/openai$/u, "");
+    const path = api === "openai-completions" ? nativePath + "/openai" : nativePath;
+    return path === googlePath ? model.baseUrl : "https://generativelanguage.googleapis.com" + path;
+  }
   if (endpoint !== undefined && model.id === "step-5" && api === "anthropic-messages"
     && /^https:\/\/api\.stepfun\.com(?:\/step_plan)?(?:\/v1)?$/u.test(endpoint)) {
     // The published Anthropic client appends /v1/messages to the model base.
@@ -736,9 +750,6 @@ function managedPiModelBaseUrl(provider: PiManagedProvider, model: PiManagedMode
       const root = rootForV1Endpoint(provider.baseUrl);
       if (root !== undefined) return root;
     } else if (api === "google-generative-ai") {
-      if (endpoint !== undefined && /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/openai$/u.test(endpoint)) {
-        return endpoint.replace(/\/openai$/u, "");
-      }
       if (provider.api === undefined || provider.api === "openai-completions" || provider.api === "openai-responses") {
         const root = rootForV1Endpoint(provider.baseUrl);
         if (root !== undefined && root !== "https://generativelanguage.googleapis.com") return `${root}/v1beta`;
@@ -788,8 +799,15 @@ function managedPiModelConfiguration(provider: PiManagedProvider, model: PiManag
           ...(levels.minimal === "minimal" ? { minimal: "low" } : {}),
           ...(levels.xhigh === "xhigh" ? { xhigh: "max" } : {}) };
       }
-    } else if (api === "openai-completions" && /^https:\/\/generativelanguage\.googleapis\.com\/v1(?:beta)?\/openai$/u.test(endpoint)) {
-      piModel.compat = { supportsStore: false, ...provider.compat, ...model.compat };
+    } else if (api === "openai-completions") {
+      const effectiveEndpoint = resolvedBaseUrl ?? endpoint;
+      const url = URL.parse(effectiveEndpoint);
+      if (officialGoogleApiPath(effectiveEndpoint)?.endsWith("/openai")) {
+        piModel.compat = { supportsStore: false, ...provider.compat, ...model.compat };
+      } else if (url?.origin === "https://api.openai.com" && /^\/v1\/?$/u.test(url.pathname)
+        && !url.username && !url.password && !url.search && !url.hash) {
+        piModel.compat = { maxToolCallIdLength: 64, ...provider.compat, ...model.compat };
+      }
     }
   }
   const contextWindow = model.contextWindow ?? 128_000;

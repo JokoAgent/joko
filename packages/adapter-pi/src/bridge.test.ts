@@ -156,7 +156,7 @@ describe("managed Pi bridge boundaries", () => {
 
   it("sanitizes incomplete Chat tool_calls by occurrence and deterministically bounds > 64-char tool IDs", () => {
     const sanitize = managedChatToolHistorySanitizer();
-    const model = { api: "openai-completions" };
+    const model = { api: "openai-completions", compat: { maxToolCallIdLength: 64 } };
     const call = (id: unknown, name: unknown) => ({ id, type: "function", function: { name, arguments: "{}" } });
     for (const [id, name] of [["", ""], ["call_bad", ""], ["", "read"], [undefined, "read"], ["call_bad", undefined], ["  ", "read"]] as const) {
       const valid = call("call_good", "read");
@@ -219,10 +219,15 @@ describe("managed Pi bridge boundaries", () => {
     expect(bounded.messages[0]!.tool_calls[0].id).toBe(collidingShort);
     expect(bounded.messages[2]!.tool_call_id).toBe(rewrittenId);
     expect((sanitize(longPayload, model) as { messages: Array<Record<string, any>> }).messages[2]!.tool_call_id).toBe(rewrittenId);
+    expect(sanitize(longPayload, { api: "openai-completions" })).toBe(longPayload);
+    expect(sanitize(longPayload, { ...model, compat: { maxToolCallIdLength: null } })).toBe(longPayload);
+    expect(sanitize(longPayload, { ...model, api: "openai-responses" })).toBe(longPayload);
   });
 });
 
-function managedChatToolHistorySanitizer(): (payload: unknown, model: { api?: string } | undefined) => unknown {
+type ChatToolHistoryModel = { api?: string; compat?: Readonly<Record<string, unknown>> };
+
+function managedChatToolHistorySanitizer(): (payload: unknown, model: ChatToolHistoryModel | undefined) => unknown {
   const start = MANAGED_BRIDGE_SOURCE.indexOf("function completeChatToolHistory(");
   const end = MANAGED_BRIDGE_SOURCE.indexOf("\n\nfunction readMcpDescriptor(", start);
   if (start < 0 || end < 0) throw new Error("Managed Chat tool history sanitizer source is unavailable");
@@ -234,7 +239,7 @@ function managedChatToolHistorySanitizer(): (payload: unknown, model: { api?: st
   if (syntaxErrors.length > 0) throw new Error("Managed Chat tool history sanitizer is invalid TypeScript");
   return Function("createHash", `${output.outputText}\nreturn sanitizeChatToolHistory;`)(createHash) as (
     payload: unknown,
-    model: { api?: string } | undefined
+    model: ChatToolHistoryModel | undefined
   ) => unknown;
 }
 

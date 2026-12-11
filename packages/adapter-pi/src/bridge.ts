@@ -742,8 +742,12 @@ function completeChatToolHistory(payload: unknown, model: { api?: string } | und
   return changed ? { ...record, messages } : payload;
 }
 
-function boundedChatToolIds(payload: unknown, model: { api?: string } | undefined): unknown {
-  if (model?.api !== "openai-completions" || !payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+type ChatToolHistoryModel = { api?: string; compat?: Readonly<Record<string, unknown>> };
+
+function boundedChatToolIds(payload: unknown, model: ChatToolHistoryModel | undefined): unknown {
+  // Some Chat endpoints use opaque IDs to carry tool thought signatures.
+  if (model?.api !== "openai-completions" || model.compat?.maxToolCallIdLength !== 64
+    || !payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
   const record = payload as Record<string, unknown>;
   if (!Array.isArray(record.messages)) return payload;
   const ids = new Set<string>();
@@ -799,7 +803,7 @@ function boundedChatToolIds(payload: unknown, model: { api?: string } | undefine
   };
 }
 
-function sanitizeChatToolHistory(payload: unknown, model: { api?: string } | undefined): unknown {
+function sanitizeChatToolHistory(payload: unknown, model: ChatToolHistoryModel | undefined): unknown {
   return boundedChatToolIds(completeChatToolHistory(payload, model), model);
 }
 
