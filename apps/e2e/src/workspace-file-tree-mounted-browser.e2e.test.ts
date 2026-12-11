@@ -216,16 +216,19 @@ mountedIt("renders complete workspace SVGs and downloads the unchanged source wh
     expect(await imageWidth()).toBe(40);
     expect(await editor.isVisible()).toBe(false);
     await body.getByRole("button", { name: "Show source", exact: true }).click();
-    await editor.fill(svg(85));
+    await editor.fill(svg(185));
     await body.locator('[data-dirty="true"]').waitFor();
     await body.getByRole("button", { name: "Show preview", exact: true }).click();
-    expect(await imageWidth()).toBe(85);
+    expect(await imageWidth()).toBe(185);
     await expectDownload(name, original);
     await body.getByRole("button", { name: "Show source", exact: true }).click();
-    expect(await editor.innerText()).toContain('width="85"');
+    expect(await editor.innerText()).toContain('width="185"');
     await editor.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
     await body.locator('[data-dirty="false"]').waitFor();
-    expect(await readFile(path, "utf8")).toContain('width="85"');
+    const saved = await readFile(path);
+    expect(saved.toString("utf8")).toContain('width="185"');
+    expect(saved.length).not.toBe(original.length);
+    await expectDownload(name, saved);
 
     await row(largeName).click();
     await body.getByText("Preview truncated", { exact: true }).waitFor();

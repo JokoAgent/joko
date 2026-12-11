@@ -195,5 +195,5 @@ export function applyWorkspaceFileWriteReceipt(
   preview: WorkspaceFilePreviewView | undefined, draft: WorkspaceFileSaveDraft, revision: string
 ): WorkspaceFilePreviewView | undefined {
   if (!preview || !isEditableWorkspacePreview(preview) || preview.path !== draft.path || preview.revision !== draft.expectedRevision) return preview;
-  return { ...preview, text: draft.text, revision };
+  return { ...preview, text: draft.text, revision, byteSize: new TextEncoder().encode(draft.text).byteLength };
 }
