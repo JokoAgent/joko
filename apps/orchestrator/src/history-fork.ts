@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isInternalContinuation, redactSecrets, type MessageBlock, type SessionDescriptor } from "@joko/core";
 import { StoreError, type OperationalStore } from "@joko/store";
 import { visitActiveSessionTimelineEvents } from "./operational-pagination.js";
-import { buildSessionHandoffText } from "./session-handoff-text.js";
+import { buildSessionHandoffText, handoffMessageText } from "./session-handoff-text.js";
 
 export interface HistoryForkSource {
   readonly sessionId: string;
@@ -53,6 +53,6 @@ export function readHistoryForkPrefix(store: OperationalStore, source: HistoryFo
 export function historyForkHandoff(messages: readonly HistoryForkMessage[], sessionId: string, fromLabel: string, toLabel: string): string | undefined {
   if (!messages.length) return undefined;
   const rows = messages.map(message => ({ createdAt: message.at, role: message.role,
-    content: message.blocks.map(block => block.kind === "text" ? block.text : block.kind === "image" ? "[Image attachment]" : block.kind === "artifact" ? `[Artifact: ${block.label}]` : "").join("\n") }));
+    content: handoffMessageText(message.blocks, message.role) }));
   return buildSessionHandoffText(rows, { sessionId, fromLabel, toLabel, mode: "full" });
 }

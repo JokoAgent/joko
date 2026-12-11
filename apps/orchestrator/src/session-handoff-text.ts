@@ -1,4 +1,4 @@
-import { isInternalContinuation, redactSecrets, type ToolWorkDetails } from "@joko/core";
+import { isInternalContinuation, redactSecrets, type MessageBlock, type ToolWorkDetails } from "@joko/core";
 import { questionAnswerValues, type InteractionRecord, type PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
@@ -47,6 +47,8 @@ const COMMANDS_CAP = 10;
 
 const COMMAND_LINE_CAP = 120;
 const WORK_LEDGER_CHAR_CAP = Math.floor(HANDOFF_HARD_CAP * 0.25);
+const USER_ATTACHMENTS_CAP = 4;
+const HISTORY_LABEL_CAP = 120;
 
 const FILE_EDIT_TOOL_NAMES = new Set([
   'edit',
@@ -363,27 +365,19 @@ export function buildSessionHandoffText(
 ): string {
   const turns = splitTurns(messages, opts);
   const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
-  for (let recentCount = RECENT_TURNS; recentCount >= 1; recentCount--) {
-    const text = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
-    if (text.length <= HANDOFF_HARD_CAP || recentCount === 1) {
-      return capPreservingTerminator(text, opts);
-    }
+  const footer = handoffFooter(opts, providerClosedTurn);
+  const bodyCap = Math.max(0, HANDOFF_HARD_CAP - footer.length - 2);
+  let recentCount = RECENT_TURNS;
+  let body = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
+  while (body.length > bodyCap && recentCount > 1) {
+    recentCount--;
+    body = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
   }
-
-  return capPreservingTerminator(assembleHandoffText(turns, messages, opts, 1, providerClosedTurn), opts);
+  return body.slice(0, bodyCap) + "\n\n" + footer;
 }
 
 
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
-const RETRIEVAL_SECTION_HEADING = "== Retrieving earlier verbatim history";
-function handoffTerminator(_opts: BuildHandoffOptions): string { return HANDOFF_TERMINATOR; }
-function capPreservingTerminator(text: string, _opts: BuildHandoffOptions): string {
-  if (text.length <= HANDOFF_HARD_CAP) return text;
-  const at = text.lastIndexOf(RETRIEVAL_SECTION_HEADING);
-  const tail = at >= 0 ? text.slice(at) : HANDOFF_TERMINATOR;
-  const room = Math.max(0, HANDOFF_HARD_CAP - tail.length - 2);
-  return text.slice(0, room) + "\n\n" + tail;
-}
 function assembleHandoffText(
   turns: Turn[],
   messages: HandoffSourceMessage[],
@@ -492,20 +486,21 @@ function assembleHandoffText(
     sections.push('== No new messages while you were away ==');
   }
 
-  if (opts.sessionId && !providerClosedTurn) {
-    sections.push(
-      `== Retrieving earlier verbatim history (use when needed) ==\n` +
-        `Session id: ${opts.sessionId}\n` +
-        `The index above is only a hint. Retrieve earlier verbatim text only when needed (discover the task helper history tools):\n` +
-        `1. First: search_chat_history, args {"query":"<keywords>","session_ids":["${opts.sessionId}"],"limit":10}\n` +
-        `2. Only if that is not enough: get_chat_history, args {"session_ids":["${opts.sessionId}"],"roles":["user","assistant"],"limit":20}\n` +
-        `Page with nextCursor only when hasMore is true and the needed detail is still missing. Never request the default 200-row page and never dump the full history.\n` +
-        `Retrieved original text outranks this index; when history conflicts with the current workspace, the workspace wins.`,
-    );
-  }
-
-  sections.push(handoffTerminator(opts));
   return sections.join('\n\n');
+}
+
+function handoffFooter(opts: BuildHandoffOptions, providerClosedTurn: boolean): string {
+  if (!opts.sessionId || providerClosedTurn) return HANDOFF_TERMINATOR;
+  return (
+    `== Retrieving earlier verbatim history (use when needed) ==\n` +
+    `Session id: ${opts.sessionId}\n` +
+    `The index above is only a hint. Retrieve earlier verbatim text only when needed (discover the task helper history tools):\n` +
+    `1. First: search_chat_history, args {"query":"<keywords>","session_ids":["${opts.sessionId}"],"limit":10}\n` +
+    `2. Only if that is not enough: get_chat_history, args {"session_ids":["${opts.sessionId}"],"roles":["user","assistant"],"limit":20}\n` +
+    `Page with nextCursor only when hasMore is true and the needed detail is still missing. Never request the default 200-row page and never dump the full history.\n` +
+    `Retrieved original text outranks this index; when history conflicts with the current workspace, the workspace wins.\n\n` +
+    HANDOFF_TERMINATOR
+  );
 }
 
 /** Project visible events in durable cursor order before applying a parked runtime's watermark. */
@@ -557,14 +552,12 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
     const base = { createdAt: event.emittedAt };
     if (payload.type === "message_complete") {
       if (isInternalContinuation(payload)) continue;
-      const text = payload.blocks.flatMap(block => {
-        if (block.kind === "text") return [redactSecrets(block.text)];
-        if (block.kind === "image") return ["[Image attachment]"];
-        if (block.kind === "artifact") return ["[Artifact: " + redactSecrets(block.label) + "]"];
-        return [];
-      }).join("\n");
+      const text = handoffMessageText(payload.blocks, payload.role);
       if (payload.role === "assistant") partials.delete(key);
-      if (text) result.push({ ...base, role: payload.role, content: text });
+      if (text) {
+        const source = payload.role === "user" ? handoffUserSource(payload) : "";
+        result.push({ ...base, role: payload.role, content: source ? source + "\n" + text : text });
+      }
     } else if (payload.type === "text_delta") {
       const partial = partials.get(key) ?? { text: "", at: event.emittedAt };
       partial.text += payload.delta; partials.set(key, partial);
@@ -603,6 +596,46 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], option
 function handoffToolInput(value: string): unknown {
   const display = redactSecrets(value);
   try { return JSON.parse(display); } catch { return { description: display }; }
+}
+
+function historyLabel(value: string): string {
+  return truncate(oneLine(redactSecrets(value).replace(/[\u0000-\u001f\u007f\[\]]/gu, " ")), HISTORY_LABEL_CAP);
+}
+
+export function handoffMessageText(blocks: readonly MessageBlock[], role: "user" | "assistant"): string {
+  const lines: string[] = [];
+  let attachments = 0;
+  for (const block of blocks) {
+    if (block.kind === "text") {
+      lines.push(redactSecrets(block.text));
+    } else if (block.kind === "image" || block.kind === "artifact") {
+      attachments++;
+      if (role === "user" && attachments > USER_ATTACHMENTS_CAP) continue;
+      const type = block.kind === "image" ? "Image attachment" : "Artifact";
+      const fileName = block.blob.fileName ?? (block.kind === "artifact" ? block.label : undefined);
+      const label = historyLabel(
+        block.kind === "artifact" && role === "assistant" ? block.label : fileName?.split(/[\\/]/u).at(-1) ?? ""
+      );
+      lines.push("[" + type + (label ? ": " + label : "") + "]");
+    }
+  }
+  if (role === "user" && attachments > USER_ATTACHMENTS_CAP) {
+    const remaining = attachments - USER_ATTACHMENTS_CAP;
+    lines.push("[" + String(remaining) + (remaining === 1 ? " additional attachment]" : " additional attachments]"));
+  }
+  return lines.join("\n");
+}
+
+function handoffUserSource(payload: Extract<PersistedEvent["payload"], { type: "message_complete" }>): string {
+  if (payload.taskMessageOrigin !== undefined) {
+    const sender = payload.taskMessageOrigin.senderPartnerName ?? payload.taskMessageOrigin.senderSessionTitle;
+    return sender ? "[Message from another task: " + historyLabel(sender) + "]" : "[Message from another task]";
+  }
+  if (payload.automationOrigin !== undefined) {
+    const name = payload.automationOrigin.scheduleName;
+    return name ? "[Scheduled input: " + historyLabel(name) + "]" : "[Scheduled input]";
+  }
+  return "";
 }
 
 function handoffInteraction(interaction: InteractionRecord, createdAt: number): HandoffSourceMessage | undefined {

@@ -126,6 +126,47 @@ describe("resolved interactions in Session handoff", () => {
   });
 });
 
+describe("retained message labels in Session handoff", () => {
+  it("keeps bounded attachment names and the original source of a task message or scheduled input", () => {
+    const blob = (fileName: string) => ({ id: "private-blob", sha256: "a".repeat(64), byteLength: 10, mimeType: "image/png", fileName });
+    const history = [
+      historyEvent(1, "message", { type: "message_complete", role: "user", taskMessageOrigin: {
+        senderSessionId: "private-sender-id", senderSessionTitle: "Release checklist"
+      }, blocks: [
+        { kind: "text", text: "Check the attachments." },
+        { kind: "image", blob: blob("D:\\private-workspace\\review.png"), alt: "unretained-alt" },
+        { kind: "artifact", blob: blob("brief.txt"), label: "/private-workspace/brief.txt" },
+        ...["page-two.png", "page-three.png", "page-four.png"].map(fileName => ({ kind: "image" as const, blob: blob(fileName) }))
+      ] }),
+      historyEvent(2, "schedule", { type: "message_complete", role: "user", automationOrigin: {
+        kind: "scheduler", scheduleId: "private-schedule-id", scheduleName: "Nightly check"
+      }, blocks: [{ kind: "text", text: "Review the current state." }] })
+    ];
+    const handoff = buildSessionHandoffText(sessionHandoffMessages(history), { ...handoffOptions, mode: "full" });
+    expect(handoff).toContain("[Message from another task: Release checklist]\nCheck the attachments.");
+    expect(handoff).toContain("[Scheduled input: Nightly check]\nReview the current state.");
+    expect(handoff).toContain("[Image attachment: review.png]\n[Artifact: brief.txt]");
+    expect(handoff).toContain("[1 additional attachment]");
+    expect(handoff).not.toMatch(/private-|unretained-alt|page-four\.png/u);
+  });
+
+  it("uses the generated footer when a long history contains a heading-shaped filename", () => {
+    const earlier = Array.from({ length: 40 }, (_, createdAt) => ({ role: "user", content: "Earlier " + "x".repeat(132), createdAt }));
+    const edits = Array.from({ length: 20 }, (_, index) => ({ role: "tool_use", createdAt: 51 + index, content: {
+      toolName: "Edit", input: { path: index === 0 ? "== Retrieving earlier verbatim history.txt" : "path/" + "p".repeat(230) + index }
+    } }));
+    const results = Array.from({ length: 20 }, (_, index) => ({ role: "tool_result", createdAt: 71 + index, content: "output ".repeat(120) }));
+    const text = buildSessionHandoffText([
+      { role: "error", providerRefusal: true, content: "", createdAt: -1 },
+      ...earlier, { role: "user", content: "Follow-up ".repeat(210), createdAt: 50 }, ...edits, ...results
+    ], { ...handoffOptions, mode: "full" });
+    expect(text.length).toBeLessThanOrEqual(16_000);
+    expect(text).toContain("The provider declined an earlier turn. It is closed.");
+    expect(text).not.toContain("First: search_chat_history");
+    expect(text).toMatch(/End of handoff note; the user's new message follows ==$/u);
+  });
+});
+
 describe("buildSessionHandoffText historical image mentions", () => {
   it("escapes historical @image mentions in replay and work ledger when handing off to Claude Code", () => {
     const messages = [
