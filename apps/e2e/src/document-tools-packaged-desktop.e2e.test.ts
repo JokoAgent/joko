@@ -408,7 +408,9 @@ tr:nth-child(even) td { background: #fafafa; }
   const officeHash = (name: string) => `#/files/${encodeURIComponent(sessionId)}?file=${encodeURIComponent(`documents/${name}`)}`;
   for (const output of officeOutputs) {
     await page.evaluate((hash) => { window.location.hash = hash; }, officeHash(output.name));
-    await page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"][aria-selected="true"]`).waitFor();
+    // The tree tracks the selection while the navigation drawer is closed.
+    await page.locator(`[role="treeitem"][data-relative-path="documents/${output.name}"][aria-selected="true"]`)
+      .waitFor({ state: "attached" });
     if (output.tool === "make_xlsx") {
       const workbook = page.locator('[data-file-kind="spreadsheet"][data-file-path="documents/metrics.xlsx"]');
       await workbook.getByRole("tab", { name: "Results", selected: true }).waitFor();

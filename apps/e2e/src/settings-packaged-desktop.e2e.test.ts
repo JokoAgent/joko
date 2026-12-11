@@ -424,8 +424,8 @@ windowsPackagedIt("converges conversation settings across real application windo
   }));
   if (project.result?.payload.case !== "target") throw new Error("Settings project creation returned no Target.");
   const targetId = project.result.payload.value.targetId;
-  expect(await manager.clients.worktree.probeTargetWorktree({ targetId }))
-    .toMatchObject({ targetId, eligibility: WorktreeEligibility.ELIGIBLE });
+  const projectProbe = await manager.clients.worktree.probeTargetWorktree({ targetId });
+  expect(projectProbe).toMatchObject({ targetId, eligibility: WorktreeEligibility.ELIGIBLE });
   const sessionIds: string[] = [];
   for (const displayName of ["Settings window A", "Settings window B"]) {
     sessionIds.push(sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
@@ -581,9 +581,11 @@ windowsPackagedIt("converges conversation settings across real application windo
   for (const page of [main, first, second]) await value(page.getByLabel("Custom instructions", { exact: true }), revisedInstructions);
 
   // The seventh field reaches an already mounted creation page, then the actual service.
-  for (const page of [main, second]) await newTask(page, targetId);
-  await main.getByRole("checkbox", { name: "Use for this task", exact: true }).check();
-  for (const page of [main, second]) await checked(page.getByRole("checkbox", { name: "Use for this task", exact: true }), true);
+  const mainIsolation = await newTaskIsolation(main, targetId);
+  const secondIsolation = await newTaskIsolation(second, targetId);
+  await mainIsolation.check();
+  for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, true);
+  await second.keyboard.press("Escape");
   const prompt = "Create from the other window with its confirmed preferences.";
   await second.locator(".new-task-page [data-composer-editor='true'] .composer-rich-editor__content").fill(prompt);
   await second.getByRole("button", { name: "Send", exact: true }).click();
@@ -648,9 +650,11 @@ windowsPackagedIt("converges conversation settings across real application windo
     }
   }
   for (const page of [main, first, second]) await personalized(page, "", true, true, "System browser", "Sidebar Browser");
-  for (const page of [main, second]) await newTask(page, targetId);
-  await second.getByRole("checkbox", { name: "Use for this task", exact: true }).uncheck();
-  for (const page of [main, second]) await checked(page.getByRole("checkbox", { name: "Use for this task", exact: true }), false);
+  const mainRestoredIsolation = await newTaskIsolation(main, targetId);
+  const secondRestoredIsolation = await newTaskIsolation(second, targetId);
+  for (const isolation of [mainRestoredIsolation, secondRestoredIsolation]) await checked(isolation, true);
+  await secondRestoredIsolation.uncheck();
+  for (const isolation of [mainRestoredIsolation, secondRestoredIsolation]) await checked(isolation, false);
   const persisted = await main.evaluate(async () => {
     const opened = indexedDB.open("joko-ui");
     const database = await new Promise<IDBDatabase>((resolveDatabase, reject) => {
@@ -670,6 +674,8 @@ windowsPackagedIt("converges conversation settings across real application windo
     expect(persisted).not.toHaveProperty(key);
   }
   expect(persisted["personalizationPrompts"]).toBeUndefined();
+  const projectKey = projectProbe.repositoryRootDisplay.replace(/\\/gu, "/").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+  expect(persisted["worktreeEnabledByProject"]).toEqual({ [projectKey]: false });
   expect(activeFixture.adapter().sendCalls).toHaveLength(1);
   expect(pageErrors).toEqual([]);
   console.info("Packaged settings: reload and default restores verified.");
@@ -922,16 +928,18 @@ async function settings(page: Page, section: "general" | "personalization"): Pro
     .waitFor({ state: "visible", timeout: 30_000 });
 }
 
-async function newTask(page: Page, targetId: string): Promise<void> {
+async function newTaskIsolation(page: Page, targetId: string): Promise<Locator> {
   await page.evaluate((target) => { location.hash = "/tasks/new?target=" + encodeURIComponent(target); }, targetId);
   await page.locator(".new-task-page").waitFor({ state: "visible", timeout: 30_000 });
+  const isolation = page.getByRole("dialog", { name: "Branch and worktree options", exact: true })
+    .getByRole("checkbox", { name: "Isolate in new worktree", exact: true });
   try {
-    await page.getByRole("checkbox", { name: "Use for this task", exact: true })
-      .waitFor({ state: "visible", timeout: 30_000 });
+    await page.locator(".new-task-worktree-capsule__trigger").click();
+    await isolation.waitFor({ state: "visible", timeout: 30_000 });
   } catch (cause) {
     const projection = await page.locator(".new-task-page").evaluate((root) => ({
       route: location.hash,
-      worktreePresent: root.querySelector(".new-task-worktree") !== null,
+      worktreeMode: root.querySelector(".new-task-worktree-bar")?.getAttribute("data-worktree-mode"),
       warnings: [...root.querySelectorAll(".new-task-warning")].map((element) => element.textContent),
       checkboxes: [...root.querySelectorAll('[role="checkbox"]')].map((element) => ({
         label: element.getAttribute("aria-label"), associated: element.closest("label")?.textContent
@@ -942,8 +950,8 @@ async function newTask(page: Page, targetId: string): Promise<void> {
       ...projection, requests: workspaceRequests.get(page)
     }), { cause });
   }
-  await waitFor(() => page.getByRole("checkbox", { name: "Use for this task", exact: true }).isEnabled(),
-    (enabled) => enabled, "packaged worktree eligibility", 30_000);
+  await waitFor(() => isolation.isEnabled(), (enabled) => enabled, "packaged worktree eligibility", 30_000);
+  return isolation;
 }
 
 async function value(locator: Locator, expected: string): Promise<void> {
