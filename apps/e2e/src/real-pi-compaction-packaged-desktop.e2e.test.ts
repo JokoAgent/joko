@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { clearTimeout as clearNodeTimeout, setTimeout as setNodeTimeout } from "node:timers";
 import { create, fromBinary } from "@bufbuild/protobuf";
+import { ConnectError } from "@connectrpc/connect";
 import {
   CompactionState,
   GetSnapshotRequestSchema,
@@ -18,10 +19,11 @@ import {
   RunState,
   SessionState,
   SessionSnapshotScopeSchema,
-  SnapshotScopeSchema
+  SnapshotScopeSchema,
+  SubmitOperationRequestSchema
 } from "@joko/contracts";
 import { preparePortableSessionImport } from "@joko/orchestrator";
-import { _electron, type ElectronApplication, type Page, type Request } from "playwright-core";
+import { _electron, type ElectronApplication, type Page, type Request, type Response } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { waitFor } from "./fixture.js";
@@ -772,27 +774,78 @@ describe("packaged Desktop Pi compaction", () => {
       await launchManagedDesktop(providerUrl, { compaction: { enabled: true, reserveTokens: 0, keepRecentTokens: 1 } });
     expect(requests).toHaveLength(0);
 
-    await page.evaluate(() => { window.location.hash = "/tasks/new?dialogue=pi"; });
-    const newTask = page.locator(".new-task-page");
-    await newTask.waitFor({ state: "visible", timeout: 30_000 });
-    await newTask.locator(".new-task-composer__select--model", { hasText: "Managed Pi compaction model" })
-      .waitFor({ state: "visible", timeout: 30_000 });
-    await newTask.locator("[data-composer-editor='true'] .composer-rich-editor__content")
-      .fill("A managed Desktop Pi turn before compaction.");
-    await newTask.getByRole("button", { name: "Send", exact: true }).click();
+    const managedOrigin = new URL(managedConnection.origin).origin;
+    const firstTurnSubmissions = new Map<Request, {
+      operationId: string; kind: "createTarget" | "createSession" | "sendInput";
+      expectedConnection: boolean; status?: number; failure?: string;
+    }>();
+    const observeSubmission = (request: Request): void => {
+      const url = new URL(request.url());
+      if (url.origin !== managedOrigin || url.pathname !== "/joko.v1.OperationService/SubmitOperation") return;
+      const bytes = request.postDataBuffer();
+      if (bytes === null || bytes.byteLength > 64 * 1024) return;
+      try {
+        const submission = fromBinary(SubmitOperationRequestSchema, bytes);
+        const kind = submission.mutation?.payload.case;
+        if (kind === "createTarget" || kind === "createSession" || kind === "sendInput") {
+          firstTurnSubmissions.set(request, { operationId: submission.operationId, kind,
+            expectedConnection: submission.connectionId === managedConnection.profileId });
+        }
+      } catch { /* Leave undecodable request content out of the report. */ }
+    };
+    const observeSubmissionResponse = (response: Response): void => {
+      const submission = firstTurnSubmissions.get(response.request());
+      if (submission) submission.status = response.status();
+    };
+    const observeSubmissionFailure = (request: Request): void => {
+      const submission = firstTurnSubmissions.get(request);
+      if (submission) submission.failure = request.failure()?.errorText;
+    };
+    page.on("request", observeSubmission);
+    page.on("response", observeSubmissionResponse);
+    page.on("requestfailed", observeSubmissionFailure);
     try {
+      await page.evaluate(() => { window.location.hash = "/tasks/new?dialogue=pi"; });
+      const newTask = page.locator(".new-task-page");
+      await newTask.waitFor({ state: "visible", timeout: 30_000 });
+      await newTask.locator(".new-task-composer__select--model", { hasText: "Managed Pi compaction model" })
+        .waitFor({ state: "visible", timeout: 30_000 });
+      await newTask.locator("[data-composer-editor='true'] .composer-rich-editor__content")
+        .fill("A managed Desktop Pi turn before compaction.");
+      await newTask.getByRole("button", { name: "Send", exact: true }).click();
       await page.getByText(REAL_PI_RESPONSE_TEXT, { exact: true }).first()
         .waitFor({ state: "visible", timeout: 30_000 });
     } catch (error) {
-      const owner = (await managedClients.event.getSnapshot({ scope: { kind: { case: "owner", value: {} } } })).snapshot;
+      const submissions = [...firstTurnSubmissions.values()];
+      const [ownerRead, receipts] = await Promise.all([
+        managedClients.event.getSnapshot({ scope: { kind: { case: "owner", value: {} } } }, { timeoutMs: 4_000 }).catch(() => undefined),
+        Promise.all([...new Set(submissions.map(submission => submission.operationId))].map(async operationId => {
+          try {
+            const { operation } = await managedClients.operation.getOperation({ operationId }, { timeoutMs: 4_000 });
+            const result = operation?.result?.payload;
+            return { operationId, state: operation?.state, errorCode: operation?.error?.code,
+              expectedConnection: operation?.connectionId === managedConnection.profileId, result: result?.case,
+              sessionId: result?.case === "session" || result?.case === "queueItem" ? result.value.sessionId : undefined };
+          } catch (cause) {
+            return { operationId, readError: ConnectError.from(cause).code };
+          }
+        }))
+      ]);
+      const owner = ownerRead?.snapshot;
       throw new Error(`Managed Pi first turn did not finish: ${JSON.stringify({
         requests: requests.length,
+        submissions,
+        receipts,
         route: await page.evaluate(() => window.location.hash),
         taskText: (await page.locator(".session-pane").innerText().catch(() => ""))?.slice(0, 2_000),
         alerts: await page.getByRole("alert").allInnerTexts(),
         targets: owner?.targets.map((target) => ({ id: target.targetId, backend: target.backendId })),
         sessions: owner?.sessions.map((session) => session.sessionId)
       })}`, { cause: error });
+    } finally {
+      page.off("request", observeSubmission);
+      page.off("response", observeSubmissionResponse);
+      page.off("requestfailed", observeSubmissionFailure);
     }
     expect(requests.length).toBeGreaterThan(0);
 
