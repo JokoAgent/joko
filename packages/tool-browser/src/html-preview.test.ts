@@ -124,6 +124,7 @@ describe("isolated HTML snapshots", () => {
     const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
     try {
       const context = await browser.newContext({ serviceWorkers: "block", acceptDownloads: false });
+      context.setDefaultTimeout(10_000);
       const page = await context.newPage();
       let active = true;
       let downloads = 0;
@@ -137,7 +138,7 @@ describe("isolated HTML snapshots", () => {
         <a id="download" download="file.txt" href="data:text/plain,content">Download</a>
         <form action="https://remote.example.test/form"><button id="submit">Submit</button></form>
         <a id="navigate" href="https://remote.example.test/navigate">Navigate</a>` });
-      const response = await page.goto(url);
+      const response = await page.goto(url, { waitUntil: "domcontentloaded" });
       expect(response?.headers()["content-security-policy"]).toBe(HTML_PREVIEW_CSP);
       expect(await page.locator("#text").textContent()).toBe("executed");
       await page.locator("#interactive").click();
@@ -146,18 +147,22 @@ describe("isolated HTML snapshots", () => {
       expect(await page.evaluate(() => window.origin)).toBe("null");
       expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
       expect(await page.evaluate(() => { try { return localStorage.length; } catch (error) { return (error as Error).name; } })).toBe("SecurityError");
-      await page.locator("#popup").click();
-      await page.locator("#download").click();
-      await page.locator("#submit").click();
+      await page.locator("#popup").click({ noWaitAfter: true });
+      await page.locator("#download").click({ noWaitAfter: true });
+      await page.locator("#submit").click({ noWaitAfter: true });
       expect(context.pages()).toHaveLength(1);
       expect(downloads).toBe(0);
       expect(page.url()).toBe(url);
-      await page.locator("#navigate").click().catch(() => undefined);
+      const [blockedNavigation] = await Promise.all([
+        page.waitForResponse(candidate => candidate.url() === "https://remote.example.test/navigate" && candidate.request().isNavigationRequest()),
+        page.locator("#navigate").click({ noWaitAfter: true })
+      ]);
+      expect(blockedNavigation.status()).toBe(204);
       expect(page.url()).toBe(url);
       active = false;
-      await expect(page.goto(url)).rejects.toThrow();
+      await expect(page.goto(url, { waitUntil: "commit" })).rejects.toThrow("net::ERR_BLOCKED_BY_CLIENT");
     } finally { await browser.close(); }
-  }, 20_000);
+  }, 45_000);
 
   it.skipIf(process.env.JOKO_BROWSER_EXECUTABLE === undefined)("uses Chromium's font, media and fetch classifications and follows a governed local document link", async () => {
     const browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });

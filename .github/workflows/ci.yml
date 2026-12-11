@@ -1404,6 +1404,16 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
 
+      - name: Verify project preferences and saved automation ownership
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
+        shell: bash
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.preferences.test.tsx src/controller.catalog-node.test.tsx -t 'per-project worktree preferences|routes a saved automation link'
+
+      - name: Verify blocked actions in an isolated HTML preview
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && (runner.os != 'Linux' || steps.chromium_sandbox.outcome == 'success') }}
+        shell: bash
+        run: pnpm --filter @joko/tool-browser exec vitest run --reporter=verbose src/html-preview.test.ts -t 'runs inline interactions in an opaque secure document'
+
       - name: Check task history scans and configuration editors after a service restart
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash

@@ -120,9 +120,14 @@ it("routes a saved automation link to its original node and fences actions from 
 
   const readsForLocal = () => view.auth.mock.calls.filter(([profile]) => profile.id === a.id).length;
   const priorReads = readsForLocal();
-  await act(async () => { await expect(view.app()!.openMachineSchedules(a.id, "same-schedule", c.serverId)).rejects.toThrow(); });
-  expect(view.app()!.state.activeProfile?.serverId).toBe(b.serverId);
+  const priorProbes = view.probe.mock.calls.length;
+  const invalidRoute = view.app()!.openMachineSchedules(a.id, "same-schedule", c.serverId);
+  // The rejected link performs its identity check before any asynchronous connection work.
   expect(readsForLocal()).toBe(priorReads);
+  expect(view.probe.mock.calls).toHaveLength(priorProbes);
+  await expect(invalidRoute).rejects.toThrow(translate("en", "connection.rememberedTargetUnavailable"));
+  expect(view.app()!.state.activeProfile?.serverId).toBe(b.serverId);
+  expect(view.app()!.state.route).toEqual(route);
 });
 
 it("keeps an explicitly opened hidden task outside the Owner directory and retires a late read on navigation", async () => {
