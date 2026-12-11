@@ -19,6 +19,9 @@ export interface RuntimeHandoffProfile {
 export interface ParkedRuntimeBinding {
   readonly backendId: string; readonly binding: NativeSessionBinding;
   readonly backendInstanceGeneration: number; readonly cursor: string;
+  readonly providerId?: string;
+  /** Latest observed context occupancy on this exact native binding. */
+  readonly contextTokens?: number;
 }
 export interface RuntimeHandoffSource extends ParkedRuntimeBinding {
   readonly targetId: string; readonly targetRevision: string; readonly workspaceRoot: string;
@@ -254,12 +257,14 @@ function profile(value: unknown): value is RuntimeHandoffProfile {
     && (typeof value["fastMode"] === "boolean" || value["fastMode"] === "ultrafast") && (value["effort"] === undefined || boundedText(value["effort"], 64));
 }
 function parked(value: unknown): value is ParkedRuntimeBinding {
-  return object(value) && keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor"])
+  return object(value) && keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor", "providerId", "contextTokens"])
     && boundedText(value["backendId"], 512) && binding(value["binding"]) && integer(value["backendInstanceGeneration"])
+    && (value["providerId"] === undefined || boundedText(value["providerId"], 512))
+    && (value["contextTokens"] === undefined || integer(value["contextTokens"]) && value["contextTokens"] > 0)
     && typeof value["cursor"] === "string" && /^(0|[1-9][0-9]*)$/u.test(value["cursor"]);
 }
 function origin(value: unknown): value is RuntimeHandoffSource {
-  if (!object(value) || !keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor", "targetId", "targetRevision", "workspaceRoot", "realWorkspaceRoot", "worktreeJson", "permissionMode", "planMode", "promptDigest", "nativeHistoryEmpty"])) return false;
+  if (!object(value) || !keys(value, ["backendId", "binding", "backendInstanceGeneration", "cursor", "providerId", "contextTokens", "targetId", "targetRevision", "workspaceRoot", "realWorkspaceRoot", "worktreeJson", "permissionMode", "planMode", "promptDigest", "nativeHistoryEmpty"])) return false;
   const { targetId, targetRevision, workspaceRoot, realWorkspaceRoot, worktreeJson, permissionMode, planMode, promptDigest, nativeHistoryEmpty, ...base } = value;
   return parked(base) && boundedText(targetId, 512) && typeof targetRevision === "string" && /^[1-9][0-9]*$/u.test(targetRevision)
     && boundedText(workspaceRoot, 8192) && boundedText(realWorkspaceRoot, 8192) && typeof worktreeJson === "string" && worktreeJson.length <= 16384

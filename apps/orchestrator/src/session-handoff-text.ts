@@ -19,6 +19,7 @@ export interface BuildHandoffOptions {
   readonly targetContextWindow?: number;
   readonly crossBackend?: boolean;
   readonly maxUtf8Bytes?: number;
+  readonly parkedContextTokens?: number;
 }
 
 interface HandoffMessageProjectionOptions {
@@ -40,6 +41,8 @@ const UNKNOWN_WINDOW_CHARACTERS = 16_000;
 export const ACP_HANDOFF_MAX_UTF8_BYTES = 100_000;
 const HANDOFF_WINDOW_FRACTION = 0.30;
 const WINDOW_AFTER_OUTPUT_RESERVE = 0.65;
+const PARKED_USABLE_WINDOW_FRACTION = 0.70;
+const MINIMUM_PARKED_CONTEXT_HEADROOM = 24_000;
 const UNITS_PER_TOKEN = 10;
 const ASCII_TOKEN_UNITS = 4;
 
@@ -404,7 +407,18 @@ interface HandoffBudget {
   readonly bytes: number;
 }
 
-function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "crossBackend" | "maxUtf8Bytes"> & {
+function parkedContextHeadroom(window: number | undefined, occupiedTokens: number | undefined): number | undefined {
+  if (window === undefined || !Number.isSafeInteger(window) || window <= 0 ||
+    occupiedTokens === undefined || !Number.isSafeInteger(occupiedTokens) || occupiedTokens <= 0) return undefined;
+  return Math.floor(window * PARKED_USABLE_WINDOW_FRACTION) - occupiedTokens;
+}
+
+export function shouldReplaceParkedHandoff(window: number | undefined, occupiedTokens: number | undefined): boolean {
+  const headroom = parkedContextHeadroom(window, occupiedTokens);
+  return headroom !== undefined && headroom < MINIMUM_PARKED_CONTEXT_HEADROOM;
+}
+
+function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "crossBackend" | "maxUtf8Bytes" | "parkedContextTokens"> & {
   readonly nextInputCharacters?: number;
 }): HandoffBudget {
   const window = opts.targetContextWindow;
@@ -415,7 +429,9 @@ function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "
   if (knownWindow) {
     const reserve = opts.nextInputCharacters === undefined ? Infinity
       : Math.max(0, Math.floor(window * WINDOW_AFTER_OUTPUT_RESERVE) - opts.nextInputCharacters);
-    tokens = Math.min(Math.floor(window * HANDOFF_WINDOW_FRACTION), opts.crossBackend ? 32_000 : 100_000, reserve);
+    const headroom = parkedContextHeadroom(window, opts.parkedContextTokens);
+    const parkedLimit = headroom === undefined ? Infinity : Math.max(0, Math.floor(headroom / 2));
+    tokens = Math.min(Math.floor(window * HANDOFF_WINDOW_FRACTION), opts.crossBackend ? 32_000 : 100_000, reserve, parkedLimit);
   }
   return {
     characters: knownWindow || hasByteLimit ? MAXIMUM_RUNTIME_HANDOFF_CHARACTERS : UNKNOWN_WINDOW_CHARACTERS,

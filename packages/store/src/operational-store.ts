@@ -9203,6 +9203,7 @@ export class OperationalStore {
     const current = this.getSession(sessionId), descriptor = current.descriptor;
     if (descriptor.backendId !== source.backendId || descriptor.targetId !== source.targetId
       || !sameNativeBinding(descriptor.binding, source.binding) || descriptor.archived || descriptor.deletedAt !== undefined
+      || (source.providerId !== undefined && descriptor.providerId !== source.providerId)
       || descriptor.remoteWorkspace !== undefined || this.getTarget(source.targetId).revision.toString() !== source.targetRevision
       || !this.getTarget(source.targetId).descriptor.trusted || this.getTarget(source.targetId).descriptor.remoteWorkspace !== undefined
       || JSON.stringify(descriptor.worktree ?? null) !== source.worktreeJson

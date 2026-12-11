@@ -120,7 +120,7 @@ import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages, shouldReplaceParkedHandoff } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -7857,6 +7857,8 @@ export class SessionHost {
         const workspaceRoot = this.targetForSession(stored).workspaceRoot;
         const realWorkspaceRoot = await realpath(workspaceRoot);
         const active = this.#active.get(sessionId);
+        const usage = this.getSessionRuntimeUsage(sessionId);
+        const contextTokens = (active === undefined ? usage.closed : usage.live)?.contextTokens;
         const nativeHistoryEmpty = nativeProvider && active !== undefined
           && this.#store.findLatestRunForSessionGeneration(sessionId, stored.descriptor.binding.generation) === undefined
           && adapter.hasEmptyModelProviderHandoffSource?.(stored.descriptor.binding, this.contextFor(stored)) === true;
@@ -7865,6 +7867,8 @@ export class SessionHost {
           cursor: events.at(-1)?.globalCursor.toString() ?? "0", targetId: stored.descriptor.targetId, targetRevision: target.revision.toString(),
           workspaceRoot, realWorkspaceRoot, worktreeJson: JSON.stringify(stored.descriptor.worktree ?? null),
           permissionMode: stored.descriptor.permissionMode, planMode: stored.descriptor.planMode, promptDigest: this.serviceRuntimeDigest(stored.descriptor),
+          ...(stored.descriptor.providerId === undefined ? {} : { providerId: stored.descriptor.providerId }),
+          ...(contextTokens !== undefined && Number.isSafeInteger(contextTokens) && contextTokens > 0 ? { contextTokens } : {}),
           ...(nativeHistoryEmpty ? { nativeHistoryEmpty: true } : {}) };
         this.#store.assertSessionRuntimeHandoffSource(sessionId, origin);
         if (active !== undefined) {
@@ -7910,7 +7914,7 @@ export class SessionHost {
       };
       await assertCurrent();
       if (pending.phase === "closed") {
-        const parked = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
+        const parkedCandidate = pending.fresh || nativeProvider ? undefined : record!.parked.find(row => row.backendId === profile.backendId)
           ?? (origin.backendId === profile.backendId ? origin : undefined);
         const events = listAllVisibleSessionEvents(this.#store, sessionId);
         const findInteraction = (id: string) => this.#store.findInteraction(id);
@@ -7927,12 +7931,16 @@ export class SessionHost {
           this.decorateRuntimePrompt(targetPrompt), targetBackendGeneration, stored.descriptor.worktree);
         const context = { ...provisional, emit: async () => undefined };
         const targetContextWindow = this.#runtimeHandoffWindow(context, profile);
+        const parked = parkedCandidate !== undefined &&
+          (parkedCandidate.providerId === undefined || parkedCandidate.providerId === profile.providerId) &&
+          !shouldReplaceParkedHandoff(targetContextWindow, parkedCandidate.contextTokens) ? parkedCandidate : undefined;
         const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
           ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
           { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
             toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
             mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true,
             targetContextWindow, crossBackend: origin.backendId !== profile.backendId,
+            ...(resumed ? { parkedContextTokens: parked?.contextTokens } : {}),
             ...(adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {}) });
         const createInput: CreateNativeSessionInput = { target, name: stored.descriptor.title, providerId: profile.providerId,
           modelId: profile.modelId, ...(profile.effort === undefined ? {} : { effort: profile.effort }), fastMode: profile.fastMode,
@@ -7945,6 +7953,12 @@ export class SessionHost {
             : await adapter.createSession(createInput, context);
           if ((engineMove || pairedAccount) && binding.opaqueRef.toLowerCase() === origin.binding.opaqueRef.toLowerCase()) {
             throw new StoreError("The plugin did not start a distinct native session for the new account.");
+          }
+          if (parkedCandidate !== undefined && parked === undefined) {
+            const previous = parkedCandidate.binding;
+            const reused = binding.nativeSessionId !== undefined && previous.nativeSessionId !== undefined
+              ? binding.nativeSessionId === previous.nativeSessionId : binding.opaqueRef.toLowerCase() === previous.opaqueRef.toLowerCase();
+            if (reused) throw new StoreError("The new runtime reused the parked native session.");
           }
           update({ ...pending!, phase: "effect", effect: "configure", binding: { ...binding, generation }, resumed: false, handoff: handoff(false) });
           return { ...binding, generation };

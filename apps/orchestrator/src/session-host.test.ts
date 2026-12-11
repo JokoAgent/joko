@@ -1026,7 +1026,8 @@ describe("SessionHost", () => {
   });
   it("hands off at the next send and resumes parked bindings with delta history in the same task", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
-      ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability) };
+      ? { ...capability, options: ["ask", "auto", "bypassPermissions"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
     const first = new FakeBackendAdapter({ ...profile, id: "runtime-first", streamDelayMs: 70 });
     const second = new FakeBackendAdapter({ ...profile, id: "runtime-second" });
     const f = await createMultiAdapterFixture([first, second]);
@@ -1096,6 +1097,58 @@ describe("SessionHost", () => {
       ]);
   });
 
+  it.each([
+    { occupied: 46_000, providerId: "test", resumed: true },
+    { occupied: 46_001, providerId: "test", resumed: false },
+    { occupied: 46_000, providerId: "alternate", resumed: false },
+    { occupied: undefined, providerId: "test", resumed: true }
+  ])("chooses a fresh runtime or bounded delta for a parked binding ($occupied tokens, $providerId)", async ({ occupied, providerId, resumed }) => {
+    const textModel = { ...PI_LIKE_PROFILE.models[0]!, contextWindow: 100_000 };
+    const profile = { ...PI_LIKE_PROFILE, models: [textModel, { ...textModel, providerId: "alternate" }],
+      capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+        ? { ...capability, options: ["ask", "auto"] } : capability) };
+    const first = new class extends FakeBackendAdapter {
+      override async inspectSession(binding: NativeSessionBinding, context: AdapterContext): Promise<NativeSessionState> {
+        const state = await super.inspectSession(binding, context);
+        return state.usage === undefined ? state
+          : { ...state, usage: { ...state.usage, contextWindow: 100_000, contextTokens: occupied } };
+      }
+    }({ ...profile, id: "parked-budget-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "parked-budget-second" });
+    const f = await createMultiAdapterFixture([first, second]);
+    await f.host.registerTarget({ id: "parked-budget-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "parked-budget-device", name: "Budget device", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "parked-budget-create", connection, targetId: "parked-budget-target",
+      title: "Keep parked context", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const original = f.store.getSession(sessionId).descriptor.binding;
+    const handoffs = new SessionRuntimeHandoffStore(f.store);
+    const select = (backendId: string, route = "test") => f.host.setSessionRuntimeControl({ sessionId,
+      expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId, providerId: route, modelId: "text", effort: "medium", fastMode: false } });
+    const send = (operationId: string, text: string) => f.host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const before = send("parked-budget-before", "Original history.");
+    await eventually(() => f.store.getRun(before.runId).descriptor.state === "completed");
+    await select(second.id);
+    const away = send("parked-budget-away", "Progress made while switched.");
+    await eventually(() => f.store.getRun(away.runId).descriptor.state === "completed");
+    const parked = handoffs.read(sessionId)?.parked.find(row => row.backendId === first.id);
+    expect(parked).toMatchObject({ providerId: "test", binding: { nativeSessionId: original.nativeSessionId } });
+    expect(parked?.contextTokens).toBe(occupied);
+
+    const resume = vi.spyOn(first, "resumeSession"), sent = vi.spyOn(first, "send");
+    await select(first.id, providerId);
+    const returning = send("parked-budget-return", "Return to this Backend.");
+    await eventually(() => f.store.getRun(returning.runId).descriptor.state === "completed");
+    expect(resume.mock.calls.some(([binding]) => binding.nativeSessionId === original.nativeSessionId)).toBe(resumed);
+    expect(f.store.getSession(sessionId).descriptor.binding.nativeSessionId === original.nativeSessionId).toBe(resumed);
+    expect(sent.mock.calls.at(-1)![0].text).toContain(resumed ? "worked on this conversation before" : "This conversation was previously driven");
+    expect(sent.mock.calls.at(-1)![0].text).toContain("Progress made while switched.");
+    expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1)?.payload)
+      .toMatchObject({ type: "runtime_handoff", toBackendId: first.id, resumed });
+  });
+
   it("reserves the assembled prompt before consuming a runtime handoff", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };
@@ -1133,7 +1186,8 @@ describe("SessionHost", () => {
 
   it("keeps a closed provider turn out of full and parked runtime handoffs", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
-      ? { ...capability, options: ["ask", "auto"] } : capability) };
+      ? { ...capability, options: ["ask", "auto"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
     const rejectedText = "Original rejected input";
     const first = new class extends FakeBackendAdapter {
       override async send(input: PromptInput, context: AdapterContext): Promise<void> {
@@ -1186,7 +1240,8 @@ describe("SessionHost", () => {
 
   it.each(["absent", "unknown"] as const)("creates a fresh full handoff only when a parked binding is confirmed %s", async absence => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
-      ? { ...capability, options: ["ask", "auto"] } : capability) };
+      ? { ...capability, options: ["ask", "auto"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
     const first = Object.assign(new FakeBackendAdapter({ ...profile, id: "parked-first" }), {
       inspectNativeSessionDeletion: vi.fn(async () => absence)
     });

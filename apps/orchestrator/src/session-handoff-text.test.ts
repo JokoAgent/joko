@@ -143,6 +143,20 @@ describe("native Session handoff budget", () => {
     })).toBe("");
     expect(buildSessionHandoffText(messages, { ...options, targetContextWindow: 10 })).toBe("");
   });
+
+  it("uses half of the remaining parked context for delta history", () => {
+    const text = "Previous changes in the other runtime. ".repeat(1_100);
+    const messages = [
+      { role: "user", content: text, createdAt: 1 },
+      { role: "assistant", content: "Remember the latest change.", createdAt: 2 }
+    ];
+    const target = { ...options, mode: "delta" as const, targetContextWindow: 100_000 };
+    expect(buildSessionHandoffText(messages, target)).toContain(text);
+    const bounded = buildSessionHandoffText(messages, { ...target, parkedContextTokens: 46_000 });
+    expect(bounded).not.toContain(text);
+    expect(bounded).toContain("Remember the latest change.");
+    expect(bounded.length).toBeLessThanOrEqual(30_000);
+  });
 });
 
 describe("resolved interactions in Session handoff", () => {

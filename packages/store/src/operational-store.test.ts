@@ -653,7 +653,8 @@ describe("OperationalStore", () => {
     });
     const source = { backendId: "pi", binding: store.getSession("session-1").descriptor.binding, backendInstanceGeneration: 0, cursor: "0",
       targetId: "target-1", targetRevision: store.getTarget("target-1").revision.toString(), workspaceRoot: "D:/workspace", realWorkspaceRoot: "D:/workspace",
-      worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64) };
+      worktreeJson: "null", permissionMode: "ask" as const, planMode: false, promptDigest: "a".repeat(64),
+      contextTokens: 321 };
     const profile = { backendId: "second-runtime", providerId: "test", modelId: "text", fastMode: false };
     const binding = { opaqueRef: "native/second", nativeSessionId: "second", generation: 1 };
     handoffs.stage("session-1", 1, profile, "agent");
@@ -673,7 +674,7 @@ describe("OperationalStore", () => {
     const path = store.filePath; store.close(); f.replaceStore(new OperationalStore(path));
     const reopened = new SessionRuntimeHandoffStore(f.store);
     expect(reopened.read("session-1")?.parked).toEqual([{
-      backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: "0"
+      backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: "0", contextTokens: 321
     }]);
     expect(reopened.claimInjection("session-1", queued.id)).toBe(handoff || undefined);
     expect(() => f.store.createSession({ ...f.store.getSession("session-1").descriptor, id: "steal-parked", backendId: "pi", binding: source.binding }))
