@@ -118,9 +118,9 @@ describe("authenticated code-host Provider", () => {
       expect(body.query).toContain("statusCheckRollup");
       expect(body.query).toContain("reviewDecision");
       return jsonResponse({ data: { repository: { pullRequest: {
-        reviewDecision: "CHANGES_REQUESTED", mergeStateStatus: "BLOCKED",
+        headRefOid: sha, reviewDecision: "CHANGES_REQUESTED", mergeStateStatus: "BLOCKED", mergeable: "CONFLICTING",
         commits: { nodes: [{ commit: { oid: observedSha, statusCheckRollup: {
-          contexts: { totalCount: 1, nodes: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }] }
+          contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }] }
         } } }] },
         reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: false } }
       } } } });
@@ -131,10 +131,70 @@ describe("authenticated code-host Provider", () => {
     const read = () => provider.getPullRequest(reference, { ...requestOptions(), purpose: "follow" });
     await expect(read()).resolves.toMatchObject({
       unresolvedReviewThreadCount: 1,
+      hasConflicts: true,
+      checks: { total: 1, passed: 0, failed: 1, pending: 0, skipped: 0 },
       activity: { headSha: sha, checks: ["check:completed:failure"], reviewDecision: "changes_requested", mergeState: "blocked", reviewCommentCount: 5 }
     });
     observedSha = "c".repeat(40);
-    expect((await read()).activity?.checks).toBeUndefined();
+    const stale = await read();
+    expect(stale.checks).toBeUndefined();
+    expect(stale.activity?.checks).toBeUndefined();
+  });
+
+  it("projects the current head's check counts for task badges and keeps equally named jobs from other workflows", async () => {
+    const sha = "d".repeat(40);
+    const run = (databaseId: number, suite: number, workflow: number, conclusion: string) => ({
+      __typename: "CheckRun", databaseId, name: "build", status: "COMPLETED", conclusion,
+      checkSuite: { databaseId: suite, app: { slug: "github-actions" }, workflowRun: { workflow: { databaseId: workflow } } }
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      if (new URL(String(input)).pathname !== "/graphql") return jsonResponse({
+        state: "open", draft: false, merged: false, merged_at: null, title: "Checks", head: { ref: "feature", sha }
+      });
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      expect(query).toContain("workflowRun { workflow { databaseId } }");
+      return jsonResponse({ data: { repository: { pullRequest: {
+        headRefOid: sha, mergeable: "MERGEABLE", commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: {
+          contexts: { totalCount: 4, pageInfo: { hasNextPage: false }, nodes: [
+            run(1, 10, 100, "FAILURE"), run(2, 20, 200, "FAILURE"), run(3, 30, 100, "SUCCESS"), run(4, 30, 100, "SKIPPED")
+          ] }
+        } } }] }
+      } } } });
+    });
+    const provider = new AuthenticatedCodeHostProvider({ authorization: authorization(), credentialSource: credentialSource("gho_rerun"), fetch });
+    await expect(provider.getPullRequest(reference, requestOptions())).resolves.toEqual({
+      state: "open", draft: false, title: "Checks", headBranch: "feature", hasConflicts: false,
+      checks: { total: 3, passed: 1, failed: 1, pending: 0, skipped: 1 }
+    });
+  });
+
+  it("uses validated GitHub totals beyond the first page without publishing a prefix as all checks", async () => {
+    const sha = "e".repeat(40);
+    let totalCount = 128;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      if (new URL(String(input)).pathname !== "/graphql") return jsonResponse({
+        state: "open", draft: false, merged: false, merged_at: null, title: "Large rollup", head: { ref: "feature", sha }
+      });
+      const { query } = JSON.parse(String(init?.body)) as { query: string };
+      expect(query).toContain("checkRunCountsByState { state count }");
+      expect(query).toContain("statusContextCountsByState { state count }");
+      return jsonResponse({ data: { repository: { pullRequest: {
+        headRefOid: sha, commits: { nodes: [{ commit: { oid: sha, statusCheckRollup: {
+          contexts: {
+            totalCount, pageInfo: { hasNextPage: true }, nodes: [{ __typename: "StatusContext", state: "PENDING" }],
+            checkRunCountsByState: [{ state: "SUCCESS", count: 120 }, { state: "NEUTRAL", count: 3 }],
+            statusContextCountsByState: [{ state: "PENDING", count: 4 }, { state: "ERROR", count: 1 }]
+          }
+        } } }] }
+      } } } });
+    });
+    const provider = new AuthenticatedCodeHostProvider({ authorization: authorization(), credentialSource: credentialSource("gho_large_rollup"), fetch });
+    const read = () => provider.getPullRequest(reference, { ...requestOptions(), purpose: "follow" });
+    const full = await read();
+    expect(full.checks).toEqual({ total: 128, passed: 120, failed: 1, pending: 4, skipped: 3 });
+    expect(full.activity?.checks).toBeUndefined();
+    totalCount += 1;
+    expect((await read()).checks).toBeUndefined();
   });
 
   it.each([

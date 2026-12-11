@@ -1,6 +1,20 @@
-import type { CodeHostPullRequestActivity } from "./types.js";
+import type { CodeHostPullRequestActivity, CodeHostPullRequestChecks } from "./types.js";
+import { boundedCodeHostChecks } from "./validation.js";
 
-const MAX_CHECKS = 100;
+const CHECK_PAGE_SIZE = 100;
+const CHECK_BUCKETS = new Map<string, keyof Omit<CodeHostPullRequestChecks, "total">>([
+  ["success", "passed"],
+  ["neutral", "skipped"], ["skipped", "skipped"],
+  ["error", "failed"], ["failure", "failed"], ["cancelled", "failed"], ["timed_out", "failed"],
+  ["action_required", "failed"], ["startup_failure", "failed"], ["stale", "failed"],
+  ["expected", "pending"], ["pending", "pending"], ["queued", "pending"], ["waiting", "pending"],
+  ["requested", "pending"], ["in_progress", "pending"]
+]);
+
+interface GithubChecks {
+  readonly states?: readonly string[];
+  readonly summary?: CodeHostPullRequestChecks;
+}
 
 export function githubPullRequestActivity(value: unknown): CodeHostPullRequestActivity {
   const pr = record(value);
@@ -19,61 +33,120 @@ export function githubPullRequestActivity(value: unknown): CodeHostPullRequestAc
   };
 }
 
-export function githubPublicChecks(runs: unknown, combined: unknown): readonly string[] | undefined {
+export function githubRestHasConflicts(value: unknown): boolean | undefined {
+  const pull = record(value);
+  const mergeable = pull?.["mergeable"];
+  return typeof mergeable === "boolean" ? !mergeable
+    : pull?.["mergeable_state"] === "dirty" ? true : undefined;
+}
+
+export function githubPublicChecks(runs: unknown, combined: unknown): GithubChecks | undefined {
   const checks = record(runs);
   const statuses = record(combined);
-  const runStates = exactStates(checks?.["check_runs"], checks?.["total_count"], run => {
-    const current = status(run["status"]);
-    const conclusion = status(run["conclusion"]);
-    return current === undefined ? undefined : `check:${current}:${conclusion ?? ""}`;
-  });
-  const statusStates = exactStates(statuses?.["statuses"], statuses?.["total_count"], context => {
-    const current = status(context["state"]);
-    return current === undefined ? undefined : `status:${current}`;
-  });
-  return runStates === undefined || statusStates === undefined ? undefined : [...runStates, ...statusStates].sort();
+  const runStates = exactStates(exactPage(checks?.["check_runs"], checks?.["total_count"]), checkRunState);
+  const statusStates = exactStates(exactPage(statuses?.["statuses"], statuses?.["total_count"]), statusContextState);
+  return runStates === undefined || statusStates === undefined ? undefined : summarizeStates([...runStates, ...statusStates]);
+}
+
+export function githubGraphQlChecks(pull: Readonly<Record<string, unknown>>, headSha: string): GithubChecks | undefined {
+  const commits = record(pull["commits"])?.["nodes"];
+  const commit = Array.isArray(commits) && commits.length === 1 ? record(record(commits[0])?.["commit"]) : undefined;
+  if (commit === undefined || commit["oid"] !== headSha) return undefined;
+  const rollup = commit["statusCheckRollup"];
+  if (rollup === null) return summarizeStates([]);
+  const contexts = record(rollup)?.["contexts"];
+  const connection = record(contexts);
+  const hasNextPage = record(connection?.["pageInfo"])?.["hasNextPage"];
+  const page = hasNextPage === false ? exactPage(connection?.["nodes"], connection?.["totalCount"]) : undefined;
+  if (page !== undefined) {
+    const states = exactStates(currentCheckRuns(page), item => item["__typename"] === "StatusContext"
+      ? statusContextState(item) : item["__typename"] === "CheckRun" ? checkRunState(item) : undefined);
+    return states === undefined ? undefined : summarizeStates(states);
+  }
+  const runCounts = connection?.["checkRunCountsByState"];
+  const statusCounts = connection?.["statusContextCountsByState"];
+  if (!Array.isArray(runCounts) || !Array.isArray(statusCounts)) return undefined;
+  const summary = summarizeCounts(connection?.["totalCount"], [...runCounts, ...statusCounts]);
+  return summary === undefined ? undefined : { summary };
 }
 
 export function githubGraphQlActivity(pull: Readonly<Record<string, unknown>> | undefined): CodeHostPullRequestActivity {
-  const commits = record(pull?.["commits"])?.["nodes"];
-  const commit = Array.isArray(commits) && commits.length === 1 ? record(record(commits[0])?.["commit"]) : undefined;
-  const oid = commit?.["oid"];
-  const rollup = commit?.["statusCheckRollup"];
-  const contexts = record(rollup)?.["contexts"];
-  const checks = rollup === null ? [] : exactStates(record(contexts)?.["nodes"], record(contexts)?.["totalCount"], item => {
-    if (item["__typename"] === "StatusContext") {
-      const current = status(item["state"]);
-      return current === undefined ? undefined : `status:${current}`;
-    }
-    if (item["__typename"] !== "CheckRun") return undefined;
-    const current = status(item["status"]);
-    const conclusion = status(item["conclusion"]);
-    return current === undefined ? undefined : `check:${current}:${conclusion ?? ""}`;
-  });
   const reviewDecision = pull?.["reviewDecision"] === null ? "none" : status(pull?.["reviewDecision"]);
   const mergeState = status(pull?.["mergeStateStatus"]);
   return {
-    ...(typeof oid === "string" && /^[a-f0-9]{40}$/u.test(oid) ? { headSha: oid } : {}),
-    ...(checks === undefined ? {} : { checks }),
     ...(reviewDecision === undefined ? {} : { reviewDecision }),
     ...(mergeState === undefined || mergeState === "unknown" ? {} : { mergeState })
   };
 }
 
+function exactPage(nodes: unknown, total: unknown): Readonly<Record<string, unknown>>[] | undefined {
+  if (!Array.isArray(nodes) || nodes.length > CHECK_PAGE_SIZE || nodes.length !== total) return undefined;
+  const records = nodes.map(record);
+  return records.every(node => node !== undefined) ? records : undefined;
+}
+
 function exactStates(
-  nodes: unknown,
-  total: unknown,
+  nodes: readonly Readonly<Record<string, unknown>>[] | undefined,
   stateOf: (node: Readonly<Record<string, unknown>>) => string | undefined
 ): string[] | undefined {
-  if (!Array.isArray(nodes) || nodes.length > MAX_CHECKS || nodes.length !== total) return undefined;
-  const states: string[] = [];
-  for (const item of nodes) {
-    const node = record(item);
-    const state = node === undefined ? undefined : stateOf(node);
-    if (state === undefined) return undefined;
-    states.push(state);
+  const states = nodes?.map(stateOf);
+  return states?.every(state => state !== undefined) ? states : undefined;
+}
+
+function checkRunState(run: Readonly<Record<string, unknown>>): string | undefined {
+  const current = status(run["status"]);
+  return current === undefined ? undefined : `check:${current}:${status(run["conclusion"]) ?? ""}`;
+}
+
+function statusContextState(context: Readonly<Record<string, unknown>>): string | undefined {
+  const current = status(context["state"]);
+  return current === undefined ? undefined : `status:${current}`;
+}
+
+function summarizeStates(states: string[]): GithubChecks {
+  const entries = states.map(value => {
+    const [kind, current, conclusion] = value.split(":");
+    return { state: kind === "check" && current === "completed" ? conclusion : current, count: 1 };
+  });
+  const summary = summarizeCounts(states.length, entries);
+  return { states: states.sort(), ...(summary === undefined ? {} : { summary }) };
+}
+
+function summarizeCounts(total: unknown, entries: readonly unknown[]): CodeHostPullRequestChecks | undefined {
+  const counts = { passed: 0, failed: 0, pending: 0, skipped: 0 };
+  for (const value of entries) {
+    const entry = record(value);
+    const quantity = count(entry?.["count"]);
+    const bucket = CHECK_BUCKETS.get(status(entry?.["state"]) ?? "");
+    if (quantity === undefined || (quantity > 0 && bucket === undefined)) return undefined;
+    if (bucket !== undefined) counts[bucket] += quantity;
   }
-  return states.sort();
+  return boundedCodeHostChecks({ total, ...counts });
+}
+
+function currentCheckRuns(nodes: readonly Readonly<Record<string, unknown>>[]): readonly Readonly<Record<string, unknown>>[] {
+  const identities = new Map<Readonly<Record<string, unknown>>, { key: string; suiteId: number }>();
+  const newest = new Map<string, { id: number; suiteId: number }>();
+  for (const node of nodes) {
+    if (node["__typename"] !== "CheckRun") continue;
+    const suite = record(node["checkSuite"]);
+    const app = record(suite?.["app"])?.["slug"];
+    const workflow = record(suite?.["workflowRun"]);
+    const workflowId = count(record(workflow?.["workflow"])?.["databaseId"]);
+    const suiteId = count(suite?.["databaseId"]);
+    const id = count(node["databaseId"]);
+    const name = node["name"];
+    if (suiteId === undefined || id === undefined || typeof name !== "string" || typeof app !== "string"
+      || ((workflow !== undefined || app === "github-actions") && workflowId === undefined)) continue;
+    const key = JSON.stringify([app, workflowId ?? null, name]);
+    const last = newest.get(key);
+    if (last === undefined || id > last.id) newest.set(key, { id, suiteId });
+    identities.set(node, { key, suiteId });
+  }
+  return nodes.filter(node => {
+    const identity = identities.get(node);
+    return identity === undefined || newest.get(identity.key)?.suiteId === identity.suiteId;
+  });
 }
 
 function status(value: unknown): string | undefined {

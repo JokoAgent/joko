@@ -80,12 +80,13 @@ describe("public code-host Provider conformance", () => {
         total_count: 1, statuses: [{ state: "pending" }]
       });
       return jsonResponse({ state: "open", draft: false, merged: false, merged_at: null, title: "New checks",
-        head: { ref: "feature/checks", sha: headSha }, comments: 3, review_comments: 2, mergeable_state: "blocked" });
+        head: { ref: "feature/checks", sha: headSha }, comments: 3, review_comments: 2, mergeable: true, mergeable_state: "blocked" });
     });
     const provider = new PublicCodeHostProvider({ fetch });
     await expect(provider.getPullRequest(reference, {
       signal: new AbortController().signal, sessionOwnerId: "schedule-a", purpose: "follow"
     })).resolves.toMatchObject({
+      checks: { total: 2, passed: 0, failed: 1, pending: 1, skipped: 0 }, hasConflicts: false,
       activity: { headSha, checks: ["check:completed:failure", "status:pending"], commentCount: 3, reviewCommentCount: 2, mergeState: "blocked" }
     });
     expect(fetch.mock.calls.map(([input]) => String(input))).toEqual([
@@ -93,6 +94,10 @@ describe("public code-host Provider conformance", () => {
       `https://api.github.com/repos/acme/widgets/commits/${headSha}/check-runs?per_page=100`,
       `https://api.github.com/repos/acme/widgets/commits/${headSha}/status?per_page=100`
     ]);
+    await expect(provider.getPullRequest(reference, { signal: new AbortController().signal, sessionOwnerId: "task-a" })).resolves.toEqual({
+      state: "open", draft: false, title: "New checks", headBranch: "feature/checks", hasConflicts: false,
+      checks: { total: 2, passed: 0, failed: 1, pending: 1, skipped: 0 }
+    });
   });
 
   it("maps 404 without reading a body", async () => {

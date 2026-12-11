@@ -580,7 +580,8 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-reporter.test.ts src/provider-group-scheduler.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/provider-reports.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/provider-group-session-host.test.ts -t 'keeps precise computer group policies|shares smooth Provider group weights|keeps a bound OpenAI subscription|keeps private OpenAI pool accounts selectable|continues a settled local account|retains authorized lease reports'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ProviderGroupSettings.test.tsx
-          pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/gitlab.log"
+          pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/gitlab-provider.test.ts src/public-provider.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/code-host.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/schedule-pull-request-watcher.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/recovery-scheduler.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/scheduler.log"
       - name: Check Mobile update rollback and Worker model selection
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}

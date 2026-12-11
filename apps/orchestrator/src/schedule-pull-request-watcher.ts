@@ -280,8 +280,8 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   const changed = (key: keyof Observation) => previous[key] !== undefined && current[key] !== undefined && previous[key] !== current[key];
   const pipelineChanged = (["pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
     .some(key => current[key] !== undefined && previous[key] !== current[key]);
-  const rawChecksChanged = current.checks !== undefined && previous.checks !== current.checks;
-  const checksChanged = rawChecksChanged || pipelineChanged;
+  const checkActivityChanged = (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
+  const checksChanged = checkActivityChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
   const review = reviewDecisionChanged || changed("threads") || changed("comments") || changed("reviewComments");
   const onlyChecksOrMergeabilityChanged =
@@ -293,7 +293,7 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   if (previous.draft && current.draft && onlyChecksOrMergeabilityChanged) return false;
   if (onlyChecksOrMergeabilityChanged
     && !changed("mergeState")
-    && rawChecksChanged
+    && checkActivityChanged
     && isNonActionableCiProgress(previous.checkCounts, current.checkCounts)) {
     return false;
   }

@@ -13,7 +13,7 @@ import {
   type GhCliTokenSource
 } from "./gh-cli-token-source.js";
 import { isSupportedPublicReference } from "./public-provider.js";
-import { githubGraphQlActivity, githubPullRequestActivity } from "./github-pull-request-activity.js";
+import { githubGraphQlActivity, githubGraphQlChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
 const API_ORIGIN = "https://api.github.com";
@@ -26,16 +26,22 @@ const DEFAULT_REST_BODY_BYTES = 256 * 1024;
 const DEFAULT_GRAPHQL_BODY_BYTES = 256 * 1024;
 const MAXIMUM_REVIEW_THREADS = 100;
 
-const PULL_REQUEST_ACTIVITY_FIELDS = `
-      mergeStateStatus
-      reviewDecision
+const PULL_REQUEST_CHECK_FIELDS = `
+      headRefOid
+      mergeable
       commits(last: 1) {
         nodes { commit { oid statusCheckRollup {
           contexts(first: 100) {
             totalCount
+            checkRunCountsByState { state count }
+            statusContextCountsByState { state count }
+            pageInfo { hasNextPage }
             nodes {
               __typename
-              ... on CheckRun { status conclusion }
+              ... on CheckRun {
+                databaseId name status conclusion
+                checkSuite { databaseId app { slug } workflowRun { workflow { databaseId } } }
+              }
               ... on StatusContext { state }
             }
           }
@@ -49,7 +55,8 @@ const PULL_REQUEST_REVIEW_QUERY = (follow: boolean) => `query($owner: String!, $
         nodes { isResolved }
         pageInfo { hasNextPage }
       }
-      ${follow ? PULL_REQUEST_ACTIVITY_FIELDS : ""}
+      ${PULL_REQUEST_CHECK_FIELDS}
+      ${follow ? "mergeStateStatus reviewDecision" : ""}
     }
   }
 }`;
@@ -207,18 +214,22 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
     }
     const result = parsePullRequest(raw);
     const unresolvedReviewThreadCount = review === undefined ? undefined : parseUnresolvedReviewThreadCount(review);
-    const activity = follow ? githubPullRequestActivity(raw) : undefined;
-    const graphQlActivity = follow ? githubGraphQlActivity(review) : undefined;
+    const activity = githubPullRequestActivity(raw);
+    const currentReview = activity.headSha !== undefined && review?.["headRefOid"] === activity.headSha ? review : undefined;
+    const checks = currentReview === undefined || activity.headSha === undefined
+      ? undefined : githubGraphQlChecks(currentReview, activity.headSha);
+    const mergeable = currentReview?.["mergeable"];
+    const hasConflicts = mergeable === "CONFLICTING" ? true : mergeable === "MERGEABLE" ? false : githubRestHasConflicts(raw);
     return {
       ...result,
       ...(unresolvedReviewThreadCount === undefined ? {} : { unresolvedReviewThreadCount }),
-      ...(activity === undefined || graphQlActivity === undefined ? {} : { activity: {
+      ...(hasConflicts === undefined ? {} : { hasConflicts }),
+      ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
+      ...(follow ? { activity: {
         ...activity,
-        ...(graphQlActivity.headSha !== undefined && graphQlActivity.headSha === activity.headSha && graphQlActivity.checks !== undefined
-          ? { checks: graphQlActivity.checks } : {}),
-        ...(graphQlActivity.mergeState === undefined ? {} : { mergeState: graphQlActivity.mergeState }),
-        ...(graphQlActivity.reviewDecision === undefined ? {} : { reviewDecision: graphQlActivity.reviewDecision })
-      } })
+        ...githubGraphQlActivity(currentReview),
+        ...(checks?.states === undefined ? {} : { checks: checks.states })
+      } } : {})
     };
   }
 

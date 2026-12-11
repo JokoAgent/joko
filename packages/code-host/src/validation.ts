@@ -15,7 +15,7 @@ export function boundedCodeHostChecks(value: unknown): CodeHostPullRequestChecks
   if (typeof value !== "object" || value === null) return undefined;
   const { total, passed, failed, pending, skipped } = value as Record<string, unknown>;
   const count = (entry: unknown): entry is number => typeof entry === "number"
-    && Number.isInteger(entry) && entry >= 0 && entry <= 100;
+    && Number.isInteger(entry) && entry >= 0 && entry <= 10_000;
   if (count(total) && count(passed) && count(failed) && count(pending) && count(skipped)
     && total === passed + failed + pending + skipped) return { total, passed, failed, pending, skipped };
   return undefined;

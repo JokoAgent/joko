@@ -7,7 +7,7 @@ import {
   type CodeHostPullRequestReference
 } from "./types.js";
 import { codeHostPullRequestReferenceKey } from "./reference.js";
-import { githubPublicChecks, githubPullRequestActivity } from "./github-pull-request-activity.js";
+import { githubPublicChecks, githubPullRequestActivity, githubRestHasConflicts } from "./github-pull-request-activity.js";
 import { boundedCodeHostHeadBranch, boundedCodeHostPullRequestTitle } from "./validation.js";
 
 const PUBLIC_REFERENCE_HOST = "github.com";
@@ -84,7 +84,7 @@ export class PublicCodeHostProvider implements CodeHostProvider {
         this.#maximumPullRequestBodyBytes
       );
       const result = parsePullRequest(pullRequest);
-      if (options.purpose !== "follow") return result;
+      const hasConflicts = githubRestHasConflicts(pullRequest);
       const activity = githubPullRequestActivity(pullRequest);
       const head = activity.headSha;
       const checks = head === undefined ? undefined : await Promise.all([
@@ -94,7 +94,16 @@ export class PublicCodeHostProvider implements CodeHostProvider {
         options.signal.throwIfAborted();
         return undefined;
       });
-      return { ...result, activity: { ...activity, ...(checks === undefined ? {} : { checks }) } };
+      options.signal.throwIfAborted();
+      return {
+        ...result,
+        ...(hasConflicts === undefined ? {} : { hasConflicts }),
+        ...(checks?.summary === undefined ? {} : { checks: checks.summary }),
+        ...(options.purpose === "follow" ? { activity: {
+          ...activity,
+          ...(checks?.states === undefined ? {} : { checks: checks.states })
+        } } : {})
+      };
     } finally {
       request.dispose();
     }

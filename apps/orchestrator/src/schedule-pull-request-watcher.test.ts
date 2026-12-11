@@ -159,6 +159,19 @@ describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
     expect(f.dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it("uses the rollup for a large PR when individual checks are unavailable", async () => {
+    const rollup = (failed: number, pending: number) => prResult({
+      checks: { total: 150, passed: 150 - failed - pending, failed, pending, skipped: 0 },
+      activity: { headSha: "abc" }
+    });
+    const f = createFixture([rollup(0, 3), rollup(0, 2), rollup(1, 1), rollup(1, 0)]);
+    for (const calls of [0, 0, 1, 2]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
   it("suppresses checks and mergeability churn while a PR stays draft, then fires when marked ready", async () => {
     const f = createFixture([
       prResult({ draft: true, checks: { total: 2, passed: 0, failed: 0, pending: 2, skipped: 0 }, activity: { headSha: "abc", checks: ["a:pending", "b:pending"], mergeState: "CLEAN" } }),
