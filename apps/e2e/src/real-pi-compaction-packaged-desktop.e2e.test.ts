@@ -944,6 +944,7 @@ describe("packaged Desktop Pi compaction", () => {
     secondTurn = false;
 
     await page.evaluate(() => { window.location.hash = "/tasks/new?dialogue=pi"; });
+    const newTask = page.locator(".new-task-page");
     await newTask.waitFor({ state: "visible", timeout: 30_000 });
     await newTask.locator(".new-task-composer__select--model", { hasText: "Managed Pi compaction model" })
       .waitFor({ state: "visible", timeout: 30_000 });
