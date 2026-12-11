@@ -1200,13 +1200,50 @@ describe("Managed Provider native proxy", () => {
           expect(output).not.toContain("private");
           const events = responsesEvents(output);
           if (client === "anthropic-messages") {
-            expect(events).toEqual([{ type: "error", error: { type: claudeType, message } }]);
+            const opening = protocol === "openai-completions" ? [expect.objectContaining({
+              type: "message_start",
+              message: expect.objectContaining({ content: [], usage: expect.objectContaining({ output_tokens: 0 }) })
+            })] : [];
+            expect(events).toEqual([...opening, { type: "error", error: { type: claudeType, message } }]);
           } else {
             expect(events.at(-1)).toMatchObject({ type: "response.failed", response: { status: "failed", error: { code, message } } });
             expect(events.filter(event => event["type"] === "response.failed")).toHaveLength(1);
             expect(events.some(event => event["type"] === "response.completed")).toBe(false);
           }
         }
+      } finally { lease.release(); binding.dispose(); }
+    } finally { await f.dispose(); }
+  });
+
+  it.each(["declared failure", "bare EOF"] as const)("preserves declared streamed provider failures after partial output (%s)", async ending => {
+    const f = await fixture(false, "openai-completions", "provider", null, "anthropic-messages");
+    try {
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "partial-stream-failure", signal: new AbortController().signal, assertCurrent: () => undefined });
+      try {
+        const partial = chatEvent({ id: "original-response", choices: [{ index: 0, delta: { content: "Visible original fragment" } }] });
+        const failure = ending === "declared failure"
+          ? chatEvent({ error: { code: "server_overloaded", message: "private rejection detail" } }) + "data: [DONE]\n\n"
+          : "";
+        f.respondWith(partial + failure);
+        const response = await fetch(binding.baseUrl + "/v1/messages", {
+          method: "POST", headers: { authorization: `Bearer ${f.token}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "model", messages: [{ role: "user", content: "fixture" }], max_tokens: 10, stream: true })
+        });
+        expect(response.status).toBe(200);
+        const output = await response.text();
+        const events = responsesEvents(output);
+        expect(events.filter(event => event.type === "message_start")).toHaveLength(1);
+        expect(events.filter(event => event.type === "content_block_delta")).toEqual([
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Visible original fragment" } }
+        ]);
+        expect(events.filter(event => event.type === "error")).toHaveLength(1);
+        expect(events.at(-1)).toMatchObject({ type: "error", error: {
+          type: ending === "declared failure" ? "overloaded_error" : "api_error"
+        } });
+        expect(events.some(event => event.type === "message_delta" || event.type === "message_stop")).toBe(false);
+        expect(output).not.toContain("private rejection detail");
+        expect(f.received).toHaveLength(1);
       } finally { lease.release(); binding.dispose(); }
     } finally { await f.dispose(); }
   });
