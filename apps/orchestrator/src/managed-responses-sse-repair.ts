@@ -1,3 +1,5 @@
+import { managedProviderFailure } from "./managed-provider-response.js";
+
 interface JsonObject {
   [key: string]: unknown;
 }
@@ -156,15 +158,18 @@ function repairEvent(value: unknown): JsonObject | undefined {
     return item === undefined ? undefined : { ...value, item };
   }
   const response = value["response"];
-  if (!isObject(response) || !Array.isArray(response["output"])) return undefined;
-  let changed = false;
+  if (!isObject(response)) return undefined;
+  const failure = type === "response.failed" ? managedProviderFailure(response["error"]) : undefined;
+  const projected = failure === undefined ? response : { ...response, error: failure };
+  if (!Array.isArray(response["output"])) return failure === undefined ? undefined : { ...value, response: projected };
+  let changed = failure !== undefined;
   const output = response["output"].map((item) => {
     const repaired = repairItem(item);
     if (repaired === undefined) return item;
     changed = true;
     return repaired;
   });
-  return changed ? { ...value, response: { ...response, output } } : undefined;
+  return changed ? { ...value, response: { ...projected, output } } : undefined;
 }
 
 function repairItem(value: unknown): JsonObject | undefined {

@@ -242,7 +242,7 @@ export class ChatSseTranslator {
     return out;
   }
 
-  fail(message: string): unknown[] {
+  fail(message: string, code = 'upstream_stream_error'): unknown[] {
     if (this.terminal) return [];
     const out: unknown[] = [];
     this.ensureStarted(out);
@@ -250,7 +250,7 @@ export class ChatSseTranslator {
     this.terminal = true;
     out.push({
       type: 'response.failed',
-      response: this.responseObject('failed', { error: { code: 'upstream_stream_error', message } }),
+      response: this.responseObject('failed', { error: { code, message } }),
     });
     return out;
   }

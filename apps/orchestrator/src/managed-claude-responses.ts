@@ -202,7 +202,7 @@ export async function writeClaudeResponse(input: {
   if (input.chat !== undefined) {
     for await (const event of responsesEventsFromChat({ upstream, prepared: input.chat, signal, assertCurrent })) await emit(translator.push(event));
   } else {
-    for await (const payload of readManagedProviderResponse({ body: upstream.body, sse, assertCurrent })) {
+    for await (const payload of readManagedProviderResponse({ body: upstream.body, sse, signal, assertCurrent })) {
       if (sse && payload.trim() === "[DONE]") break;
       const event: unknown = JSON.parse(payload);
       await emit(sse ? translator.push(event) : translator.pushJson(event));

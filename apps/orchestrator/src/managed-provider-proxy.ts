@@ -11,7 +11,7 @@ import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
 import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credential-manager.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
-import { readManagedProviderResponse } from "./managed-provider-response.js";
+import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
 import { createManagedResponsesSseRepair, createManagedSseRepair } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
 
@@ -25,9 +25,6 @@ const MAXIMUM_ANTHROPIC_TOOL_HISTORY_THREADS = 128;
 const REQUEST_TIMEOUT_MS = 10 * 60_000;
 const UPSTREAM_ERROR_BODY_BYTES = 32 * 1024;
 const UPSTREAM_ERROR_READ_MS = 2_000;
-const CONTEXT_ERROR_CODES = new Set(["context_length_exceeded", "context_length", "exceed_context_size_error", "prompt_too_long"]);
-const OVERLOAD_ERROR_CODES = new Set(["server_overloaded", "server_is_overloaded", "overloaded_error"]);
-const ANTHROPIC_CONTEXT_REJECTION = /^\s*prompt is too long\b/iu;
 const SMART_TOKEN_HEADER = "x-joko-provider-proxy-token";
 
 export function assertManagedProviderOwner(
@@ -1147,21 +1144,12 @@ async function writeUpstreamFailure(
         body: upstream.body, sse: false, maximumBytes: UPSTREAM_ERROR_BODY_BYTES, signal: readSignal, assertCurrent
       })) {
         const root: unknown = JSON.parse(text);
-        const detail = isPlainRecord(root) ? root["error"] : undefined;
-        if (!isPlainRecord(detail)) break;
-        const codes = [detail["code"], detail["type"]].filter((value): value is string => typeof value === "string");
-        const message = detail["message"];
-        const contextRejected = codes.some(code => CONTEXT_ERROR_CODES.has(code))
-          || (detail["type"] === "invalid_request_error" && typeof message === "string" && ANTHROPIC_CONTEXT_REJECTION.test(message));
-        if ([400, 413, 422].includes(upstreamStatus) && contextRejected) {
-          error = { type: "invalid_request_error", ...(anthropic ? {} : { code: "context_length_exceeded" }),
-            message: "The request exceeds the context window." };
-        } else if (upstreamStatus >= 500 && codes.some(code => OVERLOAD_ERROR_CODES.has(code))) {
-          // Codex's HTTP 503 branch recognizes the Responses API spelling.
-          const code = upstreamStatus === 503 ? "server_is_overloaded" : "server_overloaded";
-          error = { type: anthropic ? "overloaded_error" : "server_error", ...(anthropic ? {} : { code }),
-            message: "The server is overloaded." };
-        }
+        const failure = managedProviderFailure(isPlainRecord(root) ? root["error"] : undefined, upstreamStatus);
+        if (failure === undefined) break;
+        const type = failure.code === "context_length_exceeded" ? "invalid_request_error"
+          : anthropic ? "overloaded_error" : "server_error";
+        const code = failure.code === "server_is_overloaded" && upstreamStatus !== 503 ? "server_overloaded" : failure.code;
+        error = { type, message: failure.message, ...(anthropic ? {} : { code }) };
       }
     } catch { /* An incomplete, oversized, or invalid body supplies no classification. */ }
   } else {

@@ -1168,6 +1168,49 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
+  it.each([
+    ["openai-responses", undefined, "/responses"],
+    ["openai-completions", undefined, "/responses"],
+    ["openai-responses", "anthropic-messages", "/v1/messages"],
+    ["openai-completions", "anthropic-messages", "/v1/messages"]
+  ] as const)("preserves declared streamed provider failures from %s with client %s", async (protocol, client, path) => {
+    const f = await fixture(false, protocol, "provider", null, client);
+    try {
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "sse-provider-failure", signal: new AbortController().signal, assertCurrent: () => undefined });
+      try {
+        const request = () => fetch(binding.baseUrl + path, {
+          method: "POST", headers: { authorization: `Bearer ${f.token}`, "content-type": "application/json" },
+          body: JSON.stringify(path === "/responses" ? { model: "model", input: "fixture", stream: true }
+            : { model: "model", messages: [{ role: "user", content: "fixture" }], max_tokens: 10, stream: true })
+        });
+        for (const [upstreamCode, code, message, claudeType] of [
+          ["context_length_exceeded", "context_length_exceeded", "The request exceeds the context window.", "invalid_request_error"],
+          ["server_overloaded", "server_is_overloaded", "The server is overloaded.", "overloaded_error"]
+        ]) {
+          const error = { code: upstreamCode, message: "private rejection detail", param: "private parameter" };
+          if (protocol === "openai-responses") {
+            f.respondWith(chatEvent({ type: "response.failed", response: { id: "fixture", status: "failed", error, output: [] } }));
+          } else {
+            f.respondWith(chatEvent({ error }) + "data: [DONE]\n\n");
+          }
+          const response = await request();
+          expect(response.status).toBe(200);
+          const output = await response.text();
+          expect(output).not.toContain("private");
+          const events = responsesEvents(output);
+          if (client === "anthropic-messages") {
+            expect(events).toEqual([{ type: "error", error: { type: claudeType, message } }]);
+          } else {
+            expect(events.at(-1)).toMatchObject({ type: "response.failed", response: { status: "failed", error: { code, message } } });
+            expect(events.filter(event => event["type"] === "response.failed")).toHaveLength(1);
+            expect(events.some(event => event["type"] === "response.completed")).toBe(false);
+          }
+        }
+      } finally { lease.release(); binding.dispose(); }
+    } finally { await f.dispose(); }
+  });
+
   it("routes only an explicitly leased delegated model and revokes it independently", async () => {
     const f = await fixture();
     try {

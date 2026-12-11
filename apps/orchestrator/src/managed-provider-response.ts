@@ -1,5 +1,28 @@
 const MAXIMUM_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAXIMUM_EVENT_CHARACTERS = 1024 * 1024;
+const CONTEXT_ERROR_CODES = new Set(["context_length_exceeded", "context_length", "exceed_context_size_error", "prompt_too_long"]);
+const OVERLOAD_ERROR_CODES = new Set(["server_overloaded", "server_is_overloaded", "overloaded_error"]);
+
+interface ManagedProviderFailure {
+  readonly code: "context_length_exceeded" | "server_is_overloaded";
+  readonly message: string;
+}
+
+/** Project only declared error categories across provider protocol boundaries. */
+export function managedProviderFailure(value: unknown, status?: number): ManagedProviderFailure | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { code, type, message } = value as Record<string, unknown>;
+  const codes = [code, type].filter((entry): entry is string => typeof entry === "string");
+  if ((status === undefined || [400, 413, 422].includes(status))
+    && (codes.some(entry => CONTEXT_ERROR_CODES.has(entry))
+      || (type === "invalid_request_error" && typeof message === "string" && /^\s*prompt is too long\b/iu.test(message)))) {
+    return { code: "context_length_exceeded", message: "The request exceeds the context window." };
+  }
+  if ((status === undefined || status >= 500) && codes.some(entry => OVERLOAD_ERROR_CODES.has(entry))) {
+    return { code: "server_is_overloaded", message: "The server is overloaded." };
+  }
+  return undefined;
+}
 
 /** Read bounded SSE data events or the complete JSON body under the current request authority. */
 export async function* readManagedProviderResponse(input: {

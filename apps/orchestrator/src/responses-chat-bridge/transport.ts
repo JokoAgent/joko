@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import type { ServerResponse } from "node:http";
-import { readManagedProviderResponse } from "../managed-provider-response.js";
+import { managedProviderFailure, readManagedProviderResponse } from "../managed-provider-response.js";
 import { ChatSseTranslator } from "./translate-response.js";
 import { translateResponsesRequestWithContext, type TranslatedResponsesChatRequest } from "./translate-request.js";
 import { UnsupportedResponsesFeatureError, type ChatBridgeCapabilities, type ResponsesRequest } from "./types.js";
@@ -76,13 +76,19 @@ export async function* responsesEventsFromChat(input: ChatResponseSource): Async
     }
   }
   try {
-    for await (const payload of readManagedProviderResponse({ body: upstream.body, sse, assertCurrent })) {
+    for await (const payload of readManagedProviderResponse({ body: upstream.body, sse, signal, assertCurrent })) {
       if (payload.trim() === "[DONE]" && sse) {
         translator.markTerminal();
         break;
       }
       const event = record(JSON.parse(payload));
-      if (event === undefined || event["error"] != null) throw new Error("The Chat provider returned an error.");
+      if (event === undefined) throw new Error("The Chat provider returned an invalid response.");
+      if (event["error"] != null) {
+        const failure = sse ? managedProviderFailure(event["error"]) : undefined;
+        if (failure === undefined) throw new Error("The Chat provider returned an error.");
+        yield* emit(translator.fail(failure.message, failure.code));
+        return;
+      }
       const choices = event["choices"];
       if (Array.isArray(choices) && choices.length > 0) {
         const choice = record(choices[0]);

@@ -1,3 +1,5 @@
+import { managedProviderFailure } from "./managed-provider-response.js";
+
 export interface AnthropicSseEvent {
   event: string;
   data: Record<string, unknown>;
@@ -127,7 +129,10 @@ export class ResponsesToClaudeStream {
       }
       case 'response.failed':
       case 'error': {
-        this.emitFailure('The Responses Provider reported a failed request.', out);
+        const failure = managedProviderFailure(asRecord(e.response).error ?? e.error ?? e);
+        const type = failure === undefined ? 'api_error'
+          : failure.code === 'context_length_exceeded' ? 'invalid_request_error' : 'overloaded_error';
+        this.emitFailure(failure?.message ?? 'The Responses Provider reported a failed request.', out, type);
         break;
       }
       default:
@@ -438,11 +443,11 @@ export class ResponsesToClaudeStream {
     this.finished = true;
   }
 
-  private emitFailure(message: string, out: AnthropicSseEvent[]): void {
+  private emitFailure(message: string, out: AnthropicSseEvent[], type = 'api_error'): void {
     this.deferred = [];
     out.push({
       event: 'error',
-      data: { type: 'error', error: { type: 'api_error', message } },
+      data: { type: 'error', error: { type, message } },
     });
     this.finished = true;
   }
