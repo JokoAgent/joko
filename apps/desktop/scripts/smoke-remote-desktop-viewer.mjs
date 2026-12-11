@@ -482,7 +482,7 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
   };
   const prewarmEffects = () => ({ starts, stops, frames, inputRequests, control, controlCalls: controlCalls.length, httpRequests, authReads,
     preferenceReads, credentialFactories, credentialNativeRequests, clipboardFactories, clipboardNativeReads, clipboardNativeWrites });
-  let stage = "open", viewer, cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence;
+  let stage = "open", viewer, cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence, prewarmObservation;
   function recordGeometry(window, phase, details = {}) {
     if (stage !== "actual size from fullscreen" || !window || window.isDestroyed()) return;
     retainReceipt(viewerGeometry, { phase, at: Date.now(), windowId: window.id,
@@ -492,7 +492,7 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
   }
   const deadline = setTimeout(() => {
     writeFileSync(resolve(output, "failure.json"), JSON.stringify({ scope, stage, deadline: true, starts, stops, frames,
-      cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence, prewarmEffects: prewarmEffects(), activeLeaseId, control, viewerRequests, viewerFocus, viewerReadiness, viewerGeometry,
+      cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence, prewarmObservation, prewarmEffects: prewarmEffects(), activeLeaseId, control, viewerRequests, viewerFocus, viewerReadiness, viewerGeometry,
       viewerDestroyed: viewer?.isDestroyed() ?? true, pendingViewerStart: pendingViewerStart !== undefined }, null, 2));
     process.stderr.write(`Remote desktop viewer Electron smoke deadline exceeded at ${stage}.\n`);
     quitting = true; manager.dispose(); app.exit(1);
@@ -513,6 +513,9 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
   try {
     let prewarmedWindow, prewarmedContents;
     if (scope === "viewer-lifecycle") {
+      stage = "establish native focus in the source window";
+      source.focus();
+      await until(() => BrowserWindow.getFocusedWindow() === source && source.webContents.executeJavaScript("document.hasFocus()"));
       stage = "hidden unbound spare mounts without authority or focus";
       const focusedBefore = BrowserWindow.getFocusedWindow()?.id ?? null;
       manager.prewarm();
@@ -529,8 +532,9 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
           viewerReadiness.some(receipt => receipt.windowId === prewarmedWindow.id && receipt.generation === 0 && receipt.ok);
       });
       const effects = prewarmEffects(), focusedAfter = BrowserWindow.getFocusedWindow()?.id ?? null;
+      prewarmObservation = { shell, focusedBefore, focusedAfter, visible: prewarmedWindow.isVisible(), focused: prewarmedWindow.isFocused() };
       if (shell.broad !== "undefined" || shell.dedicated !== "function" || shell.state.active || shell.imageWidth !== 0 || !shell.controlDisabled ||
-        prewarmedWindow.isVisible() || prewarmedWindow.isFocused() || focusedBefore !== focusedAfter ||
+        prewarmObservation.visible || prewarmObservation.focused || focusedBefore !== focusedAfter ||
         Object.values(effects).some(value => value !== 0 && value !== false) || viewerFocus.some(receipt => ["show", "focus"].includes(receipt.type))) {
         throw new Error("Unbound prewarm obtained authority, produced an effect or changed native focus.");
       }
@@ -1408,7 +1412,7 @@ contextBridge.exposeInMainWorld('smokeSource',{invoke:(channel,...args)=>ipcRend
   } catch (error) {
     process.stderr.write(`Remote desktop viewer Electron smoke failed at ${stage}: ${error instanceof Error ? error.message : "unknown"}\n`);
     writeFileSync(resolve(output, "failure.json"), JSON.stringify({ scope, stage, starts, stops, frames,
-      cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence, prewarmEffects: prewarmEffects(), activeLeaseId, control, viewerRequests, viewerFocus, viewerReadiness, viewerGeometry,
+      cachedWindowEvidence, rendererRecoveryEvidence, prewarmEvidence, prewarmObservation, prewarmEffects: prewarmEffects(), activeLeaseId, control, viewerRequests, viewerFocus, viewerReadiness, viewerGeometry,
       viewerDestroyed: viewer?.isDestroyed() ?? true, pendingViewerStart: pendingViewerStart !== undefined }, null, 2));
     if (viewer && !viewer.isDestroyed()) {
       const state = await viewer.webContents.executeJavaScript("window.jokoRemoteDesktopViewer.state()").catch(() => undefined);
