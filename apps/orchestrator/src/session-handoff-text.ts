@@ -1,5 +1,5 @@
 import { isInternalContinuation, redactSecrets, type MessageBlock, type ToolWorkDetails } from "@joko/core";
-import { questionAnswerValues, type InteractionRecord, type PersistedEvent } from "@joko/store";
+import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
   readonly role: string;
@@ -16,6 +16,9 @@ export interface BuildHandoffOptions {
   readonly mode: "full" | "delta";
   readonly workStateMessages?: HandoffSourceMessage[];
   readonly includeToolResults?: boolean;
+  readonly targetContextWindow?: number;
+  readonly crossBackend?: boolean;
+  readonly maxUtf8Bytes?: number;
 }
 
 interface HandoffMessageProjectionOptions {
@@ -33,7 +36,12 @@ const DIGEST_BUDGET = 3000;
 
 const DIGEST_LINE_CAP = 120;
 
-const HANDOFF_HARD_CAP = 16000;
+const UNKNOWN_WINDOW_CHARACTERS = 16_000;
+export const ACP_HANDOFF_MAX_UTF8_BYTES = 100_000;
+const HANDOFF_WINDOW_FRACTION = 0.30;
+const WINDOW_AFTER_OUTPUT_RESERVE = 0.65;
+const UNITS_PER_TOKEN = 10;
+const ASCII_TOKEN_UNITS = 4;
 
 const DETAIL_LINES_EDGE_CAP = 20;
 
@@ -46,7 +54,6 @@ const FILE_PATH_CHAR_CAP = 240;
 const COMMANDS_CAP = 10;
 
 const COMMAND_LINE_CAP = 120;
-const WORK_LEDGER_CHAR_CAP = Math.floor(HANDOFF_HARD_CAP * 0.25);
 const USER_ATTACHMENTS_CAP = 4;
 const HISTORY_LABEL_CAP = 120;
 
@@ -273,72 +280,77 @@ function formatHistoricalImageMentions(text: string, opts: BuildHandoffOptions):
   return 'Original text (JSON string): ' + JSON.stringify(text).replace(/@/gu, '\\u0040');
 }
 
-function splitTurns(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): Turn[] {
-  const includeToolResults = opts.includeToolResults === true;
-  const turns: Turn[] = [];
-  let current: Turn | null = null;
-  for (const msg of messages) {
-    if (msg.providerRefusal) continue;
-    if (msg.role === 'user') {
+interface HandoffReplayRecord {
+  readonly label: string;
+  readonly text: string;
+  readonly compactCharacters: number;
+  readonly inline?: true;
+}
+
+function handoffReplayRecord(msg: HandoffSourceMessage, opts: BuildHandoffOptions): HandoffReplayRecord | undefined {
+  if (msg.providerRefusal) return undefined;
+  switch (msg.role) {
+    case "user":
+    case "assistant":
+    case "ask_user":
+    case "plan_review": {
+      const label = { user: "[User]", assistant: "[Assistant]", ask_user: "[Answered question]", plan_review: "[Historical plan review]" }[msg.role];
       const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
-      current = { userText: text, detailLines: [], lastAssistantText: '' };
-      turns.push(current);
-      continue;
+      if (!text && (msg.role === "user" || msg.role === "assistant")) return undefined;
+      return { label, text, compactCharacters: RECENT_TEXT_CAP };
     }
-    if (!current) {
-      current = { userText: '', detailLines: [], lastAssistantText: '' };
-      turns.push(current);
+    case "tool_use": {
+      const content = objectRecord(msg.content);
+      const name = typeof content?.toolName === "string" ? content.toolName : "(unknown)";
+      let input = "";
+      try {
+        const serialized = JSON.stringify(content?.input);
+        if (serialized !== undefined) input = formatHistoricalImageMentions(serialized, opts);
+      } catch { /* An incomplete input can still identify the tool. */ }
+      const id = opts.includeToolResults === true ? toolUseIdOf(msg, content) : "";
+      return { label: `[Tool] ${name}${id ? ` (id=${id})` : ""}${input ? ":" : ""}`,
+        text: truncate(input, 600), compactCharacters: TOOL_INPUT_CAP, inline: true };
     }
-    switch (msg.role) {
-      case 'assistant': {
-        const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
-        if (text) {
-          current.detailLines.push(`[Assistant]\n${truncate(text, RECENT_TEXT_CAP)}`);
-          current.lastAssistantText = text;
-        }
-        break;
+    case "tool_result": {
+      if (opts.includeToolResults !== true) return undefined;
+      const content = objectRecord(msg.content);
+      const id = toolUseIdOf(msg, content);
+      const text = formatHistoricalImageMentions(
+        toolResultText(content?.fullText ?? content?.output ?? content?.content ?? msg.content)
+          .replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image omitted]"), opts
+      );
+      const status = content?.isError === true ? "failed" : "recorded; verify outcome from result";
+      return { label: `[Tool result${id ? ` id=${id}` : ""}; ${status}]`, text: text || "(no text result retained)", compactCharacters: 1000 };
+    }
+    case "error": {
+      const text = oneLine(extractPlainText(msg.content));
+      return text ? { label: "[Error]", text, compactCharacters: 200, inline: true } : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+function renderReplayRecord(record: HandoffReplayRecord, compact: boolean): string {
+  const text = compact ? truncate(record.text, record.compactCharacters) : record.text;
+  return cleanHandoffText(record.label + (text ? (record.inline ? " " : "\n") + text : ""));
+}
+
+function splitTurns(messages: HandoffSourceMessage[], opts: BuildHandoffOptions): Turn[] {
+  const turns: Turn[] = [];
+  let current: Turn | undefined;
+  for (const msg of messages) {
+    const record = handoffReplayRecord(msg, opts);
+    if (msg.role === "user") {
+      current = { userText: record?.text ?? "", detailLines: [], lastAssistantText: "" };
+      turns.push(current);
+    } else if (record !== undefined) {
+      if (!current) {
+        current = { userText: "", detailLines: [], lastAssistantText: "" };
+        turns.push(current);
       }
-      case 'tool_use': {
-        const c = (msg.content ?? {}) as Record<string, unknown>;
-        const name = typeof c.toolName === 'string' ? c.toolName : '(unknown)';
-        let inputDigest = '';
-        try {
-          inputDigest = c.input === undefined ? '' : formatHistoricalImageMentions(JSON.stringify(c.input), opts);
-        } catch {
-          inputDigest = '';
-        }
-        const id = includeToolResults ? toolUseIdOf(msg, c) : '';
-        current.detailLines.push(`[Tool] ${name}${id ? ` (id=${id})` : ''}${inputDigest ? `: ${truncate(inputDigest, TOOL_INPUT_CAP)}` : ''}`);
-        break;
-      }
-      case 'tool_result': {
-        if (!includeToolResults) break;
-        const c = msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)
-          ? msg.content as Record<string, unknown> : undefined;
-        const id = toolUseIdOf(msg, c);
-        const text = formatHistoricalImageMentions(
-          toolResultText(c?.fullText ?? c?.output ?? c?.content ?? msg.content)
-            .replace(/data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, '[image omitted]'),
-          opts
-        );
-        const status = c?.isError === true ? 'failed' : 'recorded; verify outcome from result';
-        current.detailLines.push(`[Tool result${id ? ` id=${id}` : ''}; ${status}]\n${truncate(text || '(no text result retained)', 1000)}`);
-        break;
-      }
-      case 'error': {
-        const text = extractPlainText(msg.content);
-        if (text) current.detailLines.push(`[Error] ${truncate(oneLine(text), 200)}`);
-        break;
-      }
-      case 'ask_user':
-      case 'plan_review': {
-        const label = msg.role === 'ask_user' ? '[Answered question]' : '[Historical plan review]';
-        const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
-        current.detailLines.push(text ? label + '\n' + truncate(text, RECENT_TEXT_CAP) : label);
-        break;
-      }
-      default:
-        break;
+      current.detailLines.push(renderReplayRecord(record, true));
+      if (msg.role === "assistant") current.lastAssistantText = record.text;
     }
   }
   return turns;
@@ -363,35 +375,148 @@ export function buildSessionHandoffText(
   messages: HandoffSourceMessage[],
   opts: BuildHandoffOptions,
 ): string {
-  const turns = splitTurns(messages, opts);
   const providerClosedTurn = messages[0]?.providerRefusal === true || opts.workStateMessages?.[0]?.providerRefusal === true;
-  const footer = handoffFooter(opts, providerClosedTurn);
-  const bodyCap = Math.max(0, HANDOFF_HARD_CAP - footer.length - 2);
-  let recentCount = RECENT_TURNS;
-  let body = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
-  while (body.length > bodyCap && recentCount > 1) {
-    recentCount--;
-    body = assembleHandoffText(turns, messages, opts, recentCount, providerClosedTurn);
+  const budget = handoffBudget(opts);
+  const footer = handoffFooter(opts.sessionId, providerClosedTurn);
+  const work = extractWorkState(opts.workStateMessages ?? messages);
+  const ledgerCharacters = Math.floor(Math.min(budget.characters, budget.bytes, budget.tokenUnits / ASCII_TOKEN_UNITS) * 0.25);
+  const header = cleanHandoffText(handoffHeader(opts, providerClosedTurn, work, ledgerCharacters));
+  const complete = completeReplay(messages, opts, header, footer, budget);
+  if (complete !== undefined) return complete;
+
+  const turns = splitTurns(messages, opts);
+  for (let recentCount = RECENT_TURNS; recentCount >= 1; recentCount--) {
+    const body = cleanHandoffText(compactHistory(turns, opts, recentCount));
+    const note = [header, body, footer].filter(Boolean).join("\n\n");
+    if (fitsHandoff(note, budget)) return note;
+    if (recentCount === 1) return clipHandoff(note, footer, budget, providerClosedTurn);
   }
-  return body.slice(0, bodyCap) + "\n\n" + footer;
+  return "";
 }
 
-
 const HANDOFF_TERMINATOR = "== End of handoff note; the user's new message follows ==";
-function assembleHandoffText(
-  turns: Turn[],
-  messages: HandoffSourceMessage[],
-  opts: BuildHandoffOptions,
-  recentCount: number,
-  providerClosedTurn: boolean,
-): string {
-  const recent = turns.slice(-recentCount);
-  const earlier = turns.slice(0, -recentCount);
+const CLOSED_TURN = "[Error] The provider declined an earlier turn. It is closed.";
+const HANDOFF_LABEL = "[Session handoff · internal context]";
 
+interface HandoffBudget {
+  readonly characters: number;
+  readonly tokenUnits: number;
+  readonly bytes: number;
+}
+
+function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "crossBackend" | "maxUtf8Bytes"> & {
+  readonly nextInputCharacters?: number;
+}): HandoffBudget {
+  const window = opts.targetContextWindow;
+  const bytes = opts.maxUtf8Bytes ?? Infinity;
+  const knownWindow = window !== undefined && Number.isSafeInteger(window) && window > 0;
+  const hasByteLimit = Number.isFinite(bytes);
+  let tokens = hasByteLimit ? 16_000 : Infinity;
+  if (knownWindow) {
+    const reserve = opts.nextInputCharacters === undefined ? Infinity
+      : Math.max(0, Math.floor(window * WINDOW_AFTER_OUTPUT_RESERVE) - opts.nextInputCharacters);
+    tokens = Math.min(Math.floor(window * HANDOFF_WINDOW_FRACTION), opts.crossBackend ? 32_000 : 100_000, reserve);
+  }
+  return {
+    characters: knownWindow || hasByteLimit ? MAXIMUM_RUNTIME_HANDOFF_CHARACTERS : UNKNOWN_WINDOW_CHARACTERS,
+    tokenUnits: tokens * UNITS_PER_TOKEN,
+    bytes
+  };
+}
+
+function countHandoffTokenUnits(text: string): number {
+  let units = text.length * ASCII_TOKEN_UNITS;
+  for (const match of text.matchAll(/[^\x00-\x7f]+/gu)) units += match[0].length * (UNITS_PER_TOKEN - ASCII_TOKEN_UNITS);
+  return units;
+}
+
+function fitsHandoff(text: string, budget: HandoffBudget): boolean {
+  return text.length <= budget.characters && Buffer.byteLength(text, "utf8") <= budget.bytes
+    && (budget.tokenUnits === Infinity || countHandoffTokenUnits(text) <= budget.tokenUnits);
+}
+
+function subtractHandoffText(budget: HandoffBudget, text: string): HandoffBudget {
+  return {
+    characters: budget.characters - text.length,
+    tokenUnits: budget.tokenUnits - countHandoffTokenUnits(text),
+    bytes: budget.bytes - Buffer.byteLength(text, "utf8")
+  };
+}
+
+function cleanHandoffText(text: string): string {
+  return text.replace(/[\u0000\uD800-\uDFFF]/gu, "\uFFFD");
+}
+
+function completeReplay(
+  messages: readonly HandoffSourceMessage[], opts: BuildHandoffOptions, header: string, footer: string, budget: HandoffBudget
+): string | undefined {
+  const heading = opts.mode === "delta" ? "== Conversation while you were away ==" : "== Conversation replay ==";
+  const frame = header + "\n\n" + heading;
+  let remaining = subtractHandoffText(budget, frame + "\n\n" + footer);
+  const records: string[] = [];
+  for (const message of messages) {
+    const record = handoffReplayRecord(message, opts);
+    if (record === undefined) continue;
+    const line = "\n\n" + renderReplayRecord(record, false);
+    if (!fitsHandoff(line, remaining)) return undefined;
+    remaining = subtractHandoffText(remaining, line);
+    records.push(line);
+  }
+  if (records.length > 0) return frame + records.join("") + "\n\n" + footer;
+  const empty = opts.mode === "delta" ? [header, "== No new messages while you were away ==", footer] : [header, footer];
+  const note = empty.join("\n\n");
+  return fitsHandoff(note, budget) ? note : undefined;
+}
+
+/** Recheck the admitted turn text after references and other authorized context were resolved. */
+export function fitSessionHandoffForInput(note: string, options: {
+  readonly sessionId: string;
+  readonly input: string;
+  readonly targetContextWindow?: number;
+  readonly maxUtf8Bytes?: number;
+}): string {
+  const budget = handoffBudget({ targetContextWindow: options.targetContextWindow, maxUtf8Bytes: options.maxUtf8Bytes,
+    nextInputCharacters: options.input.length + 2 });
+  if (fitsHandoff(note, budget)) return note;
+  const footer = handoffFooter(options.sessionId, false);
+  return clipHandoff(note, note.endsWith("\n\n" + footer) ? footer : HANDOFF_TERMINATOR, budget, note.includes("\n\n" + CLOSED_TURN + "\n\n"));
+}
+
+function clipHandoff(note: string, footer: string, budget: HandoffBudget, providerClosedTurn: boolean): string {
+  const closing = "\n\n" + HANDOFF_TERMINATOR;
+  const body = note.endsWith("\n\n" + footer) ? note.slice(0, -footer.length - 2) : note;
+  const intro = [HANDOFF_LABEL, ...(providerClosedTurn ? [CLOSED_TURN] : []), "Earlier records omitted. The following excerpt is historical."].join("\n\n");
+  const remaining = subtractHandoffText(budget, intro + "\n\n" + closing);
+  if (remaining.characters > 0 && remaining.bytes > 0 && remaining.tokenUnits > 0) {
+    const suffix = recentHandoffExcerpt(body, remaining);
+    if (suffix) return intro + "\n\n" + suffix + closing;
+  }
+  const minimal = (providerClosedTurn ? CLOSED_TURN : "Earlier records omitted.") + closing;
+  if (fitsHandoff(minimal, budget)) return minimal;
+  return fitsHandoff(HANDOFF_TERMINATOR, budget) ? HANDOFF_TERMINATOR : "";
+}
+
+function recentHandoffExcerpt(text: string, budget: HandoffBudget): string {
+  const suffix = (length: number): string => {
+    const start = text.length - length;
+    const first = text.charCodeAt(start);
+    return text.slice(first >= 0xdc00 && first <= 0xdfff ? start + 1 : start);
+  };
+  let low = 0;
+  let high = Math.min(text.length, budget.characters);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fitsHandoff(suffix(middle), budget)) low = middle;
+    else high = middle - 1;
+  }
+  return suffix(low);
+}
+
+function handoffHeader(opts: BuildHandoffOptions, providerClosedTurn: boolean, work: WorkState, ledgerCharacters: number): string {
   const sections: string[] = [];
   if (opts.mode === 'delta') {
     sections.push(
-      `[Session handoff · internal context]\n` +
+      HANDOFF_LABEL + "\n" +
         `You (${opts.toLabel}) worked on this conversation before; it was handed over to the ${opts.fromLabel} engine for a while, and now it is switching back to you. ` +
         `Your memory of the conversation from before you left should still be valid; below is a record of what happened while you were away. ` +
         `Merge it into your understanding and continue naturally in the first person. ` +
@@ -402,7 +527,7 @@ function assembleHandoffText(
     );
   } else {
     sections.push(
-      `[Session handoff · internal context]\n` +
+      HANDOFF_LABEL + "\n" +
         `This conversation was previously driven by the ${opts.fromLabel} engine; from here on you (${opts.toLabel}) continue it. ` +
         `Below is the prior record of this conversation — it is the same conversation between you and the user, ` +
         `so continue naturally in the first person. ` +
@@ -414,10 +539,9 @@ function assembleHandoffText(
   }
 
   if (providerClosedTurn) {
-    sections.push("[Error] The provider declined an earlier turn. It is closed.");
+    sections.push(CLOSED_TURN);
   }
 
-  const work = extractWorkState(opts.workStateMessages ?? messages);
   if (work.changedFiles.length > 0 || work.commands.length > 0 || work.failedPaths.length > 0) {
     const lines: string[] = [];
     if (work.changedFiles.length > 0) {
@@ -437,11 +561,17 @@ function assembleHandoffText(
     }
     const ledger = `== Work ledger (auto-extracted) ==\n${lines.join('\n')}`;
     const omitted = "\n…(ledger shortened)…\n";
-    const edge = Math.floor((WORK_LEDGER_CHAR_CAP - omitted.length) / 2);
-    sections.push(ledger.length <= WORK_LEDGER_CHAR_CAP ? ledger
-      : ledger.slice(0, edge) + omitted + ledger.slice(-edge));
+    const edge = Math.floor((ledgerCharacters - omitted.length) / 2);
+    if (ledger.length <= ledgerCharacters) sections.push(ledger);
+    else if (edge > 0) sections.push(ledger.slice(0, edge) + omitted + ledger.slice(-edge));
   }
+  return sections.join("\n\n");
+}
 
+function compactHistory(turns: Turn[], opts: BuildHandoffOptions, recentCount: number): string {
+  const recent = turns.slice(-recentCount);
+  const earlier = turns.slice(0, -recentCount);
+  const sections: string[] = [];
   if (earlier.length > 0) {
     const lines: string[] = [];
     for (const t of earlier) {
@@ -489,14 +619,14 @@ function assembleHandoffText(
   return sections.join('\n\n');
 }
 
-function handoffFooter(opts: BuildHandoffOptions, providerClosedTurn: boolean): string {
-  if (!opts.sessionId || providerClosedTurn) return HANDOFF_TERMINATOR;
+function handoffFooter(sessionId: string, providerClosedTurn: boolean): string {
+  if (!sessionId || providerClosedTurn) return HANDOFF_TERMINATOR;
   return (
     `== Retrieving earlier verbatim history (use when needed) ==\n` +
-    `Session id: ${opts.sessionId}\n` +
+    `Session id: ${sessionId}\n` +
     `The index above is only a hint. Retrieve earlier verbatim text only when needed (discover the task helper history tools):\n` +
-    `1. First: search_chat_history, args {"query":"<keywords>","session_ids":["${opts.sessionId}"],"limit":10}\n` +
-    `2. Only if that is not enough: get_chat_history, args {"session_ids":["${opts.sessionId}"],"roles":["user","assistant"],"limit":20}\n` +
+    `1. First: search_chat_history, args {"query":"<keywords>","session_ids":["${sessionId}"],"limit":10}\n` +
+    `2. Only if that is not enough: get_chat_history, args {"session_ids":["${sessionId}"],"roles":["user","assistant"],"limit":20}\n` +
     `Page with nextCursor only when hasMore is true and the needed detail is still missing. Never request the default 200-row page and never dump the full history.\n` +
     `Retrieved original text outranks this index; when history conflicts with the current workspace, the workspace wins.\n\n` +
     HANDOFF_TERMINATOR

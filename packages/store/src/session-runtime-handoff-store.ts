@@ -5,6 +5,7 @@ import type { OperationalStore } from "./operational-store.js";
 import { runtimeHandoffWorkspaceRoot } from "./worker-workspace-binding.js";
 
 export const SESSION_RUNTIME_HANDOFF_SCOPE = "session.runtime-handoffs";
+export const MAXIMUM_RUNTIME_HANDOFF_CHARACTERS = 250_000;
 const RUNTIME_CREATION_SCOPE = "session.runtime-creations";
 export interface RuntimeCreationAdmission {
   readonly format: 1; readonly operationId: string; readonly operationBodyHash: string; readonly sessionId: string;
@@ -167,7 +168,7 @@ export class SessionRuntimeHandoffStore {
   settle(sessionId: string, generation: number, binding: NativeSessionBinding): void {
     const current = this.read(sessionId), pending = current?.pending;
     if (!current || pending?.generation !== generation || pending.phase !== "ready" || !pending.origin
-      || (!pending.nativeProvider && !pending.handoff)) {
+      || (!pending.nativeProvider && pending.handoff === undefined)) {
       throw new StoreError("Runtime adoption has no complete prepared receipt.");
     }
     const { pending: _pending, injection: _injection, ...remaining } = current;
@@ -176,7 +177,7 @@ export class SessionRuntimeHandoffStore {
     this.save(sessionId, { ...remaining,
       parked: [...current.parked.filter(row => row.backendId !== parked.backendId && row.backendId !== pending.profile.backendId),
         ...(parked.backendId === pending.profile.backendId ? [] : [parked])],
-      ...(pending.handoff === undefined ? {} : { injection: { generation, binding, text: pending.handoff,
+      ...(!pending.handoff ? {} : { injection: { generation, binding, text: pending.handoff,
         ...(pending.pairedAccountQueueItemId === undefined ? {} : { queueItemId: pending.pairedAccountQueueItemId }) } }) });
   }
   claimInjection(sessionId: string, queueItemId: string): string | undefined {
@@ -226,12 +227,12 @@ export function readRuntimeHandoffRecord(value: unknown): RuntimeHandoffRecord {
       || pending["fresh"] !== true || pending["nativeProvider"] !== undefined || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
     || pending["nativeProvider"] !== undefined && (pending["nativeProvider"] !== true || pending["fresh"] === true
       || origin(pending["origin"]) && pending["origin"].backendId !== pending["profile"].backendId)
-    || pending["handoff"] !== undefined && !boundedText(pending["handoff"], 20_000)
+    || pending["handoff"] !== undefined && !handoffText(pending["handoff"])
     || pending["phase"] === "ready" && (!binding(pending["binding"]) || !integer(pending["backendInstanceGeneration"])
-      || typeof pending["resumed"] !== "boolean" || pending["nativeProvider"] !== true && !boundedText(pending["handoff"], 20_000)))) throw invalid();
+      || typeof pending["resumed"] !== "boolean" || pending["nativeProvider"] !== true && !handoffText(pending["handoff"])))) throw invalid();
   const injection = value["injection"];
   if (injection !== undefined && (!object(injection) || !keys(injection, ["generation", "binding", "text", "queueItemId"])
-    || !integer(injection["generation"]) || !binding(injection["binding"]) || !boundedText(injection["text"], 20_000)
+    || !integer(injection["generation"]) || !binding(injection["binding"]) || !handoffText(injection["text"]) || injection["text"] === ""
     || injection["queueItemId"] !== undefined && !boundedText(injection["queueItemId"], 512))) throw invalid();
   return value as unknown as RuntimeHandoffRecord;
 }
@@ -240,6 +241,9 @@ function object(value: unknown): value is Record<string, unknown> { return value
 function keys(value: Record<string, unknown>, allowed: readonly string[]) { return Object.keys(value).every(key => allowed.includes(key)); }
 function integer(value: unknown): value is number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0; }
 function boundedText(value: unknown, cap: number): value is string { return typeof value === "string" && value.length > 0 && value.length <= cap && !value.includes("\0"); }
+function handoffText(value: unknown): value is string {
+  return value === "" || boundedText(value, MAXIMUM_RUNTIME_HANDOFF_CHARACTERS);
+}
 function binding(value: unknown): value is NativeSessionBinding {
   return object(value) && keys(value, ["opaqueRef", "nativeSessionId", "generation"]) && boundedText(value["opaqueRef"], 8192)
     && integer(value["generation"]) && (value["nativeSessionId"] === undefined || boundedText(value["nativeSessionId"], 8192));

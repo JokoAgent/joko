@@ -1,6 +1,6 @@
 import type { InteractionRecord, PersistedSessionEvent } from "@joko/store";
 import { describe, expect, it } from "vitest";
-import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
 
 const handoffOptions = { sessionId: "sess-1", fromLabel: "Pi", toLabel: "Claude Code", includeToolResults: true };
 
@@ -86,6 +86,62 @@ describe("work ledger in Session handoff", () => {
     const ledger = workLedger(history);
     expect(ledger.length).toBeLessThan(4000);
     expect(ledger).toContain("(ledger shortened)");
+  });
+});
+
+describe("native Session handoff budget", () => {
+  const options = { ...handoffOptions, mode: "full" as const, targetContextWindow: 1_000_000 };
+
+  it("replays entire history within the target budget and reduces it for a cross-Backend token cap", () => {
+    const text = "begin " + "old conversation ".repeat(5_500) + " original ending";
+    const messages = [
+      { role: "user", content: text, createdAt: 1 },
+      { role: "assistant", content: "Latest reply to retain", createdAt: 2 }
+    ];
+    const full = buildSessionHandoffText(messages, options);
+    expect(full).toContain(text);
+    expect(full.length).toBeGreaterThan(20_000);
+    const cross = buildSessionHandoffText(messages, { ...options, crossBackend: true });
+    expect(cross).not.toContain(text);
+    expect(cross).toContain("Latest reply to retain");
+    const unknown = buildSessionHandoffText(messages, { ...options, targetContextWindow: undefined });
+    expect(unknown.length).toBeLessThanOrEqual(16_000);
+    expect(unknown).toContain("Latest reply to retain");
+  });
+
+  it("fits ACP's UTF-8 envelope for CJK and emoji even when the complete replay fits the context window", () => {
+    const text = "全文 " + "资料".repeat(15_000) + "🧭".repeat(4_000) + " 原记录结束";
+    const messages = [
+      { role: "user", content: text, createdAt: 1 },
+      { role: "assistant", content: "最后的回复", createdAt: 2 }
+    ];
+    expect(buildSessionHandoffText(messages, options)).toContain(text);
+    const bounded = buildSessionHandoffText(messages, { ...options, maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES });
+    expect(bounded).not.toContain(text);
+    expect(bounded).toContain("最后的回复");
+    expect(Buffer.byteLength(bounded, "utf8")).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
+    expect(bounded).not.toContain("\uFFFD");
+  });
+
+  it("reserves the exact new input before sending and keeps the refusal closure when space permits", () => {
+    const messages = [
+      { role: "error", providerRefusal: true as const, content: "", createdAt: 1 },
+      { role: "user", content: "Continue from here. ".repeat(120), createdAt: 2 }
+    ];
+    const prepared = buildSessionHandoffText(messages, options);
+    const targetContextWindow = 4_000;
+    const brief = fitSessionHandoffForInput(prepared, {
+      sessionId: handoffOptions.sessionId, targetContextWindow, input: "x".repeat(2_450)
+    });
+    const estimatedUnits = [...brief].reduce((sum, character) => sum + (character.codePointAt(0)! < 128 ? 4 : character.length * 10), 0);
+    expect(estimatedUnits).toBeLessThanOrEqual(1_480);
+    expect(brief).toContain("The provider declined an earlier turn. It is closed.");
+    expect(brief).not.toContain("search_chat_history");
+    expect(brief).toMatch(/End of handoff note; the user's new message follows ==$/u);
+    expect(fitSessionHandoffForInput(prepared, {
+      sessionId: handoffOptions.sessionId, targetContextWindow, input: "x".repeat(2_600)
+    })).toBe("");
+    expect(buildSessionHandoffText(messages, { ...options, targetContextWindow: 10 })).toBe("");
   });
 });
 

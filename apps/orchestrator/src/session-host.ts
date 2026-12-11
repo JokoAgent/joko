@@ -120,7 +120,7 @@ import type { PendingRuntimeHandoff, RuntimeHandoffSource } from "@joko/store";
 import type { ImportProbeAction } from "@joko/agent-import";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, PERSONAL_DEVELOPMENT_PURPOSE_KEY, readPersonalDevelopmentPurpose,
   samePersonalWorktree, savePersonalDevelopmentPurpose, type PersonalDevelopmentPurpose } from "./personal-development-purpose.js";
-import { buildSessionHandoffText, sessionHandoffMessages } from "./session-handoff-text.js";
+import { ACP_HANDOFF_MAX_UTF8_BYTES, buildSessionHandoffText, fitSessionHandoffForInput, sessionHandoffMessages } from "./session-handoff-text.js";
 import { historyForkHandoff, historyForkSourceScope, readHistoryForkPrefix, type HistoryForkSource } from "./history-fork.js";
 import { isProjectScheduleTargetTrusted, projectScheduleTrustFailure } from "./project-automation-config.js";
 import { boundOneShotScheduleProvider, scheduleNativeSubscriptionKey } from "./schedule-extensions.js";
@@ -7759,6 +7759,16 @@ export class SessionHost {
     return profile;
   }
 
+  #runtimeHandoffWindow(context: AdapterContext, selection: AdapterContext["modelSelection"]): number | undefined {
+    if (selection === undefined) return undefined;
+    const configuredWindow = context.resolveModelWorkingContext?.(selection);
+    if (configuredWindow !== undefined) return configuredWindow;
+    const model = this.#store.getBackend(context.target.backendId).descriptor.models.find(row =>
+      row.providerId === selection.providerId && row.modelId === selection.modelId);
+    if (model === undefined || model.contextWindowDisplayOnly) return undefined;
+    return model.defaultWorkingContextTokens ?? model.contextWindow;
+  }
+
   #stageSessionRuntimeHandoff(input: {
     readonly sessionId: string; readonly expectedGeneration: number; readonly patch: SessionRuntimePatch;
     readonly source?: SessionRuntimeMutationSource;
@@ -7905,11 +7915,6 @@ export class SessionHost {
         const events = listAllVisibleSessionEvents(this.#store, sessionId);
         const findInteraction = (id: string) => this.#store.findInteraction(id);
         const all = sessionHandoffMessages(events, { findInteraction });
-        const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
-          ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
-          { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
-            toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
-            mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true });
         const generation = origin.binding.generation + 1;
         const workerResourceEpoch = this.#pairedWorkerRuntimeHandoffs?.hasIntent(sessionId) ? this.#resourceCatalogEpoch : undefined;
         const target = { ...this.targetForSession(stored), backendId: profile.backendId };
@@ -7921,6 +7926,14 @@ export class SessionHost {
         const provisional = this.provisionalContext(sessionId, target, generation, undefined,
           this.decorateRuntimePrompt(targetPrompt), targetBackendGeneration, stored.descriptor.worktree);
         const context = { ...provisional, emit: async () => undefined };
+        const targetContextWindow = this.#runtimeHandoffWindow(context, profile);
+        const handoff = (resumed: boolean) => buildSessionHandoffText(resumed && parked
+          ? sessionHandoffMessages(events, { afterCursor: BigInt(parked.cursor), findInteraction }) : all,
+          { fromLabel: this.#store.getBackend(origin.backendId).descriptor.displayName,
+            toLabel: this.#store.getBackend(profile.backendId).descriptor.displayName, sessionId,
+            mode: resumed ? "delta" : "full", workStateMessages: all, includeToolResults: true,
+            targetContextWindow, crossBackend: origin.backendId !== profile.backendId,
+            ...(adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {}) });
         const createInput: CreateNativeSessionInput = { target, name: stored.descriptor.title, providerId: profile.providerId,
           modelId: profile.modelId, ...(profile.effort === undefined ? {} : { effort: profile.effort }), fastMode: profile.fastMode,
           permissionMode: stored.descriptor.permissionMode,
@@ -17886,13 +17899,7 @@ export class SessionHost {
             ? undefined : await this.#resolveMcpAppModelContext?.(sessionId);
           dispatchPreparation.cancellation.signal.throwIfAborted();
           if (appContext?.text) dispatchBody = { ...dispatchBody, text: dispatchBody.text + appContext.text };
-          const handoffText = this.#runtimeHandoffs.claimInjection(sessionId, item.id);
-          if (handoffText !== undefined) {
-            const prefix = `${handoffText}\n\n`;
-            dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
-              ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
-              ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
-          }
+          const preparedHandoff = this.#runtimeHandoffs.claimInjection(sessionId, item.id);
           const worktreeRefreshText = !reviewReadOnly && !protectedInput
             && !originalPrompt.text.trimStart().startsWith("/")
             && item.body.automaticContinuation === undefined
@@ -17901,12 +17908,6 @@ export class SessionHost {
             && item.body.inputHandoffContinuation === undefined
             ? claimWorktreeMergedRefreshNotice(this.#store, stored.descriptor, item.id)
             : undefined;
-          if (worktreeRefreshText !== undefined) {
-            const prefix = `${worktreeRefreshText}\n\n`;
-            dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
-              ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
-              ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
-          }
           assertPromptInlineTextRanges(dispatchBody);
           await appContext?.assertCurrent();
           await this.#assertApplicationQueueCurrent(item);
@@ -17962,6 +17963,19 @@ export class SessionHost {
           const messageReferenceAppendix = this.resolveMessageReferenceAppendix(sessionId, originalPrompt);
           if (messageReferenceAppendix !== undefined) {
             dispatchBody = { ...dispatchBody, text: dispatchBody.text + messageReferenceAppendix };
+          }
+          const refreshPrefix = worktreeRefreshText === undefined ? "" : `${worktreeRefreshText}\n\n`;
+          const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff, {
+            sessionId, input: refreshPrefix + dispatchBody.text,
+            targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
+            ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
+          });
+          const prefix = refreshPrefix + (handoffText ? `${handoffText}\n\n` : "");
+          if (prefix) {
+            dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
+              ...(dispatchBody.pastedTextRanges === undefined ? {} : { pastedTextRanges: dispatchBody.pastedTextRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }),
+              ...(dispatchBody.mentionRanges === undefined ? {} : { mentionRanges: dispatchBody.mentionRanges.map(range => ({ ...range, start: range.start + prefix.length, end: range.end + prefix.length })) }) };
+            assertPromptInlineTextRanges(dispatchBody);
           }
           assertGroupRetry?.();
           dispatchPreparation.phase = "sending";

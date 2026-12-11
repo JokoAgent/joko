@@ -1096,6 +1096,41 @@ describe("SessionHost", () => {
       ]);
   });
 
+  it("reserves the assembled prompt before consuming a runtime handoff", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability) };
+    const first = new FakeBackendAdapter({ ...profile, id: "handoff-budget-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "handoff-budget-second" });
+    const addedContext = "\n[Application selection]\n" + "r".repeat(2_700);
+    let includeContext = false;
+    const f = await createMultiAdapterFixture([first, second], {
+      resolveModelWorkingContext: ({ backendId }) => backendId === second.id ? 4_000 : undefined,
+      resolveMcpAppModelContext: async () => ({
+        text: includeContext ? addedContext : "", assertCurrent: async () => {}, consume() {}
+      })
+    });
+    await f.host.registerTarget({ id: "handoff-budget-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "handoff-budget-device", name: "Budget device", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "handoff-budget-create", connection, targetId: "handoff-budget-target",
+      title: "Context budget", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const enqueue = (operationId: string, text: string) => f.host.enqueueInput({ operationId, connection, sessionId,
+      prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+    const original = enqueue("handoff-budget-history", "Keep this earlier history if it fits.");
+    await eventually(() => f.store.getRun(original.runId).descriptor.state === "completed");
+    const sent = vi.spyOn(second, "send");
+    await f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId: second.id, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    includeContext = true;
+    const input = "Continue the task.";
+    const queued = enqueue("handoff-budget-next", input);
+    await eventually(() => f.store.getRun(queued.runId).descriptor.state === "completed");
+    expect(sent.mock.calls.map(([prompt]) => prompt.text)).toEqual([input + addedContext]);
+    expect(f.store.getQueueItem(queued.queueItemId).body.text).toBe(input);
+    expect(f.store.getSession(sessionId).descriptor.backendId).toBe(second.id);
+    expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.injection).toBeUndefined();
+  });
+
   it("keeps a closed provider turn out of full and parked runtime handoffs", async () => {
     const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
       ? { ...capability, options: ["ask", "auto"] } : capability) };
@@ -19741,13 +19776,13 @@ class RejectingSendFakeAdapter extends FakeBackendAdapter {
   }
 }
 
-async function createMultiAdapterFixture(adapters: readonly FakeBackendAdapter[]) {
+async function createMultiAdapterFixture(adapters: readonly FakeBackendAdapter[], options?: ConstructorParameters<typeof SessionHost>[3]) {
   const directory = mkdtempSync(join(tmpdir(), "joko-host-dispose-"));
   const store = new OperationalStore(join(directory, "store.db"));
   const repository = new OperationalArtifactRepository(store);
   const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository, ingestRoots: [directory] });
   await artifacts.initialize();
-  const host = new SessionHost(store, artifacts, adapters);
+  const host = new SessionHost(store, artifacts, adapters, options);
   await host.initialize();
   cleanups.push(async () => {
     await host.dispose().catch(() => undefined);

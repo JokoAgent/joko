@@ -640,7 +640,10 @@ describe("OperationalStore", () => {
     expect(f.store.getPartnerLearningFeedback(reply.id)).toBeUndefined();
   });
 
-  it("adopts a runtime binding and all accepted attempts atomically while retaining parked ownership across reopen", () => {
+  it.each([
+    { handoff: "Private visible history ".repeat(1_100), budget: "long replay" },
+    { handoff: "", budget: "no handoff capacity" }
+  ])("adopts a runtime binding and all accepted attempts atomically while retaining parked ownership across reopen ($budget)", ({ handoff }) => {
     const f = createFixture(), store = f.store, handoffs = new SessionRuntimeHandoffStore(store);
     store.upsertBackend({ ...store.getBackend("pi").descriptor, id: "second-runtime" });
     store.createAttempt({ id: "handoff-attempt", runId: "run-1", ordinal: 1, generation: 0, startedAt: 3 });
@@ -658,7 +661,7 @@ describe("OperationalStore", () => {
     expect(() => store.adoptSessionRuntimeHandoff("session-1", 1)).toThrow(/receipt/u);
     expect(store.getQueueItem("handoff-queue").attemptId).toBe("handoff-attempt");
     handoffs.transition("session-1", 1, { generation: 1, source: "agent", profile, origin: source, phase: "ready",
-      binding, backendInstanceGeneration: 0, resumed: false, handoff: "Private visible history" });
+      binding, backendInstanceGeneration: 0, resumed: false, handoff });
     const observed: string[] = [];
     store.subscribe(event => { if (event.payload.type === "runtime_handoff") observed.push(store.getSession("session-1").descriptor.backendId); });
     store.adoptSessionRuntimeHandoff("session-1", 1);
@@ -668,9 +671,11 @@ describe("OperationalStore", () => {
     expect(queued.body).toEqual(f.prompt); expect(queued.state).toBe("accepted");
     expect(store.getAttempt(queued.attemptId!).descriptor.generation).toBe(1);
     const path = store.filePath; store.close(); f.replaceStore(new OperationalStore(path));
-    expect(new SessionRuntimeHandoffStore(f.store).read("session-1")?.parked).toEqual([{
+    const reopened = new SessionRuntimeHandoffStore(f.store);
+    expect(reopened.read("session-1")?.parked).toEqual([{
       backendId: "pi", binding: source.binding, backendInstanceGeneration: 0, cursor: "0"
     }]);
+    expect(reopened.claimInjection("session-1", queued.id)).toBe(handoff || undefined);
     expect(() => f.store.createSession({ ...f.store.getSession("session-1").descriptor, id: "steal-parked", backendId: "pi", binding: source.binding }))
       .toThrow(/reserved/u);
   });

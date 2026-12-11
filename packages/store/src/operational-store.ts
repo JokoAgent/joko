@@ -9163,7 +9163,7 @@ export class OperationalStore {
       const handoffs = new SessionRuntimeHandoffStore(this), record = handoffs.read(sessionId), pending = record?.pending;
       const current = this.getSession(sessionId), source = pending?.origin;
       if (pending?.generation !== generation || pending.phase !== "ready" || !source || !pending.binding
-        || (!pending.nativeProvider && !pending.handoff) || pending.backendInstanceGeneration === undefined) throw new StoreError("Native handoff has no exact prepared adoption receipt.");
+        || (!pending.nativeProvider && pending.handoff === undefined) || pending.backendInstanceGeneration === undefined) throw new StoreError("Native handoff has no exact prepared adoption receipt.");
       this.assertSessionRuntimeHandoffSource(sessionId, source);
       if (this.getBackend(pending.profile.backendId).descriptor.instanceGeneration !== pending.backendInstanceGeneration
         || pending.binding.generation !== source.binding.generation + 1) throw new StoreError("Native handoff Backend generation changed before adoption.");
