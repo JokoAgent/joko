@@ -109,6 +109,33 @@ describe("native Session handoff budget", () => {
     expect(unknown).toContain("Latest reply to retain");
   });
 
+  it("keeps literal JSON from completed user and assistant messages", () => {
+    const user = '{"files":["one.ts","two.ts"]}';
+    const assistant = '["confirmed", {"reviewed":2}]';
+    const history = [
+      historyEvent(1, "json", { type: "message_complete", role: "user", blocks: [{ kind: "text", text: user }] }),
+      historyEvent(2, "json", { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: assistant }] })
+    ];
+    const note = buildSessionHandoffText(sessionHandoffMessages(history), options);
+    expect(note).toContain("[User]\n" + user);
+    expect(note).toContain("[Assistant]\n" + assistant);
+  });
+
+  it("bounds scheduled handoff injection even when the ordinary turn would carry the entire note", () => {
+    const earlier = "Long context from earlier work. ".repeat(1_200);
+    const messages = [
+      { role: "user", content: earlier, createdAt: 1 },
+      { role: "assistant", content: "Remember the last finding.", createdAt: 2 }
+    ];
+    const prepared = buildSessionHandoffText(messages, options);
+    const turn = { sessionId: handoffOptions.sessionId, targetContextWindow: options.targetContextWindow, input: "Run the scheduled review." };
+    expect(fitSessionHandoffForInput(prepared, turn)).toBe(prepared);
+    const scheduled = fitSessionHandoffForInput(prepared, { ...turn, compactMode: true });
+    expect(scheduled.length).toBeLessThanOrEqual(20_000);
+    expect(scheduled).not.toContain(earlier);
+    expect(scheduled).toContain("Remember the last finding.");
+  });
+
   it("fits ACP's UTF-8 envelope for CJK and emoji even when the complete replay fits the context window", () => {
     const text = "全文 " + "资料".repeat(15_000) + "🧭".repeat(4_000) + " 原记录结束";
     const messages = [

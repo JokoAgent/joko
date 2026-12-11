@@ -17982,6 +17982,7 @@ export class SessionHost {
           const handoffText = preparedHandoff === undefined ? "" : fitSessionHandoffForInput(preparedHandoff, {
             sessionId, input: refreshPrefix + dispatchBody.text,
             targetContextWindow: this.#runtimeHandoffWindow(runtimeContext, runtimeContext.modelSelection),
+            compactMode: run.descriptor.source === "schedule",
             ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
           });
           const prefix = refreshPrefix + (handoffText ? `${handoffText}\n\n` : "");

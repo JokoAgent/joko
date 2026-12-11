@@ -43,6 +43,7 @@ const HANDOFF_WINDOW_FRACTION = 0.30;
 const WINDOW_AFTER_OUTPUT_RESERVE = 0.65;
 const PARKED_USABLE_WINDOW_FRACTION = 0.70;
 const MINIMUM_PARKED_CONTEXT_HEADROOM = 24_000;
+const SCHEDULED_HANDOFF_MAX_TOKENS = 8_000;
 const UNITS_PER_TOKEN = 10;
 const ASCII_TOKEN_UNITS = 4;
 
@@ -298,7 +299,8 @@ function handoffReplayRecord(msg: HandoffSourceMessage, opts: BuildHandoffOption
     case "ask_user":
     case "plan_review": {
       const label = { user: "[User]", assistant: "[Assistant]", ask_user: "[Answered question]", plan_review: "[Historical plan review]" }[msg.role];
-      const text = formatHistoricalImageMentions(extractPlainText(msg.content), opts);
+      const source = typeof msg.content === "string" ? msg.content : extractPlainText(msg.content);
+      const text = formatHistoricalImageMentions(source, opts);
       if (!text && (msg.role === "user" || msg.role === "assistant")) return undefined;
       return { label, text, compactCharacters: RECENT_TEXT_CAP };
     }
@@ -420,6 +422,7 @@ export function shouldReplaceParkedHandoff(window: number | undefined, occupiedT
 
 function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "crossBackend" | "maxUtf8Bytes" | "parkedContextTokens"> & {
   readonly nextInputCharacters?: number;
+  readonly compactMode?: boolean;
 }): HandoffBudget {
   const window = opts.targetContextWindow;
   const bytes = opts.maxUtf8Bytes ?? Infinity;
@@ -435,7 +438,7 @@ function handoffBudget(opts: Pick<BuildHandoffOptions, "targetContextWindow" | "
   }
   return {
     characters: knownWindow || hasByteLimit ? MAXIMUM_RUNTIME_HANDOFF_CHARACTERS : UNKNOWN_WINDOW_CHARACTERS,
-    tokenUnits: tokens * UNITS_PER_TOKEN,
+    tokenUnits: (opts.compactMode ? Math.min(tokens, SCHEDULED_HANDOFF_MAX_TOKENS) : tokens) * UNITS_PER_TOKEN,
     bytes
   };
 }
@@ -490,9 +493,10 @@ export function fitSessionHandoffForInput(note: string, options: {
   readonly input: string;
   readonly targetContextWindow?: number;
   readonly maxUtf8Bytes?: number;
+  readonly compactMode?: boolean;
 }): string {
   const budget = handoffBudget({ targetContextWindow: options.targetContextWindow, maxUtf8Bytes: options.maxUtf8Bytes,
-    nextInputCharacters: options.input.length + 2 });
+    nextInputCharacters: options.input.length + 2, compactMode: options.compactMode });
   if (fitsHandoff(note, budget)) return note;
   const footer = handoffFooter(options.sessionId, false);
   return clipHandoff(note, note.endsWith("\n\n" + footer) ? footer : HANDOFF_TERMINATOR, budget, note.includes("\n\n" + CLOSED_TURN + "\n\n"));
