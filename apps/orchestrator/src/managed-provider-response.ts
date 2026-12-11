@@ -6,8 +6,12 @@ export async function* readManagedProviderResponse(input: {
   readonly body: ReadableStream<Uint8Array>;
   readonly sse: boolean;
   readonly assertCurrent: () => void;
+  readonly maximumBytes?: number;
+  readonly signal?: AbortSignal;
 }): AsyncGenerator<string> {
   const reader = input.body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => undefined); };
+  input.signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
   let pending = "";
   let bytes = 0;
@@ -16,15 +20,17 @@ export async function* readManagedProviderResponse(input: {
   let eventCharacters = 0;
   try {
     for (;;) {
+      input.signal?.throwIfAborted();
       input.assertCurrent();
       const chunk = await reader.read();
+      input.signal?.throwIfAborted();
       input.assertCurrent();
       if (chunk.done) {
         ended = true;
         pending += decoder.decode();
       } else {
         bytes += chunk.value.byteLength;
-        if (bytes > MAXIMUM_RESPONSE_BYTES) throw new Error("The Provider response exceeded its size limit.");
+        if (bytes > (input.maximumBytes ?? MAXIMUM_RESPONSE_BYTES)) throw new Error("The Provider response exceeded its size limit.");
         pending += decoder.decode(chunk.value, { stream: true });
       }
       if (!input.sse) {
@@ -53,7 +59,8 @@ export async function* readManagedProviderResponse(input: {
       if (ended) return;
     }
   } finally {
-    if (!ended) void reader.cancel().catch(() => undefined);
+    input.signal?.removeEventListener("abort", cancel);
+    if (!ended) cancel();
     reader.releaseLock();
   }
 }

@@ -216,6 +216,7 @@ jobs:
         run: |
           test -n "$JOKO_CODEX_HOSTED_TEST_BINARY"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/hosted-agent-codex-mapping.test.ts src/hosted-agent-codex-native.test.ts src/hosted-agent-codex-source-session.test.ts src/ordinary-native-codex.test.ts 2>&1 | tee "$RUNNER_TEMP/native-codex-commands.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/managed-provider-proxy.test.ts -t 'preserves bounded upstream error categories|runs the installed native app-server' 2>&1 | tee -a "$RUNNER_TEMP/native-codex-commands.log"
       - name: Upload the native Codex command failure log
         if: ${{ !cancelled() && steps.native_codex_commands.outcome == 'failure' }}
         uses: actions/upload-artifact@v4

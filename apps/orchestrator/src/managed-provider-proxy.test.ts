@@ -41,7 +41,7 @@ async function fixture(
     accountId: string | undefined;
     fedramp: string | undefined;
   }[] = [];
-  let hold = false; let rejectionStatus: number | undefined; let pending: ServerResponse | undefined; let closed = false;
+  let hold = false; let rejection: { status: number; body?: string } | undefined; let pending: ServerResponse | undefined; let closed = false;
   let beforeHeaders: Promise<void> | undefined;
   let fixtureResponseBody = "data: fixture\n\n";
   let fixtureResponseContentType = "text/event-stream";
@@ -59,7 +59,13 @@ async function fixture(
     if (typeof configuredPath === "string" && request.url !== configuredPath && request.url !== `${configuredPath.replace(/\/$/u, "")}/compact`) {
       response.writeHead(404); response.end(); return;
     }
-    if (rejectionStatus !== undefined) { response.writeHead(rejectionStatus, { location: "https://external.invalid/", "content-type": "text/plain" }); response.end("upstream-private-detail"); return; }
+    if (rejection !== undefined) {
+      response.writeHead(rejection.status, rejection.body === undefined
+        ? { location: "https://external.invalid/", "content-type": "text/plain" }
+        : { "content-type": "application/json" });
+      response.end(rejection.body ?? "upstream-private-detail");
+      return;
+    }
     response.writeHead(200, { "content-type": fixtureResponseContentType });
     if (nativeResponses) {
       const index = received.length;
@@ -188,7 +194,7 @@ async function fixture(
     checkOwnerWith: (check: (owner: ManagedProviderRouteOwner) => void) => { checkOwner = check; },
     write, markProviderUnavailable, requestPath,
     token: port.environment[port.secretEnvironmentNames[0]!]!, toolOutcome: () => toolOutcome,
-    hold: () => { hold = true; }, reject: (status = 302) => { rejectionStatus = status; },
+    hold: () => { hold = true; }, reject: (status = 302, body?: string) => { rejection = { status, ...(body === undefined ? {} : { body }) }; },
     delayHeadersUntil: (gate: Promise<void>) => { beforeHeaders = gate; },
     respondWith: (body: string, contentType = "text/event-stream") => {
       fixtureResponseBody = body;
@@ -1051,10 +1057,16 @@ describe("Managed Provider native proxy", () => {
       }
       const completed = events.filter((event) => event.type === "done").length;
       const requests = f.received.length;
-      f.reject();
+      f.reject(400, JSON.stringify({ error: {
+        type: "invalid_request_error", code: "context_length_exceeded", message: "private rejection detail"
+      } }));
+      const eventOffset = events.length;
       await adapter.send({ disposition: "prompt", text: "Return the local failure.", images: [], files: [], mentions: [] }, context("three"));
       await vi.waitFor(() => expect(events.filter((event) => event.type === "done")).toHaveLength(completed + 1), { timeout: 20_000 });
       expect(events.at(-1)).toEqual({ type: "done", outcome: "failed" });
+      expect(events.slice(eventOffset)).toContainEqual(expect.objectContaining({
+        type: "error", terminal: true, error: expect.objectContaining({ code: "CONTEXT_OVERFLOW" })
+      }));
       expect(f.received).toHaveLength(requests + 1);
       const nativeFiles = await readdir(profile, { recursive: true });
       for (const path of nativeFiles.filter((path) => path.endsWith(".jsonl") || path.endsWith(".toml"))) {
@@ -1063,6 +1075,48 @@ describe("Managed Provider native proxy", () => {
       expect(JSON.stringify(events)).not.toContain(f.token);
     } finally { await adapter.dispose(); await f.dispose(); }
   }, 60_000);
+
+  it.each([
+    ["openai-responses", undefined, "/responses"],
+    ["openai-completions", undefined, "/responses"],
+    ["anthropic-messages", "anthropic-messages", "/v1/messages"],
+    ["openai-responses", "anthropic-messages", "/v1/messages"]
+  ] as const)("preserves bounded upstream error categories over %s with client %s", async (protocol, client, path) => {
+    const f = await fixture(false, protocol, "provider", null, client);
+    try {
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "upstream-failure", signal: new AbortController().signal, assertCurrent: () => undefined });
+      try {
+        const request = () => fetch(binding.baseUrl + path, {
+          method: "POST", headers: { authorization: `Bearer ${f.token}`, "content-type": "application/json" },
+          body: JSON.stringify(path === "/responses" ? { model: "model", input: "fixture" }
+            : { model: "model", messages: [{ role: "user", content: "fixture" }], max_tokens: 10 })
+        });
+        const claude = path === "/v1/messages";
+        const overflow = protocol === "anthropic-messages" ? { type: "invalid_request_error", message: "prompt is too long: private counts" }
+          : { type: "invalid_request_error", code: "context_length_exceeded", message: "private counts" };
+        f.reject(400, JSON.stringify({ error: { ...overflow, extra: "private credential" } }));
+        const context = await request();
+        expect(context.status).toBe(400);
+        const contextError = { type: "invalid_request_error", message: "The request exceeds the context window." };
+        expect(await context.json()).toEqual(claude ? { type: "error", error: contextError }
+          : { error: { ...contextError, code: "context_length_exceeded" } });
+
+        f.reject(503, JSON.stringify({ error: { type: "overloaded_error", message: "private account" } }));
+        const capacity = await request();
+        expect(capacity.status).toBe(503);
+        const capacityMessage = "The server is overloaded.";
+        expect(await capacity.json()).toEqual(claude ? { type: "error", error: { type: "overloaded_error", message: capacityMessage } }
+          : { error: { type: "server_error", code: "server_overloaded", message: capacityMessage } });
+
+        f.reject(400, JSON.stringify({ error: { ...overflow, extra: "x".repeat(33_000) } }));
+        const oversize = await request();
+        expect(oversize.status).toBe(400);
+        expect(await oversize.json()).toMatchObject({ error: { type: "api_error" } });
+        expect(f.received).toHaveLength(3);
+      } finally { lease.release(); binding.dispose(); }
+    } finally { await f.dispose(); }
+  });
 
   it("requires both exact operation authority and authentication, pins the active route and never follows redirects", async () => {
     const f = await fixture();

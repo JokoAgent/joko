@@ -11,6 +11,7 @@ import type { BackendInstanceSnapshot } from "./backend-instance-registry.js";
 import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credential-manager.js";
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
+import { readManagedProviderResponse } from "./managed-provider-response.js";
 import { createManagedResponsesSseRepair, createManagedSseRepair } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
 
@@ -22,6 +23,11 @@ const MAXIMUM_SMART_DESCENDANTS = 512;
 const MAXIMUM_RETIRED_SMART_DESCENDANTS = 4_096;
 const MAXIMUM_ANTHROPIC_TOOL_HISTORY_THREADS = 128;
 const REQUEST_TIMEOUT_MS = 10 * 60_000;
+const UPSTREAM_ERROR_BODY_BYTES = 32 * 1024;
+const UPSTREAM_ERROR_READ_MS = 2_000;
+const CONTEXT_ERROR_CODES = new Set(["context_length_exceeded", "context_length", "exceed_context_size_error", "prompt_too_long"]);
+const OVERLOAD_ERROR_CODES = new Set(["server_overloaded", "server_is_overloaded", "overloaded_error"]);
+const ANTHROPIC_CONTEXT_REJECTION = /^\s*prompt is too long\b/iu;
 const SMART_TOKEN_HEADER = "x-joko-provider-proxy-token";
 
 export function assertManagedProviderOwner(
@@ -715,11 +721,10 @@ export class ManagedProviderProxy {
       const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
       if (smartBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       const upstream = await this.#fetch(endpoint, { method: "POST", headers, body: smartBody, redirect: "manual", signal });
-      this.#assertSmartOperation(state, operation);
-      selected.assertCurrent?.();
+      const assertCurrent = () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); };
+      assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await upstream.body?.cancel();
-        fail(response, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502);
+        await writeUpstreamFailure(upstream, response, signal, assertCurrent);
         return;
       }
       response.writeHead(upstream.status, {
@@ -730,7 +735,7 @@ export class ManagedProviderProxy {
         body: upstream.body,
         response,
         signal,
-        assertCurrent: () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); },
+        assertCurrent,
         repair: selected.native ? undefined : createManagedResponsesSseRepair({
           protocol: "openai-responses",
           contentType: upstream.headers.get("content-type") ?? ""
@@ -853,11 +858,13 @@ export class ManagedProviderProxy {
       if (upstreamBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
-      if (subtask === undefined) this.#assertOperation(state, operation);
-      else this.#assertSubtask(state, operation, subtask);
+      const assertCurrent = () => {
+        if (subtask === undefined) this.#assertOperation(state, operation);
+        else this.#assertSubtask(state, operation, subtask);
+      };
+      assertCurrent();
       if (!upstream.ok || upstream.body === null) {
-        await upstream.body?.cancel();
-        fail(response, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502);
+        await writeUpstreamFailure(upstream, response, signal, assertCurrent, state.protocol === "anthropic-messages");
         return;
       }
       response.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" });
@@ -865,10 +872,7 @@ export class ManagedProviderProxy {
         body: upstream.body,
         response,
         signal,
-        assertCurrent: () => {
-          if (subtask === undefined) this.#assertOperation(state, operation);
-          else this.#assertSubtask(state, operation, subtask);
-        },
+        assertCurrent,
         repair: toolIds === undefined
           ? createManagedResponsesSseRepair({ protocol: state.protocol, contentType: upstream.headers.get("content-type") })
           : createManagedSseRepair(upstream.headers.get("content-type"), toolIds.repair)
@@ -939,8 +943,7 @@ export class ManagedProviderProxy {
     assertCurrent();
     signal.throwIfAborted();
     if (!upstream.ok || upstream.body === null) {
-      await upstream.body?.cancel();
-      fail(response, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502);
+      await writeUpstreamFailure(upstream, response, signal, assertCurrent, true);
       return;
     }
     await writeClaudeResponse({ upstream, response, model: route.modelId, signaturePrefix, streaming: parsed.stream === true, signal, assertCurrent, chat: translated });
@@ -981,8 +984,7 @@ export class ManagedProviderProxy {
     signal.throwIfAborted();
     assertCurrent();
     if (!upstream.ok || upstream.body === null) {
-      await upstream.body?.cancel();
-      fail(response, upstream.status >= 400 && upstream.status <= 599 ? upstream.status : 502);
+      await writeUpstreamFailure(upstream, response, signal, assertCurrent);
       return;
     }
     await writeResponsesFromChat({ prepared, upstream, response, signal, assertCurrent });
@@ -1127,8 +1129,50 @@ export function normalizeAgnesResponsesSearch(body: Record<string, unknown>, ups
 }
 
 function unavailable(): Error { return new Error("The exact managed Provider route is unavailable."); }
-function fail(response: ServerResponse, status: number): void {
+
+async function writeUpstreamFailure(
+  upstream: Response,
+  response: ServerResponse,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+  anthropic = false
+): Promise<void> {
+  const upstreamStatus = upstream.status;
+  const recognizedStatus = upstreamStatus >= 400 && upstreamStatus <= 599;
+  let error: { type: string; code?: string; message: string } | undefined;
+  if (recognizedStatus && upstream.body !== null) {
+    try {
+      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(UPSTREAM_ERROR_READ_MS)]);
+      for await (const text of readManagedProviderResponse({
+        body: upstream.body, sse: false, maximumBytes: UPSTREAM_ERROR_BODY_BYTES, signal: readSignal, assertCurrent
+      })) {
+        const root: unknown = JSON.parse(text);
+        const detail = isPlainRecord(root) ? root["error"] : undefined;
+        if (!isPlainRecord(detail)) break;
+        const codes = [detail["code"], detail["type"]].filter((value): value is string => typeof value === "string");
+        const message = detail["message"];
+        const contextRejected = codes.some(code => CONTEXT_ERROR_CODES.has(code))
+          || (detail["type"] === "invalid_request_error" && typeof message === "string" && ANTHROPIC_CONTEXT_REJECTION.test(message));
+        if ([400, 413, 422].includes(upstreamStatus) && contextRejected) {
+          error = { type: "invalid_request_error", ...(anthropic ? {} : { code: "context_length_exceeded" }),
+            message: "The request exceeds the context window." };
+        } else if (upstreamStatus >= 500 && codes.some(code => OVERLOAD_ERROR_CODES.has(code))) {
+          error = { type: anthropic ? "overloaded_error" : "server_error", ...(anthropic ? {} : { code: "server_overloaded" }),
+            message: "The server is overloaded." };
+        }
+      }
+    } catch { /* An incomplete, oversized, or invalid body supplies no classification. */ }
+  } else {
+    void upstream.body?.cancel().catch(() => undefined);
+  }
+  signal.throwIfAborted();
+  assertCurrent();
+  fail(response, recognizedStatus ? upstreamStatus : 502, error, anthropic);
+}
+
+function fail(response: ServerResponse, status: number, error?: { type: string; code?: string; message: string }, anthropic = false): void {
   if (response.headersSent || response.destroyed) return;
   response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
-  response.end(JSON.stringify({ error: { type: "api_error", message: "The managed Provider request could not be completed." } }));
+  const detail = error ?? { type: "api_error", message: "The managed Provider request could not be completed." };
+  response.end(JSON.stringify(anthropic && error !== undefined ? { type: "error", error: detail } : { error: detail }));
 }
