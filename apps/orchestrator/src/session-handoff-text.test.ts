@@ -57,6 +57,38 @@ describe("provider refusals in Session handoff", () => {
   });
 });
 
+describe("work ledger in Session handoff", () => {
+  const workLedger = (history: readonly PersistedSessionEvent[]): string =>
+    buildSessionHandoffText(sessionHandoffMessages(history), { ...handoffOptions, mode: "full" })
+      .split("== Work ledger (auto-extracted) ==\n")[1]!.split("\n\n")[0]!;
+
+  it("uses Pi and Codex tool inputs and pairs repeated call IDs by their original Run", () => {
+    const history = [
+      historyEvent(1, "pi", { type: "tool_start", callId: "edit", name: "edit", input: '{"path":"notes  2.txt"}' }),
+      historyEvent(2, "pi", { type: "tool_start", callId: "same", name: "PowerShell", input: '{"cmd":"Get-ChildItem"}' }),
+      historyEvent(3, "codex", { type: "tool_start", callId: "move", name: "file_change",
+        input: JSON.stringify({ changes: [{ path: "old.txt", kind: { type: "update", movePath: "new.txt" }, diff: "Original patch text" }] }) }),
+      historyEvent(4, "codex", { type: "tool_start", callId: "same", name: "command", input: "/bin/bash -lc 'echo second task'" }),
+      historyEvent(5, "pi", { type: "tool_result", callId: "same", name: "PowerShell", output: "", isError: false }),
+      historyEvent(6, "codex", { type: "tool_result", callId: "same", name: "command", output: "FAIL fixture.test.ts", isError: true })
+    ];
+    const ledger = workLedger(history);
+    for (const row of ["- notes  2.txt", "- old.txt", "- new.txt", "- Get-ChildItem → ok", "- echo second task → failed", "- fixture.test.ts"]) {
+      expect(ledger.split("\n")).toContain(row);
+    }
+    expect(ledger).not.toMatch(/bash -lc|Original patch text/u);
+  });
+
+  it("bounds the work ledger when a run touches many long paths", () => {
+    const history = Array.from({ length: 20 }, (_, index) => historyEvent(index + 1, "large", {
+      type: "tool_start", callId: `write-${index}`, name: "write", input: JSON.stringify({ path: `${index}-${"a".repeat(280)}.txt` })
+    }));
+    const ledger = workLedger(history);
+    expect(ledger.length).toBeLessThan(4000);
+    expect(ledger).toContain("(ledger shortened)");
+  });
+});
+
 describe("buildSessionHandoffText historical image mentions", () => {
   it("escapes historical @image mentions in replay and work ledger when handing off to Claude Code", () => {
     const messages = [

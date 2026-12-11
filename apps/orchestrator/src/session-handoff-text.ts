@@ -6,6 +6,7 @@ export interface HandoffSourceMessage {
   readonly content: unknown;
   readonly createdAt: number;
   readonly toolUseId?: string;
+  readonly toolUseScope?: string;
   readonly providerRefusal?: true;
 }
 export interface BuildHandoffOptions {
@@ -35,21 +36,27 @@ const DETAIL_LINES_CHAR_BUDGET = 9000;
 const DETAIL_LINE_COMPACT_CAP = 240;
 
 const CHANGED_FILES_CAP = 20;
+const FILE_PATH_CHAR_CAP = 240;
 
 const COMMANDS_CAP = 10;
 
 const COMMAND_LINE_CAP = 120;
+const WORK_LEDGER_CHAR_CAP = Math.floor(HANDOFF_HARD_CAP * 0.25);
 
 const FILE_EDIT_TOOL_NAMES = new Set([
-  'Edit',
-  'Write',
-  'MultiEdit',
-  'NotebookEdit',
+  'edit',
+  'write',
+  'multiedit',
+  'notebookedit',
   'apply_patch',
   'str_replace_editor',
+  'edit_file',
+  'write_file',
+  'patch_file',
+  'file_change',
 ]);
 
-const COMMAND_TOOL_NAMES = new Set(['Bash', 'shell', 'exec_command', 'local_shell']);
+const COMMAND_TOOL_NAMES = new Set(['bash', 'powershell', 'shell', 'command', 'exec', 'exec_command', 'local_shell', 'run_command']);
 
 function truncate(text: string, cap: number): string {
   if (text.length <= cap) return text;
@@ -107,11 +114,31 @@ interface WorkState {
   failedPaths: string[];
 }
 
-function commandTextOf(input: Record<string, unknown>): string {
-  const raw = input.command;
-  if (typeof raw === 'string') return raw;
-  if (Array.isArray(raw)) return raw.filter((x) => typeof x === 'string').join(' ');
-  return '';
+function commandTextOf(input: unknown): string {
+  const record = objectRecord(input);
+  const raw = record === undefined ? input : record.command ?? record.cmd ?? record.CommandLine ?? record.description;
+  const command = typeof raw === "string" ? raw.trim()
+    : Array.isArray(raw) ? raw.filter((part): part is string => typeof part === "string").join(" ").trim() : "";
+  const wrapped = command.match(/^(?:\/bin\/)?(?:z|ba)?sh\s+-[a-z]*c\s+(?:"((?:[^"\\]|\\.)+)"|'([^']+)')$/su);
+  return (wrapped?.[1] ?? wrapped?.[2])?.trim() ?? command;
+}
+
+function objectRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function editPathsOf(input: unknown): string[] {
+  const args = objectRecord(input);
+  if (args === undefined) return [];
+  const paths = ["file_path", "path", "notebook_path", "target_file", "filePath", "Path", "TargetFile"].map(key => args[key]);
+  if (Array.isArray(args.changes)) {
+    for (const value of args.changes) {
+      const change = objectRecord(value);
+      if (change !== undefined) paths.push(change.path ?? change.file_path, objectRecord(change.kind)?.movePath ?? change.new_path ?? change.target_path);
+    }
+  }
+  return paths.flatMap(path => typeof path === "string" && path.trim()
+    ? [truncate(path.trim().replace(/[\u0000-\u001f\u007f]/gu, " "), FILE_PATH_CHAR_CAP)] : []);
 }
 
 function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unknown>): string {
@@ -122,6 +149,11 @@ function toolUseIdOf(message: HandoffSourceMessage, content?: Record<string, unk
     : typeof content.id === 'string'
       ? content.id
       : '';
+}
+
+function ledgerToolCallKey(message: HandoffSourceMessage, content?: Record<string, unknown>): string | undefined {
+  const id = toolUseIdOf(message, content);
+  return id === "" ? undefined : JSON.stringify([message.toolUseScope, id]);
 }
 
 function extractFailedPathHints(text: string): string[] {
@@ -160,36 +192,25 @@ function extractWorkState(messages: HandoffSourceMessage[]): WorkState {
   const commandByToolUseId = new Map<string, number>();
   const failedPaths: string[] = [];
   for (const msg of messages) {
-    const objectContent =
-      msg.content && typeof msg.content === 'object' && !Array.isArray(msg.content)
-        ? (msg.content as Record<string, unknown>)
-        : undefined;
+    const objectContent = objectRecord(msg.content);
     if (msg.role === 'tool_use') {
       if (!objectContent) continue;
-      const name = typeof objectContent.toolName === 'string' ? objectContent.toolName : '';
-      const input = (
-        objectContent.input && typeof objectContent.input === 'object'
-          ? objectContent.input
-          : {}
-      ) as Record<string, unknown>;
+      const name = typeof objectContent.toolName === 'string' ? objectContent.toolName.toLowerCase() : '';
       if (FILE_EDIT_TOOL_NAMES.has(name)) {
-        for (const key of ['file_path', 'path', 'notebook_path']) {
-          const v = input[key];
-          if (typeof v === 'string' && v) files.add(v);
-        }
+        for (const path of editPathsOf(objectContent.input)) files.add(path);
       } else if (COMMAND_TOOL_NAMES.has(name)) {
-        const cmd = commandTextOf(input);
+        const cmd = commandTextOf(objectContent.input);
         if (!cmd) continue;
         const entry = { command: truncate(oneLine(cmd), COMMAND_LINE_CAP) };
         const index = commands.push(entry) - 1;
-        const toolUseId = toolUseIdOf(msg, objectContent);
-        if (toolUseId) commandByToolUseId.set(toolUseId, index);
+        const key = ledgerToolCallKey(msg, objectContent);
+        if (key !== undefined) commandByToolUseId.set(key, index);
       }
       continue;
     }
     if (msg.role !== 'tool_result') continue;
-    const toolUseId = toolUseIdOf(msg, objectContent);
-    const index = toolUseId ? commandByToolUseId.get(toolUseId) : undefined;
+    const key = ledgerToolCallKey(msg, objectContent);
+    const index = key === undefined ? undefined : commandByToolUseId.get(key);
     if (index === undefined) continue;
     const outcomeSource =
       objectContent ??
@@ -414,7 +435,11 @@ function assembleHandoffText(
       lines.push('Failed attempts:');
       for (const path of work.failedPaths) lines.push(`- ${formatHistoricalImageMentions(path, opts)}`);
     }
-    sections.push(`== Work ledger (auto-extracted) ==\n${lines.join('\n')}`);
+    const ledger = `== Work ledger (auto-extracted) ==\n${lines.join('\n')}`;
+    const omitted = "\n…(ledger shortened)…\n";
+    const edge = Math.floor((WORK_LEDGER_CHAR_CAP - omitted.length) / 2);
+    sections.push(ledger.length <= WORK_LEDGER_CHAR_CAP ? ledger
+      : ledger.slice(0, edge) + omitted + ledger.slice(-edge));
   }
 
   if (earlier.length > 0) {
@@ -516,10 +541,10 @@ export function sessionHandoffMessages(events: readonly PersistedEvent[], afterC
     } else if (payload.type === "tool_start") {
       let input: unknown = {};
       try { input = JSON.parse(redactSecrets(payload.input)); } catch { input = { description: redactSecrets(payload.input) }; }
-      result.push({ ...base, role: "tool_use", toolUseId: payload.callId,
+      result.push({ ...base, role: "tool_use", toolUseId: payload.callId, toolUseScope: JSON.stringify([event.generation, event.runId]),
         content: { toolName: payload.name, input } });
     } else if (payload.type === "tool_result") {
-      result.push({ ...base, role: "tool_result", toolUseId: payload.callId,
+      result.push({ ...base, role: "tool_result", toolUseId: payload.callId, toolUseScope: JSON.stringify([event.generation, event.runId]),
         content: { fullText: redactSecrets(payload.output), isError: payload.isError } });
     } else if (payload.type === "error") {
       result.push({ ...base, role: "error", content: redactSecrets(payload.error.message) });
