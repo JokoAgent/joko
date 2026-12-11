@@ -1140,6 +1140,59 @@ describe("EphemeralWorktreeService", () => {
     expect((await persistedEntries(fixture.storageRoot))[0]?.["archiveSnapshot"]).toBeUndefined();
   });
 
+  test.each(["local object", "matching origin", "moved origin", "missing object"] as const)(
+    "recovers a clean archive at its original commit with a %s",
+    { timeout: 30_000 },
+    async (source) => {
+      const fixture = await createRepositoryFixture();
+      const { storageRoot, repositoryRoot } = fixture;
+      const first = new EphemeralWorktreeService({ storageRoot, recycle: true });
+      unwrap(await first.initialize());
+      const request = { sessionId: "clean-archived-branch", cwd: repositoryRoot };
+      const { lease } = unwrap(await first.acquire(request));
+      const archiveFile = join(lease.path, "clean-archive.txt");
+      await writeFile(archiveFile, "Original committed bytes\n");
+      await git(lease.path, ["add", "clean-archive.txt"]);
+      await git(lease.path, ["commit", "-m", "original archive commit"]);
+      const archivedTip = (await git(lease.path, ["rev-parse", "HEAD"])).trim();
+      expect(unwrap(await first.release(request.sessionId, { retainForRestore: true })))
+        .toMatchObject({ reason: "restorable", pathRemoved: true });
+      const archivedEntry = (await persistedEntries(storageRoot))[0];
+      expect(archivedEntry?.["archiveSnapshot"]).toMatchObject({ kind: "clean", branchHeadSha: archivedTip });
+      first.dispose();
+
+      const remoteRef = `refs/remotes/origin/${lease.branch}`;
+      const localRef = `refs/heads/${lease.branch}`;
+      const remoteTip = source === "matching origin" ? archivedTip
+        : source === "moved origin" ? (await git(repositoryRoot, ["rev-parse", "main"])).trim()
+          : undefined;
+      if (remoteTip !== undefined) await git(repositoryRoot, ["update-ref", remoteRef, remoteTip]);
+      await git(repositoryRoot, ["branch", "-D", "--", lease.branch]);
+      if (source === "missing object") {
+        await git(repositoryRoot, ["reflog", "expire", "--expire=now", "--all"]);
+        await git(repositoryRoot, ["gc", "--prune=now"]);
+        await expect(git(repositoryRoot, ["cat-file", "-t", archivedTip])).rejects.toThrow();
+      }
+
+      const restarted = new EphemeralWorktreeService({ storageRoot, recycle: true });
+      unwrap(await restarted.initialize({ preserveSessionIds: [request.sessionId] }));
+      if (source === "moved origin" || source === "missing object") {
+        expectFailure(await restarted.acquire(request), "SESSION_CONFLICT");
+        await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(git(repositoryRoot, ["show-ref", "--verify", "--quiet", localRef])).rejects.toThrow();
+        expect((await persistedEntries(storageRoot))[0]?.["archiveSnapshot"]).toEqual(archivedEntry?.["archiveSnapshot"]);
+      } else {
+        expect(unwrap(await restarted.acquire(request)).lease).toEqual(lease);
+        expect((await git(lease.path, ["rev-parse", "HEAD"])).trim()).toBe(archivedTip);
+        expect((await readFile(archiveFile, "utf8")).trim()).toBe("Original committed bytes");
+      }
+      if (remoteTip !== undefined) {
+        expect((await git(repositoryRoot, ["rev-parse", remoteRef])).trim()).toBe(remoteTip);
+      }
+      restarted.dispose();
+    }
+  );
+
   test("advances only an opted-in clean rebuild when the remote default includes the archived changes", { timeout: 45_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const remote = join(fixture.root, "remote.git");

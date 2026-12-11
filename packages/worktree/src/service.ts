@@ -1951,7 +1951,7 @@ export class EphemeralWorktreeService {
 
   async #restoreArchivedBranch(entry: ManagedWorktreeEntry, control: WorktreeOperationControl): Promise<void> {
     const snapshot = entry.archiveSnapshot;
-    if (!this.#recycle || entry.status !== "preserved" || snapshot?.kind !== "dirty" || entry.pendingOwnerRefTransition !== undefined
+    if (!this.#recycle || entry.status !== "preserved" || snapshot === undefined || snapshot.kind === "operation" || entry.pendingOwnerRefTransition !== undefined
       || entry.checkoutCleanup !== undefined || entry.deletionTransfer !== undefined) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The preserved Session worktree branch is unavailable.");
     }
@@ -1974,17 +1974,38 @@ export class EphemeralWorktreeService {
       control.check();
     };
     await assertVacantCheckout();
-    if (await this.#snapshotSha(entry, control) !== snapshot.sha) {
+    const snapshotRef = snapshotRefFor(entry.sessionId);
+    const snapshotSha = snapshot.kind === "dirty" ? snapshot.sha : undefined;
+    if (await this.#snapshotSha(entry, control) !== snapshotSha) {
       throw new WorktreeServiceError("SESSION_CONFLICT", "The archived worktree no longer owns its exact recovery snapshot.");
     }
-    await this.#assertSnapshotMatchesRecordedBranchTip(entry, snapshot.sha, control);
-    await this.#snapshotContentIdentity(entry, snapshot.sha, control);
+    const expectedRefs = [{ ref: snapshotRef, objectId: snapshotSha }];
+    if (snapshot.kind === "dirty") {
+      await this.#assertSnapshotMatchesRecordedBranchTip(entry, snapshot.sha, control);
+      await this.#snapshotContentIdentity(entry, snapshot.sha, control);
+    } else {
+      await assertReadOnlyGitReady(entry.repositoryRoot, control);
+      const readRef = (revision: string) => runGit(
+        [`--git-dir=${gitDirectory}`, "rev-parse", "--verify", "--quiet", revision],
+        entry.repositoryRoot,
+        control,
+        { expectedExitCodes: [1], environment: READ_ONLY_GIT_ENV }
+      );
+      if ((await readRef(`${snapshot.branchHeadSha}^{commit}`)).stdout.trim() !== snapshot.branchHeadSha) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The clean archive's original commit is no longer available.");
+      }
+      const remoteRef = `refs/remotes/origin/${entry.branch}`;
+      const remoteTip = optionalGitObjectId((await readRef(remoteRef)).stdout, "The archived worktree's remote branch tip is invalid.");
+      if (remoteTip !== undefined && remoteTip !== snapshot.branchHeadSha) {
+        throw new WorktreeServiceError("SESSION_CONFLICT", "The remote branch moved away from the original archive commit.");
+      }
+      expectedRefs.push({ ref: remoteRef, objectId: remoteTip });
+    }
     await restoreMissingWorktreeBranch(entry.repositoryRoot, {
       gitDirectory,
       branchRef: `refs/heads/${entry.branch}`,
       head: snapshot.branchHeadSha,
-      snapshotRef: snapshotRefFor(entry.sessionId),
-      snapshotSha: snapshot.sha
+      expectedRefs
     }, control, assertVacantCheckout);
   }
 

@@ -275,24 +275,27 @@ export async function restoreMissingWorktreeBranch(
     readonly gitDirectory: string;
     readonly branchRef: string;
     readonly head: string;
-    readonly snapshotRef: string;
-    readonly snapshotSha: string;
+    readonly expectedRefs: readonly { readonly ref: string; readonly objectId?: string }[];
   },
   control: WorktreeOperationControl,
   assertVacantCheckout: () => Promise<void>
 ): Promise<void> {
-  const { branchRef, head, snapshotRef, snapshotSha } = input;
+  const { branchRef, head, expectedRefs } = input;
   const gitDirectory = `--git-dir=${input.gitDirectory}`;
-  const commands = ["start", "option no-deref", `verify ${snapshotRef} ${snapshotSha}`,
-    "option no-deref", `create ${branchRef} ${head}`, "prepare", ""].join("\n");
+  const missingObjectId = "0".repeat(head.length);
+  const commands = [
+    "start",
+    ...expectedRefs.flatMap(({ ref, objectId }) => ["option no-deref", `verify ${ref} ${objectId ?? missingObjectId}`]),
+    "option no-deref", `create ${branchRef} ${head}`, "prepare", ""
+  ].join("\n");
   try {
     await runGit([gitDirectory, "update-ref", "--stdin", "-m", "restore archived Joko worktree"], repositoryRoot, control, {
       refTransaction: {
         commands,
         beforeCommit: async () => {
           // File-based Git versions may accept a dangling symbolic ref in an OID comparison.
-          // Check the raw refs while Git holds both transaction locks.
-          for (const ref of [branchRef, snapshotRef]) {
+          // Check the raw refs while Git holds the transaction locks.
+          for (const ref of [branchRef, ...expectedRefs.map(({ ref }) => ref)]) {
             const direct = await runGit([gitDirectory, "symbolic-ref", "--quiet", "--no-recurse", ref], repositoryRoot, control).then(
               () => false,
               (error: unknown) => {
@@ -308,7 +311,7 @@ export async function restoreMissingWorktreeBranch(
     });
   } catch (error) {
     if (!(error instanceof GitCommandError)) throw error;
-    throw new WorktreeServiceError("SESSION_CONFLICT", "The archived branch could not be reserved with its original snapshot.");
+    throw new WorktreeServiceError("SESSION_CONFLICT", "The archived branch could not be reserved at its recorded commit.");
   }
 }
 
