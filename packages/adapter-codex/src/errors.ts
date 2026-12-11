@@ -27,6 +27,7 @@ const STREAM_INTERRUPTED_MESSAGE_RE =
 
 const CONTEXT_OVERFLOW_MESSAGE_RE =
   /prompt is too long|input is too long for requested model|exceeds the context window|input token count.*exceeds the maximum|maximum prompt length is \d+|reduce the length of the messages|maximum context length is \d+ tokens|exceeds the limit of \d+|exceeds the available context size|greater than the context length|context window exceeds limit|exceeded model token limit|context[_ ]length[_ ]exceeded|\bexceed_context_size_error\b|[{,]\s*"(?:code|type)"\s*:\s*"context_length"/iu;
+const CONTEXT_OVERFLOW_CODES = new Set(["context_length_exceeded", "context_length", "exceed_context_size_error", "prompt_too_long"]);
 
 const LEGACY_CAPACITY_MESSAGE_RE =
   /^(?:Selected model is at capacity(?:\. Please try a different model)?\.?|(?:rate limit exceeded:\s*)?The engine is currently overloaded\.?|(?:(?:rate limit exceeded|upstream error|api error|error)\s*:\s*)?(?:server_overloaded(?:\s*[:.-]\s*[^\r\n]+)?|(?:the\s+)?server(?:\s+is)?\s+overloaded(?:[.,!:-]\s*[^\r\n]*)?)\.?)$/iu;
@@ -120,12 +121,19 @@ function isCodexContextOverflow(
   status: number | undefined,
   record: Record<string, unknown> | undefined
 ): boolean {
-  if (tag !== "badRequest" && status !== 400) return false;
-  return [record?.["message"], record?.["additionalDetails"]].some(
-    (value) => typeof value === "string"
-      && value.length <= MAXIMUM_ERROR_CLASSIFY_CHARS
-      && CONTEXT_OVERFLOW_MESSAGE_RE.test(value)
-  );
+  const messages = [record?.["message"], record?.["additionalDetails"]]
+    .filter((value): value is string => typeof value === "string" && value.length <= MAXIMUM_ERROR_CLASSIFY_CHARS);
+  if (tag === "badRequest" || status === 400) return messages.some(value => CONTEXT_OVERFLOW_MESSAGE_RE.test(value));
+  // The native API may report an HTTP invalid request as "other" and retain
+  // only its JSON body. Require the exact provider error field in that case.
+  if ((status !== undefined && status !== 413 && status !== 422)
+    || (status === undefined && tag !== "other" && record?.["codexErrorInfo"] != null)) return false;
+  return messages.some(value => {
+    try {
+      const error = objectRecord(objectRecord(JSON.parse(value))?.["error"]);
+      return [error?.["code"], error?.["type"]].some(code => typeof code === "string" && CONTEXT_OVERFLOW_CODES.has(code));
+    } catch { return false; }
+  });
 }
 
 function isCodexStreamOverloaded(

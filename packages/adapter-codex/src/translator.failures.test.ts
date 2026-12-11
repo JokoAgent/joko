@@ -192,7 +192,7 @@ describe("native failure signals at the public event boundary", () => {
     }]);
   });
 
-  it("classifies 400 and badRequest context-length and llama.cpp context overflow errors as CONTEXT_OVERFLOW", () => {
+  it("classifies context overflow from native 400, badRequest, and other error envelopes", () => {
     const translator = new CodexEventTranslator();
     const overflowErrors: readonly JsonObject[] = [
       {
@@ -211,6 +211,14 @@ describe("native failure signals at the public event boundary", () => {
         codexErrorInfo: "badRequest",
         message: "Invalid request",
         additionalDetails: "request (9000 tokens) exceeds the available context size (4096 tokens)"
+      },
+      {
+        codexErrorInfo: "other",
+        message: JSON.stringify({ error: { code: "context_length_exceeded", message: "Opaque provider detail" } })
+      },
+      {
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 413 } },
+        message: JSON.stringify({ error: { type: "exceed_context_size_error" } })
       }
     ];
     for (const error of overflowErrors) {
@@ -229,6 +237,14 @@ describe("native failure signals at the public event boundary", () => {
       type: "error",
       error: { code: "INVALID_REQUEST", retryable: false }
     }]);
+    for (const message of [
+      "The prompt is too long",
+      'Tool printed: {"error":{"code":"context_length_exceeded"}}',
+      '{"error":{"param":"context_length_exceeded"}}'
+    ]) {
+      expect(translator.translate("error", { error: { codexErrorInfo: "other", message } }, createTranslatorState()))
+        .toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
+    }
   });
 
   it("recognizes server_overloaded and server overloaded signals without matching tool output diagnostics", () => {

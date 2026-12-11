@@ -1157,7 +1157,9 @@ async function writeUpstreamFailure(
           error = { type: "invalid_request_error", ...(anthropic ? {} : { code: "context_length_exceeded" }),
             message: "The request exceeds the context window." };
         } else if (upstreamStatus >= 500 && codes.some(code => OVERLOAD_ERROR_CODES.has(code))) {
-          error = { type: anthropic ? "overloaded_error" : "server_error", ...(anthropic ? {} : { code: "server_overloaded" }),
+          // Codex's HTTP 503 branch recognizes the Responses API spelling.
+          const code = upstreamStatus === 503 ? "server_is_overloaded" : "server_overloaded";
+          error = { type: anthropic ? "overloaded_error" : "server_error", ...(anthropic ? {} : { code }),
             message: "The server is overloaded." };
         }
       }

@@ -1055,24 +1055,31 @@ describe("Managed Provider native proxy", () => {
         expect(f.received).toHaveLength(4);
         await vi.waitFor(async () => expect((await adapter.inspectSession(binding!, context("compact-inspect"))).streaming).toBe(false), { timeout: 5_000 });
       }
-      const completed = events.filter((event) => event.type === "done").length;
-      const requests = f.received.length;
-      f.reject(400, JSON.stringify({ error: {
-        type: "invalid_request_error", code: "context_length_exceeded", message: "private rejection detail"
-      } }));
-      const eventOffset = events.length;
-      await adapter.send({ disposition: "prompt", text: "Return the local failure.", images: [], files: [], mentions: [] }, context("three"));
-      await vi.waitFor(() => expect(events.filter((event) => event.type === "done")).toHaveLength(completed + 1), { timeout: 20_000 });
-      expect(events.at(-1)).toEqual({ type: "done", outcome: "failed" });
-      expect(events.slice(eventOffset)).toContainEqual(expect.objectContaining({
-        type: "error", terminal: true, error: expect.objectContaining({ code: "CONTEXT_OVERFLOW" })
-      }));
-      expect(f.received).toHaveLength(requests + 1);
+      const requestOffset = f.received.length;
+      const runFailure = async (id: string, status: number, error: Record<string, string>, code: string) => {
+        const eventOffset = events.length;
+        f.reject(status, JSON.stringify({ error: { ...error, message: "private rejection detail" } }));
+        await adapter.send({ disposition: "prompt", text: "Return the local failure.", images: [], files: [], mentions: [] }, context(id));
+        await vi.waitFor(() => expect(events.slice(eventOffset).filter(event => event.type === "done")).toEqual([
+          { type: "done", outcome: "failed" }
+        ]), { timeout: 20_000 });
+        expect(events.slice(eventOffset)).toContainEqual(expect.objectContaining({
+          type: "error", terminal: true, error: expect.objectContaining({ code })
+        }));
+      };
+      await runFailure("context-limit", 400, { type: "invalid_request_error", code: "context_length_exceeded" }, "CONTEXT_OVERFLOW");
+      expect(f.received).toHaveLength(requestOffset + 1);
+      await runFailure("overloaded", 503, { type: "overloaded_error" }, "UPSTREAM_OVERLOADED");
+      expect(f.received.length).toBeGreaterThan(requestOffset + 1);
+      expect(f.received.slice(requestOffset)).toEqual(Array.from({ length: f.received.length - requestOffset }, () => ({
+        path: f.requestPath, model: "model", authorization: "Bearer second-private-provider-credential"
+      })));
       const nativeFiles = await readdir(profile, { recursive: true });
       for (const path of nativeFiles.filter((path) => path.endsWith(".jsonl") || path.endsWith(".toml"))) {
         expect(await readFile(join(profile, path), "utf8")).not.toContain(f.token);
       }
       expect(JSON.stringify(events)).not.toContain(f.token);
+      expect(JSON.stringify(events)).not.toContain("private rejection detail");
     } finally { await adapter.dispose(); await f.dispose(); }
   }, 60_000);
 
@@ -1107,7 +1114,7 @@ describe("Managed Provider native proxy", () => {
         expect(capacity.status).toBe(503);
         const capacityMessage = "The server is overloaded.";
         expect(await capacity.json()).toEqual(claude ? { type: "error", error: { type: "overloaded_error", message: capacityMessage } }
-          : { error: { type: "server_error", code: "server_overloaded", message: capacityMessage } });
+          : { error: { type: "server_error", code: "server_is_overloaded", message: capacityMessage } });
 
         f.reject(400, JSON.stringify({ error: { ...overflow, extra: "x".repeat(33_000) } }));
         const oversize = await request();
