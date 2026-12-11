@@ -22,6 +22,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { EphemeralWorktreeService } from "./service.js";
 import { acquireWorktreeSourceUse, withWorktreeSourceLock } from "./source-use.js";
 import { WorktreeServiceError } from "./errors.js";
+import * as gitCommands from "./git.js";
 import type { WorktreeErrorCode } from "./errors.js";
 import type { WorktreeResult } from "./types.js";
 
@@ -427,12 +428,13 @@ describe("EphemeralWorktreeService", () => {
     const fixture = await createRepositoryFixture();
     const hooks = join(fixture.root, "hooks");
     const entered = join(hooks, "entered");
+    const releaseHook = join(hooks, "release");
     await mkdir(hooks);
     await git(fixture.repositoryRoot, ["config", "core.hooksPath", hooks]);
     await writeFile(join(hooks, "post-checkout"), [
       "#!/bin/sh",
       'printf ready > "$(dirname "$0")/entered"',
-      mode === "abort" ? "sleep 20" : "",
+      mode === "abort" ? 'attempt=0; while [ "$attempt" -lt 200 ]; do test -f "$(dirname "$0")/release" && exit 0; sleep 0.1; attempt=$((attempt + 1)); done' : "",
       ""
     ].join("\n"), { mode: 0o755 });
     const service = new EphemeralWorktreeService({
@@ -448,6 +450,7 @@ describe("EphemeralWorktreeService", () => {
         await vi.waitFor(() => expect(existsSync(entered)).toBe(true), { timeout: 8_000 });
       } finally {
         abort.abort();
+        await writeFile(releaseHook, "");
       }
     }
     expectFailure(await pending, mode === "abort" ? "ABORTED" : "OPERATION_TIMEOUT");
@@ -457,6 +460,36 @@ describe("EphemeralWorktreeService", () => {
     expect((await git(fixture.repositoryRoot, ["worktree", "list"])).trim().split("\n")).toHaveLength(1);
     await git(fixture.repositoryRoot, ["config", "--unset", "core.hooksPath"]);
     expect(unwrap(await service.acquire(request)).existing).toBe(false);
+  });
+
+  test("rolls back a worktree creation after the original Git child closes late", { timeout: 35_000 }, async () => {
+    const fixture = await createRepositoryFixture();
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const original = gitCommands.runGit;
+    let confirmExit!: () => void;
+    const closed = new Promise<void>(resolve => { confirmExit = resolve; });
+    const wrapped = vi.spyOn(gitCommands, "runGit").mockImplementation(async (args, cwd, control, options) => {
+      const result = await original(args, cwd, control, options);
+      if (options?.onUnconfirmedExit !== undefined && args.includes("worktree") && args.includes("add")) {
+        options.onUnconfirmedExit(closed);
+        throw new WorktreeServiceError("ABORTED", "Test Git exit is pending.", { gitExitUnconfirmed: true });
+      }
+      return result;
+    });
+    try {
+      const request = { sessionId: "late-exit", cwd: fixture.repositoryRoot };
+      expect(await service.acquire(request)).toMatchObject({
+        ok: false, error: { code: "ABORTED", details: { gitExitUnconfirmed: true, cleanupPending: true } }
+      });
+      const [entry] = await persistedEntries(fixture.storageRoot);
+      expect(entry).toMatchObject({ status: "creating", creationGitExitUnconfirmed: true });
+      expect(await gitBranchExists(fixture.repositoryRoot, String(entry!.branch))).toBe(true);
+      expectFailure(await service.acquire(request), "CLEANUP_FAILED");
+      confirmExit();
+      await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ active: [], residualCount: 0 }), { timeout: 10_000 });
+      expect(await gitBranchExists(fixture.repositoryRoot, String(entry!.branch))).toBe(false);
+    } finally { wrapped.mockRestore(); service.dispose(); }
   });
 
   test.each(["clean", "edited", "moved", "unconfirmed"] as const)("reconciles an interrupted worktree creation on restart when its checkout is %s", { timeout: 30_000 }, async state => {

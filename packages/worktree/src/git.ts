@@ -26,6 +26,8 @@ export interface GitRunOptions {
   readonly indexFile?: string;
   readonly objectDirectory?: string;
   readonly input?: string;
+  /** Reports the original ChildProcess close when termination outlives the caller's wait. */
+  readonly onUnconfirmedExit?: (closed: Promise<void>) => void;
   readonly refTransaction?: {
     readonly commands: string;
     readonly beforeCommit: () => Promise<void>;
@@ -136,6 +138,7 @@ export async function runGit(
     let forceTimer: NodeJS.Timeout | undefined;
     let settleTimer: NodeJS.Timeout | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
+    let confirmLateExit: (() => void) | undefined;
 
     const cleanup = (): void => {
       clearTimeout(timeoutTimer);
@@ -157,6 +160,9 @@ export async function runGit(
       forceTimer = setTimeout(() => terminateProcessTree(child, "SIGKILL"), TERMINATION_GRACE_MS);
       forceTimer.unref();
       settleTimer = setTimeout(() => {
+        if (options.onUnconfirmedExit !== undefined) {
+          options.onUnconfirmedExit(new Promise<void>(resolve => { confirmLateExit = resolve; }));
+        }
         finish(() => reject(new WorktreeServiceError(error.code, error.message, { ...error.details, gitExitUnconfirmed: true })));
       }, TERMINATION_SETTLE_MS);
       settleTimer.unref();
@@ -227,6 +233,7 @@ export async function runGit(
     stderrStream.on("data", (chunk: Buffer) => collect(stderr, chunk));
     child.once("error", (error) => finish(() => reject(spawnError(error))));
     child.once("close", (code) => {
+      if (settled) { confirmLateExit?.(); return; }
       const stdoutText = Buffer.concat(stdout).toString("utf8");
       const stderrText = Buffer.concat(stderr).toString("utf8");
       if (terminationError !== undefined) {

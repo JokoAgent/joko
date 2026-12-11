@@ -698,7 +698,7 @@ export class EphemeralWorktreeService {
     };
     await store.set(creating, control);
 
-    let addConfirmed = false;
+    let lateGitExit: Promise<void> | undefined;
     try {
       await runGit([
         "-c",
@@ -710,8 +710,9 @@ export class EphemeralWorktreeService {
         branch,
         path,
         source.commit
-      ], detection.repositoryRoot, control);
-      addConfirmed = true;
+      ], detection.repositoryRoot, control, {
+        onUnconfirmedExit: closed => { lateGitExit = closed; }
+      });
       await this.#validateManagedPath(creating, true);
       const attached = await attachedWorktreeBranch(path, control);
       if (attached !== branch || !(await isWorktreeCompletelyClean(path, control))) {
@@ -727,8 +728,15 @@ export class EphemeralWorktreeService {
       const rollback = new WorktreeOperationControl({ signal: AbortSignal.timeout(CREATION_ROLLBACK_TIMEOUT_MS) },
         CREATION_ROLLBACK_TIMEOUT_MS, this.#now);
       try {
-        if (!addConfirmed && isWorktreeServiceError(error) && error.details?.["gitExitUnconfirmed"] === true) {
+        if (lateGitExit !== undefined) {
           await store.set({ ...creating, creationGitExitUnconfirmed: true, updatedAt: this.#now() }, rollback);
+          void lateGitExit.then(() => this.#serialize({ timeoutMs: CREATION_ROLLBACK_TIMEOUT_MS }, true, async confirmed => {
+            const current = store.get(creating.id);
+            if (current?.creationGitExitUnconfirmed !== true) return;
+            const { creationGitExitUnconfirmed: _pending, ...entry } = current;
+            await store.set({ ...entry, updatedAt: this.#now() }, confirmed);
+            await this.#rollbackCreation(creating, confirmed);
+          }));
           throw error;
         }
         await this.#rollbackCreation(creating, rollback);

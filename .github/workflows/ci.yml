@@ -471,7 +471,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/branch-sync.test.ts
-          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'restores a running Git bisect|preserves the detached HEAD|archives an unmerged index|advances only an opted-in clean rebuild'
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'restores a running Git bisect|preserves the detached HEAD|archives an unmerged index|advances only an opted-in clean rebuild|rolls back a worktree creation|reconciles an interrupted worktree creation'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx
       - name: Check ACP prompt admission, idle tools, and account worker recovery
