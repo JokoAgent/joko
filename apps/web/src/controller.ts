@@ -2724,12 +2724,12 @@ export function useAppController(): AppController {
   }, [beginMachineRouteHandoff, connectProfile, loadMachineSnapshot]);
 
   const openMachineSchedules = useCallback(async (profileId: string, scheduleId?: string, serverId?: string): Promise<void> => {
+    const profile = profilesRef.current.find(candidate => candidate.id === profileId);
+    if (profile === undefined || (serverId !== undefined && profile.serverId !== serverId)) {
+      throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "connection.rememberedTargetUnavailable"));
+    }
     const handoff = beginMachineRouteHandoff(true);
     try {
-      const profile = profilesRef.current.find(candidate => candidate.id === profileId);
-      if (profile === undefined || (serverId !== undefined && profile.serverId !== serverId)) {
-        throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "connection.rememberedTargetUnavailable"));
-      }
       const profileKey = remoteMachineProfileKey(profile);
       const current = (): boolean => handoff.isCurrent()
         && profilesRef.current.some(candidate => remoteMachineProfileKey(candidate) === profileKey);

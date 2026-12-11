@@ -105,7 +105,7 @@ it("adopts a verified catalog node and keeps identical plugin, resource and mark
 });
 
 it("routes a saved automation link to its original node and fences actions from the previous connection", async () => {
-  const view = await mount();
+  const view = await mount(true, false, false, { ...DEFAULT_UI_PREFERENCES, machineSelection: [b.id] });
   const original = view.app()!;
   const route = { kind: "schedules" as const, scheduleId: "same-schedule", profileId: b.id, serverId: b.serverId };
   await act(async () => original.navigate(route));
@@ -308,7 +308,7 @@ it("keeps a dirty price draft and settles its mutation across background snapsho
   expect(view.savePrice).toHaveBeenCalledOnce();
 });
 
-async function mount(connectFirst = true, showPrice = false, showEditor = false) {
+async function mount(connectFirst = true, showPrice = false, showEditor = false, preferences = DEFAULT_UI_PREFERENCES) {
   const actions: string[] = [], activeConnections: string[] = [], retiredProfiles: string[] = [];
   const saveDocument = vi.fn(async () => ({ revision: "r2" })), deleteProfile = vi.fn(async () => undefined);
   const getPrice = vi.fn(async () => price()), savePrice = vi.fn(async () => price()), closePrice = vi.fn();
@@ -325,10 +325,10 @@ async function mount(connectFirst = true, showPrice = false, showEditor = false)
   const probe = vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => identity([a, b, c].find(value => value.origin === origin)!));
   const auth = vi.fn(async (owner: ConnectionProfile) => deletedKeys.has(owner.id) ? undefined : "private-test-bearer");
   vi.spyOn(LocalState, "open").mockResolvedValue({ listProfiles: async () => [a, b, c], listMachineCaches: async () => [],
-    readPreferences: async () => DEFAULT_UI_PREFERENCES, readAuthKey: auth, saveProfile: async () => undefined, deleteProfile,
+    readPreferences: async () => preferences, readAuthKey: auth, saveProfile: async () => undefined, deleteProfile,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
     saveMachineCache, deleteMachineCache, deleteAuthKey,
-    mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(DEFAULT_UI_PREFERENCES)
+    mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(preferences)
   } as unknown as LocalState);
   vi.mocked(createOrchestratorGateway).mockImplementation((owner, _key, callbacks) => {
     const value = owner!, active = callbacks.onExtensionUiEffect !== undefined;
