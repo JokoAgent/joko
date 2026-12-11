@@ -868,6 +868,17 @@ it.each([
       webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", newSessionWorktreeEnabled: false,
       personalizationPrompts: { "owner-b": "Explain tradeoffs." }
     }
+  },
+  {
+    name: "per-project worktree preferences",
+    changed: (left: UiPreferences, right: UiPreferences) => !sameConversationPreferences(left, right),
+    publish: publishConversationPreferencesChange,
+    applyFirst: (controller: AppController) => controller.setProjectWorktreeEnabled("D:\\Projects\\Current", true),
+    applySecond: (controller: AppController) => controller.setProjectWorktreeEnabled("D:\\Projects\\Current", false),
+    externalFirst: { worktreeEnabledByProject: { "d:/Projects/Other": true } },
+    externalSecond: {},
+    firstProjection: { newSessionWorktreeEnabled: false, worktreeEnabledByProject: { "d:/Projects/Current": true, "d:/Projects/Other": true } },
+    secondProjection: { newSessionWorktreeEnabled: false, worktreeEnabledByProject: { "d:/Projects/Current": false, "d:/Projects/Other": true } }
   }
 ])("hot-converges $name after queued local preference mutations", async ({ changed, publish, applyFirst, applySecond, externalFirst, externalSecond, firstProjection, secondProjection }) => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));

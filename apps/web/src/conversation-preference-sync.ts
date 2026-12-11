@@ -1,4 +1,4 @@
-import type { PersonalizationPrompts, UiPreferences } from "./local-state.js";
+import type { UiPreferences } from "./local-state.js";
 
 const CONVERSATION_PREFERENCES_CHANNEL = "joko:conversation-preferences:v1";
 const CONVERSATION_PREFERENCES_CHANGED = "conversation-preferences-changed";
@@ -46,7 +46,8 @@ export function sameConversationPreferences(left: UiPreferences, right: UiPrefer
     && left.webLinkOpenPreference === right.webLinkOpenPreference
     && left.localLinkOpenPreference === right.localLinkOpenPreference
     && left.newSessionWorktreeEnabled === right.newSessionWorktreeEnabled
-    && samePersonalizationPrompts(left.personalizationPrompts, right.personalizationPrompts);
+    && sameOrderedPreferenceEntries(left.worktreeEnabledByProject, right.worktreeEnabledByProject)
+    && sameOrderedPreferenceEntries(left.personalizationPrompts, right.personalizationPrompts);
 }
 
 export function withConversationPreferences(current: UiPreferences, source: UiPreferences): UiPreferences {
@@ -60,15 +61,19 @@ export function withConversationPreferences(current: UiPreferences, source: UiPr
     webLinkOpenPreference: source.webLinkOpenPreference,
     localLinkOpenPreference: source.localLinkOpenPreference,
     newSessionWorktreeEnabled: source.newSessionWorktreeEnabled,
+    worktreeEnabledByProject: source.worktreeEnabledByProject,
     personalizationPrompts: source.personalizationPrompts
   };
 }
 
-function samePersonalizationPrompts(left: PersonalizationPrompts, right: PersonalizationPrompts): boolean {
+function sameOrderedPreferenceEntries(
+  left: Readonly<Record<string, string | boolean>>,
+  right: Readonly<Record<string, string | boolean>>
+): boolean {
   if (left === right) return true;
   const leftEntries = Object.entries(left);
   const rightEntries = Object.entries(right);
-  // Saving an owner moves it to the newest end; order decides eviction at the cap.
+  // Updating an entry moves it to the newest end, which determines eviction at the cap.
   return leftEntries.length === rightEntries.length && leftEntries.every(([owner, prompt], index) => (
     rightEntries[index]?.[0] === owner && rightEntries[index]?.[1] === prompt
   ));
