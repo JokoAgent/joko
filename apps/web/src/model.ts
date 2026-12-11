@@ -7118,6 +7118,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   watchWorkspaceFileChanges(scope: WorkspaceFileChangeScopeView, signal?: AbortSignal): AsyncIterable<WorkspaceFileChangeView>;
   readWorkspaceHtmlSnapshot(sessionId: string, workspaceId: string, path: string, signal: AbortSignal): Promise<{ readonly file: { readonly workspaceId: string; readonly relativePath: string; readonly expectedRevision: string }; readonly html: string }>;
   readWorkspaceFile(workspaceId: string, path: string): Promise<WorkspaceFilePreviewView>;
+  downloadWorkspaceFile?(workspaceId: string, file: WorkspaceFilePreviewView, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome>;
   readWorkspaceSpreadsheetPreview(workspaceId: string, relativePath: string, options?: { readonly sheetIndex?: number; readonly maxRows?: number; readonly maxColumns?: number }, signal?: AbortSignal): Promise<SpreadsheetSheetPreviewView>;
   downloadWorkspaceDirectory?(workspaceId: string, path: string, expectedRevision: string | undefined, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome>;
   /** Previous text for immediate display; a fresh read still verifies access. */

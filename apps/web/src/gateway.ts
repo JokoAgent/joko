@@ -8740,6 +8740,48 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return preview;
   }
 
+  async downloadWorkspaceFile(workspaceId: string, file: WorkspaceFilePreviewView, context: ArtifactDownloadContext): Promise<ArtifactDownloadOutcome> {
+    const scope = this.captureActionScope(context.signal);
+    const owner = this.workspacePreviewScope(workspaceId);
+    const ownedContext = { ownerDocument: context.ownerDocument, signal: scope.signal };
+    const fileName = file.path.split("/").at(-1);
+    const { byteSize, revision } = file;
+    if (owner === undefined || !fileName || !revision || byteSize === undefined || !Number.isSafeInteger(byteSize) || byteSize < 0) {
+      throw new GatewayError("A current workspace file revision is required.");
+    }
+    const assertCurrent = (): void => {
+      assertBrowserActionCurrent(ownedContext);
+      if (this.requireTransport() !== scope.transport || this.workspacePreviewScope(workspaceId) !== owner) {
+        throw new GatewayError("The workspace file source changed.");
+      }
+    };
+    assertCurrent();
+    const nativeSave = window.jokoDesktop?.saveFile.bind(window.jokoDesktop);
+    const { preview } = await createClient(WorkspaceService, scope.transport).readWorkspaceFile({
+      workspaceId,
+      relativePath: file.path,
+      startByte: 0n,
+      maximumBytes: BigInt(Math.max(1, byteSize)),
+      expectedRevision: { opaqueRevision: revision },
+      requireBlob: true
+    }, { signal: scope.signal });
+    assertCurrent();
+    const entry = preview?.entry;
+    const receipt = preview?.content.case === "image" ? preview.content.value.blob
+      : preview?.content.case === "blob" ? preview.content.value : undefined;
+    if (preview?.truncated || entry?.workspaceId !== workspaceId || entry.relativePath !== file.path ||
+      !receipt?.blobId || receipt.fileName !== fileName || receipt.byteSize !== BigInt(byteSize) ||
+      !/^[0-9a-f]{64}$/u.test(receipt.sha256Hex) ||
+      entry.revision?.opaqueRevision !== `sha256:${receipt.sha256Hex}:${byteSize}` ||
+      (revision.startsWith("sha256:") && entry.revision.opaqueRevision !== revision)) {
+      throw new GatewayError("Orchestrator returned a mismatched workspace file.");
+    }
+    const blob = await this.fetchArtifact(receipt.blobId, scope.signal);
+    assertCurrent();
+    if (blob.size !== byteSize) throw new GatewayError("The workspace file download was incomplete.");
+    return saveArtifactBlob(blob, fileName, ownedContext, nativeSave);
+  }
+
   async readWorkspaceSpreadsheetPreview(
     workspaceId: string,
     relativePath: string,

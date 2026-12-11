@@ -415,7 +415,7 @@
   flex-direction: column;
 }
 
-.workspace-file-body__csv-bar {
+.workspace-file-body__mode-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -424,6 +424,22 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
+}
+
+.workspace-file-body__svg-stage {
+  padding: 16px;
+}
+
+.workspace-file-body__svg-stage > img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: var(--surface-hover);
+}
+
+.workspace-file-body__svg-controls ~ .workspace-document-search-bar {
+  top: 56px;
 }
 
 .workspace-file-body__csv-table-stage {

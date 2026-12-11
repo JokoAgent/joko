@@ -76,7 +76,7 @@ import "./workspace-file-body.css";
 
 type WorkspaceFileBodyController = Pick<
   AppController,
-  "state" | "writeWorkspaceTextFile" | "readWorkspaceFile" | "getArtifactUrl" | "releaseArtifactUrl" | "downloadArtifact"
+  "state" | "writeWorkspaceTextFile" | "readWorkspaceFile" | "getArtifactUrl" | "releaseArtifactUrl" | "downloadArtifact" | "downloadWorkspaceFile"
 > & {
   readonly readWorkspaceSpreadsheetPreview?: AppController["readWorkspaceSpreadsheetPreview"];
 };
@@ -259,6 +259,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const [dirty, setDirty] = useState(false);
   const delimitedSeparator = path !== null && path !== undefined ? delimitedSeparatorForPath(path) : null;
   const hasJumpTarget = (jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined);
+  const [svgSource, setSvgSource] = useState(hasJumpTarget);
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (hasJumpTarget ? "raw" : "table"));
   const [csvParsedCache, setCsvParsedCache] = useState<{
     readonly raw: string;
@@ -281,7 +282,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     lastJumpKeyRef.current = undefined;
     setDocumentSearchOpen(false);
     setDocumentSearchState(EMPTY_DOCUMENT_SEARCH_STATE);
-    setCsvViewMode(((jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined)) ? "raw" : "table");
+    setCsvViewMode(hasJumpTarget ? "raw" : "table");
+    setSvgSource(hasJumpTarget);
     setCsvParsedCache(null);
   }, [path]);
 
@@ -307,6 +309,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const model = path !== null && path !== undefined && isModelPath(path);
   const diskText = activePreview?.kind === "text" && !model ? activePreview : undefined;
   const drawio = diskText !== undefined && isDrawioPath(diskText.path);
+  const svg = diskText !== undefined && isSvgPath(diskText.path);
   const editorPreview = canWrite && !drawio && !model
     ? workspaceFileEditorPreview(activePreview, dirty || reconnectDraft?.current ? draftBuffer.current?.baseline : undefined)
     : undefined;
@@ -472,6 +475,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   }, [workspaceId]);
 
   const searchEditor = useCallback((query: string, targetLine?: number): boolean => {
+    if (svg) setSvgSource(true);
     const found = editorMounted
       ? editorRef.current?.search(query, targetLine) ?? false
       : readOnlyEditorRef.current?.search(query, targetLine) ?? false;
@@ -480,7 +484,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       else readOnlyEditorRef.current?.revealLine(targetLine);
     }
     return found;
-  }, [editorMounted]);
+  }, [editorMounted, svg]);
 
   const readDocumentSearchState = useCallback((query: string, targetLine?: number): WorkspaceEditorSearchState => (
     editorMounted
@@ -502,6 +506,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   }, [editorMounted]);
 
   const openDocumentSearch = useCallback((query = documentSearchState.query, focusInput = true, targetLine?: number): void => {
+    if (svg) setSvgSource(true);
     if (delimitedSeparator !== null) {
       setCsvViewMode("raw");
     }
@@ -511,7 +516,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
       searchInputRef.current?.focus({ preventScroll: true });
       searchInputRef.current?.select();
     });
-  }, [delimitedSeparator, documentSearchState.query, readDocumentSearchState]);
+  }, [delimitedSeparator, documentSearchState.query, readDocumentSearchState, svg]);
 
   useImperativeHandle(forwardedRef, () => ({
     isDirty: () => editorRef.current?.isDirty() ?? false,
@@ -523,10 +528,11 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     },
     search: searchEditor,
     revealLine: (line) => {
+      if (svg) setSvgSource(true);
       if (editorMounted) editorRef.current?.revealLine(line);
       else readOnlyEditorRef.current?.revealLine(line);
     }
-  }), [editorMounted, searchEditor]);
+  }), [editorMounted, searchEditor, svg]);
 
   useEffect(() => {
     if (textPreview === undefined || !documentSearchOpen) return;
@@ -572,6 +578,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
     const jumpKey = JSON.stringify([textPreview.path, query, jumpLine ?? null]);
     if (lastJumpKeyRef.current === jumpKey) return;
+    if (svg) setSvgSource(true);
     if (delimitedSeparator !== null) {
       setCsvViewMode("raw");
     }
@@ -584,7 +591,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     }
     lastJumpKeyRef.current = jumpKey;
     onSearchJumpConsumed?.();
-  }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, textPreview?.path]);
+  }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, svg, textPreview?.path]);
 
   const effectiveCsvText = delimitedSeparator !== null && textPreview !== undefined
     ? (draftBuffer.current?.editorText ?? editorPreview?.text ?? textPreview.text ?? "")
@@ -706,9 +713,31 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
           : parseDelimitedPreview(effectiveCsvText ?? "", delimitedSeparator))
       : null;
     const showCsvTable = delimitedSeparator !== null && csvViewMode === "table" && csvTableData !== null;
+    const svgCanRender = svg && !diskText.truncated && diskText.text !== undefined;
+    const showSvgPreview = svgCanRender && !svgSource;
+    const currentDraft = editorMounted && draftBuffer.current?.baseline.path === textPreview.path ? draftBuffer.current : undefined;
+    const downloadWorkspaceFile = controller.downloadWorkspaceFile;
     return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={delimitedSeparator !== null ? "spreadsheet" : markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
+      {svg && <div className="workspace-file-body__mode-bar workspace-file-body__svg-controls">
+        {svgCanRender && <Button onClick={() => {
+          if (documentSearchOpen) clearDocumentSearch();
+          setSvgSource(!svgSource);
+        }}>{translate(controller.state.effectiveLocale, svgSource ? "workspace.showPreview" : "workspace.showSource")}</Button>}
+        {showSvgPreview && dirty && <span className="workspace-file-body__meta" role="status">{labels.unsaved}</span>}
+        {downloadWorkspaceFile !== undefined && <ArtifactDownloadButton
+          ownerKey={JSON.stringify([workspaceId, path, diskText.revision])}
+          connectionOwner={downloadWorkspaceFile}
+          tone="secondary"
+          className="workspace-file-body__download"
+          label={labels.download}
+          errorLabel={labels.downloadUnavailable}
+          disabled={!diskText.revision || diskText.byteSize === undefined}
+          action={(context) => downloadWorkspaceFile(workspaceId, diskText, context)}
+        />}
+      </div>}
+      {showSvgPreview && visible && <SvgFilePreview text={currentDraft?.editorText ?? diskText.text ?? ""} name={diskText.name} labels={labels} />}
       {delimitedSeparator !== null && (
-        <div className="workspace-file-body__csv-bar">
+        <div className="workspace-file-body__mode-bar">
           <SpreadsheetViewModeToggle
             mode={csvViewMode}
             onChange={handleCsvViewModeChange}
@@ -743,7 +772,7 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
           />
         </div>
       )}
-      <div className="workspace-file-body__text-stage" hidden={showCsvTable}>
+      <div className="workspace-file-body__text-stage" hidden={showCsvTable || showSvgPreview}>
         {showOutline && <WorkspaceMarkdownOutlinePanel
           filePath={path}
           items={outlineItems}
@@ -903,6 +932,27 @@ const ReadOnlyWorkspaceEditor = forwardRef<WorkspaceTextEditorHandle, {
     />}
   </div>;
 });
+
+function SvgFilePreview({ text, name, labels }: {
+  readonly text: string;
+  readonly name: string;
+  readonly labels: WorkspaceFileBodyLabels;
+}): JSX.Element {
+  const [image, setImage] = useState<{ readonly text: string; readonly url: string }>();
+  const [failedUrl, setFailedUrl] = useState<string>();
+  useEffect(() => {
+    const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+    setImage({ text, url });
+    return () => URL.revokeObjectURL(url);
+  }, [text]);
+  const url = image?.text === text ? image.url : undefined;
+  // Image mode disables SVG scripts and external resource loads.
+  return <div className="workspace-file-body__media-stage workspace-file-body__svg-stage">
+    {url === undefined ? <Spinner label={labels.loading} />
+      : failedUrl === url ? <BodyInlineEmpty label={labels.imageUnavailable} icon={<ImageOff aria-hidden="true" />} />
+        : <img key={url} src={url} alt={name} onError={() => setFailedUrl(url)} />}
+  </div>;
+}
 
 function AuthenticatedImagePreview({ ownerKey, controller, preview, labels, onSendToChat, className }: {
   readonly ownerKey: string;

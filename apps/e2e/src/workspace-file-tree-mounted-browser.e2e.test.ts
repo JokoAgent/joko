@@ -177,6 +177,65 @@ mountedIt("shows a contrasting model maximize control and the dark image matte o
   } finally { await browser?.close(); await fixture?.close(); }
 });
 
+mountedIt("renders complete workspace SVGs and downloads the unchanged source while editing", { timeout: 90_000 }, async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
+    { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true }] };
+  let fixture: OrchestratorE2eFixture | undefined;
+  let browser: Browser | undefined;
+  try {
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webDirectory });
+    const name = "chart.svg", path = join(fixture.workspaceDirectory, name), largeName = "large.svg";
+    const svg = (width: number) => `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="24"><rect width="100%" height="100%"/></svg>`;
+    const original = Buffer.from(`\uFEFF${svg(40)}\r\n`);
+    const large = Buffer.from(svg(40).replace("</svg>", `<!--${"x".repeat(2 * 1024 * 1024)}--></svg>`));
+    await Promise.all([writeFile(path, original), writeFile(join(fixture.workspaceDirectory, largeName), large)]);
+    const manager = await fixture.pair("SVG manager");
+    const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+      backendId: profile.id, targetId: fixture.targetId(profile.id), displayName: "SVG files"
+    })));
+    browser = await chromium.launch({ executablePath: browserPath!, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+    await pairFilesBrowser(page, fixture, sessionId, "SVG editor");
+    const row = (file: string) => page.locator(`[data-workspace-tree-row][data-relative-path="${file}"]`);
+    const body = page.locator(".workspace-files-route__document");
+    const editor = body.locator(".workspace-file-editor-pane .cm-content");
+    const image = body.getByRole("img", { name, exact: true });
+    const imageWidth = () => image.evaluate(async element => {
+      const svgImage = element as HTMLImageElement;
+      await svgImage.decode();
+      return svgImage.naturalWidth;
+    });
+    const expectDownload = async (fileName: string, expected: Buffer): Promise<void> => {
+      const received = page.waitForEvent("download");
+      await body.getByRole("button", { name: "Download file", exact: true }).click();
+      const download = await received;
+      expect(download.suggestedFilename()).toBe(fileName);
+      expect((await readFile(await download.path())).equals(expected)).toBe(true);
+    };
+    await row(name).click();
+    expect(await imageWidth()).toBe(40);
+    expect(await editor.isVisible()).toBe(false);
+    await body.getByRole("button", { name: "Show source", exact: true }).click();
+    await editor.fill(svg(85));
+    await body.locator('[data-dirty="true"]').waitFor();
+    await body.getByRole("button", { name: "Show preview", exact: true }).click();
+    expect(await imageWidth()).toBe(85);
+    await expectDownload(name, original);
+    await body.getByRole("button", { name: "Show source", exact: true }).click();
+    expect(await editor.innerText()).toContain('width="85"');
+    await editor.press(process.platform === "darwin" ? "Meta+s" : "Control+s");
+    await body.locator('[data-dirty="false"]').waitFor();
+    expect(await readFile(path, "utf8")).toContain('width="85"');
+
+    await row(largeName).click();
+    await body.getByText("Preview truncated", { exact: true }).waitFor();
+    expect(await body.getByRole("button", { name: "Show preview", exact: true }).count()).toBe(0);
+    expect(await body.getByRole("button", { name: "Show source", exact: true }).count()).toBe(0);
+    expect(await body.getByRole("img", { name: largeName, exact: true }).count()).toBe(0);
+    await expectDownload(largeName, large);
+  } finally { await browser?.close(); await fixture?.close(); }
+});
+
 mountedIt("keeps a dirty Files editor and blocks writes when the watched file becomes binary", { timeout: 60_000 }, async () => {
   const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities,
     { key: "workspace.files", supported: true }, { key: "workspace.files.write", supported: true },
