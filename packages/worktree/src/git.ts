@@ -157,7 +157,7 @@ export async function runGit(
       forceTimer = setTimeout(() => terminateProcessTree(child, "SIGKILL"), TERMINATION_GRACE_MS);
       forceTimer.unref();
       settleTimer = setTimeout(() => {
-        finish(() => reject(terminationError ?? error));
+        finish(() => reject(new WorktreeServiceError(error.code, error.message, { ...error.details, gitExitUnconfirmed: true })));
       }, TERMINATION_SETTLE_MS);
       settleTimer.unref();
     };

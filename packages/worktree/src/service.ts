@@ -698,6 +698,7 @@ export class EphemeralWorktreeService {
     };
     await store.set(creating, control);
 
+    let addConfirmed = false;
     try {
       await runGit([
         "-c",
@@ -710,6 +711,7 @@ export class EphemeralWorktreeService {
         path,
         source.commit
       ], detection.repositoryRoot, control);
+      addConfirmed = true;
       await this.#validateManagedPath(creating, true);
       const attached = await attachedWorktreeBranch(path, control);
       if (attached !== branch || !(await isWorktreeCompletelyClean(path, control))) {
@@ -725,6 +727,10 @@ export class EphemeralWorktreeService {
       const rollback = new WorktreeOperationControl({ signal: AbortSignal.timeout(CREATION_ROLLBACK_TIMEOUT_MS) },
         CREATION_ROLLBACK_TIMEOUT_MS, this.#now);
       try {
+        if (!addConfirmed && isWorktreeServiceError(error) && error.details?.["gitExitUnconfirmed"] === true) {
+          await store.set({ ...creating, creationGitExitUnconfirmed: true, updatedAt: this.#now() }, rollback);
+          throw error;
+        }
         await this.#rollbackCreation(creating, rollback);
       } catch {
         if (isTerminalError(error) && isWorktreeServiceError(error)) {
@@ -748,6 +754,9 @@ export class EphemeralWorktreeService {
         || !samePath(current.path, entry.path) || !samePath(current.repositoryRoot, entry.repositoryRoot)
         || current.source.commit !== entry.source.commit) {
         throw new WorktreeServiceError("SESSION_CONFLICT", "The pending worktree creation owner changed.");
+      }
+      if (current.creationGitExitUnconfirmed) {
+        throw new WorktreeServiceError("CLEANUP_FAILED", "The Git process that created this checkout has no confirmed exit.");
       }
       await this.#validateManagedPath(current, false);
       const repository = await probeWorktreeCwd(current.repositoryRoot, control);

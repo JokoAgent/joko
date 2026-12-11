@@ -63,6 +63,8 @@ export interface ManagedWorktreeEntry {
   readonly source: WorktreeSourceResolution;
   readonly sessionId: string;
   readonly status: ManagedWorktreeStatus;
+  /** Cleanup requires a confirmed exit from the original Git mutation. */
+  readonly creationGitExitUnconfirmed?: true;
   /** Durable evidence distinguishing a clean archive from one that requires
    * an exact owner-ref object for tracked/index/untracked recovery. */
   readonly archiveSnapshot?: ManagedWorktreeArchiveSnapshot;
@@ -305,6 +307,10 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
     throw new WorktreeServiceError("STATE_CORRUPT", "A worktree state entry contains invalid fields.");
   }
   const source = validateSource(value["source"]);
+  const creationGitExitUnconfirmed = value["creationGitExitUnconfirmed"];
+  if (creationGitExitUnconfirmed !== undefined && (status !== "creating" || creationGitExitUnconfirmed !== true)) {
+    throw new WorktreeServiceError("STATE_CORRUPT", "Unconfirmed creation Git exit has no pending checkout.");
+  }
   const archiveSnapshot = validateArchiveSnapshot(value["archiveSnapshot"]);
   const pendingOwnerRefTransition = validateOwnerRefTransition(value["pendingOwnerRefTransition"]);
   const checkoutCleanup = validateCheckoutCleanup(value["checkoutCleanup"]);
@@ -353,6 +359,7 @@ function validateEntry(value: unknown): ManagedWorktreeEntry {
     source,
     sessionId,
     status,
+    ...(creationGitExitUnconfirmed === true ? { creationGitExitUnconfirmed } : {}),
     ...(archiveSnapshot === undefined ? {} : { archiveSnapshot }),
     ...(pendingOwnerRefTransition === undefined ? {} : { pendingOwnerRefTransition }),
     ...(checkoutCleanup === undefined ? {} : { checkoutCleanup }),

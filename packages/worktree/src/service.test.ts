@@ -459,14 +459,16 @@ describe("EphemeralWorktreeService", () => {
     expect(unwrap(await service.acquire(request)).existing).toBe(false);
   });
 
-  test.each(["clean", "edited", "moved"] as const)("reconciles an interrupted worktree creation on restart when its checkout is %s", { timeout: 30_000 }, async state => {
+  test.each(["clean", "edited", "moved", "unconfirmed"] as const)("reconciles an interrupted worktree creation on restart when its checkout is %s", { timeout: 30_000 }, async state => {
     const fixture = await createRepositoryFixture();
     const first = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     unwrap(await first.initialize());
     const sessionId = "interrupted-creation";
     const { lease } = unwrap(await first.acquire({ sessionId, cwd: fixture.repositoryRoot }));
     first.dispose();
-    await rewriteOnlyEntry(fixture.storageRoot, entry => ({ ...entry, status: "creating" }));
+    await rewriteOnlyEntry(fixture.storageRoot, entry => ({
+      ...entry, status: "creating", ...(state === "unconfirmed" ? { creationGitExitUnconfirmed: true } : {})
+    }));
     const marker = join(lease.path, "user.ignored");
     if (state === "edited") await writeFile(marker, "keep this edit\n");
     if (state === "moved") await git(lease.path, ["commit", "--allow-empty", "-m", "late commit"]);
