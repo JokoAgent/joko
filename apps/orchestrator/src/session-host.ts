@@ -19491,9 +19491,10 @@ export class SessionHost {
     const assertContactInput = contactWrite ? this.#captureContactToolInput(stored, currentQueue) : undefined;
     const contactApproval = contactEffect === "sensitive" || contactEffect === "write" && mode !== "bypassPermissions";
     const computerApproval = computerPromptEachTime;
-    const maintenance = memoryTool && (toolName === MEMORY_CONSOLIDATE_TOOL || toolName === MEMORY_REVIEW_TOOL);
+    const memoryReview = memoryTool && toolName === MEMORY_REVIEW_TOOL;
+    const maintenance = memoryReview || memoryTool && toolName === MEMORY_CONSOLIDATE_TOOL;
     const projectMemoryRequest = memoryTool && (toolName === "memory_scopes" || args["project"] !== undefined);
-    const ordinaryMemoryInput = () => memoryTool && !maintenance
+    const ordinaryMemoryInput = () => memoryTool && (!maintenance || memoryReview && !guestMemory)
       && !authority && target.trusted && currentQueue?.disposition === "prompt" && currentQueue.state !== "dispatch_unknown"
       && currentQueue.body.messagingOrigin === undefined && this.isOrdinaryLocalSession(this.#store.getSession(sessionId))
       && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
@@ -19607,8 +19608,8 @@ export class SessionHost {
         approvalQueue?.runId, approvalQueue?.attemptId, approvalQueue?.operationId);
       const answer = await context.requestInteraction({ id: `${guestMemory || selectedProject ? GUEST_MEMORY_APPROVAL_PREFIX : "mcp-app-permission-"}${randomUUID()}`, kind: "permission",
         title: selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
-        summary: memoryMaintenance !== undefined && toolName === MEMORY_REVIEW_TOOL
-          ? "Send this workspace's curated memory to the configured auxiliary model for a review. Provider usage may apply."
+        summary: memoryMaintenance !== undefined && memoryReview
+          ? `Send ${personalMemory ? "personal and authorized project memories" : "this workspace's curated memory"} to the configured auxiliary model for a review. Provider usage may apply.`
           : redactSecrets(JSON.stringify(args)).slice(0, 8000),
         risk: contactEffect === "sensitive" || computerApproval ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
       guard();

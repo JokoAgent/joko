@@ -64,6 +64,8 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       store.createSession({ id: sessionId, backendId, targetId, title: "Memory task", binding: { opaqueRef: "memory-native", generation: 1 },
         pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
       memory.write(targetId, { kind: "project", name: "release", title: "Release checklist", description: "Project decisions", body: "Keep the release checklist current." });
+      const preference = memory.personal.write({ kind: "user", name: "review-detail", title: "Review detail",
+        description: "Preferred review format", body: "List outdated entries first." });
       const bridge = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", sessionId, targetId, expectedPiGeneration: 1 });
       expect(bridge.mcpBridge.tools).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: "memory_review", requiresPermission: true }),
@@ -89,7 +91,8 @@ describe("Connect Maker Memory owner and reset scopes", () => {
         expect(opened).toHaveLength(1);
         return opened[0]!;
       }, { timeout: 5_000 });
-      expect(interaction).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_review" } });
+      expect(interaction).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_review",
+        summary: expect.stringContaining("personal and authorized project memories") } });
       const original = store.listOperations().find(operation => operation.kind === "memory_review")!;
       expect(original).toMatchObject({ status: "started", body: { sourceOperationId: operationId, queueItemId, runId, attemptId, targetId } });
       await expect(review()).resolves.toMatchObject({ isError: true, error: expect.stringContaining(original.id) });
@@ -102,6 +105,7 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       } } });
       await expect(review()).resolves.toEqual(reply);
       expect(run).toHaveBeenCalledOnce();
+      expect(run.mock.calls[0]![1].user).toContain(preference.id);
       expect(store.listInteractions({ sessionId })).toHaveLength(1);
       expect(store.getOperation(original.id)).toMatchObject({ status: "completed", response: { suggestions: "Review the release checklist." } });
       store.revokeConnection(connection.id);

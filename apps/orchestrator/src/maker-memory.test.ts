@@ -53,6 +53,22 @@ describe("MakerMemoryController", () => {
     await call("target-b", "memory_write", { ...fields, mode: "append", body: "second line" }, true);
     expect(memory.read("target-a", shared.id).body).toBe("cohortneedle\n\nsecond line");
     expect(memory.list("target-b")).toEqual([]);
+    const personal = memory.personal.write({ ...fields, kind: "user", name: "review-preference", body: "Personal review preference." });
+    const { provider: reviewer, run: reviewRun } = reviewFixture(memory);
+    const review = (id: string, scoped: boolean) => reviewer.callTool("memory_review", {}, undefined, {
+      ...maintenanceContext(id), targetId: "target-b", localProductScope: true,
+      ...(scoped ? { personalMemory: true as const, repositoryMemory: true as const } : {})
+    });
+    await expect(review("unscoped-worktree-review", false)).resolves.toMatchObject({ structuredContent: {
+      suggestions: "This workspace has no curated memories to review."
+    } });
+    expect(reviewRun).not.toHaveBeenCalled();
+    await review("owner-worktree-review", true);
+    expect(JSON.parse(reviewRun.mock.calls[0]![1].user)).toMatchObject({ entries: expect.arrayContaining([
+      expect.objectContaining({ id: shared.id, scope: "project", body: "cohortneedle\n\nsecond line" }),
+      expect.objectContaining({ id: personal.id, scope: "user", body: "Personal review preference." })
+    ]) });
+    expect(reviewRun.mock.calls[0]![1].user).not.toContain(legacy.id);
     const saved = new SavedMemory(store, memory);
     const scope = create(contract.SavedMemoryScopeSchema, { targetId: "target-b", targetRevision: store.getTarget("target-b").revision });
     const browse = () => saved.browse(create(contract.BrowseSavedMemoryRequestSchema, { scope, selection: { case: "query", value: "" } }));
@@ -253,6 +269,24 @@ describe("MakerMemoryController", () => {
     const failed = store.getOperation("mcp-memory:stale");
     expect(failed).toMatchObject({ status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" } });
     expect(failed.response).toBeUndefined();
+  });
+
+  it("rejects advice computed from a changed personal memory revision", async () => {
+    const { memory } = createFixture();
+    const note = { kind: "user" as const, name: "preference", title: "Preference", description: "Personal choice", body: "Prefer the original setting." };
+    const entry = memory.personal.write(note);
+    const { provider, run } = reviewFixture(memory);
+    run.mockImplementationOnce(async (_plan, request) => {
+      expect(request.user).toContain(entry.id);
+      expect(request.stillCurrent?.()).toBe(true);
+      memory.personal.write({ ...note, mode: "update", body: "Prefer the new setting." });
+      expect(request.stillCurrent?.()).toBe(false);
+      return { status: "ok", text: "Stale review." };
+    });
+    await expect(provider.callTool("memory_review", {}, undefined, {
+      ...maintenanceContext("personal-review-changed"), localProductScope: true, personalMemory: true
+    })).rejects.toMatchObject({ publicError: { code: "EFFECT_OUTCOME_UNKNOWN", stateMayHaveChanged: true } });
+    expect(run).toHaveBeenCalledOnce();
   });
 
   it("uses capability-assigned Backend roles without recognizing Backend IDs", () => {
