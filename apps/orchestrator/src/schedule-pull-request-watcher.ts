@@ -191,6 +191,7 @@ export class SchedulePullRequestWatcher {
           if (current.mergeState === undefined) delete baseline.mergeState;
           if (current.hasConflicts === undefined) delete baseline.hasConflicts;
           if (current.checkCounts === undefined) delete baseline.checkCounts;
+          if (current.threads === undefined) delete baseline.threads;
         }
         // A complete rollup supersedes older details. Reappearing details with
         // the same totals must not wake the task a second time.
@@ -256,6 +257,10 @@ export class SchedulePullRequestWatcher {
 function observe(result: CodeHostProviderResult, github: boolean): Observation {
   const activity = result.activity;
   const counts = github ? boundedCodeHostChecks(result.checks) : result.checks;
+  const threads = result.unresolvedReviewThreadCount;
+  const threadsKnown = threads !== undefined && (!github || (
+    !!activity?.headSha && Number.isSafeInteger(threads) && threads >= 0 && threads <= 100
+  ));
   const mergeState = github && activity?.mergeState?.toUpperCase() === "UNKNOWN" ? undefined : activity?.mergeState;
   return {
     state: result.state, draft: result.draft,
@@ -270,7 +275,7 @@ function observe(result: CodeHostProviderResult, github: boolean): Observation {
     ...(mergeState === undefined ? {} : { mergeState }),
     ...(github && result.hasConflicts !== undefined ? { hasConflicts: result.hasConflicts } : {}),
     ...(activity?.reviewDecision === undefined ? {} : { reviewDecision: activity.reviewDecision }),
-    ...(result.unresolvedReviewThreadCount === undefined ? {} : { threads: result.unresolvedReviewThreadCount }),
+    ...(threadsKnown ? { threads } : {}),
     ...(activity?.commentCount === undefined ? {} : { comments: activity.commentCount }),
     ...(activity?.reviewCommentCount === undefined ? {} : { reviewComments: activity.reviewCommentCount })
   };
@@ -302,7 +307,9 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
     : (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
   const checksChanged = checkActivityChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
-  const review = reviewDecisionChanged || changed("threads") || changed("reviewComments");
+  // Only GitHub treats the first verified count (including zero) as review activity.
+  const threadsChanged = github ? current.threads !== undefined && previous.threads !== current.threads : changed("threads");
+  const review = reviewDecisionChanged || threadsChanged || changed("reviewComments");
   const comments = changed("comments");
   const mergeabilityChanged = changed("mergeState") || changed("hasConflicts") ||
     (github && (

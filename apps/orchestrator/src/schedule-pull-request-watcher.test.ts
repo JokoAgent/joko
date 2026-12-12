@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CodeHostProvider, CodeHostProviderResult } from "@joko/code-host";
+import { AuthenticatedCodeHostProvider, PublicCodeHostProvider, type CodeHostProvider, type CodeHostProviderResult } from "@joko/code-host";
 import type { SchedulePullRequestRule } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { SchedulePullRequestAuthorization, SchedulePullRequestWatcher } from "./schedule-pull-request-watcher.js";
@@ -13,9 +13,10 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
 
-function createFixture(responses: CodeHostProviderResult[], rule: SchedulePullRequestRule = {
-  url: "https://github.com/acme/repo/pull/42", change: "any"
-}) {
+function createFixture(
+  responses: CodeHostProviderResult[] | ((authority: SchedulePullRequestAuthorization) => readonly CodeHostProvider[]),
+  rule: SchedulePullRequestRule = { url: "https://github.com/acme/repo/pull/42", change: "any" }
+) {
   const dir = mkdtempSync(join(tmpdir(), "joko-pr-watch-"));
   const store = new OperationalStore(join(dir, "store.db"));
   cleanups.push(() => {
@@ -62,29 +63,28 @@ function createFixture(responses: CodeHostProviderResult[], rule: SchedulePullRe
 
   let index = 0;
   let clock = 1_000_000;
-  const provider: CodeHostProvider = {
-    capability: "code-host.pull-request",
-    minimumTimeToLiveMs: 60_000,
-    supports: () => true,
-    getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)
-  };
   const dispatch = vi.fn<ConstructorParameters<typeof SchedulePullRequestWatcher>[0]["dispatch"]>().mockResolvedValue(true);
   const authority = new SchedulePullRequestAuthorization(
     store,
     { canFollowPullRequestInTask: () => true },
     () => clock
   );
+  const providers: readonly CodeHostProvider[] = typeof responses === "function" ? responses(authority) : [{
+    capability: "code-host.pull-request",
+    minimumTimeToLiveMs: 60_000,
+    supports: () => true,
+    getPullRequest: vi.fn(async () => responses[Math.min(index++, responses.length - 1)]!)
+  }];
   const watcher = new SchedulePullRequestWatcher({
     store,
     authority,
-    providers: [provider],
+    providers,
     now: () => clock,
     ownsScheduler: () => true,
     dispatch
   });
   return {
     watcher,
-    provider,
     dispatch,
     async pollOnce() {
       watcher.tick();
@@ -167,6 +167,83 @@ describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
     await f.pollOnce();
     expect(f.dispatch).toHaveBeenCalledTimes(afterComment + 1);
     expect(f.dispatch.mock.calls.at(-1)?.[1]).toMatchObject({ url });
+  });
+
+  it.each([
+    ["https://github.com/acme/repo/pull/42", "review", 0, 1],
+    ["https://github.com/acme/repo/pull/42", "review", 2, 1],
+    ["https://github.com/acme/repo/pull/42", "any", 0, 1],
+    ["https://github.com/acme/repo/pull/42", "checks", 1, 0],
+    ["https://git.team.example/group/project/-/merge_requests/7", "review", 2, 0],
+    ["https://git.team.example/group/project/-/merge_requests/7", "any", 0, 0]
+  ] as const)("filters first readable review threads on %s for %s (count=%s)", async (url, change, count, expected) => {
+    const unknown = prResult({ activity: { headSha: "a".repeat(40), reviewDecision: "none", commentCount: 3, reviewCommentCount: 5 } });
+    const known = { ...unknown, unresolvedReviewThreadCount: count };
+    const f = createFixture([unknown, known, unknown, known], { url, change });
+    for (const calls of [0, expected, expected, expected]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it("keeps cold review threads quiet and clears them only on a confirmed GitHub push", async () => {
+    const fixed = { reviewDecision: "none", commentCount: 3, reviewCommentCount: 5 };
+    const a = prResult({ activity: { ...fixed, headSha: "a".repeat(40) } });
+    const b = prResult({ activity: { ...fixed, headSha: "b".repeat(40) } });
+    const known = { ...a, unresolvedReviewThreadCount: 1 };
+    const f = createFixture([
+      known, a, known, b, { ...b, unresolvedReviewThreadCount: 101 },
+      prResult({ activity: fixed, unresolvedReviewThreadCount: 1 }), { ...b, unresolvedReviewThreadCount: 1 }
+    ], { url: "https://github.com/acme/repo/pull/42", change: "review" });
+    for (const calls of [0, 0, 0, 0, 0, 0, 1]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it("accepts verified GitHub review threads once across stale GraphQL and public fallback", async () => {
+    const sha = "a".repeat(40);
+    const rest = { state: "open", draft: false, merged: false, merged_at: null, title: "PR",
+      head: { ref: "feature", sha }, comments: 3, review_comments: 5 };
+    let signedIn = true, truncated = true;
+    let headRefOid = sha;
+    const authenticated = vi.fn<typeof globalThis.fetch>(async input => new URL(String(input)).pathname === "/graphql"
+      ? Response.json({ data: { repository: { pullRequest: { headRefOid, reviewDecision: null,
+        reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: truncated } }
+      } } } }) : Response.json(rest));
+    const anonymous = vi.fn<typeof globalThis.fetch>(async input => new URL(String(input)).pathname.includes("/pulls/")
+      ? Response.json({ ...rest, unresolvedReviewThreadCount: 7 }) : Response.json({}));
+    const f = createFixture(authorization => [
+      new AuthenticatedCodeHostProvider({ authorization, credentialSource: {
+        readCredential: async () => signedIn ? { token: "gho_review_fixture", generation: 1 } : undefined,
+        isCurrent: () => signedIn
+      }, fetch: authenticated }),
+      new PublicCodeHostProvider({ fetch: anonymous })
+    ], { url: "https://github.com/acme/repo/pull/42", change: "review" });
+    const poll = async (ms: number, calls: number) => {
+      f.advance(ms);
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+    };
+    await poll(0, 0);
+    truncated = false;
+    headRefOid = "b".repeat(40);
+    await poll(65_000, 0);
+    expect(anonymous).not.toHaveBeenCalled();
+    signedIn = false;
+    await poll(65_000, 0);
+    expect(anonymous).toHaveBeenCalledTimes(3);
+    signedIn = true;
+    headRefOid = sha;
+    await poll(3_600_001, 1);
+    signedIn = false;
+    await poll(65_000, 1);
+    signedIn = true;
+    await poll(3_600_001, 1);
+    expect(authenticated).toHaveBeenCalledTimes(8);
+    expect(anonymous).toHaveBeenCalledTimes(6);
   });
 
   it("retains the same pending wakeup until its promotion retry time", async () => {

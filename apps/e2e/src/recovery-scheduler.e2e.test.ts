@@ -517,7 +517,8 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
 
   it.each([
     ["checks", "github.com", "detail"], ["review", "github.com", "detail"],
-    ["checks", "git.team.example", "detail"], ["checks", "github.com", "rollup"]
+    ["checks", "git.team.example", "detail"], ["checks", "github.com", "rollup"],
+    ["review", "github.com", "threads"]
   ] as const)(
     "wakes only the authorized bound task for newly readable PR %s on %s and coalesces busy changes (%s)", { timeout: 45_000 }, async (change, host, shape) => {
     let clock = Date.now() - 10 * 60_000;
@@ -539,10 +540,13 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
           return { state: "open", draft: false, title: "Follow checks", headBranch: "feature",
             ...(shape === "rollup" && signal !== undefined
               ? { checks: { total: 128, passed: 128 - failed - pending, failed, pending, skipped: 0 } } : {}),
+            ...(shape === "threads" && signal !== undefined
+              ? { unresolvedReviewThreadCount: { failure: 1, queued: 2, success: 0 }[signal] } : {}),
             observedAt: clock, activity: { headSha: "a".repeat(40),
+              ...(shape === "threads" ? { commentCount: 3, reviewCommentCount: 5 } : {}),
               checks: shape === "detail" && change === "checks" && signal !== undefined
                 ? [signal === "queued" ? "check:queued:" : `check:completed:${signal}`] : undefined,
-              reviewDecision: change === "review" && signal !== undefined
+              reviewDecision: shape === "threads" ? "none" : change === "review" && signal !== undefined
                 ? { failure: "CHANGES_REQUESTED", queued: "REVIEW_REQUIRED", success: "APPROVED" }[signal] : undefined } };
         }
       }]
