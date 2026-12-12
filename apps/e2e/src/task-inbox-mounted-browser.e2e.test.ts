@@ -81,8 +81,29 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
       };
       let down: HTMLButtonElement | undefined, up: HTMLButtonElement | undefined, clicked: HTMLButtonElement | undefined;
       let captured: Event | undefined, bubbled = false;
-      doc.addEventListener("pointerdown", event => { if (event.isTrusted) down = hit(event); }, options);
-      doc.addEventListener("pointerup", event => { if (event.isTrusted) up = hit(event); }, options);
+      const sample = (event: PointerEvent) => {
+        const live = button();
+        const rect = live?.getBoundingClientRect();
+        const { clientX: x, clientY: y } = event;
+        const target = event.composedPath()[0];
+        const top = doc.elementFromPoint(x, y);
+        return {
+          x, y,
+          button: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+          inside: !!rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom,
+          target: target instanceof Element ? target.localName : null,
+          top: top?.localName ?? null,
+          topInDismiss: !!live && !!top && live.contains(top),
+          inBanner: target instanceof Element && target.closest(".error-tail-banner") !== null
+        };
+      };
+      let downSample: ReturnType<typeof sample> | undefined, upSample: ReturnType<typeof sample> | undefined;
+      doc.addEventListener("pointerdown", event => {
+        if (event.isTrusted) { down = hit(event); downSample = sample(event); }
+      }, options);
+      doc.addEventListener("pointerup", event => {
+        if (event.isTrusted) { up = hit(event); upSample = sample(event); }
+      }, options);
       doc.addEventListener("click", event => {
         if (!event.isTrusted) return;
         captured = event;
@@ -95,7 +116,8 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
           sameDocument: doc === document, originalFound: !!originalButton, pointerDown: !!down, pointerUp: !!up, clickCaptured: !!captured,
           clickOnDismiss: !!clicked, clickBubbled: bubbled, clickPrevented: captured?.defaultPrevented === true,
           sameButton: !!clicked && down === clicked && up === clicked, clickedOriginal: !!clicked && clicked === originalButton,
-          originalStillMounted: !!originalButton && originalButton === button(), clickedStillMounted: !!clicked && clicked === button()
+          originalStillMounted: !!originalButton && originalButton === button(), clickedStillMounted: !!clicked && clicked === button(),
+          downSample, upSample
         }),
         stop: () => controller.abort()
       };
