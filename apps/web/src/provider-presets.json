@@ -510,7 +510,20 @@
       "pi": {"baseUrl":"https://ark.cn-beijing.volces.com/api/plan/v3","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"ark-code-latest","name":"Ark Code Latest"}
+      {"id":"ark-code-latest","name":"Ark Code Latest"},
+      {"id":"doubao-seed-2.0-mini","name":"Doubao Seed 2.0 Mini","defaultEnabled":false,"contextWindow":262144,"supportsImageInput":true},
+      {"id":"doubao-seed-2.1-lite","name":"Doubao Seed 2.1 Lite","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"deepseek-v4-flash","name":"DeepSeek V4 Flash","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":false},
+      {"id":"glm-5.3-flash","name":"GLM-5.3 Flash","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"doubao-seed-2.1-pro","name":"Doubao Seed 2.1 Pro","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"doubao-seed-evolving","name":"Doubao Seed Evolving","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"glm-5.4","name":"GLM-5.4","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"glm-5.3","name":"GLM-5.3","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":false},
+      {"id":"kimi-k2.8-preview","name":"Kimi K2.8 Preview","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"deepseek-v4-pro","name":"DeepSeek V4 Pro","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":false},
+      {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true},
+      {"id":"deepseek-v4.1-flash-economy","name":"DeepSeek V4.1 Flash Economy","defaultEnabled":false,"contextWindow":1048576,"supportsImageInput":true}
     ]
   },
   {
@@ -670,7 +683,9 @@
       "pi": {"baseUrl":"https://maas-api.cn-huabei-1.xf-yun.com/v2","wireProtocol":"openai-chat"}
     },
     "models": [
-      {"id":"spark-x2.6","name":"Spark X2.6"}
+      {"id":"spark-x2.6","name":"Spark X2.6"},
+      {"id":"spark-x2.6-preview","name":"Spark X2.6 Preview","defaultEnabled":false,"contextWindow":262144},
+      {"id":"xop3qwencodernext","name":"Qwen3-Coder-Next-FP8","defaultEnabled":false,"contextWindow":262144}
     ]
   },
   {

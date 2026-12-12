@@ -197,6 +197,49 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
+  mountedIt("saves optional Ark Agent Plan and iFLYTEK models without changing the existing Ark selection", { timeout: 90_000 }, async () => {
+    const ark = "volcengine-agent-plan", maas = "iflytek-maas";
+    const plan = "https://ark.cn-beijing.volces.com/api/plan", endpoint = "https://maas-api.cn-huabei-1.xf-yun.com/v2";
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("Optional models", catalog =>
+      catalog.upsertConfiguration({
+        providerId: ark, displayName: "Original Ark plan", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
+          provider: { id: ark, catalogPresetId: ark, keyless: true, baseUrl: plan, api: "anthropic-messages",
+            models: [{ id: "glm-5.4", name: "My GLM", defaultVisible: true, contextWindow: 64_000 }] } }]
+      }));
+    const original = providers.resolveInferenceRoute(backendId, ark, "glm-5.4");
+    expect(original).toMatchObject({ providerId: ark, baseUrl: plan, api: "anthropic-messages", supportsImages: false });
+    await add("Volcengine Ark Agent Plan", "mounted-ark-key");
+    await add("iFLYTEK Astron MaaS", "mounted-maas-key");
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const runtime = (id: string) => settings.providers.find(item => item.providerId === id)!.runtimes.find(item => item.backendId === backendId)!;
+    const fresh = runtime(ark + "-2");
+    expect(fresh).toMatchObject({ catalogPresetId: ark, endpoint: plan, credentialOrigin: "https://ark.cn-beijing.volces.com" });
+    expect(fresh.models).toHaveLength(14);
+    expect(fresh.models.filter(model => model.defaultVisible !== false).map(model => model.modelId)).toEqual(["ark-code-latest"]);
+    for (const [modelId, contextWindowTokens, supportsImages] of [
+      ["doubao-seed-2.0-mini", 262_144n, true], ["glm-5.4", 1_048_576n, true], ["deepseek-v4-pro", 1_048_576n, false]
+    ] as const) {
+      expect(fresh.models.find(model => model.modelId === modelId)).toMatchObject({ contextWindowTokens, defaultVisible: false });
+      expect(providers.resolveInferenceRoute(backendId, ark + "-2", modelId)).toMatchObject({
+        modelId, baseUrl: plan, api: "anthropic-messages", supportsImages, headers: { "x-api-key": "mounted-ark-key" }
+      });
+    }
+    expect(runtime(maas)).toMatchObject({ catalogPresetId: maas, endpoint, credentialOrigin: "https://maas-api.cn-huabei-1.xf-yun.com", models: [
+      { modelId: "spark-x2.6" },
+      { modelId: "spark-x2.6-preview", contextWindowTokens: 262_144n, defaultVisible: false },
+      { modelId: "xop3qwencodernext", contextWindowTokens: 262_144n, defaultVisible: false }
+    ] });
+    for (const modelId of ["spark-x2.6-preview", "xop3qwencodernext"]) {
+      expect(providers.resolveInferenceRoute(backendId, maas, modelId)).toMatchObject({
+        modelId, baseUrl: endpoint, api: "openai-completions", supportsImages: false, authorization: "Bearer mounted-maas-key"
+      });
+    }
+    expect(runtime(ark).models).toMatchObject([{ modelId: "glm-5.4", displayName: "My GLM", defaultVisible: true, contextWindowTokens: 64_000n }]);
+    expect(providers.resolveInferenceRoute(backendId, ark, "glm-5.4")).toEqual(original);
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("saves Tencent Code Latest by default without hiding a previously enabled GLM-5", { timeout: 90_000 }, async () => {
     const providerId = "tencentcloud-coding-plan";
     const baseUrl = "https://api.lkeap.cloud.tencent.com/coding/anthropic";

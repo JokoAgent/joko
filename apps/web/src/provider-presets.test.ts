@@ -88,6 +88,51 @@ it("offers the LongCat 2.5 image model and keeps 2.0 hidden by default on the or
   }
 });
 
+it("offers the optional Ark models on Agent Plan only, using the existing Backend routes", () => {
+  const agent = providerPresets.find(item => item.id === "volcengine-agent-plan")!;
+  const coding = providerPresets.find(item => item.id === "volcengine-coding-plan")!;
+  const imageModels = [
+    "doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "glm-5.3-flash", "doubao-seed-2.1-pro", "doubao-seed-evolving",
+    "glm-5.4", "kimi-k2.8-preview", "kimi-k3.1-pro", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy"
+  ];
+  const textModels = ["deepseek-v4-flash", "glm-5.3", "deepseek-v4-pro"];
+  for (const [backend, protocol] of [[claude, "anthropic"], [codex, "openaiResponses"], [pi, "openaiCompletions"]] as const) {
+    const runtime = providerPresetRuntime(agent, backend)!;
+    expect(runtime.endpoint).toBe("https://ark.cn-beijing.volces.com/api/plan" + (backend === claude ? "" : "/v3"));
+    expect(runtime.models.filter(model => model.defaultVisible !== false).map(model => model.modelId)).toEqual(["ark-code-latest"]);
+    expect(runtime.models.filter(model => model.defaultVisible === false).map(model => model.modelId).sort())
+      .toEqual([...imageModels, ...textModels].sort());
+    for (const model of runtime.models) {
+      expect(model.compatibility ?? runtime.compatibility).toBe(protocol);
+      expect(model.endpoint).toBeUndefined();
+      if (model.modelId === "ark-code-latest") continue;
+      expect(model.inputModalities).toEqual(imageModels.includes(model.modelId) ? ["text", "image"] : ["text"]);
+      const limit = model.modelId === "doubao-seed-2.0-mini" ? 262_144 : 1_048_576;
+      expect(model.contextWindowTokens).toBe(backend.providerRuntimeSupport!.fields.includes("modelLimits") ? limit : 0);
+    }
+    expect(providerPresetRuntime(coding, backend)!.models.map(model => model.modelId)).toEqual(["ark-code-latest"]);
+  }
+});
+
+it("offers two optional iFLYTEK models only on Backends with the MaaS Chat protocol", () => {
+  const preset = providerPresets.find(item => item.id === "iflytek-maas")!;
+  for (const backend of [pi, codex, claude]) {
+    const runtime = providerPresetRuntime(preset, backend)!;
+    const contextWindowTokens = backend.providerRuntimeSupport!.fields.includes("modelLimits") ? 262_144 : 0;
+    expect(runtime).toMatchObject({
+      endpoint: "https://maas-api.cn-huabei-1.xf-yun.com/v2", compatibility: "openaiCompletions",
+      models: [
+        { modelId: "spark-x2.6" },
+        { modelId: "spark-x2.6-preview", name: "Spark X2.6 Preview", defaultVisible: false, contextWindowTokens },
+        { modelId: "xop3qwencodernext", name: "Qwen3-Coder-Next-FP8", defaultVisible: false, contextWindowTokens }
+      ]
+    });
+    expect(runtime.models[0]!.defaultVisible).not.toBe(false);
+    expect(runtime.models.every(model => model.compatibility === undefined && model.endpoint === undefined)).toBe(true);
+  }
+  expect(providerPresetRuntime(preset, { ...claude, providerRuntimeSupport: { protocols: ["anthropic"], fields: [] } })).toBeUndefined();
+});
+
 it("keeps Tencent Code Latest visible and GLM-5 optional on every Tencent Cloud Coding Plan runtime", () => {
   const preset = providerPresets.find(item => item.id === "tencentcloud-coding-plan")!;
   for (const backend of [claude, codex, pi]) {
