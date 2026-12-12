@@ -290,6 +290,7 @@ type JokoDesktopCapability =
   | "native.taskStatus"
   | "native.localAgents"
   | "navigation.deepLinks"
+  | "navigation.sessionHistory"
   | "notifications.session"
   | "page.search"
   | "power.keepAwake"
@@ -549,6 +550,9 @@ interface JokoDesktopApi {
   /** OS-preferred locale captured by the trusted Desktop preload for this app start. */
   readonly preferredSystemLocale: "en" | "zh-CN";
   readonly capabilities: readonly JokoDesktopCapability[];
+  readonly sessionHistory?: {
+    onNavigate(listener: (direction: -1 | 1) => void): () => void;
+  };
   readonly regionCapture?: {
     configure(owner: string | null, accelerator: string | null): Promise<boolean>;
     start(): Promise<void>;

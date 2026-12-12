@@ -79,6 +79,7 @@ import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
 import { paletteTasks, type PaletteTaskScope } from "./components/command-palette-tasks.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
+import { useSessionHistoryInput } from "./use-session-history-input.js";
 import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
 import { GAMEPAD_PANEL_EVENT, useGamepadInput } from "./gamepad-client.js";
 import { toggleGamepadFullscreen } from "./gamepad-fullscreen.js";
@@ -1827,6 +1828,11 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     && event.target.closest(".xterm, .cm-editor, input, textarea, select, [contenteditable='true']"));
   useAppShortcut("session-history-back", shortcutOverrides, event => ownsHistoryKeys(event) && visitTask(previousVisit), { enabled: desktopTaskHistory });
   useAppShortcut("session-history-forward", shortcutOverrides, event => ownsHistoryKeys(event) && visitTask(nextVisit), { enabled: desktopTaskHistory });
+  useSessionHistoryInput(
+    state.ready && state.route.kind !== "sharedTask" && state.sessionAccess === undefined && state.taskSource?.kind !== "joined"
+      ? historyOwner : undefined,
+    direction => visitTask(direction === -1 ? previousVisit : nextVisit)
+  );
   const applicationMenuPreferences = {
     navigationOpen: effectiveNavigationOpen,
     windowZoom: state.preferences.windowZoom

@@ -349,6 +349,31 @@ function loadPreload(
   };
 }
 
+it.each(["win32", "linux"] as const)("limits %s session history events to the captured main document", platform => {
+  const loaded = loadPreload("document-current", undefined, undefined, platform);
+  expect(loaded.exposed["capabilities"]).toContain("navigation.sessionHistory");
+  const history = loaded.exposed["sessionHistory"] as { onNavigate(listener: (direction: -1 | 1) => void): () => void };
+  const visit = vi.fn();
+  const unsubscribe = history.onNavigate(visit);
+  const receive = loaded.listeners.get(DESKTOP_CHANNELS.sessionHistoryNavigate)!;
+  receive({}, "document-retired", -1);
+  receive({}, "document-current", 0);
+  receive({}, "document-current", "1");
+  receive({}, "document-current", -1);
+  receive({}, "document-current", 1);
+  expect(visit.mock.calls).toEqual([[-1], [1]]);
+  unsubscribe();
+  expect(loaded.listeners.has(DESKTOP_CHANNELS.sessionHistoryNavigate)).toBe(false);
+  expect(loaded.invoke).not.toHaveBeenCalled();
+});
+
+it("does not grant session history to auxiliary windows or macOS", () => {
+  for (const { exposed } of [loadPreload(""), loadPreload("document-current", undefined, undefined, "darwin")]) {
+    expect(exposed["capabilities"]).not.toContain("navigation.sessionHistory");
+    expect(exposed["sessionHistory"]).toBeUndefined();
+  }
+});
+
 describe("Task window preload context and opening receipts", () => {
   const owner = { profileId: "profile-one", sessionId: "session-one" };
   const gestureId = "gesture_1234567890";

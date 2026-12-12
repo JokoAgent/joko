@@ -167,6 +167,7 @@ const DESKTOP_CHANNELS = {
   appGetInfo: "joko:app:get-info",
   preferredSystemLocaleGet: "joko:locale:preferred-system:get",
   applicationMenuCommand: "joko:application-menu:command",
+  sessionHistoryNavigate: "joko:session-history:navigate",
   applicationMenuConfigure: "joko:application-menu:configure",
   selectionContextMenuAddToChat: "joko:selection-context-menu:add-to-chat",
   selectionContextMenuSetLocale: "joko:selection-context-menu:set-locale",
@@ -372,12 +373,15 @@ if (nativeTaskStatusSupported) {
   });
 }
 const preferredSystemLocale = readPreferredSystemLocale();
+const sessionHistorySupported = mainDocumentOccurrence !== undefined
+  && (process.platform === "win32" || process.platform === "linux");
 const attentionBadgeSupported = process.platform === "darwin" || process.platform === "win32"
   || process.platform === "linux";
 const desktopCapabilities = Object.freeze([
   "app.info",
   ...((process.platform === "win32" && process.arch === "x64" || (process.platform === "darwin" || process.platform === "linux") && (process.arch === "x64" || process.arch === "arm64")) ? ["development.personal" as const] : []),
   "navigation.deepLinks",
+  ...(sessionHistorySupported ? ["navigation.sessionHistory" as const] : []),
   "app.update",
   "appearance.zoom",
   "appearance.wallpaper",
@@ -425,6 +429,16 @@ const startupTheme = process.platform === "win32" && (themeArgument === "light" 
   ? themeArgument : undefined;
 
 const desktopApi = Object.freeze({
+  ...(sessionHistorySupported ? { sessionHistory: Object.freeze({
+    onNavigate: (listener: (direction: -1 | 1) => void): (() => void) => {
+      if (typeof listener !== "function") throw new TypeError("Expected a session history listener.");
+      const receive = (_event: unknown, occurrence: unknown, direction: unknown): void => {
+        if (occurrence === mainDocumentOccurrence && (direction === -1 || direction === 1)) listener(direction);
+      };
+      ipcRenderer.on(DESKTOP_CHANNELS.sessionHistoryNavigate, receive);
+      return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.sessionHistoryNavigate, receive); };
+    }
+  }) } : {}),
   ...(mainDocumentOccurrence !== undefined && (process.platform === "darwin" || process.platform === "win32") ? { regionCapture: Object.freeze({
     configure: (owner: string | null, accelerator: string | null): Promise<boolean> =>
       ipcRenderer.invoke("joko:region-capture:configure", mainDocumentOccurrence, owner, accelerator).then(parseDesktopBoolean),

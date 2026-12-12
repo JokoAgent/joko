@@ -1491,6 +1491,19 @@ function createWindow(): void {
   const attentionSourceId = windowContents.id;
   mainWindow = window;
   bindNativeTrackpadForApplicationWindow(window);
+  if (process.platform === "win32" || process.platform === "linux") {
+    window.on("app-command", (event, command) => {
+      if (command !== "browser-backward" && command !== "browser-forward") return;
+      event.preventDefault();
+      if (quitting || desktopUpdateStartupPhase !== undefined || window !== mainWindow
+        || window.isDestroyed() || !window.isFocused() || windowContents.isDestroyed()
+        || windowContents.isCrashed() || windowContents.isLoadingMainFrame() || !isTrustedApplicationContents(windowContents)) return;
+      const occurrence = mainWindowDocuments.currentFor(windowContents);
+      if (occurrence !== undefined) {
+        windowContents.send(DESKTOP_CHANNELS.sessionHistoryNavigate, occurrence, command === "browser-backward" ? -1 : 1);
+      }
+    });
+  }
   if (externalPackagedE2e && packagedSmokeResultPath !== undefined) {
     windowContents.once("did-start-loading", () => recordPackagedSmokeProgress("main_window_load_started"));
     windowContents.once("did-navigate", () => recordPackagedSmokeProgress("main_window_navigation_committed"));

@@ -14,6 +14,7 @@ import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
 import { addSessionSplit, writeSessionSplitLayout } from "./session-split-layout.js";
 import { workspaceDocumentController } from "./workspace-document-controller.js";
 import { registerWorkspaceDocumentLeaveGate } from "./workspace-document-lifecycle.js";
+import { acquireStartupUpdateInteractionBarrier } from "./startup-update-interaction.js";
 import {
   emptySnapshot,
   type ScheduleRunHistoryView,
@@ -52,6 +53,93 @@ afterEach(async () => {
 });
 
 describe("Desktop system handoff App boundary", () => {
+  it("routes session history side buttons, browser keys and native commands through the same task cursor", async () => {
+    let native!: (direction: -1 | 1) => void;
+    const unsubscribe = vi.fn();
+    const sessionHistory = {
+      onNavigate(listener: typeof native) { native = listener; return unsubscribe; }
+    };
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      ...desktopDeepLinkApi(vi.fn(), async () => true),
+      capabilities: ["navigation.deepLinks", "navigation.sessionHistory"],
+      sessionHistory
+    } });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const sessions = [session("task-a"), session("task-b"), session("task-c")];
+    const at = (sessionId: string) => connectedState({ route: { kind: "session", sessionId }, sessions });
+    const navigate = vi.fn<AppController["navigate"]>();
+    const app = renderApp(at("task-a"), { navigate });
+    await app.render();
+    await app.render(at("task-b"));
+    await app.render(at("task-c"));
+    const mouse = (type: string, button: number, target: EventTarget = document.body) =>
+      target.dispatchEvent(new MouseEvent(type, { button, bubbles: true, cancelable: true }));
+    const key = () => document.body.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "BrowserBack", bubbles: true, cancelable: true
+    }));
+    const unfocusEditor = () => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); };
+    unfocusEditor();
+    navigate.mockClear();
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+    await act(async () => {
+      expect(mouse("mousedown", 1)).toBe(true);
+      expect(mouse("mousedown", 3)).toBe(false);
+      expect(mouse("mouseup", 3)).toBe(false);
+      expect(mouse("auxclick", 3)).toBe(false);
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(at("task-b").route);
+      native(-1);
+      key();
+    });
+    expect(navigate).toHaveBeenCalledTimes(1);
+    await app.render(at("task-b"));
+    unfocusEditor();
+    // Two back clicks within 120 ms are two visits, not echoes. So are two native forward commands.
+    clock.mockReturnValue(125);
+    await act(async () => { mouse("mousedown", 3); mouse("mouseup", 3); native(-1); key(); });
+    expect(navigate).toHaveBeenCalledTimes(2);
+    expect(navigate).toHaveBeenLastCalledWith(at("task-a").route);
+    await app.render(at("task-a"));
+    unfocusEditor();
+    await act(async () => { native(1); });
+    expect(navigate).toHaveBeenLastCalledWith(at("task-b").route);
+    await app.render(at("task-b"));
+    unfocusEditor();
+    clock.mockReturnValue(150);
+    await act(async () => { native(1); });
+    expect(navigate).toHaveBeenLastCalledWith(at("task-c").route);
+    clock.mockRestore();
+    await app.render(at("task-c"));
+    unfocusEditor();
+    await act(async () => { expect(key()).toBe(false); });
+    expect(navigate).toHaveBeenLastCalledWith(at("task-b").route);
+    await app.render(at("task-b"));
+    unfocusEditor();
+    await act(async () => { mouse("mousedown", 4); mouse("mouseup", 4); });
+    expect(navigate).toHaveBeenLastCalledWith(at("task-c").route);
+
+    await app.render(at("task-c"));
+    unfocusEditor();
+    navigate.mockClear();
+    const release = acquireStartupUpdateInteractionBarrier();
+    try { native(-1); } finally { release(); }
+    const frame = app.container.appendChild(document.createElement("iframe"));
+    frame.focus();
+    native(-1);
+    expect(mouse("mousedown", 3, frame)).toBe(true);
+    frame.remove();
+    mouse("mousedown", 3);
+    window.dispatchEvent(new Event("blur"));
+    mouse("mouseup", 3);
+    expect(navigate).not.toHaveBeenCalled();
+    const retired = native;
+    await app.render({ ...at("task-c"), connectionGeneration: 2 });
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    retired(-1);
+    native(-1);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("opens a cold offline inbox and persists only actions from its saved device and task (subscribed=%s)", async subscribed => {
     const known = connectedState({ route: { kind: "session" }, sessions: [{ ...session("cold", { ...attention("done", 4n), updatedAt: 125 }), inboxSnoozeAllowed: true,
       updatedAt: 100, lastUserInputAt: 90 }], schedules: subscribed
