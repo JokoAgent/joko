@@ -61,10 +61,95 @@ beforeAll(() => {
 afterEach(async () => {
   for (const root of roots.splice(0).reverse()) await act(async () => root.unmount());
   document.body.replaceChildren();
+  sessionStorage.clear();
   prepareRewindDraft.mockReset();
 });
 
 describe("SessionPane dialogue rewind draft recovery", () => {
+  it.each(["retained", "without native rewind"])("confirms dialogue only for %s history and checks the original operation after a lost response", async mode => {
+    const sourceSession = { ...session(), historyRewindAllowed: true, generation: 7n };
+    const sourceBackend = { ...backend(), rewindCapabilityKnown: true, capabilities: new Map(backend().capabilities) };
+    if (mode === "without native rewind") sourceBackend.capabilities.delete("session.rewind");
+    sourceBackend.capabilities.set("workspace.rewind", { name: "workspace.rewind", supported: true, options: [] });
+    const sourceMessage = { ...completedMessage(), messageId: "stable-prompt", sourceSessionGeneration: mode === "retained" ? 6n : 7n };
+    const navigateSessionBranch = vi.fn<AppController["navigateSessionBranch"]>()
+      .mockRejectedValueOnce(new Error("Original receipt unknown"))
+      .mockRejectedValueOnce(new Error("Foreign receipt")).mockResolvedValueOnce(undefined);
+    const controller = controllerFor(sourceSession, sourceBackend, sourceMessage, {
+      readDraft: vi.fn(), saveDraft: vi.fn(), send: vi.fn(), navigateSessionBranch
+    });
+    Reflect.set(controller.state, "activeProfile", { id: "connection", serverId: "server", origin: "https://node.example" });
+    controller.listWorkspaceChangeSets = vi.fn();
+    controller.previewWorkspaceRewind = vi.fn();
+    controller.executeWorkspaceRewind = vi.fn();
+    const workspace: WorkspaceView = { id: "workspace-one", targetId: sourceSession.targetId, name: "Project", kind: "userProject",
+      serverPath: "/workspace", trusted: true, dirty: true, entries: [] };
+    const container = mountPane(controller, sourceSession, sourceBackend, sourceMessage, { workspace });
+    expect(container.querySelector('[data-testid="editable-message"]')?.textContent).toBe("");
+    await clickButton(container, "Preview rewind");
+    expect(document.body.textContent).toContain("timeline.historyRewindBoundary");
+    expect(document.body.textContent).not.toContain("timeline.rewindFilesTitle");
+    expect(navigateSessionBranch).not.toHaveBeenCalled();
+    await clickButton(document, "timeline.rewindDialogueOnly");
+    const operationId = navigateSessionBranch.mock.calls[0]?.[2].historyRewind?.operationId;
+    expect(operationId).toBeTruthy();
+    const options = { expectedGeneration: 7n, sourceMessage: { messageId: "stable-prompt", eventId: "complete" } };
+    expect(navigateSessionBranch).toHaveBeenCalledExactlyOnceWith(sourceSession.id, undefined,
+      { ...options, historyRewind: { operationId, checkOnly: false } });
+    expect(document.body.textContent).toContain("Original receipt unknown");
+    const key = Object.keys(sessionStorage).find(key => key.startsWith("joko.history-rewind.v1:"))!;
+    expect(sessionStorage.getItem(key)).toBe(operationId);
+    expect(JSON.stringify(sessionStorage)).not.toContain(sourceMessage.text!);
+    await clickButton(document, "common.cancel");
+    await act(async () => roots.pop()!.unmount());
+    const reopened = mountPane(controller, sourceSession, sourceBackend, sourceMessage, { workspace });
+    await clickButton(reopened, "Preview rewind");
+    await clickButton(document, "timeline.checkRewind");
+    expect(document.body.textContent).toContain("Foreign receipt");
+    expect(sessionStorage.getItem(key)).toBe(operationId);
+    await clickButton(document, "timeline.checkRewind");
+    expect(navigateSessionBranch).toHaveBeenLastCalledWith(sourceSession.id, undefined,
+      { ...options, historyRewind: { operationId, checkOnly: true } });
+    expect(navigateSessionBranch.mock.calls.map(call => call[2].historyRewind)).toEqual([
+      { operationId, checkOnly: false }, { operationId, checkOnly: true }, { operationId, checkOnly: true }
+    ]);
+    expect(sessionStorage.getItem(key)).toBeNull();
+    expect(document.querySelector("[data-message-rewind-preview]")).toBeNull();
+    for (const action of [controller.send, controller.saveDraft, prepareRewindDraft, controller.messageEditDrafts?.stage,
+      controller.listWorkspaceChangeSets, controller.previewWorkspaceRewind, controller.executeWorkspaceRewind]) expect(action).not.toHaveBeenCalled();
+  });
+
+  it.each(["old node", "guest", "no manifest", "shared", "reconnected", "removed", "source changed", "source generation changed", "storage full"])(
+    "does not submit a history rewind after %s", async reason => {
+      const sourceSession = { ...session(), historyRewindAllowed: reason === "old node" ? undefined : true, generation: 7n };
+      const sourceBackend = { ...backend(), rewindCapabilityKnown: reason !== "no manifest" };
+      const sourceMessage = { ...completedMessage(), messageId: "prompt", sourceSessionGeneration: 5n };
+      const controller = controllerFor(sourceSession, sourceBackend, sourceMessage, {
+        readDraft: vi.fn(), saveDraft: vi.fn(), navigateSessionBranch: vi.fn()
+      });
+      Reflect.set(controller.state, "activeProfile", { id: "connection", serverId: "server", origin: "https://node.example" });
+      if (reason === "guest") Reflect.set(controller.state, "sessionAccess", { role: "guest" });
+      const container = mountPane(controller, sourceSession, sourceBackend, sourceMessage);
+      await clickButton(container, "Preview rewind");
+      if (["old node", "guest", "no manifest"].includes(reason)) {
+        expect(document.querySelector("[data-message-rewind-preview]")).toBeNull();
+      } else {
+        if (reason === "shared") Reflect.set(controller.state.snapshot, "sessions", [{ ...sourceSession, historyRewindAllowed: false }]);
+        if (reason === "reconnected") Reflect.set(controller.state, "connectionGeneration", 9);
+        if (reason === "removed") Reflect.set(controller.state.snapshot, "timelineBySession", new Map());
+        if (reason.startsWith("source")) Reflect.set(controller.state.snapshot, "timelineBySession", new Map([[sourceSession.id, [
+          { ...sourceMessage, ...(reason === "source changed" ? { sourceEventId: "foreign" } : { sourceSessionGeneration: 6n }) }
+        ]]]));
+        const blocked = reason === "storage full" ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Quota"); }) : undefined;
+        try { await clickButton(document, "timeline.rewindDialogueOnly"); }
+        finally { blocked?.mockRestore(); }
+        expect(document.querySelector("[data-message-rewind-preview]")).not.toBeNull();
+      }
+      expect(controller.navigateSessionBranch).not.toHaveBeenCalled();
+      expect(prepareRewindDraft).not.toHaveBeenCalled();
+    }
+  );
+
   it("restores the source text after the current dialogue rewind completes", async () => {
     const sourceSession = session(), sourceBackend = backend(), sourceMessage = completedMessage();
     let finish!: () => void;

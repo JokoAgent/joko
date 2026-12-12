@@ -2911,12 +2911,28 @@ describe("incremental event projection", () => {
     ]);
   });
 
+  it("revokes history rewind on SessionChanged without changing the runtime generation", () => {
+    const task = { sessionId: "session-1", backendId: "backend-1", targetId: "target-1", location: serviceNodeLocation,
+      nativeBinding: { backendId: "backend-1", opaqueReference: "native", runtimeGeneration: 7n } };
+    const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n },
+      sessions: [{ ...task, historyRewindAllowed: true }] });
+    expect(mapSnapshot(raw).sessions[0]).toMatchObject({ generation: 7n, historyRewindAllowed: true });
+    for (const historyRewindAllowed of [false, undefined]) {
+      const event = create(EventSchema, { eventId: "authority", cursor: { generation: 1n, sequence: 1n },
+        identity: { sessionId: task.sessionId, generation: 7n },
+        payload: { kind: { case: "sessionChanged", value: { session: { ...task, historyRewindAllowed } } } } });
+      const next = projectSnapshotEvent(raw, mapSnapshot(raw), event);
+      expect(next.snapshot.sessions[0]?.historyRewindAllowed).toBe(historyRewindAllowed);
+      expect(mapSnapshot(next.rawSnapshot).sessions[0]?.historyRewindAllowed).toBe(historyRewindAllowed);
+    }
+  });
+
   it("retains exact opaque message entry boundaries from the Backend-neutral event payload", () => {
     const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
     const started = create(EventSchema, {
       eventId: "message-started",
       cursor: { generation: 1n, sequence: 1n },
-      identity: { sessionId: "session-1" },
+      identity: { sessionId: "session-1", generation: 7n },
       payload: { kind: { case: "messageStarted", value: {
         messageId: "message-1",
         role: MessageRole.USER,
@@ -2926,6 +2942,7 @@ describe("incremental event projection", () => {
     });
     const projected = projectSnapshotEvent(raw, mapSnapshot(raw), started);
     expect(projected.snapshot.timelineBySession.get("session-1")?.[0]).toMatchObject({
+      sourceSessionGeneration: 7n,
       nativeEntryId: "user-entry",
       nativeParentEntryId: "parent-entry",
       nativeRewindBefore: { kind: "native_entry", entryId: "parent-entry" }
@@ -2934,7 +2951,7 @@ describe("incremental event projection", () => {
     const completed = create(EventSchema, {
       eventId: "message-completed",
       cursor: { generation: 1n, sequence: 2n },
-      identity: { sessionId: "session-1" },
+      identity: { sessionId: "session-1", generation: 8n },
       payload: { kind: { case: "messageCompleted", value: {
         messageId: "message-1",
         role: MessageRole.USER,
@@ -2943,6 +2960,7 @@ describe("incremental event projection", () => {
     });
     expect(projectSnapshotEvent(projected.rawSnapshot, projected.snapshot, completed).snapshot.timelineBySession.get("session-1")?.[0]).toMatchObject({
       sourceEventId: "message-completed",
+      sourceSessionGeneration: 8n,
       nativeEntryId: "user-entry",
       nativeParentEntryId: "parent-entry",
       nativeRewindBefore: { kind: "native_entry", entryId: "parent-entry" },

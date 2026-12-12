@@ -148,6 +148,8 @@ export interface LocalBackendRuntimeView {
 
 export interface BackendView {
   readonly id: string;
+  /** An omitted native rewind capability is meaningful only on a complete manifest. */
+  readonly rewindCapabilityKnown?: boolean;
   readonly name: string;
   readonly version: string;
   readonly health: "healthy" | "degraded" | "unavailable";
@@ -1591,6 +1593,8 @@ export interface SessionView {
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
+  /** Explicit host authority, never inferred from message deletion or native navigation. */
+  readonly historyRewindAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly snooze?: { readonly setAt: number; readonly until?: number };
   readonly provisionalDraftId?: string;
@@ -1761,6 +1765,9 @@ export interface TimelineItemView {
   readonly samplingInterrupted?: boolean;
   /** Durable event used to reload an around-message window for persistent deep links. */
   readonly sourceEventId?: string;
+  /** Owning runtime generation of that event, not the service cursor generation. */
+  readonly sourceSessionGeneration?: bigint;
+  readonly historyRewindExcluded?: true;
   /** Opaque native entry identity when the generated event contract supplied one. */
   readonly nativeEntryId?: string;
   /** Opaque native parent identity used to fork before a user prompt. */
@@ -6873,8 +6880,9 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getSessionTree(sessionId: string): Promise<NativeSessionTreeView>;
   navigateSessionBranch(
     sessionId: string,
-    target: NativeNavigationTargetView,
+    target: NativeNavigationTargetView | undefined,
     options: { readonly expectedGeneration: bigint; readonly summarize?: boolean; readonly customInstructions?: string;
+      readonly historyRewind?: { readonly operationId: string; readonly checkOnly: boolean };
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
       readonly onSameGenerationConfirmed?: () => void;
       readonly onReplacementConfirmed?: (generation: bigint, confirmCurrentGeneration: () => Promise<bigint | undefined>) => void }

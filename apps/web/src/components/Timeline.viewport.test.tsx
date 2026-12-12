@@ -9,6 +9,7 @@ import { translate } from "../i18n.js";
 import { DesktopPageSearchBar } from "./DesktopPageSearchBar.js";
 import { NativeFileActionsContext } from "./NativeFileCopyMenu.js";
 import { MessageAttachment, Timeline, TimelineImageLightbox } from "./Timeline.js";
+import { historyRewindSourceGeneration } from "./message-rewind-behavior.js";
 import { DesktopPageSearchTextAccess, PAGE_SEARCH_ACTIVE_HIGHLIGHT } from "./desktop-page-search.js";
 import type { Translator } from "./types.js";
 
@@ -785,6 +786,31 @@ it("sends a Partner opening option only on a click and hides starters after admi
   await render({ items: [{ ...next, partnerPackageOpening: { ...opening.partnerPackageOpening!, starterAvailable: false } }] });
   expect(buttons()).toHaveLength(0);
   expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("offers dialogue rewind only on an eligible historical user row in the message menu", async () => {
+  const prompt = { ...item("old-prompt", 1, "user"), messageId: "old-prompt", sourceEventId: "event-1",
+    completionCursor: 91n, sourceSessionGeneration: 2n };
+  const preview = vi.fn();
+  await render({ items: [prompt, { ...prompt, id: "current", messageId: "current", sourceEventId: "event-2",
+    sequence: 2n, sourceSessionGeneration: 3n }], onPreviewMessageRewind: preview,
+    canPreviewMessageRewind: row => historyRewindSourceGeneration(row, 3n, true) !== undefined });
+  await flushFrames();
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>(".message-action-menu [role=menuitem]")]
+    .filter(button => button.textContent === "timeline.rewindMessage");
+  expect(buttons).toHaveLength(1);
+  const menu = buttons[0]!.closest("details")!;
+  const trigger = menu.querySelector("summary")!;
+  await act(async () => trigger.click());
+  expect(menu.open).toBe(true);
+  await act(async () => { buttons[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(menu.open).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+  expect(preview).not.toHaveBeenCalled();
+  await act(async () => trigger.click());
+  await act(async () => buttons[0]!.click());
+  expect(preview).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: prompt.messageId, sourceEventId: prompt.sourceEventId }));
+  expect(menu.open).toBe(false);
 });
 
 it("lands at the latest message on reopen when unmounted near the bottom or when new messages arrived", async () => {

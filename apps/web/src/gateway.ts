@@ -1,4 +1,4 @@
-import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
+import { create, equals, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import { materializeImageAttachment } from "./image-attachment.js";
 import { isDesktopSetupGroupId } from "./setup-migration.js";
 import { activeInboxSchedule, retainedInboxCompletion, encodeModelSpeed, decodeModelSpeed, pairedWorkerOpenCommand, pairedWorkerPermission, pairedWorkerPermissionModes, enforceExplicitMessageSearchMatches } from "@joko/contracts";
@@ -4693,10 +4693,46 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
 
   async navigateSessionBranch(
     sessionId: string,
-    target: import("./model.js").NativeNavigationTargetView,
+    target: import("./model.js").NativeNavigationTargetView | undefined,
     options: Parameters<OrchestratorGateway["navigateSessionBranch"]>[2]
   ): Promise<void> {
     if (options.expectedGeneration < 1n) throw new GatewayError("A source task generation is required for navigation.");
+    if (options.historyRewind !== undefined) {
+      const { operationId, checkOnly } = options.historyRewind;
+      const source = options.sourceMessage;
+      const connectionId = this.#profile?.id;
+      const session = this.#snapshot?.sessions.find(candidate => candidate.id === sessionId);
+      if (target !== undefined || options.summarize !== undefined || options.customInstructions !== undefined
+        || options.onSameGenerationConfirmed || options.onReplacementConfirmed || source?.requireLatestUser !== undefined
+        || !source?.messageId.trim() || !source.eventId.trim() || !operationId.trim() || !connectionId
+        || this.#taskSharing !== undefined || session?.historyRewindAllowed !== true || session.generation !== options.expectedGeneration) {
+        throw new GatewayError("Dialogue rewind requires the original task, generation and message.");
+      }
+      const scope = this.captureActionScope();
+      const payload = { case: "navigateSessionBranch", value: { sessionId, sourceMessageId: source.messageId,
+        sourceEventId: source.eventId, rebuildFromHistory: true } } as const;
+      const preconditions = [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: options.expectedGeneration }];
+      const expected = create(OperationMutationSchema, { payload, preconditions });
+      const verify = (receipt: Operation) => {
+        if (scope.signal.aborted || this.#transport !== scope.transport || this.#profile?.id !== connectionId
+          || receipt.operationId !== operationId || receipt.connectionId !== connectionId
+          || !receipt.mutation || !equals(OperationMutationSchema, receipt.mutation, expected)) {
+          throw new GatewayError("The original dialogue rewind receipt does not match the confirmed message.", { code: "RESULT_UNKNOWN" });
+        }
+      };
+      // A lost submission may already have replaced the binding. Only read its exact receipt.
+      const operation = checkOnly
+        ? (await createClient(OperationService, scope.transport).getOperation({ operationId }, { signal: scope.signal, timeoutMs: 5_000 })).operation
+        : await this.submit(payload, true, preconditions, scope.signal, (_id, receipt) => { if (receipt) verify(receipt); }, operationId, true);
+      if (operation) verify(operation);
+      const result = operation?.result?.payload;
+      if (operation?.state !== OperationState.SUCCEEDED || result?.case !== "acknowledgement" || result.value.accepted !== true) {
+        throw new GatewayError("The original dialogue rewind could not be confirmed.", { code: "RESULT_UNKNOWN" });
+      }
+      if (checkOnly) await this.refreshAfterOperation(scope.signal);
+      return;
+    }
+    if (!target) throw new GatewayError("A native navigation target is required.");
     const customInstructions = options.customInstructions?.trim().slice(0, 4_000) ?? "";
     const confirmSameGeneration = options.onSameGenerationConfirmed;
     const confirmReplacement = options.onReplacementConfirmed;
@@ -14640,6 +14676,12 @@ function projectTimelineEvent(
         messageId: kind.value.messageId,
         sourceEventId: event.eventId,
         // The v1 user input event carries the durable completed user row.
+        ...(kind.value.role === 1 && event.identity?.generation && event.identity.generation > 0n
+          ? { sourceSessionGeneration: event.identity.generation } : {}),
+        ...(kind.value.role === 1 && (kind.value.taskMessageOrigin || kind.value.collaborationReportOrigin
+          || kind.value.automaticContinuation || rawAutomationOrigin || kind.value.partnerPrivateOrigin
+          || kind.value.inputDelivery !== ProtoMessageInputDelivery.UNSPECIFIED && inputDelivery === undefined)
+          ? { historyRewindExcluded: true } : {}),
         ...(kind.value.role === 1 && event.cursor !== undefined && event.cursor.sequence > 0n ? { completionCursor: event.cursor.sequence } : {}),
         ...timelineNativeMessageIdentity(event, existing),
         ...(event.identity?.runId ? { runId: event.identity.runId } : {}),
@@ -14785,6 +14827,7 @@ function projectTimelineEvent(
             messageId: kind.value.messageId,
             streaming: false,
             sourceEventId: event.eventId,
+            sourceSessionGeneration: event.identity?.generation && event.identity.generation > 0n ? event.identity.generation : undefined,
             ...timelineNativeMessageIdentity(event, item),
             ...(item.userInputAccepted === true || kind.value.blocks.length === 0 ? {} : { text: finalText, attachments })
           };
@@ -16557,8 +16600,10 @@ function voiceInputTimestamp(
 }
 
 function mapBackend(backend: BackendDescriptor): BackendView {
+  const rewind = backend.capabilities?.capabilities.filter(capability => capability.name === "session.rewind");
   return {
     id: backend.backendId,
+    rewindCapabilityKnown: rewind !== undefined && (rewind.length === 0 || rewind.length === 1 && rewind[0]!.support !== CapabilitySupport.UNSPECIFIED),
     name: backend.displayName,
     version: backend.version,
     health: backend.health === BackendHealth.HEALTHY
@@ -16990,6 +17035,7 @@ function mapSession(
       extensionId: session.taskSource.extensionId, installationId: session.taskSource.installationId
     } }),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
+    ...(session.historyRewindAllowed === undefined ? {} : { historyRewindAllowed: session.historyRewindAllowed }),
     ...(descriptor !== undefined
       ? { model: mapModel(descriptor, selectedProvider) }
       : selected === undefined ? {} : { model: unavailableSessionModel(session.backendId, selected.providerId, selected.modelId, selectedProvider) }),

@@ -67,7 +67,7 @@ import { timelineHistoryOwnerKey } from "../timeline-history-cache.js";
 import { createMessageComposerMention, messageForkBlocked, resolveHistoryForkMessage, resolveMessageDeleteTarget, resolveMessageForkTarget, wholeMessageComposerReference } from "./message-actions.js";
 import { mergeTimelineWindows } from "./timeline-behavior.js";
 import { restoreMessageAttachmentDrafts, sameMessageAttachments } from "./message-attachment-roundtrip.js";
-import { canEditVisibleUserMessage, changeSetForMessageRound, lastVisibleUserMessage, sameNativeNavigationTarget, messageDialogueRewindTarget, messageRoundRunId, sessionCapabilitySupportsTarget } from "./message-rewind-behavior.js";
+import { canEditVisibleUserMessage, changeSetForMessageRound, historyRewindSourceGeneration, lastVisibleUserMessage, sameNativeNavigationTarget, messageDialogueRewindTarget, messageRoundRunId, sessionCapabilitySupportsTarget } from "./message-rewind-behavior.js";
 import { reconcileShareSelection, shareableTimelineMessages, toggleShareMessageSelection } from "./share-selection-behavior.js";
 import { MAXIMUM_RENDERED_SHARE_MESSAGES } from "./share-rendered-message-image.js";
 import { ShareSelectionBar } from "./ShareSelectionBar.js";
@@ -144,7 +144,8 @@ interface ActiveMessageRewind extends MessageRewindPreviewState {
   readonly sourceMessageId: string;
   readonly sourceEventId: string;
   readonly completionCursor?: bigint;
-  readonly target: NativeNavigationTargetView;
+  readonly target: NativeNavigationTargetView | { readonly kind: "history"; readonly sourceGeneration: bigint;
+    readonly storage: Storage; readonly recordKey: string; readonly operationId: string; readonly inSnapshot: boolean };
   readonly generation: bigint;
   readonly navigate: AppController["navigateSessionBranch"];
   readonly executeWorkspaceRewind: AppController["executeWorkspaceRewind"];
@@ -985,6 +986,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       && !stoppingRunIdsRef.current.has(runId) && activeCompaction === undefined && interaction === undefined
       && canAbort && messageRewindAvailable && item?.runId === runId && item.sourceEventId !== undefined
       && item.streaming !== true && item.nativeRewindBefore?.kind === "native_entry"
+      && (item.sourceSessionGeneration === undefined || item.sourceSessionGeneration === current.generation)
       && item.sharedTaskAuthor === undefined && item.partnerPrivateOrigin === undefined && item.automationOrigin === undefined
       && item.inputDelivery !== "scheduler" && !hasPendingComposerQueueItems(currentQueue, current.id);
   };
@@ -1004,8 +1006,28 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     return () => { retired = true; };
   }, [controller.messageEditDrafts, controller.state.connectionState, editOwner, session.id, guest, reviewReadOnly]);
   const editableMessageId = currentPendingMessageEdit === undefined && !guest && controller.state.taskSource?.kind !== "joined" && !session.archived
-    && (messageRewindSupported || editStopsRun) && canEditVisibleUserMessage(latestVisibleUserMessage, rewindToStartSupported)
+    && (messageRewindSupported || editStopsRun) && canEditVisibleUserMessage(latestVisibleUserMessage, rewindToStartSupported, session.generation)
     ? latestVisibleUserMessage.id : undefined;
+  const historyRewindGeneration = (item: TimelineItemView): bigint | undefined => {
+    const state = controllerRef.current.state;
+    if (session.historyRewindAllowed !== true || guest || reviewReadOnly || !messageActionsIdle
+      || state.sessionAccess?.role === "guest" || state.taskSource?.kind === "joined" || !state.ready
+      || state.connectionState !== "connected" || !state.activeProfile?.id || !state.activeProfile.serverId
+      || currentPendingMessageEdit !== undefined || activeCompaction !== undefined || interaction !== undefined
+      || (partnerConversation !== undefined && partnerConversation.kind !== "task")
+      || workspace?.remoteWorkspace !== undefined || target?.remoteWorkspace !== undefined) return undefined;
+    const task = state.snapshot.sessions.find(candidate => candidate.id === session.id);
+    const owner = state.snapshot.targets.find(candidate => candidate.id === session.targetId);
+    const manifest = state.snapshot.backends.find(candidate => candidate.id === session.backendId);
+    if (task?.historyRewindAllowed !== true || task.generation !== session.generation || task.backendId !== session.backendId
+      || task.targetId !== session.targetId || task.state !== "idle" || task.archived || task.hidden || task.compacting
+      || task.automationOrigin || task.derivationOrigin?.sideChat || task.remoteWorkspace
+      || !owner?.trusted || owner.archived || owner.remoteWorkspace || manifest?.rewindCapabilityKnown !== true) return undefined;
+    return historyRewindSourceGeneration(item, task.generation, manifest.capabilities.get("session.rewind")?.supported === true);
+  };
+  const canPreviewMessageRewind = (item: TimelineItemView) => item.sourceEventId !== undefined && (
+    messageRewindSupported && messageDialogueRewindTarget(item, rewindToStartSupported, session.generation) !== undefined
+    || historyRewindGeneration(item) !== undefined);
   const errorTailActions = errorTailProjection?.bannerVisible === true && errorTailProjection.item.error !== undefined
     ? executableRecoveryActions(errorTailProjection.item.error, recoveryContext)
     : [];
@@ -2014,7 +2036,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
 
   const sendEditedMessage = async (item: TimelineItemView, text: string): Promise<void> => {
     const sourceSessionId = session.id;
-    const navigationTarget = messageDialogueRewindTarget(item, rewindToStartSupported);
+    const navigationTarget = messageDialogueRewindTarget(item, rewindToStartSupported, session.generation);
     const sourceEventId = item.sourceEventId;
     if (navigationTarget === undefined || sourceEventId === undefined) throw new Error(t("timeline.rewindUnavailable"));
     const sourceController = {
@@ -2065,8 +2087,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
         || activeUser?.id !== item.id
         || activeUser.sourceEventId !== item.sourceEventId
         || (activeUser.messageId ?? activeUser.id) !== (item.messageId ?? item.id)
-        || !canEditVisibleUserMessage(activeUser, activeStartSupported)
-        || !sameNativeNavigationTarget(messageDialogueRewindTarget(activeUser, activeStartSupported), navigationTarget)
+        || !canEditVisibleUserMessage(activeUser, activeStartSupported, activeSession.generation)
+        || !sameNativeNavigationTarget(messageDialogueRewindTarget(activeUser, activeStartSupported, activeSession.generation), navigationTarget)
       ) return undefined;
       return { snapshot, session: activeSession, backend: activeBackend, user: activeUser };
     };
@@ -2191,19 +2213,47 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   };
 
   const previewMessageRewind = (item: TimelineItemView): void => {
-    const navigationTarget = messageDialogueRewindTarget(item, rewindToStartSupported);
-    if (!messageRewindSupported || navigationTarget === undefined || item.sourceEventId === undefined) return;
+    if (!canPreviewMessageRewind(item) || item.sourceEventId === undefined) return;
+    const native = messageRewindSupported ? messageDialogueRewindTarget(item, rewindToStartSupported, session.generation) : undefined;
+    let navigationTarget: ActiveMessageRewind["target"];
+    let checkOnly = false;
+    if (native !== undefined) navigationTarget = native;
+    else {
+      const sourceGeneration = historyRewindGeneration(item);
+      const view = paneRef.current?.ownerDocument.defaultView;
+      if (sourceGeneration === undefined || !view) return;
+      // Same-window reloads retain only the operation ID, never message or draft contents.
+      const recordKey = "joko.history-rewind.v1:" + JSON.stringify([editOwner, controller.state.activeProfile?.deviceId,
+        session.generation.toString(), sourceGeneration.toString(), item.messageId, item.sourceEventId]);
+      try {
+        const storage = view.sessionStorage;
+        const original = storage.getItem(recordKey);
+        if (original !== null && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(original)) {
+          throw new Error(t("timeline.historyRewindStorage"));
+        }
+        checkOnly = original !== null;
+        const inSnapshot = controller.state.snapshot.timelineBySession.get(session.id)?.some(row => row.id === item.id) === true;
+        navigationTarget = { kind: "history", sourceGeneration, storage, recordKey, operationId: original ?? randomUuid(), inSnapshot };
+      } catch {
+        runAction("history-rewind:" + session.id, async () => { throw new Error(t("timeline.historyRewindStorage")); });
+        return;
+      }
+    }
+    const historyOnly = navigationTarget.kind === "history";
+    const ownsHistory = historyOnly ? capturePaneMessageAction(false) : undefined;
+    if (ownsHistory && !ownsHistory()) return;
     rewindDraftContinuationOwnerRef.current = undefined;
     setRewindDraftContinuation(undefined);
     const requestId = ++messageRewindRequestIdRef.current;
     const runId = messageRoundRunId(visibleTimeline, item.id);
-    const filesSupported = workspace !== undefined && backend?.capabilities.get("workspace.rewind")?.supported === true && runId !== undefined;
+    const filesSupported = !historyOnly && workspace !== undefined && backend?.capabilities.get("workspace.rewind")?.supported === true && runId !== undefined;
     const sourceController = controllerRef.current;
     const generation = session.generation;
     const sourceEpoch = rewindEpochRef.current;
     const sourceDocument = paneRef.current?.ownerDocument;
     const navigationRevision = controllerRef.current.state.navigationRevision;
     const isCurrent = () => rewindEpochRef.current === sourceEpoch
+      && (ownsHistory === undefined || ownsHistory() && controllerRef.current.state.activeProfile?.deviceId === sourceController.state.activeProfile?.deviceId)
       && paneRef.current?.isConnected === true && paneRef.current.ownerDocument === sourceDocument
       && controllerRef.current.state.navigationRevision === navigationRevision
       && sessionRouteIsCurrent(controllerRef.current.state.route, session.id)
@@ -2214,7 +2264,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     setMessageRewind({ requestId, sessionId: session.id, itemId: item.id, sourceMessageId: item.messageId ?? item.id,
       sourceEventId: item.sourceEventId, completionCursor: item.completionCursor,
       target: navigationTarget, generation, navigate: sourceController.navigateSessionBranch, executeWorkspaceRewind: sourceController.executeWorkspaceRewind,
-      isCurrent, loadingFiles: filesSupported });
+      isCurrent, historyOnly, checkOnly, loadingFiles: filesSupported });
     if (!filesSupported || workspace === undefined || runId === undefined) return;
     const sourceSessionId = session.id;
     const workspaceId = workspace.id;
@@ -2253,18 +2303,47 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       const latestBackend = latestSession === undefined ? undefined : latest.backends.find((candidate) => candidate.id === latestSession.backendId);
       const latestTarget = latestSession === undefined ? undefined : latest.targets.find((candidate) => candidate.id === latestSession.targetId);
       const latestQueuedWork = latest.queue.some((candidate) => candidate.sessionId === rewind.sessionId && !["completed", "cancelled", "failed"].includes(candidate.state));
-      if (!rewind.isCurrent() || latestSession?.state !== "idle" || latestQueuedWork || latestBackend?.capabilities.get("session.rewind")?.supported !== true) throw new Error(t("timeline.rewindStale"));
-      const currentItem = latest.timelineBySession.get(rewind.sessionId)?.find((item) => item.id === rewind.itemId)
-        ?? messageActionsViewRef.current.timeline.find((item) => item.id === rewind.itemId);
+      if (!rewind.isCurrent() || latestSession?.state !== "idle" || latestQueuedWork || !latestBackend) throw new Error(t("timeline.rewindStale"));
+      const visible = messageActionsViewRef.current.timeline.find((item) => item.id === rewind.itemId);
+      const inSnapshot = latest.timelineBySession.get(rewind.sessionId)?.find((item) => item.id === rewind.itemId);
+      const currentItem = inSnapshot ?? visible;
       if (latestSession.generation !== rewind.generation || controllerRef.current.navigateSessionBranch !== rewind.navigate
         || currentItem === undefined || currentItem.sourceEventId !== rewind.sourceEventId
-        || (currentItem.messageId ?? currentItem.id) !== rewind.sourceMessageId || currentItem.completionCursor !== rewind.completionCursor
-        || !sameNativeNavigationTarget(messageDialogueRewindTarget(currentItem, sessionCapabilitySupportsTarget(latestBackend.capabilities.get("session.rewind_to_start"), latestTarget)), rewind.target)) {
+        || (currentItem.messageId ?? currentItem.id) !== rewind.sourceMessageId || currentItem.completionCursor !== rewind.completionCursor) {
+        throw new Error(t("timeline.rewindStale"));
+      }
+      if (rewind.target.kind === "history") {
+        if (rewind.target.inSnapshot && !inSnapshot || !visible || visible.sourceEventId !== rewind.sourceEventId || visible.messageId !== rewind.sourceMessageId
+          || visible.completionCursor !== rewind.completionCursor || visible.text !== currentItem.text
+          || historyRewindGeneration(visible) !== rewind.target.sourceGeneration
+          || historyRewindGeneration(currentItem) !== rewind.target.sourceGeneration) throw new Error(t("timeline.rewindStale"));
+      } else if (latestBackend.capabilities.get("session.rewind")?.supported !== true
+        || !sameNativeNavigationTarget(messageDialogueRewindTarget(currentItem,
+          sessionCapabilitySupportsTarget(latestBackend.capabilities.get("session.rewind_to_start"), latestTarget), rewind.generation), rewind.target)) {
         throw new Error(t("timeline.rewindStale"));
       }
       return currentItem;
     };
     const item = readCurrentMessage();
+    if (rewind.target.kind === "history") {
+      const { storage, recordKey, operationId } = rewind.target;
+      let checkOnly: boolean;
+      try {
+        const pending = storage.getItem(recordKey);
+        checkOnly = pending !== null || rewind.checkOnly === true;
+        if (!checkOnly) storage.setItem(recordKey, operationId);
+        if (storage.getItem(recordKey) !== operationId) throw new Error(t("timeline.historyRewindStorage"));
+      } catch { throw new Error(t("timeline.historyRewindStorage")); }
+      setMessageRewind(current => current?.requestId === rewind.requestId ? { ...current, checkOnly: true } : current);
+      await rewind.navigate(rewind.sessionId, undefined, {
+        expectedGeneration: rewind.generation,
+        sourceMessage: { messageId: rewind.sourceMessageId, eventId: rewind.sourceEventId },
+        historyRewind: { operationId, checkOnly }
+      });
+      try { if (storage.getItem(recordKey) === operationId) storage.removeItem(recordKey); }
+      catch { /* A retained receipt permits only another read of this confirmed operation. */ }
+      return;
+    }
     const text = rewind.target.kind === "native_entry" && !guest && !reviewReadOnly && session.derivationOrigin?.sideChat !== true
       && item.sourceEventId === rewind.sourceEventId && item.completionCursor === rewind.completionCursor
       && controllerRef.current.state.taskSource?.kind !== "joined"
@@ -2340,7 +2419,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   const rewindFilesOnly = async (): Promise<void> => {
     const rewind = messageRewind;
     const preview = rewind?.preview;
-    if (rewind === undefined || !rewind.isCurrent() || preview === undefined || workspace === undefined || rewind.sessionId !== session.id || preview.safety === "blocked") throw new Error(t("timeline.rewindFilesUnavailable"));
+    if (rewind === undefined || rewind.target.kind === "history" || !rewind.isCurrent() || preview === undefined || workspace === undefined || rewind.sessionId !== session.id || preview.safety === "blocked") throw new Error(t("timeline.rewindFilesUnavailable"));
     if (controllerRef.current.executeWorkspaceRewind !== rewind.executeWorkspaceRewind
       || controllerRef.current.state.snapshot.sessions.find((candidate) => candidate.id === rewind.sessionId)?.generation !== rewind.generation) throw new Error(t("timeline.rewindStale"));
     await rewind.executeWorkspaceRewind(workspace.id, preview.id, preview.changeSetId, false);
@@ -2837,7 +2916,8 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
           blockedReason: currentPendingMessageEdit !== undefined ? t("timeline.editResultUnknown")
             : messageActionsIdle ? undefined : t("timeline.editWaitForIdle"),
           begin: beginMessageEdit, submit: sendEditedMessage }}
-        onPreviewMessageRewind={messageRewindSupported ? previewMessageRewind : undefined} rewindToStartSupported={rewindToStartSupported}
+        onPreviewMessageRewind={messageRewindSupported || session.historyRewindAllowed === true ? previewMessageRewind : undefined}
+        canPreviewMessageRewind={canPreviewMessageRewind} rewindToStartSupported={rewindToStartSupported}
         onDeleteMessage={messageDeleteSupported ? openMessageDelete : undefined}
         messageDeleteBlockedReason={messageDeleteSupported ? messageDeleteBlockedReason : undefined}
         messageActionResetSignal={messageActionResetSignal}

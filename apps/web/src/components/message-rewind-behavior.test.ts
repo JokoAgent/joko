@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
 import type { CapabilityView, TargetView, TimelineItemView, WorkspaceChangeSetView } from "../model.js";
-import { canEditVisibleUserMessage, changeSetForMessageRound, isPersistedStopEditSource, lastVisibleUserMessage, messageDialogueRewindTarget, messageRoundRunId, sessionCapabilitySupportsTarget } from "./message-rewind-behavior.js";
+import { canEditVisibleUserMessage, changeSetForMessageRound, historyRewindSourceGeneration, isPersistedStopEditSource, lastVisibleUserMessage, messageDialogueRewindTarget, messageRoundRunId, sessionCapabilitySupportsTarget } from "./message-rewind-behavior.js";
 
 describe("message rewind boundaries", () => {
+  it("only rebuilds an exact visible prompt and never falls back from an incomplete current native boundary", () => {
+    const prompt = { ...message("row", "user", "old-parent"), messageId: "message", sourceEventId: "event",
+      completionCursor: 80n, sourceSessionGeneration: 2n };
+    expect(historyRewindSourceGeneration(prompt, 3n, true)).toBe(2n);
+    expect(messageDialogueRewindTarget(prompt, false, 3n)).toBeUndefined();
+    expect(canEditVisibleUserMessage(prompt, false, 3n)).toBe(false);
+    expect(historyRewindSourceGeneration(prompt, 2n, false)).toBe(2n);
+    expect(historyRewindSourceGeneration({ ...prompt, nativeRewindBefore: undefined }, 2n, true)).toBeUndefined();
+    expect(messageDialogueRewindTarget(prompt, false, 2n)).toEqual(prompt.nativeRewindBefore);
+    const exclusions: Partial<TimelineItemView>[] = [
+      { kind: "assistant" }, { messageId: "" }, { sourceEventId: undefined }, { completionCursor: 0n },
+      { sourceSessionGeneration: undefined }, { sourceSessionGeneration: 0n }, { sourceSessionGeneration: 4n },
+      { streaming: true }, { inputDelivery: "steer" }, { inputDelivery: "followUp" }, { inputDelivery: "scheduler" },
+      { historyRewindExcluded: true }, { backgroundCommandContinuation: true }, { automaticContinuation: { recoveryId: "recovery" } }
+    ];
+    for (const excluded of exclusions) expect(historyRewindSourceGeneration({ ...prompt, ...excluded }, 3n, false)).toBeUndefined();
+  });
+
   it("applies only the advertised start scope and rejects unknown or incomplete scope authority", () => {
     const local: TargetView = { id: "target", revision: 1n, backendId: "backend", name: "Project", workspaceId: "workspace", workspaceName: "Workspace", trusted: true, pinned: false, archived: false };
     const remote: TargetView = { ...local, remoteWorkspace: { kind: "ssh", hostTargetId: "host-target", hostId: "host", workspaceRoot: "/workspace" } };

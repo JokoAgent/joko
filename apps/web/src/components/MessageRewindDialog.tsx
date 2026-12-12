@@ -6,6 +6,8 @@ import type { Translator } from "./types.js";
 import { Button, Modal, Pill, Spinner } from "./ui.js";
 
 export interface MessageRewindPreviewState {
+  readonly historyOnly?: boolean;
+  readonly checkOnly?: boolean;
   readonly loadingFiles: boolean;
   readonly preview?: WorkspaceRewindPreviewView;
   readonly filePreviewError?: string;
@@ -34,15 +36,16 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
       setBusy(undefined);
     }
   };
-  const filesExecutable = state.preview !== undefined && state.preview.safety !== "blocked";
+  const historyOnly = state.historyOnly === true;
+  const filesExecutable = !historyOnly && state.preview !== undefined && state.preview.safety !== "blocked";
   return (
-    <Modal open={open} title={t("timeline.rewindTitle")} description={t("timeline.rewindDescription")} size="large" onClose={busy === undefined ? onClose : () => undefined}>
+    <Modal open={open} title={t("timeline.rewindTitle")} description={t(historyOnly ? "timeline.historyRewindTitle" : "timeline.rewindDescription")} size="large" onClose={busy === undefined ? onClose : () => undefined}>
       <div className="message-rewind-preview" data-message-rewind-preview="true">
         <section className="message-rewind-preview__dialogue">
           <MessagesSquare aria-hidden="true" />
-          <div><strong>{t("timeline.rewindDialogueTitle")}</strong><p>{t("timeline.rewindDialogueBody")}</p></div>
+          <div><strong>{t(historyOnly ? "timeline.rewindDialogueOnly" : "timeline.rewindDialogueTitle")}</strong><p>{t(historyOnly ? "timeline.historyRewindBody" : "timeline.rewindDialogueBody")}</p></div>
         </section>
-        <section className="message-rewind-preview__files">
+        {!historyOnly && <section className="message-rewind-preview__files">
           <FileDiff aria-hidden="true" />
           <div>
             <strong>{t("timeline.rewindFilesTitle")}</strong>
@@ -55,13 +58,13 @@ export function MessageRewindDialog({ open, state, t, onClose, onDialogueOnly, o
               {state.preview.gaps.length > 0 && <p className="message-rewind-preview__warning"><AlertTriangle aria-hidden="true" />{t("workspace.captureGaps")}: {state.preview.gaps.join(", ")}</p>}
             </>}
           </div>
-        </section>
-        <p className="message-rewind-preview__boundary"><AlertTriangle aria-hidden="true" />{t("timeline.rewindAtomicBoundary")}</p>
+        </section>}
+        <p className="message-rewind-preview__boundary"><AlertTriangle aria-hidden="true" />{t(historyOnly ? "timeline.historyRewindBoundary" : "timeline.rewindAtomicBoundary")}</p>
         {operationError !== undefined && <p className="message-rewind-preview__error" role="alert">{operationError}</p>}
         <div className="modal__actions">
           <Button disabled={busy !== undefined} onClick={onClose}>{t("common.cancel")}</Button>
-          {state.preview !== undefined && <Button tone="danger" disabled={!filesExecutable || busy !== undefined} onClick={() => { void run("files", onFilesOnly); }}>{busy === "files" && <Spinner label={t("common.working")} />}{t("timeline.rewindFilesOnly")}</Button>}
-          <Button tone="secondary" disabled={busy !== undefined} onClick={() => { void run("dialogue", onDialogueOnly); }}>{busy === "dialogue" ? <Spinner label={t("common.working")} /> : <RotateCcw aria-hidden="true" />}{t("timeline.rewindDialogueOnly")}</Button>
+          {!historyOnly && state.preview !== undefined && <Button tone="danger" disabled={!filesExecutable || busy !== undefined} onClick={() => { void run("files", onFilesOnly); }}>{busy === "files" && <Spinner label={t("common.working")} />}{t("timeline.rewindFilesOnly")}</Button>}
+          <Button tone={historyOnly && !state.checkOnly ? "danger" : "secondary"} disabled={busy !== undefined} onClick={() => { void run("dialogue", onDialogueOnly); }}>{busy === "dialogue" ? <Spinner label={t("common.working")} /> : <RotateCcw aria-hidden="true" />}{t(state.checkOnly ? "timeline.checkRewind" : "timeline.rewindDialogueOnly")}</Button>
         </div>
       </div>
     </Modal>

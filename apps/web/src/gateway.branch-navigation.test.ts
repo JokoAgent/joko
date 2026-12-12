@@ -1,11 +1,14 @@
 import { create } from "@bufbuild/protobuf";
-import type { Transport } from "@connectrpc/connect";
+import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
   BackendHealth,
   CapabilitySupport,
+  EntityKind,
+  GetOperationResponseSchema,
   GetSessionResponseSchema,
   GetSnapshotResponseSchema,
   OperationState,
+  SessionState,
   SnapshotSchema,
   SubmitOperationResponseSchema
 } from "@joko/contracts";
@@ -38,6 +41,78 @@ describe("Pi branch navigation gateway", () => {
     try {
       await gateway.connect();
       expect(snapshot?.backends[0]?.capabilities.get("session.rewind_to_start")).toMatchObject({ supported: true, options: limited ? ["service_node_only"] : [] });
+    } finally { gateway.disconnect(); }
+  });
+
+  it("submits a dialogue-only rewind once and reconciles only the original acknowledged mutation", async () => {
+    const calls: string[] = [];
+    let request: any;
+    let mismatch = "event";
+    let snapshot: AppSnapshot | undefined;
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "getSnapshot") return response(method, create(GetSnapshotResponseSchema, {
+          snapshot: create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n },
+            backends: [{ backendId: "native", capabilities: {} }, { backendId: "missing" },
+              { backendId: "duplicate", capabilities: { capabilities: [
+                { name: "session.rewind", support: CapabilitySupport.SUPPORTED },
+                { name: "session.rewind", support: CapabilitySupport.NOT_IMPLEMENTED }] } }],
+            sessions: [{ sessionId: "task", backendId: "native", targetId: "project", state: SessionState.IDLE,
+              location: { kind: { case: "serviceNode", value: {} } }, historyRewindAllowed: true,
+              nativeBinding: { backendId: "native", opaqueReference: "thread", runtimeGeneration: 7n } }] })
+        }));
+        calls.push(method.localName);
+        if (method.localName === "submitOperation") {
+          request = input;
+          throw new ConnectError("Response lost", Code.Unavailable);
+        }
+        if (method.localName !== "getOperation") throw new Error("Unexpected RPC: " + method.localName);
+        expect(input.operationId).toBe("original-rewind");
+        const mutation = request.mutation;
+        const payload = mutation.payload;
+        return response(method, create(GetOperationResponseSchema, { operation: {
+          operationId: mismatch === "operation" ? "other" : request.operationId,
+          connectionId: mismatch === "connection" ? "other" : request.connectionId,
+          mutation: { payload: { case: "navigateSessionBranch", value: { ...payload.value,
+            ...(mismatch === "event" ? { sourceEventId: "other" } : {}),
+            ...(mismatch === "message" ? { sourceMessageId: "other" } : {}),
+            ...(mismatch === "task" ? { sessionId: "other" } : {}),
+            ...(mismatch === "native" ? { target: { kind: { case: "sessionStart", value: {} } } } : {}),
+            ...(mismatch === "mode" ? { rebuildFromHistory: false } : {}) } },
+            preconditions: mismatch === "duplicate" ? [...mutation.preconditions, ...mutation.preconditions]
+              : mismatch === "generation" ? [{ ...mutation.preconditions[0], expectedGeneration: 8n }] : mutation.preconditions },
+          state: mismatch === "pending" ? OperationState.RUNNING : OperationState.SUCCEEDED,
+          result: { payload: { case: "acknowledgement", value: { accepted: mismatch !== "rejected" } } }
+        } }));
+      }),
+      stream: vi.fn(async (method: any) => response(method, idleStream(), true))
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway(
+      { id: "connection", deviceId: "device", name: "Browser", origin: "https://orchestrator.example", serverId: "server" },
+      "secret", { onSnapshot: value => { snapshot = value; } }, () => transport
+    );
+    const options = { expectedGeneration: 7n, sourceMessage: { messageId: "prompt", eventId: "event" },
+      historyRewind: { operationId: "original-rewind", checkOnly: false } };
+    const read = () => gateway.navigateSessionBranch("task", undefined, { ...options, historyRewind: { ...options.historyRewind, checkOnly: true } });
+    try {
+      await gateway.connect();
+      expect(snapshot?.backends.map(backend => backend.rewindCapabilityKnown)).toEqual([true, false, false]);
+      await expect(gateway.navigateSessionBranch("task", { kind: "session_start" }, options)).rejects.toThrow();
+      await expect(gateway.navigateSessionBranch("task", undefined, { ...options, expectedGeneration: 6n })).rejects.toThrow();
+      expect(calls).toEqual([]);
+      await expect(gateway.navigateSessionBranch("task", undefined, options)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+      expect(calls).toEqual(["submitOperation", "getOperation"]);
+      expect(request).toMatchObject({ operationId: "original-rewind", connectionId: "connection", mutation: {
+        payload: { case: "navigateSessionBranch", value: { sessionId: "task", sourceMessageId: "prompt", sourceEventId: "event",
+          rebuildFromHistory: true, summarize: false, customInstructions: "", requireLatestUser: false } },
+        preconditions: [{ entity: { kind: EntityKind.SESSION, id: "task" }, expectedGeneration: 7n }] } });
+      expect(request.mutation.payload.value.target).toBeUndefined();
+      for (mismatch of ["operation", "connection", "task", "message", "generation", "duplicate", "native", "mode", "rejected", "pending"]) {
+        await expect(read()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+      }
+      mismatch = "";
+      await expect(read()).resolves.toBeUndefined();
+      expect(calls.filter(method => method === "submitOperation")).toHaveLength(1);
     } finally { gateway.disconnect(); }
   });
 
