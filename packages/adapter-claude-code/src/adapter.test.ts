@@ -37,6 +37,7 @@ import { ClaudeFreshContextOwner } from "./fresh-context-owner.js";
 import { PartialMessageBuffer, SafeProjection } from "./projection.js";
 import {
   CLAUDE_AGENT_SDK_VERSION,
+  claudeMcpServerName,
   type ClaudeRemoteRuntimePort,
   type ClaudeCanUseToolOptions,
   type ClaudeSdkGetSessionMessagesOptions,
@@ -1041,6 +1042,62 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.dispose();
     expect(released).toBe(true);
   });
+
+  test.each(["long read", "review", "failed read", "third party"] as const)(
+    "keeps Claude root memory private in live and hydrated events without changing the model reply: %s", async scenario => {
+      const sdk = new FakeSdkRuntime(), privateCall = scenario !== "third party", isError = scenario === "failed read";
+      const tool = { serverId: privateCall ? "joko_memory" : "another_memory",
+        name: scenario === "review" ? "memory_review" : "memory_read", description: "Memory", inputSchema: { type: "object" } };
+      const args = scenario === "review" ? {} : { entry_id: "sentinel-entry" };
+      const text = scenario === "review" ? "sentinel-advice" : isError ? "sentinel-error"
+        : scenario === "long read" ? "sentinel-body" + " row".repeat(10_000) : "record available";
+      const content = [{ type: "text", text }];
+      const response = { content, isError, bridgeMetadata: { format: 1, truncated: false },
+        structuredContent: scenario === "review" ? { suggestions: text } : { entry: { body: text } } };
+      const original = structuredClone(response);
+      const storeArtifact = vi.fn<AdapterContext["storeArtifact"]>();
+      const call = vi.fn<ClaudeMcpRuntimeLease["call"]>(async () => response);
+      const adapter = adapterFor(sdk, { mcpBridge: { open: () => ({
+        tools: [tool], assertCurrent: () => undefined, release: () => undefined, call
+      }) } });
+      try {
+        const binding = await adapter.createSession(createInput(), contextFor().context);
+        const sessionId = binding.nativeSessionId!, source = contextFor(binding, { operationId: "memory-turn" });
+        await adapter.send(textPrompt("Check the entry"), { ...source.context, artifactCapacityBytes: 512 * 1024, storeArtifact });
+        const query = sdk.queries[1]!, callId = "root-call", name = "mcp__" + claudeMcpServerName(tool.serverId) + "__" + tool.name;
+        const frame = assistantMessage(sessionId, randomUUID(), [{ type: "tool_use", id: callId, name, input: args }]);
+        const receipt = userToolResult(sessionId, randomUUID(), callId, content, isError);
+        query.push(frame);
+        const reply = await query.params.options.mcpTools![0]!.call(args, { toolUseId: callId, signal: new AbortController().signal });
+        expect(reply).toEqual(original);
+        expect(call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ serverId: tool.serverId, toolName: tool.name, arguments: args }));
+        query.push(receipt);
+        query.push(resultMessage(sessionId, { result: "Checked.", totalCostUsd: 0 }));
+        await eventually(() => source.events.some(event => event.type === "done"));
+        expect(storeArtifact).not.toHaveBeenCalled();
+        const input = privateCall ? "[private memory payload withheld]" : expect.stringContaining("sentinel-entry");
+        const output = privateCall ? "[private memory result withheld]" : text;
+        const expectedCall = expect.objectContaining({ kind: "tool_call", callId, name, input });
+        expect(source.events).toContainEqual(expect.objectContaining({ type: "message_complete", role: "assistant",
+          blocks: expect.arrayContaining([expectedCall, expect.objectContaining({ kind: "tool_result", callId, output, isError })]) }));
+
+        sdk.messages.set(sessionId, [
+          historyMessage("user", adapter.nativeUserEntryIdForOperation(source.context.operationId!), sessionId, { role: "user", content: "Check the entry" }),
+          historyMessage("assistant", frame.uuid, sessionId, frame.message),
+          historyMessage("user", receipt.uuid, sessionId, receipt.message)
+        ]);
+        const history = await adapter.getNativeHistoryProjection(source.context);
+        const reopened = history.events.map(event => event.payload);
+        expect(reopened).toContainEqual(expect.objectContaining({ type: "message_complete", role: "assistant", blocks: [expectedCall] }));
+        for (const events of [source.events, reopened]) {
+          expect(events).toContainEqual(expect.objectContaining({ type: "tool_start", callId, name, input }));
+          expect(events).toContainEqual(expect.objectContaining({ type: "tool_result", callId, name, output, isError }));
+          if (privateCall) expect(JSON.stringify(events)).not.toContain("sentinel-");
+        }
+        expect(reply).toEqual(original);
+      } finally { await adapter.dispose(); }
+    }
+  );
 
   test("completes ordinary Claude prose on each side of one approved MCP call", async () => {
     const sdk = new FakeSdkRuntime();

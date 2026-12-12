@@ -751,6 +751,36 @@ export function redactCodexMemoryToolEvent(payload: EventPayload): EventPayload 
     output: "[private memory result withheld]" };
 }
 
+// claudeMcpServerName("joko_memory") uses the first 24 hex digits of SHA-256.
+// The alias remains stable when hydrating a session with no live bridge lease.
+export function isClaudeMemoryTool(name: string): boolean {
+  return /^mcp__joko_fa787347facfb65d395ff7ba__memory_(?:scopes|list|read|search|write|delete|review|consolidate)$/u.test(name);
+}
+
+/** Claude can also repeat root tools in an aggregate assistant completion. */
+export function redactClaudeMemoryToolEvent(payload: EventPayload): EventPayload {
+  const input = "[private memory payload withheld]", output = "[private memory result withheld]";
+  if (payload.type === "tool_start" || payload.type === "tool_result") {
+    if (!payload.callId || !isClaudeMemoryTool(payload.name)) return payload;
+    return payload.type === "tool_start" ? { ...payload, input } : { ...payload, output };
+  }
+  if (payload.type !== "message_complete" || payload.role !== "assistant"
+    || !payload.blocks.some(block => block.kind === "tool_call" && block.callId && isClaudeMemoryTool(block.name))) return payload;
+  const calls = new Set<string>();
+  return { ...payload, blocks: payload.blocks.map(block => {
+    if (block.kind === "tool_call" && block.callId) {
+      if (isClaudeMemoryTool(block.name)) {
+        calls.add(block.callId);
+        return { ...block, input };
+      }
+      calls.delete(block.callId);
+    } else if (block.kind === "tool_result" && calls.delete(block.callId)) {
+      return { ...block, output };
+    }
+    return block;
+  }) };
+}
+
 export function nativeHistoryEventContext(payload: EventPayload): NativeHistoryEventContext | undefined {
   switch (payload.type) {
     case "text_delta":

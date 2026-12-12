@@ -83,6 +83,7 @@ import {
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
   NATIVE_HISTORY_UNPROJECTED_PARENTS_FIELD,
   nativeHistoryEventContext,
+  redactClaudeMemoryToolEvent,
   redactCodexMemoryToolEvent,
   redactSecrets
 } from "@joko/core";
@@ -24708,9 +24709,17 @@ function eventFromRow(row: Row): PersistedEvent {
         }
       })
   };
-  // Old Codex rows predate the adapter's private projection. Read them exactly
+  // Old rows predate the adapters' private projections. Read them exactly
   // as a new hydration would, without rewriting history or relaxing ID checks.
   const source = event.metadata;
+  if (source?.namespace === "claude-code" && typeof source.fields["queryGeneration"] === "number"
+    && typeof source.fields["sessionGeneration"] === "number"
+    || source?.namespace === "claude-code.native_history" && source.fields["nativeHydration"] === true && (
+      source.fields["nativeMessageType"] === "assistant" && (payload.type === "tool_start" || payload.type === "message_complete")
+      || source.fields["nativeMessageType"] === "user" && payload.type === "tool_result")) {
+    const projected = redactClaudeMemoryToolEvent(payload);
+    if (projected !== payload) return { ...event, payload: projected };
+  }
   if (source?.namespace === "codex.native_history" && source.fields["nativeHydration"] === true
     && source.fields["nativeEntryType"] === "mcpToolCall"
     || source?.namespace === "codex.app_server" && (

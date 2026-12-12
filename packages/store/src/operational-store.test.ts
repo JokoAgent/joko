@@ -258,6 +258,42 @@ describe("OperationalStore", () => {
     } finally { db.close(); }
   });
 
+  it("projects only confirmed Claude memory calls from old root and hydrated records on deterministic replay", () => {
+    const f = createFixture("claude-agent-sdk-stdio"), file = f.store.filePath;
+    const base = { backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0, traceId: "claude-fixture" };
+    const name = "mcp__joko_" + createHash("sha256").update("joko_memory").digest("hex").slice(0, 24) + "__memory_read";
+    const callId = "original", input = "[private memory payload withheld]", output = "[private memory result withheld]";
+    const call = { kind: "tool_call" as const, callId, name, input: "sentinel-input" };
+    const result = { kind: "tool_result" as const, callId, output: "sentinel-body", isError: false };
+    const unmatched = { ...result, callId: "another", output: "ordinary result" };
+    const live = { ...base, id: "live", metadata: { namespace: "claude-code", fields: { queryGeneration: 1, sessionGeneration: 0 } },
+      payload: { type: "message_complete" as const, role: "assistant" as const, blocks: [call, unmatched, result] } };
+    const native = { ...base, id: "entry", metadata: { namespace: "claude-code.native_history",
+      fields: { nativeHydration: true, nativeMessageType: "assistant" } },
+      payload: { type: "message_complete" as const, role: "assistant" as const, blocks: [call], nativeHistory: { identity: { entryId: "entry" } } } };
+    const tool = { ...base, id: "reply", metadata: { namespace: "claude-code.native_history",
+      fields: { nativeHydration: true, nativeMessageType: "user" } },
+      payload: { type: "tool_result" as const, callId, name, output: result.output, isError: false,
+        nativeHistory: { identity: { entryId: "reply", parentEntryId: "entry" } } } };
+    const ordinary = { ...tool, id: "ordinary-claude", payload: { ...tool.payload, name: "mcp__ordinary__memory_read", output: "ordinary" } };
+    const before = f.store.appendEvent(native), after = f.store.appendEvent(tool);
+    f.store.appendEvent(live);
+    f.store.appendEvent(ordinary);
+    f.store.appendEvent({ ...live, id: "other", metadata: { ...live.metadata, namespace: "other" } });
+    f.store.close();
+    f.replaceStore(new OperationalStore(file));
+    const replay = { ...native, payload: { ...native.payload, blocks: [{ ...call, input }] } };
+    const receipt = { ...tool, payload: { ...tool.payload, output } };
+    expect(f.store.appendEventIfAbsent(replay)).toEqual({ ...before, payload: replay.payload });
+    expect(f.store.appendEventIfAbsent(receipt)).toEqual({ ...after, payload: receipt.payload });
+    expect(f.store.findEvent("live")?.payload).toEqual({ ...live.payload, blocks: [{ ...call, input }, unmatched, { ...result, output }] });
+    expect(f.store.findEvent("other")?.payload).toEqual(live.payload);
+    expect(() => f.store.appendEventIfAbsent({ ...receipt, payload: { ...receipt.payload, isError: true } }))
+      .toThrow("Deterministic event ID collision");
+    expect(() => f.store.appendEventIfAbsent({ ...ordinary, payload: { ...ordinary.payload, output: "changed" } }))
+      .toThrow("Deterministic event ID collision");
+  });
+
   it("keeps a Side Chat's native prefix private across pagination, search, quotes and a cold restart", () => {
     const f = createFixture(), source = f.store.getSession("session-1").descriptor;
     const fingerprint = (reference: string) => `sha256:${createHash("sha256").update(reference).digest("hex")}`;

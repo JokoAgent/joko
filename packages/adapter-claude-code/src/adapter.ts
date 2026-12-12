@@ -15,6 +15,7 @@ import {
   CAPABILITIES,
   CapabilityDrivenBackendAdapter,
   HOST_COMPOSED_CAPABILITIES,
+  isClaudeMemoryTool,
   isProductSlashCommand,
   JokoError,
   NativeResponseIdentities,
@@ -22,6 +23,7 @@ import {
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
   NATIVE_HISTORY_ASSISTANT_TOOL_RESULT_FIELD,
   NATIVE_HISTORY_REPLACES_TRANSIENT_FIELD,
+  redactClaudeMemoryToolEvent,
   snapshotNativeSkills,
   nativeTextInferenceImages,
   validNativeTextInferenceTimeout,
@@ -3709,7 +3711,7 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     assertCurrent();
     const metadata = record(result.bridgeMetadata);
     const nativeCall = turn!.nativeMcpToolCalls.get(options.toolUseId);
-    if (nativeCall !== undefined && !runtime.remote && turn!.context.hostedExecution === undefined && !result.isError
+    if (nativeCall !== undefined && !isClaudeMemoryTool(name) && !runtime.remote && turn!.context.hostedExecution === undefined && !result.isError
       && metadata?.["format"] === 1 && metadata["truncated"] === false) nativeCall.retainCompleteText = true;
     return result;
   }
@@ -7156,7 +7158,8 @@ export class ClaudeCodeAdapter extends CapabilityDrivenBackendAdapter implements
     if (runtime.backendInstanceGeneration !== undefined) {
       fields["backendInstanceGeneration"] = runtime.backendInstanceGeneration;
     }
-    await (context === turn.context ? turn.partnerLearningTurn?.emit ?? context.emit : context.emit)(payload, { namespace: "claude-code", fields });
+    await (context === turn.context ? turn.partnerLearningTurn?.emit ?? context.emit : context.emit)(
+      redactClaudeMemoryToolEvent(payload), { namespace: "claude-code", fields });
     return this.#isTurnCurrent(runtime, turn);
   }
 
@@ -8412,7 +8415,7 @@ function projectNativeHistory(
         ...(nativeRewindBefore === undefined ? {} : { nativeRewindBefore }),
         projectionKind: item.kind,
         contentIndex: item.contentIndex,
-        payload: item.payload,
+        payload: redactClaudeMemoryToolEvent(item.payload),
         metadata
       });
     }
