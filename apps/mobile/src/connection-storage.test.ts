@@ -90,6 +90,55 @@ function drivers() {
 }
 
 describe("current-v1 mobile connection storage", () => {
+  it("serializes view claims, forgets only the original receipt and expires even settled deduplication", async () => {
+    const memory = drivers();
+    const open = () => createMobileStorage(memory.plain, memory.secure);
+    const storage = open(), store = storage.viewedAttention!, current = () => true;
+    await storage.saveConnection(first);
+    await storage.saveConnection(second);
+    const ticket = { operationId: "original-view", viewDigest: "1".repeat(64), mutationDigest: "2".repeat(64), createdAt: 20 };
+    const other = { ...ticket, operationId: "other-view" };
+    await expect(Promise.all([store.claim(first, ticket, current), store.claim(first, other, current)])).resolves.toEqual([true, false]);
+    await expect(store.claim(second, other, current)).resolves.toBe(true);
+    await expect(storage.loadPending()).resolves.toEqual([]);
+    await expect(store.pending({ ...first, deviceId: "different" }, 21, current)).rejects.toThrow(/owner/);
+    await expect(store.pending({ ...first, authKey: "different" }, 21, current)).rejects.toThrow(/owner/);
+    await store.retire(first, { ...ticket, mutationDigest: "3".repeat(64) }, 21, "settled", current);
+    await expect(open().viewedAttention!.pending(first, 22, current)).resolves.toEqual([ticket]);
+    await store.retire(first, ticket, 23, "settled", current);
+    const cold = open().viewedAttention!;
+    await expect(cold.pending(first, 24, current)).resolves.toEqual([]);
+    expect([...memory.plainValues.values()].join("")).not.toContain(ticket.operationId);
+    const expiry = ticket.createdAt + 86_400_000;
+    await expect(cold.claim(first, { ...other, createdAt: expiry - 1 }, current)).resolves.toBe(false);
+    await expect(cold.claim(first, { ...other, createdAt: expiry }, current)).resolves.toBe(true);
+    await cold.retire(first, ticket, expiry, "settled", current);
+    await expect(cold.pending(first, expiry, current)).resolves.toEqual([{ ...other, createdAt: expiry }]);
+    await storage.deleteCredential(first.profileId);
+    await expect(cold.retire(first, ticket, expiry, "settled", current)).resolves.toBeUndefined();
+    await expect(store.pending(second, 24, current)).resolves.toEqual([other]);
+    expect(memory.plainValues.has("joko.mobile.viewed-attention.v1." + first.profileId)).toBe(false);
+  });
+
+  it("bounds unresolved task views and never treats damaged storage as permission to claim again", async () => {
+    const memory = drivers(), storage = createMobileStorage(memory.plain, memory.secure);
+    await storage.saveConnection(first);
+    const views = storage.viewedAttention!, current = () => true;
+    const ticket = (i: number) => ({ operationId: "view-" + i, viewDigest: i.toString(16).padStart(64, "0"),
+      mutationDigest: "a".repeat(64), createdAt: 100 });
+    for (let i = 0; i < 128; i++) expect(await views.claim(first, ticket(i), current)).toBe(true);
+    await expect(views.claim(first, ticket(128), current)).resolves.toBe(false);
+    await expect(views.pending(first, 101, current)).resolves.toHaveLength(128);
+    await expect(views.pending(first, 86_400_100, current)).resolves.toEqual([]);
+    const key = "joko.mobile.viewed-attention.v1." + first.profileId;
+    memory.plainValues.set(key, '[{"operationId":"unknown"}]');
+    await expect(views.pending(first, 100, current)).rejects.toThrow(/invalid/);
+    await expect(views.claim(first, ticket(129), current)).rejects.toThrow(/invalid/);
+    expect(memory.plainValues.get(key)).toBe('[{"operationId":"unknown"}]');
+    await storage.deleteConnection(first.profileId);
+    expect(memory.plainValues.has(key)).toBe(false);
+  });
+
   it("recovers interrupted retirement of legacy joined drafts from their original pending receipt", async () => {
     const memory = drivers();
     const plain = { ...memory.plain, getAllKeys: async () => [...memory.plainValues.keys()] };

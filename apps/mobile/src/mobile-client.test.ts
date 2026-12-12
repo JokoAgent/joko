@@ -2318,7 +2318,7 @@ describe("task activity captured owner", () => {
 });
 
 describe("ordinary task attention", () => {
-  it("uses the original authenticated cursor, proves the receipt, and leaves a later completion unread", async () => {
+  function attentionFixture() {
     const network = fakeNetwork();
     const owner = create(SnapshotSchema, {
       ...clone(SnapshotSchema, snapshot),
@@ -2340,7 +2340,162 @@ describe("ordinary task attention", () => {
       return create(OperationSchema, { operationId, connectionId: captured.connectionId, mutation, state: OperationState.SUCCEEDED,
         result: { payload: { case: "sessionAttention", value: { readThroughCursor: submitted.value.throughCursor } } } });
     });
-    const app = client(network, memoryStorage(credential).storage);
+    return { network, owner, detail };
+  }
+
+  function view(app: MobileClient, signal = new AbortController().signal) {
+    const owner = app.state.owner;
+    return app.acknowledgeSessionAttention(app.sessionAttentionOwnerKey()!, "session", mobileSessionAttention(owner, owner?.sessions[0])!,
+      { kind: "viewed", taskKey: app.taskHeaderSourceKey()!, signal });
+  }
+
+  async function lostView() {
+    const fixture = attentionFixture(), { network } = fixture;
+    const plain = memoryPlainStorage(), secure = memoryPlainStorage();
+    const open = () => createMobileStorage(plain.driver, { ...secure.driver, isAvailable: async () => true });
+    const storage = open();
+    await storage.saveConnection(credential);
+    await storage.saveAutomaticProfile(credential.profileId);
+    await storage.saveSelection(credential.profileId, "session");
+    const app = client(network, storage);
+    await app.start();
+    let receipt!: Operation;
+    vi.mocked(network.submit).mockImplementationOnce(async (source, operationId, mutation) => {
+      const saved = plain.values.get("joko.mobile.viewed-attention.v1." + credential.profileId)!;
+      expect(saved).toContain(operationId);
+      expect(saved).not.toContain("durable-attention-9");
+      expect(saved).not.toContain(credential.authKey);
+      expect(saved).not.toContain("session");
+      receipt = create(OperationSchema, { connectionId: source.connectionId, operationId, mutation, state: OperationState.SUCCEEDED });
+      throw new Error("view response lost");
+    });
+    await expect(view(app)).rejects.toThrow("view response lost");
+    expect(app.state.pending).toEqual([]);
+    app.dispose();
+    const cold = open();
+    return { ...fixture, cold, receipt, pending: () => cold.viewedAttention!.pending(credential, 2_000, () => true) };
+  }
+
+  it("cold-checks only the original view, ignores the projected result and accepts a genuinely new visible cursor", async () => {
+    const { network, cold, receipt, pending, owner, detail } = await lostView();
+    const later = create(SessionAttentionSchema, { kind: SessionAttentionKind.DONE, unread: true,
+      attentionCursor: { opaqueToken: "durable-attention-11", sequence: 11n, generation: 9n } });
+    // The projected result is not proof of what the old operation read.
+    vi.mocked(network.getOperation).mockResolvedValue(create(OperationSchema, { ...receipt,
+      result: { payload: { case: "sessionAttention", value: later } } }));
+    const app = client(network, cold, undefined, undefined, () => "new-view");
+    await app.start();
+    await vi.waitFor(async () => expect(await pending()).toEqual([]));
+    expect(network.getOperation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(credential), "operation-1", expect.any(AbortSignal));
+    expect(network.waitOperation).not.toHaveBeenCalled();
+    expect(app.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+    await expect(view(app)).resolves.toBe(false);
+    await app.refresh();
+    expect(network.getOperation).toHaveBeenCalledOnce();
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(app.state.pending).toEqual([]);
+    owner.sessions[0]!.attention = later;
+    detail.sessions[0]!.attention = later;
+    detail.resumeCursor = create(EventCursorSchema, { opaqueToken: "snapshot-12", sequence: 12n, generation: 1n });
+    await expect(view(app)).resolves.toBe(true);
+    expect(network.submit).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(network.submit).mock.calls[1]?.[2].payload).toMatchObject({
+      case: "acknowledgeSessionAttention", value: { throughCursor: later.attentionCursor }
+    });
+    expect(app.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+  });
+
+  it.each(["not found", "wrong connection", "wrong operation", "changed cursor", "running"])(
+    "retains a %s view until the exact typed terminal receipt arrives, without replay or UI changes", async mismatch => {
+      const { network, cold, receipt, pending } = await lostView();
+      const wrong = clone(OperationSchema, receipt);
+      if (mismatch === "wrong connection") wrong.connectionId = otherCredential.connectionId;
+      if (mismatch === "wrong operation") wrong.operationId = "different";
+      if (mismatch === "running") wrong.state = OperationState.RUNNING;
+      if (mismatch === "changed cursor") {
+        const payload = wrong.mutation!.payload;
+        if (payload.case !== "acknowledgeSessionAttention") throw new Error("Expected a view");
+        payload.value.throughCursor!.opaqueToken = "different-token-for-the-same-sequence";
+      }
+      vi.mocked(network.getOperation).mockResolvedValueOnce(mismatch === "not found" ? undefined : wrong).mockResolvedValue(receipt);
+      const app = client(network, cold, undefined, undefined, () => "not-a-retry");
+      await app.start();
+      await vi.waitFor(() => expect(network.getOperation).toHaveBeenCalledOnce());
+      await expect(view(app)).resolves.toBe(false);
+      expect(await pending()).toMatchObject([{ operationId: "operation-1" }]);
+      await app.refresh();
+      await vi.waitFor(async () => expect(await pending()).toEqual([]));
+      expect(network.getOperation).toHaveBeenCalledTimes(2);
+      expect(network.submit).toHaveBeenCalledOnce();
+      expect(network.waitOperation).not.toHaveBeenCalled();
+      expect(app.state.pending).toEqual([]);
+      expect(app.state.error).toBeUndefined();
+      expect(app.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+    });
+
+  it("ignores a late GetOperation after foreground retirement and never replays an expired view", async () => {
+    const { network, cold, receipt, pending } = await lostView();
+    let finish!: (value: Operation) => void;
+    vi.mocked(network.getOperation).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const app = client(network, cold);
+    await app.start();
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
+    app.setForeground(false);
+    expect(vi.mocked(network.getOperation).mock.calls[0]?.[2]?.aborted).toBe(true);
+    finish(receipt);
+    await expect(pending()).resolves.toHaveLength(1);
+    app.dispose();
+    const reopened = client(network, cold, undefined, () => 2_000 + 86_400_000, () => "visible-again");
+    await reopened.start();
+    await expect(cold.viewedAttention!.pending(credential, 2_000 + 86_400_000, () => true)).resolves.toEqual([]);
+    expect(network.getOperation).toHaveBeenCalledOnce();
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(reopened.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+    await expect(view(reopened)).resolves.toBe(true);
+    expect(vi.mocked(network.submit).mock.calls[1]?.[1]).toBe("visible-again");
+  });
+
+  it("keeps a view with an altered mutation even if its direct result echoes the original cursor", async () => {
+    const { network } = attentionFixture(), storage = await storedReceiptFixture(credential);
+    const app = client(network, storage);
+    await app.start();
+    vi.mocked(network.submit).mockImplementationOnce(async (source, operationId, mutation) => {
+      if (mutation.payload.case !== "acknowledgeSessionAttention") throw new Error("Expected a view");
+      return create(OperationSchema, { operationId, connectionId: source.connectionId, state: OperationState.SUCCEEDED,
+        mutation: create(OperationMutationSchema, { ...mutation, preconditions: [{ expectedGeneration: 7n }] }),
+        result: { payload: { case: "sessionAttention", value: { readThroughCursor: mutation.payload.value.throughCursor } } } });
+    });
+    await expect(view(app)).rejects.toThrow(/could not be confirmed/);
+    await expect(storage.viewedAttention!.pending(credential, 2_000, () => true)).resolves.toHaveLength(1);
+    expect(app.state.owner?.sessions[0]?.attention?.unread).toBe(true);
+  });
+
+  it("does not submit without storage or after losing visibility during the claim, and keeps manual read available", async () => {
+    const { network, owner } = attentionFixture(), storage = await storedReceiptFixture(credential);
+    const app = client(network, storage);
+    await app.start();
+    const store = storage.viewedAttention!, claim = store.claim;
+    vi.spyOn(store, "claim").mockRejectedValueOnce(new Error("storage full"));
+    await expect(view(app)).resolves.toBe(false);
+    const visibility = new AbortController();
+    vi.mocked(store.claim).mockImplementationOnce(async (...args) => {
+      const saved = await claim(...args);
+      visibility.abort();
+      return saved;
+    });
+    await expect(view(app, visibility.signal)).resolves.toBe(false);
+    expect(network.submit).not.toHaveBeenCalled();
+    await expect(store.pending(credential, 2_000, () => true)).resolves.toEqual([]);
+    vi.mocked(store.claim).mockRejectedValue(new Error("storage still full"));
+    await expect(app.acknowledgeSessionAttention(app.sessionAttentionOwnerKey()!, "session",
+      mobileSessionAttention(owner, owner.sessions[0])!, { kind: "manual" })).resolves.toBe(true);
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(store.claim).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the original authenticated cursor, proves the receipt, and leaves a later completion unread", async () => {
+    const { network, owner, detail } = attentionFixture();
+    const app = client(network, await storedReceiptFixture(credential));
     await app.start();
     await app.select("session");
     const ownerKey = app.sessionAttentionOwnerKey()!;

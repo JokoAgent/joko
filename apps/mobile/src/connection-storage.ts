@@ -1,7 +1,7 @@
 import type { PairedCredential } from "./network";
 import { clearMobileProfileDrafts, rememberMobileJoinedDrafts, type MobileProfileDraftStores } from "./mobile-profile-drafts";
 import type { MobileTaskOutboxStore } from "./mobile-task-outbox";
-import { validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
+import { pairedOwnerDigest, validPairedOperation, type MobilePairedOperation } from "./mobile-paired-workers";
 import { parseSavedConnectionEntries, type SavedConnectionEntries } from '@joko/connection-transport/entries';
 import { parseDeviceAuthorizationDraft, parseDeviceTransportRequestDraft, type DeviceTransportRequestDraft, type DeviceAuthorizationDraft } from '@joko/connection-transport/device-authorization';
 import { normalizeEndpointTransport, rememberEndpointTransport, retainIrohRelayRequest, selectEndpointTransport, trustedEndpointTransport, type EndpointTransportKind, type RetainedIrohRelayRequest } from '@joko/connection-transport/trust';
@@ -73,7 +73,28 @@ export interface PendingOperation {
   readonly state: "unknown" | "accepted";
 }
 
+// A passive view can prove a previous request but can never reconstruct one.
+export interface ViewedAttentionTicket {
+  readonly operationId: string;
+  readonly mutationDigest: string;
+  readonly viewDigest: string;
+  readonly createdAt: number;
+}
+
+interface ViewedAttentionRecord {
+  readonly ownerDigest: string;
+  readonly viewDigest: string;
+  readonly createdAt: number;
+  readonly request?: Pick<ViewedAttentionTicket, "operationId" | "mutationDigest">;
+}
+
 export interface MobileStorage {
+  readonly viewedAttention?: {
+    claim(owner: PairedCredential, ticket: ViewedAttentionTicket, current: () => boolean): Promise<boolean>;
+    pending(owner: PairedCredential, now: number, current: () => boolean): Promise<ViewedAttentionTicket[]>;
+    retire(owner: PairedCredential, ticket: ViewedAttentionTicket, now: number, outcome: "settled" | "undispatched",
+      current: () => boolean): Promise<void>;
+  };
   readonly profileDrafts?: MobileProfileDraftStores;
   /** Shared with the credential deletion journal so a restart finishes outbox cleanup. */
   readonly taskOutbox?: MobileTaskOutboxStore;
@@ -127,6 +148,9 @@ const connectionMutationIntentKey = "joko.mobile.connection-mutation-intent.v1";
 const credentialPrefix = "joko.mobile.connection-credential.v1.";
 const transportPrefix = "joko.mobile.connection-transport.v1.";
 const pendingKey = "joko.mobile.pending.v1";
+const viewedAttentionPrefix = "joko.mobile.viewed-attention.v1.";
+const viewedAttentionLifetime = 24 * 60 * 60 * 1_000;
+const maximumViewedAttention = 128;
 const selectionsKey = "joko.mobile.selections.v1";
 const maximumProfiles = 256;
 
@@ -221,6 +245,36 @@ export function createMobileStorage(
     }
   };
 
+  // Share the connection deletion lock, not the user-facing pending-operation
+  // list. Never hold the lock over a network request or recreate a revoked slot.
+  const withViewedAttention = <T>(owner: PairedCredential, now: number, current: () => boolean,
+    change: (rows: ViewedAttentionRecord[], ownerDigest: string) => T): Promise<T> => serialized(async () => {
+    if (!current()) throw new Error("The task view owner changed.");
+    assertLocalId(owner.profileId, "connection profile");
+    const key = viewedAttentionPrefix + owner.profileId;
+    const raw = await plain.getItem(key);
+    const rows: unknown = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(rows) || rows.length > maximumViewedAttention || !rows.every(validViewedAttentionRecord)
+      || !Number.isSafeInteger(now) || now < 0) throw new Error("The saved task view receipts are invalid.");
+    const recent = rows.filter(row => Math.abs(now - row.createdAt) < viewedAttentionLifetime);
+    if (new Set(recent.map(row => row.ownerDigest + row.viewDigest)).size !== recent.length
+      || new Set(recent.flatMap(row => row.request ? [row.request.operationId] : [])).size !== recent.filter(row => row.request).length) {
+      throw new Error("The saved task view receipts conflict.");
+    }
+    const result = change(recent, pairedOwnerDigest(owner));
+    if (!recent.every(validViewedAttentionRecord)) throw new Error("Invalid task view receipt.");
+    const next = recent.length ? JSON.stringify(recent) : null;
+    if (raw === null && next === null) return result;
+    const saved = await readCredential(owner.profileId);
+    if (!current() || !saved || !credentialMatchesProfile(saved, owner) || saved.entryId !== owner.entryId
+      || saved.authKey !== owner.authKey) throw new Error("The task view owner changed.");
+    if (next !== raw) {
+      if (next === null) await plain.removeItem(key);
+      else await plain.setItem(key, next);
+    }
+    return result;
+  });
+
   const readPending = async (allowDamaged = false): Promise<PendingOperation[]> => {
     const raw = await plain.getItem(pendingKey);
     if (raw === null) return [];
@@ -262,6 +316,7 @@ export function createMobileStorage(
         try { await secure.removeItem(`${transportPrefix}${intent.profileId}`); await secure.removeItem(`joko.mobile.entries.v1.${intent.profileId}`); }
         catch { throw new MobileCredentialStorageError('unavailable', 'The private transport locator could not be removed from protected storage.'); }
         const profiles = await readProfiles();
+        await plain.removeItem(viewedAttentionPrefix + intent.profileId);
         const owner = profiles.find(profile => profile.profileId === intent.profileId);
         if (owner) {
           const joined = (await readPending(true)).flatMap(operation =>
@@ -304,6 +359,30 @@ export function createMobileStorage(
   return {
     ...(profileDrafts ? { profileDrafts } : {}),
     ...(taskOutbox ? { taskOutbox } : {}),
+    viewedAttention: {
+      claim: (owner, ticket, current) => withViewedAttention(owner, ticket.createdAt, current, (rows, ownerDigest) => {
+        const { operationId, mutationDigest, viewDigest, createdAt } = ticket;
+        if (rows.some(row => row.ownerDigest === ownerDigest && row.viewDigest === viewDigest || row.request?.operationId === operationId)) return false;
+        if (rows.length === maximumViewedAttention) {
+          const settled = rows.findIndex(row => !row.request);
+          if (settled < 0) return false;
+          rows.splice(settled, 1);
+        }
+        rows.push({ ownerDigest, viewDigest, createdAt, request: { operationId, mutationDigest } });
+        return true;
+      }),
+      pending: (owner, now, current) => withViewedAttention(owner, now, current, (rows, ownerDigest) =>
+        rows.flatMap(row => row.ownerDigest === ownerDigest && row.request && row.createdAt <= now
+          ? [{ ...row.request, viewDigest: row.viewDigest, createdAt: row.createdAt }] : [])),
+      retire: (owner, ticket, now, outcome, current) => withViewedAttention(owner, now, current, (rows, ownerDigest) => {
+        const index = rows.findIndex(row => row.ownerDigest === ownerDigest && row.viewDigest === ticket.viewDigest
+          && row.createdAt === ticket.createdAt && row.request?.operationId === ticket.operationId
+          && row.request?.mutationDigest === ticket.mutationDigest);
+        if (index < 0) return;
+        if (outcome === "undispatched") rows.splice(index, 1);
+        else rows[index] = { ownerDigest, viewDigest: ticket.viewDigest, createdAt: ticket.createdAt };
+      })
+    },
     rememberJoinedDrafts: (owner, joinIds, assertCurrent) => serialized(async () => {
       assertCurrent();
       const credential = await readCredential(owner.profileId);
@@ -558,6 +637,18 @@ function text(value: unknown, maximum: number, label: string): string {
 
 function assertLocalId(value: string, label: string): void {
   if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(value)) throw new Error(`The saved Joko ${label} is invalid.`);
+}
+
+function validViewedAttentionRecord(value: unknown): value is ViewedAttentionRecord {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Partial<ViewedAttentionRecord>, request = row.request;
+  return typeof row.ownerDigest === "string" && /^sha256:[a-f0-9]{64}$/u.test(row.ownerDigest)
+    && typeof row.viewDigest === "string" && /^[a-f0-9]{64}$/u.test(row.viewDigest)
+    && typeof row.createdAt === "number" && Number.isSafeInteger(row.createdAt) && row.createdAt >= 0
+    && (request === undefined ? Object.keys(row).length === 3 : Object.keys(row).length === 4
+      && request !== null && typeof request === "object" && Object.keys(request).length === 2
+      && typeof request.operationId === "string" && /^[a-zA-Z0-9_-]{1,128}$/u.test(request.operationId)
+      && typeof request.mutationDigest === "string" && /^[a-f0-9]{64}$/u.test(request.mutationDigest));
 }
 
 function isPending(value: unknown): value is PendingOperation {

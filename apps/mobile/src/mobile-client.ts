@@ -119,7 +119,7 @@ import { MobileFilesThumbnailReader, mobileFilesThumbnailKind, mobileFilesThumbn
 import type { MobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
 import {
   MobileCredentialStorageError, profileFromCredential,
-  type MobileConnectionProfile, type MobileStorage, type PendingOperation
+  type MobileConnectionProfile, type MobileStorage, type PendingOperation, type ViewedAttentionTicket
 } from "./connection-storage";
 import type { MobileDiscovery } from "./connection-discovery";
 import {
@@ -851,6 +851,8 @@ export type MobileAppCommandOutcome =
 const isTerminal = (state: OperationState): boolean => [
   OperationState.SUCCEEDED, OperationState.FAILED, OperationState.CANCELLED, OperationState.CONFLICT
 ].includes(state);
+
+const viewedMutationDigest = (mutation: OperationMutation) => bytesToHex(sha256(toBinary(OperationMutationSchema, mutation)));
 
 type MobileExtensionReceiptKind = Extract<PendingOperation["kind"],
   | "extension-enabled"
@@ -5858,6 +5860,7 @@ export class MobileClient {
       error: preferenceError
     });
     this.#beginStream(epoch, credential, owner.snapshot);
+    void this.#recoverViewedAttention(credential, epoch);
     if (this.#state.partnerPrivate.open) void this.#resumePartnerPrivate();
     await this.#persistOfflineProjection(epoch, credential, node, owner.snapshot, detail);
     await this.reconcile(epoch);
@@ -6586,6 +6589,7 @@ export class MobileClient {
         offlineSnapshotAt: undefined,
         saved: this.#savedViews(credential.profileId, "available") });
       this.#beginStream(epoch, credential, owner.snapshot);
+      void this.#recoverViewedAttention(credential, epoch);
       if (this.#state.partnerPrivate.open) void this.#resumePartnerPrivate();
       await this.#persistOfflineProjection(epoch, credential, node, owner.snapshot, detail);
       await this.reconcile(epoch);
@@ -16451,6 +16455,44 @@ export class MobileClient {
       this.#epoch, owner.generation.toString()]);
   }
 
+  #viewedOwnerCurrent(credential: PairedCredential, pairing: number): boolean {
+    const owner = this.#state.owner, pin = credential.endpointPublicKey;
+    if (!owner || this.#credential !== credential || this.#connectionAttemptEpoch !== pairing || this.#joinedTask
+      || this.#state.taskSource?.kind === "joined" || pin && (trustedEndpointPublicKey(credential.origin) !== pin
+        || trustedEndpointTransportKind(credential.origin, pin) !== (credential.transportKind ?? "https"))) return false;
+    const devices = owner.devices.filter(item => item.deviceId === credential.deviceId);
+    const connections = owner.connections.filter(item => item.connectionId === credential.connectionId);
+    return devices.length === 1 && devices[0]!.kind === DeviceKind.MOBILE && !devices[0]!.revoked
+      && connections.length === 1 && connections[0]!.connectionProfileId === credential.profileId
+      && connections[0]!.deviceId === credential.deviceId && connections[0]!.state === ConnectionState.CONNECTED;
+  }
+
+  // Only an authenticated Home projection starts recovery. GetOperation's
+  // result is a current projection, not the original read-through cursor.
+  async #recoverViewedAttention(credential: PairedCredential, epoch: number): Promise<void> {
+    const store = this.storage.viewedAttention, key = this.sessionAttentionOwnerKey(), signal = this.#abort?.signal;
+    if (!store || !key || !signal) return;
+    const pairing = this.#connectionAttemptEpoch;
+    const current = () => this.#current(epoch) && !signal.aborted && this.sessionAttentionOwnerKey() === key
+      && this.#viewedOwnerCurrent(credential, pairing);
+    try {
+      const tickets = await store.pending(credential, this.now(), current);
+      if (!tickets.length || !current()) return;
+      const request = AbortSignal.any([signal, AbortSignal.timeout(8_000)]);
+      for (const ticket of tickets) {
+        if (!current() || request.aborted) return;
+        const receipt = await this.ownerNetwork.getOperation(credential, ticket.operationId, request);
+        if (!current() || request.aborted) return;
+        const mutation = receipt?.mutation;
+        if (!receipt || receipt.operationId !== ticket.operationId || receipt.connectionId !== credential.connectionId
+          || !isTerminal(receipt.state) || mutation?.payload.case !== "acknowledgeSessionAttention"
+          || mutation.payload.value.intent !== SessionAttentionAcknowledgementIntent.VIEWED
+          || viewedMutationDigest(mutation) !== ticket.mutationDigest) continue;
+        await store.retire(credential, ticket, this.now(), "settled", current);
+      }
+    } catch { /* Leave uncertain receipts for a later authenticated connection. */ }
+  }
+
   async acknowledgeSessionAttention(ownerKey: string, sessionId: string, expected: MobileSessionAttention,
     source: { readonly kind: "manual" } | { readonly kind: "viewed"; readonly taskKey: string; readonly signal: AbortSignal }): Promise<boolean> {
     const credential = this.#credential, connectionSignal = this.#abort?.signal;
@@ -16473,6 +16515,27 @@ export class MobileClient {
     const mutation = create(OperationMutationSchema, { payload: { case: "acknowledgeSessionAttention", value: requested } });
     this.#sessionAttentionFlights.add(flight);
     try {
+      const store = this.storage.viewedAttention, pairing = this.#connectionAttemptEpoch;
+      let ticket: ViewedAttentionTicket | undefined;
+      if (source.kind === "viewed") {
+        if (!store) return false;
+        const viewKey = mobileAttentionKey(attention);
+        const visible = () => {
+          if (!current() || !this.#viewedOwnerCurrent(credential, pairing)) return false;
+          const latest = mobileViewedSessionAttention(this.#state.owner, this.#state.detail, sessionId);
+          return !!latest && mobileAttentionKey(latest) === viewKey;
+        };
+        ticket = { operationId, createdAt: this.now(),
+          viewDigest: bytesToHex(sha256(new TextEncoder().encode(JSON.stringify([sessionId, viewKey])))),
+          mutationDigest: viewedMutationDigest(mutation) };
+        if (!await store.claim(credential, ticket, visible).catch(() => false)) return false;
+        if (!visible() || viewedMutationDigest(mutation) !== ticket.mutationDigest) {
+          // Only this frame can prove submit was never entered. After dispatch,
+          // even cancellation or NotFound must leave the exact request intact.
+          await store.retire(credential, ticket, this.now(), "undispatched", () => true).catch(() => undefined);
+          return false;
+        }
+      }
       const result = await this.network.submit(credential, operationId, mutation, signal);
       if (!current()) return false;
       const submitted = result.mutation?.payload;
@@ -16482,8 +16545,15 @@ export class MobileClient {
         || submitted?.case !== "acknowledgeSessionAttention" || submitted.value.sessionId !== sessionId
         || submitted.value.intent !== intent || !submitted.value.throughCursor
         || !equals(EventCursorSchema, submitted.value.throughCursor, attention.cursor)
+        || ticket && (!result.mutation || viewedMutationDigest(result.mutation) !== ticket.mutationDigest)
         || read?.generation !== attention.cursor.generation || read.sequence < attention.cursor.sequence) {
         throw new Error(result.error?.message || "The task read receipt could not be confirmed.");
+      }
+      if (ticket && store) {
+        const owned = () => current() && this.#viewedOwnerCurrent(credential, pairing);
+        try { await store.retire(credential, ticket, this.now(), "settled", owned); }
+        catch { return false; }
+        return owned();
       }
       return true;
     } finally {
