@@ -77,8 +77,13 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
     style={[styles.button, { borderColor: colors.border, opacity: disabled ? 0.45 : 1 }]}>
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
-  const rows = [{ operationId: submission.createOperationId, input: submission.input,
-    state: submission.phase === "sending" && submission.firstInputAccepted ? "accepted" : "queued" }, ...conversation.followUps];
+  // Creating the task and dispatching its first message have separate receipts.
+  const firstState = submission.phase === "creating" || !submission.sendOperationId ? "queued"
+    : submission.firstInputAccepted ? "accepted" : "dispatching";
+  const rows = [{ operationId: submission.createOperationId, input: submission.input, state: firstState }, ...conversation.followUps];
+  const checkLabel = !conversation.sealed && rows.some(row => row.state === "queued")
+    ? `${mobileMessage(locale, "receipt.check")} · ${mobileMessage(locale, "common.continue")}`
+    : mobileMessage(locale, "newTask.checkRetained");
   return <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled" testID="newTask.localConversation">
     {action(mobileMessage(locale, "common.tasks"), onBack)}
     <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{draft.name.trim() || mobileMessage(locale, "newTask.localConversation")}</Text>
@@ -88,7 +93,10 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
       <MobileUserMessageContent ownerKey={row.operationId} text={row.input.text} automation={false} selectable locale={locale} colors={colors} />
       {row.input.atoms.map(atom => <Text key={atom.atomId} selectable style={{ color: colors.muted }}>{atom.kind === "route-reference" ? atom.displayText : atom.text}</Text>)}
       {row.input.attachments.map(item => <Text key={item.attachmentId} style={{ color: colors.muted }}>{item.fileName}</Text>)}
-      {row.state !== "accepted" && <Text style={[styles.status, { color: colors.muted }]}>{mobileMessage(locale, "newTask.followUpSaved")}</Text>}
+      {!conversation.sealed && row.state !== "accepted" && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted }]}>
+        {mobileMessage(locale, row.state === "dispatching" ? "task.outboxUnknownHint"
+          : row.operationId === submission.createOperationId ? "newTask.inputHint" : "newTask.followUpSaved")}
+      </Text>}
     </View>)}
     <Text style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.followUp")}</Text>
     <MobileComposerRichInput draft={conversation.input} ownerKey={`${identity.profileId}:${submission.createOperationId}`}
@@ -133,7 +141,7 @@ export function MobilePendingNewTaskConversation({ client, store, identity, draf
       })().catch(fail); }, !editable || !conversation.input.text.trim() && !conversation.input.attachments.length)}
     </View>
     {(localError || error) && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{localError || error}</Text>}
-    {action(mobileMessage(locale, "newTask.checkRetained"), () => { void client.reconcile().catch(fail); }, client.state.busy || client.state.status !== "connected")}
+    {action(checkLabel, () => { void client.reconcile().catch(fail); }, client.state.busy || client.state.status !== "connected")}
   </ScrollView>;
 }
 

@@ -30,7 +30,7 @@ let host: HTMLDivElement, root: Root;
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); host = document.body.appendChild(document.createElement("div")); root = createRoot(host); });
 afterEach(() => { act(() => root.unmount()); host.remove(); Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT"); });
 
-it("shows the frozen first message and persists additional input while the create request is still unresolved", async () => {
+async function renderConversation(locale: "en" | "zh-CN", busy: boolean) {
   const values = new Map<string, string>();
   const store = new MobileNewTaskDraftStore({ getItem: async key => values.get(key) ?? null,
     setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
@@ -38,13 +38,52 @@ it("shows the frozen first message and persists additional input while the creat
   await store.beginSubmission(identity, { targetId: "project", name: "Working task", input: plainTextMobileComposerDraft("First message") }, {
     connectionId: "connection", serverId: "server", backendId: "backend", targetRevision: "1", createOperationId: "create-one", model: null });
   await store.openConversation(identity, "create-one");
-  const client = { state: { activeProfileId: "profile", busy: true, status: "connected" }, newTaskAttachmentControls: () => undefined, reconcile: vi.fn() } as unknown as MobileClient;
+  const reconcile = vi.fn(async () => {});
+  const client = { state: { activeProfileId: "profile", busy, status: "connected" }, newTaskAttachmentControls: () => undefined, reconcile } as unknown as MobileClient;
   function Harness() {
     useSyncExternalStore(listener => store.subscribe(listener), () => store.revision(identity));
     return <MobilePendingNewTaskConversation client={client} store={store} identity={identity} draft={store.readSync(identity)!}
-      locale="en" colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ccc", accent: "#f80", negative: "#c00", brandBackground: "#ffe" }} onBack={() => undefined} />;
+      locale={locale} colors={{ background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ccc", accent: "#f80", negative: "#c00", brandBackground: "#ffe" }} onBack={() => undefined} />;
   }
   await act(async () => root.render(<Harness />));
+  const button = (label: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === label);
+  return { store, identity, values, reconcile, button };
+}
+
+it.each([
+  { locale: "en", resume: "Check status · Continue", check: "Check retained status",
+    first: "This structured message is sent after the task is created",
+    unknown: "Check the original operation. This input will not be sent again automatically." },
+  { locale: "zh-CN", resume: "检查状态 · 继续", check: "检查保留状态",
+    first: "此结构化消息会在任务创建后发送", unknown: "请核对原操作，此输入不会自动重新发送。" }
+] as const)("distinguishes the original first send from checking its receipt and retires both hints after acceptance ($locale)", async copy => {
+  const { store, identity, reconcile, button } = await renderConversation(copy.locale, false);
+  const firstRow = () => host.querySelector('[data-testid="newTask.localMessage.create-one"]')!.textContent;
+  expect(firstRow()).toContain(copy.first);
+  expect(firstRow()).not.toContain(copy.unknown);
+  expect(button(copy.resume)?.disabled).toBe(false);
+  expect(reconcile).not.toHaveBeenCalled();
+  act(() => button(copy.resume)!.click());
+  expect(reconcile).toHaveBeenCalledOnce();
+  await act(async () => { await store.advanceToSending(identity, "create-one", "task", 1n); });
+  expect(firstRow()).toContain(copy.first);
+  await act(async () => { await store.setSendOperation(identity, "create-one", "send-one"); });
+  expect(firstRow()).not.toContain(copy.first);
+  expect(firstRow()).toContain(copy.unknown);
+  expect(button(copy.resume)).toBeUndefined();
+  act(() => button(copy.check)!.click());
+  expect(reconcile).toHaveBeenCalledTimes(2);
+  await act(async () => { await store.markFirstInputAccepted(identity, "create-one"); });
+  expect(firstRow()).toContain("First message");
+  expect(firstRow()).not.toContain(copy.first);
+  expect(firstRow()).not.toContain(copy.unknown);
+  expect(button(copy.resume)).toBeUndefined();
+  expect(reconcile).toHaveBeenCalledTimes(2);
+});
+
+it("shows the frozen first message and persists additional input while the create request is still unresolved", async () => {
+  const { store, identity, values, button } = await renderConversation("en", true);
+  expect(button("Check status · Continue")?.disabled).toBe(true);
   expect(host.textContent).toContain("First message"); expect(rich.editable).toBe(true);
   act(() => rich.onEdit({ draft: plainTextMobileComposerDraft("Follow-up before creation"), selection: { start: 25, end: 25 } }, rich.draft));
   const send = Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Send")!;
