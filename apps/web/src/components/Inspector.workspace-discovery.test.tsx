@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import { translate } from "../i18n.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type WorkspaceEntryView, type WorkspaceSearchMatchView,
@@ -77,6 +78,33 @@ describe("Inspector workspace discovery", () => {
     await settle();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).toContain("recovered.ts");
+  });
+
+  it("retires the Inspector XLSX cache on a new connection while file metadata is pending", async () => {
+    const path = "pending.xlsx", entry = file(path);
+    const metadata = { path, name: path, kind: "binary" as const, revision: "same", byteSize: 1024, truncated: false };
+    const pending = deferred<typeof metadata>();
+    const reader = (value: string) => vi.fn<AppController["readWorkspaceSpreadsheetPreview"]>(async () => ({
+      path, name: path, sheetNames: ["Report"], sheetIndex: 0, sheetName: "Report",
+      rows: [["Source"], [value]], totalRows: 2, totalColumns: 1, truncatedRows: false, truncatedColumns: false
+    }));
+    const first = reader("Original data"), next = reader("Current data");
+    const panel = (connectionGeneration: number, readWorkspaceSpreadsheetPreview: typeof first) => <FilesPanel
+      controller={{ state: { connectionGeneration }, listWorkspaceEntries: async () => [entry],
+        readWorkspaceFile: () => pending.promise, readWorkspaceSpreadsheetPreview } as unknown as AppController}
+      workspace={workspace([entry])} sessionId="session-one" canWrite={false} t={t} onSelectionQuote={() => undefined} />;
+    const { container, root } = await mount(panel(1, first));
+    await act(async () => container.querySelector<HTMLButtonElement>(".file-tree__row")!.click());
+    expect(container.querySelector("tbody")?.textContent).toContain("Original data");
+    await act(async () => root.render(panel(1, first)));
+    expect(first).toHaveBeenCalledTimes(1);
+    await act(async () => root.render(panel(2, next)));
+    expect(first.mock.calls[0]![3]?.aborted).toBe(true);
+    expect(next).toHaveBeenCalledExactlyOnceWith("workspace-one", path, { sheetIndex: 0 }, expect.any(AbortSignal));
+    expect(container.querySelector("tbody")?.textContent).toContain("Current data");
+    await act(async () => pending.resolve(metadata));
+    expect(container.textContent).not.toContain("Original data");
+    expect(container.querySelector("tbody")?.textContent).toContain("Current data");
   });
 
   it.each(["text", "binary"] as const)("keeps the Inspector draft after a Connect save conflict with a %s replacement", async kind => {

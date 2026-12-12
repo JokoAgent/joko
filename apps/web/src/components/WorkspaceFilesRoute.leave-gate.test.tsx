@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
+import { deferred } from "../deferred.test-support.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type SessionView, type TargetView, type WorkspaceView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
@@ -76,6 +77,50 @@ describe("WorkspaceFilesRoute leave gate", () => {
       host.remove();
       if (previous === null) localStorage.removeItem(preference);
       else localStorage.setItem(preference, previous);
+    }
+  });
+
+  it("drops the Files XLSX table and metadata on same-id remote rebind even when file revisions match", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const path = "balances.xlsx";
+    const metadata = { path, name: path, kind: "binary" as const, revision: "same", byteSize: 1024, truncated: false };
+    const pending = deferred<typeof metadata>();
+    const ssh: WorkspaceView = { ...workspace(), id: "workbook", remoteWorkspace: {
+      kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project"
+    } };
+    const peer: WorkspaceView = { ...ssh, remoteWorkspace: {
+      kind: "device_peer", controllerDeviceId: "owner", targetDeviceId: "peer", workspaceRoot: "/project"
+    } };
+    const reader = (value: string) => vi.fn<AppController["readWorkspaceSpreadsheetPreview"]>(async () => ({
+      path, name: path, sheetNames: ["Report"], sheetIndex: 0, sheetName: "Report",
+      rows: [["Source"], [value]], totalRows: 2, totalColumns: 1, truncatedRows: false, truncatedColumns: false
+    }));
+    const fromSsh = reader("SSH data"), fromPeer = reader("Peer data");
+    const base = { ...controller(), listWorkspaceEntries: async () => [] };
+    const before = { ...base, readWorkspaceFile: async () => metadata, readWorkspaceSpreadsheetPreview: fromSsh };
+    const after = { ...base, readWorkspaceFile: () => pending.promise, readWorkspaceSpreadsheetPreview: fromPeer };
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    try {
+      await act(async () => root.render(routeView(before, backend(), ssh, path)));
+      expect(host.querySelector("tbody")?.textContent).toContain("SSH data");
+      const readyReads = fromSsh.mock.calls.length;
+      const originalSignal = fromSsh.mock.calls.at(-1)?.[3];
+      expect(originalSignal?.aborted).toBe(false);
+      await act(async () => root.render(routeView(before, backend(), { ...ssh, revision: "tree-only" }, path)));
+      expect(fromSsh).toHaveBeenCalledTimes(readyReads);
+
+      await act(async () => root.render(routeView(after, backend(), peer, path)));
+      expect(originalSignal?.aborted).toBe(true);
+      expect(host.querySelector("table")).toBeNull();
+      expect(host.querySelector(".workspace-file-body__download")).toBeNull();
+      expect(fromPeer).not.toHaveBeenCalled();
+      await act(async () => pending.resolve(metadata));
+      expect(fromPeer).toHaveBeenLastCalledWith(peer.id, path, { sheetIndex: 0 }, expect.any(AbortSignal));
+      expect(host.querySelector("tbody")?.textContent).toContain("Peer data");
+      expect(host.textContent).not.toContain("SSH data");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
     }
   });
 

@@ -10,6 +10,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode
 } from "react";
+import { isXlsxSpreadsheetPath } from "@joko/contracts";
 import { FolderOpen, MessageSquare } from "lucide-react";
 
 import type { AppController, AppRoute } from "../controller.js";
@@ -236,6 +237,9 @@ export function WorkspaceFilesRoute({
   const profile = controller.state.activeProfile;
   const previewOwnerKey = JSON.stringify([profile?.serverId, profile?.id,
     controller.state.connectionGeneration, workspace.id, workspace.targetId, workspace.serverPath, workspace.remoteWorkspace]);
+  // Retire both the workbook metadata and its sheet cache on rebind, without
+  // remounting an editable document that is retaining a reconnect draft.
+  const bodyOwnerKey = selectedPath !== undefined && isXlsxSpreadsheetPath(selectedPath) ? previewOwnerKey : workspace.id;
   const fileIndexCacheKey = profile === undefined ? undefined : JSON.stringify([profile.serverId, profile.deviceId, profile.id,
     workspace.id, workspace.targetId, workspace.serverPath, workspace.remoteWorkspace, workspace.trusted]);
   const selectedPreviewState = previewState.ownerKey === previewOwnerKey && previewState.workspaceId === workspace.id && previewState.path === selectedPath
@@ -952,7 +956,7 @@ export function WorkspaceFilesRoute({
             {selectedPathResult.error === true
               ? <div className="workspace-file-body workspace-file-body__state is-error" role="alert">{t("workspace.invalidPath")}</div>
               : <WorkspaceFileBody
-                  key={`${workspace.id}\u0000${selectedPath ?? ""}`}
+                  key={`${bodyOwnerKey}\u0000${selectedPath ?? ""}`}
                   controller={controller}
                   sessionId={session.id}
                   workspaceId={workspace.id}

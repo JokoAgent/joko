@@ -1812,7 +1812,7 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
           {inspectorIsXlsx && controller.readWorkspaceSpreadsheetPreview !== undefined && (
             <div style={{ height: 360, minHeight: 240, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
               <XlsxPreview
-                fileKey={JSON.stringify([workspace.id, selectedPath, selectedPreview?.revision ?? "", selectedPreview?.byteSize ?? 0])}
+                fileKey={JSON.stringify([filePreviewOwner, selectedPath, selectedPreview?.revision ?? "", selectedPreview?.byteSize ?? 0])}
                 byteSize={selectedPreview?.byteSize}
                 visible={visible}
                 readSheet={(sheetIndex, signal) => controller.readWorkspaceSpreadsheetPreview(workspace.id, selectedPath!, { sheetIndex }, signal)}
