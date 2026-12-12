@@ -95,6 +95,7 @@ import {
   StaleGenerationError
 } from "@joko/store";
 import { TaskShareStore } from "@joko/store";
+import { taskShareEventAuthor } from "./task-sharing-author.js";
 import { isSharedTaskInputAllowed } from "./task-sharing-visibility.js";
 import type {
   ConnectionRecord,
@@ -22767,6 +22768,8 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
   const index = events.findIndex(event => event.id === origin.eventId);
   const anchor = events[index];
   if (!anchor || anchor.payload.type !== "message_complete" || anchor.payload.role !== "user"
+    // Guest authorship belongs to the admitted input, even after sharing ends.
+    || taskShareEventAuthor(store, anchor) !== undefined
     || anchor.payload.inputDelivery !== undefined && anchor.payload.inputDelivery !== "prompt"
     || anchor.payload.taskMessageOrigin || anchor.payload.automationOrigin || anchor.payload.collaborationReportOrigin || anchor.payload.partnerPackageOpening) {
     throw new StoreError("Dialogue rewind requires a visible user turn boundary.");

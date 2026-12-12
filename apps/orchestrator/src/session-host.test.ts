@@ -1301,6 +1301,76 @@ describe("SessionHost", () => {
     } finally { reopened.close(); }
   });
 
+  it("rejects a former guest's dialogue rewind anchor after restart but accepts the owner's identical input", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability => capability.key !== "session.rewind") };
+    const f = await createFixture(new FakeBackendAdapter(profile));
+    const { connection, directory } = f;
+    const { sessionId } = (await f.host.createSession({ operationId: "share-rewind-create", connection, targetId: "target-one",
+      title: "Same text, different authors", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    vi.spyOn(f.adapter, "send").mockImplementation(async (input, context) => {
+      await context.emit({ type: "message_complete", role: "user", blocks: [{ kind: "text", text: input.text }] });
+      await context.emit({ type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Done" }] });
+      await context.emit({ type: "done", outcome: "completed" });
+    });
+    const shares = new TaskShareStore(f.store);
+    const share = shares.create({ sessionId, shareId: "rewind-share", invitationSha256Hex: "1".repeat(64) });
+    const { member } = shares.join({ shareId: share.shareId, shareGeneration: share.shareGeneration,
+      invitationSha256Hex: share.invitationSha256Hex, memberId: "reader", intentId: "rewind-join", displayName: "Reader",
+      homeServerId: "reader-home", homeDeviceId: "reader-device", credentialSha256Hex: "2".repeat(64) });
+    const author = shares.author({ shareId: share.shareId, shareGeneration: share.shareGeneration, memberId: member.memberId,
+      memberGeneration: member.memberGeneration, credentialSha256Hex: member.credentialSha256Hex });
+    const prompt = { text: "The same request", disposition: "prompt" as const, images: [], mentions: [], files: [] };
+    const guestId = randomUUID();
+    const guest = f.store.runOperation({ id: guestId, kind: "sendInput", body: prompt }, transaction => {
+      shares.recordAuthor(guestId, author);
+      return f.host.commitQueuedInput(transaction, { sessionId, operationId: guestId, prompt });
+    }).value;
+    const settledOrigin = async (runId: string) => {
+      await eventually(() => f.store.getRun(runId).descriptor.state === "completed");
+      await f.host.currentQueueDrain(sessionId);
+      const origin = f.store.findVisibleSessionMessageOrigin({ sessionId, role: "user" })!;
+      expect(f.store.findEvent(origin.eventId)).toMatchObject({ runId, payload: { blocks: [{ kind: "text", text: prompt.text }] } });
+      return origin;
+    };
+    f.host.requestQueueDrain(sessionId);
+    const guestAnchor = await settledOrigin(guest.runId);
+    shares.end(share.shareId);
+    const ownerAnchor = await settledOrigin(f.host.enqueueInput({ operationId: randomUUID(), sessionId, connection, prompt }).value.runId);
+    await f.host.dispose();
+    f.store.close();
+
+    const store = new OperationalStore(join(directory, "store.db"));
+    cleanups.push(() => store.close());
+    const artifacts = new ArtifactStore({ rootDirectory: join(directory, "artifacts"), repository: new OperationalArtifactRepository(store), ingestRoots: [directory] });
+    await artifacts.initialize();
+    const adapter = new FakeBackendAdapter(profile), host = new SessionHost(store, artifacts, [adapter]);
+    cleanups.push(() => host.dispose());
+    await host.initialize();
+    const before = store.getSession(sessionId).descriptor.binding;
+    expect(host.historyRewindAllowed(store.getSession(sessionId))).toBe(true);
+    expect(taskShareEventAuthor(store, store.findEvent(guestAnchor.eventId)!)).toEqual(author);
+    expect(taskShareEventAuthor(store, store.findEvent(ownerAnchor.eventId)!)).toBeUndefined();
+    const rebuild = vi.spyOn(adapter, "rebuildContext").mockResolvedValue({ opaqueRef: "fake://fresh-owner", generation: before.generation + 1 });
+    const send = vi.spyOn(adapter, "send"), navigate = vi.spyOn(adapter, "navigateTree");
+    const rewind = (operationId: string, anchor: typeof guestAnchor) => {
+      const source = { sessionId, generation: before.generation, ...anchor };
+      return host.rewindMessageHistory({ operationId, connection, source, body: source, precondition: () => undefined });
+    };
+    await expect(rewind("rewind-guest", guestAnchor)).rejects.toThrow("visible user turn boundary");
+    await expect(rewind("rewind-guest", guestAnchor)).rejects.toBeInstanceOf(OperationPreviouslyFailedError);
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(store.getSession(sessionId).descriptor.binding).toEqual(before);
+    expect(store.findEvent(guestAnchor.eventId)).toBeDefined();
+    expect(store.findEvent(ownerAnchor.eventId)).toBeDefined();
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    await expect(rewind("rewind-owner", ownerAnchor)).resolves.toMatchObject({ value: { accepted: true } });
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(store.findEvent(guestAnchor.eventId)).toBeDefined();
+    expect(store.findEvent(ownerAnchor.eventId)).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it.each(["before preparation", "during rebuild"] as const)("fences dialogue rewind when the exact checkout lease is lost %s", async phase => {
     let f!: Awaited<ReturnType<typeof createFixture>>, owner: string | undefined;
     const worktrees = {
