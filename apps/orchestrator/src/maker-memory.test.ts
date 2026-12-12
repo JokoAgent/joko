@@ -425,6 +425,72 @@ describe("MakerMemoryController", () => {
     expect(prompt).not.toContain("FOREIGN-INDEX"); expect(prompt).not.toContain("PRIVATE-DIGEST");
   });
 
+  it("ranks personal and project memory on one scale before applying the tool limit", async () => {
+    const { memory } = createFixture();
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const context: BridgeToolCallContext = {
+      sessionId: "session-a", targetId: "target-a", generation: 1, localProductScope: true, personalMemory: true
+    };
+    const search = async (input: Record<string, unknown>, owner = true) => (await bridge.callTool("memory_search", input,
+      undefined, owner ? context : { sessionId: "session-a", targetId: "target-a", generation: 1 })).structuredContent;
+    const fields = { kind: "reference" as const, name: "release", title: "Release checklist", description: "Shipping", body: "Checklist" };
+    const project = memory.write("target-a", fields);
+    memory.write("target-b", fields);
+    const personal = memory.personal.write({ ...fields, kind: "user", title: "Preference", body: "Release checklist" });
+    const partial = memory.personal.write({ ...fields, name: "partial", title: "Scheduling", body: "Release timing" });
+    const query = "release checklist";
+    expect(await search({ query, limit: 1 })).toMatchObject({ count: 1, hits: [{ id: project.id, scope: "project" }] });
+    expect(await search({ query })).toMatchObject({ count: 3, hits: [
+      { id: project.id, scope: "project" }, { id: personal.id, scope: "user", score: expect.any(Number) },
+      { id: partial.id, scope: "user", snippet: "Release timing" }
+    ] });
+    expect(await search({ query: "timing release", limit: 1 })).toMatchObject({ hits: [{ id: partial.id }] });
+    expect(await search({ query, scope: "user", type: "reference" })).toMatchObject({ hits: [{ id: partial.id }] });
+    expect(await search({ query, scope: "project" })).toMatchObject({ hits: [{ id: project.id }] });
+    expect(await search({ query }, false)).toMatchObject({ hits: [{ id: project.id }] });
+    await expect(search({ query, scope: "user" }, false)).rejects.toThrow("unavailable");
+    for (const scope of ["user", "project"]) {
+      for (const invalid of ["   ", "a\0b"]) await expect(search({ query: invalid, scope })).rejects.toThrow("query");
+    }
+  });
+
+  it("validates memory_search page sizes and filters digests before taking a full page", async () => {
+    const { memory } = createFixture();
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const context = { sessionId: "session-a", targetId: "target-a", generation: 1 };
+    const search = async (input: Record<string, unknown>) => (await bridge.callTool("memory_search",
+      { query: "compassneedle", ...input }, undefined, context)).structuredContent;
+    expect(bridge.tools.find(tool => tool.name === "memory_search")?.inputSchema).toMatchObject({
+      properties: { limit: { type: "integer", minimum: 1, maximum: 50, default: 10 } }
+    });
+    for (const limit of [0, -1, 1.5, 51, "10", null]) await expect(search({ limit })).rejects.toThrow("limit");
+    for (let i = 0; i < 51; i++) memory.write("target-a", {
+      kind: "project", name: `item-${i}`, title: "Compassneedle", description: "A curated note", body: "Useful."
+    });
+    for (const targetId of ["target-a", "target-b"]) memory.writeCompactionDigest({
+      targetId, backendId: "memory-capable", sessionId: "session-a", reason: "auto", summary: "Compassneedle."
+    });
+    expect(await search({})).toMatchObject({ count: 10 });
+    const page = await search({ limit: 50 });
+    expect(page?.["hits"]).toHaveLength(50);
+    expect(JSON.stringify(page)).not.toMatch(/digest|"body"/u);
+    expect(await search({ type: "digest" })).toMatchObject({ count: 1, hits: [{ kind: "digest", targetId: "target-a" }] });
+  });
+
+  it("ranks short-term-only matches alongside FTS candidates and shows the matching excerpt", async () => {
+    const { memory } = createFixture();
+    const fields = { kind: "project" as const, title: "Needle", description: "Matched", body: "needle" };
+    for (let i = 0; i < 4; i++) memory.write("target-a", { ...fields, name: `ranked-${i}` });
+    const short = memory.write("target-a", { ...fields, name: "short", title: "Short", body: "例".repeat(200) + "边界说明" });
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const search = async (limit: number) => (await bridge.callTool("memory_search", { query: "needle 边界", limit },
+      undefined, { sessionId: "session-a", targetId: "target-a", generation: 1 })).structuredContent;
+    expect(await search(2)).toMatchObject({ count: 2, hits: [{ title: "Needle" }, { title: "Needle" }] });
+    expect(await search(5)).toMatchObject({ count: 5, hits: expect.arrayContaining([
+      expect.objectContaining({ id: short.id, snippet: expect.stringContaining("边界说明") })
+    ]) });
+  });
+
   it("returns short native-script search hits through the original scoped memory tool", async () => {
     const { memory } = createFixture();
     const input = { kind: "project" as const, name: "boundary", title: "Boundary", description: "Searchable", body: "边界索引配置说明" };

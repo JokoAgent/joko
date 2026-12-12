@@ -20445,7 +20445,9 @@ export class OperationalStore {
     targetId: string,
     query: string,
     options: { readonly kind?: MakerMemoryKind; readonly limit?: number; readonly curatedOnly?: boolean; readonly repositoryKey?: string;
-      readonly includeTargetOnly?: boolean } = {}
+      readonly includeTargetOnly?: boolean;
+      readonly rank?: (entry: Pick<MakerMemoryEntry, "title" | "description" | "body">) =>
+        Pick<MakerMemorySearchHit, "score" | "snippet"> | undefined } = {}
   ): MakerMemorySearchHit[] {
     this.assertOpen();
     const normalizedTarget = nonBlank(targetId, "Memory Target ID");
@@ -20462,6 +20464,9 @@ export class OperationalStore {
     if (options.kind !== undefined) scope.push(makerMemoryKind(options.kind));
     if (options.repositoryKey !== undefined || options.includeTargetOnly) scope.push(options.repositoryKey ?? "");
     const limit = normalizeLimit(options.limit, 10);
+    // When the caller merges other corpora, rerank a bounded set of eligible
+    // candidates before taking the requested page. Bodies stay out of hits.
+    const candidateLimit = options.rank ? Math.max(limit, 500) : limit;
     const top = match === undefined ? [] : this.database.prepare(`
       SELECT
         entry.id,
@@ -20469,14 +20474,14 @@ export class OperationalStore {
         entry.kind,
         entry.title,
         entry.description,
-        snippet(maker_memory_fts, 5, '', '', ' … ', 24) AS snippet,
+        ${options.rank ? "entry.body" : "snippet(maker_memory_fts, 5, '', '', ' … ', 24) AS snippet"},
         bm25(maker_memory_fts) AS score
       FROM maker_memory_fts
       JOIN maker_memory_entries AS entry ON entry.id = maker_memory_fts.entry_id
       WHERE maker_memory_fts MATCH ? AND entry.target_id = ? ${kindClause}
       ORDER BY score, entry.updated_at DESC, entry.id
       LIMIT ?
-    `).all(match, ...scope, limit) as Row[];
+    `).all(match, ...scope, candidateLimit) as Row[];
     const likeTerms = [...new Set([normalizedQuery, ...tokens.filter(token => tokens.length > 1
       && Array.from(token).length < 3 && /[\p{L}\p{N}]/u.test(token))])];
     const patterns = likeTerms.map(term => `%${term.replace(/[!%_]/gu, value => `!${value}`)}%`);
@@ -20490,7 +20495,23 @@ export class OperationalStore {
         AND (${patterns.map(() => "(entry.title LIKE ? ESCAPE '!' OR entry.description LIKE ? ESCAPE '!' OR entry.body LIKE ? ESCAPE '!')").join(" OR ")})
         ${match === undefined ? "" : "AND entry.id NOT IN (SELECT entry_id FROM maker_memory_fts WHERE maker_memory_fts MATCH ?)"}
       ORDER BY entry.updated_at DESC, entry.id LIMIT ?
-    `).all(...scope, ...patterns.flatMap(pattern => [pattern, pattern, pattern]), ...(match === undefined ? [] : [match]), limit) as Row[];
+    `).all(...scope, ...patterns.flatMap(pattern => [pattern, pattern, pattern]), ...(match === undefined ? [] : [match]), candidateLimit) as Row[];
+    const metadata = (row: Row) => ({
+      id: stringValue(row["id"]),
+      targetId: stringValue(row["target_id"]),
+      kind: makerMemoryKind(row["kind"]),
+      title: stringValue(row["title"]),
+      description: stringValue(row["description"])
+    });
+    if (options.rank) {
+      const ranked: MakerMemorySearchHit[] = [];
+      for (const row of [...top, ...fallback]) {
+        const entry = metadata(row);
+        const result = options.rank({ title: entry.title, description: entry.description, body: stringValue(row["body"]) });
+        if (result) ranked.push({ ...entry, score: result.score, snippet: result.snippet });
+      }
+      return ranked.sort((a, b) => a.score - b.score).slice(0, limit);
+    }
     const needles = likeTerms.map(term => term.toLowerCase());
     for (const row of fallback) {
       const field = [row["title"], row["description"], row["body"]].map(stringValue)
@@ -20503,11 +20524,7 @@ export class OperationalStore {
       ? [...top.slice(0, limit - 1), fallback[0]!]
       : [...top, ...fallback].slice(0, limit);
     return rows.map((row) => ({
-      id: stringValue(row["id"]),
-      targetId: stringValue(row["target_id"]),
-      kind: makerMemoryKind(row["kind"]),
-      title: stringValue(row["title"]),
-      description: stringValue(row["description"]),
+      ...metadata(row),
       snippet: stringValue(row["snippet"]),
       score: Number(row["score"] ?? 0)
     }));

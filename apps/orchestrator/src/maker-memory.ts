@@ -32,6 +32,8 @@ export const GUEST_MEMORY_APPROVAL_PREFIX = "shared-memory-permission-";
 
 const CURATED_KINDS = ["user", "feedback", "project", "reference"] as const;
 const MEMORY_SCAN_PAGE_SIZE = 1_000;
+const DEFAULT_SEARCH_LIMIT = 10;
+const MAX_SEARCH_LIMIT = 50;
 const MEMORY_BODY_SOFT_BYTES = 2_048;
 const MEMORY_INDEX_SOFT_BYTES = 4_096;
 const MEMORY_REVIEW_CHARACTERS = 48_000;
@@ -131,7 +133,7 @@ Save only durable information worth recalling later:
 
 Do not save code structure, Git history, instructions already present in repository guidance, transient task progress, raw tool output, or credentials. Search before creating a related entry and update the existing entry instead of making a duplicate. A message beginning with ${MEMORY_SAVE_REQUEST_PREFIXES.map((prefix) => `"${prefix}"`).join(" or ")} is an explicit request to evaluate and save the remainder.
 
-Compression digests are private search-only history. They never appear in this automatic index and cannot be written through memory_write.
+Compression digests are private search-only history. To search them, explicitly set type "digest" in memory_search. They never appear in this automatic index and cannot be written through memory_write.
 
 memory_write may return a shard-size-exceeded or index-size-exceeded warning with warningDetail byte counts. The write succeeded; these are maintenance thresholds, not truncation limits. Small excesses can remain. Use memory_review for suggestions about conflicting, outdated or duplicate entries. Use memory_consolidate to save a merged entry and remove its obsolete sources in one action. Bodies over 8192 UTF-8 bytes are rejected.`;
 
@@ -465,9 +467,9 @@ export class MakerMemoryController {
   }
 
   search(targetId: string, query: string, kind?: MakerMemoryKind, curatedOnly = false,
-    repository?: RepositoryMemoryScope): readonly MakerMemorySearchHit[] {
+    repository?: RepositoryMemoryScope, ranking?: { limit: number; rank: ReturnType<typeof memorySearchRanker> }): readonly MakerMemorySearchHit[] {
     repository?.assertCurrent();
-    const options = { ...(kind === undefined ? {} : { kind }), limit: 10, curatedOnly };
+    const options = { ...(kind === undefined ? {} : { kind }), limit: DEFAULT_SEARCH_LIMIT, curatedOnly, ...ranking };
     const hits = this.#store.searchMakerMemory(targetId, query, { ...options, repositoryKey: repository?.key, includeTargetOnly: repository !== undefined });
     if (!repository?.peers.length || kind === "digest") return hits;
     return hits.concat(repository.peers.flatMap(id => this.#store.searchMakerMemory(id, query, {
@@ -658,10 +660,11 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     scope: memoryScope,
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), false),
-  tool("memory_search", "Search the available memory scopes, including this workspace's compression digests.", objectSchema({
+  tool("memory_search", "Search curated memory across available scopes by relevance. Use type 'digest' explicitly for this workspace's compression history.", objectSchema({
     project: projectSelector,
     scope: memoryScope,
     query: stringProperty("Keyword query (1-256 characters)."),
+    limit: { type: "integer", minimum: 1, maximum: MAX_SEARCH_LIMIT, default: DEFAULT_SEARCH_LIMIT },
     type: { type: "string", enum: ["user", "feedback", "project", "reference", "digest"] }
   }, ["query"]), false),
   tool("memory_write", "Create, update, or append a memory entry. New user entries default to personal memory when available. Other new entries default to this workspace. Updates follow the existing entry.", objectSchema({
@@ -783,16 +786,21 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
       case "memory_search": {
         const kind = input["type"] === undefined ? undefined : memoryKind(input["type"], true);
         const query = requiredString(input, "query", 256).trim();
-        const needle = query.toLowerCase();
-        const hits = (personal?.list() ?? []).flatMap(entry => {
+        const limit = input["limit"] === undefined ? DEFAULT_SEARCH_LIMIT : input["limit"];
+        if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) {
+          throw new Error(`Memory search limit must be an integer from 1 to ${MAX_SEARCH_LIMIT}.`);
+        }
+        const rank = memorySearchRanker(query);
+        const projectHits = scope === "user" ? [] : this.#memory.search(targetId, query, kind,
+          curatedOnly || kind !== "digest", repository, { limit, rank }).map(hit => ({ ...hit, scope: "project" }));
+        const personalHits = kind === "digest" ? [] : (personal?.list() ?? []).flatMap(entry => {
           if (kind !== undefined && entry.kind !== kind) return [];
-          const field = [entry.title, entry.description, entry.body].find(value => value.toLowerCase().includes(needle));
-          if (!field) return [];
-          const start = Math.max(0, field.toLowerCase().indexOf(needle) - 48);
-          return [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
-            scope: "user", snippet: field.slice(start, start + 160) }];
+          const hit = rank(entry);
+          return hit ? [{ id: entry.id, kind: entry.kind, title: entry.title, description: entry.description,
+            scope: "user", ...hit }] : [];
         });
-        return privateResult({ hits: [...hits, ...(scope === "user" ? [] : this.#memory.search(targetId, query, kind, curatedOnly, repository))].slice(0, 10) });
+        const hits = [...projectHits, ...personalHits].sort((a, b) => a.score - b.score).slice(0, limit);
+        return privateResult({ hits, count: hits.length });
       }
       case "memory_write": {
         const fields = memoryWriteFields(input);
@@ -837,6 +845,41 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         throw new Error("Memory bridge tool is not available in this generation.");
     }
   }
+}
+
+// A setting-backed personal note and a project FTS result do not share corpus
+// statistics. Use the same phrase, term coverage and field weights for both.
+function memorySearchRanker(query: string) {
+  const phrase = query.toLowerCase();
+  const tokens = [...new Set(phrase.match(/[\p{L}\p{N}_-]+/gu) ?? [])];
+  const terms = tokens.filter(token => Array.from(token).length >= 3 || tokens.length > 1 && /[\p{L}\p{N}]/u.test(token));
+  if (!terms.length) terms.push(phrase);
+  return (entry: Pick<MakerMemoryEntry, "title" | "description" | "body">) => {
+    const fields = [entry.title, entry.description, entry.body];
+    const folded = fields.map(field => field.toLowerCase());
+    const exact = folded.findIndex(field => field.includes(phrase));
+    let matched = 0, weight = 0, fieldIndex = exact, at = exact < 0 ? -1 : folded[exact]!.indexOf(phrase);
+    for (const term of terms) {
+      let found = false;
+      for (const [index, field] of folded.entries()) {
+        const position = field.indexOf(term);
+        if (position < 0) continue;
+        if (fieldIndex < 0) { fieldIndex = index; at = position; }
+        weight += index === 0 ? 2 : 1;
+        found = true;
+      }
+      if (found) matched++;
+    }
+    if (fieldIndex < 0) return undefined;
+    // Lower scores win. No combination of field weights can beat another
+    // matched term, and a complete phrase wins over a scattered match.
+    const score = -((exact >= 0 ? terms.length + 1 : 0) + matched + weight / (4 * terms.length + 1));
+    const field = fields[fieldIndex]!;
+    const before = Array.from(field.slice(0, at)), after = Array.from(field.slice(at));
+    const snippet = (before.length > 48 ? "…" : "") + before.slice(-48).join("")
+      + after.slice(0, 112).join("") + (after.length > 112 ? "…" : "");
+    return { score, snippet };
+  };
 }
 
 function memoryWriteFields(input: Readonly<Record<string, unknown>>): MemoryWriteInput {

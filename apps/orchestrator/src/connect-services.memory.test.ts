@@ -233,8 +233,11 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       host = new SessionHost(store, {} as never, []);
       const bridge = new MakerMemoryBridgeProvider(memory);
       const context = { targetId: "partner-home", sessionId: "session-partner-home", generation: 1 };
+      await expect(bridge.callTool("memory_search", { query: "Compassneedle" }, undefined, context)).resolves.toMatchObject({
+        structuredContent: { hits: [] }
+      });
       for (const [entry, query] of [[partnerCurated, "concise"], [partnerDigest, "Compassneedle"]] as const) {
-        await expect(bridge.callTool("memory_search", { query }, undefined, context)).resolves.toMatchObject({
+        await expect(bridge.callTool("memory_search", { query, type: entry.kind }, undefined, context)).resolves.toMatchObject({
           structuredContent: { hits: [expect.objectContaining({ id: entry.id })] }
         });
         await expect(bridge.callTool("memory_read", { entry_id: entry.id }, undefined, context)).resolves.toMatchObject({
