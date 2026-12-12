@@ -7,7 +7,7 @@ import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotS
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
-  TargetState, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
+  TargetState, ConnectionState, DeviceKind, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
   PermissionMode, TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
 import { profilePartner } from "./test/mobile-partner-profile";
 import { ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction as VoiceAction } from "@joko/contracts";
@@ -131,6 +131,9 @@ let observedHeaderRole: "ordinary" | "worker" = "ordinary";
 let pendingHeaderRole: Promise<"ordinary" | "worker"> | undefined;
 let voiceOptions: UseMobileVoiceInputOptions;
 let incomingShareSnapshot: MobileIncomingShareSnapshot = { supported: false, busy: false };
+const nativePresses = new WeakMap<HTMLButtonElement, () => void>();
+const bindIncomingShare = vi.fn<MobileIncomingShareInbox["bind"]>();
+const claimIncomingShare = vi.fn<MobileIncomingShareInbox["claim"]>();
 const removeIncomingItem = vi.fn<MobileIncomingShareInbox["removeItem"]>();
 let headerSourceEpoch = 0;
 let shareSelectionActive = false;
@@ -260,6 +263,7 @@ beforeAll(async () => {
       accessibilityLabel?: string; accessibilityHint?: string; style?: unknown;
       accessibilityState?: { selected?: boolean; disabled?: boolean; checked?: boolean | "mixed"; expanded?: boolean }; accessibilityRole?: string;
     }) => createElement("button", { onClick: onPress, disabled, "aria-label": accessibilityLabel,
+      ref: (button: HTMLButtonElement | null) => { if (button && onPress && !disabled) nativePresses.set(button, onPress); },
       "aria-description": accessibilityHint, "data-native-style": JSON.stringify(style),
       role: accessibilityRole === "tab" || accessibilityRole === "checkbox" ? accessibilityRole : undefined,
       "aria-selected": accessibilityState?.selected, "aria-checked": accessibilityState?.checked, "aria-expanded": accessibilityState?.expanded },
@@ -323,7 +327,7 @@ beforeAll(async () => {
       getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
   vi.doMock("./mobile-file-share", () => ({ mobileFileShare: { maintain: hydrate } }));
   const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate,
-    canRemoveItems: true, removeItem: removeIncomingItem };
+    bind: bindIncomingShare, claim: claimIncomingShare, canRemoveItems: true, removeItem: removeIncomingItem };
   vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
@@ -702,6 +706,85 @@ it("pushes the selected phone copy from the ordinary new form without creating a
   expect(write).toHaveBeenCalledWith(4n, body);
   expect(newTaskDrafts.readSync(identity)?.name).toBe("Phone title");
   expect(createNewTask).not.toHaveBeenCalled();
+});
+
+function prepareUnboundShare() {
+  const paired = (profileId: string): MobileState => {
+    const origin = "https://" + profileId + ".example", serverId = "node-" + profileId;
+    const connectionId = "connection-" + profileId, deviceId = "phone-" + profileId;
+    const owner = create(SnapshotSchema, { ...state.owner!, server: { serverId, apiVersion: "v1" },
+      scope: { kind: { case: "owner", value: {} } },
+      connections: [{ connectionId, connectionProfileId: profileId, deviceId, state: ConnectionState.CONNECTED }],
+      devices: [{ deviceId, kind: DeviceKind.MOBILE, connectionIds: [connectionId] }] });
+    return { ...state, activeProfileId: profileId, origin, owner, detail: owner,
+      node: { serverId, displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
+      saved: [{ profileId, origin, serverId, connectionId, deviceId, displayName: "Node",
+        credentialState: "available", pendingOperations: [], automatic: false }] };
+  };
+  const batch: MobileIncomingShareReadyBatch = { status: "ready", batchId: "share", orderKey: "1", createdAtUnixMs: 1,
+    overflowCount: 0, items: [{ state: "ready", kind: "text", itemId: "note", ordinal: 0, text: "Review this",
+      byteSize: 11, sha256Hex: "b".repeat(64) }] };
+  incomingShareSnapshot = { supported: true, busy: false, batch };
+  bindIncomingShare.mockReset().mockResolvedValue(undefined);
+  claimIncomingShare.mockReset();
+  const epoch = vi.spyOn(client, "sessionAttentionOwnerKey").mockReturnValue("A/1");
+  onTestFinished(() => { epoch.mockRestore(); });
+  const show = async (next: MobileState) => {
+    state = next;
+    await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew,
+      onImportedExistingTask() {}, showIncomingShareEmpty: true })));
+  };
+  return { a: paired("profile"), b: paired("another"), batch, epoch, show, label: message("incoming.useConnection") };
+}
+
+it("binds only on a fresh share press, not a queued press from A after switching to B or back to A", async () => {
+  const { a, b, epoch, show, label } = prepareUnboundShare();
+  await show(a);
+  const first = button(label);
+  expect(first.disabled).toBe(false);
+  const pressA = nativePresses.get(first)!;
+  epoch.mockReturnValue("B/2");
+  await show(b);
+  expect(button(label)).not.toBe(first);
+  expect(button(label).disabled).toBe(false);
+  await act(async () => pressA());
+  expect(bindIncomingShare).not.toHaveBeenCalled();
+  epoch.mockReturnValue("A/3");
+  await show(a);
+  await act(async () => pressA());
+  expect(bindIncomingShare).not.toHaveBeenCalled();
+  await press(label);
+  expect(bindIncomingShare).toHaveBeenCalledExactlyOnceWith("share", "profile");
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(sendTask).not.toHaveBeenCalled();
+});
+
+it("rejects replaced share previews, missing owner epochs, ambiguous profiles and revoked devices before binding", async () => {
+  const { a, batch, epoch, show, label } = prepareUnboundShare();
+  await show(a);
+  const original = nativePresses.get(button(label))!;
+  const snapshot = incomingShareSnapshot;
+  incomingShareSnapshot = { ...snapshot, batch: { ...batch } };
+  await act(async () => original());
+  expect(bindIncomingShare).not.toHaveBeenCalled();
+  incomingShareSnapshot = snapshot;
+  epoch.mockReturnValue(undefined);
+  await show(a);
+  expect(button(label).disabled).toBe(true);
+  await act(async () => original());
+  epoch.mockReturnValue("A/1");
+  const profile = a.saved[0]!;
+  const revoked = create(SnapshotSchema, { ...a.owner!, devices: [{ ...a.owner!.devices[0]!, revoked: true }] });
+  const unknown: MobileState[] = [{ ...a, saved: [profile, profile] }, { ...a, saved: [{ ...profile, credentialState: "missing" }] },
+    { ...a, owner: revoked }, { ...a, status: "offline" }];
+  for (const next of unknown) {
+    await show(next);
+    expect(button(label).disabled).toBe(true);
+    await act(async () => original());
+  }
+  expect(bindIncomingShare).not.toHaveBeenCalled();
+  expect(claimIncomingShare).not.toHaveBeenCalled();
 });
 
 it("removes individual bound shares before target selection and leaves the chooser only after the last item", async () => {

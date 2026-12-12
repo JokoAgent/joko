@@ -2563,6 +2563,27 @@ function NativeSessionPicker({ browser, colors, locale, disabled, onOpened }: {
   </View>;
 }
 
+function incomingShareBindingKey(state: MobileClient["state"]): string | undefined {
+  const { activeProfileId, owner, saved } = state;
+  if (state !== client.state || state.status !== "connected" || state.busy || state.taskSource?.kind === "joined"
+    || !activeProfileId || !owner?.generation || saved.some(item => item.credentialState === "checking")) return;
+  const matches = saved.filter(item => item.profileId === activeProfileId);
+  const profile = matches.length === 1 ? matches[0] : undefined;
+  if (!profile || profile.credentialState !== "available" || profile.serverId !== state.node?.serverId
+    || profile.serverId !== owner.server?.serverId) return;
+  const connections = owner.connections.filter(item => item.connectionId === profile.connectionId || item.connectionProfileId === activeProfileId);
+  const devices = owner.devices.filter(item => item.deviceId === profile.deviceId);
+  const connection = connections.length === 1 ? connections[0] : undefined;
+  const device = devices.length === 1 ? devices[0] : undefined;
+  if (!connection || connection.connectionId !== profile.connectionId || connection.connectionProfileId !== activeProfileId
+    || connection.deviceId !== profile.deviceId || connection.state !== ConnectionState.CONNECTED
+    || !device || device.kind !== DeviceKind.MOBILE || device.revoked || !device.connectionIds.includes(profile.connectionId)) return;
+  // This owner key includes the live connection epoch, even after switching A → B → A.
+  const epoch = client.sessionAttentionOwnerKey();
+  return epoch && JSON.stringify([epoch, activeProfileId, profile.serverId, profile.connectionId, profile.deviceId,
+    profile.endpointPublicKey ?? profile.origin]);
+}
+
 export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImportedExistingTask,
   showIncomingShareEmpty, voiceSurfaceActive = true, shortcutLaunch, onShortcutLaunchConsumed }: ScreenProps & {
   onBack: () => void; onCreated: () => void; onImportedExistingTask: () => void;
@@ -3016,6 +3037,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     : undefined;
   const incomingPreview = incomingDestination && (incomingDestination.kind !== "new_task" || targetAvailable)
     ? incomingSharePlan : undefined;
+  const incomingBindingKey = ownerReady && incomingShareState.supported && !incomingShareState.busy
+    && incomingShareBatch?.status === "ready" && incomingShareBatch.boundProfileId === undefined && !incomingShareBatch.claim
+    ? incomingShareBindingKey(state) : undefined;
   const canEditIncomingShare = incomingShareBatch?.status === "ready" && !incomingShareBatch.claim
     && !!profileId && incomingShareBatch.boundProfileId === profileId && ownerReady && state.status === "connected"
     && mobileIncomingShare.canRemoveItems;
@@ -3439,17 +3463,21 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }
   };
   const bindIncomingShare = async (batch: MobileIncomingShareReadyBatch): Promise<void> => {
-    const ownerProfileId = profileIdRef.current;
-    if (!ownerProfileId || !ownerReady || state.status !== "connected" || AppState.currentState !== "active") {
-      setError(mobileMessage(locale, "incoming.connectForeground"));
+    if (!mountedRef.current) return;
+    if (!profileId || !incomingBindingKey || profileIdRef.current !== profileId || AppState.currentState !== "active"
+      || mobileIncomingShare.snapshot !== incomingShareState || batch !== incomingShareBatch
+      || incomingShareBindingKey(client.state) !== incomingBindingKey) {
+      setError(mobileMessage(locale, "incoming.authorityChanged"));
       return;
     }
     setError("");
     setIncomingShareNotice("");
     try {
-      await mobileIncomingShare.bind(batch.batchId, ownerProfileId);
+      await mobileIncomingShare.bind(batch.batchId, profileId);
     } catch {
-      if (mountedRef.current) setError(mobileMessage(locale, "incoming.actionFailed"));
+      if (mountedRef.current && mobileIncomingShare.snapshot.batch === batch && incomingShareBindingKey(client.state) === incomingBindingKey) {
+        setError(mobileMessage(locale, "incoming.actionFailed"));
+      }
     }
   };
   const discardIncomingShare = async (batchId: string): Promise<void> => {
@@ -3936,8 +3964,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         {incomingShareBatch.boundProfileId === undefined ? <>
           <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "incoming.chooseConnection")}</Text>
           <View style={styles.actionRow}>
-            <Action label={mobileMessage(locale, incomingShareState.busy ? "incoming.binding" : "incoming.useConnection")} colors={colors} compact
-              disabled={incomingShareState.busy || !ownerReady || state.status !== "connected"}
+            <Action key={JSON.stringify([incomingShareBatch.batchId, incomingBindingKey])}
+              label={mobileMessage(locale, incomingShareState.busy ? "incoming.binding" : "incoming.useConnection")} colors={colors} compact
+              disabled={!incomingBindingKey}
               onPress={() => void bindIncomingShare(incomingShareBatch)} />
             <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingShareState.busy}
               onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
