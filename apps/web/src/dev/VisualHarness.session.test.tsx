@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import * as worktreeRemoval from "../worktree-removal-preflight.js";
-import { VisualHarness } from "./VisualHarness.js";
+import { VisualHarness, type VisualArchiveSessions } from "./VisualHarness.js";
 
 const roots: Root[] = [];
 
@@ -315,6 +315,81 @@ describe("Session visual harness", () => {
     expect(actions).toContain("queue-steer:visual-queue");
   }, 10_000);
 
+  it("disables only the unsupported paired-device worktree transitions in both task menus", async () => {
+    const { row, quick, showArchived } = await renderArchiveTasks();
+    const check = async (id: number, reason: string): Promise<void> => {
+      const button = quick(id);
+      expect(button.disabled).toBe(true);
+      expect(button.closest(".tip-anchor--disabled")?.getAttribute("aria-label")).toContain(reason);
+      await act(async () => {
+        button.click();
+        required(row(id).querySelector<HTMLButtonElement>(".session-menu button")).click();
+        await flushUi();
+      });
+      const menu = required(document.body.querySelector<HTMLElement>(".session-menu-popover[role='menu']"));
+      const blocked = required([...menu.querySelectorAll<HTMLButtonElement>("button")].find(item => item.title === reason));
+      expect(blocked.disabled).toBe(true);
+      expect(blocked.textContent).toContain("Unavailable");
+      expect(required(menu.querySelector<HTMLButtonElement>(".danger-text")).disabled).toBe(false);
+      await act(async () => {
+        blocked.click();
+        document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+        await flushUi();
+      });
+      expect(document.documentElement.dataset.harnessLastAction ?? "").not.toMatch(/^archive:/u);
+      expect(document.body.querySelector(".modal[aria-modal='true']")).toBeNull();
+    };
+    await check(2, "Tasks with an active worktree on a paired device can’t be archived.");
+    await showArchived();
+    await check(4, "A preserved worktree on a paired device can’t be restored.");
+  }, 10_000);
+
+  it("rejects a mixed archive selection before checking or submitting even its eligible first task", async () => {
+    const { container, task } = await renderArchiveTasks();
+    const inspect = vi.spyOn(worktreeRemoval, "summarizeSessionArchivePreflights");
+    onTestFinished(() => { inspect.mockRestore(); });
+    for (const id of [3, 2]) {
+      await act(async () => {
+        task(id).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 }));
+        await flushUi();
+      });
+    }
+    expect(container.querySelector(".sidebar-bulk-actions strong")?.textContent).toBe("2");
+    await act(async () => {
+      required(container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='Archive task']")).click();
+      await flushUi();
+    });
+    expect(document.body.textContent).toContain("Tasks with an active worktree on a paired device can’t be archived.");
+    expect(inspect).not.toHaveBeenCalled();
+    expect(document.documentElement.dataset.harnessLastAction ?? "").not.toMatch(/^archive:/u);
+    expect(document.body.querySelector(".modal[aria-modal='true']")).toBeNull();
+    expect(task(3).isConnected).toBe(true);
+    expect(task(2).isConnected).toBe(true);
+  }, 10_000);
+
+  it("keeps peer metadata changes and the SSH and local dirty-worktree confirmations available", async () => {
+    const { quick, showArchived } = await renderArchiveTasks();
+    const click = async (button: HTMLButtonElement): Promise<void> => {
+      await act(async () => { button.click(); await flushUi(); });
+    };
+    await click(quick(3));
+    expect(document.documentElement.dataset.harnessLastAction).toBe("archive:session-3:true");
+    expect(document.body.querySelector(".modal[aria-modal='true']")).toBeNull();
+    for (const id of [6, 7]) {
+      await click(quick(id));
+      const dialog = required(document.body.querySelector<HTMLElement>(".modal[aria-modal='true']"));
+      expect(dialog.textContent).toContain("Workspaces with uncommitted changes: 1");
+      await click(required([...dialog.querySelectorAll<HTMLButtonElement>("button")]
+        .find(button => button.textContent?.trim() === "Archive task")));
+      expect(document.documentElement.dataset.harnessLastAction).toBe(`archive:session-${id}:true`);
+    }
+    await showArchived();
+    for (const id of [3, 5]) {
+      await click(quick(id));
+      expect(document.documentElement.dataset.harnessLastAction).toBe(`archive:session-${id}:false`);
+    }
+  }, 15_000);
+
   it("archives a clean task immediately after checking its exact worktree", async () => {
     window.history.replaceState(null, "", "/__visual-harness__?scenario=session&running=0&worktree=clean&interaction=0&theme=light");
     const container = document.body.appendChild(document.createElement("div"));
@@ -433,14 +508,43 @@ function required<T>(value: T | null | undefined): T {
   return value;
 }
 
-async function renderHarness(container: HTMLElement): Promise<void> {
+async function renderArchiveTasks() {
+  const remoteWorkspace = { kind: "device_peer", controllerDeviceId: "controller", targetDeviceId: "peer", workspaceRoot: "/repo" } as const;
+  const tree = (id: number, state: "active" | "preserved" = "active") => ({
+    leaseId: `lease-${id}`, workspaceId: `workspace-${id}`, workingPath: `/worktrees/${id}`, repositoryRoot: "/repo",
+    branch: `topic-${id}`, sourceRef: "refs/heads/main", sourceCommit: "a".repeat(40), sourceStrategy: "explicit" as const,
+    sourceRefreshed: false, state, acquiredAt: 1, updatedAt: 2
+  });
+  window.history.replaceState(null, "", "/__visual-harness__?scenario=session&platform=win32&running=0&interaction=0&worktree=dirty&theme=light");
+  const container = document.body.appendChild(document.createElement("div"));
+  await renderHarness(container, {
+    "session-2": { archived: false, remoteWorkspace, worktree: tree(2) },
+    "session-3": { archived: false, remoteWorkspace },
+    "session-4": { archived: true, remoteWorkspace, worktree: tree(4, "preserved") },
+    "session-5": { archived: true, remoteWorkspace, worktree: tree(5) },
+    "session-6": { archived: false, remoteWorkspace: { kind: "ssh", hostTargetId: "source", hostId: "ssh", workspaceRoot: "/repo" }, worktree: tree(6) },
+    "session-7": { archived: false, worktree: tree(7) }
+  });
+  const task = (id: number) => required(container.querySelector<HTMLElement>(`.sidebar [data-session-id='session-${id}']`));
+  const row = (id: number) => required(task(id).closest(".session-row"));
+  const quick = (id: number) => required(row(id).querySelector<HTMLButtonElement>(".session-row__quick-archive"));
+  const showArchived = async (): Promise<void> => {
+    await act(async () => {
+      required(container.querySelector<HTMLButtonElement>(".sidebar__utility .archive-toggle")).click();
+      await flushUi();
+    });
+  };
+  return { container, task, row, quick, showArchived };
+}
+
+async function renderHarness(container: HTMLElement, archiveSessions?: VisualArchiveSessions): Promise<void> {
   // Each URL represents a separate application mount with one document input owner.
   for (const previous of roots.splice(0)) await act(async () => previous.unmount());
   await import("../components/SessionPane.js");
   const root = createRoot(container);
   roots.push(root);
   await act(async () => {
-    root.render(<VisualHarness />);
+    root.render(archiveSessions === undefined ? <VisualHarness /> : <VisualHarness archiveSessions={archiveSessions} />);
     await new Promise((resolve) => window.setTimeout(resolve, 0));
   });
 }

@@ -1,7 +1,16 @@
-import type { SessionWorktreeRemovalPreviewView } from "./model.js";
+import type { SessionView, SessionWorktreeRemovalPreviewView } from "./model.js";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 
 export type WorktreeRemovalPreflight = "clean" | "dirty" | "unknown";
+
+/** Only the checkout transition is unsupported, not metadata-only archive changes. */
+export function peerWorktreeArchiveBlocker(session: SessionView, archived: boolean):
+  "session.peerWorktreeArchiveUnavailable" | "session.peerWorktreeRestoreUnavailable" | undefined {
+  if (session.remoteWorkspace?.kind !== "device_peer" || session.archived === archived) return undefined;
+  if (archived && session.worktree?.state === "active") return "session.peerWorktreeArchiveUnavailable";
+  if (!archived && session.worktree?.state === "preserved") return "session.peerWorktreeRestoreUnavailable";
+  return undefined;
+}
 
 export interface WorktreeRemovalPreflightSummary {
   readonly clean: number;

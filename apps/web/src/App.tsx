@@ -166,6 +166,7 @@ import {
 import { useDedicatedHardwareCollaborationCatalog,
   type DedicatedHardwareCollaborationSource } from "./dedicated-hardware-collaboration.js";
 import {
+  peerWorktreeArchiveBlocker,
   prefetchWorktreeRemovalPreflight,
   summarizeWorktreeRemovalPreflights,
   summarizeSessionArchivePreflights,
@@ -2518,12 +2519,24 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     controller.navigate(replacement === undefined ? { kind: "session" } : { kind: "session", sessionId: replacement });
   };
   removeArchivedSessions.current = removeSessionsFromNavigation;
+  const checkArchiveSelection = (sessions: readonly SessionView[], archived: boolean): boolean => {
+    // Check the whole selection before any submission, including a refreshed
+    // binding received while a confirmation dialog was open.
+    const live = new Map(controllerRef.current.state.snapshot.sessions.map(session => [session.id, session]));
+    for (const session of sessions) {
+      const reason = peerWorktreeArchiveBlocker(session, archived)
+        ?? peerWorktreeArchiveBlocker(live.get(session.id) ?? session, archived);
+      if (reason !== undefined) { setActionError(t(reason)); return false; }
+    }
+    return true;
+  };
   const setProjectSessionsArchived = async (
     project: ProjectSessionArchiveRequest,
     sessions: readonly SessionView[],
     archived: boolean,
     preflight?: WorktreeRemovalPreflightSummary
   ): Promise<void> => {
+    if (!checkArchiveSelection(sessions, archived)) return;
     const navigationRevision = controllerRef.current.state.navigationRevision;
     const originalPaneIds = sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId);
     const current = () => {
@@ -2587,6 +2600,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       await setProjectSessionsArchived(projectArchive, sessions, true, preflight);
       return;
     }
+    if (!checkArchiveSelection(sessions, true)) return;
     const owner = state.activeProfile;
     if (owner === undefined) return;
     const isCurrentOwner = (): boolean => {
@@ -2609,7 +2623,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     projectArchive?: ProjectSessionArchiveRequest
   ): void => {
     const batch = uniqueSessions(sessions).filter((session) => !session.archived);
-    if (batch.length === 0) return;
+    if (batch.length === 0 || !checkArchiveSelection(batch, true)) return;
     runAction(`archive-preflight:${batch.map((session) => session.id).join(",")}`, async () => {
       const removed = new Set(batch.map((session) => session.id));
       if (state.route.kind === "files" && activeSession !== undefined && removed.has(activeSession.id)) {
@@ -2638,7 +2652,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       requestArchiveSessions([session], onArchived);
       return;
     }
-    runAction(`unarchive:${session.id}`, () => controller.archiveSession(session.id, false));
+    if (checkArchiveSelection([session], false)) runAction(`unarchive:${session.id}`, () => controller.archiveSession(session.id, false));
   };
   const applySnooze = (sessionId: string, generation: bigint, choice: TaskSnoozeChoice, owner: string): void => {
     if (inboxOwner !== owner) return;

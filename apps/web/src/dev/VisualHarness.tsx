@@ -95,11 +95,13 @@ const VISUAL_ARTIFACT_OUTPUTS = [
   { id: "visual-artifact-two", description: "Revised report", text: "Second report.\n" }
 ] as const;
 
+export type VisualArchiveSessions = Readonly<Record<string, Pick<SessionView, "archived" | "remoteWorkspace" | "worktree">>>;
+
 /**
  * Credential-free, memory-only visual QA surface. `main.tsx` imports this
  * module only behind `import.meta.env.DEV` and the exact harness pathname.
  */
-export function VisualHarness(): JSX.Element {
+export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: VisualArchiveSessions } = {}): JSX.Element {
   const scenario = useMemo(() => harnessParameters(), []);
   const files = useMemo(() => new VisualWorkspaceFiles(scenario.artifact), []);
   const artifactActions = useMemo(() => ({
@@ -191,7 +193,7 @@ export function VisualHarness(): JSX.Element {
   const sequence = useRef(100);
   const extensionPackageExports = useRef(new Map<string, ExtensionPackageExportJobView>());
   const extensionProjectPreferences = useRef(new Map<string, { revision: bigint; disabledExtensionIds: string[] }>());
-  const [state, setState] = useState<ControllerState>(() => initialControllerState(scenario, files));
+  const [state, setState] = useState<ControllerState>(() => initialControllerState(scenario, files, archiveSessions));
   const sessionFixture = useRef(state.snapshot.sessions);
   sessionFixture.current = state.snapshot.sessions;
   const extensionFixture = useRef({
@@ -2144,7 +2146,9 @@ export function VisualHarness(): JSX.Element {
       getSessionWorktreeRemovalPreview: async (sessionId: string) => {
         record(`worktree-removal-preview:${sessionId}:${scenario.worktreeRemoval}`);
         if (scenario.worktreeRemoval === "unknown") throw new Error("The visual workspace state is unavailable.");
-        return { hasWorktree: true, dirty: scenario.worktreeRemoval === "dirty",
+        const fixture = archiveSessions?.[sessionId];
+        const hasWorktree = fixture === undefined || fixture.worktree !== undefined;
+        return { hasWorktree, dirty: hasWorktree && scenario.worktreeRemoval === "dirty",
           activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation: "a".repeat(64) };
       },
       deleteSession: async (sessionId: string): Promise<void> => {
@@ -2444,7 +2448,7 @@ export function VisualHarness(): JSX.Element {
         return method;
       }
     }) as unknown as AppController;
-  }, [artifactActions, artifactStorage, draftActions, voiceDictionaryActions, historyMaintenance, interactionFixture, mcpActions, partnerGroups, remoteHosts, send, state, toolPolicy, usageHistory]);
+  }, [archiveSessions, artifactActions, artifactStorage, draftActions, voiceDictionaryActions, historyMaintenance, interactionFixture, mcpActions, partnerGroups, remoteHosts, send, state, toolPolicy, usageHistory]);
 
   if (scenario.scenario === "usage") return <main style={{ maxWidth: 1040, margin: "0 auto" }}>
     <UsageHistorySection controller={controller} t={(key, values) => translate(state.effectiveLocale, key, values)} />
@@ -3584,7 +3588,7 @@ function harnessParameters(): HarnessParameters {
   };
 }
 
-function initialControllerState(parameters: HarnessParameters, files: VisualWorkspaceFiles): ControllerState {
+function initialControllerState(parameters: HarnessParameters, files: VisualWorkspaceFiles, archiveSessions?: VisualArchiveSessions): ControllerState {
   const requestedRoute = /^#\/(?:projects|partners|tools|tasks\/new)(?:[/?]|$)/u.test(window.location.hash)
     ? routeFromHash(window.location.hash) : undefined;
   const activeProfile = {
@@ -3641,7 +3645,7 @@ function initialControllerState(parameters: HarnessParameters, files: VisualWork
       ? { state: "recoveryRequired", reason: "credentialRejected" }
       : undefined,
     automaticConnectionAvailable: true,
-    snapshot: visualSnapshot(parameters, files),
+    snapshot: visualSnapshot(parameters, files, archiveSessions),
     route: requestedRoute ?? (parameters.scenario === "files"
       ? { kind: "files", sessionId: "session-1", file: "src/App.tsx" }
       : parameters.scenario === "personalization" || parameters.scenario === "providers" || parameters.scenario === "voice" || parameters.scenario === "connections" || parameters.scenario === "maintenance" || parameters.scenario === "artifact-storage" || parameters.scenario === "tool-policy"
@@ -3678,7 +3682,7 @@ function initialControllerState(parameters: HarnessParameters, files: VisualWork
   };
 }
 
-function visualSnapshot(parameters: HarnessParameters, files: VisualWorkspaceFiles): AppSnapshot {
+function visualSnapshot(parameters: HarnessParameters, files: VisualWorkspaceFiles, archiveSessions?: VisualArchiveSessions): AppSnapshot {
   const browserTakeoverNow = Date.now();
   const base = emptySnapshot();
   const model = {
@@ -3870,7 +3874,7 @@ function visualSnapshot(parameters: HarnessParameters, files: VisualWorkspaceFil
     state: index === 0 && (parameters.running || parameters.scenario === "subagents") ? "running" : "idle",
     generation: 1n,
     pinned: index === 0,
-    archived: false,
+    ...(archiveSessions?.[`session-${index + 1}`] ?? { archived: false }),
     model,
     effort: "medium",
     fastMode: false,

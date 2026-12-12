@@ -145,6 +145,7 @@ import type { PaletteTaskScope } from "./command-palette-tasks.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
+import { peerWorktreeArchiveBlocker } from "../worktree-removal-preflight.js";
 import { SortableList } from "./SortableList.js";
 import { Button, IconButton, Modal, TipSummary, cx, formatRelativeTime, CheckboxControl, SelectControl } from "./ui.js";
 import "./sidebar-organizer.css";
@@ -5984,6 +5985,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
 
 function SessionRow({ session, active, locale, targetName, match, t, priorityContext, sessionInfoFields, sessionProfileId, projectNameFor, environmentNameFor, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: { readonly session: SessionView; readonly active: boolean; readonly locale: string; readonly targetName?: string; readonly match?: SidebarFuzzyMatch; readonly t: Translator } & SessionSectionCallbacks & SessionPriorityProps & SessionDisplayProps): JSX.Element {
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
+  const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
   const indicator = sidebarSessionIndicatorState(session, priorityContext);
   const stateLabel = session.provisionalDraftId ? t("session.unsent") : indicator === undefined
@@ -6342,6 +6344,8 @@ function SessionRow({ session, active, locale, targetName, match, t, priorityCon
       <IconButton
         className="session-row__quick-archive"
         label={session.archived ? t("session.unarchive") : t("session.archive")}
+        disabled={archiveBlocker !== undefined}
+        disabledReason={archiveBlocker === undefined ? undefined : t(archiveBlocker)}
         onPointerEnter={() => onPrefetchRemoval(session)}
         onFocus={() => onPrefetchRemoval(session)}
         onClick={() => onArchive(session)}
@@ -6387,6 +6391,7 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
   readonly contextMenuRequest?: SessionMenuContextRequest;
   readonly onContextMenuRequestHandled: () => void;
 }): JSX.Element {
+  const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const hiddenAnchorRef = useRef<HTMLSpanElement>(null);
   const anchorElement = (): HTMLElement | null => triggerHidden ? hiddenAnchorRef.current : triggerRef.current;
@@ -6685,7 +6690,11 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
           <button type="button" role="menuitem" onClick={() => { close(false); onOpenProjectSettings(session.projectId!); }}><Settings aria-hidden="true" />{t("session.projectSettings")}</button>
           <div className="menu-separator" role="separator" />
         </>}
-        <button type="button" role="menuitem" disabled={writeActionsDisabled} onClick={() => run(onArchive)}>{session.archived ? t("session.unarchive") : t("session.archive")}</button>
+        <button type="button" role="menuitem" disabled={writeActionsDisabled || archiveBlocker !== undefined}
+          title={archiveBlocker === undefined ? undefined : t(archiveBlocker)} onClick={() => run(onArchive)}>
+          {session.archived ? t("session.unarchive") : t("session.archive")}
+          {archiveBlocker !== undefined && <small>{t("common.unavailable")}</small>}
+        </button>
         <button type="button" role="menuitem" className="danger-text" disabled={writeActionsDisabled} onClick={() => run(onDelete)}>{t("session.delete")}</button>
       </div>
       {projectMenuPosition !== undefined && <div
