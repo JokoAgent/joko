@@ -141,7 +141,8 @@ import {
   type ConversationSearchStatusFilter
 } from "./conversation-search.js";
 import type { Translator } from "./types.js";
-import { SidebarFrame, type SidebarFrameProps } from "./SidebarFrame.js";
+import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
+import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
 import { SortableList } from "./SortableList.js";
 import { Button, IconButton, Modal, TipSummary, cx, formatRelativeTime, CheckboxControl, SelectControl } from "./ui.js";
@@ -445,6 +446,38 @@ interface DeleteScheduleRequest {
 }
 
 export function Sidebar(props: SidebarProps): JSX.Element {
+  const createTask = (): void => { props.onNewTask(); props.onClose(); };
+  return <SidebarFrameShell
+    server={props.snapshot.server}
+    appShortcutOverrides={props.appShortcutOverrides}
+    probeRuntimeActivity={props.probeRuntimeActivity}
+    open={props.open}
+    mode={props.mode}
+    width={props.width}
+    t={props.t}
+    onHome={() => { props.onNavigate({ kind: "session" }); props.onClose(); }}
+    onNewTask={createTask}
+    onCloseDrawer={props.onClose}
+    onCollapse={props.onCollapse}
+    onResizePointerDown={props.onResizePointerDown}
+    onResizePointerMove={props.onResizePointerMove}
+    onResizePointerUp={props.onResizePointerUp}
+    onResizePointerCancel={props.onResizePointerCancel}
+    onResizeKeyDown={props.onResizeKeyDown}
+    onResetWidth={props.onResetWidth}
+    onDisconnect={props.onDisconnect}
+  >{(root, rail) => {
+    const recovery = {
+      root, rail, t: props.t,
+      resetKey: JSON.stringify([props.sidebarOwnerId, props.machineControl?.activeProfile.id, props.snapshot.generation.toString()])
+    };
+    return <SidebarErrorBoundary {...recovery} onExpand={props.onExpand}>
+      <SidebarContent {...props} recovery={recovery} createTask={createTask} />
+    </SidebarErrorBoundary>;
+  }}</SidebarFrameShell>;
+}
+
+function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecovery; readonly createTask: () => void }): JSX.Element {
   const { snapshot, route, activeSessionId, t } = props;
   const activeCollaborationLeadSessionIds = useActiveCollaborationLeads();
   const visibleTargets = useMemo(() => snapshot.targets.filter((target) => !target.archived), [snapshot.targets]);
@@ -483,10 +516,6 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     if (schedule === undefined) return undefined;
     return { name: schedule.name, open: () => navigateAndClose({ kind: "schedules", scheduleId: schedule.id,
       profileId: source.profile.id, serverId: source.profile.serverId }) };
-  };
-  const createTaskAndClose = (): void => {
-    props.onNewTask();
-    props.onClose();
   };
   const [query, setQuery] = useState("");
   const [extensionPlacementMenu, setExtensionPlacementMenu] = useState<{ readonly extensionId: string; readonly x: number; readonly y: number; readonly owner?: string }>();
@@ -2203,19 +2232,12 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     </div>
   );
 
-  return <>{extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrame
-    server={snapshot.server}
-    appShortcutOverrides={props.appShortcutOverrides}
-    probeRuntimeActivity={props.probeRuntimeActivity}
-    open={props.open}
-    mode={props.mode}
-    width={props.width}
+  return <>{extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrameBody
     t={t}
     railSearchButtonRef={railSearchButtonRef}
     railSearchHasPopup="dialog"
     railSearchExpanded={railPopoverActive}
-    onHome={() => navigateAndClose({ kind: "session" })}
-    onNewTask={createTaskAndClose}
+    onNewTask={props.createTask}
     onSearch={() => {
       if (props.mode === "rail") {
         closeRailPanels();
@@ -2231,17 +2253,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       props.onExpand();
       requestAnimationFrame(() => props.searchInputRef.current?.focus());
     }}
-    onCloseDrawer={props.onClose}
     onHide={props.onHide}
-    onCollapse={props.onCollapse}
     onExpand={props.onExpand}
-    onResizePointerDown={props.onResizePointerDown}
-    onResizePointerMove={props.onResizePointerMove}
-    onResizePointerUp={props.onResizePointerUp}
-    onResizePointerCancel={props.onResizePointerCancel}
-    onResizeKeyDown={props.onResizeKeyDown}
-    onResetWidth={props.onResetWidth}
-    onDisconnect={props.onDisconnect}
     expandedBody={<>
         {props.machineControl !== undefined && <MachineSwitcherMenu
           {...props.machineControl}
@@ -2257,6 +2270,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           event.preventDefault();
           setListSettingsContextMenuRequest({ x: event.clientX, y: event.clientY });
         }}>
+        <SidebarErrorBoundary {...props.recovery}>
         {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
         {!searchPopupOpen && selectedSessions.length > 0 && <div className="sidebar-bulk-actions" role="status">
           <span><strong>{selectedSessions.length}</strong> {t("projects.tasks")}</span>
@@ -2379,6 +2393,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         </section>}
         {!searchPopupOpen && props.groupNavigation}
         {!searchPopupOpen && pinnedEntries.length === 0 && recent.length === 0 && remoteMachineTaskEntries.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
+        </SidebarErrorBoundary>
         </nav>
 
         <nav className="sidebar__utility" aria-label={t("a11y.productNavigation")}>
@@ -2394,6 +2409,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       </>}
     railBody={<>
         <nav className="sidebar__rail-sessions" aria-label={t("a11y.sessions")}>
+          <SidebarErrorBoundary {...props.recovery}>
           <SortableList
             items={railPinnedEntries}
             getId={(entry) => entry.id}
@@ -2487,6 +2503,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               onClick={(event) => openRailSection("dialogues", event.currentTarget, event.detail === 0 ? "keyboard" : "pointer")}
             ><SidebarRightStatusIndicator status={railDialoguesIndicator} active={false} className="sidebar-right-status--rail" t={t} /><MessageSquare aria-hidden="true" /></IconButton>
           </div>
+          </SidebarErrorBoundary>
         </nav>
         <nav className="sidebar__rail-utility" aria-label={t("a11y.productNavigation")}>
           <IconButton className={cx(route.kind === "taskInbox" && "is-active")} label={t("inbox.title")} onClick={() => navigateAndClose({ kind: "taskInbox" })}><Inbox aria-hidden="true" /></IconButton>

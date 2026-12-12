@@ -50,6 +50,79 @@ afterEach(async () => {
 });
 
 describe("Sidebar progressive conversation search", () => {
+  it("retries a failed task list in place, keeping project search and returning keyboard focus", async () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      let failed = false;
+      function Groups() {
+        if (failed) throw new Error("sensitive group details");
+        return <button type="button" className="test-group">Group</button>;
+      }
+      const onNavigate = vi.fn();
+      const { container, rerender } = await renderSidebar(async () => [], { onNavigate, groupNavigation: <Groups /> });
+      await lockProjectSearch(container, "Project A");
+      await act(async () => vi.advanceTimersByTimeAsync(32));
+      const search = container.querySelector<HTMLInputElement>("#conversation-search-input")!;
+      const list = container.querySelector(".sidebar__sessions");
+      container.querySelector<HTMLButtonElement>(".test-group")!.focus();
+      failed = true;
+      await rerender({ groupNavigation: <Groups /> });
+      const retry = container.querySelector<HTMLButtonElement>(".sidebar__sessions .sidebar-error button")!;
+      expect(document.activeElement).toBe(retry);
+      expect(container.textContent).not.toContain("sensitive group details");
+      expect(container.querySelector(".sidebar__sessions")).toBe(list);
+      expect(container.querySelector("#conversation-search-input")).toBe(search);
+      expect(container.querySelector(".conversation-search__project-lock")?.textContent).toContain("Project A");
+      expect(container.querySelector(".sidebar__utility button")).not.toBeNull();
+      failed = false;
+      await act(async () => retry.click());
+      expect(container.querySelector(".test-group")).not.toBeNull();
+      expect(document.activeElement).toBe(search);
+      expect(container.querySelector(".conversation-search__project-lock")?.textContent).toContain("Project A");
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("isolates sidebar projection errors, leaves outside focus alone and resets only for another owner or presentation", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const draft = document.body.appendChild(document.createElement("textarea"));
+      const { container, snapshot, rerender } = await renderSidebar(async () => []);
+      const header = container.querySelector(".sidebar__header");
+      const broken: AppSnapshot = {
+        ...snapshot,
+        get extensions(): AppSnapshot["extensions"] { throw new Error("unavailable extension projection"); }
+      };
+      draft.focus();
+      await rerender({ snapshot: broken });
+      expect(container.querySelector(".sidebar-error")).not.toBeNull();
+      expect(document.activeElement).toBe(draft);
+      await rerender({ snapshot: { ...snapshot, revision: 2n }, route: { kind: "projects" } });
+      expect(container.querySelector(".sidebar-error")).not.toBeNull();
+      await rerender({ sidebarOwnerId: "another owner" });
+      expect(container.querySelector(".sidebar-error")).toBeNull();
+      expect(document.activeElement).toBe(draft);
+      await rerender({ mode: "rail", width: 78 });
+      const railSearch = "[data-rail-search-trigger]";
+      container.querySelector<HTMLButtonElement>(railSearch)!.focus();
+      await rerender({ snapshot: broken });
+      const retry = container.querySelector<HTMLButtonElement>("[aria-label='errorBoundary.sidebarRetry']")!;
+      expect(document.activeElement).toBe(retry);
+      await rerender({ snapshot });
+      await act(async () => retry.click());
+      expect(document.activeElement).toBe(container.querySelector(railSearch));
+      await rerender({ snapshot: broken });
+      await rerender({ snapshot, mode: "expanded", width: 320 });
+      expect(container.querySelector(".sidebar-error")).toBeNull();
+      expect(container.querySelector(".sidebar__header")).toBe(header);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("locks project search to current navigation members, preserves the lock on reset, and releases it explicitly", async () => {
     vi.useFakeTimers();
     const onSearchMessages = vi.fn<SidebarProps["onSearchMessages"]>(async () => [

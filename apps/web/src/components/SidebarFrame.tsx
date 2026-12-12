@@ -73,6 +73,45 @@ export interface SidebarFrameProps {
 }
 
 export function SidebarFrame(props: SidebarFrameProps): JSX.Element {
+  return <SidebarFrameShell {...props}>{() => <SidebarFrameBody {...props} />}</SidebarFrameShell>;
+}
+
+type SidebarFrameBodyProps = Pick<SidebarFrameProps, "expandedBody" | "railBody" | "railSearchButtonRef"
+  | "railSearchHasPopup" | "railSearchExpanded" | "searchLabel" | "onSearch" | "onExpand" | "onHide" | "onNewTask" | "t">;
+
+export function SidebarFrameBody(props: SidebarFrameBodyProps): JSX.Element {
+  return <>
+    <div className="sidebar__expanded-view">
+      {props.expandedBody}
+    </div>
+
+    <div className="sidebar__rail-view">
+      <div className="sidebar__rail-actions">
+        <IconButton label={props.t("a11y.expandNavigation")} onClick={props.onExpand}><PanelLeftOpen aria-hidden="true" /></IconButton>
+        <IconButton label={props.t("a11y.closeNavigation")} onClick={props.onHide}><X aria-hidden="true" /></IconButton>
+        <IconButton label={props.t("nav.newTask")} onClick={props.onNewTask}><CirclePlus aria-hidden="true" /></IconButton>
+        <IconButton
+          buttonRef={props.railSearchButtonRef}
+          data-rail-search-trigger="true"
+          aria-haspopup={props.railSearchHasPopup}
+          aria-expanded={props.railSearchExpanded}
+          tooltipOpen={props.railSearchExpanded ? false : undefined}
+          label={props.searchLabel ?? props.t("nav.searchTasks")}
+          onClick={props.onSearch}
+        ><Search aria-hidden="true" /></IconButton>
+      </div>
+      <div className="sidebar__rail-divider" aria-hidden="true" />
+      {props.railBody}
+    </div>
+  </>;
+}
+
+type SidebarFrameShellProps = Omit<SidebarFrameProps, Exclude<keyof SidebarFrameBodyProps, "onNewTask" | "t">> & {
+  readonly children: (root: RefObject<HTMLElement | null>, rail: boolean) => ReactNode;
+};
+
+/** Navigation chrome and drawer focus ownership survive a failed task list. */
+export function SidebarFrameShell(props: SidebarFrameShellProps): JSX.Element {
   const shortcutPlatform = currentAppShortcutPlatform();
   const newTaskCombo = effectiveAppShortcutCombos("new-maker", props.appShortcutOverrides, shortcutPlatform)[0];
   const rootRef = useRef<HTMLElement>(null);
@@ -225,28 +264,7 @@ export function SidebarFrame(props: SidebarFrameProps): JSX.Element {
       </div>
     </header>
 
-    <div className="sidebar__expanded-view">
-      {props.expandedBody}
-    </div>
-
-    <div className="sidebar__rail-view">
-      <div className="sidebar__rail-actions">
-        <IconButton label={props.t("a11y.expandNavigation")} onClick={props.onExpand}><PanelLeftOpen aria-hidden="true" /></IconButton>
-        <IconButton label={props.t("a11y.closeNavigation")} onClick={props.onHide}><X aria-hidden="true" /></IconButton>
-        <IconButton label={props.t("nav.newTask")} onClick={props.onNewTask}><CirclePlus aria-hidden="true" /></IconButton>
-        <IconButton
-          buttonRef={props.railSearchButtonRef}
-          data-rail-search-trigger="true"
-          aria-haspopup={props.railSearchHasPopup}
-          aria-expanded={props.railSearchExpanded}
-          tooltipOpen={props.railSearchExpanded ? false : undefined}
-          label={props.searchLabel ?? props.t("nav.searchTasks")}
-          onClick={props.onSearch}
-        ><Search aria-hidden="true" /></IconButton>
-      </div>
-      <div className="sidebar__rail-divider" aria-hidden="true" />
-      {props.railBody}
-    </div>
+    {props.children(rootRef, railPresentation)}
 
     <DesktopUpdateBanner collapsed={railPresentation} probeRuntimeActivity={props.probeRuntimeActivity} t={props.t} />
     {railPresentation

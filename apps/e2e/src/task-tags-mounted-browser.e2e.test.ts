@@ -13,7 +13,7 @@ const mountedIt = browserPath && webDirectory ? it : it.skip;
 let fixture: OrchestratorE2eFixture | undefined, browser: Browser | undefined;
 afterEach(async () => { await browser?.close(); browser = undefined; await fixture?.close(); fixture = undefined; });
 
-mountedIt("edits and drags tags through the production task page and retains their exact catalog order", { timeout: 90_000 }, async () => {
+async function openTaggedTask() {
   fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const manager = await fixture.pair("Tag manager");
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
@@ -31,6 +31,51 @@ mountedIt("edits and drags tags through the production task page and retains the
   await page.getByLabel("Device name").fill("Tags Web");
   await page.locator("form.pair-form button[type=submit]").click();
   await page.locator(".session-header-menu > summary").waitFor({ state: "visible" });
+  return { page, fixture, manager, sessionId, errors };
+}
+
+mountedIt("retries a failed sidebar search from the keyboard without remounting the task or losing its draft", { timeout: 90_000 }, async () => {
+  const { page, errors } = await openTaggedTask();
+  const editor = page.locator("#main-content .composer-rich-editor__content").first();
+  await editor.fill("Keep my unsent tag notes");
+  const before = await editor.elementHandle();
+  const route = page.url();
+  const search = page.locator("#conversation-search-input");
+  const retry = page.getByRole("button", { name: "Retry loading tasks" });
+  // Fail construction of the new result only, including React's recovery
+  // render. The production app, shell, pairing and search are unmodified.
+  const undo = await page.evaluateHandle(() => {
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (this: Element, name: string, value: string) {
+      if (name === "class" && value === "conversation-search-result__title") throw new Error("Result rendering failed");
+      setAttribute.call(this, name, value);
+    };
+    return () => { Element.prototype.setAttribute = setAttribute; };
+  });
+  try {
+    await search.fill("Tagged task");
+    await retry.waitFor({ state: "visible" });
+    expect(await search.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+    expect(await page.locator(".sidebar__sessions [data-error-boundary-scope=sidebar]").count()).toBe(1);
+    expect(await before.evaluate(element => element.isConnected)).toBe(true);
+    expect(await editor.textContent()).toContain("Keep my unsent tag notes");
+  } finally {
+    await undo.evaluate(restore => restore());
+    await undo.dispose();
+  }
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await page.locator(".conversation-search-result__title").first().waitFor({ state: "visible" });
+  expect(await search.inputValue()).toBe("Tagged task");
+  expect(await search.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+  expect(await before.evaluate(element => element.isConnected)).toBe(true);
+  expect(await editor.textContent()).toContain("Keep my unsent tag notes");
+  expect(page.url()).toBe(route);
+  expect(errors).toEqual([]);
+});
+
+mountedIt("edits and drags tags through the production task page and retains their exact catalog order", { timeout: 90_000 }, async () => {
+  const { page, fixture, manager, sessionId, errors } = await openTaggedTask();
   await selectSystemTheme(page);
   const open = async () => {
     await page.locator(".session-header-menu > summary").click();
