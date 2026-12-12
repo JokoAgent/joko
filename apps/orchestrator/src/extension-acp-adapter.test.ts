@@ -266,19 +266,20 @@ it.each(["result", "error"] as const)("keeps only the ACP plan preceding the pro
 
 it("does not bind a queued idle ACP plan to the next prompt after session/load", async () => {
   const f = acpLifecycleFixture();
-  const gate = Promise.withResolvers<void>();
+  let releaseGate!: () => void;
+  const gate = new Promise<void>(resolve => { releaseGate = resolve; });
   const update = (body: object) => f.receive({ method: "session/update", params: { sessionId: "native", update: body } });
   try {
     const binding = await f.start();
     await f.adapter.closeSession(binding, f.context);
     await f.adapter.resumeSession(binding, f.context);
-    f.emitBackground.mockImplementationOnce(() => gate.promise);
+    f.emitBackground.mockImplementationOnce(() => gate);
     update({ sessionUpdate: "usage_update", used: 42, size: 100 });
     await vi.waitFor(() => expect(f.emitBackground).toHaveBeenCalledOnce());
     update({ sessionUpdate: "plan", entries: [{ content: "stale" }] });
     await f.send();
     update({ sessionUpdate: "plan", entries: [{ content: "fresh" }] });
-    gate.resolve();
+    releaseGate();
     f.finish("end_turn");
     await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
     expect(f.emit.mock.calls.map(([event]) => event)).toEqual([
@@ -286,7 +287,7 @@ it("does not bind a queued idle ACP plan to the next prompt after session/load",
       expect.objectContaining({ type: "tool_result", name: "update_plan" }), { type: "done", outcome: "completed" }
     ]);
     expect(f.emitBackground).toHaveBeenCalledOnce();
-  } finally { gate.resolve(); await f.adapter.dispose(); }
+  } finally { releaseGate(); await f.adapter.dispose(); }
 });
 
 it.each(["cancelled", "refusal"] as const)("does not report a successful ACP plan for %s", async stopReason => {
