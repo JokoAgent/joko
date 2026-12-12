@@ -427,7 +427,7 @@ import {
   type MobileIncomingShareSnapshot
 } from "./mobile-incoming-share";
 import { mobileIncomingShareTaskDestinations } from "./mobile-incoming-share-destinations";
-import { MobileWallpaperStore, supportsAppWallpaper, wallpaperReadingFill } from "./mobile-wallpaper";
+import { MobileWallpaperStore, supportsAppWallpaper, visibleAppWallpaper, wallpaperReadingFill } from "./mobile-wallpaper";
 import { MobileWallpaperBackdrop } from "./MobileWallpaperBackdrop";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 
@@ -807,8 +807,8 @@ export function App() {
   const scheme = useColorScheme();
   const dark = resolveMobileDarkTheme(theme.preference, scheme);
   const wallpaper = useSyncExternalStore(mobileWallpaper.subscribe, () => mobileWallpaper.snapshot);
-  const activeWallpaper = wallpaper.mode !== "off" && !updates.forced && !deviceReview && page !== "remote-desktop"
-    && !mobileConnectionStageRequired(state.activeProfileId, page) ? wallpaper.file : undefined;
+  const activeWallpaper = !updates.forced && !deviceReview && page !== "remote-desktop"
+    && !mobileConnectionStageRequired(state.activeProfileId, page) ? visibleAppWallpaper(wallpaper) : undefined;
   useLayoutEffect(() => {
     if (Platform.OS === "android" && theme.status !== "loading") {
       Appearance.setColorScheme(theme.preference === "system" ? "unspecified" : theme.preference);

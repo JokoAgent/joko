@@ -18,6 +18,11 @@ export function supportsAppWallpaper(platform: string): boolean {
   return platform === "ios" || platform === "android";
 }
 
+/** A saved 0% selection uses the plain theme, including its opaque reading surfaces. */
+export function visibleAppWallpaper(choice: WallpaperChoice): CustomWallpaper | undefined {
+  return choice.mode !== "off" && choice.appearance.visibility !== 0 ? choice.file : undefined;
+}
+
 export function normalizeWallpaperVisibility(value: unknown): number | null {
   if (value === null || value === undefined) return null;
   if (typeof value !== "number" || !Number.isFinite(value)) return null;

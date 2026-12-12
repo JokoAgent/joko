@@ -7,6 +7,7 @@ import {
   MobileWallpaperStore,
   normalizeWallpaperAppearance,
   supportsAppWallpaper,
+  visibleAppWallpaper,
   wallpaperRaisedFill,
   wallpaperReadingFill,
   wallpaperScrimOpacity,
@@ -129,6 +130,17 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     expect(supportsAppWallpaper("ios")).toBe(true);
     expect(supportsAppWallpaper("android")).toBe(true);
     expect(supportsAppWallpaper("web")).toBe(false);
+  });
+
+  it("uses the plain app theme at 0% without losing a saved static or dynamic wallpaper", () => {
+    for (const mode of ["static", "dynamic"] as const) {
+      const saved = { mode, file: sampleWallpaper, appearance: { visibility: 0, blur: 10 } };
+      expect(visibleAppWallpaper(saved)).toBeUndefined();
+      expect(saved.file).toBe(sampleWallpaper);
+      expect(visibleAppWallpaper({ ...saved, appearance: { ...saved.appearance, visibility: 1 } })).toBe(sampleWallpaper);
+      expect(visibleAppWallpaper({ ...saved, appearance: defaultWallpaperAppearance })).toBe(sampleWallpaper);
+      expect(visibleAppWallpaper({ ...saved, mode: "off", appearance: defaultWallpaperAppearance })).toBeUndefined();
+    }
   });
 
   it("persists, clamps, hydrates, and resets visibility and blur appearance settings", async () => {
