@@ -63,8 +63,43 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     expect(await notice(first).getByText(failure(1), { exact: true }).isVisible()).toBe(true);
     // Observe the real write without making receipt of a particular browser event a condition of success.
     const finished = original.finishedAt ?? original.triggeredAt;
-    const dismissalKey = "joko:schedule-failure-dismissal:v1:" + JSON.stringify([fixture.application.serverId, sessionId])
-      + ":" + JSON.stringify([finished ? timestampMs(finished) : 0, scheduleId, original.runId, original.triggerId]);
+    const prefix = "joko:schedule-failure-dismissal:v1:";
+    const suffix = ":" + JSON.stringify([finished ? timestampMs(finished) : 0, scheduleId, original.runId, original.triggerId]);
+    const dismissalKey = prefix + JSON.stringify([fixture.application.serverId, sessionId]) + suffix;
+    // A successful Playwright click does not prove that the original button received it.
+    // Observe the second document without changing focus, hit testing or the click itself.
+    const observeClick = second.evaluateHandle(expected => {
+      const doc = document, controller = new AbortController();
+      const options = { capture: true, passive: true, signal: controller.signal };
+      const button = () => Array.from(doc.querySelectorAll<HTMLButtonElement>(
+        '.session-bottom-overlay .error-tail-banner[role="status"] button[aria-label="Dismiss"]'
+      )).find(node => node.closest(".error-tail-banner")?.querySelector("p")?.textContent === expected);
+      const originalButton = button();
+      const hit = (event: Event) => {
+        const live = button();
+        return live && event.composedPath().includes(live) ? live : undefined;
+      };
+      let down: HTMLButtonElement | undefined, up: HTMLButtonElement | undefined, clicked: HTMLButtonElement | undefined;
+      let captured: Event | undefined, bubbled = false;
+      doc.addEventListener("pointerdown", event => { if (event.isTrusted) down = hit(event); }, options);
+      doc.addEventListener("pointerup", event => { if (event.isTrusted) up = hit(event); }, options);
+      doc.addEventListener("click", event => {
+        if (!event.isTrusted) return;
+        captured = event;
+        clicked = hit(event);
+        bubbled = false;
+      }, options);
+      doc.addEventListener("click", event => { if (event === captured) bubbled = true; }, { ...options, capture: false });
+      return {
+        read: () => ({
+          sameDocument: doc === document, originalFound: !!originalButton, pointerDown: !!down, pointerUp: !!up, clickCaptured: !!captured,
+          clickOnDismiss: !!clicked, clickBubbled: bubbled, clickPrevented: captured?.defaultPrevented === true,
+          sameButton: !!clicked && down === clicked && up === clicked, clickedOriginal: !!clicked && clicked === originalButton,
+          originalStillMounted: !!originalButton && originalButton === button(), clickedStillMounted: !!clicked && clicked === button()
+        }),
+        stop: () => controller.abort()
+      };
+    }, failure(1)).catch(() => undefined);
     const probe = await firstDocument.evaluateHandle((doc, key) => {
       const owner = doc.defaultView!;
       const receipt = { trustedWrite: false, sameStorageArea: false, readableAtEvent: false, documentVisible: false };
@@ -80,6 +115,7 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
       owner.addEventListener("storage", observe);
       return { receipt, stop: () => owner.removeEventListener("storage", observe) };
     }, dismissalKey);
+    const clickProbe = await observeClick;
     try {
       await notice(second).getByRole("button", { name: "Dismiss", exact: true }).click();
       await Promise.all([notice(first).waitFor({ state: "detached" }), notice(second).waitFor({ state: "detached" })]);
@@ -87,11 +123,28 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     } catch (cause) {
       const detached = (page: Page) => notice(page).count().then(count => count === 0).catch(() => null);
       const hasMarker = (page: Page) => page.evaluate(key => localStorage.getItem(key) === "1", dismissalKey).catch(() => null);
-      const [firstDetached, secondDetached, firstMarker, secondMarker, firstEvent] = await Promise.all([
-        detached(first), detached(second), hasMarker(first), hasMarker(second), probe.evaluate(value => value.receipt).catch(() => null)
+      const otherOwner = (page: Page) => page.evaluate(({ prefix, suffix, dismissalKey, sessionId }) => {
+        for (let index = 0; index < localStorage.length; index++) {
+          const key = localStorage.key(index);
+          if (!key || key === dismissalKey || !key.startsWith(prefix) || !key.endsWith(suffix) || localStorage.getItem(key) !== "1") continue;
+          try {
+            const scope: unknown = JSON.parse(key.slice(prefix.length, -suffix.length));
+            if (Array.isArray(scope) && scope.length === 2 && typeof scope[0] === "string" && scope[1] === sessionId
+              && prefix + JSON.stringify(scope) + suffix === key) return true;
+          } catch { /* Ignore unrelated malformed keys. */ }
+        }
+        return false;
+      }, { prefix, suffix, dismissalKey, sessionId }).catch(() => null);
+      const [firstDetached, secondDetached, firstMarker, secondMarker, firstEvent, secondClick, firstOtherOwner, secondOtherOwner] = await Promise.all([
+        detached(first), detached(second), hasMarker(first), hasMarker(second), probe.evaluate(value => value.receipt).catch(() => null),
+        clickProbe?.evaluate(value => value.read()).catch(() => null) ?? null, otherOwner(first), otherOwner(second)
       ]);
-      throw new Error(`Schedule dismissal did not converge: ${JSON.stringify({ firstDetached, secondDetached, firstMarker, secondMarker, firstEvent })}`, { cause });
+      throw new Error(`Schedule dismissal did not converge: ${JSON.stringify({
+        firstDetached, secondDetached, firstMarker, secondMarker, firstEvent, secondClick, firstOtherOwner, secondOtherOwner
+      })}`, { cause });
     } finally {
+      await clickProbe?.evaluate(value => value.stop()).catch(() => undefined);
+      await clickProbe?.dispose().catch(() => undefined);
       await probe.evaluate(value => value.stop()).catch(() => undefined);
       await probe.dispose();
       await firstDocument.dispose();
