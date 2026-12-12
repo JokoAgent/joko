@@ -26,7 +26,7 @@ import { CredentialVault } from "./credential-vault.js";
 import { McpRouter, type McpClientFactoryInput } from "./mcp-router.js";
 import { nativeStateObservation, SESSION_NATIVE_STATE_OBSERVATION_SETTING_KEY } from "./native-state-observation.js";
 import { OperationalWorkspaceSnapshotRepository } from "./operational-workspace-snapshots.js";
-import { toProtoEventCursor, toProtoTimestamp } from "./proto-mapper.js";
+import { toProtoEvent, toProtoEventCursor, toProtoTimestamp } from "./proto-mapper.js";
 import { SESSION_RUNTIME_STATE_SETTING_KEY } from "./session-runtime-state.js";
 import { InteractionDecisionValidationError, SessionHost } from "./session-host.js";
 import { WorkspaceChangeSetService } from "./workspace-change-set.js";
@@ -2349,6 +2349,45 @@ describe("Connect typed feature boundaries", () => {
       ["signed-out", false],
       ["ready", true]
     ]);
+  });
+
+  it("omits a legacy Claude memory Blob from Event and Tool Call reads without hiding an ordinary call's identical output", async () => {
+    const store = new OperationalStore(":memory:");
+    try {
+      const sessionId = "memory-session", targetId = "workspace", backendId = "claude";
+      store.upsertBackend({ id: backendId, adapterKind: "claude-agent-sdk-stdio", instanceGeneration: 1,
+        displayName: "Claude", version: "test", health: "healthy", installationState: "installed", authenticationState: "not_required",
+        capabilities: new Map(), models: [], tools: [], diagnostics: [] });
+      store.upsertTarget({ id: targetId, backendId, displayName: "Target", workspaceRoot: tmpdir(), managed: false, trusted: true });
+      store.createSession({ id: sessionId, backendId, targetId, title: "Test", binding: { opaqueRef: "native", generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+      const artifact = store.putArtifact({ id: "shared-output", sessionId, storageKey: "fixture-output", sha256: "a".repeat(64),
+        byteLength: 48_000, mimeType: "text/plain", fileName: "mcp-tool-output.txt" }).blob;
+      const names = ["joko_memory", "reports"].map(id => "mcp__joko_" + createHash("sha256").update(id).digest("hex").slice(0, 24) + "__memory_list");
+      for (const [i, name] of names.entries()) store.appendEvent({
+        id: "result-" + i, backendId, targetId, sessionId, generation: 1, traceId: "fixture",
+        metadata: { namespace: "claude-code", fields: { queryGeneration: 1, sessionGeneration: 1 } },
+        payload: { type: "tool_result", callId: "call-" + i, name, output: "original preview", isError: false, artifact }
+      });
+      const services = createConnectServices(stubApplication({ store }));
+      const list = await invoke<contract.ListToolCallsResponse>(services.tool.listToolCalls, create(contract.ListToolCallsRequestSchema, { sessionId }));
+      const calls = fromBinary(contract.ListToolCallsResponseSchema,
+        toBinary(contract.ListToolCallsResponseSchema, create(contract.ListToolCallsResponseSchema, list))).toolCalls;
+      expect(calls).toHaveLength(2);
+      for (const [i, name] of names.entries()) {
+        const toolCallId = "call-" + i;
+        const fetched = await invoke<contract.GetToolCallResponse>(services.tool.getToolCall, create(contract.GetToolCallRequestSchema, { toolCallId }));
+        const event = fromBinary(contract.EventSchema, toBinary(contract.EventSchema, toProtoEvent(store.findEvent("result-" + i)!)));
+        const kind = event.payload?.kind;
+        if (kind?.case !== "toolCallCompleted") throw new Error("Missing historical tool result.");
+        for (const call of [kind.value.toolCall, fetched.toolCall, calls.find(item => item.toolCallId === toolCallId)]) {
+          expect(call).toMatchObject({ toolCallId, toolId: name, state: contract.ToolCallState.SUCCEEDED });
+          expect(call?.result?.parts[0]?.content).toEqual({ case: "text", value: i === 0 ? "[private memory result withheld]" : "original preview" });
+          expect(call?.result?.truncated).toBe(i !== 0);
+          expect(call?.result?.completeOutput?.blobId).toBe(i === 0 ? undefined : artifact.id);
+        }
+      }
+    } finally { store.close(); }
   });
 
   it("projects durable Tool Calls and aborts the owning Run", async () => {

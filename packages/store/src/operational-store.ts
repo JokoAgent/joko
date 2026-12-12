@@ -75,6 +75,7 @@ import {
   assertAudioArtifactMetadata,
   type AudioArtifactMetadata,
   type BlobRef,
+  isClaudeMemoryTool,
   isNativeNavigationTarget,
   NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD,
   NATIVE_HISTORY_ASSISTANT_STREAM_FIELD,
@@ -12456,7 +12457,8 @@ export class OperationalStore {
     return this.write(() => {
       const row = this.database.prepare("SELECT * FROM events WHERE id = ?").get(input.id) as Row | undefined;
       if (row === undefined) return this.appendEvent(input);
-      const existing = eventFromRow(row);
+      // The public projection must not weaken the original Blob identity fence.
+      const existing = replayEventFromRow(row);
       const sameProjection =
         existing.backendId === input.backendId &&
         existing.targetId === input.targetId &&
@@ -12467,7 +12469,7 @@ export class OperationalStore {
       if (!sameProjection) {
         throw new StoreError(`Deterministic event ID collision for ${input.id}.`);
       }
-      return existing;
+      return withoutLegacyMemoryAttachment(existing);
     });
   }
 
@@ -24652,6 +24654,28 @@ function cursorBigInt(value: unknown): bigint {
 }
 
 function eventFromRow(row: Row): PersistedEvent {
+  return withoutLegacyMemoryAttachment(replayEventFromRow(row));
+}
+
+function isClaudeProjectionSource({ metadata: source, payload }: PersistedEvent): boolean {
+  return source?.namespace === "claude-code" && typeof source.fields["queryGeneration"] === "number"
+    && typeof source.fields["sessionGeneration"] === "number"
+    || source?.namespace === "claude-code.native_history" && source.fields["nativeHydration"] === true && (
+      source.fields["nativeMessageType"] === "assistant" && (payload.type === "tool_start" || payload.type === "message_complete")
+      || source.fields["nativeMessageType"] === "user" && payload.type === "tool_result");
+}
+
+// Old local Claude results could link a complete text file. Only that call's
+// reference is private: another ordinary tool can share the same deduplicated Blob.
+function withoutLegacyMemoryAttachment(event: PersistedEvent): PersistedEvent {
+  const { payload } = event;
+  if (payload.type !== "tool_result" || payload.artifact === undefined || !payload.callId
+    || !isClaudeProjectionSource(event) || !isClaudeMemoryTool(payload.name)) return event;
+  const { artifact: _privateOutput, ...result } = payload;
+  return { ...event, payload: result };
+}
+
+function replayEventFromRow(row: Row): PersistedEvent {
   const stored = parseJson<{
     readonly payload: unknown;
     readonly pi?: NonNullable<AppendEventInput["pi"]> | null;
@@ -24712,11 +24736,7 @@ function eventFromRow(row: Row): PersistedEvent {
   // Old rows predate the adapters' private projections. Read them exactly
   // as a new hydration would, without rewriting history or relaxing ID checks.
   const source = event.metadata;
-  if (source?.namespace === "claude-code" && typeof source.fields["queryGeneration"] === "number"
-    && typeof source.fields["sessionGeneration"] === "number"
-    || source?.namespace === "claude-code.native_history" && source.fields["nativeHydration"] === true && (
-      source.fields["nativeMessageType"] === "assistant" && (payload.type === "tool_start" || payload.type === "message_complete")
-      || source.fields["nativeMessageType"] === "user" && payload.type === "tool_result")) {
+  if (isClaudeProjectionSource(event)) {
     const projected = redactClaudeMemoryToolEvent(payload);
     if (projected !== payload) return { ...event, payload: projected };
   }

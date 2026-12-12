@@ -294,6 +294,43 @@ describe("OperationalStore", () => {
       .toThrow("Deterministic event ID collision");
   });
 
+  it("hides a legacy Claude memory result link on read without changing the shared Blob or its replay identity", () => {
+    const f = createFixture("claude-agent-sdk-stdio"), file = f.store.filePath;
+    const name = "mcp__joko_" + createHash("sha256").update("joko_memory").digest("hex").slice(0, 24) + "__memory_list";
+    const artifact = f.store.putArtifact({ id: "shared-output", sessionId: "session-1", storageKey: "fixture-output",
+      sha256: "a".repeat(64), byteLength: 48_000, mimeType: "text/plain", fileName: "mcp-tool-output.txt" }).blob;
+    const legacy = { id: "private-result", backendId: "pi", targetId: "target-1", sessionId: "session-1", generation: 0,
+      traceId: "fixture", metadata: { namespace: "claude-code", fields: { queryGeneration: 1, sessionGeneration: 0 } },
+      payload: { type: "tool_result" as const, callId: "private", name, output: "sentinel-list", isError: false, artifact } };
+    const ordinary = { ...legacy, id: "ordinary-result", payload: { ...legacy.payload, callId: "ordinary",
+      name: "mcp__third_party__memory_list", output: "visible" } };
+    const other = { ...legacy, id: "other-source", metadata: { ...legacy.metadata, namespace: "other" } };
+    const unconfirmed = { ...legacy, id: "incomplete", metadata: { namespace: "claude-code", fields: { queryGeneration: 1 } } };
+    const unmatched = { ...legacy, id: "no-call", payload: { ...legacy.payload, callId: "" } };
+    const before = f.store.appendEvent(legacy);
+    for (const event of [ordinary, other, unconfirmed, unmatched]) f.store.appendEvent(event);
+    f.store.close();
+    f.replaceStore(new OperationalStore(file));
+    const { artifact: _privateOutput, ...result } = legacy.payload;
+    const visible = { ...result, output: "[private memory result withheld]" };
+    expect(f.store.findEvent(legacy.id)).toEqual({ ...before, payload: visible });
+    expect(f.store.listEvents({ sessionId: legacy.sessionId }).find(event => event.id === legacy.id)?.payload).toEqual(visible);
+    for (const event of [ordinary, other, unconfirmed, unmatched]) expect(f.store.findEvent(event.id)?.payload).toEqual(event.payload);
+    expect(f.store.getArtifact(artifact.id).blob).toEqual(artifact);
+    const replay = { ...legacy, payload: { ...legacy.payload, output: visible.output } };
+    expect(f.store.appendEventIfAbsent(replay)).toEqual({ ...before, payload: visible });
+    for (const payload of [visible, { ...replay.payload, artifact: { ...artifact, id: "different" } },
+      { ...replay.payload, artifact: { ...artifact, sha256: "b".repeat(64) } }]) {
+      expect(() => f.store.appendEventIfAbsent({ ...replay, payload })).toThrow("Deterministic event ID collision");
+    }
+    f.store.close();
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const saved = db.prepare("SELECT payload_json FROM events WHERE id = ?").get(legacy.id)!;
+      expect(JSON.parse(String(saved["payload_json"]))).toMatchObject({ payload: legacy.payload });
+    } finally { db.close(); }
+  });
+
   it("keeps a Side Chat's native prefix private across pagination, search, quotes and a cold restart", () => {
     const f = createFixture(), source = f.store.getSession("session-1").descriptor;
     const fingerprint = (reference: string) => `sha256:${createHash("sha256").update(reference).digest("hex")}`;
