@@ -8353,6 +8353,94 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.newTask.readSync(identity)).toBeNull();
   });
 
+  it.each(["submit generation", "watch delivery", "cold blob", "later operation", "redacted", "legacy"] as const)(
+    "checks the original uploaded follow-up before advancing the retained conversation: %s", async variant => {
+      const network = projectedNetwork(attachmentSnapshot), saved = memoryStorage(credential), drafts = memoryDraftStores();
+      const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "session" };
+      const input = localAttachmentDraft("Original follow-up"), files = attachmentFileFixture();
+      const valid = variant === "redacted" || variant === "legacy";
+      let sequence = 0, receipt!: Operation;
+      vi.mocked(network.uploadBlob).mockImplementation(async (_credential, source) =>
+        committedAttachment(input.attachments.find(item => item.fileName === source.fileName) as MobileLocalComposerAttachment));
+      vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+        if (mutation.payload.case === "createSession") {
+          const enqueue = async (id: string, value: MobileComposerDraft) => {
+            drafts.newTask.saveConversationInput(identity, operationId, value);
+            await drafts.newTask.queueFollowUp(identity, operationId, id, value);
+          };
+          await enqueue("earlier", plainTextMobileComposerDraft("Already sent"));
+          await enqueue("original", input);
+          if (!valid) await enqueue("later", plainTextMobileComposerDraft("Still queued"));
+          drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
+          return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+            result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } } });
+        }
+        const accepted = create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
+            queueItemId: operationId, sessionId: task.sessionId, backendId: "backend", targetId: "target", state: QueueItemState.ACCEPTED
+          }) } } });
+        if (operationId !== "original") return accepted;
+        receipt = accepted;
+        if (variant !== "legacy") {
+          const projected = clone(OperationMutationSchema, mutation);
+          if (projected.payload.case !== "sendInput") throw new Error("Expected follow-up input");
+          if (variant === "submit generation") projected.preconditions[0]!.expectedGeneration += 1n;
+          if (variant === "watch delivery") projected.payload.value.deliveryMode = QueueDeliveryMode.STEER;
+          if (variant === "later operation") receipt.operationId = "later";
+          for (const { content } of projected.payload.value.input!.parts) {
+            if (variant === "cold blob" && content.case === "file") content.value.blobId = "other-blob";
+            if (variant === "redacted" && content.case === "text") content.value = "[REDACTED]";
+          }
+          receipt.mutation = projected;
+        }
+        if (variant === "submit generation") return receipt;
+        if (variant === "watch delivery") return create(OperationSchema, {
+          operationId, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING
+        });
+        throw new Error("Follow-up reply lost");
+      });
+      vi.mocked(network.waitOperation).mockImplementationOnce(async () => receipt);
+      const app = client(network, saved.storage, undefined, undefined, () => `task-${++sequence}`, undefined, drafts, files.files);
+      await app.start();
+      await expect(app.create("target", "Retained", plainTextMobileComposerDraft("First"), undefined, undefined, {
+        optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+        onUploadingChange: () => undefined
+      })).resolves.toEqual({ sessionId: task.sessionId, created: true, sent: false, definitive: false });
+      expect(vi.mocked(network.submit).mock.calls.map(([, id]) => id)).toEqual(["task-1", "task-2", "earlier", "original"]);
+      expect(network.waitOperation).toHaveBeenCalledTimes(variant === "watch delivery" ? 1 : 0);
+      const retained = await drafts.newTask.readDurable(identity), pending = saved.pending();
+      expect(retained?.submission).toMatchObject({ firstInputAccepted: true, sendOperationId: "task-2", runtimeGeneration: "8" });
+      expect(retained?.conversation?.followUps).toMatchObject([
+        { operationId: "earlier", state: "accepted" },
+        { operationId: "original", state: "dispatching", input: { attachments: [
+          { state: "uploaded", blobId: "blob-image-one" }, { state: "uploaded", blobId: "blob-file-one" }
+        ] } },
+        ...(valid ? [] : [{ operationId: "later", state: "queued" }])
+      ]);
+      expect(pending).toMatchObject([{ kind: "send", operationId: "original", state: variant === "watch delivery" ? "accepted" : "unknown" }]);
+      app.dispose();
+
+      const next = projectedNetwork(attachmentSnapshot), cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver),
+        composer: new MobileComposerDraftStore(drafts.composer.driver) };
+      vi.mocked(next.getOperation).mockResolvedValue(receipt);
+      const recovered = client(next, saved.storage, undefined, undefined, () => "not-a-retry", undefined, cold, files.files);
+      await recovered.start();
+      expect(next.getOperation).toHaveBeenCalledExactlyOnceWith(credential, "original", expect.any(AbortSignal));
+      if (valid) {
+        expect(saved.pending()).toEqual([]);
+        expect(await cold.newTask.readDurable(identity)).toBeNull();
+        expect(await cold.composer.readDurable(task)).toEqual(plainTextMobileComposerDraft("Editing"));
+      } else {
+        await recovered.reconcile();
+        expect(vi.mocked(next.getOperation).mock.calls.map(([, id]) => id)).toEqual(["original", "original"]);
+        expect(saved.pending()).toEqual(pending);
+        expect(await cold.newTask.readDurable(identity)).toEqual(retained);
+        expect(await cold.composer.readDurable(task)).toBeNull();
+      }
+      expect(next.submit).not.toHaveBeenCalled();
+      expect(next.uploadBlob).not.toHaveBeenCalled();
+    });
+
   it("observes the same optimistic follow-up after restart without resending accepted messages", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores(), identity = { profileId: credential.profileId };
     let request = 0;

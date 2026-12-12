@@ -847,7 +847,7 @@ function unknownCreationOutcome(operation: Operation): boolean {
   return operation.state === OperationState.FAILED && operation.error?.code === "EFFECT_OUTCOME_UNKNOWN";
 }
 
-function matchesNewTaskFirstSend(operation: Operation, submission: MobileNewTaskSendSubmission): boolean {
+function matchesRetainedNewTaskSend(operation: Operation, submission: MobileNewTaskSendSubmission): boolean {
   if (operation.operationId !== submission.sendOperationId || operation.connectionId !== submission.connectionId) return false;
   const mutation = operation.mutation;
   if (!mutation) return true; // Older receipts carry only the operation identity and result.
@@ -12042,7 +12042,9 @@ export class MobileClient {
       }
       let receipt: TrackedMutationResult;
       if (followUp.state === "dispatching") {
-        const observed = await this.#observeRetainedNewTaskOperation({ ...submission, sendOperationId: followUp.operationId }, this.#epoch);
+        const observed = await this.#observeRetainedNewTaskOperation({
+          ...submission, input: followUp.input, sendOperationId: followUp.operationId
+        }, this.#epoch);
         if (!observed) return result(false, false);
         if (observed === "not-dispatched") {
           await this.#releaseNewTaskConversation(identity, submission, false);
@@ -19519,8 +19521,8 @@ export class MobileClient {
     if (this.#joinedTask || operation.operationId !== pending.operationId || operation.connectionId !== pending.connectionId) return false;
     if (pending.kind === "native-attach") return nativeAttachReceiptMatches(operation, pending.nativeAttach?.requestDigest);
     if (pending.kind === "send" && this.#credential) {
-      const retained = this.#retainedFirstSend(this.#credential, pending);
-      if (retained) return matchesNewTaskFirstSend(operation, retained);
+      const retained = this.#retainedNewTaskSend(this.#credential, pending);
+      if (retained) return matchesRetainedNewTaskSend(operation, retained);
     }
     if (pending.kind === "create" && this.#activeProfileId) {
       const retained = this.newTaskDrafts?.readSync({ profileId: this.#activeProfileId })?.submission;
@@ -19602,14 +19604,19 @@ export class MobileClient {
     return current();
   }
 
-  #retainedFirstSend(credential: PairedCredential, pending: PendingOperation): MobileNewTaskSendSubmission | undefined {
+  #retainedNewTaskSend(credential: PairedCredential, pending: PendingOperation): MobileNewTaskSendSubmission | undefined {
     if (pending.kind !== "send" || pending.taskJoinId !== undefined || this.#joinedTask
       || pending.connectionId !== credential.connectionId || this.#activeProfileId !== credential.profileId
       || this.#state.node?.serverId !== credential.serverId) return undefined;
-    const submission = this.newTaskDrafts?.readSync({ profileId: credential.profileId })?.submission;
-    return submission?.phase === "sending" && !submission.firstInputAccepted && submission.sessionId === pending.sessionId
-      && submission.sendOperationId === pending.operationId && submission.connectionId === credential.connectionId
-      && submission.serverId === credential.serverId ? submission : undefined;
+    const draft = this.newTaskDrafts?.readSync({ profileId: credential.profileId }), submission = draft?.submission;
+    if (submission?.phase !== "sending" || submission.sessionId !== pending.sessionId
+      || submission.connectionId !== credential.connectionId || submission.serverId !== credential.serverId) return undefined;
+    if (!submission.firstInputAccepted) return submission.sendOperationId === pending.operationId ? submission : undefined;
+    // Only the first unresolved follow-up can have been dispatched. Its own
+    // uploaded input was persisted before dispatch, independently of the first message.
+    const followUp = draft?.conversation?.followUps.find(item => item.state !== "accepted");
+    return followUp?.state === "dispatching" && followUp.operationId === pending.operationId
+      ? { ...submission, input: followUp.input, sendOperationId: followUp.operationId } : undefined;
   }
 
   async reconcile(epoch = this.#epoch): Promise<void> {
@@ -19638,7 +19645,7 @@ export class MobileClient {
           // The retained conversation reconciles this receipt below. Consuming it
           // here first can make a second, missing read look like "not dispatched".
           if (pending.kind === "create" ? retained?.phase === "creating" && retained.createOperationId === pending.operationId
-            : this.#retainedFirstSend(credential, pending)) continue;
+            : this.#retainedNewTaskSend(credential, pending)) continue;
         }
         if (pending.kind === "collaboration-paired") {
           const outcome = await this.#checkPairedWorker(pending, credential, epoch, this.#abort?.signal);
@@ -19848,7 +19855,7 @@ export class MobileClient {
       return undefined;
     }
     const matches = (value: Operation) => submission.phase === "creating" ? this.#matchesNewTaskCreation(value, submission)
-      : submission.sendOperationId && !submission.firstInputAccepted ? matchesNewTaskFirstSend(value, submission)
+      : submission.sendOperationId ? matchesRetainedNewTaskSend(value, submission)
       : value.operationId === operationId && value.connectionId === submission.connectionId;
     if (!matches(operation)) {
       this.#set({ error: `Operation ${operationId} does not match the retained request. Its input has not been resent.` });
@@ -19909,8 +19916,8 @@ export class MobileClient {
       } else await this.#receipt(operation, pending, epoch);
       throw new Error("The Joko node has this operation; its durable result was refreshed instead of discarding it.");
     }
-    const submission = this.#retainedFirstSend(credential, pending);
-    if (submission) {
+    const submission = this.#retainedNewTaskSend(credential, pending);
+    if (submission && !submission.firstInputAccepted) {
       const action = this.#claimMutation();
       try {
         // Seal the latest edits and flush all unsent input to the created
