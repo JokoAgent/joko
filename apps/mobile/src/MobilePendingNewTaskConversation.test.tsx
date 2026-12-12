@@ -10,7 +10,7 @@ import type { MobileComposerRichInput } from "./MobileComposerRichInput";
 let rich: ComponentProps<typeof MobileComposerRichInput>;
 vi.mock("react-native", () => ({
   StyleSheet: { create: (value: unknown) => value }, AppState: { currentState: "active" },
-  View: ({ children }: { children?: ReactNode }) => createElement("div", null, children),
+  View: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement("div", { "data-testid": testID }, children),
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement("div", { "data-testid": testID }, children),
   Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => createElement("span", { "data-testid": testID }, children),
   Pressable: ({ children, disabled, onPress }: { children?: ReactNode; disabled?: boolean; onPress?: () => void }) => createElement("button", { disabled, onClick: onPress }, children)
