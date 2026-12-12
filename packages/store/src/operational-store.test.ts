@@ -331,6 +331,63 @@ describe("OperationalStore", () => {
     } finally { db.close(); }
   });
 
+  it("withholds only proven Claude child memory start inputs across publication and cold transcript replay", () => {
+    const f = createFixture("claude-agent-sdk-stdio"), file = f.store.filePath;
+    const subagentRunId = "claude-task-" + createHash("sha256").update("child-fixture").digest("hex").slice(0, 32);
+    const childId = subagentRunId + ":child", run = delegatedRun(subagentRunId, "running", 10);
+    appendDelegatedRun(f.store, { ...run, children: [{ ...run.children![0]!, id: childId }] });
+    const name = "mcp__joko_" + createHash("sha256").update("joko_memory").digest("hex").slice(0, 24) + "__memory_read";
+    const metadata = { namespace: "claude-code.native_tasks", fields: {
+      nativeTaskProjection: true, sessionGeneration: 0, queryGeneration: 1
+    } };
+    const start = (sequence: number, patch: Partial<SubagentTranscriptEntry> = {}) => ({
+      id: `legacy-child-${sequence}`, backendId: "pi", targetId: "target-1", sessionId: "session-1",
+      runId: "run-1", generation: 0, traceId: "child-fixture", metadata,
+      payload: { type: "subagent_transcript" as const, subagentRunId, entry: {
+        id: `${subagentRunId}:entry:${sequence}`, sequence, childId, role: "tool" as const, occurredAt: 10 + sequence,
+        content: `${name} started.`, toolPhase: "start" as const, toolName: name, toolCallId: "shared-id",
+        toolInputJson: '{"key":"child-input-sentinel"}', ...patch
+      } }
+    });
+    const legacy = start(1);
+    const controls = [
+      start(2, { toolPhase: "end", content: "unproven old result", toolInputJson: undefined }),
+      start(3, { toolName: "mcp__ordinary__memory_read" }), start(4, { childId: undefined }),
+      start(5, { id: "another-entry" }), { ...start(6), metadata: { ...metadata, namespace: "other" } },
+      { ...start(7), metadata: { ...metadata, fields: { ...metadata.fields, nativeTaskProjection: false } } },
+      { ...start(8), metadata: { ...metadata, fields: { ...metadata.fields, sessionGeneration: 1 } } },
+      { ...start(9), metadata: { ...metadata, fields: { ...metadata.fields, queryGeneration: 0 } } },
+      start(10, { toolCallId: undefined })
+    ];
+    const visible = { ...legacy.payload, entry: { ...legacy.payload.entry, toolInputJson: "[private memory payload withheld]" } };
+    const published: unknown[] = [];
+    f.store.subscribe(event => { if (event.id === legacy.id) published.push(event); });
+    const receipt = f.store.appendEventIfAbsent(legacy);
+    expect(receipt.payload).toEqual(visible);
+    expect(published).toEqual([receipt]);
+    for (const control of controls) f.store.appendEvent(control);
+    f.store.close();
+    f.replaceStore(new OperationalStore(file));
+    expect(f.store.findEvent(legacy.id)).toEqual(receipt);
+    expect(f.store.listEvents({ sessionId: legacy.sessionId }).find(event => event.id === legacy.id)).toEqual(receipt);
+    for (const control of controls) expect(f.store.findEvent(control.id)?.payload).toEqual(control.payload);
+    const page = { sessionId: legacy.sessionId, subagentRunId, childId, limit: 1 };
+    const first = f.store.listSubagentTranscript(page);
+    expect(first.entries).toEqual([visible.entry]);
+    expect(f.store.listSubagentTranscript({ ...page, pageToken: first.nextPageToken! }).entries)
+      .toEqual([controls[0]!.payload.entry]);
+    expect(f.store.appendEventIfAbsent(legacy)).toEqual(receipt);
+    for (const payload of [visible, start(1, { toolInputJson: "different" }).payload]) {
+      expect(() => f.store.appendEventIfAbsent({ ...legacy, payload })).toThrow("Deterministic event ID collision");
+    }
+    f.store.close();
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const row = db.prepare("SELECT payload_json FROM events WHERE id = ?").get(legacy.id)!;
+      expect(JSON.parse(String(row["payload_json"]))).toMatchObject({ payload: legacy.payload });
+    } finally { db.close(); }
+  });
+
   it("keeps a Side Chat's native prefix private across pagination, search, quotes and a cold restart", () => {
     const f = createFixture(), source = f.store.getSession("session-1").descriptor;
     const fingerprint = (reference: string) => `sha256:${createHash("sha256").update(reference).digest("hex")}`;

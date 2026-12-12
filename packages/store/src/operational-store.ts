@@ -12415,7 +12415,8 @@ export class OperationalStore {
           { ignoreRetryAfter: true }
         );
       }
-      this.currentFrame().events.push(event);
+      const published = projectClaudeChildMemoryInput(event);
+      this.currentFrame().events.push(published);
       this.bindRunUsageCompletion(event);
       if (input.holdTerminalAttention === true && !(event.payload.type === "error" && event.payload.terminal
         || event.payload.type === "done" && event.payload.outcome === "failed")) throw new StoreError("Only failed lifecycle attention can be held.");
@@ -12451,7 +12452,7 @@ export class OperationalStore {
           event.operationId
         );
       }
-      return event;
+      return published;
     });
   }
 
@@ -12476,7 +12477,7 @@ export class OperationalStore {
       if (!sameProjection) {
         throw new StoreError(`Deterministic event ID collision for ${input.id}.`);
       }
-      return withoutLegacyMemoryAttachment(existing);
+      return publicStoredEvent(existing);
     });
   }
 
@@ -24667,7 +24668,28 @@ function cursorBigInt(value: unknown): bigint {
 }
 
 function eventFromRow(row: Row): PersistedEvent {
-  return withoutLegacyMemoryAttachment(replayEventFromRow(row));
+  return publicStoredEvent(replayEventFromRow(row));
+}
+
+function publicStoredEvent(event: PersistedEvent): PersistedEvent {
+  return withoutLegacyMemoryAttachment(projectClaudeChildMemoryInput(event));
+}
+
+// Old child starts carry their own exact tool name. On old ends the name
+// came from a mutable display-ID map, so it cannot establish ownership.
+// Keep this projection outside replayEventFromRow's immutable comparison.
+function projectClaudeChildMemoryInput(event: PersistedEvent): PersistedEvent {
+  const { payload, metadata } = event;
+  if (payload.type !== "subagent_transcript" || metadata?.namespace !== "claude-code.native_tasks"
+    || metadata.fields["nativeTaskProjection"] !== true || metadata.fields["sessionGeneration"] !== event.generation) return event;
+  const query = metadata.fields["queryGeneration"];
+  const { entry, subagentRunId } = payload;
+  if (typeof query !== "number" || !Number.isSafeInteger(query) || query < 1
+    || !/^claude-task-[0-9a-f]{32}$/u.test(subagentRunId) || entry.childId !== `${subagentRunId}:child`
+    || !Number.isSafeInteger(entry.sequence) || entry.sequence < 1 || entry.id !== `${subagentRunId}:entry:${entry.sequence}`
+    || entry.role !== "tool" || entry.toolPhase !== "start" || !entry.toolCallId
+    || !entry.toolName || !isClaudeMemoryTool(entry.toolName) || entry.toolInputJson === undefined) return event;
+  return { ...event, payload: { ...payload, entry: { ...entry, toolInputJson: "[private memory payload withheld]" } } };
 }
 
 function isClaudeProjectionSource({ metadata: source, payload }: PersistedEvent): boolean {
