@@ -147,6 +147,36 @@ describe("WorkspaceFilesSidebar directory refresh lifecycle", () => {
 });
 
 describe("WorkspaceFilesSidebar file operation ownership", () => {
+  it.each(["New file", "New folder"])("hides only the pending folder's empty state until %s is canceled", async label => {
+    const createFile = vi.fn(async () => undefined), createDirectory = vi.fn(async () => undefined);
+    const host = await mountOperationHost({
+      capabilities: { createFile: true, createDirectory: true }, createFile, createDirectory
+    }, [
+      { path: "drafts", name: "drafts", kind: "directory" },
+      { path: "other", name: "other", kind: "directory" }
+    ]);
+    const folder = host.container.querySelector<HTMLButtonElement>('[data-relative-path="drafts"]')!;
+    const sibling = host.container.querySelector<HTMLButtonElement>('[data-relative-path="other"]')!;
+    await act(async () => { folder.click(); sibling.click(); });
+    const empty = "This folder is empty.";
+    expect(folder.parentElement!.textContent).toContain(empty);
+    expect(sibling.parentElement!.textContent).toContain(empty);
+
+    await host.start(label, folder);
+    await host.type("cancelled");
+    expect(host.input().getAttribute("aria-label")).toBe(label);
+    expect(folder.parentElement!.contains(host.input())).toBe(true);
+    expect(folder.parentElement!.textContent).not.toContain(empty);
+    expect(sibling.parentElement!.textContent).toContain(empty);
+
+    await host.key("Escape");
+    expect(host.container.querySelector("[data-workspace-tree-inline] input")).toBeNull();
+    expect(folder.parentElement!.textContent).toContain(empty);
+    expect(sibling.parentElement!.textContent).toContain(empty);
+    expect(createFile).not.toHaveBeenCalled();
+    expect(createDirectory).not.toHaveBeenCalled();
+  });
+
   it("keeps a new folder draft independent of an earlier pending file creation", async () => {
     let finishFile!: () => void;
     const createFile = vi.fn(() => new Promise<void>((resolve) => { finishFile = resolve; }));
@@ -204,17 +234,17 @@ describe("WorkspaceFilesSidebar file operation ownership", () => {
   });
 });
 
-async function mountOperationHost(documentActions: WorkspaceFilesDocumentActions) {
+async function mountOperationHost(documentActions: WorkspaceFilesDocumentActions, rootEntries: readonly WorkspaceFilesEntryView[] = []) {
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   roots.push(root);
-  const initialDirectories = new Map([["", []]]);
+  const initialDirectories = new Map([["", rootEntries]]);
   await act(async () => root.render(<WorkspaceFilesSidebar
     workspaceId="workspace-a"
     workspaceDisplayName="Joko"
     documentActions={documentActions}
     initialDirectories={initialDirectories}
-    loadDirectory={async () => []}
+    loadDirectory={async ({ parentPath }) => parentPath === "" ? rootEntries : []}
     searchWorkspace={emptyWorkspaceSearch}
     onSelectFile={() => undefined}
     onOpenSearchMatch={() => undefined}
@@ -228,8 +258,8 @@ async function mountOperationHost(documentActions: WorkspaceFilesDocumentActions
   return {
     container,
     input,
-    start: async (label: string) => {
-      await act(async () => container.querySelector("[role='tree']")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })));
+    start: async (label: string, target = container.querySelector("[role='tree']")!) => {
+      await act(async () => target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 40 })));
       const action = [...document.querySelectorAll<HTMLButtonElement>(".workspace-files-context-menu button")].find((button) => button.textContent === label);
       if (action === undefined) throw new Error(`The ${label} action is missing.`);
       await act(async () => action.click());

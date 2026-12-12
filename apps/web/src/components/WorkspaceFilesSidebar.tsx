@@ -776,6 +776,9 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
             const directory = row.entry.kind === "directory" ? tree.directories.get(row.entry.path) : undefined;
             const expanded = row.entry.kind === "directory" && tree.expanded.has(row.entry.path);
             const loading = directory?.status === "loading";
+            const pendingChild = inlineOperation !== undefined
+              && inlineOperation.kind !== "rename"
+              && inlineOperation.parentPath === row.entry.path;
             if (inlineOperation?.kind === "rename" && inlineOperation.entry.path === row.entry.path) {
               return <WorkspaceFilesInlineInput
                 key={`rename:${row.entry.path}:${inlineOperation.token}`}
@@ -813,20 +816,17 @@ const WorkspaceFilesSidebarBody = forwardRef<WorkspaceFilesSidebarHandle, Worksp
                 {row.entry.generated === true && <span className="workspace-files-tree__badge">G</span>}
                 {row.entry.status !== undefined && <span className={cx("workspace-files-tree__status", `is-${safeStatusClass(row.entry.status)}`)} title={row.entry.status} />}
               </button>
-              {inlineOperation !== undefined
-                && inlineOperation.kind !== "rename"
-                && inlineOperation.parentPath === row.entry.path
-                && <WorkspaceFilesInlineInput
-                  key={inlineOperation.token}
-                  operation={inlineOperation}
-                  depth={row.depth + 1}
-                  labels={labels}
-                  onCancel={() => cancelOperation(inlineOperation)}
-                  onError={(message) => reportOperationError(inlineOperation, message)}
-                  onSubmit={(name) => submitInlineOperation(inlineOperation, name)}
-                />}
+              {pendingChild && <WorkspaceFilesInlineInput
+                key={inlineOperation.token}
+                operation={inlineOperation}
+                depth={row.depth + 1}
+                labels={labels}
+                onCancel={() => cancelOperation(inlineOperation)}
+                onError={(message) => reportOperationError(inlineOperation, message)}
+                onSubmit={(name) => submitInlineOperation(inlineOperation, name)}
+              />}
               {expanded && directory?.status === "error" && <WorkspaceLoadError nested depth={row.depth + 1} label={labels.loadFailed} retryLabel={labels.retry} onRetry={() => tree.loadDirectory(row.entry.path, true)} />}
-              {expanded && directory?.status === "loaded" && directory.entries.length === 0 && <div className="workspace-files-tree__empty-folder" style={{ "--workspace-tree-depth": row.depth + 1 } as CSSProperties}>{labels.emptyDirectory}</div>}
+              {expanded && !pendingChild && directory?.status === "loaded" && directory.entries.length === 0 && <div className="workspace-files-tree__empty-folder" style={{ "--workspace-tree-depth": row.depth + 1 } as CSSProperties}>{labels.emptyDirectory}</div>}
             </div>;
           })}
         </div>}
