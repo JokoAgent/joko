@@ -1144,6 +1144,16 @@ export class GatewayError extends Error {
   }
 }
 
+/** Only an exact, terminal receipt can release a saved rewind. A transport error code cannot. */
+export class HistoryRewindUnchangedError extends GatewayError {
+  readonly operationId: string;
+
+  constructor(operationId: string) {
+    super("The original dialogue rewind was rejected without changes.");
+    this.operationId = operationId;
+  }
+}
+
 export interface PairingOutcome {
   readonly profile: ConnectionProfile;
   readonly authKey: string;
@@ -4717,13 +4727,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const expected = create(OperationMutationSchema, { payload, preconditions });
       const verify = (receipt: Operation) => {
         const current = this.#snapshot?.sessions.find(candidate => candidate.id === sessionId);
-        if (scope.signal.aborted || this.#transport !== scope.transport || this.#profile?.id !== connectionId
+        if (scope.signal.aborted || this.#transport !== scope.transport || this.#authKey !== scope.authKey || this.#profile?.id !== connectionId
           || this.#taskSharing !== undefined || current?.historyRewindAllowed !== true
           || current.generation < options.expectedGeneration || current.backendId !== session.backendId || current.targetId !== session.targetId
           || receipt.operationId !== operationId || receipt.connectionId !== connectionId
+          || receipt.sharedTaskAuthor !== undefined
+          || receipt.actor !== undefined && (receipt.actor.kind !== ActorKind.CONNECTION || receipt.actor.id !== connectionId)
           || !receipt.mutation || !equals(OperationMutationSchema, receipt.mutation, expected)) {
           throw new GatewayError("The original dialogue rewind receipt does not match the confirmed message.", { code: "RESULT_UNKNOWN" });
         }
+        // Check before submit() collapses a terminal refusal to a generic GatewayError.
+        const error = receipt.error, result = receipt.result?.payload;
+        if (receipt.state === OperationState.FAILED && receipt.actor?.kind === ActorKind.CONNECTION
+          && result?.case === "acknowledgement" && result.value.accepted === false
+          && error && error.code.toUpperCase() !== "NOT_FOUND"
+          && error.queueImpact === StateImpact.UNCHANGED && error.workspaceImpact === StateImpact.UNCHANGED
+          && error.nativeSessionImpact === StateImpact.UNCHANGED) throw new HistoryRewindUnchangedError(operationId);
       };
       // A lost submission may already have replaced the binding. Only read its exact receipt.
       const operation = checkOnly

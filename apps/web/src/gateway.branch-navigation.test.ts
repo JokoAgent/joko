@@ -1,20 +1,24 @@
-import { create } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
+  ActorKind,
   BackendHealth,
   CapabilitySupport,
   EntityKind,
   GetOperationResponseSchema,
   GetSessionResponseSchema,
   GetSnapshotResponseSchema,
+  type Operation,
+  OperationSchema,
   OperationState,
   SessionState,
   SnapshotSchema,
+  StateImpact,
   SubmitOperationResponseSchema
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { createOrchestratorGateway } from "./gateway.js";
+import { createOrchestratorGateway, HistoryRewindUnchangedError } from "./gateway.js";
 import { LocalState } from "./local-state.js";
 import type { AppSnapshot } from "./model.js";
 
@@ -70,12 +74,81 @@ describe("Pi branch navigation gateway", () => {
     await expect(restarted.readHistoryRewind(profile, "task", "native", "other")).resolves.toBeUndefined();
     await expect(restarted.finishHistoryRewind(profile, { ...saved, eventId: "other" })).rejects.toThrow();
     await expect(read()).resolves.toEqual(saved);
-    await restarted.finishHistoryRewind(profile, saved);
+    await Promise.all([first.finishHistoryRewind(profile, saved), restarted.finishHistoryRewind(profile, saved)]);
     await expect(read()).resolves.toBeUndefined();
-    await expect(restarted.claimHistoryRewind(profile, original)).resolves.toBe(true);
+    const next = claims[0] ? rival : original;
+    await expect(restarted.claimHistoryRewind(profile, next)).resolves.toBe(true);
+    // A late unchanged receipt in the other window cannot retire a new confirmation.
+    await expect(second.finishHistoryRewind(profile, saved)).rejects.toThrow();
+    await expect(read()).resolves.toEqual(next);
     await restarted.discardDeletedSessionDrafts(profile.serverId, profile.id, [original.sessionId]);
     await expect(read()).resolves.toBeUndefined();
     await expect(second.claimHistoryRewind(profile, original)).resolves.toBe(false);
+  });
+
+  it("distinguishes an unchanged failed dialogue rewind from an unknown effect on submit and read-only recovery", async () => {
+    const calls: string[] = [];
+    let mode = "unchanged";
+    let original: Operation;
+    const transport = {
+      unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "getSnapshot") return response(method, create(GetSnapshotResponseSchema, {
+          snapshot: { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n },
+            sessions: [{ sessionId: "task", backendId: "native", targetId: "project", state: SessionState.IDLE,
+              location: { kind: { case: "serviceNode", value: {} } }, historyRewindAllowed: true,
+              nativeBinding: { backendId: "native", opaqueReference: "thread", runtimeGeneration: 7n } }] }
+        }));
+        calls.push(method.localName);
+        if (method.localName === "submitOperation") {
+          original = create(OperationSchema, { operationId: input.operationId, connectionId: input.connectionId, mutation: input.mutation,
+            actor: { kind: ActorKind.CONNECTION, id: input.connectionId }, state: OperationState.FAILED,
+            error: { code: "store_error", queueImpact: StateImpact.UNCHANGED, workspaceImpact: StateImpact.UNCHANGED,
+              nativeSessionImpact: StateImpact.UNCHANGED },
+            result: { payload: { case: "acknowledgement", value: { accepted: false } } } });
+          return response(method, create(SubmitOperationResponseSchema, { operation: original }));
+        }
+        if (method.localName !== "getOperation" || input.operationId !== original.operationId) throw new Error("Unexpected RPC");
+        if (mode === "not found") throw new ConnectError("No receipt", Code.NotFound);
+        const operation = fromBinary(OperationSchema, toBinary(OperationSchema, original));
+        if (mode === "connection") operation.connectionId = "other";
+        if (mode === "actor") operation.actor!.id = "other";
+        if (mode === "no actor") operation.actor = undefined;
+        if (mode === "absent") operation.error!.code = "NOT_FOUND";
+        if (mode === "anchor" && operation.mutation?.payload.case === "navigateSessionBranch") operation.mutation.payload.value.sourceEventId = "other";
+        if (mode === "queue") operation.error!.queueImpact = StateImpact.CHANGED;
+        if (mode === "workspace") operation.error!.workspaceImpact = StateImpact.MAY_HAVE_CHANGED;
+        if (mode === "native") operation.error!.nativeSessionImpact = StateImpact.UNKNOWN;
+        if (mode === "omitted") operation.error!.queueImpact = StateImpact.UNSPECIFIED;
+        if (mode === "no error") operation.error = undefined;
+        if (mode === "no result") operation.result = undefined;
+        if (mode === "conflict") operation.state = OperationState.CONFLICT;
+        if (mode === "cancelled") operation.state = OperationState.CANCELLED;
+        if (mode === "accepted" && operation.result?.payload.case === "acknowledgement") operation.result.payload.value.accepted = true;
+        return response(method, create(GetOperationResponseSchema, { operation }));
+      }),
+      stream: vi.fn(async (method: any) => response(method, idleStream(), true))
+    } as unknown as Transport;
+    const gateway = createOrchestratorGateway(
+      { id: "connection", deviceId: "device", name: "Browser", origin: "https://node.example", serverId: "server" },
+      "secret", { onSnapshot: () => undefined }, () => transport
+    );
+    const rewind = (checkOnly: boolean) => gateway.navigateSessionBranch("task", undefined, {
+      expectedGeneration: 7n, sourceMessage: { messageId: "prompt", eventId: "event" },
+      historyRewind: { operationId: "original", checkOnly, binding: { backendId: "native", targetId: "project" } }
+    });
+    try {
+      await gateway.connect();
+      await expect(rewind(false)).rejects.toBeInstanceOf(HistoryRewindUnchangedError);
+      for (mode of ["connection", "actor", "no actor", "absent", "anchor", "queue", "workspace", "native", "omitted", "no error",
+        "no result", "conflict", "cancelled", "accepted"]) {
+        await expect(rewind(true)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+      }
+      mode = "not found";
+      await expect(rewind(true)).rejects.toMatchObject({ code: Code.NotFound });
+      mode = "unchanged";
+      await expect(rewind(true)).rejects.toMatchObject({ operationId: "original" });
+      expect(calls.filter(method => method === "submitOperation")).toHaveLength(1);
+    } finally { gateway.disconnect(); }
   });
 
   it("submits a dialogue-only rewind once and reconciles only the original acknowledged mutation", async () => {

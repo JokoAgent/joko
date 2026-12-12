@@ -81,6 +81,7 @@ import { modelSourceAccess } from "../model-source-access.js";
 import { randomUuid } from "../web-crypto.js";
 import { normalizePendingSideChatDraft } from "../local-state.js";
 import { recoverSideChatDraft } from "../side-chat-draft-recovery.js";
+import { HistoryRewindUnchangedError } from "../gateway.js";
 import type { MessageHistoryForkTarget, PendingHistoryRewind, PendingMessageFork, PendingSideChatDraft } from "../model.js";
 import { currentHistoryForkTarget, messageHistoryForkRoutes } from "../message-history-fork.js";
 import { requireStartedSkillLearningRun } from "../skill-learning-command.js";
@@ -153,12 +154,21 @@ interface ActiveMessageRewind extends MessageRewindPreviewState {
   readonly isCurrent: () => boolean;
 }
 
-function historyRewindRequest(record: PendingHistoryRewind, checkOnly: boolean): Parameters<AppController["navigateSessionBranch"]>[2] {
-  return {
-    expectedGeneration: BigInt(record.generation),
-    sourceMessage: { messageId: record.messageId, eventId: record.eventId },
-    historyRewind: { operationId: record.operationId, checkOnly, binding: { backendId: record.backendId, targetId: record.targetId } }
-  };
+type RewindRecoveryStatus = "reading" | "ready" | "pending" | "blocked" | "rejected";
+
+async function settleHistoryRewind(navigate: AppController["navigateSessionBranch"], record: PendingHistoryRewind,
+  checkOnly: boolean): Promise<"ready" | "rejected"> {
+  try {
+    await navigate(record.sessionId, undefined, {
+      expectedGeneration: BigInt(record.generation),
+      sourceMessage: { messageId: record.messageId, eventId: record.eventId },
+      historyRewind: { operationId: record.operationId, checkOnly, binding: { backendId: record.backendId, targetId: record.targetId } }
+    });
+    return "ready";
+  } catch (error) {
+    if (error instanceof HistoryRewindUnchangedError && error.operationId === record.operationId) return "rejected";
+    throw error;
+  }
 }
 
 interface ConversationCopyFeedback {
@@ -1010,7 +1020,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     && controller.state.taskSource?.kind !== "joined" ? controller.historyRewindReceipts : undefined;
   const rewindOwner = JSON.stringify([editOwner, session.backendId, session.targetId, session.generation.toString()]);
   const [rewindRecovery, setRewindRecovery] = useState<{ readonly owner: string; readonly receipts: typeof rewindReceipts;
-    readonly status: "reading" | "ready" | "pending" | "blocked" }>();
+    readonly status: RewindRecoveryStatus }>();
   const [rewindCheck, setRewindCheck] = useState(0);
   const recoveryStatus = rewindReceipts && rewindRecovery?.owner === rewindOwner && rewindRecovery.receipts === rewindReceipts
     ? rewindRecovery.status : undefined;
@@ -1030,7 +1040,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     const navigate = controller.navigateSessionBranch;
     const current = () => !retired && controllerRef.current.historyRewindReceipts === rewindReceipts
       && controllerRef.current.navigateSessionBranch === navigate && activeSessionIdRef.current === session.id;
-    const status = (value: "reading" | "ready" | "pending" | "blocked") => {
+    const status = (value: RewindRecoveryStatus) => {
       if (current()) setRewindRecovery({ owner: rewindOwner, receipts: rewindReceipts, status: value });
     };
     status("reading");
@@ -1043,10 +1053,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       if (record.sessionId !== session.id || record.targetId !== session.targetId || record.backendId !== session.backendId
         || !ownsRewindReceipt(record)) { status("blocked"); return; }
       try {
-        await navigate(session.id, undefined, historyRewindRequest(record, true));
+        const outcome = await settleHistoryRewind(navigate, record, true);
         if (!current() || !ownsRewindReceipt(record)) return;
         await rewindReceipts.finish(record);
-        status("ready");
+        status(outcome);
       } catch { status("pending"); }
     })();
     return () => { retired = true; };
@@ -1082,7 +1092,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   };
   const canPreviewMessageRewind = (item: TimelineItemView) => item.sourceEventId !== undefined && (
     messageRewindSupported && messageDialogueRewindTarget(item, rewindToStartSupported, session.generation) !== undefined
-    || recoveryStatus === "ready" && historyRewindGeneration(item) !== undefined);
+    || (recoveryStatus === "ready" || recoveryStatus === "rejected") && historyRewindGeneration(item) !== undefined);
   const errorTailActions = errorTailProjection?.bannerVisible === true && errorTailProjection.item.error !== undefined
     ? executableRecoveryActions(errorTailProjection.item.error, recoveryContext)
     : [];
@@ -2415,10 +2425,10 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       }
       setRewindRecovery({ owner: rewindOwner, receipts, status: "pending" });
       setMessageRewind(current => current?.requestId === rewind.requestId ? { ...current, checkOnly: true } : current);
-      await rewind.navigate(rewind.sessionId, undefined, historyRewindRequest(record, checkOnly));
+      const outcome = await settleHistoryRewind(rewind.navigate, record, checkOnly);
       if (!ownsRewindReceipt(record)) throw new Error(t("timeline.rewindStale"));
       await receipts.finish(record);
-      if (rewind.isCurrent()) setRewindRecovery({ owner: rewindOwner, receipts, status: "ready" });
+      if (rewind.isCurrent()) setRewindRecovery({ owner: rewindOwner, receipts, status: outcome });
       return;
     }
     const text = rewind.target.kind === "native_entry" && !guest && !reviewReadOnly && session.derivationOrigin?.sideChat !== true
@@ -2902,6 +2912,11 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
       {(recoveryStatus === "pending" || recoveryStatus === "blocked") && !messageRewind && <div className="session-schedule-notice" role="status">
         <span>{t(recoveryStatus === "pending" ? "timeline.historyRewindPending" : "timeline.historyRewindStorage")}</span>
         <Button onClick={() => setRewindCheck(value => value + 1)}>{t("timeline.checkRewind")}</Button>
+      </div>}
+      {recoveryStatus === "rejected" && !messageRewind && <div className="session-schedule-notice" role="alert">
+        <span>{t("timeline.rewindFailed")}</span>
+        <Button onClick={() => setRewindRecovery(current => current === rewindRecovery
+          ? { owner: rewindOwner, receipts: rewindReceipts, status: "ready" } : current)}>{t("common.dismiss")}</Button>
       </div>}
       {sideChatRecoveryLoadError !== undefined && <div className="session-schedule-notice" role="alert"><span>{sideChatRecoveryLoadError}</span>
         <Button onClick={() => setSideChatRecoveryReload(value => value + 1)}>{t("common.retry")}</Button></div>}

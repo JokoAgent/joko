@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { AppController, ControllerState } from "../controller.js";
+import { HistoryRewindUnchangedError } from "../gateway.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { emptySnapshot, type BackendView, type PendingHistoryRewind, type SessionView, type TargetView, type TimelineItemView, type WorkspaceView } from "../model.js";
 import type { PrepareRewindDraft } from "./Composer.js";
@@ -85,6 +86,40 @@ function bindRewindStore(controller: AppController, existing?: PendingHistoryRew
 }
 
 describe("SessionPane dialogue rewind draft recovery", () => {
+  it.each(["direct", "reopened"])("releases only an unchanged original refusal and allows a new preview without resubmitting (%s)", async mode => {
+    const task = { ...session(), historyRewindAllowed: true, generation: 7n };
+    const manifest = { ...backend(), rewindCapabilityKnown: true };
+    const row = { ...completedMessage(), messageId: "prompt", sourceSessionGeneration: 4n };
+    const navigateSessionBranch = vi.fn<AppController["navigateSessionBranch"]>().mockImplementation(async (_id, _target, options) => {
+      throw new HistoryRewindUnchangedError(options.historyRewind!.operationId);
+    });
+    const controller = controllerFor(task, manifest, row, { readDraft: vi.fn(), saveDraft: vi.fn(), send: vi.fn(), navigateSessionBranch });
+    const saved = { operationId: "original", sessionId: task.id, backendId: task.backendId, targetId: task.targetId,
+      generation: "7", sourceGeneration: "4", messageId: "prompt", eventId: "complete" };
+    const receipts = bindRewindStore(controller, mode === "reopened" ? saved : undefined);
+    if (mode === "reopened") navigateSessionBranch.mockRejectedValueOnce(new HistoryRewindUnchangedError("other"));
+    const container = mountPane(controller, task, manifest, row);
+    await act(async () => undefined);
+    if (mode === "reopened") {
+      expect(container.textContent).toContain("timeline.historyRewindPending");
+      expect(receipts.finish).not.toHaveBeenCalled();
+      await clickButton(container, "timeline.checkRewind");
+      expect(receipts.claim).not.toHaveBeenCalled();
+      expect(receipts.finish).toHaveBeenCalledExactlyOnceWith(saved);
+    } else {
+      await clickButton(container, "Preview rewind");
+      await clickButton(document, "timeline.rewindDialogueOnly");
+      expect(receipts.finish).toHaveBeenCalledExactlyOnceWith(vi.mocked(receipts.claim).mock.calls[0]![0]);
+    }
+    expect(container.textContent).toContain("timeline.rewindFailed");
+    expect(container.textContent).not.toContain("timeline.historyRewindPending");
+    expect(document.querySelector("[data-message-rewind-preview]")).toBeNull();
+    await clickButton(container, "Preview rewind");
+    expect(document.querySelector("[data-message-rewind-preview]")).not.toBeNull();
+    expect(navigateSessionBranch.mock.calls.map(call => call[2].historyRewind?.checkOnly)).toEqual(mode === "reopened" ? [true, true] : [false]);
+    for (const action of [controller.send, controller.saveDraft, prepareRewindDraft, controller.messageEditDrafts.stage]) expect(action).not.toHaveBeenCalled();
+  });
+
   it.each(["retained", "without native rewind"])("confirms dialogue only for %s history and checks the original operation after a lost response", async mode => {
     const sourceSession = { ...session(), historyRewindAllowed: true, generation: 7n };
     const sourceBackend = { ...backend(), rewindCapabilityKnown: true, capabilities: new Map(backend().capabilities) };
