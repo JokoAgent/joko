@@ -35,7 +35,7 @@ interface RecordingError {
 
 export type AppShortcutFilterMode = "all" | "customized" | "unset";
 
-function ShortcutComboKeycaps({
+export function ShortcutComboKeycaps({
   combos,
   platform,
   separator = "/"
@@ -70,6 +70,12 @@ function ShortcutComboKeycaps({
   );
 }
 
+export function shortcutAvailableInWindow(id: AppShortcutId): boolean {
+  if (id === "capture-region") return window.jokoDesktop?.regionCapture !== undefined;
+  if (id === "session-history-back" || id === "session-history-forward") return window.jokoDesktop !== undefined;
+  return true;
+}
+
 /**
  * Application shortcut editor. Only executable, visible
  * actions for the current platform are listed; persisted overrides remain
@@ -83,11 +89,7 @@ export function AppShortcutsSettings({ controller, overrides, t, platform = curr
   readonly platform?: AppShortcutPlatform;
 }): JSX.Element {
   const capture = window.jokoDesktop?.regionCapture;
-  const definitions = visibleAppShortcutDefinitions(platform).filter(item => {
-    if (item.id === "capture-region") return capture !== undefined;
-    if (item.id === "session-history-back" || item.id === "session-history-forward") return window.jokoDesktop !== undefined;
-    return true;
-  });
+  const definitions = visibleAppShortcutDefinitions(platform).filter(item => shortcutAvailableInWindow(item.id));
   const quickSwitchDefinitions = SWITCH_SESSION_SHORTCUT_IDS
     .map((id) => getAppShortcutDefinition(id))
     .filter((item) => isAppShortcutAvailableOnPlatform(item.id, platform));

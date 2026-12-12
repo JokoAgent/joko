@@ -3825,6 +3825,11 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .shortcut-settings__search > svg { width: 14px; height: 14px; flex: 0 0 auto; }
 .shortcut-settings__search > input { width: 100%; min-width: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: var(--text-12); outline: none; }
 .shortcut-settings__search:focus-within { border-color: var(--accent-edge); outline: 1px solid var(--accent-edge); outline-offset: -1px; }
+.shortcut-help .modal__body { padding-top: 0; }
+.shortcut-help .shortcut-settings__toolbar { margin: 0; background: var(--surface-raised); }
+.shortcut-help h3 { margin: 12px 0 4px; color: var(--text-soft); font-size: var(--text-11); font-weight: 700; letter-spacing: .1em; }
+.shortcut-help__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; border-bottom: 1px solid var(--line); padding: 6px 0; font-size: var(--text-12); overflow-wrap: anywhere; }
+.shortcut-help__row .shortcut-combo-group { flex-wrap: wrap; }
 .shortcut-settings__global-error { margin: -10px 0 12px; color: var(--red); font-size: var(--text-11); }
 .shortcut-settings__card { padding: 0 var(--settings-card-padding); }
 .shortcut-settings__row { min-height: var(--settings-row-height); display: grid; grid-template-columns: minmax(0, 1fr) minmax(86px, auto) auto; align-items: center; gap: var(--settings-row-gap); border-bottom: 1px solid var(--line); padding: var(--settings-card-padding) 0; }

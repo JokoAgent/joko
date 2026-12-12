@@ -22,6 +22,7 @@ export const APP_SHORTCUT_IDS = [
   "copy-conversation-markdown",
   "capture-region",
   "open-settings",
+  "shortcut-cheatsheet",
   "find-in-page",
   "search-in-project",
   "save-file",
@@ -79,7 +80,7 @@ export interface AppShortcutDefinition {
   readonly rebindable: boolean;
   readonly hiddenInSettings?: boolean;
   readonly menuBacked?: boolean;
-  /** Session-slot conveniences yield to an explicit user binding. */
+  /** Convenience defaults yield to an explicit user binding. */
   readonly yieldsToUserBindings?: boolean;
   readonly platforms?: readonly AppShortcutPlatform[];
   readonly defaultCombos: (platform: AppShortcutPlatform) => readonly AppShortcutCombo[];
@@ -125,6 +126,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     menuBacked: true,
     platforms: ["darwin"]
   }),
+  definition("shortcut-cheatsheet", "app", (platform) => [modCombo("Slash", platform)], { yieldsToUserBindings: true }),
   definition("find-in-page", "app", (platform) => [modCombo("KeyF", platform)]),
   definition("search-in-project", "workdir-doc", (platform) => [modCombo("KeyF", platform, { shift: true })]),
   definition("save-file", "workdir-doc", (platform) => [modCombo("KeyS", platform)], {
@@ -503,6 +505,8 @@ export function matchesAppShortcutSearch(options: {
   const textTerms = normalized.split(/\s+/u).filter(Boolean);
   if (textTerms.every((term) => haystack.includes(term))) return true;
   const comboTerms = normalized.split(/[\s+/]+/u).filter(Boolean);
+  // A trailing slash can itself be the physical key (Ctrl+/ or ⌘/), not a separator.
+  if (normalized.endsWith("/")) comboTerms.push("slash");
   return options.combos.some((comboValue) => matchesAppShortcutComboQuery(comboValue, comboTerms, options.platform)
     || formatAppShortcutCombo(comboValue, options.platform).toLocaleLowerCase().includes(normalized));
 }

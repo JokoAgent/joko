@@ -29,12 +29,22 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(31);
+    expect(APP_SHORTCUT_IDS).toHaveLength(32);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
     expect(effectiveAppShortcutCombos("copy-conversation-markdown", {}, "win32")).toEqual([]);
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
+  });
+
+  it("gives shortcut help the platform slash key without displacing an existing user binding", () => {
+    const slash = { code: "Slash", ctrl: true, shift: false, alt: false, meta: false };
+    expect(effectiveAppShortcutCombos("shortcut-cheatsheet", {}, "linux")).toEqual([slash]);
+    expect(effectiveAppShortcutCombos("shortcut-cheatsheet", {}, "darwin")).toEqual([{ ...slash, meta: true, ctrl: false }]);
+    const overrides = withAppShortcutOverride({}, "new-maker", slash, "win32");
+    expect(effectiveAppShortcutCombos("shortcut-cheatsheet", overrides, "win32")).toEqual([]);
+    expect(effectiveAppShortcutCombos("new-maker", overrides, "win32")).toEqual([slash]);
+    expect(findAppShortcutConflict("shortcut-cheatsheet", slash, overrides, "win32")).toBe("new-maker");
   });
 
   it("keeps platform defaults and exact physical-key matching", () => {
@@ -188,6 +198,7 @@ describe("application shortcut registry", () => {
       "right-tab-next",
       "open-terminal",
       "copy-conversation-markdown",
+      "shortcut-cheatsheet",
       "find-in-page",
       "search-in-project",
       "zoom-in",
@@ -209,6 +220,7 @@ describe("application shortcut registry", () => {
       "open-terminal",
       "copy-conversation-markdown",
       "capture-region",
+      "shortcut-cheatsheet",
       "find-in-page",
       "search-in-project",
       "browser-focus-url",

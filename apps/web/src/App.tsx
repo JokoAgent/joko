@@ -75,6 +75,7 @@ import {
   type DesktopApplicationMenuPreferenceView
 } from "./desktop-application-menu.js";
 import { useAppShortcut } from "./use-app-shortcut.js";
+import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import type { WindowZoomIntent } from "./appearance-settings.js";
 import { GAMEPAD_PANEL_EVENT, useGamepadInput } from "./gamepad-client.js";
@@ -2927,6 +2928,14 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       <TaskActivityBanner />
       <a className="skip-link" href="#main-content">{t("app.skipToContent")}</a>
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />
+      {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
+        const source = window.location.hash;
+        runAction("shortcut-help:settings", async () => {
+          if (await navigateFromApplicationMenu({ kind: "settings" }, () => window.location.hash === source)) {
+            window.location.hash = "#/settings/shortcuts";
+          }
+        });
+      }} />}
       {applicationMenuFeedback}
       {!formalFilesMode && !settingsRoute && <Sidebar
         appShortcutOverrides={shortcutOverrides}

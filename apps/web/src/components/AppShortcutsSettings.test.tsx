@@ -8,6 +8,8 @@ import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import type { AppShortcutId, AppShortcutOverrideValue, AppShortcutOverrides } from "../app-shortcuts.js";
 import { AppShortcutsSettings, appShortcutRecordingDecision } from "./AppShortcutsSettings.js";
+import { ShortcutHelpDialog } from "./ShortcutHelpDialog.js";
+import { currentAppShortcutPlatform } from "../app-shortcuts.js";
 
 const roots: Root[] = [];
 
@@ -23,6 +25,52 @@ afterEach(async () => {
 });
 
 describe("application shortcut settings", () => {
+  it("searches live keycaps, reveals unbound rows on search and yields to existing custom keys", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    roots.push(root);
+    const mac = currentAppShortcutPlatform() === "darwin";
+    const render = (overrides: AppShortcutOverrides) => act(async () => root.render(<ShortcutHelpDialog
+      overrides={overrides} t={(id, values) => translate("en", id, values)} onCustomize={vi.fn()} />));
+    const slash = { ...combo("Slash", "/"), ctrl: !mac, meta: mac };
+    const press = async (target: EventTarget = window) => {
+      const event = new KeyboardEvent("keydown", { key: "/", code: "Slash", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const help = () => document.querySelector(".shortcut-help");
+    await render({ "new-maker": slash });
+    expect(await press()).toBe(false);
+    await render({ "shortcut-cheatsheet": null });
+    expect(await press()).toBe(false);
+    await render({});
+    const edit = container.appendChild(document.createElement("div"));
+    edit.setAttribute("contenteditable", "true");
+    expect(await press(edit)).toBe(false);
+    const modal = container.appendChild(document.createElement("div"));
+    modal.setAttribute("aria-modal", "true");
+    expect(await press()).toBe(false);
+    modal.remove();
+    expect(await press()).toBe(true);
+    const search = required(help()?.querySelector<HTMLInputElement>("input"));
+    expect(help()?.querySelector('[data-shortcut-help="copy-conversation-markdown"]')).toBeNull();
+    expect(help()?.textContent).toContain("Quick-switch sessions 1–9");
+    await setSearchValue(search, mac ? "⌘/" : "Ctrl+/");
+    expect(help()?.querySelectorAll("[data-shortcut-help]")).toHaveLength(1);
+    expect(help()?.textContent).toContain("Show keyboard shortcuts");
+    await setSearchValue(search, "copy-conversation-markdown");
+    expect(help()?.textContent).toContain("Not set");
+    await render({ "copy-conversation-markdown": combo("KeyG", "g") });
+    expect(help()?.textContent).not.toContain("Not set");
+    expect([...required(help()).querySelectorAll("kbd")].map(node => node.textContent)).toEqual([mac ? "⌃" : "Ctrl", "G"]);
+    await setSearchValue(search, "missing-command");
+    expect(help()?.querySelector('[role="status"]')?.textContent).toBe("No matching shortcuts.");
+    expect(await press(search)).toBe(true);
+    expect(help()).toBeNull();
+    expect(await press()).toBe(true);
+    expect(help()?.querySelector("input")?.value).toBe("");
+  });
+
   it("renders accessible editors with tokenized physical <kbd> keycaps while keeping delegated actions hidden", async () => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -40,7 +88,8 @@ describe("application shortcut settings", () => {
 
     expect(container.querySelector("h2")?.textContent).toBe("Keyboard shortcuts");
     expect(container.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
-    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(16);
+    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(17);
+    expect(container.querySelector('[aria-label="Edit shortcut for Show keyboard shortcuts"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Open terminal"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Copy conversation as Markdown"]')).not.toBeNull();
     expect(container.textContent).toContain("Focus address bar");

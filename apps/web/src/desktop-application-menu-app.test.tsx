@@ -6,12 +6,68 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppWithController } from "./App.js";
+import { currentAppShortcutPlatform } from "./app-shortcuts.js";
 import type { AppController, ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot } from "./model.js";
 import { acquireStartupUpdateInteractionBarrier } from "./startup-update-interaction.js";
 
 describe("Desktop application-menu App lifecycle", () => {
+  it("opens instant shortcut help from the connected workbench, restores focus, and reaches the guarded shortcut settings route", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const mac = currentAppShortcutPlatform() === "darwin";
+    const controller = controllerWithState(true, { ...DEFAULT_UI_PREFERENCES, locale: "en" }, true, { kind: "settings" });
+    const press = async (target: EventTarget, code = "Slash", extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { code, key: code === "Slash" ? "/" : code, cancelable: true, bubbles: true,
+        ...(code === "Slash" ? { metaKey: mac, ctrlKey: !mac } : {}), ...extra });
+      await act(async () => { target.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const dialog = () => document.querySelector<HTMLElement>('.shortcut-help[role="dialog"]');
+    try {
+      window.location.hash = "#/settings/shortcuts";
+      await import("./components/SettingsPage.js");
+      await act(async () => { root.render(createElement(AppWithController, { controller })); });
+      const trigger = container.querySelector<HTMLAnchorElement>(".skip-link")!;
+      const editor = container.querySelector<HTMLInputElement>('.shortcut-settings__search input')!;
+      editor.focus();
+      expect(await press(editor)).toBe(false);
+      expect(document.activeElement).toBe(editor);
+      expect(dialog()).toBeNull();
+      trigger.focus();
+      expect(await press(trigger, "Slash", { isComposing: true })).toBe(false);
+      expect(await press(trigger, "Slash", { repeat: true })).toBe(false);
+      document.body.dataset.appShortcutRecording = "1";
+      expect(await press(trigger)).toBe(false);
+      delete document.body.dataset.appShortcutRecording;
+      expect(await press(trigger)).toBe(true);
+      const search = dialog()!.querySelector<HTMLInputElement>('input[type="search"]')!;
+      expect(document.activeElement).toBe(search);
+      expect(dialog()!.textContent).toContain("New session");
+      expect(dialog()!.textContent).not.toContain("Capture screen region");
+      expect(await press(search, "Escape", { isComposing: true })).toBe(false);
+      expect(dialog()).not.toBeNull();
+      expect(await press(search, "Escape")).toBe(true);
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      expect(controller.navigate).not.toHaveBeenCalled();
+
+      window.location.hash = "#/settings";
+      expect(await press(trigger)).toBe(true);
+      const customize = [...dialog()!.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Customize shortcuts")!;
+      await act(async () => { customize.click(); });
+      expect(dialog()).toBeNull();
+      expect(controller.navigate).toHaveBeenCalledWith({ kind: "settings" });
+      expect(window.location.hash).toBe("#/settings/shortcuts");
+    } finally {
+      delete document.body.dataset.appShortcutRecording;
+      await act(async () => { root.unmount(); });
+      container.remove();
+      window.location.hash = "";
+    }
+  });
+
   it("can construct the command queue during the first App render before effects subscribe", () => {
     const state: ControllerState = {
       ready: false,
