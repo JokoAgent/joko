@@ -114,7 +114,7 @@ export function NewTaskWorktreeBar({
   onBranchUpdated,
   onSnoozeClutter,
   onAskAiToClean
-}: NewTaskWorktreeBarProps): JSX.Element {
+}: NewTaskWorktreeBarProps): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -190,6 +190,11 @@ export function NewTaskWorktreeBar({
   };
 
   const eligible = probe?.eligibility === "eligible";
+  const ready = eligible && !loading && error === undefined;
+  const unavailable = !ready && !projectWorktreeEnabled && mode === "main";
+  // An explicit opt-out can commit before the probe returns. Keep that open
+  // dialog mounted, but never let a pending probe enable isolation again.
+  if (unavailable && !probeNeedsRetry && error === undefined && !(open && loading)) return null;
 
   return (
     <div ref={rootRef} className="new-task-worktree-bar" data-worktree-mode={mode}>
@@ -200,7 +205,7 @@ export function NewTaskWorktreeBar({
             className="new-task-worktree-capsule__trigger"
             aria-haspopup="dialog"
             aria-expanded={open}
-            disabled={disabled || (!eligible && !projectWorktreeEnabled && mode === "main")}
+            disabled={disabled || unavailable}
             onClick={() => setOpen((current) => !current)}
           >
             <GitBranch className="new-task-worktree-capsule__icon" aria-hidden="true" />
@@ -275,7 +280,8 @@ export function NewTaskWorktreeBar({
           worktreeSourceRef={worktreeSourceRef}
           refreshWorktreeRemote={refreshWorktreeRemote}
           clutterSnoozed={clutterSnoozed}
-          disabled={disabled}
+          disabled={disabled || !ready}
+          isolationDisabled={disabled || (!ready && !projectWorktreeEnabled)}
           t={t}
           onClose={() => setOpen(false)}
           onSetProjectWorktreeEnabled={onSetProjectWorktreeEnabled}

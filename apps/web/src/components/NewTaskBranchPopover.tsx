@@ -151,6 +151,7 @@ export interface NewTaskBranchPopoverProps {
   readonly refreshWorktreeRemote: boolean;
   readonly clutterSnoozed: boolean;
   readonly disabled: boolean;
+  readonly isolationDisabled: boolean;
   readonly t: Translator;
   readonly onClose: () => void;
   readonly onSetProjectWorktreeEnabled: (enabled: boolean) => void;
@@ -188,6 +189,7 @@ export function NewTaskBranchPopover({
   refreshWorktreeRemote,
   clutterSnoozed,
   disabled,
+  isolationDisabled,
   t,
   onClose,
   onSetProjectWorktreeEnabled,
@@ -621,7 +623,7 @@ export function NewTaskBranchPopover({
           <CheckboxControl
             aria-label={t("worktreeBar.isolateToggle")}
             checked={projectWorktreeEnabled && !wtUseMainOnce}
-            disabled={disabled}
+            disabled={isolationDisabled}
             onChange={(event) => {
               onSelectExistingWorktree(undefined);
               onSetOneOff(false);
@@ -917,6 +919,7 @@ export function NewTaskBranchPopover({
         <button
           type="button"
           className="new-task-branch-popover__manage-btn"
+          disabled={disabled}
           onClick={() => setSubpane("cleanup")}
         >
           <span>{t("worktreeBar.manageWorktrees")}</span>
@@ -935,6 +938,7 @@ export function NewTaskBranchPopover({
           <button
             type="button"
             className="new-task-branch-popover__snooze-btn"
+            disabled={disabled}
             onClick={onSnoozeClutter}
           >
             {t("worktreeBar.snooze7d")}

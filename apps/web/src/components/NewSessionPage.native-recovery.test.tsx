@@ -1327,6 +1327,88 @@ describe("new-task worktree authority", () => {
     await act(async () => probing.resolve({ targetId: "target-1", eligibility: "eligible", currentBranch: "main", canRefreshRemote: false }));
   });
 
+  it("keeps the open project worktree dialog through an opt-out before the probe settles", async () => {
+    const probing = deferred<TargetWorktreeProbeView>();
+    const loadingSources = deferred<readonly WorktreeSourceView[]>();
+    const saving = deferred<void>();
+    const api = controller({
+      discover: async () => [],
+      draft: freshWorktreeDraft(true),
+      worktreeEnabled: true,
+      probe: async () => probing.promise,
+      listSources: async () => loadingSources.promise
+    });
+    const setProject = vi.fn(async (key: string, enabled: boolean) => {
+      await saving.promise;
+      Object.assign(api.state.preferences, { worktreeEnabledByProject: { [key]: enabled } });
+    });
+    Object.assign(api, {
+      setProjectWorktreeEnabled: setProject,
+      getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({
+        targetId, eligibility: "eligible", repositoryRoot: "/workspace", linkedWorktrees: []
+      })
+    });
+    const { container } = await renderPage(api, vi.fn(async () => undefined));
+    await flush();
+    const trigger = container.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")!;
+    await act(async () => trigger.click());
+    const dialog = container.querySelector<HTMLElement>(".new-task-branch-popover")!;
+    const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const toggle = dialog.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="worktreeBar.isolateToggle"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(search);
+
+    await act(async () => toggle.click());
+    expect(setProject).toHaveBeenCalledExactlyOnceWith("/workspace", false);
+    expect(sendButton(container).disabled).toBe(true);
+    expect(toggle.isConnected).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => saving.resolve());
+    expect(sendButton(container).disabled).toBe(false);
+    expect(api.setNewSessionWorktreeEnabled).not.toHaveBeenCalled();
+    expect(trigger.disabled).toBe(true);
+    expect(toggle.disabled).toBe(true);
+    expect(dialog.querySelector<HTMLButtonElement>(".new-task-branch-popover__manage-btn")!.disabled).toBe(true);
+    await act(async () => toggle.click());
+    expect(setProject).toHaveBeenCalledTimes(1);
+
+    await act(async () => probing.resolve({ targetId: "target-1", eligibility: "eligible", currentBranch: "main", canRefreshRemote: false }));
+    expect(toggle.disabled).toBe(true);
+    expect(trigger.disabled).toBe(true);
+    await act(async () => loadingSources.resolve([
+      { ref: "refs/heads/main", commit: "a".repeat(40), name: "main", remote: false, current: true }
+    ]));
+    await flush();
+    expect(container.querySelector(".new-task-branch-popover")).toBe(dialog);
+    expect(document.activeElement).toBe(search);
+    expect(toggle.isConnected).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(toggle.disabled).toBe(false);
+    expect(trigger.disabled).toBe(false);
+    expect(dialog.textContent).toContain("main");
+  });
+
+  it("retires the worktree popover and its one-time choice when a new connection reuses a Target ID", async () => {
+    const probe = vi.fn(async (targetId: string) => ({ targetId, eligibility: "eligible" as const, canRefreshRemote: false }));
+    const api = controller({ discover: async () => [], draft: freshWorktreeDraft(true), worktreeEnabled: true, probe });
+    Object.assign(api, {
+      getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({ targetId, eligibility: "eligible", linkedWorktrees: [] })
+    });
+    const { container, rerender } = await renderPage(api, vi.fn(async () => undefined));
+    await flush();
+    await act(async () => container.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__clear")!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")!.click());
+    const oldDialog = container.querySelector<HTMLElement>(".new-task-branch-popover")!;
+    expect(oldDialog.textContent).toContain("worktreeBar.mainOnceBanner");
+    const previousCalls = probe.mock.calls.length;
+    await rerender({ ...api, state: { ...api.state, connectionGeneration: 2 } });
+    await flush();
+    expect(probe.mock.calls.length).toBeGreaterThan(previousCalls);
+    expect(oldDialog.isConnected).toBe(false);
+    expect(container.querySelector(".new-task-branch-popover")).toBeNull();
+    expect(container.querySelector(".new-task-worktree-bar")?.getAttribute("data-worktree-mode")).toBe("new");
+  });
+
   it("does not let an unrelated pending preference write block a confirmed-ineligible Target", async () => {
     const saving = deferred<void>();
     let api!: AppController;
