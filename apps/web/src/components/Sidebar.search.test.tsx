@@ -1100,6 +1100,37 @@ describe("Sidebar search syntax and result interactions", () => {
     expect([...rendered.container.querySelectorAll(".conversation-search-result--remote")].some((card) => card.textContent?.includes("Hydrated remote needle"))).toBe(false);
   });
 
+  it.each(["darwin", "win32"])("opens and focuses rail search with Cmd/Ctrl+K on %s and restores the trigger on Escape", async (platform) => {
+    vi.stubGlobal("jokoDesktop", { platform, capabilities: [] });
+    try {
+      const onExpand = vi.fn();
+      const { container } = await renderSidebar(async () => [], { mode: "rail", onExpand });
+      const trigger = container.querySelector<HTMLButtonElement>("[data-rail-search-trigger='true']")!;
+      const popover = "[data-conversation-search-popover='true']";
+      const key = { key: "k", code: "KeyK", ctrlKey: platform === "win32", metaKey: platform === "darwin", bubbles: true, cancelable: true };
+      await act(async () => trigger.focus());
+      const shifted = new KeyboardEvent("keydown", { ...key, shiftKey: true });
+      await act(async () => { trigger.dispatchEvent(shifted); });
+      expect(shifted.defaultPrevented).toBe(false);
+      expect(document.querySelector(popover)).toBeNull();
+
+      const shortcut = new KeyboardEvent("keydown", key);
+      await act(async () => { trigger.dispatchEvent(shortcut); });
+      expect(shortcut.defaultPrevented).toBe(true);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      const panel = document.querySelector<HTMLElement>(popover)!;
+      await act(async () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())));
+      expect(document.activeElement).toBe(panel.querySelector("#conversation-search-input"));
+      await pressSearchKey(panel, "Escape");
+      expect(document.querySelector(popover)).toBeNull();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(trigger);
+      expect(onExpand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("opens the floating rail search popover without expanding the rail and preserves drag lifecycle via rAF transparency", async () => {
     vi.useFakeTimers();
     const onExpand = vi.fn();
