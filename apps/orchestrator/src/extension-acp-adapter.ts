@@ -1002,26 +1002,33 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const params = record(request.params);
     const turn = session?.turn;
     const cancelled = { outcome: { outcome: "cancelled" } };
-    if (session === undefined || turn === undefined || turn.cancelled || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) {
+    if (session === undefined || turn === undefined || params === undefined || params["sessionId"] !== session.binding.nativeSessionId) {
       await transport.respond(request.id, cancelled);
       return;
     }
+    // Permission requests run independently of the notification drain. A prompt
+    // reply retires its authority on the wire, even while the turn is still mapped.
+    const current = () => !this.disposed && session.turn === turn && turn.dispatched && !turn.responseReceived
+      && !turn.cancelled && !turn.controller.signal.aborted && !turn.context.signal.aborted
+      && session.owner.transport === transport && transport.running && this.exactSession(turn.context) === session;
     const options = Array.isArray(params["options"]) ? params["options"].slice(0, 16).map(record) : [];
     const find = (kind: string) => safeIdentifier(options.find(item => item?.["kind"] === kind)?.["optionId"]);
     const allow = find("allow_once"), deny = find("reject_once");
     const tool = record(params["toolCall"]);
     const title = redactSecrets(safeIdentifier(tool?.["title"]) ?? "Task engine tool");
     try {
-      session.owner.assertCurrent();
+      if (!current()) {
+        await transport.respond(request.id, cancelled);
+        return;
+      }
       const decision = session.permissionMode === "bypassPermissions" ? true
         : (await turn.context.requestInteraction({
           id: `acp-permission-${randomUUID()}`, kind: "permission", title, toolName: title,
           summary: displayAcpValue(tool?.["rawInput"]) || title, risk: "medium",
           choices: ["allow_once", "deny_once"]
         }, { signal: turn.controller.signal }));
-      session.owner.assertCurrent();
       const selected = decision === true || decision.kind === "selected" && decision.value === "allow_once" ? allow ?? deny : deny;
-      await transport.respond(request.id, selected === undefined || turn.controller.signal.aborted
+      await transport.respond(request.id, selected === undefined || !current()
         ? cancelled : { outcome: { outcome: "selected", optionId: selected } });
     } catch { await transport.respond(request.id, cancelled).catch(() => undefined); }
   }

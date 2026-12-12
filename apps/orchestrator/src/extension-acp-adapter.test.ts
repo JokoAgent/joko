@@ -148,9 +148,11 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     channel: { endpoint: "http://127.0.0.1:1234/hosted-agent", bearer: "x".repeat(48) }, assertCurrent() {} };
   const emit = vi.fn<AdapterContext["emit"]>(async () => { lifetime.signal.throwIfAborted(); });
   const emitBackground = vi.fn<ExtensionAcpAdapterOptions["emitBackground"]>(async () => { lifetime.signal.throwIfAborted(); });
+  const requestInteraction = vi.fn<AdapterContext["requestInteraction"]>(async () => ({ kind: "cancelled" as const }));
+  const replies: Array<{ id: number; result: unknown }> = [];
   const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, hostedExecution: execution,
     target: { id: "virtual", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: true, trusted: false },
-    emit, requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1024,
+    emit, requestInteraction, artifactCapacityBytes: 1024,
     storeArtifact: async () => { throw new Error("Unexpected artifact"); } };
   const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
   const idle = vi.fn(), releaseProcess = vi.fn(async () => {}), releaseHosted = vi.fn(async () => {});
@@ -159,7 +161,10 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     get running() { return running; }, async start(handlers) { peer = handlers; running = true; }, close: closeProcess,
     async write(bytes, admission) {
       if (await admission?.beforeWrite?.() === false || admission?.finalBeforeWrite?.() === false) return;
-      const { id, method, params } = JSON.parse(bytes.toString("utf8")) as { id: number; method: string; params: { value?: string } };
+      const { id, method, params, result } = JSON.parse(bytes.toString("utf8")) as {
+        id: number; method?: string; params: { value?: string }; result?: unknown
+      };
+      if (method === undefined) { replies.push({ id, result }); return; }
       methods.push(method);
       if (method === "initialize") receive({ id, result: { protocolVersion: 1, agentInfo: { name: permissions?.agentName },
         agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } } });
@@ -187,7 +192,7 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
     [before, { id: promptId, ...response }, after].map(record => JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n").join("")
   ));
   return { adapter, context, emit, emitBackground, lifetime, start, send, receive, finish, loseWriter, emitExit, methods, idle, closeProcess, releaseProcess, releaseHosted,
-    receivePromptChunk,
+    receivePromptChunk, requestInteraction, replies,
     get mode() { return mode; }, omitModeReceipt: () => { reportMode = false; } };
 }
 
@@ -385,6 +390,97 @@ it("summarizes ACP tools from their latest reported locations and original comma
     expect(ledger).not.toMatch(/estimate\.ts|abandoned\.ts|read-only\.ts|workspace checks/u);
     expect(messages.filter(message => message.role === "tool_use")).toHaveLength(4);
   } finally { await f.adapter.dispose(); }
+});
+
+function permissionRequest(id: number, sessionId = "native") {
+  return { id, method: "session/request_permission", params: {
+    sessionId, toolCall: { title: "Build" },
+    options: [{ kind: "allow_once", optionId: "go" }, { kind: "reject_once", optionId: "stop" }]
+  } };
+}
+
+function holdProjection() {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  return { pending, release };
+}
+
+it("keeps the original ACP permission option and request ID on a live prompt only", async () => {
+  const f = acpLifecycleFixture();
+  try {
+    await f.start();
+    await f.send();
+    f.requestInteraction.mockResolvedValueOnce({ kind: "selected", value: "allow_once" })
+      .mockResolvedValueOnce({ kind: "selected", value: "deny_once" });
+    f.receive(permissionRequest(700, "other"));
+    await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+    f.receive(permissionRequest(701));
+    await vi.waitFor(() => expect(f.replies).toHaveLength(2));
+    f.receive(permissionRequest(702));
+    await vi.waitFor(() => expect(f.replies).toHaveLength(3));
+    expect(f.replies).toEqual([
+      { id: 700, result: { outcome: { outcome: "cancelled" } } },
+      { id: 701, result: { outcome: { outcome: "selected", optionId: "go" } } },
+      { id: 702, result: { outcome: { outcome: "selected", optionId: "stop" } } }
+    ]);
+    expect(f.requestInteraction).toHaveBeenCalledTimes(2);
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally { await f.adapter.dispose(); }
+});
+
+it.each(["ask", "bypassPermissions"] as const)("cancels a same-chunk ACP permission after the prompt reply in %s", async mode => {
+  const f = acpLifecycleFixture(), block = holdProjection();
+  try {
+    await f.start();
+    await f.adapter.setPermissionMode(mode, f.context);
+    await f.send();
+    f.emit.mockImplementationOnce(() => block.pending);
+    f.requestInteraction.mockResolvedValue({ kind: "selected", value: "allow_once" });
+    f.receivePromptChunk({ method: "session/update", params: { sessionId: "native",
+      update: { sessionUpdate: "plan", entries: [{ content: "Before reply" }] }
+    } }, { result: { stopReason: "end_turn" } }, permissionRequest(703));
+    await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+    expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start" }));
+    expect(f.emit).not.toHaveBeenCalledWith(expect.objectContaining({ type: "done" }));
+    expect(f.requestInteraction).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([{ id: 703, result: { outcome: { outcome: "cancelled" } } }]);
+    block.release();
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally { block.release(); await f.adapter.dispose(); }
+});
+
+it.each(["draining", "next prompt"] as const)("rejects an old human approval when the ACP owner is %s", async phase => {
+  const f = acpLifecycleFixture(), block = holdProjection(), human = holdProjection();
+  try {
+    await f.start();
+    await f.send();
+    f.requestInteraction.mockImplementationOnce(async () => {
+      await human.pending;
+      return { kind: "selected", value: "allow_once" } as const;
+    });
+    f.receive(permissionRequest(704));
+    await vi.waitFor(() => expect(f.requestInteraction).toHaveBeenCalledOnce());
+    const signal = f.requestInteraction.mock.calls[0]![1]?.signal;
+    if (phase === "draining") {
+      f.emit.mockImplementationOnce(() => block.pending);
+      f.receive({ method: "session/update", params: { sessionId: "native",
+        update: { sessionUpdate: "plan", entries: [{ content: "Before reply" }] } } });
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith(expect.objectContaining({ type: "tool_start" })));
+    }
+    f.finish("end_turn");
+    if (phase === "next prompt") {
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+      await f.send();
+    }
+    human.release();
+    await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+    expect(signal?.aborted).toBe(phase === "next prompt");
+    expect(f.replies).toEqual([{ id: 704, result: { outcome: { outcome: "cancelled" } } }]);
+    block.release();
+    if (phase === "next prompt") f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit.mock.calls.filter(([event]) => event.type === "done")).toHaveLength(phase === "next prompt" ? 2 : 1));
+  } finally { human.release(); block.release(); await f.adapter.dispose(); }
 });
 
 it("restores Claude ACP's negotiated manual mode before reporting Ask", async () => {
