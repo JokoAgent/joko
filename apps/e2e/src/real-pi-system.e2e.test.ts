@@ -126,7 +126,7 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
       const sent = await submit(owner.clients.operation, owner.connectionId,
         sendInputMutation(sessionId, BigInt(binding().generation), text));
       const runId = queueRunIdFrom(sent);
-      await waitFor(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
+      await waitForRealSystem(() => owner.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED,
         "the original Pi input to settle: " + text, 30_000);
       await sessionHost.currentQueueDrain(sessionId);
       const source = store.findVisibleSessionMessageOrigin({ sessionId, role: "user", includeRetainedContext: false });
