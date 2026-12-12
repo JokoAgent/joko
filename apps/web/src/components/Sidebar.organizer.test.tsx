@@ -10,7 +10,7 @@ import { translate } from "../i18n.js";
 import { machineCacheFromSnapshot } from "../machine-federation.js";
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
-import { Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
+import { CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
 import { SIDEBAR_HOVER_CARD_CLOSE_DELAY_MS, SIDEBAR_HOVER_CARD_OPEN_DELAY_MS } from "./SidebarHoverCard.js";
 import type { Translator } from "./types.js";
 
@@ -973,16 +973,19 @@ describe("Sidebar organizer display controls", () => {
   });
 
   it("keeps the owner's ordinary task-list source separate from independent conversation search", async () => {
+    vi.useFakeTimers();
     const plugin = { ...session(), name: "QuartzPlugin", taskSource: { extensionId: "extension", installationId: "install" } };
     const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
       snapshot: scheduleSnapshot([plugin]), sidebarOwnerLayouts: { owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } }
     });
     expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).toBeNull();
     await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "QuartzPlugin"));
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
   });
 
   it("hides only proven schedule-created tasks from the list, composes with plugin source and resets both", async () => {
+    vi.useFakeTimers();
     const manual = { ...session(), id: "manual", name: "Daily check", taskSource: { extensionId: "extension", installationId: "install" } };
     const scheduled = { ...manual, id: "scheduled", automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } };
     const detached = { ...scheduled, id: "detached", name: "HiddenRunNeedle", automationOrigin: { kind: "scheduler" as const, scheduleId: "another" } };
@@ -1013,6 +1016,7 @@ describe("Sidebar organizer display controls", () => {
     expect(ids()).toEqual(["detached", "manual", "scheduled", "unknown"]);
     await view.rerenderOwnerLayouts({ owner: hidden });
     await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "HiddenRunNeedle"));
+    await act(async () => vi.advanceTimersByTimeAsync(CONVERSATION_KEYWORD_DEBOUNCE_MS));
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("HiddenRunNeedle");
   });
 
