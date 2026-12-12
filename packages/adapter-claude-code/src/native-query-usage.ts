@@ -156,9 +156,13 @@ export class NativeQueryUsage {
     if (!cacheReadKnown || !cacheWriteKnown || request.epoch !== this.#epoch || typeof fastMode !== "boolean" || this.#closed.size >= 4096
       || speed !== undefined && speed !== null && speed !== "fast" && speed !== "standard"
       || tier !== undefined && tier !== null && tier !== "standard") return;
-    const cache = record(request.usage["cache_creation"]), oneHour = counter(cache?.["ephemeral_1h_input_tokens"]), fiveMinutes = counter(cache?.["ephemeral_5m_input_tokens"]);
-    const cacheWrite1hTokens = tokens.cacheWriteTokens === 0 ? 0
-      : oneHour !== undefined && fiveMinutes !== undefined && oneHour + fiveMinutes === tokens.cacheWriteTokens ? oneHour : undefined;
+    const cache = record(request.usage["cache_creation"]);
+    const oneHour = counter(cache?.["ephemeral_1h_input_tokens"]);
+    const fiveMinutes = counter(cache?.["ephemeral_5m_input_tokens"]);
+    // A lone one-hour bucket proves the split only if it accounts for every write.
+    const completeSplit = oneHour !== undefined && (fiveMinutes === undefined
+      ? oneHour === tokens.cacheWriteTokens : oneHour + fiveMinutes === tokens.cacheWriteTokens);
+    const cacheWrite1hTokens = tokens.cacheWriteTokens === 0 ? 0 : completeSplit ? oneHour : undefined;
     this.#closed.set(request.requestId, { requestId: request.requestId, modelId: request.modelId, ...counts,
       totalTokens: totalTokens(tokens), fastMode, requestedAt: request.requestedAt,
       ...(cacheWrite1hTokens === undefined ? {} : { cacheWrite1hTokens }) });

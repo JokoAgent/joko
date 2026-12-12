@@ -262,6 +262,34 @@ describe("native Query accounting", () => {
   });
 
   it.each([
+    { label: "one-hour writes only", split: { ephemeral_1h_input_tokens: 250 }, oneHour: 250 },
+    { label: "mixed writes", split: { ephemeral_1h_input_tokens: 200, ephemeral_5m_input_tokens: 50 }, oneHour: 200 },
+    { label: "inconsistent total", split: { ephemeral_1h_input_tokens: 250, ephemeral_5m_input_tokens: 50 }, oneHour: undefined },
+    { label: "partial one-hour count", split: { ephemeral_1h_input_tokens: 200 }, oneHour: undefined },
+    { label: "missing one-hour count", split: { ephemeral_5m_input_tokens: 50 }, oneHour: undefined }
+  ])("keeps only a proven cache split on the original request without changing native cost: $label", ({ split, oneHour }) => {
+    const query = new NativeQueryUsage(true);
+    const emit = (event: unknown) => query.observeStream({ type: "stream_event", parent_tool_use_id: null, event },
+      { fastMode: false, requestedAt: () => 100 });
+    emit({ type: "message_start", message: { id: "original", model: "root", usage: {
+      input_tokens: 10, output_tokens: 0, cache_read_input_tokens: 100, cache_creation_input_tokens: 250, cache_creation: split
+    } } });
+    emit({ type: "message_delta", usage: { output_tokens: 12 } });
+    emit({ type: "message_stop" });
+    const result = query.observeResult({ total_cost_usd: 0.023, modelUsage: {
+      "root[1m]": { ...model(10, 12, 0.023), cacheReadInputTokens: 100, cacheCreationInputTokens: 250 }
+    } })!;
+    const counts = { inputTokens: 10, outputTokens: 12, cacheReadTokens: 100, cacheWriteTokens: 250, totalTokens: 372 };
+    expect(result).toMatchObject({ ...counts, cost: 0.023, nativeAccounting: { tokensComplete: true, costComplete: true } });
+    const models = parseNativeModelUsage(result.nativeAccounting?.models, result);
+    expect(models).toMatchObject([{ ...counts, modelId: "root[1m]", cost: 0.023, costComplete: true }]);
+    expect(parseNativeUsageRequests(result.nativeAccounting?.requests, models!)).toStrictEqual([{
+      ...counts, requestId: "original", modelId: "root[1m]", fastMode: false, requestedAt: 100,
+      ...(oneHour === undefined ? {} : { cacheWrite1hTokens: oneHour })
+    }]);
+  });
+
+  it.each([
     { label: "omits ephemeral_1h_input_tokens", deltaCache: { ephemeral_5m_input_tokens: 50 } },
     { label: "zeros ephemeral_1h_input_tokens and ephemeral_5m_input_tokens", deltaCache: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 } },
     { label: "sends an empty cache_creation object", deltaCache: {} }
