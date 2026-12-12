@@ -23,6 +23,7 @@ import {
   SessionAttentionAcknowledgementRetryTracker,
   sessionAttentionAcknowledgementKey,
   sessionAttentionAcknowledgementRetryDelayMs,
+  sidebarContentFilterCount,
   sidebarGroupIndicatorState,
   sidebarSessionIndicatorState,
   sidebarSessionNaturalPriority,
@@ -38,6 +39,20 @@ import {
 } from "./sidebar-layout.js";
 
 describe("owner-scoped sidebar layout", () => {
+  it("persists only task-list source categories for the current owner and counts them independently", () => {
+    const saved = withSidebarOwnerLayout({}, "owner-a", { taskSource: "plugins", projectFilter: ["target"] });
+    const restored = normalizeSidebarOwnerLayouts({ ...saved, "owner-b": { taskSource: { installationId: "foreign" } } });
+    const filters = normalizeSidebarDisplayPreferences({});
+    expect(sidebarContentFilterCount({ ...filters, ...sidebarOwnerLayoutFor(restored, "owner-a") })).toBe(2);
+    expect(sidebarOwnerLayoutFor(restored, "owner-b")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
+    const changed = withSidebarOwnerLayout(restored, "owner-b", { taskSource: "ordinary" });
+    expect(sidebarOwnerLayoutFor(changed, "owner-a").taskSource).toBe("plugins");
+    expect(sidebarOwnerLayoutFor(changed, "owner-b").taskSource).toBe("ordinary");
+    const cleared = withSidebarOwnerLayout(changed, "owner-b", { taskSource: undefined });
+    expect(sidebarOwnerLayoutFor(cleared, "owner-b")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
+    expect(sidebarContentFilterCount({ ...filters, ...sidebarOwnerLayoutFor(cleared, "owner-b") })).toBe(0);
+  });
+
   it("keeps each Orchestrator owner's custom order and collapsed projects isolated", () => {
     const first = withSidebarOwnerLayout({}, "owner-a", {
       manualProjectOrder: ["target-b", "target-a"],

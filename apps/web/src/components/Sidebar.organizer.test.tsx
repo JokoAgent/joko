@@ -913,6 +913,75 @@ describe("Sidebar organizer display controls", () => {
     expect(document.body.querySelector(".sidebar-list-settings__menu")).not.toBeNull();
   });
 
+  it("operates the task-list source menu by keyboard, prunes bulk selection and resets without filtering pins", async () => {
+    const ordinary = { ...session(), id: "ordinary", taskSource: { extensionId: "", installationId: "" } };
+    const plugin = { ...session(), id: "plugin", taskSource: { extensionId: "extension", installationId: "install" } };
+    const base = scheduleSnapshot([ordinary, plugin, { ...session(), id: "unknown" },
+      { ...session(), id: "partial", taskSource: { extensionId: "extension", installationId: "" } },
+      { ...session(), id: "pin", pinned: true }, { ...session(), id: "pin-child", projectId: "pinned-project" }]);
+    const onBulkArchive = vi.fn();
+    const onSidebarOwnerLayoutChange = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: { ...base, targets: [...base.targets, { ...base.targets[0]!, id: "pinned-project", pinned: true }] },
+      onBulkArchive, onSidebarOwnerLayoutChange
+    });
+    const ids = () => [...view.container.querySelectorAll<HTMLElement>(".sidebar-main-view [data-session-id]")].map(row => row.dataset.sessionId).sort();
+    expect(ids()).toEqual(["ordinary", "partial", "plugin", "unknown"]);
+    await act(async () => {
+      required(view.container.querySelector<HTMLElement>("[data-session-id='ordinary']"))
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 }));
+    });
+    expect(view.container.querySelectorAll(".session-row.is-selected")).toHaveLength(1);
+    await act(async () => {
+      required(view.container.querySelector<HTMLElement>("[data-session-id='plugin']"))
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 }));
+    });
+    expect(view.container.querySelectorAll(".session-row.is-selected")).toHaveLength(2);
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu"));
+    const trigger = buttonWithExactText(filters, "nav.searchSource");
+    const key = (node: HTMLElement, value: string) => node.dispatchEvent(new KeyboardEvent("keydown", { key: value, bubbles: true, cancelable: true }));
+    await act(async () => key(trigger, "ArrowRight"));
+    const source = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu[aria-label='nav.searchSource']"));
+    expect(buttonWithText(source, "nav.searchSourceAll").getAttribute("aria-checked")).toBe("true");
+    const plugins = buttonWithText(source, "nav.searchSourcePlugins");
+    await act(async () => {
+      key(source, "End");
+      expect(document.activeElement).toBe(plugins);
+      plugins.click();
+    });
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ taskSource: "plugins" });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "plugins" } });
+    expect(plugins.getAttribute("aria-checked")).toBe("true");
+    expect(ids()).toEqual(["plugin"]);
+    for (const id of ["pin", "pin-child"]) expect(view.container.querySelector(`.session-section--pinned [data-session-id='${id}']`)).not.toBeNull();
+    await act(async () => required(view.container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='session.archive']")).click());
+    expect(onBulkArchive).toHaveBeenCalledExactlyOnceWith([plugin]);
+    await act(async () => buttonWithText(source, "nav.searchSourceOrdinary").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ taskSource: "ordinary" });
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } });
+    expect(ids()).toEqual(["ordinary"]);
+    expect(trigger.textContent).toContain("nav.searchSourceOrdinary");
+    await act(async () => key(source, "ArrowLeft"));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => buttonWithText(filters, "nav.searchFilterReset").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ projectFilter: "all", taskSource: undefined });
+    await view.rerenderOwnerLayouts({});
+    expect(ids()).toEqual(["ordinary", "partial", "plugin", "unknown"]);
+    expect(buttonWithText(filters, "nav.searchFilterReset").disabled).toBe(true);
+  });
+
+  it("keeps the owner's ordinary task-list source separate from independent conversation search", async () => {
+    const plugin = { ...session(), name: "QuartzPlugin", taskSource: { extensionId: "extension", installationId: "install" } };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot([plugin]), sidebarOwnerLayouts: { owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } }
+    });
+    expect(view.container.querySelector(".sidebar-main-view [data-session-id='session']")).toBeNull();
+    await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "QuartzPlugin"));
+    expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
+  });
+
   it("collapses every visible main-list group and omits the fold action when only pinned tasks remain", async () => {
     const onOwnerLayoutChange = vi.fn();
     const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { onSidebarOwnerLayoutChange: onOwnerLayoutChange });
@@ -1111,6 +1180,66 @@ describe("Sidebar organizer display controls", () => {
     const rowMenu = required(document.body.querySelector<HTMLElement>(".session-menu-popover"));
     await act(async () => buttonWithText(rowMenu, "session.archive").click());
     expect(onArchive).toHaveBeenCalledWith(pinned);
+  });
+
+  it("classifies same-ID remote rows only from the selected online owner, never from a stale or unclassified cache", async () => {
+    const local = activeProfileMachineControl("local");
+    const east = { id: "east", serverId: "east-server", deviceId: "device-east", origin: "https://east.example", name: "East" };
+    const west = { id: "west", serverId: "west-server", deviceId: "device-west", origin: "https://west.example", name: "West" };
+    const plugin = { ...session(), id: "shared", taskSource: { extensionId: "extension", installationId: "install" } };
+    const ordinary = { ...session(), id: "shared", taskSource: { extensionId: "", installationId: "" } };
+    const eastSnapshot = { ...emptySnapshot(), revision: 1n, generation: 3n, sessions: [plugin, { ...session(), id: "legacy" }] };
+    const westSnapshot = { ...emptySnapshot(), revision: 1n, generation: 4n, sessions: [ordinary] };
+    const eastCache = machineCacheFromSnapshot(east, eastSnapshot);
+    const westCache = machineCacheFromSnapshot(west, westSnapshot);
+    const eastLive = { profile: east, snapshot: eastSnapshot, epoch: 1 };
+    const westLive = { profile: west, snapshot: westSnapshot, epoch: 1 };
+    const machineControl = { ...local, profiles: [...local.profiles, east, west], caches: [eastCache, westCache],
+      presenceByProfile: { local: "current", east: "online", west: "online" } as const, liveProjectSources: [eastLive, westLive] };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { machineControl, snapshot: emptySnapshot() });
+    const rows = (parent: ParentNode) => [...parent.querySelectorAll<HTMLElement>(".session-row--remote button[data-session-id]")]
+      .map(row => [row.dataset.machineProfile, row.dataset.sessionId].join(":")).sort();
+    expect(rows(view.container)).toEqual(["east:legacy", "east:shared", "west:shared"]);
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } });
+    expect(rows(view.container)).toEqual(["west:shared"]);
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [eastLive] });
+    expect(rows(view.container)).toEqual([]);
+    await view.rerenderMachineControl(machineControl);
+    const plugins = { owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "plugins" as const } };
+    await view.rerenderOwnerLayouts(plugins);
+    expect(rows(view.container)).toEqual(["east:shared"]);
+    await act(async () => required(view.container.querySelector<HTMLButtonElement>(".session-row--remote button[data-session-id]")).click());
+    expect(machineControl.onOpenCachedSession).toHaveBeenCalledExactlyOnceWith("east", "shared");
+    for (const change of [
+      { selection: ["west"] },
+      { presenceByProfile: { ...machineControl.presenceByProfile, east: "offline" as const } },
+      { presenceByProfile: { ...machineControl.presenceByProfile, east: "accessDenied" as const } },
+      { caches: [{ ...eastCache, deviceId: "other-device" }, westCache] },
+      { caches: [{ ...eastCache, origin: west.origin }, westCache] },
+      { caches: [{ ...eastCache, sessions: eastCache.sessions.map(row => ({ ...row, backendId: "replacement" })) }, westCache] },
+      { caches: [{ ...eastCache, sessions: eastCache.sessions.map(row => ({ ...row, project: { id: "moved", name: "Other" } })) }, westCache] },
+      { caches: [{ ...eastCache, sessions: eastCache.sessions.map(row => ({ ...row, inbox: {
+        targetId: "old-target", generation: plugin.generation.toString(), allowed: true, subscribed: false, teammate: false
+      } })) }, westCache] },
+      { caches: [{ ...eastCache, sessions: eastCache.sessions.map(row => ({ ...row, inbox: {
+        targetId: plugin.targetId, generation: "99", allowed: true, subscribed: false, teammate: false
+      } })) }, westCache] },
+      { liveProjectSources: [{ ...eastLive, profile: { ...east, deviceId: "replacement" } }, westLive] },
+      { liveProjectSources: [{ ...eastLive, profile: { ...east, serverId: "replacement" } }, westLive] },
+      { liveProjectSources: [{ ...eastLive, snapshot: { ...eastSnapshot, generation: 5n } }, westLive] },
+      { liveProjectSources: [{ ...eastLive, snapshot: { ...eastSnapshot, sessions: [{ ...plugin, hidden: true }] } }, westLive] }
+    ]) {
+      await view.rerenderMachineControl({ ...machineControl, ...change });
+      expect(rows(view.container)).toEqual([]);
+    }
+    expect(machineControl.onRefresh).not.toHaveBeenCalled();
+    const rail = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      mode: "rail", machineControl, snapshot: emptySnapshot(), sidebarOwnerLayouts: plugins
+    });
+    const trigger = required(rail.container.querySelector<HTMLButtonElement>("[data-sidebar-rail-trigger='dialogues']"));
+    mockRect(trigger, 70, 162, 36, 36);
+    await act(async () => trigger.click());
+    expect(rows(required(document.body.querySelector(".sidebar-rail-panel[data-sidebar-rail-panel-level='1']")))).toEqual(["east:shared"]);
   });
 
   it("keeps remote expanded and rail views on the same fail-closed content filters", async () => {

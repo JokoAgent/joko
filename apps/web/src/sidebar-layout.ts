@@ -34,6 +34,8 @@ export interface SidebarDisplayPreferences {
  * identities; names and paths never enter this browser-owned record. */
 export interface SidebarOwnerLayout {
   readonly projectFilter: SidebarProjectFilter;
+  /** Omitted for all sources, including legacy sessions without a source projection. */
+  readonly taskSource?: "ordinary" | "plugins" | undefined;
   readonly manualProjectOrder: readonly string[];
   readonly manualPinnedOrder: readonly string[];
   readonly collapsedProjectIds: readonly string[];
@@ -262,6 +264,7 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
     : {};
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
+    ...(record["taskSource"] === "ordinary" || record["taskSource"] === "plugins" ? { taskSource: record["taskSource"] } : {}),
     manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
     manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
     collapsedProjectIds: normalizeIdentityList(record["collapsedProjectIds"]),
@@ -332,12 +335,13 @@ export function toggleSidebarProjectFilter(
 
 export function sidebarContentFilterCount(layout: Pick<
   SidebarLayout,
-  "status" | "backendId" | "lastActivity" | "projectFilter"
+  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource"
 >): number {
   return Number(layout.status !== "active")
     + Number(layout.backendId !== "all")
     + Number(layout.lastActivity !== "all")
-    + Number(layout.projectFilter !== "all");
+    + Number(layout.projectFilter !== "all")
+    + Number(layout.taskSource !== undefined);
 }
 
 export function filterSidebarSessions(

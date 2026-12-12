@@ -650,9 +650,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     .filter((session) => session.projectId !== undefined && localSearchProjectIds.includes(session.projectId))
     .map((session) => session.id).sort());
   const searchCurrentProject = pinnedSearchIds ? pinnedSearchIds.size > 0 : localSearchProjectIds === "all" || localSearchProjectIds.length > 0;
-  const sessions = useMemo(() => currentMachineIncluded
-    ? sessionsForSidebarStatus(snapshot.sessions, sidebarLayout.status)
-    : [], [currentMachineIncluded, sidebarLayout.status, snapshot.sessions]);
+  const listSessions = useMemo(() => {
+    if (!currentMachineIncluded) return [];
+    const candidates = sessionsForSidebarStatus(snapshot.sessions, sidebarLayout.status);
+    return sidebarLayout.taskSource === undefined ? candidates
+      : candidates.filter(session => matchesSearchTaskSource(session, sidebarLayout.taskSource));
+  }, [currentMachineIncluded, sidebarLayout.status, sidebarLayout.taskSource, snapshot.sessions]);
   const allRemoteMachineCaches = useMemo(() => props.machineControl === undefined ? [] : selectedRemoteMachineCaches(
     props.machineControl.caches,
     props.machineControl.activeProfile.id,
@@ -729,11 +732,17 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     });
   };
   const remoteLastActivityCutoff = sidebarLastActivityCutoff(sidebarLayout.lastActivity, Date.now());
-  const remoteMachineTaskEntries = useMemo(() => sidebarLayout.projectFilter !== "all" ? [] : remoteMachineCaches.flatMap((cache) => cache.sessions
-    .filter((session) => !sidebarTaskPinned(session) && remoteSessionMatchesSidebarStatus(session, sidebarLayout.status)
-      && (sidebarLayout.backendId === "all" || session.backendId === sidebarLayout.backendId)
-      && (remoteLastActivityCutoff === undefined || session.lastActivityAt >= remoteLastActivityCutoff))
-    .map((session) => ({ cache, session }))), [remoteMachineCaches, remoteLastActivityCutoff, sidebarLayout.backendId, sidebarLayout.projectFilter, sidebarLayout.status]);
+  const remoteMachineTaskEntries = useMemo(() => sidebarLayout.projectFilter !== "all" ? [] : remoteMachineCaches.flatMap((cache) => {
+    const matchesSource = sidebarLayout.taskSource === undefined ? undefined : remoteListSourceMatcher(
+      cache, remoteSearchScopes.find(scope => scope.profileId === cache.profileId)?.liveForList, sidebarLayout.taskSource
+    );
+    return cache.sessions
+      .filter((session) => !sidebarTaskPinned(session) && remoteSessionMatchesSidebarStatus(session, sidebarLayout.status)
+        && (matchesSource === undefined || matchesSource(session))
+        && (sidebarLayout.backendId === "all" || session.backendId === sidebarLayout.backendId)
+        && (remoteLastActivityCutoff === undefined || session.lastActivityAt >= remoteLastActivityCutoff))
+      .map((session) => ({ cache, session }));
+  }), [remoteMachineCaches, remoteSearchScopes, remoteLastActivityCutoff, sidebarLayout.backendId, sidebarLayout.projectFilter, sidebarLayout.status, sidebarLayout.taskSource]);
   const remoteMessageSearchScopeKey = JSON.stringify([currentSearchProfileId, selectedRemoteProfiles.map((profile) => [
     profile.id, profile.serverId, profile.origin, profile.endpointPublicKey, profile.transportKind,
     props.machineControl?.presenceByProfile[profile.id] ?? "offline"
@@ -1003,7 +1012,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       (pinnedRank.get(left.id) ?? Number.MAX_SAFE_INTEGER) - (pinnedRank.get(right.id) ?? Number.MAX_SAFE_INTEGER));
   }, [allPinnedSessionEntries, currentMachineIncluded, navigationSessions, pinnedProjectTargets, pinnedRank, priorityContext, remoteMachineCaches, sidebarLayout.sortBy]);
   const recent = sortSidebarSessions(filterSidebarSessions(
-    sessions.filter((session) => !sidebarTaskPinned(session) && (session.archived || session.projectId === undefined || !pinnedProjectIds.has(session.projectId))),
+    listSessions.filter((session) => !sidebarTaskPinned(session) && (session.archived || session.projectId === undefined || !pinnedProjectIds.has(session.projectId))),
     sidebarLayout,
     Date.now(),
     hiddenProjectIds
@@ -1031,7 +1040,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     priorityContext
   );
   const railLocalPanelSessions = sortSidebarSessions(filterSidebarSessions(
-    sessions.filter((session) => !sidebarTaskPinned(session)),
+    listSessions.filter((session) => !sidebarTaskPinned(session)),
     sidebarLayout,
     Date.now(),
     hiddenProjectIds
@@ -2325,11 +2334,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             projectFilter: toggleSidebarProjectFilter(sidebarLayout.projectFilter, projectId)
           })}
           onProjectFilterReset={() => props.onSidebarOwnerLayoutChange({ projectFilter: "all" })}
+          onSourceChange={(taskSource) => props.onSidebarOwnerLayoutChange({ taskSource })}
           onBackendChange={(backendId) => props.onSidebarDisplayPreferencesChange({ backendId })}
           onLastActivityChange={(lastActivity) => props.onSidebarDisplayPreferencesChange({ lastActivity })}
           onResetContentFilters={() => {
             props.onSidebarDisplayPreferencesChange({ status: "active", backendId: "all", lastActivity: "all" });
-            props.onSidebarOwnerLayoutChange({ projectFilter: "all" });
+            props.onSidebarOwnerLayoutChange({ projectFilter: "all", taskSource: undefined });
           }}
           onToggleAllGroups={toggleAllVisibleGroups}
           onSessionInfoFieldToggle={(field) => props.onSidebarDisplayPreferencesChange({
@@ -2884,6 +2894,7 @@ function sameSearchProject(left: RemoteSessionMessageSearchProject, right: Remot
 
 interface SidebarRemoteSearchScope {
   readonly profileId: string;
+  readonly liveForList?: RemoteSearchLiveSource;
   readonly projects: readonly SidebarRemoteSearchProject[];
   readonly pinned: ReadonlySet<string>;
   readonly epoch?: number;
@@ -2907,7 +2918,8 @@ function sidebarRemoteSearchScopes(
         ...base, project: { profileKey, projectId: target.id }, name: target.name,
         sessionIds: members.get(target.id) ?? [], epoch: live.epoch
       }));
-      return [{ profileId: profile.id, projects, pinned: pinnedNavigationSessionIds(live.snapshot), epoch: live.epoch }];
+      return [{ profileId: profile.id, projects, pinned: pinnedNavigationSessionIds(live.snapshot), epoch: live.epoch,
+        ...(live.profile.deviceId === profile.deviceId ? { liveForList: live } : {}) }];
     }
     const cache = caches.find(candidate => candidate.profileId === profile.id && candidate.serverId === profile.serverId && candidate.origin === profile.origin);
     const projects = new Map<string, { readonly name: string; readonly sessionIds: string[] }>();
@@ -2921,6 +2933,29 @@ function sidebarRemoteSearchScopes(
       projects: [...projects].map(([projectId, { name, sessionIds }]) => ({ ...base, project: { profileKey, projectId }, name, sessionIds })),
       pinned: new Set(cache?.sessions.filter(session => session.pinned || session.project?.pinned).map(session => session.id)) }];
   });
+}
+
+/** A cache cannot identify ordinary tasks. Only use the live projection for the
+ * same selected, online profile, and never transfer a source across a moved row. */
+function remoteListSourceMatcher(
+  cache: MachineCacheView,
+  live: RemoteSearchLiveSource | undefined,
+  source: NonNullable<SidebarLayout["taskSource"]>
+): (row: MachineSessionCacheView) => boolean {
+  if (!live || cache.profileId !== live.profile.id || cache.serverId !== live.profile.serverId || cache.origin !== live.profile.origin
+    || cache.deviceId !== live.profile.deviceId || cache.cursor?.generation !== live.snapshot.generation.toString()) return () => false;
+  const projects = new Set(live.snapshot.targets.filter(target => !target.archived).map(target => target.id));
+  const sessions = new Map(live.snapshot.sessions
+    .filter(session => !session.hidden && !session.derivationOrigin?.sideChat && matchesSearchTaskSource(session, source))
+    .map(session => [session.id, session] as const));
+  return row => {
+    const session = sessions.get(row.id);
+    if (!session || row.archived !== session.archived || row.pinned !== session.pinned
+      || (row.backendId !== undefined && row.backendId !== session.backendId)
+      || (row.inbox && (row.inbox.targetId !== session.targetId || row.inbox.generation !== session.generation.toString()))) return false;
+    const projectId = session.projectId !== undefined && projects.has(session.projectId) ? session.projectId : undefined;
+    return row.project === undefined || row.project?.id === projectId;
+  };
 }
 
 interface RemoteMachineSearchFilters {
@@ -4363,7 +4398,7 @@ type SidebarListMenuAnchor =
   | { readonly kind: "point"; readonly x: number; readonly y: number };
 
 type SidebarSettingsSubmenuKind = "filters" | "taskInfo";
-type SidebarSettingsFilterMenuKind = "status" | "projects" | "backend" | "lastActivity";
+type SidebarSettingsFilterMenuKind = "status" | "projects" | "source" | "backend" | "lastActivity";
 
 interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly kind: TKind;
@@ -4372,7 +4407,7 @@ interface SidebarSettingsNestedMenu<TKind extends string> {
   readonly y: number;
 }
 
-function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, activeContentFilterCount, deviceGroupingAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
+function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sessions, activeContentFilterCount, deviceGroupingAvailable, foldAction, contextMenuRequest, t, onContextMenuRequestHandled, onStatusChange, onGroupByChange, onGroupDialogueChange, onGroupDeviceChange, onSortByChange, onProjectOrderChange, onMainViewModeChange, onProjectFilterToggle, onProjectFilterReset, onSourceChange, onBackendChange, onLastActivityChange, onResetContentFilters, onToggleAllGroups, onSessionInfoFieldToggle }: {
   readonly layout: SidebarLayout;
   readonly targets: readonly TargetView[];
   readonly hiddenProjectIds: ReadonlySet<string>;
@@ -4393,6 +4428,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   readonly onMainViewModeChange: (viewMode: SidebarLayout["mainViewMode"]) => void;
   readonly onProjectFilterToggle: (projectId: string) => void;
   readonly onProjectFilterReset: () => void;
+  readonly onSourceChange: (taskSource: SidebarLayout["taskSource"]) => void;
   readonly onBackendChange: (backendId: string) => void;
   readonly onLastActivityChange: (lastActivity: SidebarLayout["lastActivity"]) => void;
   readonly onResetContentFilters: () => void;
@@ -4438,7 +4474,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
   const openSubmenu = (kind: SidebarSettingsSubmenuKind, trigger: HTMLButtonElement): void => {
-    const position = positionNested(trigger, 220, kind === "filters" ? 194 : 196);
+    const position = positionNested(trigger, 220, kind === "filters" ? 228 : 196);
     if (position === undefined) return;
     setSubmenu({ kind, trigger, ...position });
     setFilterMenu(undefined);
@@ -4567,6 +4603,8 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
   const projectSummary = layout.projectFilter === "all"
     ? t("nav.searchProjectsAll")
     : t("nav.searchProjectsSelected", { count: layout.projectFilter.length });
+  const sourceLabels = { all: t("nav.searchSourceAll"), ordinary: t("nav.searchSourceOrdinary"), plugins: t("nav.searchSourcePlugins") };
+  const selectedSource = layout.taskSource ?? "all";
   const backendSummary = layout.backendId === "all"
     ? t("nav.searchAgentAll")
     : backends.find((backend) => backend.id === layout.backendId)?.name ?? layout.backendId;
@@ -4723,6 +4761,13 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
           }}>
             <FolderOpen className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.searchProjects")}</span><small>{projectSummary}</small><ChevronRight aria-hidden="true" />
           </button>
+          <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "source"} onClick={(event) => openFilterMenu("source", event.currentTarget)} onKeyDown={(event) => {
+            if (event.key !== "ArrowRight") return;
+            event.preventDefault();
+            openFilterMenu("source", event.currentTarget);
+          }}>
+            <Boxes className="sidebar-list-settings__option-icon" aria-hidden="true" /><span>{t("nav.searchSource")}</span><small>{sourceLabels[selectedSource]}</small><ChevronRight aria-hidden="true" />
+          </button>
           <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={filterMenu?.kind === "backend"} onClick={(event) => openFilterMenu("backend", event.currentTarget)} onKeyDown={(event) => {
             if (event.key !== "ArrowRight") return;
             event.preventDefault();
@@ -4756,7 +4801,7 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
             ? "nav.searchProjects"
             : filterMenu.kind === "backend"
               ? "nav.searchAgent"
-              : "nav.searchLastActivity")}
+              : filterMenu.kind === "source" ? "nav.searchSource" : "nav.searchLastActivity")}
         style={{ left: filterMenu.x, top: filterMenu.y }}
         onKeyDown={onSubmenuKeyDown}
       >
@@ -4773,6 +4818,9 @@ function SidebarListSettings({ layout, targets, hiddenProjectIds, backends, sess
             <span>{target.name}</span><small>{sessions.filter((session) => session.projectId === target.id).length}</small>{(layout.projectFilter === "all" || layout.projectFilter.includes(target.id)) && <Check aria-hidden="true" />}
           </button>)}
         </>}
+        {filterMenu.kind === "source" && (["all", "ordinary", "plugins"] as const).map((source) => <button type="button" role="menuitemradio" aria-checked={selectedSource === source} key={source} onClick={() => onSourceChange(source === "all" ? undefined : source)}>
+          <span>{sourceLabels[source]}</span>{selectedSource === source && <Check aria-hidden="true" />}
+        </button>)}
         {filterMenu.kind === "backend" && <>
           <button type="button" role="menuitemradio" aria-checked={layout.backendId === "all"} onClick={() => onBackendChange("all")}><span>{t("nav.searchAgentAll")}</span>{layout.backendId === "all" && <Check aria-hidden="true" />}</button>
           {backends.map((backend) => <button type="button" role="menuitemradio" aria-checked={layout.backendId === backend.id} key={backend.id} onClick={() => onBackendChange(backend.id)}><span>{backend.name}</span>{layout.backendId === backend.id && <Check aria-hidden="true" />}</button>)}
