@@ -126,8 +126,21 @@ export class SessionRuntimeHandoffStore {
   }
   finishCreation(operationId: string): void { this.store.deleteSetting("service", RUNTIME_CREATION_SCOPE, operationId); }
   read(sessionId: string): RuntimeHandoffRecord | undefined {
-    const value = this.store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId)?.value;
-    return value === undefined ? undefined : readRuntimeHandoffRecord(value);
+    const setting = this.store.findSetting("service", SESSION_RUNTIME_HANDOFF_SCOPE, sessionId);
+    if (setting === undefined) return undefined;
+    const record = readRuntimeHandoffRecord(setting.value);
+    if (!record.pending && !record.injection && record.parked.length === 0) return record;
+    const reset = this.store.findSessionResetBoundary(sessionId);
+    if (reset === undefined) return record;
+    // Older stores left this service setting intact when the task was cleared.
+    if (setting.revision <= reset.revision) return { format: 1, generation: record.generation, parked: [] };
+    const { pending, injection, parked, ...base } = record;
+    return {
+      ...base,
+      parked: parked.filter(row => row.binding.generation >= reset.generation),
+      ...(pending === undefined || pending.origin !== undefined && pending.origin.binding.generation < reset.generation ? {} : { pending }),
+      ...(injection === undefined || injection.binding.generation < reset.generation ? {} : { injection })
+    };
   }
   save(sessionId: string, record: RuntimeHandoffRecord): void {
     readRuntimeHandoffRecord(record);
@@ -189,7 +202,10 @@ export class SessionRuntimeHandoffStore {
       if (!current || !injection) return undefined;
       const session = this.store.getSession(sessionId).descriptor;
       if (session.binding.opaqueRef !== injection.binding.opaqueRef || session.binding.nativeSessionId !== injection.binding.nativeSessionId) {
-        throw new StoreError("The pending handoff belongs to another native binding.");
+        if (injection.queueItemId !== undefined) throw new StoreError("The pending handoff belongs to another native binding.");
+        const { injection: _stale, ...remaining } = current;
+        this.save(sessionId, remaining);
+        return undefined;
       }
       if (injection.queueItemId !== undefined && injection.queueItemId !== queueItemId) {
         throw new StoreError("A prior input owns the unconfirmed handoff injection. Inspect its delivery before continuing.");

@@ -679,6 +679,14 @@ describe("OperationalStore", () => {
     expect(reopened.claimInjection("session-1", queued.id)).toBe(handoff || undefined);
     expect(() => f.store.createSession({ ...f.store.getSession("session-1").descriptor, id: "steal-parked", backendId: "pi", binding: source.binding }))
       .toThrow(/reserved/u);
+    if (handoff) {
+      const current = f.store.getSession("session-1");
+      f.store.updateSession("session-1", { binding: { opaqueRef: "native/new-context", generation: 2 } }, current.revision);
+      expect(() => reopened.claimInjection("session-1", queued.id)).toThrow(/another native binding/u);
+      reopened.releaseUndispatchedInjection("session-1", queued.id);
+      expect(reopened.claimInjection("session-1", queued.id)).toBeUndefined();
+      expect(reopened.read("session-1")?.injection).toBeUndefined();
+    }
   });
 
   it("publishes immutable owner Device content only after commit and keeps Session routing strict", () => {

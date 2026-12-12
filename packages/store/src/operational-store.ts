@@ -13152,6 +13152,7 @@ export class OperationalStore {
     readonly binding: SessionDescriptor["binding"];
     readonly operationId: string;
     readonly traceId: string;
+    readonly runtimeControlGeneration?: number;
     readonly at?: number;
   }): { readonly event: PersistedEvent; readonly session: StoredSession } {
     return this.write(() => {
@@ -13190,8 +13191,13 @@ export class OperationalStore {
       const interactionBoundary = rowBoundary("interactions");
       const artifactBoundary = rowBoundary("artifacts");
       const leaseBoundary = rowBoundary("tool_leases");
+      const handoffs = new SessionRuntimeHandoffStore(this);
+      const handoff = handoffs.read(sessionId);
 
       this.retireSessionTimeline(sessionId, operationId, eventBoundary, at);
+      if (handoff !== undefined) {
+        handoffs.save(sessionId, { format: 1, generation: Math.max(handoff.generation + 1, input.runtimeControlGeneration ?? 0), parked: [] });
+      }
 
       // Runtime observations/widgets are context state, while user choices
       // such as model, permission mode, and approved directories remain Session
@@ -13201,6 +13207,7 @@ export class OperationalStore {
         WHERE scope_type = 'session' AND scope_id = ? AND key LIKE 'runtime.%'
       `).run(sessionId);
       this.database.prepare("DELETE FROM session_context_rebuilds WHERE session_id = ?").run(sessionId);
+      this.database.prepare("DELETE FROM session_context_handoffs WHERE session_id = ?").run(sessionId);
       this.database.prepare(`
         UPDATE queue_controls
         SET paused = 0, pause_reason = NULL, paused_at = NULL,
@@ -13252,6 +13259,13 @@ export class OperationalStore {
       });
       return { event, session: updated };
     });
+  }
+
+  findSessionResetBoundary(sessionId: string): { readonly generation: number; readonly revision: bigint } | undefined {
+    this.assertOpen();
+    const row = this.database.prepare("SELECT generation, revision FROM session_reset_boundaries WHERE session_id = ?")
+      .get(sessionId) as Row | undefined;
+    return row === undefined ? undefined : { generation: numberValue(row["generation"]), revision: toBigInt(row["revision"]) };
   }
 
   private retireSessionTimeline(sessionId: string, operationId: string, eventBoundary: bigint, at: number): void {

@@ -1181,7 +1181,75 @@ describe("SessionHost", () => {
     expect(sent.mock.calls.map(([prompt]) => prompt.text)).toEqual([input + addedContext]);
     expect(f.store.getQueueItem(queued.queueItemId).body.text).toBe(input);
     expect(f.store.getSession(sessionId).descriptor.backendId).toBe(second.id);
-    expect(new SessionRuntimeHandoffStore(f.store).read(sessionId)?.injection).toBeUndefined();
+    const handoffs = new SessionRuntimeHandoffStore(f.store);
+    expect(handoffs.read(sessionId)?.injection?.text).toContain("Keep this earlier history if it fits.");
+    expect(handoffs.read(sessionId)?.injection?.queueItemId).toBeUndefined();
+
+    includeContext = false;
+    const next = enqueue("handoff-budget-delivery", "Check the earlier work.");
+    await eventually(() => f.store.getRun(next.runId).descriptor.state === "completed");
+    expect(sent.mock.calls.at(-1)?.[0].text).toContain("Keep this earlier history if it fits.");
+    expect(sent.mock.calls.at(-1)?.[0].text).toMatch(/Check the earlier work\.$/u);
+    expect(handoffs.read(sessionId)?.injection).toBeUndefined();
+
+    const after = enqueue("handoff-budget-consumed", "One more input.");
+    await eventually(() => f.store.getRun(after.runId).descriptor.state === "completed");
+    expect(sent.mock.calls.at(-1)?.[0].text).toBe("One more input.");
+  });
+
+  it("discards parked bindings and unsent runtime handoff text when clearing context", async () => {
+    const profile = { ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.map(capability => capability.key === "permission.modes"
+      ? { ...capability, options: ["ask", "auto"] } : capability),
+      models: PI_LIKE_PROFILE.models.map(model => ({ ...model, contextWindow: 100_000 })) };
+    const first = new FakeBackendAdapter({ ...profile, id: "clear-handoff-first" });
+    const second = new FakeBackendAdapter({ ...profile, id: "clear-handoff-second" });
+    const f = await createMultiAdapterFixture([first, second], {
+      resolveModelWorkingContext: ({ backendId }) => backendId === second.id ? 4_000 : 100_000
+    });
+    await f.host.registerTarget({ id: "clear-handoff-target", backendId: first.id, displayName: "Workspace",
+      workspaceRoot: f.directory, managed: false, trusted: true });
+    const connection = f.store.createConnection({ id: "clear-handoff-device", name: "Task owner", authKeyDigest: "digest" });
+    const { sessionId } = (await f.host.createSession({ operationId: "clear-handoff-create", connection, targetId: "clear-handoff-target",
+      title: "Clear context across engines", providerId: "test", modelId: "text", effort: "medium", permissionMode: "ask",
+      planMode: false, fastMode: false })).value;
+    const original = f.store.getSession(sessionId).descriptor.binding;
+    const select = (backendId: string) => f.host.setSessionRuntimeControl({ sessionId, expectedGeneration: f.host.getSessionRuntimeControl(sessionId).generation,
+      patch: { backendId, providerId: "test", modelId: "text", effort: "medium", fastMode: false } });
+    const send = async (operationId: string, text: string) => {
+      const { runId } = f.host.enqueueInput({ operationId, connection, sessionId,
+        prompt: { text, images: [], files: [], mentions: [], disposition: "prompt" } }).value;
+      await eventually(() => f.store.getRun(runId).descriptor.state === "completed");
+    };
+    await send("clear-handoff-original", "The private history before clear.");
+    await select(second.id);
+    await send("clear-handoff-full-prompt", "Large input before clear. ".repeat(120));
+    const handoffs = new SessionRuntimeHandoffStore(f.store);
+    const legacy = handoffs.read(sessionId)!;
+    expect(legacy.parked).toMatchObject([{ backendId: first.id, binding: original }]);
+    expect(legacy.injection?.text).toContain("The private history before clear.");
+
+    await select(first.id);
+    const previousGeneration = f.host.getSessionRuntimeControl(sessionId).generation;
+    await f.host.resetSession({ operationId: "clear-handoff-reset", connection, sessionId,
+      body: { sessionId }, result: session => session.descriptor.id });
+    expect(f.store.getSession(sessionId).descriptor).toMatchObject({ backendId: second.id, providerId: "test", modelId: "text" });
+    expect(handoffs.read(sessionId)).toEqual({ format: 1, generation: previousGeneration + 1, parked: [] });
+    expect(f.host.getSessionRuntimeControl(sessionId)).not.toHaveProperty("pending");
+
+    // Simulate older service data that still refers to the cleared bindings.
+    handoffs.save(sessionId, { ...legacy, generation: previousGeneration + 1 });
+    expect(handoffs.read(sessionId)).toEqual({ format: 1, generation: previousGeneration + 1, parked: [] });
+    const secondSend = vi.spyOn(second, "send");
+    await send("clear-handoff-new", "Only the new history.");
+    expect(secondSend.mock.calls.at(-1)?.[0].text).toBe("Only the new history.");
+
+    const firstResume = vi.spyOn(first, "resumeSession"), firstSend = vi.spyOn(first, "send");
+    await select(first.id);
+    await send("clear-handoff-return", "Continue after clearing.");
+    expect(firstResume).not.toHaveBeenCalled();
+    expect(f.store.getSession(sessionId).descriptor.binding.nativeSessionId).not.toBe(original.nativeSessionId);
+    expect(firstSend.mock.calls.at(-1)?.[0].text).toContain("Only the new history.");
+    expect(firstSend.mock.calls.at(-1)?.[0].text).not.toMatch(/The private history before clear|Large input before clear/u);
   });
 
   it("keeps a closed provider turn out of full and parked runtime handoffs", async () => {

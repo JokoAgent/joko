@@ -5711,9 +5711,13 @@ export class SessionHost {
             sourceBinding,
             binding: nextBinding,
             operationId: input.operationId,
-            traceId: `session-reset:${input.operationId}`
+            traceId: `session-reset:${input.operationId}`,
+            runtimeControlGeneration: this.getSessionRuntimeControl(input.sessionId).generation + 1
           });
           return input.result(committed.session);
+        },
+        afterCommit: execution => {
+          if (!execution.replayed) this.#preparedRuntimeHandoffPrompts.delete(input.sessionId);
         }
       });
     } finally {
@@ -12409,6 +12413,7 @@ export class SessionHost {
       store.hasActiveSessionBackgroundTasks(sessionId) ||
       this.#draining.has(sessionId) ||
       this.#dispatchPreparations.has(sessionId) ||
+      this.#sessionRuntimeControlEffects.has(sessionId) ||
       this.#activating.has(sessionId) ||
       this.#reaping.has(sessionId) ||
       (this.#activeEffects.get(sessionId) ?? 0) > 0 ||
@@ -17985,6 +17990,9 @@ export class SessionHost {
             compactMode: run.descriptor.source === "schedule",
             ...(sending.adapter instanceof ExtensionAcpAdapter ? { maxUtf8Bytes: ACP_HANDOFF_MAX_UTF8_BYTES } : {})
           });
+          if (preparedHandoff !== undefined && !handoffText) {
+            this.#runtimeHandoffs.releaseUndispatchedInjection(sessionId, item.id);
+          }
           const prefix = refreshPrefix + (handoffText ? `${handoffText}\n\n` : "");
           if (prefix) {
             dispatchBody = { ...dispatchBody, text: prefix + dispatchBody.text,
@@ -18082,7 +18090,7 @@ export class SessionHost {
               operationId: item.operationId
             });
             markNativeDispatchRecoveryAccepted(store, sessionId, item.id);
-            this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
+            if (handoffText) this.#runtimeHandoffs.consumeInjection(sessionId, item.id);
             consumeWorktreeMergedRefreshNotice(store, sessionId, item.id);
             if (!reviewReadOnly) {
               appendAcceptedResourceUsageEvidence(store, {
