@@ -1,9 +1,27 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readClaudePortableTranscript, repairClaudeStoredTranscript } from "./portable-transcript.js";
+
+async function backupFixture() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-bak-")));
+  const sessionId = randomUUID(), profile = join(root, "profile"), projectDirectoryName = "backup";
+  const directory = join(profile, "projects", projectDirectoryName);
+  await mkdir(directory, { recursive: true });
+  const path = join(directory, sessionId + ".jsonl");
+  const clean = Buffer.from(JSON.stringify({ type: "user", sessionId, message: { role: "user", content: "Recorded" } }) + "\n");
+  const raw = Buffer.concat([clean, Buffer.from([0xe4, 0xb8])]);
+  await writeFile(path, raw, { mode: 0o600 });
+  const mode = (await lstat(path)).mode & 0o777;
+  const hash = createHash("sha256").update(raw).digest();
+  const key = hash.toString("base64url").slice(0, 18);
+  const version = hash.toString("hex") + "-" + mode.toString(8);
+  const source = { profile, workspace: root, sessionId, projectDirectoryName, assertCurrent: () => undefined };
+  return { root, directory, source, path, clean, raw, version, mode, target: path + ".bak." + key,
+    collision: path + ".bak." + key.slice(0, 16) + "-1" };
+}
 
 describe("Claude portable transcript project ownership", () => {
   it.each(["short", "configured", "long"])("reads the exact native project directory for a %s workspace", async (kind) => {
@@ -80,6 +98,62 @@ describe("Claude portable transcript project ownership", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it.each(["timestamp", "version", "mode-key"])("reuses a verified same-transcript %s backup without moving it", async kind => {
+    const f = await backupFixture();
+    try {
+      const suffix = kind === "timestamp" ? "20261212-120000123-1" : kind === "version" ? f.version + "-3"
+        : createHash("sha256").update(f.version).digest("base64url").slice(0, 18);
+      const legacy = f.path + ".bak." + suffix;
+      await writeFile(legacy, f.raw, { mode: f.mode });
+      const before = await lstat(legacy);
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path)).toEqual(f.clean);
+      expect(await readFile(legacy)).toEqual(f.raw);
+      expect(await lstat(legacy)).toMatchObject({ ino: before.ino, mode: before.mode, mtimeMs: before.mtimeMs });
+      expect(await readdir(f.directory)).toHaveLength(2);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it("rejects adjacent, temporary, partial and different same-length transcript backups", async () => {
+    const f = await backupFixture();
+    try {
+      const candidates = [
+        [join(f.directory, randomUUID() + ".jsonl.bak.20261212-120000123"), f.raw],
+        [f.path + ".bak." + f.version + ".pending-" + randomUUID(), f.raw],
+        [join(f.directory, "." + randomUUID() + ".claude-backup.tmp"), f.raw],
+        [f.path + ".bak.20261212-120000123-other", f.raw],
+        [f.path + ".bak.20261212-120000123-1", f.clean],
+        [f.path + ".bak." + f.version, Buffer.alloc(f.raw.length, 0x61)]
+      ] as const;
+      for (const [file, bytes] of candidates) await writeFile(file, bytes, { mode: f.mode });
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path)).toEqual(f.clean);
+      expect(await readFile(f.target)).toEqual(f.raw);
+      for (const [file, bytes] of candidates) expect(await readFile(file)).toEqual(bytes);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === "win32")("keeps backup permissions and rejects existing hard links and symlinks", async () => {
+    const f = await backupFixture();
+    try {
+      const other = join(f.directory, "other");
+      await writeFile(other, f.raw, { mode: f.mode });
+      await link(other, f.path + ".bak.20261212-120000123");
+      await symlink(other, f.path + ".bak." + f.version);
+      for (const path of [f.target, f.path + ".bak.20261212-120000123-1"]) {
+        await writeFile(path, f.raw);
+        await chmod(path, 0o644);
+      }
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path)).toEqual(f.clean);
+      expect(await readFile(f.collision)).toEqual(f.raw);
+      expect((await lstat(f.collision)).mode & 0o777).toBe(f.mode);
+      expect((await lstat(f.target)).mode & 0o777).toBe(0o644);
+      expect((await lstat(other)).nlink).toBe(2);
+      expect((await lstat(f.path + ".bak." + f.version)).isSymbolicLink()).toBe(true);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
   });
 
   it("recovers crash-truncated trailing UTF-8 after the last newline while rejecting corrupt complete lines", async () => {

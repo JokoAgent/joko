@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { link, lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import type { PortableNativeSession } from "@joko/core";
 import { claudeCodeError } from "./errors.js";
 import { record } from "./projection.js";
@@ -9,6 +9,7 @@ import { repairClaudeTranscriptText } from "./transcript-tool-ids.js";
 import { claudeProjectDirectoryName, claudeProjectKeyStem, MAXIMUM_PROJECT_KEY_LENGTH } from "./claude-project-directory.js";
 
 const MAXIMUM_BYTES = 96 * 1024 * 1024;
+const BACKUP_SLOTS = 64;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 interface ClaudeTranscriptSource {
@@ -80,15 +81,17 @@ async function ensureStoredTranscriptBackup(
   assertCurrent: () => void
 ): Promise<string> {
   await assertDirectory(directory);
-  const key = createHash("sha256").update(bytes).digest("base64url").slice(0, 18);
+  const hash = createHash("sha256").update(bytes).digest();
+  const key = hash.toString("base64url").slice(0, 18);
+  const legacy = await matchingLegacyBackup(path, directory, bytes, identity, hash.toString("hex"), assertCurrent);
+  if (legacy !== undefined) return legacy;
   let target = `${path}.bak.${key}`;
-  for (let slot = 0; slot < 64; slot += 1) {
-    const suffix = slot === 0 ? "" : `-${slot}`;
-    target = `${path}.bak.${key.slice(0, key.length - suffix.length)}${suffix}`;
+  for (let slot = 0; slot < BACKUP_SLOTS; slot += 1) {
+    target = `${path}.bak.${backupSlot(key, slot)}`;
     const existing = await optionalStat(target);
     if (existing === undefined) break;
-    if (await backupMatchesBytes(target, existing, bytes)) return target;
-    if (slot === 63) throw invalidTranscript();
+    if (await backupMatchesBytes(target, existing, bytes, identity)) return target;
+    if (slot === BACKUP_SLOTS - 1) throw invalidTranscript();
   }
   const temporary = join(directory, `.${randomUUID()}.claude-backup.tmp`);
   assertCurrent();
@@ -107,7 +110,7 @@ async function ensureStoredTranscriptBackup(
       await rename(temporary, target);
     } catch (renameError) {
       const existing = await optionalStat(target);
-      if (existing === undefined || !(await backupMatchesBytes(target, existing, bytes))) {
+      if (existing === undefined || !(await backupMatchesBytes(target, existing, bytes, identity))) {
         throw renameError;
       }
     }
@@ -119,25 +122,67 @@ async function ensureStoredTranscriptBackup(
   }
 }
 
-async function backupMatchesBytes(path: string, observed: Stats, expected: Buffer): Promise<boolean> {
+function backupSlot(key: string, slot: number): string {
+  const suffix = slot === 0 ? "" : `-${slot}`;
+  return key.slice(0, key.length - suffix.length) + suffix;
+}
+
+async function matchingLegacyBackup(path: string, directory: string, bytes: Buffer, identity: Stats,
+  digestHex: string, assertCurrent: () => void): Promise<string | undefined> {
+  const prefix = basename(path) + ".bak.";
+  const version = `${digestHex}-${(identity.mode & 0o777).toString(8)}`;
+  const modeKey = createHash("sha256").update(version).digest("base64url").slice(0, 18);
+  const slots = new Set(Array.from({ length: BACKUP_SLOTS }, (_, slot) => backupSlot(modeKey, slot)));
+  const entries = await opendir(directory).catch(error => {
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+    throw error;
+  });
+  if (!entries) return undefined;
+  // Only completed backups of this exact transcript are reusable. Bound the
+  // optional search; a miss simply creates a new content-addressed backup.
+  let scanned = 0, candidates = 0;
+  for await (const entry of entries) {
+    if (++scanned > 4096) break;
+    if (!entry.name.startsWith(prefix) || !entry.isFile()) continue;
+    const name = entry.name.slice(prefix.length);
+    if (!slots.has(name) && !/^\d{8}-\d{9}(?:-\d+)?$/u.test(name)
+      && name !== version && !(name.startsWith(version + "-") && /^\d+$/u.test(name.slice(version.length + 1)))) continue;
+    if (++candidates > 8) break;
+    assertCurrent();
+    const candidate = join(directory, entry.name);
+    const observed = await optionalStat(candidate);
+    if (observed && await backupMatchesBytes(candidate, observed, bytes, identity)) return candidate;
+  }
+  return undefined;
+}
+
+function sameBackup(before: Stats, after: Stats): boolean {
+  return sameFile(before, after)
+    && (process.platform === "win32" || before.mode === after.mode && before.uid === after.uid);
+}
+
+async function backupMatchesBytes(path: string, observed: Stats, expected: Buffer, source: Stats): Promise<boolean> {
   if (!observed.isFile() || observed.isSymbolicLink() || observed.nlink !== 1 || observed.size !== expected.byteLength) {
     return false;
   }
+  if (process.platform !== "win32" && (observed.uid !== source.uid || (observed.mode & 0o777) !== (source.mode & 0o777))) return false;
   if (await realpath(path).catch(() => undefined) !== resolve(path)) return false;
   const flags = process.platform === "win32" ? "r" : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const handle = await open(path, flags).catch(() => undefined);
   if (handle === undefined) return false;
   try {
     const before = await handle.stat();
-    if (!sameFile(observed, before)) return false;
-    const actual = Buffer.allocUnsafe(before.size);
+    if (!sameBackup(observed, before)) return false;
+    const chunk = Buffer.allocUnsafe(Math.min(before.size, 64 * 1024));
     let offset = 0;
-    while (offset < actual.length) {
-      const { bytesRead } = await handle.read(actual, offset, actual.length - offset, offset);
-      if (bytesRead === 0) return false;
+    while (offset < before.size) {
+      const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, before.size - offset), offset);
+      if (bytesRead === 0 || !chunk.subarray(0, bytesRead).equals(expected.subarray(offset, offset + bytesRead))) return false;
       offset += bytesRead;
     }
-    return sameFile(before, await handle.stat()) && actual.equals(expected);
+    const current = await optionalStat(path);
+    return current !== undefined && sameBackup(before, current) && sameBackup(before, await handle.stat())
+      && await realpath(path).catch(() => undefined) === resolve(path);
   } finally {
     await handle.close().catch(() => undefined);
   }
