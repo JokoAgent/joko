@@ -1301,7 +1301,64 @@ describe("SessionHost", () => {
     } finally { reopened.close(); }
   });
 
-  it.each(["remote", "shared", "revoked", "changed", "failed"] as const)("rejects dialogue rewind without retiring the original context (%s)", async failure => {
+  it.each(["before preparation", "during rebuild"] as const)("fences dialogue rewind when the exact checkout lease is lost %s", async phase => {
+    let f!: Awaited<ReturnType<typeof createFixture>>, owner: string | undefined;
+    const worktrees = {
+      effectiveTarget: (stored: Parameters<SessionWorktreeCoordinator["effectiveTarget"]>[0]) => ({
+        ...f.store.getTarget(stored.descriptor.targetId).descriptor,
+        workspaceRoot: stored.descriptor.worktree?.path ?? f.directory
+      }),
+      activeWorkspacePath: (id: string, binding: { path: string; leaseId: string }) =>
+        id === owner && binding.leaseId === "lease-rewind" ? binding.path : undefined
+    } as unknown as SessionWorktreeCoordinator;
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
+      capability.key !== "session.rewind") });
+    f = await createFixture(adapter, { worktrees });
+    const { host, store, connection } = f;
+    const { sessionId: baseId } = (await host.createSession({ operationId: "lease-create", connection, targetId: "target-one",
+      title: "Keep checkout", permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const base = store.getSession(baseId).descriptor, sessionId = baseId + "-checkout";
+    const checkout = mkdtempSync(join(f.directory, "checkout-")), marker = join(checkout, "work.txt");
+    writeFileSync(marker, "Unrelated checkout content");
+    store.createSession({ ...base, id: sessionId, binding: { ...base.binding, opaqueRef: "fake://lease-checkout" },
+      worktree: { leaseId: "lease-rewind", workspaceId: "workspace-rewind", path: checkout, repositoryRoot: f.directory, branch: "task",
+        sourceRef: "main", sourceCommit: "a".repeat(40), sourceStrategy: "explicit", sourceRefreshed: false, state: "active", acquiredAt: 1, updatedAt: 1 } });
+    appendSessionEvent(store, sessionId, "lease-original", Date.now(), { type: "message_complete", role: "user",
+      blocks: [{ kind: "text", text: "Keep this turn" }] });
+    const before = store.getSession(sessionId).descriptor, gate = new AsyncGate();
+    const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async () => {
+      if (phase === "during rebuild") { gate.enter(); await gate.wait; }
+      return { opaqueRef: "fake://lease-fresh", nativeSessionId: "lease-fresh", generation: before.binding.generation + 1 };
+    });
+    const source = { sessionId, generation: before.binding.generation, eventId: "lease-original", messageId: "lease-original" };
+    const rewind = () => host.rewindMessageHistory({ operationId: "lease-rewind-request", connection, source, body: source, precondition: () => undefined });
+    owner = sessionId;
+    expect(host.historyRewindAllowed(store.getSession(sessionId))).toBe(true);
+    if (phase === "before preparation") {
+      owner = "another-session";
+      await expect(rewind()).rejects.toThrow("ordinary, unshared task");
+    } else {
+      const pending = rewind();
+      await gate.entered;
+      try {
+        expect(() => host.assertSessionLifecycleIdle(sessionId)).toThrow(/only after.*idle/iu);
+        owner = "another-session";
+      } finally { gate.release(); }
+      await expect(pending).rejects.toBeInstanceOf(OperationPreviouslyFailedError);
+    }
+    expect(host.historyRewindAllowed(store.getSession(sessionId))).toBe(false);
+    expect(store.getOperation("lease-rewind-request")).toMatchObject({ kind: "navigateSessionBranch", status: "failed" });
+    owner = sessionId;
+    await expect(rewind()).rejects.toBeInstanceOf(OperationPreviouslyFailedError);
+    expect(rebuild).toHaveBeenCalledTimes(phase === "before preparation" ? 0 : 1);
+    expect(() => host.assertSessionLifecycleIdle(sessionId)).not.toThrow();
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ binding: before.binding, worktree: before.worktree });
+    expect(store.findEvent("lease-original")).toBeDefined();
+    expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
+    expect(await readFile(marker, "utf8")).toBe("Unrelated checkout content");
+  });
+
+  it.each(["remote", "shared", "archived", "revoked", "changed", "failed"] as const)("rejects dialogue rewind without retiring the original context (%s)", async failure => {
     const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
       capability.key !== "session.rewind") });
     const { host, store, connection } = await createFixture(adapter);
@@ -1316,6 +1373,7 @@ describe("SessionHost", () => {
     const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async input => {
       expect(input.messages).toEqual([]);
       if (failure === "shared") new TaskShareStore(store).create({ shareId: "became-shared", sessionId, invitationSha256Hex: "1".repeat(64) });
+      if (failure === "archived") store.updateSession(sessionId, { archived: true });
       if (failure === "failed") throw new Error("Unconfirmed replacement");
       if (failure === "revoked") store.revokeConnection(connection.id);
       if (failure === "changed") appendSessionEvent(store, sessionId, "new-input", Date.now(),
@@ -1328,6 +1386,10 @@ describe("SessionHost", () => {
     expect(rebuild).toHaveBeenCalledTimes(failure === "remote" ? 0 : 1);
     expect(store.getSession(sessionId).descriptor.binding).toEqual(binding);
     expect(store.findEvent("rewind-original")).toBeDefined();
+    if (failure === "archived") {
+      expect(store.getSession(sessionId).descriptor.archived).toBe(true);
+      expect(host.historyRewindAllowed(store.getSession(sessionId))).toBe(false);
+    }
     if (failure === "changed") expect(store.findEvent("new-input")).toBeDefined();
     expect(store.findPendingContextRebuild(sessionId)).toBeUndefined();
     expect(store.listEvents({ sessionId }).some(event => event.payload.type === "message_deleted")).toBe(false);

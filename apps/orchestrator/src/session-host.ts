@@ -11380,13 +11380,15 @@ export class SessionHost {
 
   private assertHistoryRewindOwner(stored: StoredSession): void {
     this.#assertOpen();
-    const { id, targetId, backendId, binding } = stored.descriptor;
+    const { id, targetId, backendId, binding, worktree } = stored.descriptor;
     const backend = this.#store.getBackend(backendId).descriptor;
     const target = this.#store.getTarget(targetId);
     if (binding.generation < 1 || !this.#backendEnabled(backendId) || backend.health === "unavailable"
       || backend.adapterKind === ACP_ENGINE_KIND || backend.adapterKind === "hosted"
       || backend.capabilities.get("model.remote_execution")?.supported === true
       || isTargetDeleted(target) || isPersonalDevelopmentTarget(target) || !this.historyForkSourceAllowed(stored)
+      // The persisted checkout can still say active after its live lease was lost.
+      || (worktree !== undefined && (worktree.remote !== undefined || this.#worktrees?.activeWorkspacePath(id, worktree) !== worktree.path))
       || !this.isOrdinarySession(stored) || readProvisionalSession(this.#store, id) !== undefined
       || readPersonalDevelopmentPurpose(this.#store, id) !== undefined || isExtensionTaskControlled(this.#store, id)
       || this.#store.findSetting("service", id, pairedWorkerSessionBindingKey) !== undefined
