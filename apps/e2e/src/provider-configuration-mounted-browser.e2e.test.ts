@@ -83,6 +83,51 @@ describe("mounted Provider configuration", () => {
     return { backendId, inspector, providers: fixture.application.providers!, add, errors };
   }
 
+  mountedIt("saves only the new Zen seeds on their own routes without borrowing a same-ID Go model", { timeout: 90_000 }, async () => {
+    const root = "https://opencode.ai/inference/anthropic", endpoint = "https://opencode.ai/inference/openai/v1";
+    const key = "mounted-zen-secret", shared = "subq-savant-1.4-free";
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("OpenCode Zen", async catalog => {
+      for (const id of ["opencode", "opencode-go"]) {
+        const go = id === "opencode-go";
+        await catalog.upsertConfiguration({
+          providerId: id, displayName: "Original " + id, kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+          runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
+            provider: { id, catalogPresetId: id, keyless: true, baseUrl: go ? "https://opencode.ai/zen/go" : root, api: "anthropic-messages",
+              models: [{ id: shared, name: "Original name", contextWindow: 64_000,
+                ...(go ? { api: "openai-responses" as const, baseUrl: "https://opencode.ai/inference/go/openai/v1" } : {}) }] } }]
+        });
+      }
+    });
+    const previous = providers.resolveInferenceRoute(backendId, "opencode", shared);
+    const go = providers.resolveInferenceRoute(backendId, "opencode-go", shared);
+    expect(previous).toMatchObject({ baseUrl: root, api: "anthropic-messages" });
+    expect(go).toMatchObject({ baseUrl: "https://opencode.ai/inference/go/openai/v1", api: "openai-responses" });
+    await add("OpenCode Zen", key);
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === "opencode-2")!;
+    const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+    expect(runtime).toMatchObject({ catalogPresetId: "opencode", endpoint: root, credentialOrigin: "https://opencode.ai", keyless: false });
+    for (const [modelId, api, contextWindowTokens, maximumOutputTokens, defaultVisible, supportsImages] of [
+      ["amazon-ergo-1.0", "openai-completions", 1_048_576n, 131_072n, true, false],
+      ["deepseek-v4.1-flash-ultra-fast", "openai-completions", 1_000_000n, 384_000n, false, true],
+      ["tinsel-alpha-free", "openai-responses", 1_048_576n, 524_288n, false, true],
+      [shared, "openai-responses", 4_194_304n, 4_194_304n, false, true]
+    ] as const) {
+      expect(runtime.models.filter(model => model.modelId === modelId)).toMatchObject([
+        { endpoint, contextWindowTokens, maximumOutputTokens, defaultVisible }
+      ]);
+      const route = providers.resolveInferenceRoute(backendId, saved.providerId, modelId);
+      expect(route).toMatchObject({ modelId, api, baseUrl: endpoint, supportsImages, authorization: "Bearer " + key });
+      expect(route!.headers["x-api-key"]).toBeUndefined();
+    }
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, "claude-opus-4-7")).toMatchObject({
+      api: "anthropic-messages", baseUrl: root, headers: { "x-api-key": key }
+    });
+    expect(providers.resolveInferenceRoute(backendId, "opencode", shared)).toEqual(previous);
+    expect(providers.resolveInferenceRoute(backendId, "opencode-go", shared)).toEqual(go);
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("saves the OpenCode Go seeds on their own inference paths without changing an existing selection", { timeout: 90_000 }, async () => {
     const id = "opencode-go", root = "https://opencode.ai/zen/go", key = "mounted-opencode-go-secret";
     const { backendId, inspector, providers, add, errors } = await openClaudePresets("OpenCode Go", catalog =>

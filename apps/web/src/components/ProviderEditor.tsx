@@ -22,8 +22,9 @@ interface ProviderEditorProps {
 }
 
 export function ProviderEditor({ open, provider, preset, backends, credentials, providerIds, saveCredential, saveProvider, previewProviderModels, t, onClose, onBack, onSaved }: ProviderEditorProps): JSX.Element {
+  const [freshSeeds] = useState(() => new WeakSet<ProviderModelConfigurationView>());
   const newRuntime = (backend: BackendView): ProviderRuntimeConfigurationView | undefined =>
-    preset === undefined ? emptyProviderRuntime(backend) : providerPresetRuntime(preset.definition, backend);
+    preset === undefined ? emptyProviderRuntime(backend) : providerPresetRuntime(preset.definition, backend, provider ? undefined : freshSeeds);
   const available = backends.filter((backend) => backend.capabilities.get(capabilityNames.providerManagedCatalog)?.supported === true
     && (backend.providerRuntimeSupport?.protocols.length ?? 0) > 0 && (preset === undefined || supportsProviderPreset(preset.definition, backend)));
   const initial = (): ProviderDraft => provider === undefined ? {
@@ -167,7 +168,7 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
               const endpoint = event.target.value;
               updateRuntime((value) => {
                 const matched = presetForRuntime(value);
-                return matched === undefined ? { ...value, endpoint } : updateProviderPresetEndpoint(matched, value, backend, endpoint);
+                return matched === undefined ? { ...value, endpoint } : updateProviderPresetEndpoint(matched, value, backend, endpoint, provider ? undefined : freshSeeds);
               });
             }} placeholder="https://api.example.com/v1" /><small>{t("settings.endpointSafety")}</small></label>
             {supportsProviderField(backend, "requestPath") && <label className="field"><span>{t("settings.runtimeEditor.requestPath")}</span><input value={runtime.requestPath ?? ""} placeholder="/responses" onChange={(event) => updateRuntime((value) => ({ ...value, requestPath: event.target.value || undefined }))} /></label>}
