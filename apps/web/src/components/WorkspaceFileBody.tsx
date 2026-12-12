@@ -841,7 +841,13 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     return <AuthenticatedImagePreview key={imageOwnerKey} ownerKey={imageOwnerKey} controller={controller} preview={activePreview} labels={labels} onSendToChat={onImageToChat} className={className} />;
   }
   if (isPdfPath(path) || mediaType === "application/pdf") {
-    return <AuthenticatedPdfPreview controller={controller} workspaceId={workspaceId} preview={activePreview} labels={labels}
+    // A previous editor snapshot can outlive the route's authorization while the source changes.
+    if (preview?.path !== path || workspaceFileBodyKind(path, preview) !== "pdf") {
+      return <DelayedLoading className={className} label={labels.loading} />;
+    }
+    const ownerKey = JSON.stringify([imageOwnerKey, controller.state.connectionGeneration]);
+    return <AuthenticatedPdfPreview key={ownerKey} controller={controller} workspaceId={workspaceId} preview={preview} labels={labels}
+      canRetry={!loading && preview.kind === "blob" && !!preview.revision && !preview.truncated}
       canOpenLocalPdfSource={canOpenLocalPdfSource} className={className} />;
   }
   if (isVideoPath(path) || mediaType.startsWith("video/")) {
@@ -1067,30 +1073,37 @@ function AuthenticatedModelPreview({ controller, workspaceId, preview, labels, c
   </section>;
 }
 
-function AuthenticatedPdfPreview({ controller, workspaceId, preview, labels, canOpenLocalPdfSource, className }: {
+function AuthenticatedPdfPreview({ controller, workspaceId, preview, labels, canRetry, canOpenLocalPdfSource, className }: {
   readonly controller: WorkspaceFileBodyController;
   readonly workspaceId: string;
   readonly preview: WorkspaceFilePreviewView;
   readonly labels: WorkspaceFileBodyLabels;
+  readonly canRetry: boolean;
   readonly canOpenLocalPdfSource: boolean;
   readonly className?: string;
 }): JSX.Element {
   const artifact = useAuthenticatedArtifactUrl(controller, preview.blobId);
   const scrollRoot = useRef<HTMLDivElement>(null);
-  const [failedUrl, setFailedUrl] = useState<string>();
-  if (artifact.status === "error" || (artifact.status === "ready" && failedUrl === artifact.url)) {
+  // Retry just the renderer, keeping the current artifact lease. A reused URL alone is not an owner.
+  const renderOwner = useMemo(() => ({}), [artifact, preview.revision]);
+  const [failedOwner, setFailedOwner] = useState<object>();
+  if (artifact.status === "error" || (artifact.status === "ready" && failedOwner === renderOwner)) {
     return <BinaryFilePlaceholder controller={controller} preview={preview} labels={labels} className={className}
-      sourceActions={canOpenLocalPdfSource ? <LocalPdfSourceActions controller={controller} workspaceId={workspaceId} preview={preview} /> : undefined} />;
+      sourceActions={<>
+        {canRetry && artifact.status === "ready" && artifact.url !== "" && <Button onClick={() => setFailedOwner(undefined)}>{labels.retry}</Button>}
+        {canOpenLocalPdfSource && <LocalPdfSourceActions controller={controller} workspaceId={workspaceId} preview={preview} />}
+      </>} />;
   }
   return <section className={cx("workspace-file-body workspace-file-body--pdf", className)} data-file-kind="pdf">
     <div ref={scrollRoot} className="workspace-file-body__pdf-stage">
       {artifact.status === "loading" && <BodyInlineEmpty label={labels.loading} icon={<Spinner label={labels.loading} />} />}
       {artifact.status === "ready" && <WorkspacePdfCanvas
+        key={preview.revision}
         url={artifact.url}
         label={`${labels.pdfPreview}: ${preview.name}`}
         loadingLabel={labels.loading}
         scrollRoot={scrollRoot}
-        onError={() => setFailedUrl(artifact.url)}
+        onError={() => setFailedOwner(renderOwner)}
       />}
     </div>
     <div className="workspace-file-body__pdf-footer">

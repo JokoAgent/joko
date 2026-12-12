@@ -68,6 +68,48 @@ describe("Workspace file resource ownership", () => {
     expect(button("Download file")).toBeDefined();
   });
 
+  it("ties Files PDF retry to the current revision and gateway even when the URL is reused", async () => {
+    const first = controller(async () => "blob:reused"), second = controller(async () => "blob:reused");
+    const denied = controller(async () => { throw new Error("No artifact access"); });
+    const source = (owner: typeof first) => ({ ...owner.value,
+      state: { ...owner.value.state, effectiveLocale: "en" as const, connectionGeneration: 1 } });
+    const preview: WorkspaceFilePreviewView = { path: "manual.pdf", name: "manual.pdf", kind: "blob", blobId: "shared-blob",
+      revision: "one", truncated: false };
+    const revised = { ...preview, revision: "two" };
+    const mounted = await mount(source(first), preview);
+    const renderer = () => mounted.container.querySelector<HTMLButtonElement>("[data-pdf-renderer]");
+    const retry = () => [...mounted.container.querySelectorAll("button")].find(button => button.textContent === "Retry");
+    await act(async () => renderer()!.click());
+    expect(retry()).toBeDefined();
+    await mounted.render(source(first), { ...preview, revision: "" });
+    await act(async () => renderer()!.click());
+    expect(retry()).toBeUndefined();
+    await mounted.render(source(first), revised);
+    expect(retry()).toBeUndefined();
+    expect(first.acquire).toHaveBeenCalledOnce();
+    await act(async () => renderer()!.click());
+    await act(async () => retry()!.click());
+    await act(async () => renderer()!.click());
+    expect(retry()).toBeDefined();
+    expect(first.acquire).toHaveBeenCalledOnce();
+
+    await mounted.render(source(second), revised);
+    expect(first.release).toHaveBeenCalledExactlyOnceWith("shared-blob");
+    expect(retry()).toBeUndefined();
+    await act(async () => renderer()!.click());
+    expect(retry()).toBeDefined();
+    await mounted.render(source(denied), null);
+    expect(second.release).toHaveBeenCalledExactlyOnceWith("shared-blob");
+    expect(denied.acquire).not.toHaveBeenCalled();
+    expect(retry()).toBeUndefined();
+    await mounted.render(source(denied), revised);
+    expect(denied.acquire).toHaveBeenCalledExactlyOnceWith("shared-blob");
+    expect(renderer()).toBeNull();
+    expect(retry()).toBeUndefined();
+    await mounted.unmount();
+    expect(denied.release).not.toHaveBeenCalled();
+  });
+
   it("admits the mounted Markdown editor after layout replay while retiring the earlier generation", async () => {
     boundary.loadInLayout = true;
     const current = controller(async () => "blob:current-layout");
@@ -234,8 +276,8 @@ async function mount(initial: AppController, preview: WorkspaceFilePreviewView, 
   document.body.append(container);
   const root = createRoot(container);
   roots.push(root);
-  const render = async (controller: AppController) => act(async () => {
-    const body = <WorkspaceFileBody controller={controller} sessionId="session" workspaceId="workspace" path={preview.path} preview={preview} canWrite={false} canOpenLocalPdfSource={canOpenLocalPdfSource} />;
+  const render = async (controller: AppController, current: WorkspaceFilePreviewView | null = preview) => act(async () => {
+    const body = <WorkspaceFileBody controller={controller} sessionId="session" workspaceId="workspace" path={preview.path} preview={current ?? undefined} canWrite={false} canOpenLocalPdfSource={canOpenLocalPdfSource} />;
     root.render(strict ? <StrictMode>{body}</StrictMode> : body);
   });
   await render(initial);

@@ -3,6 +3,8 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AppController } from "../controller.js";
+import { WorkspaceFileBody } from "./WorkspaceFileBody.js";
 import { WorkspacePdfCanvas } from "./WorkspacePdfCanvas.js";
 
 const { getDocument } = vi.hoisted(() => ({ getDocument: vi.fn() }));
@@ -116,6 +118,58 @@ it("cancels an unfinished offscreen page and only reports a current render failu
   expect(pdf.task.destroy).toHaveBeenCalledOnce();
   expect(observer.disconnect).toHaveBeenCalledOnce();
   expect(view.host.querySelector("canvas")).toBeNull();
+});
+
+it("retries a failed Files PDF renderer only on request without reacquiring its authorized URL", async () => {
+  const pending = deferredRender();
+  const page = pdfPage(918, 1188);
+  page.render.mockReturnValueOnce(pending.task);
+  const first = pdfDocument(1, () => page), second = pdfDocument(1, () => pdfPage(918, 1188));
+  getDocument.mockReturnValueOnce(first.task).mockReturnValueOnce(second.task);
+  const acquire = vi.fn(async () => "blob:authorized"), release = vi.fn(), read = vi.fn(), download = vi.fn();
+  const controller = {
+    state: { activeProfile: { id: "profile", serverId: "server" }, connectionGeneration: 1, effectiveLocale: "en", preferences: {} },
+    getArtifactUrl: acquire, releaseArtifactUrl: release, readWorkspaceFile: read, downloadArtifact: download
+  } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  roots.push(root);
+  const render = () => act(async () => root.render(<WorkspaceFileBody controller={controller} workspaceId="workspace"
+    sessionId="session" path="manual.pdf" canWrite={false}
+    preview={{ path: "manual.pdf", name: "manual.pdf", kind: "blob", blobId: "report", revision: "one", truncated: false }} />));
+  const retry = () => [...host.querySelectorAll("button")].find(button => button.textContent === "Retry");
+  await render();
+  const original = await vi.waitFor(() => required(PageObserver.current));
+  await act(async () => original.change(required(host.querySelector("[data-pdf-page]")), true));
+  await vi.waitFor(() => expect(page.render).toHaveBeenCalledOnce());
+  expect(retry()).toBeUndefined();
+  await act(async () => pending.reject(new Error("Page failed.")));
+  await render();
+  expect(first.task.destroy).toHaveBeenCalledOnce();
+  expect(original.disconnect).toHaveBeenCalledOnce();
+  expect(getDocument).toHaveBeenCalledOnce();
+  expect(release).not.toHaveBeenCalled();
+
+  await act(async () => required(retry()).click());
+  const replacement = await vi.waitFor(() => {
+    const observer = required(PageObserver.current);
+    expect(observer).not.toBe(original);
+    return observer;
+  });
+  await act(async () => replacement.change(required(host.querySelector("[data-pdf-page]")), true));
+  await vi.waitFor(() => expect(host.querySelector("canvas")).not.toBeNull());
+  expect(retry()).toBeUndefined();
+  expect(getDocument).toHaveBeenCalledTimes(2);
+  expect(getDocument).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: "blob:authorized" }));
+  expect(getDocument).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: "blob:authorized" }));
+  expect(acquire).toHaveBeenCalledExactlyOnceWith("report");
+  expect(read).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+  roots.splice(roots.indexOf(root), 1);
+  expect(first.task.destroy).toHaveBeenCalledOnce();
+  expect(second.task.destroy).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledExactlyOnceWith("report");
 });
 
 it("retires the old observer, worker and canvas on an authenticated URL change", async () => {
