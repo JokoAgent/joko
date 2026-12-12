@@ -428,6 +428,10 @@ message Session {
   optional bool history_fork_source_allowed = 38;
   optional bool composer_draft_sync = 39;
   SessionTaskSource task_source = 40;
+  // Owner-only dialogue rebuild capability. Only explicit true permits
+  // offering rebuild_from_history; the Host rechecks idle state, the exact
+  // visible user anchor and the current generation. Never grants file rewind.
+  optional bool history_rewind_allowed = 41;
 }
 
 // Original task admission, not a grant. Empty fields mean ordinary;

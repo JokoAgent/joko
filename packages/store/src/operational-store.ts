@@ -9814,7 +9814,7 @@ export class OperationalStore {
         }
         this.setSetting("session", sessionId, SESSION_SNOOZE_SETTING_KEY, { setAt: at, ...(typeof choice === "number" ? { until: choice } : {}) });
       }
-      this.publishSessionSnoozeChange(sessionId);
+      this.publishSessionMetadataChange(sessionId, "snooze");
     });
   }
 
@@ -9823,14 +9823,21 @@ export class OperationalStore {
       const snooze = this.findSessionSnooze(sessionId);
       if (snooze === undefined || acceptedAt <= snooze.setAt) return;
       this.deleteSetting("session", sessionId, SESSION_SNOOZE_SETTING_KEY);
-      this.publishSessionSnoozeChange(sessionId);
+      this.publishSessionMetadataChange(sessionId, "snooze");
     });
   }
 
-  private publishSessionSnoozeChange(sessionId: string): void {
+  /** Refresh owner affordances without touching activity or publishing the sharing record. */
+  publishTaskShareStatusChange(sessionId: string, sessionCreatedAt: number): void {
+    const session = this.findSession(sessionId);
+    if (!session || session.descriptor.deletedAt !== undefined || session.descriptor.createdAt !== sessionCreatedAt) return;
+    this.publishSessionMetadataChange(sessionId, "access");
+  }
+
+  private publishSessionMetadataChange(sessionId: string, kind: "snooze" | "access"): void {
     const revision = this.requireActiveRevision();
     this.database.prepare("UPDATE product_sessions SET revision = ? WHERE id = ?").run(asSqlInteger(revision), sessionId);
-    this.appendSessionProjectionEvent(this.getSession(sessionId), `session-snooze:${sessionId}:${revision.toString(10)}`);
+    this.appendSessionProjectionEvent(this.getSession(sessionId), `session-${kind}:${sessionId}:${revision.toString(10)}`);
   }
 
   private appendSessionProjectionEvent(session: StoredSession, traceId: string): PersistedEvent {

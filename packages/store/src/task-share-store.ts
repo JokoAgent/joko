@@ -188,6 +188,7 @@ export class TaskShareStore {
     const previous = this.store.findSetting<TaskShareRecord>("service", SCOPE, `share:${share.shareId}`)?.value;
     const next = { ...share, revision: previous ? previous.revision + 1 : 1, updatedAt: this.now() };
     this.store.setSetting("service", SCOPE, `share:${share.shareId}`, next);
+    if (previous?.status !== next.status) this.store.publishTaskShareStatusChange(next.sessionId, next.sessionCreatedAt);
     return this.get(share.shareId);
   }
 }

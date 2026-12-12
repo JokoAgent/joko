@@ -108,6 +108,7 @@ export interface SnapshotProviderCatalogEntry {
 
 export interface SnapshotProjectorOptions {
   readonly resolveHistoryForkSourceAllowed?: (session: StoredSession) => boolean;
+  readonly resolveHistoryRewindAllowed?: (session: StoredSession) => boolean;
   readonly resolveSideChatSourceAllowed?: (sessionId: string) => boolean;
   readonly resolveInboxSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
@@ -143,6 +144,7 @@ export interface SnapshotProjectorOptions {
 
 export interface SessionProjectionContextOptions {
   readonly historyForkSourceAllowed?: boolean;
+  readonly historyRewindAllowed?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly inboxSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
@@ -197,6 +199,7 @@ export function sessionProjectionContext(
   return {
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
     historyForkSourceAllowed: options.historyForkSourceAllowed,
+    historyRewindAllowed: options.historyRewindAllowed,
     taskSource: readSessionTaskSource(store, session.descriptor.id),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
@@ -680,6 +683,7 @@ export class SnapshotProjector {
       return [session.descriptor.id, sessionProjectionContext(this.store, session, {
         sideChatSourceAllowed: this.options.resolveSideChatSourceAllowed?.(session.descriptor.id),
         historyForkSourceAllowed: this.options.resolveHistoryForkSourceAllowed?.(session),
+        historyRewindAllowed: this.options.resolveHistoryRewindAllowed?.(session),
         inboxSnoozeAllowed: this.options.resolveInboxSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         modelOptions: this.options.resolveSessionModelOptions?.(session),

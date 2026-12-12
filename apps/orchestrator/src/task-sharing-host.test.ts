@@ -245,12 +245,14 @@ it("shares only public application history for the exact task", async () => {
   if (event.payload.type !== "mcp_app_changed") throw new Error("Missing application history");
   expect(reads.projectEvent(guest.lease, { ...event, sessionId: "other-session", payload: event.payload })).toBeUndefined();
 });
-it("omits the execution computer's private Lead origin from a guest Session and its change event", async () => {
+it("omits the execution computer's private Lead origin and owner dialogue rewind from guest Sessions, snapshots and changes", async () => {
   const f = await fixture(), { lease } = f.member("a");
   f.store.setSetting("service", "session", "paired-worker-execution-v1", "worker");
   f.store.setSetting("service", "paired-worker-executions-v1", "worker", { sessionId: "session", state: "ready",
     open: { workerId: "worker" }, source: { deviceName: "Original computer", leadTitle: "Private Lead task" } });
-  const deps = { store: f.store, sessionHost: { sideChatSourceAllowed: () => false, getSessionRuntimeControl: () => ({}) } } as unknown as ConnectServiceDependencies;
+  const deps = { store: f.store, connections: { pairingEnabled: false }, sessionHost: { sideChatSourceAllowed: () => false,
+    historyRewindAllowed: () => true, sharedTaskModelOptions: () => [], getSessionRuntimeControl: () => ({}) } } as unknown as ConnectServiceDependencies;
+  expect(mapSession(deps, f.store.getSession("session")).historyRewindAllowed).toBe(true);
   expect(mapSession(deps, f.store.getSession("session")).pairedWorkerOrigin?.source?.leadTitle).toBe("Private Lead task");
   const reads = new TaskSharingReads(deps, () => 3n);
   const event = f.store.appendEvent({ id: "worker-origin", sessionId: "session", targetId: "target", backendId: "backend",
@@ -260,12 +262,20 @@ it("omits the execution computer's private Lead origin from a guest Session and 
   if (projected?.case === "sessionChanged") {
     expect(projected.value.session?.sessionId).toBe("session");
     expect(projected.value.session?.pairedWorkerOrigin).toBeUndefined();
+    expect(projected.value.session?.historyRewindAllowed).toBeUndefined();
   }
   const raw = await reads.read(lease, contract.TaskShareMethod.GET_SESSION, toBinary(contract.GetSessionRequestSchema,
     create(contract.GetSessionRequestSchema, { sessionId: "session" })), signal());
   const shared = fromBinary(contract.GetSessionResponseSchema, raw).session;
   expect(shared?.sessionId).toBe("session");
   expect(shared?.pairedWorkerOrigin).toBeUndefined();
+  expect(shared?.historyRewindAllowed).toBeUndefined();
+  const snapshot = await reads.snapshot(lease, signal());
+  expect(snapshot.sessions[0]?.historyRewindAllowed).toBeUndefined();
+  for (const event of snapshot.timeline) {
+    const kind = event.payload?.kind;
+    if (kind?.case === "sessionChanged") expect(kind.value.session?.historyRewindAllowed).toBeUndefined();
+  }
 });
 it("replays only an exact durable member receipt and denies it immediately after removal", async () => {
   const f = await fixture(), member = f.member("a"), request = operation("request");

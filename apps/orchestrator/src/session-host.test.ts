@@ -1301,7 +1301,7 @@ describe("SessionHost", () => {
     } finally { reopened.close(); }
   });
 
-  it.each(["remote", "revoked", "changed", "failed"] as const)("rejects dialogue rewind without retiring the original context (%s)", async failure => {
+  it.each(["remote", "shared", "revoked", "changed", "failed"] as const)("rejects dialogue rewind without retiring the original context (%s)", async failure => {
     const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE, capabilities: PI_LIKE_PROFILE.capabilities.filter(capability =>
       capability.key !== "session.rewind") });
     const { host, store, connection } = await createFixture(adapter);
@@ -1312,8 +1312,10 @@ describe("SessionHost", () => {
       blocks: [{ kind: "text", text: "Keep on failure" }] });
     if (failure === "remote") store.upsertTarget({ ...store.getTarget("target-one").descriptor,
       remoteWorkspace: { kind: "ssh", hostTargetId: "target-one", hostId: "host-a", workspaceRoot: "/workspace" } });
+    expect(host.historyRewindAllowed(store.getSession(sessionId))).toBe(failure !== "remote");
     const rebuild = vi.spyOn(adapter, "rebuildContext").mockImplementation(async input => {
       expect(input.messages).toEqual([]);
+      if (failure === "shared") new TaskShareStore(store).create({ shareId: "became-shared", sessionId, invitationSha256Hex: "1".repeat(64) });
       if (failure === "failed") throw new Error("Unconfirmed replacement");
       if (failure === "revoked") store.revokeConnection(connection.id);
       if (failure === "changed") appendSessionEvent(store, sessionId, "new-input", Date.now(),

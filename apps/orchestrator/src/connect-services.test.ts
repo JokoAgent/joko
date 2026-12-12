@@ -4,12 +4,13 @@ import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-boots
 import { create } from "@bufbuild/protobuf";
 import { createAuthenticatedCodeHostProvider, createPublicCodeHostProvider, GhCliCommandError, GhCliTokenSource } from "@joko/code-host";
 import type { PartnerLearningFeedback } from "@joko/core";
-import { OperationalStore, type PersistedEvent } from "@joko/store";
+import { OperationalStore, TaskShareStore, type PersistedEvent } from "@joko/store";
+import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
 import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
 import type { ArtifactStore } from "./artifact-store.js";
-import { createConnectServices, registerConnectServices } from "./connect-services.js";
+import { createConnectServices, eventWithServiceCursor, registerConnectServices, type ConnectServiceDependencies } from "./connect-services.js";
 import { ConnectionManager } from "./connection-manager.js";
 import { OperationalCodeHostSessionAuthorization } from "./session-code-host-context.js";
 import { SessionHost } from "./session-host.js";
@@ -33,6 +34,86 @@ function stubApplication(overrides: Record<string, unknown> = {}): OrchestratorA
 }
 
 describe("Connect service composition", () => {
+  it("projects explicit owner dialogue rewind on the wire and recovers only the original dialogue receipt", async () => {
+    const store = new OperationalStore(":memory:");
+    const adapter = new FakeBackendAdapter({ ...PI_LIKE_PROFILE,
+      capabilities: PI_LIKE_PROFILE.capabilities.filter(capability => capability.key !== "session.rewind") });
+    const sessionHost = new SessionHost(store, {} as ArtifactStore, [adapter]);
+    try {
+      await sessionHost.initialize();
+      const backendId = adapter.id, targetId = "local", sessionId = "original";
+      const target = { id: targetId, backendId, displayName: "Local", workspaceRoot: process.cwd(), managed: false, trusted: true };
+      store.upsertTarget(target);
+      store.createSession({ id: sessionId, backendId, targetId, title: "Conversation", binding: { opaqueRef: "native/first", generation: 1 },
+        pinned: false, archived: false, permissionMode: "ask", planMode: false, fastMode: false, createdAt: 1, updatedAt: 1 });
+      const scope = { sessionId, backendId, targetId, generation: 1, traceId: "original" };
+      store.appendEvent({ ...scope, id: "original-user", payload: { type: "message_complete", role: "user", blocks: [{ kind: "text", text: "Selected request" }] } });
+      const changed = store.appendEvent({ ...scope, id: "changed", payload: { type: "session_changed" } });
+      const connections = new ConnectionManager(store);
+      const desktop = connections.issueTrustedDesktopConnection({ desktopInstanceId: "4e56f4d8-c6ee-4a17-9a89-56e059b7e592",
+        desktopDeviceId: "d6a365ef-ef33-4fb7-a0f1-a02eb57fef75", defaultDeviceName: "Desktop", platform: "linux", appVersion: "0.1.0",
+        desktopHostAuthKey: Buffer.alloc(32, 19).toString("base64url") });
+      connections.confirmTrustedDesktopConnection(desktop.connection.id, desktop.authKey);
+      const options = { headers: { authorization: `Bearer ${desktop.authKey}` } };
+      const app = stubApplication({ store, sessionHost, connections, adapters: [adapter] });
+      const transport = createRouterTransport(router => registerConnectServices(router, app));
+      const sessions = createClient(contract.SessionService, transport), events = createClient(contract.EventService, transport);
+      const operations = createClient(contract.OperationService, transport);
+      const get = async () => (await sessions.getSession({ sessionId }, options)).session?.historyRewindAllowed;
+      expect(create(contract.SessionSchema, { historyForkSourceAllowed: true }).historyRewindAllowed).toBeUndefined();
+      expect(await get()).toBe(true);
+      expect((await sessions.listSessions({}, options)).sessions[0]?.historyRewindAllowed).toBe(true);
+      const snapshot = await events.getSnapshot({ scope: { kind: { case: "session", value: { sessionId } } } }, options);
+      expect(snapshot.snapshot?.sessions[0]?.historyRewindAllowed).toBe(true);
+      const deps = { store, sessionHost } as unknown as ConnectServiceDependencies;
+      expect(eventWithServiceCursor(changed, deps, 1n).payload?.kind).toMatchObject({
+        case: "sessionChanged", value: { session: { historyRewindAllowed: true } }
+      });
+      const rebuild = vi.spyOn(adapter, "rebuildContext").mockResolvedValue({ opaqueRef: "native/second", generation: 2 });
+      const send = vi.spyOn(adapter, "send");
+      const request = create(contract.SubmitOperationRequestSchema, { operationId: "dialogue-rewind", connectionId: desktop.connection.id,
+        mutation: { preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: sessionId }, expectedGeneration: 1n }],
+          payload: { case: "navigateSessionBranch", value: { sessionId, sourceMessageId: "original-user", sourceEventId: "original-user", rebuildFromHistory: true } } } });
+      const shares = new TaskShareStore(store);
+      const ownerChange = (afterCursor: bigint) => {
+        const changes = store.listEvents({ sessionId, afterCursor }).filter(event => event.payload.type === "session_changed");
+        expect(changes).toHaveLength(1);
+        return eventWithServiceCursor(changes[0]!, deps, 1n).payload?.kind;
+      };
+      const beforeShare = store.getSessionSnapshot(sessionId).globalCursor;
+      const share = shares.create({ sessionId, shareId: "shared", invitationSha256Hex: "1".repeat(64) });
+      expect(ownerChange(beforeShare)).toMatchObject({ case: "sessionChanged", value: { session: { historyRewindAllowed: false } } });
+      expect(await get()).toBe(false);
+      await expect(operations.submitOperation({ ...request, operationId: "shared-denied" }, options)).rejects.toThrow();
+      expect(rebuild).not.toHaveBeenCalled();
+      const beforeEnd = store.getSessionSnapshot(sessionId).globalCursor;
+      shares.end(share.shareId);
+      expect(ownerChange(beforeEnd)).toMatchObject({ case: "sessionChanged", value: { session: { historyRewindAllowed: true } } });
+      store.upsertTarget({ ...target, trusted: false });
+      expect(await get()).toBe(false);
+      store.upsertTarget(target);
+      expect(await get()).toBe(true);
+      // Discard the response, as on a disconnect after the Host commit.
+      await operations.submitOperation(request, options);
+      const operationId = request.operationId;
+      const recovered = (await operations.getOperation({ operationId }, options)).operation;
+      expect(recovered).toMatchObject({ operationId, connectionId: desktop.connection.id, state: contract.OperationState.SUCCEEDED,
+        mutation: request.mutation, result: { payload: { case: "acknowledgement", value: { accepted: true } } } });
+      expect((await operations.submitOperation(request, options)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      const refreshed = await sessions.getSession({ sessionId, messageRewindOperationId: operationId }, options);
+      expect(refreshed.session?.nativeBinding?.runtimeGeneration).toBe(2n);
+      expect(refreshed.messageRewindContinuationGeneration).toBeUndefined();
+      expect(rebuild).toHaveBeenCalledOnce();
+      expect(send).not.toHaveBeenCalled();
+      const backend = store.getBackend(backendId).descriptor;
+      store.upsertBackend({ ...backend, capabilities: new Map(backend.capabilities).set("model.remote_execution",
+        { key: "model.remote_execution", supported: true }) });
+      expect(await get()).toBe(false);
+      store.upsertBackend({ ...backend, capabilities: new Map([["session.rewind", { key: "session.rewind", supported: true }]]) });
+      expect(await get()).toBe(false);
+    } finally { await sessionHost.dispose(); store.close(); }
+  });
+
   it("signs in only for a local Desktop's unobserved PR and rechecks the original reference after sign-in", async () => {
     const store = new OperationalStore(":memory:");
     const sessionHost = new SessionHost(store, {} as ArtifactStore, []);

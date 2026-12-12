@@ -177,6 +177,7 @@ import { policySnapshotFor } from "./policy-settings.js";
 import { GUEST_MEMORY_APPROVAL_PREFIX, MAKER_MEMORY_PROVIDER_ID, MEMORY_CONSOLIDATE_TOOL, MEMORY_REVIEW_TOOL } from "./maker-memory.js";
 import { ordinaryMemoryTarget, projectMemoryPolicy, savedMemoryProjects } from "./memory-projects.js";
 import { PRIVATE_WORKER_RESOURCES_KEY } from "./collaboration-partners.js";
+import { sessionBindingKey as pairedWorkerSessionBindingKey } from "./paired-worker-binding.js";
 import { COMPUTER_TOOL_PROVIDER_ID, CONTACT_TOOL_PROVIDER_ID, computerToolApprovalPolicy, contactsToolEffect, isReadOnlyComputerToolCall } from "@joko/core";
 import { reviewNativeToolPolicy } from "./native-tool-policy.js";
 import { readNativeOwnerInstructions } from "./native-owner-intent.js";
@@ -11371,6 +11372,36 @@ export class SessionHost {
     }
   }
 
+  /** Session capability only: idle state and the exact message are checked on each submission. */
+  historyRewindAllowed(stored: StoredSession): boolean {
+    try { this.assertHistoryRewindOwner(stored); return true; }
+    catch { return false; }
+  }
+
+  private assertHistoryRewindOwner(stored: StoredSession): void {
+    this.#assertOpen();
+    const { id, targetId, backendId, binding } = stored.descriptor;
+    const backend = this.#store.getBackend(backendId).descriptor;
+    const target = this.#store.getTarget(targetId);
+    if (binding.generation < 1 || !this.#backendEnabled(backendId) || backend.health === "unavailable"
+      || backend.adapterKind === ACP_ENGINE_KIND || backend.adapterKind === "hosted"
+      || backend.capabilities.get("model.remote_execution")?.supported === true
+      || isTargetDeleted(target) || isPersonalDevelopmentTarget(target) || !this.historyForkSourceAllowed(stored)
+      || !this.isOrdinarySession(stored) || readProvisionalSession(this.#store, id) !== undefined
+      || readPersonalDevelopmentPurpose(this.#store, id) !== undefined || isExtensionTaskControlled(this.#store, id)
+      || this.#store.findSetting("service", id, pairedWorkerSessionBindingKey) !== undefined
+      || this.#store.findSetting("session", id, PRIVATE_WORKER_RESOURCES_KEY) !== undefined
+      || this.#store.findCollaborationWorkerBySession(id) !== undefined || this.#store.listCollaborationGoals({ leadSessionId: id }).length > 0
+      || new TaskShareStore(this.#store).list().some(share => share.sessionId === id && share.status === "active")) {
+      throw new StoreError("Dialogue rewind requires an ordinary, unshared task on its trusted local runtime.");
+    }
+    this.assertSessionNotPendingScheduleDeletion(id);
+    this.assertBackendAdmissionOpen(backendId);
+    this.assertSessionProviderAuthenticationAvailable(stored);
+    const adapter = this.assertMessageDeletionSupported(id);
+    this.assertCurrentAdapterGeneration(backendId, adapter, backend.instanceGeneration);
+  }
+
   /** Dialogue only. No native tree target, file restore or resend is inferred from this anchor. */
   async rewindMessageHistory(input: {
     readonly operationId: string;
@@ -11391,15 +11422,11 @@ export class SessionHost {
       this.#assertOpen();
       store.authorizeConnection(input.connection.id, input.connection.authKeyDigest);
       input.precondition(store);
-      this.assertSessionNotPendingScheduleDeletion(sessionId);
+      const currentSession = store.getSession(sessionId);
+      this.assertHistoryRewindOwner(currentSession);
+      const session = currentSession.descriptor;
+      if (session.binding.generation !== input.source.generation) throw new StoreError("Dialogue rewind requires the current Session generation.");
       this.assertMessageDeletionIdle(sessionId, store);
-      this.assertMessageDeletionSupported(sessionId);
-      const session = this.historyForkSource(input.source);
-      this.assertSessionProviderAuthenticationAvailable(store.getSession(sessionId));
-      if (store.findSessionRuntimePolicy(sessionId) !== undefined || store.findCollaborationWorkerBySession(sessionId) !== undefined
-        || store.listCollaborationGoals({ leadSessionId: sessionId }).length > 0) {
-        throw new StoreError("A managed runtime cannot rewind its dialogue independently.");
-      }
       const handoff = this.#runtimeHandoffs.read(sessionId);
       if (this.#sessionRuntimeMutationMustDefer(sessionId) || this.getSessionRuntimeControl(sessionId).pending
         || handoff?.pending || handoff?.injection?.queueItemId !== undefined || store.findPendingContextRebuild(sessionId)) {
@@ -22743,9 +22770,6 @@ function messageRewindPlan(store: OperationalStore, session: SessionDescriptor, 
     throw new StoreError("Dialogue rewind requires a visible user turn boundary.");
   }
   const backend = store.getBackend(session.backendId).descriptor;
-  if (backend.adapterKind === "plugin-acp" || backend.capabilities.get("model.remote_execution")?.supported === true) {
-    throw new StoreError("Dialogue rewind requires a local runtime owner.");
-  }
   if (anchor.generation === source.generation && backend.capabilities.get("session.rewind")?.supported === true
     && !store.getRetainedSessionContextCursors(session.id)?.has(anchor.globalCursor)) {
     throw new StoreError("Use native navigation for this message in the current context.");

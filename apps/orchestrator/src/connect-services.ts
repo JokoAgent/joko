@@ -2128,6 +2128,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
         resolveSessionContextDefaults: dependencies.resolveSessionContextDefaults,
         resolveSideChatSourceAllowed: sessionId => dependencies.sessionHost.sideChatSourceAllowed(sessionId),
         resolveHistoryForkSourceAllowed: session => dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
+        resolveHistoryRewindAllowed: session => dependencies.sessionHost.historyRewindAllowed?.(session) === true,
         resolveInboxSnoozeAllowed: session => dependencies.sessionHost.canSnoozeSession?.(session) === true,
         resolveComposerDraftSync: session => dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         resolveSessionModelOptions: session => dependencies.sessionHost.sessionModelOptions?.(session),
@@ -8951,6 +8952,7 @@ function eventContext(
     ? sessionProjectionContext(store, session, {
         sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
         historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
+        historyRewindAllowed: sharedTask ? undefined : dependencies.sessionHost.historyRewindAllowed?.(session) === true,
         inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
         composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
         modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),
@@ -9126,6 +9128,7 @@ export function mapSession(
   return toProtoSession(session, sessionProjectionContext(dependencies.store, session, {
     sideChatSourceAllowed: dependencies.sessionHost.sideChatSourceAllowed(session.descriptor.id),
     historyForkSourceAllowed: dependencies.sessionHost.historyForkSourceAllowed?.(session) === true,
+    historyRewindAllowed: dependencies.sessionHost.historyRewindAllowed?.(session) === true,
     inboxSnoozeAllowed: dependencies.sessionHost.canSnoozeSession?.(session) === true,
     composerDraftSync: dependencies.sessionHost.canSyncComposerDraft?.(session) === true,
     modelOptions: dependencies.sessionHost.sessionModelOptions?.(session),

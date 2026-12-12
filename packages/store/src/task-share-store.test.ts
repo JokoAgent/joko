@@ -25,6 +25,35 @@ function fixture() {
   };
   return { get store() { return store; }, shares, joinMember, reopen: () => { store.close(); store = new OperationalStore(path); } };
 }
+it("publishes only committed sharing transitions without changing dialogue activity or disclosing members", () => {
+  const f = fixture();
+  const original = f.store.getSession("session"), afterCursor = f.store.getSessionSnapshot("session").globalCursor;
+  const changes = () => f.store.listEvents({ sessionId: "session", afterCursor }).filter(event => event.payload.type === "session_changed");
+  const proof = f.joinMember("b");
+  f.shares().remove("share", proof.memberId);
+  expect(changes()).toHaveLength(0);
+  expect(() => f.store.transaction(() => { f.shares().end("share"); throw new Error("cancel"); })).toThrow("cancel");
+  expect(changes()).toHaveLength(0);
+  expect(f.store.getSession("session").revision).toBe(original.revision);
+  f.shares().end("share");
+  f.shares().end("share");
+  const ended = f.store.getSession("session");
+  expect(ended.revision).toBeGreaterThan(original.revision);
+  f.shares().create({ shareId: "private-replacement", sessionId: "session", invitationSha256Hex: "c".repeat(64) });
+  f.shares().create({ shareId: "unused", sessionId: "session", invitationSha256Hex: "d".repeat(64) });
+  f.reopen();
+  const active = f.store.getSession("session");
+  expect(active.revision).toBeGreaterThan(ended.revision);
+  expect(active.descriptor.updatedAt).toBe(original.descriptor.updatedAt);
+  expect(active.descriptor.binding).toEqual(original.descriptor.binding);
+  expect(changes().map(event => event.revision)).toEqual([ended.revision, active.revision]);
+  for (const event of changes()) {
+    expect(event.payload).toEqual({ type: "session_changed" });
+    expect(event.traceId).not.toMatch(/private-replacement|member-|share:/u);
+    expect(event.metadata).toBeUndefined();
+  }
+});
+
 it("keeps ordinary operation identities readable without a sharing author", () => {
   const f = fixture();
   expect(f.shares().getAuthorForOperation("user input 1")).toBeUndefined();
