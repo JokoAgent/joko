@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { MessagingTransportError, type MessagingEffectCertainty } from "../types.js";
-import { dingTalkMarkdownTitle } from "./text.js";
+import { dingTalkMarkdownTitle, hasDingTalkMarkdown } from "./text.js";
 
 const DEFAULT_API_BASE_URL = "https://api.dingtalk.com";
 const DEFAULT_OAPI_BASE_URL = "https://oapi.dingtalk.com";
@@ -636,15 +636,4 @@ function tooLarge(message: string): MessagingTransportError {
 
 function cancelled(effect: MessagingEffectCertainty = "none"): MessagingTransportError {
   return new MessagingTransportError("cancelled", "DingTalk request was cancelled.", { retryable: false, effect });
-}
-
-function hasDingTalkMarkdown(text: string): boolean {
-  if (/!\[|<(?:[\w-]+:)?(?:img|image)\b/iu.test(text)) return false;
-  return (
-    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/mu.test(text) ||
-    /^[ \t]{0,3}(?:`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?\r?\n[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)/mu.test(text) ||
-    /(\*\*|__)(?=\S).+?\1/u.test(text) ||
-    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/u.test(text) ||
-    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/u.test(text)
-  );
 }

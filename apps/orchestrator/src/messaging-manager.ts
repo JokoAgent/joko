@@ -18,6 +18,7 @@ import {
   WeChatTransport,
   isMessagingStopCommand,
   messagingServiceShutdown,
+  splitDingTalkCompletedText,
   splitDingTalkText,
   splitDiscordText,
   splitSlackText,
@@ -1702,7 +1703,7 @@ export class MessagingManager {
             : channel === "discord"
             ? splitDiscordText(discordImageOnly ? "🖼️" : text)
             : channel === "dingtalk"
-              ? splitDingTalkText(text)
+              ? splitDingTalkCompletedText(text)
               : channel === "wecom"
                   ? splitWeComText(deliveryText)
                   : channel === "wechat"

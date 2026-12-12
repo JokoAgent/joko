@@ -3199,6 +3199,31 @@ describe("MessagingManager", () => {
     expect(transport.polls).toBe(1);
   });
 
+  it("queues complete language fences for every part of a successful long DingTalk Markdown answer", async () => {
+    const transport = new FakeDingTalkTransport();
+    const adapter = new AttachmentFakeAdapter();
+    const fixture = await createFixture(undefined, () => adapter, undefined, () => transport);
+    const heading = "# Result\n", open = "```js\n", close = "\n```";
+    const code = "x".repeat(7_200);
+    adapter.blocks = [{ kind: "text", text: heading + open + code + close }];
+    fixture.manager.putRoute({ targetId: "target-one", fastMode: false, permissionMode: "ask", planMode: false });
+    const created = fixture.manager.createDingTalkConnection({ configuration: dingTalkConfiguration() });
+    await replaceCredential(fixture, created, "dingtalk", true);
+
+    await vi.waitFor(() => {
+      const parts = transport.sentText.map((item) => item.text);
+      expect(parts).toHaveLength(3);
+      const bodies = parts.map((part, index) => {
+        const start = index === 0 ? heading + open : open;
+        expect(part.startsWith(start) && part.endsWith(close)).toBe(true);
+        expect(part.length).toBeLessThanOrEqual(3_500);
+        return part.slice(start.length, -close.length);
+      });
+      expect(bodies.join("")).toBe(code);
+    }, { timeout: 5_000 });
+    expect(transport.sentAttachments).toHaveLength(0);
+  });
+
   it("claims a DingTalk owner and runs approved DM/group media through the durable lane", async () => {
     const transport = new FakeDingTalkTransport(dingTalkInitialBatch(true));
     const adapter = new AttachmentFakeAdapter(true);

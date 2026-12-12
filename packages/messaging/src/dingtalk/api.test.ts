@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { DingTalkApi } from "./api.js";
+import { DINGTALK_TEXT_LIMIT, splitDingTalkCompletedText, splitDingTalkText } from "./text.js";
 
 const APP_KEY = "ding-app-key";
 const APP_SECRET = "ding-app-secret-value";
@@ -170,6 +171,44 @@ describe("DingTalkApi", () => {
 
     expect(failure).toMatchObject({ code: "invalid_credential", options: { retryable: false, effect: "none" } });
     expect(String(failure)).not.toContain(APP_SECRET);
+  });
+
+  it("sends a completed fenced answer as bounded sampleMarkdown parts without splitting Unicode or CRLF", async () => {
+    const sent: Array<{ msgKey: string; msgParam: string }> = [];
+    const api = createApi(vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/v1.0/oauth2/accessToken") return json({ accessToken: "token", expireIn: 7_200 });
+      expect(path).toBe("/v1.0/robot/oToMessages/batchSend");
+      sent.push(JSON.parse(String(init?.body)) as { msgKey: string; msgParam: string });
+      return json({ processQueryKey: "sent" });
+    }));
+    const heading = "# Result\n", open = "```js\n", close = "\n```";
+    const capacity = DINGTALK_TEXT_LIMIT - open.length - close.length;
+    const first = "x".repeat(capacity - heading.length - 1);
+    const second = "🚀" + "y".repeat(capacity - 3);
+    const last = "\r\n  tail  ";
+    const answer = heading + open + first + second + last + close;
+    const target = { kind: "direct" as const, id: "owner-1", sessionWebhook: null, sessionWebhookExpiresAt: null };
+    for (const part of splitDingTalkCompletedText(answer)) await api.sendText(target, part);
+
+    expect(sent.map((body) => body.msgKey)).toEqual(["sampleMarkdown", "sampleMarkdown", "sampleMarkdown"]);
+    const chunks = sent.map((body) => (JSON.parse(body.msgParam) as { text: string }).text);
+    expect(chunks).toEqual([heading + open + first + close, open + second + close, open + last + close]);
+    expect(chunks.every((chunk) => chunk.length <= DINGTALK_TEXT_LIMIT)).toBe(true);
+    expect(splitDingTalkText(answer)).not.toEqual(chunks);
+  });
+
+  it("keeps ordinary, ambiguous, extreme and image-bearing answers on the existing text splitter", () => {
+    const body = "x".repeat(7_200);
+    for (const answer of [
+      body, "# Result\n```js\nshort\n```", "```js\n" + body + "\n```",
+      "# Result\n```js\n" + body, "# Result\n```js\n" + body + "\n~~~",
+      "# Result\n```" + body + "\ncode\n```", "# Result\n```js\n" + body + "\n```\n```\nextra\n```",
+      "# Result\n```js\n" + body + "\n![image](https://example.test/x)\n```",
+      "# Result\n<img src=\"https://example.test/x\">\n```js\n" + body + "\n```"
+    ]) {
+      expect(splitDingTalkCompletedText(answer)).toEqual(splitDingTalkText(answer));
+    }
   });
 
   it("uses native markdown msgtype and sampleMarkdown for formatted Markdown replies while keeping raw image syntax literal", async () => {
