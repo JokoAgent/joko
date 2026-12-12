@@ -433,6 +433,39 @@ it("keeps the original ACP permission option and request ID on a live prompt onl
   } finally { await f.adapter.dispose(); }
 });
 
+it.each(["ask", "bypassPermissions"] as const)("cancels ambiguous ACP option IDs before selecting a %s response", async mode => {
+  const f = acpLifecycleFixture(undefined, "local");
+  try {
+    await f.start();
+    await f.adapter.setPermissionMode(mode, f.context);
+    await f.send();
+    f.requestInteraction.mockResolvedValue({ kind: "selected", value: "deny_once" });
+    const shared = permissionRequest(707), persistent = permissionRequest(708), oversized = permissionRequest(709);
+    shared.params.options[1] = { kind: "reject_once", optionId: "go" };
+    const alias = { kind: "allow_always", optionId: mode === "ask" ? "stop" : "go" };
+    persistent.params.options.push(alias);
+    const extras = Array.from({ length: 14 }, (_, i) => ({ kind: "other", optionId: "other-" + i }));
+    oversized.params.options.push(...extras, alias);
+    const tooMany = permissionRequest(710);
+    tooMany.params.options.push(...extras, { kind: "reject_always", optionId: "never" });
+    for (const [index, request] of [shared, persistent, oversized, tooMany].entries()) {
+      f.receive(request);
+      await vi.waitFor(() => expect(f.replies).toHaveLength(index + 1));
+    }
+    expect(f.requestInteraction).not.toHaveBeenCalled();
+    expect(f.replies).toEqual([707, 708, 709, 710].map(id => ({ id, result: { outcome: { outcome: "cancelled" } } })));
+    const valid = permissionRequest(711);
+    valid.params.options.push(...extras.slice(0, 12), { kind: "allow_always", optionId: "persist" },
+      { kind: "reject_always", optionId: "never" });
+    f.receive(valid);
+    await vi.waitFor(() => expect(f.replies).toHaveLength(5));
+    expect(f.requestInteraction).toHaveBeenCalledTimes(mode === "ask" ? 1 : 0);
+    expect(f.replies[4]).toEqual({ id: 711, result: { outcome: { outcome: "selected", optionId: mode === "ask" ? "stop" : "go" } } });
+    f.finish("end_turn");
+    await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+  } finally { await f.adapter.dispose(); }
+});
+
 it.each(["retired before opening", "revised while waiting", "current"] as const)(
   "checks the original local ACP permission authority when %s", async phase => {
     const f = acpLifecycleFixture(undefined, "local"), human = holdProjection();

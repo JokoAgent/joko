@@ -1011,13 +1011,17 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
     const current = () => !this.disposed && session.turn === turn && turn.dispatched && !turn.responseReceived
       && !turn.cancelled && !turn.controller.signal.aborted && !turn.context.signal.aborted
       && session.owner.transport === transport && transport.running && this.exactSession(turn.context) === session;
-    const options = Array.isArray(params["options"]) ? params["options"].slice(0, 16).map(record) : [];
+    // The reply carries only an option ID. A truncated offer or an ID reused
+    // by another option cannot prove which action the engine will select.
+    const offered = params["options"];
+    const options = Array.isArray(offered) && offered.length <= 16 ? offered.map(record) : [];
     const find = (kind: string) => safeIdentifier(options.find(item => item?.["kind"] === kind)?.["optionId"]);
     const allow = find("allow_once"), deny = find("reject_once");
+    const ambiguous = (id: string | undefined) => id !== undefined && options.filter(item => item?.["optionId"] === id).length !== 1;
     const tool = record(params["toolCall"]);
     const title = redactSecrets(safeIdentifier(tool?.["title"]) ?? "Task engine tool");
     try {
-      if (!current()) {
+      if (!current() || (allow === undefined && deny === undefined) || ambiguous(allow) || ambiguous(deny)) {
         await transport.respond(request.id, cancelled);
         return;
       }
