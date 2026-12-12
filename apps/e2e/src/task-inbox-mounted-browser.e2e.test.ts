@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { OperationState, ScheduleRunOutcome, ScheduleSessionMode } from "@joko/contracts";
@@ -60,10 +61,41 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
     await reconnectSavedMountedNode(second, fixture.baseUrl);
     await notice(second).getByText(failure(1), { exact: true }).waitFor();
     expect(await notice(first).getByText(failure(1), { exact: true }).isVisible()).toBe(true);
-    await notice(second).getByRole("button", { name: "Dismiss", exact: true }).click();
-    await Promise.all([notice(first).waitFor({ state: "detached" }), notice(second).waitFor({ state: "detached" })]);
-    expect(await firstDocument.evaluate(doc => doc === document)).toBe(true);
-    await firstDocument.dispose();
+    // Observe the real write without making receipt of a particular browser event a condition of success.
+    const finished = original.finishedAt ?? original.triggeredAt;
+    const dismissalKey = "joko:schedule-failure-dismissal:v1:" + JSON.stringify([fixture.application.serverId, sessionId])
+      + ":" + JSON.stringify([finished ? timestampMs(finished) : 0, scheduleId, original.runId, original.triggerId]);
+    const probe = await firstDocument.evaluateHandle((doc, key) => {
+      const owner = doc.defaultView!;
+      const receipt = { trustedWrite: false, sameStorageArea: false, readableAtEvent: false, documentVisible: false };
+      const observe = (event: StorageEvent) => {
+        if (!event.isTrusted || event.key !== key || event.newValue !== "1") return;
+        receipt.trustedWrite = true;
+        receipt.documentVisible = doc.visibilityState === "visible";
+        try {
+          receipt.sameStorageArea = event.storageArea === owner.localStorage;
+          receipt.readableAtEvent = owner.localStorage.getItem(key) === "1";
+        } catch { /* Storage may be unavailable to this document. */ }
+      };
+      owner.addEventListener("storage", observe);
+      return { receipt, stop: () => owner.removeEventListener("storage", observe) };
+    }, dismissalKey);
+    try {
+      await notice(second).getByRole("button", { name: "Dismiss", exact: true }).click();
+      await Promise.all([notice(first).waitFor({ state: "detached" }), notice(second).waitFor({ state: "detached" })]);
+      expect(await firstDocument.evaluate(doc => doc === document)).toBe(true);
+    } catch (cause) {
+      const detached = (page: Page) => notice(page).count().then(count => count === 0).catch(() => null);
+      const hasMarker = (page: Page) => page.evaluate(key => localStorage.getItem(key) === "1", dismissalKey).catch(() => null);
+      const [firstDetached, secondDetached, firstMarker, secondMarker, firstEvent] = await Promise.all([
+        detached(first), detached(second), hasMarker(first), hasMarker(second), probe.evaluate(value => value.receipt).catch(() => null)
+      ]);
+      throw new Error(`Schedule dismissal did not converge: ${JSON.stringify({ firstDetached, secondDetached, firstMarker, secondMarker, firstEvent })}`, { cause });
+    } finally {
+      await probe.evaluate(value => value.stop()).catch(() => undefined);
+      await probe.dispose();
+      await firstDocument.dispose();
+    }
     expect(await first.locator(`.timeline[data-timeline-session-id="${sessionId}"]`).count()).toBe(1);
 
     await openHistory(second);
