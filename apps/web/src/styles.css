@@ -4302,6 +4302,13 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .task-import-selection .button { max-width: 100%; height: auto; white-space: normal; font-size: var(--text-11); }
 .task-import-list { min-height: 140px; flex: 1; overflow-y: auto; scrollbar-gutter: stable; }
 .task-import-list__empty { min-height: 150px; display: grid; place-items: center; padding: 24px; color: var(--text-soft); font-size: var(--text-11); text-align: center; }
+.task-import-results { border-bottom: 1px solid var(--line); }
+.task-import-results button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 14px; background: var(--surface-subtle); color: var(--text); font-size: var(--text-12); text-align: left; }
+.task-import-results button[aria-expanded] { font-weight: 600; }
+.task-import-results button[aria-expanded="true"] svg { transform: rotate(90deg); }
+.task-import-results button:not([aria-expanded]) > svg:first-child { color: var(--green); }
+.task-import-results button > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (any-hover: hover) { .task-import-results button:hover { background: var(--surface-hover); } }
 .task-import-group { border-bottom: 1px solid var(--line); }
 .task-import-group:last-child { border-bottom: 0; }
 .task-import-group__header { min-height: 58px; display: grid; grid-template-columns: 16px 24px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 7px 14px; }

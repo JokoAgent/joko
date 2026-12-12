@@ -112,8 +112,12 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
     expect(bound).toEqual(["fake://catalog/recent"]);
-    expect(fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor))
-      .toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
+    const imported = fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor);
+    expect(imported).toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
+    await catalog.getByRole("button", { name: "Open imported task: Quartz draft", exact: true }).click();
+    await page.locator(".session-header .breadcrumbs").getByRole("button", { name: "Quartz draft", exact: true }).waitFor();
+    expect(new URL(page.url()).hash.split("?")[0]).toBe(`#/tasks/${encodeURIComponent(imported[0]!.id)}`);
+    expect(bound).toEqual(["fake://catalog/recent"]);
   } finally {
     await browser?.close();
     await fixture.close();

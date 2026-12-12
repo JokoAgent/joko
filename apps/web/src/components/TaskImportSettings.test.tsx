@@ -322,6 +322,71 @@ describe("TaskImportSettings", () => {
     ));
     expect(createSession).toHaveBeenCalledTimes(51);
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+    const refreshed: AppSnapshot = { ...snapshot, sessions: first.map((item) => ({
+      ...importedSession(`session:${item.title}`, item.title!), backendId: "backend-review-a"
+    })) };
+    await act(async () => roots.at(-1)!.render(<TaskImportSettings controller={{ ...connected, state: { ...connected.state, snapshot: refreshed } }}
+      snapshot={refreshed} runAction={runAction} onSuccess={() => undefined} t={t} />));
+    const disclosure = buttonWithText(container, "settings.sessionImport.completedTasks:50");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => disclosure.click());
+    expect(container.querySelectorAll(".task-import-results button:not([aria-expanded])")).toHaveLength(50);
+  });
+
+  it("opens only confirmed new and reclassified task IDs surviving rescan and the current connection", async () => {
+    const [stale, create, move, duplicate, fail] = batchEntries(5);
+    const scanned = catalog([stale!, create!, { ...move!, existingSessionId: "previous" }, duplicate!, fail!]);
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>()
+      .mockResolvedValueOnce(scanned).mockResolvedValueOnce(scanned).mockResolvedValue(catalog([fail!]));
+    const createSession = vi.fn<AppController["createSession"]>(async (draft) => {
+      if (draft.name === fail!.title) throw new Error("Not imported");
+      return { sessionId: "created", generation: draft.name === stale!.title ? 9n : 1n };
+    });
+    const navigate = vi.fn<AppController["navigate"]>();
+    const original = { ...importedSession("previous", "Existing"), targetId: "original-runtime", projectId: undefined };
+    const initial: AppSnapshot = { ...makeSnapshot([backend("receipts", true, "Runtime")]), sessions: [original] };
+    const base = controller({ scanNativeSessionCatalog, createSession });
+    const connected: AppController = { ...base, navigate, state: {
+      ...base.state, snapshot: initial, connectionState: "connected", connectionGeneration: 3,
+      activeProfile: { id: "receipts", serverId: "node", deviceId: "browser", name: "Receipts", origin: "https://receipts.test" }
+    } };
+    let actionPromise: Promise<void> | undefined;
+    const runAction: RunAction = (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    };
+    const host = await renderSettings(connected, initial, runAction);
+    const render = async (sessions: AppSnapshot["sessions"], connectionGeneration = 3): Promise<void> => {
+      const snapshot = { ...initial, sessions };
+      await act(async () => roots.at(-1)!.render(<TaskImportSettings
+        controller={{ ...connected, state: { ...connected.state, snapshot, connectionGeneration } }}
+        snapshot={snapshot} runAction={runAction} onSuccess={() => undefined} t={t} />));
+    };
+    await waitFor(() => host.querySelector(".task-import-select-all") !== null);
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    await act(async () => { await expect(actionPromise).rejects.toThrow("Not imported"); });
+    expect(host.querySelector(".task-import-results")).toBeNull();
+    const ready = importedSession("created", "New task");
+    const moved = { ...original, projectId: "target-batch" };
+    await render([moved, importedSession("unrelated", fail!.title!), ready]);
+    expect(host.querySelector(".task-import-results")?.textContent).toContain("settings.sessionImport.completedTasks:2");
+    const rows = [...host.querySelectorAll<HTMLButtonElement>(".task-import-results button:not([aria-expanded])")];
+    expect(rows.map((button) => button.textContent)).toEqual(["New task", "Existing"]);
+    await act(async () => { rows[0]!.click(); rows[1]!.click(); });
+    expect(navigate.mock.calls.map(([route]) => route)).toEqual([
+      { kind: "session", sessionId: "created" }, { kind: "session", sessionId: "previous" }
+    ]);
+    const stillCurrent = navigate.mock.calls[0]![1]!.isCurrent!;
+    expect(stillCurrent()).toBe(true);
+    await render([{ ...ready, generation: 2n }, { ...moved, projectId: "elsewhere" }]);
+    expect(stillCurrent()).toBe(false);
+    expect(host.querySelector(".task-import-results")).toBeNull();
+    await render([ready, moved], 4);
+    expect(stillCurrent()).toBe(false);
+    expect(host.querySelector(".task-import-results")).toBeNull();
+    expect(createSession).toHaveBeenCalledTimes(4);
+    expect(base.moveSessionProject).toHaveBeenCalledOnce();
   });
 
   it("does not submit a stale review when the connection generation changes before confirmation", async () => {
@@ -773,6 +838,14 @@ function entry(overrides: Partial<NativeSessionCatalogEntryView> = {}): NativeSe
     archived: false,
     placement: "project",
     ...overrides
+  };
+}
+
+function importedSession(id: string, name: string): AppSnapshot["sessions"][number] {
+  return {
+    id, name, backendId: "backend-receipts", targetId: "target-batch", projectId: "target-batch",
+    state: "idle", generation: 1n, pinned: false, archived: false, updatedAt: 1,
+    permissionMode: "ask", planMode: false, fastMode: false
   };
 }
 

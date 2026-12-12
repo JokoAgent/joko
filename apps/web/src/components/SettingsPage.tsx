@@ -1667,6 +1667,13 @@ type NativeImportListEntry = {
   readonly modifiedAt: number;
 };
 
+type NativeImportReceipt = Pick<AppSnapshot["sessions"][number], "id" | "backendId" | "targetId" | "projectId" | "generation">;
+
+function matchesNativeImportReceipt(receipt: NativeImportReceipt, session: AppSnapshot["sessions"][number]): boolean {
+  return !session.hidden && session.id === receipt.id && session.backendId === receipt.backendId
+    && session.targetId === receipt.targetId && session.projectId === receipt.projectId && session.generation === receipt.generation;
+}
+
 interface TaskImportSettingsProps {
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
@@ -1730,6 +1737,13 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const [importing, setImporting] = useState(false);
   const [adoptionRefresh, setAdoptionRefresh] = useState(0);
   const [itemStates, setItemStates] = useState<ReadonlyMap<string, "success" | "error">>(() => new Map());
+  const [results, setResults] = useState<{
+    readonly scope: string;
+    readonly receipts: readonly NativeImportReceipt[];
+    readonly isCurrentOwner: () => boolean;
+    readonly expanded?: boolean;
+  }>();
+  const batchGeneration = useRef(0);
   const scanGeneration = useRef(0);
 
   const runScan = useCallback(async (force: boolean): Promise<void> => {
@@ -1760,6 +1774,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     setCollapsedMatches(new Set());
     setReview(undefined);
     setItemStates(new Map());
+    setResults(undefined);
     if (sourcesRef.current.length > 0) void runScan(false);
     return () => {
       scanGeneration.current += 1;
@@ -1883,6 +1898,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const startImport = (batch: NativeImportBatch): void => {
     if (importing || scanning || batch.scan !== scan || batch.selection !== selected || !batch.isCurrentOwner()) return;
     const { controller: batchController, items: batchItems, isCurrentOwner: isCurrentBatchOwner } = batch;
+    const generation = ++batchGeneration.current;
+    setResults(undefined);
     const assertBatchOwner = (): void => {
       if (!isCurrentBatchOwner()) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
     };
@@ -1914,6 +1931,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         const failureMessages = new Map<string, string>();
         let importedCount = 0;
         let updatedCount = 0;
+        const completed = new Map<string, NativeImportReceipt>();
+        const existingSessions = new Map(snapshotRef.current.sessions.map((session) => [session.id, session] as const));
         const targetPromises = new Map<string, Promise<{ readonly targetId: string; readonly created: boolean }>>();
         const createdTargetIds = new Set<string>();
         const visibleProjectTargetIds = new Set<string>();
@@ -1958,6 +1977,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 throw new Error(tRef.current("settings.sessionImport.changed"));
               }
               if (candidate.existingSessionId !== undefined) {
+                const original = existingSessions.get(candidate.existingSessionId);
                 if (candidate.placement === "project") {
                   const projectDirectory = candidate.projectDirectory ?? candidate.workingDirectory;
                   const projectTarget = await resolveTarget(
@@ -1979,6 +1999,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 );
                 if (visibleProjectTargetId !== undefined) visibleProjectTargetIds.add(visibleProjectTargetId);
                 updatedCount += 1;
+                if (original?.backendId === item.backendId) completed.set(item.key, {
+                  id: original.id, backendId: item.backendId, targetId: original.targetId,
+                  projectId: visibleProjectTargetId, generation: original.generation
+                });
                 if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
                 continue;
               }
@@ -1996,7 +2020,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               const execution = resolveNewSessionExecutionOptions(backend, activeSnapshot.models, "");
               const desiredPermission = defaults?.permissionMode ?? activeSnapshot.settings.policy.defaultMode;
               assertBatchOwner();
-              const { sessionId } = await batchController.createSession({
+              const { sessionId, generation: runtimeGeneration } = await batchController.createSession({
                 targetId: runtimeTarget.targetId,
                 name: candidate.title?.trim() || candidate.id,
                 nativeStart: { kind: "attach", reference: candidate.reference },
@@ -2018,6 +2042,10 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               visibleProjectTargetId = projectTarget?.targetId;
               if (visibleProjectTargetId !== undefined) visibleProjectTargetIds.add(visibleProjectTargetId);
               importedCount += 1;
+              completed.set(item.key, {
+                id: sessionId, backendId: item.backendId, targetId: runtimeTarget.targetId,
+                projectId: visibleProjectTargetId, generation: runtimeGeneration
+              });
               if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
             } catch (error) {
               let message = nativeImportErrorMessage(error, tRef.current("error.unexpected"));
@@ -2063,6 +2091,13 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         ownerChanged ||= !isCurrentBatchOwner();
         if (isCurrentBatchOwner()) setSelected(failures);
         if (!ownerChanged && (importedCount > 0 || updatedCount > 0)) {
+          if (authenticatedConnectionKey(controllerRef.current.state) !== undefined) {
+            const receipts = batchItems.flatMap((item) => completed.get(item.key) ?? []);
+            setResults({
+              scope: scanCacheKey, receipts,
+              isCurrentOwner: () => batchGeneration.current === generation && isCurrentBatchOwner()
+            });
+          }
           onSuccess(tRef.current("settings.sessionImport.importComplete", { imported: importedCount, updated: updatedCount }));
         }
         const details = [...new Set(failureMessages.values())];
@@ -2082,6 +2117,23 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     });
   };
 
+  const ready = useMemo(() => {
+    if (!results || results.scope !== scanCacheKey || importing) return [];
+    const sessions = new Map(snapshot.sessions.map((session) => [session.id, session] as const));
+    const seen = new Set<string>();
+    return results.receipts.flatMap((receipt) => {
+      const session = sessions.get(receipt.id);
+      if (!session || seen.has(receipt.id) || !matchesNativeImportReceipt(receipt, session)) return [];
+      seen.add(receipt.id);
+      return [{ receipt, name: session.name }];
+    });
+  }, [importing, results, scanCacheKey, snapshot.sessions]);
+  const resultsExpanded = results?.expanded ?? (ready.length <= 8);
+  const openImportedTask = (receipt: NativeImportReceipt): void => {
+    const isCurrent = (): boolean => results?.isCurrentOwner() === true
+      && snapshotRef.current.sessions.some((session) => matchesNativeImportReceipt(receipt, session));
+    if (isCurrent()) controllerRef.current.navigate({ kind: "session", sessionId: receipt.id }, { isCurrent });
+  };
   const projectCount = currentItems.filter((item) => item.candidate.placement === "project").length;
   const dialogueCount = currentItems.length - projectCount;
   return <div className="task-import-workbench">
@@ -2146,7 +2198,16 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               </Button>}
             </div>}
             <div className="task-import-list">
-              {listEntries.length === 0 ? <div className="task-import-list__empty">{t("settings.sessionImport.noCandidates")}</div> : listEntries.map((entry) => {
+              {results && ready.length > 0 && <section className="task-import-results">
+                <button type="button" aria-expanded={resultsExpanded} onClick={() => setResults({ ...results, expanded: !resultsExpanded })}>
+                  <ChevronRight aria-hidden="true" />{t("settings.sessionImport.completedTasks", { count: ready.length })}
+                </button>
+                {resultsExpanded && ready.map(({ receipt, name }) => <button key={receipt.id} type="button"
+                  aria-label={t("settings.sessionImport.openResult", { name })} onClick={() => openImportedTask(receipt)}>
+                  <Check aria-hidden="true" /><span>{name}</span><ChevronRight aria-hidden="true" />
+                </button>)}
+              </section>}
+              {listEntries.length === 0 && ready.length === 0 ? <div className="task-import-list__empty">{t("settings.sessionImport.noCandidates")}</div> : listEntries.map((entry) => {
                 if (entry.kind === "dialogue") return <NativeImportRow key={entry.key} direct busy={importing} item={entry.item} checked={canSelect(entry.item) && selected.has(entry.item.key)} state={itemState(entry.item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([entry.item.key])} t={t} />;
                 const group = entry;
                 const open = keyword === "" ? expandedGroups.has(group.key) : !collapsedMatches.has(group.key);
