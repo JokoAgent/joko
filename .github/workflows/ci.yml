@@ -649,10 +649,10 @@ jobs:
           pnpm --filter @joko/remote-ssh exec vitest run src/ssh2-connector.test.ts -t 'performs a real private-key handshake|cancels a pending SSH process' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/ssh-command.log"
           pnpm --filter @joko/remote-ssh exec vitest run src/remote-git-checkout.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-checkout.log"
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/remote-host-registry.test.ts 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/remote-host-registry.log"
-      - name: Check the published Pi launcher, paired Skills, and creation retirement
+      - name: Check the published Pi launcher, paired Skills, live command evidence, and creation retirement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
-        run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home|retires the Pi process after creation rejects|removes Pi staging after prelaunch authority fails|keeps failed Pi startup fenced|retries a failed Pi startup attachment' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
+        run: pnpm --filter @joko/adapter-pi exec vitest run src/adapter.test.ts -t 'keeps the configured npm symlink for the local probe and stages its published bundle for SSH|stages only selected Skills and their assets for an explicit paired Partner Home|retires the Pi process after creation rejects|removes Pi staging after prelaunch authority fails|keeps failed Pi startup fenced|retries a failed Pi startup attachment|only with live Skill evidence' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/pi-launcher.log"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
