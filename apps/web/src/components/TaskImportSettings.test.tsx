@@ -103,6 +103,79 @@ describe("TaskImportSettings", () => {
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:2");
   });
 
+  it("filters by title and visible paths across inclusive rolling ranges without rescanning or losing group state", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const week = now - 7 * 86_400_000;
+    const month = now - 30 * 86_400_000;
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog([
+      entry({ id: "week", reference: "native://week", title: "Quartz draft", projectDirectory: "C:\\Orchard", workingDirectory: "C:\\worktrees\\Pear", modifiedAt: week }),
+      entry({ id: "earlier", reference: "native://earlier", title: "Earlier task", projectDirectory: "C:\\Orchard", modifiedAt: week - 1 }),
+      entry({ id: "month", reference: "native://month", title: "Quartz notes", placement: "dialogue", modifiedAt: month }),
+      entry({ id: "old", reference: "native://private-reference", title: "Quartz archive", placement: "dialogue", modifiedAt: month - 1 })
+    ]));
+    const container = await renderSettings(controller({ scanNativeSessionCatalog }), makeSnapshot([backend("rolling", true, "Rolling")]));
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    const titles = (): (string | null)[] => [...container.querySelectorAll(".task-import-row strong")].map((node) => node.textContent);
+    await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
+    await searchCatalog(container, "  QuARTz  ");
+    expect(titles()).toEqual(["Quartz draft", "Quartz notes", "Quartz archive"]);
+    await clickRadio(container, "settings.sessionImport.last30Days");
+    expect(titles()).toEqual(["Quartz draft", "Quartz notes"]);
+    await clickRadio(container, "settings.sessionImport.last7Days");
+    expect(titles()).toEqual(["Quartz draft"]);
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:3");
+    await act(async () => container.querySelector<HTMLButtonElement>(".task-import-group__identity")?.click());
+    expect(titles()).toEqual([]);
+    await searchCatalog(container, "ORCHARD");
+    expect(titles()).toEqual(["Quartz draft"]);
+    await clickRadio(container, "settings.sessionImport.anyTime");
+    expect(titles()).toEqual(["Quartz draft", "Earlier task"]);
+    await searchCatalog(container, "trees\\pear");
+    expect(titles()).toEqual(["Quartz draft"]);
+    await searchCatalog(container, "private-reference");
+    expect(container.querySelector(".task-import-list__empty")).not.toBeNull();
+    await searchCatalog(container, "  ");
+    expect(container.querySelector(".task-import-group__items")).toBeNull();
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:4");
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces hidden selections with only eligible recent matches and preflights just those tasks", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const week = now - 7 * 86_400_000;
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async (backendId) => catalog(backendId === "backend-recent" ? [
+      entry({ id: "recent", reference: "native://recent", title: "Review draft", modifiedAt: week }),
+      entry({ id: "older", reference: "native://older", title: "Review old", modifiedAt: week - 1 }),
+      entry({ id: "missing", reference: "native://missing", title: "Review unavailable", workingDirectory: undefined, modifiedAt: now }),
+      entry({ id: "other", reference: "native://other", title: "Other project", modifiedAt: now }),
+      entry({ id: "dialogue", reference: "native://dialogue", title: "Review dialogue", placement: "dialogue", modifiedAt: now })
+    ] : [entry({ id: "external", reference: "native://external", title: "Review elsewhere", modifiedAt: now })]));
+    const createSession = vi.fn<AppController["createSession"]>(async () => ({ sessionId: "session-recent", generation: 1n }));
+    let actionPromise: Promise<void> | undefined;
+    const container = await renderSettings(controller({ scanNativeSessionCatalog, createSession }), makeSnapshot([
+      backend("recent", true, "First source"), backend("external", true, "Other source")
+    ]), (_key, action) => { actionPromise = action(); });
+    await waitFor(() => container.querySelector(".task-import-group") !== null);
+    await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
+    await clickRadio(container, "First source");
+    await clickRadio(container, "settings.sessionImport.projects");
+    await searchCatalog(container, "review");
+    expect(container.querySelector(".task-import-select-all")?.textContent).toContain("settings.sessionImport.selectAll:2");
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selectedOutsideFilter:3");
+    await act(async () => buttonWithText(container, "settings.sessionImport.selectRecent:1").click());
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
+    expect(container.querySelector(".task-import-footer")?.textContent).not.toContain("settings.sessionImport.selectedOutsideFilter");
+    expect([...container.querySelectorAll(".task-import-row input:checked")].map((input) => input.closest("label")?.querySelector("strong")?.textContent))
+      .toEqual(["Review draft"]);
+    expect(scanNativeSessionCatalog).toHaveBeenCalledTimes(2);
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    await act(async () => { await actionPromise; });
+    expect(scanNativeSessionCatalog.mock.calls[2]).toEqual(["backend-recent", { force: true }]);
+    expect(createSession.mock.calls.map(([draft]) => draft.nativeStart)).toEqual([{ kind: "attach", reference: "native://recent" }]);
+  });
+
   it("keeps the first scan non-blocking, reuses cached results on remount, and forces manual refresh", async () => {
     const first = deferred<NativeSessionCatalogView>();
     const firstScan = vi.fn<AppController["scanNativeSessionCatalog"]>(() => first.promise);
@@ -313,11 +386,50 @@ describe("TaskImportSettings", () => {
     const rows = [...container.querySelectorAll<HTMLElement>(".task-import-row--direct")];
     expect(rows.find((row) => row.textContent?.includes("Ready task"))?.textContent).toContain("settings.sessionImport.item.success");
     expect(rows.find((row) => row.textContent?.includes("Broken task"))?.textContent).toContain("settings.sessionImport.item.error");
+    expect(container.querySelector(".task-import-select-all")?.textContent).toContain("settings.sessionImport.selectAll:1");
+    await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+    await act(async () => container.querySelector<HTMLInputElement>(".task-import-select-all input")?.click());
 
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     await act(async () => { await actionPromise; });
     expect(createSession.mock.calls.map(([draft]) => draft.name)).toEqual(["Ready task", "Broken task", "Broken task"]);
+    expect(container.querySelector<HTMLInputElement>(".task-import-select-all input")?.disabled).toBe(true);
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+  });
+
+  it("releases unsettled rows when the same catalog reconnects during preflight without resubmitting successes", async () => {
+    const data = catalog([
+      entry({ id: "committed", reference: "native://committed", title: "Complete", placement: "dialogue" }),
+      entry({ id: "pending", reference: "native://pending", title: "Pending", placement: "dialogue" })
+    ]);
+    const preflight = deferred<NativeSessionCatalogView>();
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => data);
+    const createSession = vi.fn<AppController["createSession"]>(async () => ({ sessionId: "session", generation: 1n }));
+    const currentController = controller({ scanNativeSessionCatalog, createSession });
+    let actionPromise: Promise<void> | undefined;
+    const container = await renderSettings(currentController, makeSnapshot([backend("reconnect", true, "Reconnect")]), (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    await waitFor(() => container.querySelectorAll(".task-import-row--direct").length === 2);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-row [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    await act(async () => { await actionPromise; });
+    expect(container.querySelector(".task-import-row.is-success")?.textContent).toContain("Complete");
+    scanNativeSessionCatalog.mockReturnValueOnce(preflight.promise);
+    await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    expect(container.querySelector(".task-import-row.is-importing")?.textContent).toContain("Pending");
+    (currentController.state as unknown as { connectionGeneration: number }).connectionGeneration = 2;
+    preflight.resolve(data);
+    await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.ownerChanged"); });
+    expect(container.querySelector(".task-import-row.is-importing")).toBeNull();
+    expect(container.querySelector(".task-import-row.is-success")?.textContent).toContain("Complete");
+    expect(container.querySelectorAll('.task-import-row [role="checkbox"]:enabled')).toHaveLength(1);
+    await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
+    await act(async () => { await actionPromise; });
+    expect(createSession.mock.calls.map(([draft]) => draft.name)).toEqual(["Complete", "Pending"]);
   });
 
   it("stops an in-flight import before another mutation after the profile changes", async () => {
@@ -465,6 +577,15 @@ function buttonWithText(container: ParentNode, text: string): HTMLButtonElement 
     .find((candidate) => candidate.textContent?.trim() === text);
   if (button === undefined) throw new Error(`Button not found: ${text}`);
   return button;
+}
+
+async function searchCatalog(container: ParentNode, value: string): Promise<void> {
+  const input = container.querySelector<HTMLInputElement>(".task-import-search");
+  if (input === null) throw new Error("Missing catalog search");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 async function clickRadio(container: ParentNode, text: string): Promise<void> {

@@ -1535,6 +1535,7 @@ const nativeImportScanCache = new Map<string, NativeImportScan>();
 const nativeImportScanFlights = new Map<string, NativeImportScanFlight>();
 const nativeImportScanVersions = new Map<string, number>();
 const MAXIMUM_NATIVE_IMPORT_SCAN_CACHE_ENTRIES = 16;
+const NATIVE_IMPORT_DAY_MS = 86_400_000;
 
 async function collectNativeImportScan(
   controller: AppController,
@@ -1673,11 +1674,14 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
   const [scanning, setScanning] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [placementFilter, setPlacementFilter] = useState<"all" | "project" | "dialogue">("all");
+  const [timeRange, setTimeRange] = useState<"all" | "7d" | "30d">("all");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsedMatches, setCollapsedMatches] = useState<ReadonlySet<string>>(() => new Set());
   const [importing, setImporting] = useState(false);
   const [adoptionRefresh, setAdoptionRefresh] = useState(0);
-  const [itemStates, setItemStates] = useState<ReadonlyMap<string, "importing" | "success" | "error">>(() => new Map());
+  const [itemStates, setItemStates] = useState<ReadonlyMap<string, "success" | "error">>(() => new Map());
   const scanGeneration = useRef(0);
 
   const runScan = useCallback(async (force: boolean): Promise<void> => {
@@ -1701,8 +1705,11 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     setScanning(false);
     setSourceFilter("all");
     setPlacementFilter("all");
+    setTimeRange("all");
+    setQuery("");
     setSelected(new Set());
     setExpandedGroups(new Set());
+    setCollapsedMatches(new Set());
     setItemStates(new Map());
     if (sourcesRef.current.length > 0) void runScan(false);
     return () => {
@@ -1722,10 +1729,22 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
       }];
     });
   }, [scan?.items, sources]);
-  const visibleItems = useMemo(() => currentItems.filter((item) => {
-    if (sourceFilter !== "all" && item.backendId !== sourceFilter) return false;
-    return placementFilter === "all" || item.candidate.placement === placementFilter;
-  }), [currentItems, placementFilter, sourceFilter]);
+  const keyword = query.trim().toLowerCase();
+  const { visibleItems, recentCutoff } = useMemo(() => {
+    const now = Date.now();
+    const recentCutoff = now - 7 * NATIVE_IMPORT_DAY_MS;
+    const cutoff = timeRange === "7d" ? recentCutoff : timeRange === "30d" ? now - 30 * NATIVE_IMPORT_DAY_MS : undefined;
+    const visibleItems = currentItems.filter(({ backendId, candidate }) => {
+      if (sourceFilter !== "all" && backendId !== sourceFilter) return false;
+      if (placementFilter !== "all" && candidate.placement !== placementFilter) return false;
+      if (cutoff !== undefined && candidate.modifiedAt < cutoff) return false;
+      if (keyword === "") return true;
+      return candidate.title?.toLowerCase().includes(keyword)
+        || candidate.workingDirectory?.toLowerCase().includes(keyword)
+        || (candidate.placement === "project" && candidate.projectDirectory?.toLowerCase().includes(keyword));
+    });
+    return { visibleItems, recentCutoff };
+  }, [currentItems, keyword, placementFilter, sourceFilter, timeRange]);
   const listEntries = useMemo<readonly NativeImportListEntry[]>(() => {
     const byProject = new Map<string, { readonly projectDirectory?: string; readonly items: NativeImportItem[] }>();
     const entries: NativeImportListEntry[] = [];
@@ -1753,8 +1772,12 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     }
     return entries.sort((left, right) => right.modifiedAt - left.modifiedAt);
   }, [visibleItems]);
-  const selectableVisibleItems = visibleItems.filter(nativeImportItemSelectable);
-  const selectedItems = currentItems.filter((item) => selected.has(item.key) && nativeImportItemSelectable(item));
+  const canSelect = (item: NativeImportItem): boolean => itemStates.get(item.key) !== "success" && nativeImportItemSelectable(item);
+  const itemState = (item: NativeImportItem): "importing" | "success" | "error" | undefined =>
+    itemStates.get(item.key) ?? (importing && selected.has(item.key) ? "importing" : undefined);
+  const selectableVisibleItems = visibleItems.filter(canSelect);
+  const recentVisibleItems = selectableVisibleItems.filter((item) => item.candidate.modifiedAt >= recentCutoff);
+  const selectedItems = currentItems.filter((item) => selected.has(item.key) && canSelect(item));
   const visibleKeys = new Set(visibleItems.map((item) => item.key));
   const hiddenSelectedCount = selectedItems.filter((item) => !visibleKeys.has(item.key)).length;
   const allVisibleSelected = selectableVisibleItems.length > 0 && selectableVisibleItems.every((item) => selected.has(item.key));
@@ -1796,7 +1819,11 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
       if (!isCurrentBatchOwner()) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
     };
     setImporting(true);
-    setItemStates(new Map(selectedItems.map((item) => [item.key, "importing"] as const)));
+    setItemStates((current) => {
+      const next = new Map(current);
+      for (const item of selectedItems) next.delete(item.key);
+      return next;
+    });
     runAction("import-native-sessions", async () => {
       try {
         assertBatchOwner();
@@ -1817,7 +1844,6 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
         }));
         const failures = new Set<string>();
         const failureMessages = new Map<string, string>();
-        const outcomes = new Map<string, "success" | "error">();
         let importedCount = 0;
         let updatedCount = 0;
         const targetPromises = new Map<string, Promise<{ readonly targetId: string; readonly created: boolean }>>();
@@ -1883,7 +1909,6 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
                 );
                 if (visibleProjectTargetId !== undefined) visibleProjectTargetIds.add(visibleProjectTargetId);
                 updatedCount += 1;
-                outcomes.set(item.key, "success");
                 if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
                 continue;
               }
@@ -1923,7 +1948,6 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
               visibleProjectTargetId = projectTarget?.targetId;
               if (visibleProjectTargetId !== undefined) visibleProjectTargetIds.add(visibleProjectTargetId);
               importedCount += 1;
-              outcomes.set(item.key, "success");
               if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
             } catch (error) {
               let message = nativeImportErrorMessage(error, tRef.current("error.unexpected"));
@@ -1936,7 +1960,6 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
               }
               failures.add(item.key);
               failureMessages.set(item.key, message);
-              outcomes.set(item.key, "error");
               if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "error"));
             }
           }
@@ -1968,10 +1991,7 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
           }
         }
         ownerChanged ||= !isCurrentBatchOwner();
-        if (isCurrentBatchOwner()) {
-          setSelected(failures);
-          setItemStates(outcomes);
-        }
+        if (isCurrentBatchOwner()) setSelected(failures);
         if (!ownerChanged && (importedCount > 0 || updatedCount > 0)) {
           onSuccess(tRef.current("settings.sessionImport.importComplete", { imported: importedCount, updated: updatedCount }));
         }
@@ -2020,26 +2040,57 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
               <div className="task-import-filters">
                 <div className="task-import-filter"><span>{t("settings.sessionImport.source")}</span><SegmentedControl label={t("settings.sessionImport.source")} value={sourceFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, ...sources.map(({ backend }) => ({ value: backend.id, label: backend.name }))]} onChange={setSourceFilter} /></div>
                 <div className="task-import-filter"><span>{t("settings.sessionImport.placement")}</span><SegmentedControl label={t("settings.sessionImport.placement")} value={placementFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, { value: "project", label: t("settings.sessionImport.projects") }, { value: "dialogue", label: t("settings.sessionImport.dialogues") }]} onChange={setPlacementFilter} /></div>
+                <div className="task-import-filter">
+                  <span>{t("settings.sessionImport.updated")}</span>
+                  <SegmentedControl label={t("settings.sessionImport.updated")} value={timeRange} options={[
+                    { value: "all", label: t("settings.sessionImport.anyTime") },
+                    { value: "7d", label: t("settings.sessionImport.last7Days") },
+                    { value: "30d", label: t("settings.sessionImport.last30Days") }
+                  ]} onChange={setTimeRange} />
+                </div>
+                <input type="search" className="task-import-search" aria-label={t("settings.sessionImport.search")}
+                  placeholder={t("settings.sessionImport.search")} value={query} onChange={(event) => {
+                    setQuery(event.target.value);
+                    setCollapsedMatches(new Set());
+                  }} />
               </div>
               {scan.errors.size > 0 && <div className="task-import-source-errors" role="status">{[...scan.errors].map(([backendId, message]) => <p key={backendId}>{sources.find(({ backend }) => backend.id === backendId)?.backend.name ?? backendId}: {message}</p>)}</div>}
             </div>
-            {listEntries.length > 0 && <label className="task-import-select-all"><CheckboxControl checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected} disabled={selectableVisibleItems.length === 0} onChange={() => toggleSelection(selectableVisibleItems.map((item) => item.key), !allVisibleSelected)} /><span>{t("settings.sessionImport.selectAll", { count: selectableVisibleItems.length })}</span></label>}
+            {listEntries.length > 0 && <div className="task-import-selection">
+              <label className="task-import-select-all">
+                <CheckboxControl checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected}
+                  disabled={importing || selectableVisibleItems.length === 0}
+                  onChange={() => toggleSelection(selectableVisibleItems.map((item) => item.key), !allVisibleSelected)} />
+                <span>{t("settings.sessionImport.selectAll", { count: selectableVisibleItems.length })}</span>
+              </label>
+              {recentVisibleItems.length > 0 && <Button disabled={importing} onClick={() => setSelected(new Set(recentVisibleItems.map((item) => item.key)))}>
+                {t("settings.sessionImport.selectRecent", { count: recentVisibleItems.length })}
+              </Button>}
+            </div>}
             <div className="task-import-list">
               {listEntries.length === 0 ? <div className="task-import-list__empty">{t("settings.sessionImport.noCandidates")}</div> : listEntries.map((entry) => {
-                if (entry.kind === "dialogue") return <NativeImportRow key={entry.key} direct item={entry.item} checked={selected.has(entry.item.key)} state={itemStates.get(entry.item.key)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([entry.item.key])} t={t} />;
+                if (entry.kind === "dialogue") return <NativeImportRow key={entry.key} direct busy={importing} item={entry.item} checked={canSelect(entry.item) && selected.has(entry.item.key)} state={itemState(entry.item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([entry.item.key])} t={t} />;
                 const group = entry;
-                const open = expandedGroups.has(group.key);
-                const selectable = group.items.filter(nativeImportItemSelectable);
+                const open = keyword === "" ? expandedGroups.has(group.key) : !collapsedMatches.has(group.key);
+                const toggleGroup = (): void => {
+                  const setGroups = keyword === "" ? setExpandedGroups : setCollapsedMatches;
+                  setGroups((current) => {
+                    const next = new Set(current);
+                    next.has(group.key) ? next.delete(group.key) : next.add(group.key);
+                    return next;
+                  });
+                };
+                const selectable = group.items.filter(canSelect);
                 const selectedCount = selectable.filter((item) => selected.has(item.key)).length;
                 return <section className="task-import-group" key={group.key}>
                   <div className="task-import-group__header">
-                    <CheckboxControl aria-label={t("settings.sessionImport.selectGroup")} checked={selectable.length > 0 && selectedCount === selectable.length} indeterminate={selectedCount > 0 && selectedCount < selectable.length} disabled={selectable.length === 0} onChange={() => toggleSelection(selectable.map((item) => item.key))} />
-                    <button type="button" aria-expanded={open} aria-label={open ? t("settings.sessionImport.collapse") : t("settings.sessionImport.expand")} onClick={() => setExpandedGroups((current) => { const next = new Set(current); open ? next.delete(group.key) : next.add(group.key); return next; })}><ChevronRight aria-hidden="true" /></button>
-                    <button type="button" className="task-import-group__identity" onClick={() => setExpandedGroups((current) => { const next = new Set(current); open ? next.delete(group.key) : next.add(group.key); return next; })}><strong>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : nativeImportWorkspaceName(group.projectDirectory)}</strong><span>{group.projectDirectory ?? t("settings.sessionImport.noWorkspace")} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span></button>
+                    <CheckboxControl aria-label={t("settings.sessionImport.selectGroup")} checked={selectable.length > 0 && selectedCount === selectable.length} indeterminate={selectedCount > 0 && selectedCount < selectable.length} disabled={importing || selectable.length === 0} onChange={() => toggleSelection(selectable.map((item) => item.key))} />
+                    <button type="button" aria-expanded={open} aria-label={open ? t("settings.sessionImport.collapse") : t("settings.sessionImport.expand")} onClick={toggleGroup}><ChevronRight aria-hidden="true" /></button>
+                    <button type="button" className="task-import-group__identity" onClick={toggleGroup}><strong>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : nativeImportWorkspaceName(group.projectDirectory)}</strong><span>{group.projectDirectory ?? t("settings.sessionImport.noWorkspace")} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span></button>
                     {selectedCount > 0 && <span className="task-import-group__selected">{selectedCount}/{group.items.length}</span>}
                     <time dateTime={new Date(group.modifiedAt).toISOString()} title={new Date(group.modifiedAt).toLocaleString(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en-US")}>{formatRelativeTime(group.modifiedAt, controller.state.effectiveLocale)}</time>
                   </div>
-                  {open && <div className="task-import-group__items">{group.items.map((item) => <NativeImportRow key={item.key} item={item} checked={selected.has(item.key)} state={itemStates.get(item.key)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([item.key])} t={t} />)}</div>}
+                  {open && <div className="task-import-group__items">{group.items.map((item) => <NativeImportRow key={item.key} busy={importing} item={item} checked={canSelect(item) && selected.has(item.key)} state={itemState(item)} locale={controller.state.effectiveLocale} onChange={() => toggleSelection([item.key])} t={t} />)}</div>}
                 </section>;
               })}
             </div>
@@ -2090,17 +2141,18 @@ function ImportSummaryCell({ label, hint, value }: { readonly label: string; rea
   return <div><strong>{value}</strong><span>{label}</span><small>{hint}</small></div>;
 }
 
-function NativeImportRow({ item, checked, direct = false, state, locale, onChange, t }: {
+function NativeImportRow({ item, checked, direct = false, busy, state, locale, onChange, t }: {
   readonly item: NativeImportItem;
   readonly checked: boolean;
   readonly direct?: boolean;
+  readonly busy: boolean;
   readonly state?: "importing" | "success" | "error";
   readonly locale: Locale;
   readonly onChange: () => void;
   readonly t: Translator;
 }): JSX.Element {
   const selectable = nativeImportItemSelectable(item);
-  const disabled = !selectable || state === "importing" || state === "success";
+  const disabled = busy || !selectable || state === "importing" || state === "success";
   const status = !item.importEnabled
     ? t("settings.sessionImport.importUnavailable")
     : !selectable

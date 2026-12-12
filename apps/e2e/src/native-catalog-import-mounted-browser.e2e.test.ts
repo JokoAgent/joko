@@ -1,0 +1,90 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { NativeSessionBinding, NativeSessionCatalogEntry, NativeSessionCatalogResult } from "@joko/core";
+import { CODEX_LIKE_PROFILE } from "@joko/testkit";
+import { chromium, type Browser } from "playwright-core";
+import { expect, it } from "vitest";
+import { InstrumentedFakeAdapter, OrchestratorE2eFixture, pairMountedNode } from "./fixture.js";
+
+const browserPath = process.env.JOKO_BROWSER_EXECUTABLE;
+const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
+const mountedIt = browserPath && webDirectory ? it : it.skip;
+
+mountedIt("imports only the recent filtered project task through the mounted Settings catalog", { timeout: 90_000 }, async () => {
+  const profile = {
+    ...CODEX_LIKE_PROFILE,
+    capabilities: [...CODEX_LIKE_PROFILE.capabilities, { key: "session.catalog", supported: true }]
+  };
+  const now = Date.now();
+  const day = 86_400_000;
+  const bound: string[] = [];
+  let directory = "";
+  class CatalogAdapter extends InstrumentedFakeAdapter {
+    async scanNativeSessionCatalog(): Promise<NativeSessionCatalogResult> {
+      const row = (id: string, title: string, age: number, placement: "project" | "dialogue"): NativeSessionCatalogEntry => ({
+        nativeReference: `fake://catalog/${id}`, nativeSessionId: id, title,
+        workingDirectory: directory, ...(placement === "project" ? { projectDirectory: directory } : {}),
+        createdAt: now - 60 * day, modifiedAt: now - age * day, archived: false, placement, existingMatch: "binding_and_placement"
+      });
+      return {
+        entries: [
+          row("recent", "Quartz draft", 2, "project"),
+          row("older", "Quartz notes", 12, "project"),
+          row("dialogue", "Unrelated dialogue", 1, "dialogue")
+        ].filter((entry) => !bound.includes(entry.nativeReference)),
+        rejectedCount: 0
+      };
+    }
+
+    async bindCatalogSession(
+      entry: NativeSessionCatalogEntry,
+      generation: number,
+      claimMaterialization: (claim: { readonly binding: NativeSessionBinding; readonly recoveryReference: string }) => Promise<void>
+    ): Promise<NativeSessionBinding> {
+      const binding = { opaqueRef: `fake://active/${entry.nativeSessionId}`, nativeSessionId: entry.nativeSessionId, generation };
+      await claimMaterialization({ binding, recoveryReference: JSON.stringify({ source: entry.nativeReference, active: binding.opaqueRef }) });
+      bound.push(entry.nativeReference);
+      return binding;
+    }
+  }
+
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profile], createAdapter: () => new CatalogAdapter(profile) });
+  let browser: Browser | undefined;
+  try {
+    directory = join(fixture.rootDirectory, "Orchard");
+    await mkdir(directory);
+    const targetId = "target-catalog-orchard";
+    await fixture.application.sessionHost.registerTarget({
+      id: targetId, backendId: profile.id, displayName: "Orchard", workspaceRoot: directory, managed: false, trusted: true
+    });
+    browser = await chromium.launch({ executablePath: browserPath, headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await page.goto(`${fixture.baseUrl}/#/settings/import`);
+    await pairMountedNode(page, fixture, "Catalog reviewer");
+    const catalog = page.locator("#settings-panel-import");
+    const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
+    const titles = catalog.locator(".task-import-row strong");
+    const footer = catalog.locator(".task-import-footer p");
+    await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
+    await expect.poll(() => footer.textContent()).toBe("3 selected");
+    await search.fill("  QuaRTz  ");
+    await catalog.getByRole("radio", { name: "Last 7 days", exact: true }).click();
+    await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft"]);
+    expect(await footer.textContent()).toContain("2 outside the current filters");
+    await catalog.getByRole("radio", { name: "Last 30 days", exact: true }).click();
+    await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft", "Quartz notes"]);
+    await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
+    await expect.poll(() => footer.textContent()).toBe("1 selected");
+    expect(bound).toEqual([]);
+
+    await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
+    await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
+    await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
+    expect(bound).toEqual(["fake://catalog/recent"]);
+    expect(fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor))
+      .toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
+  } finally {
+    await browser?.close();
+    await fixture.close();
+  }
+});
