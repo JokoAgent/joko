@@ -481,8 +481,9 @@ import {
 import type { MobileFileShare, MobileFileShareProgress } from "./mobile-file-share";
 import { removeMobileOwnerTask, type MobileOfflineCache, type MobileOfflineCacheSnapshot } from "./mobile-offline-cache";
 import { historyInvalidated, mobileEventWithoutCursorTicket, mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
-import { SnapshotInvalidationReason, SnapshotSchema } from "@joko/contracts";
-import { mobileProviderUsageIdentity, mobileProviderUsageSupported, type MobileProviderUsageTransport } from "./mobile-account-usage";
+import { SnapshotInvalidationReason, SnapshotSchema, type ProviderAccountUsageSnapshot } from "@joko/contracts";
+import { mobileComputerUsage } from "./mobile-computer-usage";
+import { mobileProviderUsageIdentity, mobileProviderUsageSupported, mobileUsageTimestamp, type MobileProviderUsageTransport } from "./mobile-account-usage";
 import {
   canRestartMobileAutomationRun,
   emptyMobileAutomationsState,
@@ -4152,6 +4153,104 @@ export class MobileClient {
     const current = this.mobilePushAuthority();
     if (!current || current.key !== authority.key) throw new Error("The mobile push owner changed.");
     return mobilePushRetirementRoute(this.#ready(), current.endpointPublicKey);
+  }
+
+  /** A foreground, single-computer read. Never switch profiles or route through a joined task. */
+  async readComputerUsage(profileId: string, signal: AbortSignal) {
+    const matches = this.#profiles.filter(item => item.profileId === profileId);
+    const profile = matches.length === 1 ? matches[0] : undefined;
+    if (!profile || !profileId) throw new CredentialIdentityError();
+    const network = this.ownerNetwork, epoch = this.#epoch, pairing = this.#connectionAttemptEpoch;
+    const route = (value: MobileConnectionProfile) => credentialMatchesProfile(value, profile) && value.entryId === profile.entryId;
+    let pinned = false, pin: string | undefined;
+    const isCurrent = () => {
+      const rows = this.#state.saved.filter(row => row.profileId === profileId);
+      // The endpoint registry selects a transport per origin and pin. Don't redirect the live connection.
+      const active = this.#credential;
+      if (active?.origin === profile.origin && (active.serverId !== profile.serverId || active.endpointPublicKey !== profile.endpointPublicKey
+        || active.entryId !== profile.entryId || (active.transportKind ?? "https") !== (profile.transportKind ?? "https"))) return false;
+      return !signal.aborted && !this.#disposed && this.#foreground && !this.#joinedTask
+        && this.#epoch === epoch && this.#connectionAttemptEpoch === pairing && this.#profiles.includes(profile)
+        && !(this.#activeProfileId === profileId && this.#state.status === "revoked")
+        && rows.length === 1 && route(rows[0]!) && !["missing", "unreadable", "identity-conflict"].includes(rows[0]!.credentialState)
+        && (!pinned || trustedEndpointPublicKey(profile.origin) === pin
+          && (!pin || trustedEndpointTransportKind(profile.origin, pin) === (profile.transportKind ?? "https")));
+    };
+    const stop = new AbortController();
+    const request = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(20_000)]);
+    const unsubscribe = this.subscribe(() => { if (!isCurrent()) stop.abort(); });
+    const check = () => { request.throwIfAborted(); if (!isCurrent()) throw new CredentialIdentityError(); };
+    const prove = async (original?: PairedCredential) => {
+      check();
+      const node = await network.inspect(profile.origin, request);
+      check();
+      if (node.serverId !== profile.serverId) throw new CredentialIdentityError();
+      const saved = await this.storage.loadCredential(profileId);
+      check();
+      const active = this.#credential;
+      if (!saved || !route(saved) || !saved.authKey || original && saved.authKey !== original.authKey
+        || active && active.profileId === profileId && (!route(active) || active.authKey !== saved.authKey)) {
+        throw new CredentialIdentityError();
+      }
+      const credential = Object.freeze({ ...saved });
+      // Passing a name source to GetSnapshot would update the registered device.
+      const owner = await network.readOwner(credential, undefined, request);
+      check(); this.#assertOwner(credential, owner, node);
+      const revision = owner.device.version?.revision?.value ?? 0n;
+      if (owner.snapshot.generation < 1n || revision < 1n || !owner.device.connectionIds.includes(profile.connectionId)
+        || owner.device.platform.trim().toLowerCase() !== this.platform) throw new CredentialIdentityError();
+      const providers = owner.snapshot.providers.filter(provider => mobileProviderUsageSupported(provider)
+        && (!provider.credentialExpiresAt || (mobileUsageTimestamp(provider.credentialExpiresAt) ?? 0) > this.now())
+        && owner.snapshot.providers.filter(item => item.backendId === provider.backendId && item.providerId === provider.providerId).length === 1
+        && !owner.snapshot.models.some(model => model.backendId === provider.backendId && model.key?.providerId === provider.providerId
+          && model.source && model.source.kind !== ModelSourceKind.LOCAL));
+      const key = JSON.stringify([profileId, profile.connectionId, profile.deviceId, profile.entryId, pin, pairing, epoch,
+        node.serverId, node.apiVersion, owner.snapshot.generation.toString(), revision.toString(),
+        owner.connection.version?.revision?.value.toString(), providers.map(mobileProviderUsageIdentity).sort()]);
+      return { credential, name: node.displayName, key, providers };
+    };
+    try {
+      check();
+      await this.storage.loadEndpointTransport?.(profile);
+      check(); pin = rememberEndpointTrust(profile); pinned = true;
+      const before = await prove();
+      const read = async <T>(effect: () => Promise<T> | undefined) => {
+        check();
+        try { return await effect(); }
+        catch (error) {
+          check();
+          if (isRevoked(error) || isEndpointTrustError(error) || error instanceof CredentialIdentityError
+            || (error as { code?: number })?.code === Code.PermissionDenied) throw error;
+          return undefined;
+        }
+      };
+      const history = await read(() => network.getHomeUsage?.(before.credential, request));
+      const providers: { backendId: string; providerId: string; usage: ProviderAccountUsageSnapshot }[] = [];
+      for (let offset = 0; offset < before.providers.length; offset += 4) {
+        const batch = await Promise.all(before.providers.slice(offset, offset + 4).map(async ({ backendId, providerId }) => {
+          const usage = await read(() => network.getProviderUsage?.(before.credential, backendId, providerId, request));
+          if (usage && usage.providerId !== providerId) throw new CredentialIdentityError();
+          return usage && { backendId, providerId, usage };
+        }));
+        for (const row of batch) if (row) providers.push(row);
+      }
+      const after = await prove(before.credential);
+      check();
+      if (before.key !== after.key) throw new CredentialIdentityError();
+      const receivedAt = this.now();
+      const { tokenCard, quotas } = mobileComputerUsage([{ profileId, source: { key: after.key, providers: after.providers } }],
+        new Map([[profileId, { sourceKey: before.key, receivedAt, history, providers }]]), receivedAt, profileId);
+      const fresh = quotas.filter(quota => !quota.stale && (quota.observedAt ?? 0) + 5 * 60_000 > receivedAt);
+      const expiresAt = Math.min(new Date(receivedAt).setUTCHours(24, 0, 0, 0), receivedAt + 5 * 60_000,
+        ...fresh.map(quota => (quota.observedAt ?? receivedAt) + 5 * 60_000),
+        ...after.providers.map(provider => mobileUsageTimestamp(provider.credentialExpiresAt) ?? Infinity));
+      return { profileId, name: after.name, receivedAt, expiresAt, tokenCard, isCurrent: () => isCurrent() && this.now() < expiresAt,
+        partial: fresh.length !== after.providers.length, quotas: fresh.map(quota => {
+          const provider = after.providers.find(item => item.backendId === quota.backendId && item.providerId === quota.providerId)!;
+          return { backendId: provider.backendId, providerId: provider.providerId, name: provider.displayName || provider.providerId,
+            usage: quota.accounts[0]!.usage };
+        }) };
+    } finally { unsubscribe(); stop.abort(); }
   }
 
   homeSurfaceUsage(): import("./mobile-home-surfaces").HomeSurfaceUsageSource | undefined {

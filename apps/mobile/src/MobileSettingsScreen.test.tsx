@@ -11,6 +11,7 @@ import {
   DeviceKind,
   DevicePresenceState,
   DeviceSchema,
+  ProviderAccountUsageSnapshotSchema,
   SnapshotSchema
 } from "@joko/contracts";
 import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '@joko/contracts';
@@ -674,6 +675,57 @@ describe("MobileSettingsScreen", () => {
     act(() => { expect(native.hardwareBack?.()).toBe(true); });
     expect(mounted.container.textContent).toContain("Refinement instructions");
     expect(mounted.onBack).not.toHaveBeenCalled();
+  });
+
+  it("only reads the tapped saved computer from Settings and clears its single-source tokens and quotas on replacement", async () => {
+    const remote = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example", displayName: "Office" };
+    const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
+    const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => ({
+      profileId, name: "Office node", receivedAt: now, expiresAt: now + 60_000, partial: false, isCurrent: () => !signal.aborted,
+      tokenCard: { profileId, totalTokens: 9_007_199_254_740_999n, day, generatedAt: now, receivedAt: now },
+      quotas: [{ backendId: "native", providerId: "account", name: "Plan", usage: create(ProviderAccountUsageSnapshotSchema, {
+        providerId: "account", observedAt: { seconds: BigInt(Math.floor(now / 1000)) }, primaryWindow: { usedPercent: 21 }
+      }) }]
+    }));
+    const mounted = mount({ state: mobileState({ saved: [profile, remote] }), client: mobileClient({ readComputerUsage: read }) });
+    act(() => button(mounted.container, "Usage and quotas").click());
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => button(mounted.container, "Office · https://office.example").click());
+    expect(read).toHaveBeenCalledExactlyOnceWith("office", expect.any(AbortSignal));
+    expect(mounted.container.textContent).toContain("Office node");
+    expect(mounted.container.textContent).toContain("9007199254740999 · " + day + " UTC");
+    expect(mounted.container.textContent).toContain("79% remaining");
+    mounted.rerender({ state: mobileState({ saved: [profile, { ...remote, entryId: "changed" }] }) });
+    expect(mounted.container.textContent).not.toContain("9007199254740999");
+    expect(mounted.container.textContent).not.toContain("79% remaining");
+    expect(read.mock.calls[0]![1].aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => { expect(native.hardwareBack?.()).toBe(true); });
+    expect(mounted.container.textContent).toContain("Connection settings");
+    expect(mounted.onBack).not.toHaveBeenCalled();
+  });
+
+  it("does not restore cancelled or revoked late usage after returning to the foreground", async () => {
+    const finish: (() => void)[] = [];
+    const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>((profileId) => new Promise(resolve => {
+      finish.push(() => resolve({ profileId, name: "Retired computer", receivedAt: Date.now(), expiresAt: Date.now() + 60_000, partial: false,
+        tokenCard: undefined, quotas: [], isCurrent: () => true }));
+    }));
+    const mounted = mount({ client: mobileClient({ readComputerUsage: read }), locale: { ...readyLocale, effectiveLocale: "zh-CN" } });
+    act(() => button(mounted.container, "用量与配额").click());
+    const select = () => act(() => button(mounted.container, "Field phone · " + profile.origin).click());
+    select();
+    act(() => button(mounted.container, "取消读取").click());
+    select();
+    mounted.rerender({ foreground: false });
+    mounted.rerender({ foreground: true });
+    select();
+    mounted.rerender({ state: mobileState({ saved: [{ ...profile, credentialState: "missing" }] }) });
+    expect(read.mock.calls.map(call => call[1].aborted)).toEqual([true, true, true]);
+    await act(async () => { for (const resolve of finish) resolve(); });
+    expect(mounted.container.textContent).not.toContain("Retired computer");
+    expect(mounted.container.textContent).toContain("没有可用的配对电脑。");
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it("renders exact node/device/about identity, changes theme, copies ID, and navigates", async () => {

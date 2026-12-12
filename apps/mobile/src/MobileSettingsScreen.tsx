@@ -32,6 +32,7 @@ import { MobileDeviceAuthorizationSettings } from './MobileDeviceAuthorizationSe
 import { MobileServerAccessSettings } from './MobileServerAccessSettings';
 import { MobileVoiceDictionaryScreen } from "./MobileVoiceDictionaryScreen";
 import { MobileVoiceDictionaryReadOnlyScreen } from "./MobileVoiceDictionaryReadOnlyScreen";
+import { MobileAccountUsageSummary } from "./MobileAccountUsageSummary";
 import { MobileHandheldSettingsSection } from "./MobileHandheldSettingsSection";
 import { MobileSpeakerFilterScreen } from "./MobileSpeakerFilterScreen";
 import { mobileSpeakerMessage } from "./speaker-filter/messages";
@@ -64,7 +65,7 @@ export interface MobileSettingsColors {
 }
 
 export type MobileSettingsClient = Pick<MobileClient,
-  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess'>>;
+  "renameCurrentDevice" | "resetCurrentDevice" | "reconcile" | "dismissUnconfirmed"> & Partial<Pick<MobileClient, "readComputerUsage" | "authorizeNewDevice" | "cancelDevicePairing" | 'deviceAuthorizationOwner' | 'serverAccess'>>;
 
 export interface MobileSettingsScreenProps {
   readonly wallpaper?: MobileWallpaperStore;
@@ -181,6 +182,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const [speakerOpen, setSpeakerOpen] = useState(false);
   const voiceServiceDraft = useRef<MobileVoiceServiceDraft | undefined>(undefined);
   const [readOnlyOpen, setReadOnlyOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const usageLabels = usageCopy(locale.effectiveLocale);
   const saveGeneration = useRef(0);
   const unknownReceiptSeen = useRef(false);
   const currentOwnerKey = current?.ownerKey;
@@ -348,6 +351,14 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     }
   };
 
+  if (usageOpen && client.readComputerUsage && state.taskSource?.kind !== "joined") {
+    const scope = JSON.stringify([foreground, state.status, state.activeProfileId, state.owner?.generation.toString(),
+      current?.device.version?.revision?.value.toString(), state.saved.map(row => [row.profileId, row.origin, row.serverId,
+        row.connectionId, row.deviceId, row.entryId, row.endpointPublicKey, row.transportKind, row.credentialState])]);
+    return <ComputerUsageSettings key={scope} client={client} state={state} foreground={foreground} colors={colors}
+      language={locale.effectiveLocale} onBack={() => setUsageOpen(false)} />;
+  }
+
   if (speakerOpen && current !== undefined) return <MobileSpeakerFilterScreen key={current.ownerKey} owner={current.profile.profileId}
     colors={colors} locale={locale.effectiveLocale} foreground={foreground} onBack={() => setSpeakerOpen(false)} />;
 
@@ -514,6 +525,8 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     </View>
     <NavigationRow label={t("settings.connectionSettings")} description={t("settings.connectionSettingsDescription")}
       colors={colors} onPress={onConnections} />
+    {client.readComputerUsage && state.taskSource?.kind !== "joined" && <NavigationRow label={usageLabels.title}
+      description={usageLabels.choose} colors={colors} onPress={() => setUsageOpen(true)} />}
 
     <Text style={[styles.section, readingLabelStyle, { color: colors.muted }]}>{t("settings.thisPhone")}</Text>
     {current ? <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
@@ -756,6 +769,87 @@ function LanguageChoice({ preference, selected, effective, disabled, colors, lan
 
 function mobileLocaleLabel(language: MobileSupportedLocale, locale: MobileLocalePreference): string {
   return mobileMessage(language, `settings.language.${locale}`);
+}
+
+function usageCopy(locale: MobileSupportedLocale) {
+  return locale === "zh-CN" ? {
+    title: "用量与配额", choose: "选择一台已配对的电脑查看今日用量，不会切换当前连接。",
+    empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
+    source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
+    cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
+  } : {
+    title: "Usage and quotas", choose: "Choose a paired computer to see today’s usage without switching your connection.",
+    empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
+    source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
+    cancel: "Cancel read", refresh: "Snapshot expired. Choose the computer again."
+  };
+}
+
+function ComputerUsageSettings({ client, state, foreground, colors, language, onBack }: {
+  readonly client: MobileSettingsClient; readonly state: MobileState; readonly foreground: boolean;
+  readonly colors: MobileSettingsColors; readonly language: MobileSupportedLocale; readonly onBack: () => void;
+}) {
+  type Result = Awaited<ReturnType<MobileClient["readComputerUsage"]>>;
+  const copy = usageCopy(language);
+  const request = useRef<AbortController | undefined>(undefined);
+  const [read, setRead] = useState<{ client: MobileSettingsClient; profileId: string; result?: Result; error?: "failed" | "refresh" }>();
+  const profiles = state.saved.filter(row => !["missing", "unreadable", "identity-conflict"].includes(row.credentialState)
+    && state.saved.filter(candidate => candidate.profileId === row.profileId).length === 1);
+  const selected = foreground && read && read.client === client ? profiles.find(row => row.profileId === read.profileId) : undefined;
+  const visible = selected ? read : undefined;
+  const result = visible?.result?.isCurrent() && !request.current?.signal.aborted ? visible.result : undefined;
+  useEffect(() => () => request.current?.abort(), [client]);
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => { onBack(); return true; });
+    return () => subscription.remove();
+  }, [onBack]);
+  useEffect(() => {
+    if (!result) return;
+    const timeout = setTimeout(() => setRead(previous => previous?.result === result
+      ? { client, profileId: result.profileId, error: "refresh" } : previous), Math.max(0, result.expiresAt - Date.now()));
+    return () => clearTimeout(timeout);
+  }, [client, result]);
+
+  const cancel = () => { request.current?.abort(); setRead(undefined); };
+  const load = async (profileId: string) => {
+    if (!foreground || !client.readComputerUsage) return;
+    request.current?.abort();
+    const next = new AbortController();
+    request.current = next;
+    setRead({ client, profileId });
+    try {
+      const value = await client.readComputerUsage(profileId, next.signal);
+      if (next.signal.aborted) return;
+      if (value.profileId !== profileId || !value.isCurrent()) throw new Error("Usage source changed.");
+      setRead({ client, profileId, result: value });
+    } catch { if (!next.signal.aborted) setRead({ client, profileId, error: "failed" }); }
+  };
+
+  return <ScrollView contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
+    <BackButton label={mobileMessage(language, "settings.title")} language={language} onPress={onBack} colors={colors} />
+    <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{copy.title}</Text>
+      <Text style={[styles.description, { color: colors.muted }]}>{profiles.length ? copy.choose : copy.empty}</Text>
+    </View>
+    {foreground && profiles.map(profile => <NavigationRow key={profile.profileId} colors={colors}
+      label={profile.displayName + " · " + profile.origin} description={profile.serverId}
+      onPress={() => void load(profile.profileId)} />)}
+    {visible && !visible.result && !visible.error && <>
+      <Notice text={copy.loading} colors={colors} />
+      <Button label={copy.cancel} onPress={cancel} colors={colors} />
+    </>}
+    {visible?.error && <ErrorNotice text={copy[visible.error]} colors={colors} />}
+    {visible?.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
+    {result && selected && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+      <InformationRow label={copy.source} value={result.name + " · " + selected.origin + " · " + new Date(result.receivedAt).toLocaleString(language)} colors={colors} />
+      <InformationRow label={copy.tokens} value={result.tokenCard
+        ? result.tokenCard.totalTokens.toString() + " · " + result.tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
+      {!result.quotas.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
+      {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([row.backendId, row.providerId])}
+        snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={result.receivedAt} colors={colors} locale={language} />)}
+      {result.partial && <Text style={{ color: colors.muted }}>{copy.partial}</Text>}
+    </View>}
+  </ScrollView>;
 }
 
 function NavigationRow({ label, description, colors, onPress }: {

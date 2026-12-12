@@ -46,7 +46,7 @@ import {
   ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
   OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
   ProviderDescriptorSchema, ProviderKind, RevisionSchema, SessionMessageSearchMatchSchema, SessionSnapshotScopeSchema,
-  SettingsSnapshotSchema, SnapshotScopeSchema, UsageSchema, ManagedResourceSchema,
+  SettingsSnapshotSchema, SnapshotScopeSchema, UsageSchema, UsageHistorySchema, ManagedResourceSchema,
   VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
   VoiceInputSaucSettingsSchema, VoiceInputSaucMode, VoiceInputSaucAuthentication,
   QueueControlSchema, QueueDeliveryMode, QueueDispatchState, QueueItemSchema, QueueItemState, QueueSourceKind, ResourceKind, ResourceState,
@@ -5433,6 +5433,98 @@ function mobileExtensionOwnerSnapshot(): Snapshot {
     })]
   });
 }
+
+describe("explicit saved-computer usage reads", () => {
+  async function fixture() {
+    const now = Date.parse("2026-03-16T13:00:00Z");
+    const remote = { ...otherCredential, origin: "http://192.168.1.72:4318", serverId: "usage-node", entryId: "usage-entry",
+      endpointPublicKey: "ed25519:" + "c".repeat(64) };
+    const saved = memoryStorage([credential, remote]), network = fakeNetwork();
+    const remoteNode = { ...node, serverId: remote.serverId, displayName: "Office" };
+    const phone = create(DeviceSchema, { ...otherDevice, platform: "android" });
+    const provider = create(ProviderDescriptorSchema, { backendId: "native", providerId: "account", displayName: "Plan",
+      authenticationState: AuthenticationState.AUTHENTICATED, version: { generation: 1n, revision: { value: 3n } },
+      capabilities: { schemaVersion: "joko.provider.v1", capabilities: [{ name: capabilityNames.providerAccountUsage, support: CapabilitySupport.SUPPORTED }] } });
+    const owner = { connection: otherConnection, device: phone, snapshot: create(SnapshotSchema, { ...snapshot,
+      server: { ...snapshot.server!, serverId: remote.serverId }, connections: [otherConnection], devices: [phone],
+      providers: [provider, { ...provider, backendId: "shared" }],
+      models: [{ backendId: "shared", key: { providerId: "account", modelId: "model" }, source: { kind: ModelSourceKind.SHARE } }] }) };
+    const history = create(UsageHistorySchema, { generatedAt: { seconds: BigInt(now / 1000) },
+      days: [{ day: "2026-03-16", usage: { totalTokens: 9_007_199_254_740_999n } }] });
+    vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? remoteNode : node);
+    vi.mocked(network.readOwner).mockImplementation(async value => value.profileId === remote.profileId ? owner : { connection, device, snapshot });
+    network.getHomeUsage = vi.fn(async () => history);
+    network.getProviderUsage = vi.fn(async () => create(ProviderAccountUsageSnapshotSchema, {
+      providerId: "account", observedAt: history.generatedAt, primaryWindow: { usedPercent: 21 }
+    }));
+    const app = client(network, saved.storage, undefined, () => now);
+    await app.start();
+    vi.mocked(network.inspect).mockClear(); vi.mocked(saved.storage.loadCredential).mockClear(); vi.mocked(network.readOwner).mockClear();
+    vi.mocked(saved.storage.saveConnection).mockClear();
+    return { app, saved, network, remote, owner, history };
+  }
+
+  it("only inspects the chosen profile, checks it twice and leaves the active task and automatic pairing alone", async () => {
+    const { app, network, saved, remote } = await fixture();
+    const active = app.state.owner, selected = app.state.selectedId;
+    expect(network.getHomeUsage).not.toHaveBeenCalled();
+    const result = await app.readComputerUsage(remote.profileId, new AbortController().signal);
+    expect(vi.mocked(network.inspect).mock.calls.map(call => call[0])).toEqual([remote.origin, remote.origin]);
+    expect(vi.mocked(network.inspect).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(saved.storage.loadCredential).mock.invocationCallOrder[0]!);
+    expect(network.readOwner).toHaveBeenCalledTimes(2);
+    expect(network.readOwner).toHaveBeenCalledWith(remote, undefined, expect.any(AbortSignal));
+    expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal));
+    expect(network.getProviderUsage).toHaveBeenCalledExactlyOnceWith(remote, "native", "account", expect.any(AbortSignal));
+    expect(result.tokenCard).toMatchObject({ profileId: remote.profileId, day: "2026-03-16", totalTokens: 9_007_199_254_740_999n });
+    expect(result.quotas).toMatchObject([{ name: "Plan", usage: { primaryWindow: { usedPercent: 21 } } }]);
+    expect(app.state.owner).toBe(active); expect(app.state.selectedId).toBe(selected);
+    expect(app.state.activeProfileId).toBe(credential.profileId); expect(saved.automaticProfile()).toBe(credential.profileId);
+    expect(saved.storage.saveConnection).not.toHaveBeenCalled();
+    app.setForeground(false); expect(result.isCurrent()).toBe(false);
+  });
+
+  it.each(["server", "pin", "entry", "credential", "generation", "device", "revoked", "catalog", "denied"] as const)(
+    "discards the entire read on %s drift or denial", async mismatch => {
+      const { app, network, saved, remote, owner } = await fixture();
+      if (mismatch === "server") vi.mocked(network.inspect).mockResolvedValueOnce(node);
+      if (mismatch === "pin") vi.mocked(saved.storage.loadCredential).mockResolvedValueOnce({ ...remote, endpointPublicKey: "ed25519:" + "d".repeat(64) });
+      if (mismatch === "entry") vi.mocked(saved.storage.loadCredential).mockResolvedValueOnce({ ...remote, entryId: "other-entry" });
+      if (mismatch === "credential") vi.mocked(saved.storage.loadCredential).mockResolvedValueOnce(remote).mockResolvedValueOnce({ ...remote, authKey: "rotated" });
+      if (mismatch === "denied") vi.mocked(network.getProviderUsage!).mockRejectedValueOnce(new ConnectError("Denied", Code.PermissionDenied));
+      if (["generation", "device", "revoked", "catalog"].includes(mismatch)) {
+        const revised = create(DeviceSchema, { ...owner.device, revoked: mismatch === "revoked",
+          version: mismatch === "device" ? { revision: { value: 12n } } : owner.device.version });
+        vi.mocked(network.readOwner).mockResolvedValueOnce(owner).mockResolvedValueOnce({ ...owner, device: revised,
+          snapshot: create(SnapshotSchema, { ...owner.snapshot, devices: [revised], generation: mismatch === "generation" ? 9n : 1n,
+            providers: mismatch === "catalog" ? [] : owner.snapshot.providers }) });
+      }
+      await expect(app.readComputerUsage(remote.profileId, new AbortController().signal)).rejects.toThrow();
+      if (mismatch === "server") expect(saved.storage.loadCredential).not.toHaveBeenCalled();
+      if (["server", "pin", "entry"].includes(mismatch)) expect(network.getHomeUsage).not.toHaveBeenCalled();
+      expect(saved.key(remote.profileId)).toEqual(remote); expect(app.state.activeProfileId).toBe(credential.profileId);
+    });
+
+  it("keeps the original day's tokens but never presents stale account limits as current", async () => {
+    const { app, network, remote } = await fixture();
+    vi.mocked(network.getProviderUsage!).mockResolvedValueOnce(create(ProviderAccountUsageSnapshotSchema, {
+      providerId: "account", observedAt: { seconds: 1n }, primaryWindow: { usedPercent: 21 }
+    }));
+    const result = await app.readComputerUsage(remote.profileId, new AbortController().signal);
+    expect(result.tokenCard?.totalTokens).toBe(9_007_199_254_740_999n);
+    expect(result.quotas).toEqual([]); expect(result.partial).toBe(true);
+  });
+
+  it("drops a late ledger after backgrounding without starting a quota read", async () => {
+    const { app, network, remote, history } = await fixture();
+    let finish!: () => void;
+    vi.mocked(network.getHomeUsage!).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(history); }));
+    const reading = app.readComputerUsage(remote.profileId, new AbortController().signal);
+    await vi.waitFor(() => expect(network.getHomeUsage).toHaveBeenCalledOnce());
+    app.setForeground(false); finish();
+    await expect(reading).rejects.toThrow();
+    expect(network.getProviderUsage).not.toHaveBeenCalled();
+  });
+});
 
 it("reads a cold iOS widget refresh through the opted-in saved owner and fences a revoked response", async () => {
   let currentDevice = create(DeviceSchema, { ...device, platform: "ios" });
