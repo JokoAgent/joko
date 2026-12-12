@@ -193,6 +193,87 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     } finally { editor.gateway.disconnect(); }
   });
 
+  it.each([
+    ["interval", "JOKO", 600_123],
+    ["cron", "CINDY", 30_123]
+  ] as const)("keeps a %s next-check hint across restart but not from Run Now", { timeout: 20_000 }, async (kind, prefix, delay) => {
+    let clock = Date.now();
+    const scheduler = { now: () => clock, heartbeatLeaseMs: 20 * 60_000 };
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler });
+    const { clients, connectionId } = await host.pair("Adaptive timer");
+    const command = `joko-node -e "const t=JSON.parse(require('node:fs').readFileSync(0,'utf8')).firedAt;console.log('${prefix}_NEXT_CHECK_AT='+(t+${delay}));process.exitCode=2"`;
+    const request = createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(),
+      text: "Check for updates.", execution: { preRunHook: { command } } });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: kind === "cron"
+      ? { case: "cron", value: { expression: "*/5 * * * *" } }
+      : { case: "interval", value: { interval: { seconds: 300n }, anchorAt: { seconds: BigInt(Math.ceil(clock / 1_000) + 60) } } }
+    });
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, request));
+    const { store } = host.application;
+    const due = store.getSchedule(scheduleId).nextRunAt!;
+    await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId));
+    expect(store.getSchedule(scheduleId).nextRunAt).toBe(due);
+    expect(store.listScheduleRuns(scheduleId).map(run => run.status)).toEqual(["skipped"]);
+
+    clock = due;
+    await host.application.scheduler.tick();
+    const hinted = due + delay;
+    expect(store.getSchedule(scheduleId)).toMatchObject({ nextRunAt: hinted, lastRunAt: due });
+    const { history } = await clients.scheduler.listScheduleRunHistory({ scheduleId });
+    expect(history).toHaveLength(2);
+    expect(history[0]).toMatchObject({ outcome: ScheduleRunOutcome.SKIPPED, zeroCost: true, sessionId: "",
+      preRun: { decision: "skip", exitCode: 2 } });
+    expect(host.adapter().sendCalls).toHaveLength(0);
+
+    const rootDirectory = host.rootDirectory;
+    await host.close({ removeRoot: false });
+    clock = hinted - 1;
+    const restored = fixture = await OrchestratorE2eFixture.start({ rootDirectory, scheduler });
+    const owner = await restored.pair("Restored adaptive timer");
+    const saved = (await owner.clients.scheduler.getSchedule({ scheduleId })).schedule;
+    expect(saved?.nextTriggerAt).toMatchObject({ seconds: BigInt(Math.floor(hinted / 1_000)), nanos: (hinted % 1_000) * 1_000_000 });
+    await restored.application.scheduler.tick();
+    expect(restored.application.store.listScheduleRuns(scheduleId)).toHaveLength(2);
+    clock = hinted;
+    await restored.application.scheduler.tick();
+    const runs = restored.application.store.listScheduleRuns(scheduleId);
+    expect(runs).toHaveLength(3);
+    expect(runs[0]).toMatchObject({ status: "skipped", firedAt: hinted });
+    expect(restored.adapter().sendCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ["at the deadline", 600_000, 600_000, 2, 300_000],
+    ["past the deadline", 600_000, 900_000, 2, 300_000],
+    ["without a remaining slot", 300_000, 900_000, 2, undefined],
+    ["from a failed check", 900_000, 600_000, 1, 300_000],
+    ["on a one-shot", 900_000, 600_000, 2, undefined]
+  ] as const)("rejects a next-check hint %s", async (scenario, lifetime, delay, exitCode, fallback) => {
+    let clock = Date.now();
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000 } });
+    const { clients, connectionId } = await host.pair("Timer deadline");
+    const due = (Math.ceil(clock / 1_000) + 60) * 1_000;
+    const command = `joko-node -e "console.log('JOKO_NEXT_CHECK_AT=${due + delay}');process.exitCode=${exitCode}"`;
+    const request = createManualScheduleMutation({ backendId: host.adapter().id, targetId: host.targetId(),
+      text: "Check for updates.", execution: { preRunHook: { command }, expireAt: { seconds: BigInt((due + lifetime) / 1_000) } } });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    const triggerAt = { seconds: BigInt(due / 1_000) };
+    request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: scenario === "on a one-shot"
+      ? { case: "oneShot", value: { triggerAt } }
+      : { case: "interval", value: { interval: { seconds: 300n }, anchorAt: triggerAt } }
+    });
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, request));
+    clock = due;
+    await host.application.scheduler.tick();
+    expect(host.application.store.getSchedule(scheduleId).nextRunAt).toBe(fallback === undefined ? undefined : due + fallback);
+    const { history } = await clients.scheduler.listScheduleRunHistory({ scheduleId });
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ outcome: exitCode === 2 ? ScheduleRunOutcome.SKIPPED : ScheduleRunOutcome.FAILED,
+      sessionId: "", preRun: { exitCode } });
+    expect(host.adapter().sendCalls).toHaveLength(0);
+  });
+
   it("publishes only the fixed PR check hint for a blocked schedule without admitting a task", async () => {
     const host = fixture = await OrchestratorE2eFixture.start();
     const { clients, connectionId } = await host.pair("Schedule diagnostics");

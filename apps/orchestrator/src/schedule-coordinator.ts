@@ -1060,17 +1060,29 @@ export class ScheduleCoordinator {
         const status = preRun.result.aborted || signal.aborted
           ? "aborted"
           : preRun.result.decision === "skip" ? "skipped" : "failed";
+        const finishedAt = Math.max(scheduledAt, this.#now());
+        let nextAfterGate = nextRunAt;
+        // Only the ordinary timer owns this cadence. A PR watcher or plugin
+        // may also have an independent event to deliver.
+        if (status === "skipped" && options.source === "automatic" && !options.preserveNextRun
+          && (current.kind === "interval" || current.kind === "cron")
+          && extension.followPullRequest === undefined && extension.pluginEvents === undefined) {
+          const hint = preRun.result.nextCheckAt;
+          const { expireAt } = extension;
+          if (hint !== undefined && hint > finishedAt && (expireAt === undefined || hint < expireAt)) nextAfterGate = hint;
+          if (expireAt !== undefined && nextAfterGate !== undefined && nextAfterGate >= expireAt) nextAfterGate = undefined;
+        }
         this.recordPreSessionOutcome({
           schedule: current,
           operationId,
           runId,
           scheduledAt,
-          ...(nextRunAt === undefined ? {} : { nextRunAt }),
+          ...(nextAfterGate === undefined ? {} : { nextRunAt: nextAfterGate }),
           status,
           ...(status === "skipped" && restoredArchivedTarget && current.sessionId !== undefined
             ? { quietArchive: { sessionId: current.sessionId, since: quietArchiveSince } } : {}),
           detail: preRun.detail
-        });
+        }, finishedAt);
         return { runId, status };
       }
     }
@@ -1285,6 +1297,7 @@ export class ScheduleCoordinator {
       const previous = findLatestFinishedScheduleRun(this.#store, schedule.id);
       result = await this.#executePreRunHook({
         command: hook.command,
+        now: this.#now,
         ...(hook.timeoutMs === undefined ? {} : { timeoutMs: hook.timeoutMs }),
         cwd: target.workspaceRoot,
         signal,
@@ -1330,8 +1343,7 @@ export class ScheduleCoordinator {
     readonly quietArchive?: { readonly sessionId: string; readonly since: bigint };
     readonly status: "skipped" | "failed" | "aborted" | "interrupted";
     readonly detail: unknown;
-  }): void {
-    const finishedAt = Math.max(input.scheduledAt, this.#now());
+  }, finishedAt = Math.max(input.scheduledAt, this.#now())): void {
     const pullRequestUrl = input.operationId.startsWith("pull-request-schedule-")
       ? scheduleExtensionSnapshot(input.schedule.executionSnapshot).followPullRequest?.url : undefined;
     this.#store.runOperation(

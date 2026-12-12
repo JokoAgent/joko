@@ -5,6 +5,7 @@ import { redactSecrets } from "@joko/core";
 import { safeComputerEnvironment } from "@joko/tool-computer";
 
 const OUTPUT_CAP_BYTES = 8 * 1024;
+const MAX_NEXT_CHECK_DELAY_MS = 24 * 60 * 60_000;
 const FORCE_SETTLE_MS = 1_000;
 const KILLER_TIMEOUT_MS = 500;
 const MAX_TIMEOUT_MS = 2_147_483_647;
@@ -48,6 +49,8 @@ export interface SchedulePreRunHookResult {
   readonly stderrTruncated: boolean;
   readonly timedOut: boolean;
   readonly aborted: boolean;
+  /** Transient gate hint. Only the scheduler can change a due time. */
+  readonly nextCheckAt?: number;
   readonly spawnError?: string;
   readonly error?: string;
 }
@@ -119,6 +122,8 @@ export async function executeSchedulePreRunHook(
         ? undefined
         : redactSecrets(spawnError).slice(0, 2_048);
       const output = hookOutput(stdout.text());
+      const finishedAt = now();
+      const nextCheckAt = status === "skipped" && !stdout.truncated ? parseNextCheckAt(output.text, finishedAt) : undefined;
       const hint = status === "failed" && exitCode !== null && !stdout.truncated && output.diagnosis !== undefined
         ? prCheckFailureHint(output.diagnosis) : undefined;
       const error = normalizedSpawnError ?? syntaxError ?? (
@@ -132,13 +137,14 @@ export async function executeSchedulePreRunHook(
         status,
         decision: status === "passed" ? "run" : status === "skipped" ? "skip" : "block",
         exitCode,
-        durationMs: Math.max(0, now() - startedAt),
+        durationMs: Math.max(0, finishedAt - startedAt),
         stdout: output.text,
         stderr: hookOutput(stderr.text()).text,
         stdoutTruncated: stdout.truncated,
         stderrTruncated: stderr.truncated,
         timedOut,
         aborted,
+        ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
         ...(normalizedSpawnError === undefined ? {} : { spawnError: normalizedSpawnError }),
         ...(error === undefined ? {} : { error })
       });
@@ -243,6 +249,17 @@ function hookOutput(raw: string): { text: string; diagnosis: string | undefined 
   return { text, diagnosis: markers.length === 1 ? markers[0] : undefined };
 }
 
+function parseNextCheckAt(stdout: string, finishedAt: number): number | undefined {
+  for (const line of stdout.split(/\r?\n/u)) {
+    const match = /^(?:JOKO|CINDY)_NEXT_CHECK_AT=(\d+)$/u.exec(line.trim());
+    if (!match) continue;
+    const at = Number(match[1]);
+    if (!Number.isSafeInteger(at) || at <= finishedAt) continue;
+    return Math.min(at, finishedAt + MAX_NEXT_CHECK_DELAY_MS);
+  }
+  return undefined;
+}
+
 function prCheckFailureHint(payload: string): string | undefined {
   let value: unknown;
   try { value = JSON.parse(payload); } catch { return undefined; }
@@ -278,7 +295,7 @@ export function schedulePreRunFailureSummary(result: SchedulePreRunHookResult): 
 /** Strip command output before the result crosses a durable persistence boundary. */
 export function durableSchedulePreRunHookResult(
   result: SchedulePreRunHookResult
-): Omit<SchedulePreRunHookResult, "stdout" | "stderr" | "spawnError"> & {
+): Omit<SchedulePreRunHookResult, "stdout" | "stderr" | "spawnError" | "nextCheckAt"> & {
   readonly stdoutSummary?: string;
   readonly stderrSummary?: string;
 } {

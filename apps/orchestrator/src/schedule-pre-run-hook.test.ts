@@ -92,6 +92,37 @@ describe("executeSchedulePreRunHook", () => {
     expect(result.stdout + result.stderr).not.toContain("private.example");
   });
 
+  it.each([
+    ["JOKO", 30_123, 30_123],
+    ["CINDY", 60_000, 60_000],
+    ["JOKO", 96 * 3_600_000, 24 * 3_600_000]
+  ] as const)("reads the first valid %s next-check hint on a complete skip (+%i ms)", async (prefix, offset, expected) => {
+    const now = payload.firedAt;
+    const source = `console.log('JOKO_NEXT_CHECK_AT=bad');console.log('JOKO_NEXT_CHECK_AT=${now}');`
+      + `console.log('  ${prefix}_NEXT_CHECK_AT=${now + offset}  ');console.log('JOKO_NEXT_CHECK_AT=${now + 5}');process.exitCode=2`;
+    const result = await executeSchedulePreRunHook({ command: nodeEval(source), stdinPayload: payload, now: () => now });
+    expect(result).toMatchObject({ status: "skipped", decision: "skip", nextCheckAt: now + expected });
+    expect(durableSchedulePreRunHookResult(result)).not.toHaveProperty("nextCheckAt");
+  });
+
+  it.each([
+    ["passing", 0, "console.log(line)"],
+    ["blocked", 1, "console.log(line)"],
+    ["truncated", 2, "console.log(line);console.log('x'.repeat(9000))"],
+    ["stderr-only", 2, "console.error(line)"],
+    ["embedded", 2, "console.log('later: '+line)"],
+    ["fractional", 2, "console.log(line+'.5')"],
+    ["unsafe", 2, "console.log(line+'000000')"],
+    ["expired before exit", 2, `console.log('JOKO_NEXT_CHECK_AT=${payload.firedAt + 1}')`]
+  ] as const)("ignores a %s next-check hint", async (scenario, exitCode, output) => {
+    let clock = payload.firedAt;
+    const source = `const line='JOKO_NEXT_CHECK_AT=${clock + 60_000}';${output};process.exitCode=${exitCode}`;
+    const result = await executeSchedulePreRunHook({ command: nodeEval(source), stdinPayload: payload, now: () => clock++ });
+    expect(result.exitCode).toBe(exitCode);
+    expect(result.stdoutTruncated).toBe(scenario === "truncated");
+    expect(result.nextCheckAt).toBeUndefined();
+  });
+
   it("passes the structured schedule context on stdin", async () => {
     const source = "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const v=JSON.parse(d);console.log(v.event+':'+v.scheduleId);process.exit(v.scheduleId==='schedule-1'?2:1)})";
     const result = await executeSchedulePreRunHook({ command: nodeEval(source), stdinPayload: payload });
