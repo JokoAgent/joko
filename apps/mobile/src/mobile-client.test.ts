@@ -44,7 +44,7 @@ import {
   CustomToolPermissionSubjectSchema, PermissionRequestSchema, PermissionSubjectSchema, PlanReviewDecisionKind, ImageThumbnailSchema,
   EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageCompletedEventSchema, MessageDeletedEventSchema, MessageInputDelivery, MessageRole, MessageStartedEventSchema,
   ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
-  OperationMutationSchema, OperationPreconditionSchema, OperationResultSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
+  OperationMutationSchema, OperationPreconditionSchema, OperationResultSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PerTurnOverridesSchema, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
   ProviderDescriptorSchema, ProviderKind, RevisionSchema, SessionMessageSearchMatchSchema, SessionSnapshotScopeSchema,
   SettingsSnapshotSchema, SnapshotScopeSchema, UsageSchema, UsageHistorySchema, ManagedResourceSchema,
   VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
@@ -55,7 +55,7 @@ import {
   ScheduleGeneratedSessionDisposition,
   ScheduleDeletionResultSchema, ScheduleRunCostAttribution, ScheduleRunHistorySchema, ScheduleRunOutcome, ScheduleRunPhase, ScheduleSchema,
   ScheduleSessionMode, ScheduleSource, ScheduleState, SchedulerRuntimeSnapshotSchema,
-  SessionAttentionAcknowledgementIntent, SessionAttentionKind, SessionAttentionSchema, SessionAutomationOriginSchema,
+  SendInputMutation_MessageEditSchema, SessionAttentionAcknowledgementIntent, SessionAttentionKind, SessionAttentionSchema, SessionAutomationOriginSchema,
   SessionContextStateSchema, SessionDerivationKind, SessionDerivationOriginSchema, SessionMessageSearchSessionStatus, SessionSchema, SessionState, SnapshotSchema,
   SessionWorktreeSchema, SnapshotInvalidationReason, TargetState, TaskTagCatalogSchema, TaskTagColor, TaskTagDeletePreviewSchema, ToolCallOutputMode, WorkspaceKind, WorkspaceLocationSchema, capabilityNames, nativeSessionTreeWireFields
 } from "@joko/contracts";
@@ -9519,6 +9519,88 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toBeNull();
     expect(drafts.composer.readSync({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
   });
+
+  it.each(["submit generation", "watch delivery", "session", "duplicate condition", "override", "edit",
+    "image id", "image digest", "legacy", "redacted"] as const)(
+    "settles only the original prepared first send before allowing follow-ups: %s", async variant => {
+      const network = projectedNetwork(attachmentSnapshot), saved = memoryStorage(credential), drafts = memoryDraftStores();
+      const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "session" };
+      const input = localAttachmentDraft("First"), files = attachmentFileFixture();
+      const valid = variant === "legacy" || variant === "redacted";
+      let sequence = 0, receipt!: Operation;
+      vi.mocked(network.uploadBlob).mockImplementation(async (_credential, source) =>
+        committedAttachment(input.attachments.find(item => item.fileName === source.fileName) as MobileLocalComposerAttachment));
+      vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+        if (mutation.payload.case === "createSession") {
+          if (!valid) {
+            const queued = plainTextMobileComposerDraft("Queued");
+            drafts.newTask.saveConversationInput(identity, operationId, queued);
+            await drafts.newTask.queueFollowUp(identity, operationId, "follow-up", queued);
+          }
+          drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
+          return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+            result: { payload: { case: "session", value: attachmentSnapshot.sessions[0]! } } });
+        }
+        const projected = clone(OperationMutationSchema, mutation);
+        if (projected.payload.case !== "sendInput") throw new Error("Expected first input");
+        const request = projected.payload.value;
+        if (variant === "submit generation") projected.preconditions[0]!.expectedGeneration += 1n;
+        if (variant === "watch delivery") request.deliveryMode = QueueDeliveryMode.STEER;
+        if (variant === "session") request.sessionId = "other-task";
+        if (variant === "duplicate condition") projected.preconditions.push(clone(OperationPreconditionSchema, projected.preconditions[0]!));
+        if (variant === "override") request.overrides = create(PerTurnOverridesSchema, { planMode: true });
+        if (variant === "edit") request.messageEdit = create(SendInputMutation_MessageEditSchema, { sourceMessageId: "another" });
+        for (const { content } of request.input!.parts) {
+          if (content.case === "image" && variant === "image id") content.value.blob!.blobId = "other-blob";
+          if (content.case === "image" && variant === "image digest") content.value.blob!.sha256Hex = "c".repeat(64);
+          if (content.case === "text" && variant === "redacted") content.value = "[REDACTED]";
+        }
+        receipt = create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          ...(variant === "legacy" ? {} : { mutation: projected }),
+          result: { payload: { case: "queueItem", value: create(QueueItemSchema, {
+            queueItemId: "first-queue", backendId: "backend", targetId: "target", sessionId: task.sessionId, state: QueueItemState.ACCEPTED
+          }) } } });
+        if (variant === "submit generation") return receipt;
+        if (variant === "watch delivery") return create(OperationSchema, {
+          operationId, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING
+        });
+        throw new Error("Lost first-send response");
+      });
+      vi.mocked(network.waitOperation).mockImplementationOnce(async () => receipt);
+      const first = client(network, saved.storage, undefined, undefined, () => `original-${++sequence}`, undefined, drafts, files.files);
+      await first.start();
+      await expect(first.create("target", "Retained", input, undefined, undefined, {
+        optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+        onUploadingChange: () => undefined
+      })).resolves.toEqual({ sessionId: task.sessionId, created: true, sent: false, definitive: false });
+      expect(network.submit).toHaveBeenCalledTimes(2);
+      expect(network.waitOperation).toHaveBeenCalledTimes(variant === "watch delivery" ? 1 : 0);
+      const retained = await drafts.newTask.readDurable(identity), pending = saved.pending();
+      expect(retained?.submission).toMatchObject({ sendOperationId: "original-2", runtimeGeneration: "8",
+        input: { attachments: [{ state: "uploaded", blobId: "blob-image-one" }, { state: "uploaded", blobId: "blob-file-one" }] } });
+      expect(pending).toMatchObject([{ kind: "send", operationId: "original-2", state: variant === "watch delivery" ? "accepted" : "unknown" }]);
+      first.dispose();
+
+      const next = projectedNetwork(attachmentSnapshot), cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver),
+        composer: new MobileComposerDraftStore(drafts.composer.driver) };
+      vi.mocked(next.getOperation).mockResolvedValue(receipt);
+      const app = client(next, saved.storage, undefined, undefined, () => "not-a-retry", undefined, cold, files.files);
+      await app.start();
+      expect(next.getOperation).toHaveBeenCalledExactlyOnceWith(credential, "original-2", expect.any(AbortSignal));
+      if (valid) {
+        expect(saved.pending()).toEqual([]);
+        expect(await cold.newTask.readDurable(identity)).toBeNull();
+        expect(await cold.composer.readDurable(task)).toEqual(plainTextMobileComposerDraft("Editing"));
+      } else {
+        if (variant !== "watch delivery") await expect(app.dismissUnconfirmed("original-2")).rejects.toThrow(/durable result/);
+        await app.reconcile();
+        expect(saved.pending()).toEqual(pending);
+        expect(await cold.newTask.readDurable(identity)).toEqual(retained);
+        expect(await cold.composer.readDurable(task)).toBeNull();
+      }
+      expect(next.submit).not.toHaveBeenCalled();
+      expect(next.uploadBlob).not.toHaveBeenCalled();
+    });
 
   it.each(["absent", "write failure", "found", "other session"] as const)(
     "protects the retained conversation when explicitly clearing an unknown first send: %s", async outcome => {

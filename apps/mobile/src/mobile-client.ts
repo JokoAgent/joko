@@ -847,6 +847,33 @@ function unknownCreationOutcome(operation: Operation): boolean {
   return operation.state === OperationState.FAILED && operation.error?.code === "EFFECT_OUTCOME_UNKNOWN";
 }
 
+function matchesNewTaskFirstSend(operation: Operation, submission: MobileNewTaskSendSubmission): boolean {
+  if (operation.operationId !== submission.sendOperationId || operation.connectionId !== submission.connectionId) return false;
+  const mutation = operation.mutation;
+  if (!mutation) return true; // Older receipts carry only the operation identity and result.
+  const request = mutation.payload.case === "sendInput" ? mutation.payload.value : undefined;
+  const condition = mutation.preconditions[0];
+  if (!request?.input || request.sessionId !== submission.sessionId || request.deliveryMode !== QueueDeliveryMode.PROMPT
+    || request.overrides || request.providerGroupRebalance || request.messageEdit || request.partnerStarterEventId !== undefined
+    || mutation.preconditions.length !== 1 || condition?.entity?.kind !== EntityKind.SESSION
+    || condition.entity.id !== submission.sessionId || condition.expectedRevision !== undefined
+    || condition.expectedGeneration.toString() !== submission.runtimeGeneration) return false;
+  // Get/Watch can redact strings. Compare the original post-upload part order
+  // and immutable Blob receipts, never current editor text or display names.
+  const parts = request.input.parts;
+  let original: ReturnType<typeof mobileComposerInput>;
+  try { original = mobileComposerInput(submission.input); } catch { return false; }
+  return original.parts.length === parts.length && original.parts.every(({ content }, index) => {
+    const observed = parts[index]?.content;
+    if (!observed || observed.case !== content.case) return false;
+    if (content.case !== "file" && content.case !== "image") return true;
+    const expected = content.case === "image" ? content.value.blob : content.value;
+    const blob = observed.case === "image" ? observed.value.blob : observed.case === "file" ? observed.value : undefined;
+    return !!expected && !!blob && blob.blobId === expected.blobId && blob.sha256Hex === expected.sha256Hex
+      && blob.byteSize === expected.byteSize && blob.disposition === expected.disposition;
+  });
+}
+
 export type MobileAppCommandOutcome =
   | { readonly kind: "help"; readonly status: "succeeded" }
   | { readonly kind: "jumpSession"; readonly status: "succeeded"; readonly sessionId: string }
@@ -19491,6 +19518,10 @@ export class MobileClient {
     }
     if (this.#joinedTask || operation.operationId !== pending.operationId || operation.connectionId !== pending.connectionId) return false;
     if (pending.kind === "native-attach") return nativeAttachReceiptMatches(operation, pending.nativeAttach?.requestDigest);
+    if (pending.kind === "send" && this.#credential) {
+      const retained = this.#retainedFirstSend(this.#credential, pending);
+      if (retained) return matchesNewTaskFirstSend(operation, retained);
+    }
     if (pending.kind === "create" && this.#activeProfileId) {
       const retained = this.newTaskDrafts?.readSync({ profileId: this.#activeProfileId })?.submission;
       if (retained?.phase === "creating" && retained.createOperationId === pending.operationId) {
@@ -19572,7 +19603,7 @@ export class MobileClient {
   }
 
   #retainedFirstSend(credential: PairedCredential, pending: PendingOperation): MobileNewTaskSendSubmission | undefined {
-    if (pending.kind !== "send" || pending.state !== "unknown" || pending.taskJoinId !== undefined || this.#joinedTask
+    if (pending.kind !== "send" || pending.taskJoinId !== undefined || this.#joinedTask
       || pending.connectionId !== credential.connectionId || this.#activeProfileId !== credential.profileId
       || this.#state.node?.serverId !== credential.serverId) return undefined;
     const submission = this.newTaskDrafts?.readSync({ profileId: credential.profileId })?.submission;
@@ -19601,15 +19632,13 @@ export class MobileClient {
       if (!this.#current(epoch) || credential !== this.#credential) return;
       if (!ownsPendingOperation(pending, credential) || this.#preparingInteractionReceipts.has(pending)) continue;
       try {
-        // The retained first send and an explicit transfer to the task composer
-        // share the mutation lock. Do not consume its receipt in parallel here.
-        if (this.#retainedFirstSend(credential, pending)) continue;
-        if (pending.kind === "create" && !this.#joinedTask && this.newTaskDrafts && this.composerDrafts) {
+        if ((pending.kind === "create" || pending.kind === "send") && !this.#joinedTask && this.newTaskDrafts && this.composerDrafts) {
           const retained = (await this.newTaskDrafts.read({ profileId: credential.profileId }))?.submission;
           if (!this.#current(epoch) || credential !== this.#credential) return;
           // The retained conversation reconciles this receipt below. Consuming it
           // here first can make a second, missing read look like "not dispatched".
-          if (retained?.phase === "creating" && retained.createOperationId === pending.operationId) continue;
+          if (pending.kind === "create" ? retained?.phase === "creating" && retained.createOperationId === pending.operationId
+            : this.#retainedFirstSend(credential, pending)) continue;
         }
         if (pending.kind === "collaboration-paired") {
           const outcome = await this.#checkPairedWorker(pending, credential, epoch, this.#abort?.signal);
@@ -19819,6 +19848,7 @@ export class MobileClient {
       return undefined;
     }
     const matches = (value: Operation) => submission.phase === "creating" ? this.#matchesNewTaskCreation(value, submission)
+      : submission.sendOperationId && !submission.firstInputAccepted ? matchesNewTaskFirstSend(value, submission)
       : value.operationId === operationId && value.connectionId === submission.connectionId;
     if (!matches(operation)) {
       this.#set({ error: `Operation ${operationId} does not match the retained request. Its input has not been resent.` });
@@ -19867,6 +19897,10 @@ export class MobileClient {
     const operation = await this.network.getOperation(credential, operationId, this.#abort?.signal);
     if (!this.#current(epoch)) return;
     const derivedTask = pending.kind === "session-fork" || pending.kind === "session-side-chat";
+    if (pending.kind === "send" && !this.#joinedTask && pending.taskJoinId === undefined && this.newTaskDrafts) {
+      await this.newTaskDrafts.read({ profileId: credential.profileId });
+      if (!this.#current(epoch) || this.#credential !== credential || !this.#state.pending.includes(pending)) return;
+    }
     if (operation) {
       if (derivedTask) {
         await this.#reconcileDerivedTaskReceipt(pending, operation, credential, epoch);
@@ -19875,21 +19909,16 @@ export class MobileClient {
       } else await this.#receipt(operation, pending, epoch);
       throw new Error("The Joko node has this operation; its durable result was refreshed instead of discarding it.");
     }
-    if (pending.kind === "send" && !this.#joinedTask && pending.taskJoinId === undefined && this.newTaskDrafts) {
-      const identity = { profileId: credential.profileId };
-      await this.newTaskDrafts.read(identity);
-      if (!this.#current(epoch) || this.#credential !== credential || !this.#state.pending.includes(pending)) return;
-      const submission = this.#retainedFirstSend(credential, pending);
-      if (submission) {
-        const action = this.#claimMutation();
-        try {
-          // Seal the latest edits and flush all unsent input to the created
-          // task before removing the only pending proof of its first send.
-          await this.#releaseNewTaskConversation(identity, submission, true);
-          if (await this.#persistPending(pending, "remove", epoch)) this.#set({ error: undefined });
-        } finally { this.#releaseMutation(action); }
-        return;
-      }
+    const submission = this.#retainedFirstSend(credential, pending);
+    if (submission) {
+      const action = this.#claimMutation();
+      try {
+        // Seal the latest edits and flush all unsent input to the created
+        // task before removing the only pending proof of its first send.
+        await this.#releaseNewTaskConversation({ profileId: credential.profileId }, submission, true);
+        if (await this.#persistPending(pending, "remove", epoch)) this.#set({ error: undefined });
+      } finally { this.#releaseMutation(action); }
+      return;
     }
     if (await this.#persistPending(pending, "remove", epoch)) {
       this.#set({ error: undefined });
