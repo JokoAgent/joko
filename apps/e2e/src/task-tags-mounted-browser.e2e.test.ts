@@ -39,6 +39,7 @@ mountedIt("retries a failed sidebar search from the keyboard without remounting 
   const editor = page.locator("#main-content .composer-rich-editor__content").first();
   await editor.fill("Keep my unsent tag notes");
   const before = await editor.elementHandle();
+  if (!before) throw new Error("The original task editor did not mount.");
   const route = page.url();
   const search = page.locator("#conversation-search-input");
   const retry = page.getByRole("button", { name: "Retry loading tasks" });
