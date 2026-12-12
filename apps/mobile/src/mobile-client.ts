@@ -11511,6 +11511,15 @@ export class MobileClient {
     }
   }
 
+  #matchesNewTaskCreation(operation: Operation, submission: MobileNewTaskCreateSubmission): boolean {
+    // Older receipts can omit the typed request. A present body must match the
+    // approved target revision, worktree intent, model and placement exactly.
+    return operation.operationId === submission.createOperationId && operation.connectionId === submission.connectionId
+      && this.#credential?.serverId === submission.serverId
+      && (!operation.mutation || equals(OperationMutationSchema, operation.mutation, this.#newTaskCreateMutation(submission)))
+      && (operation.state !== OperationState.SUCCEEDED || !!this.#createdNewTaskSession(operation, submission));
+  }
+
   #createdNewTaskSession(operation: Operation, submission: MobileNewTaskSubmission): Session | undefined {
     const session = operation.result?.payload.case === "session" ? operation.result.payload.value : undefined;
     const generation = session?.nativeBinding?.runtimeGeneration;
@@ -19215,6 +19224,12 @@ export class MobileClient {
     }
     if (this.#joinedTask || operation.operationId !== pending.operationId || operation.connectionId !== pending.connectionId) return false;
     if (pending.kind === "native-attach") return nativeAttachReceiptMatches(operation, pending.nativeAttach?.requestDigest);
+    if (pending.kind === "create" && this.#activeProfileId) {
+      const retained = this.newTaskDrafts?.readSync({ profileId: this.#activeProfileId })?.submission;
+      if (retained?.phase === "creating" && retained.createOperationId === pending.operationId) {
+        return this.#matchesNewTaskCreation(operation, retained);
+      }
+    }
     if (pending.kind === "inbox-complete") {
       const request = operation.mutation?.payload;
       const result = operation.result?.payload;
@@ -19309,6 +19324,13 @@ export class MobileClient {
       if (!this.#current(epoch) || credential !== this.#credential) return;
       if (!ownsPendingOperation(pending, credential) || this.#preparingInteractionReceipts.has(pending)) continue;
       try {
+        if (pending.kind === "create" && !this.#joinedTask && this.newTaskDrafts && this.composerDrafts) {
+          const retained = (await this.newTaskDrafts.read({ profileId: credential.profileId }))?.submission;
+          if (!this.#current(epoch) || credential !== this.#credential) return;
+          // The retained conversation reconciles this receipt below. Consuming it
+          // here first can make a second, missing read look like "not dispatched".
+          if (retained?.phase === "creating" && retained.createOperationId === pending.operationId) continue;
+        }
         if (pending.kind === "collaboration-paired") {
           const outcome = await this.#checkPairedWorker(pending, credential, epoch, this.#abort?.signal);
           if (outcome === "rejected" && this.#current(epoch)) this.#set({ error: "The execution computer rejected the original Worker." });
@@ -19411,7 +19433,7 @@ export class MobileClient {
   }
 
   async #resumeNewTaskSubmission(epoch: number): Promise<void> {
-    if (!this.newTaskDrafts || !this.composerDrafts || this.#newTaskSubmissionActive
+    if (this.#joinedTask || !this.newTaskDrafts || !this.composerDrafts || this.#newTaskSubmissionActive
       || this.#mutationOwner || this.#state.busy || !this.#current(epoch)) return;
     const credential = this.#credential;
     const profileId = this.#activeProfileId;
@@ -19423,7 +19445,7 @@ export class MobileClient {
       if (this.#current(epoch)) this.#set({ error: message(error) });
       return;
     }
-    if (!submission || !this.#current(epoch)) return;
+    if (!submission || !this.#current(epoch) || this.#newTaskSubmissionActive || this.#mutationOwner || this.#state.busy) return;
     if (submission.connectionId !== credential.connectionId || submission.serverId !== credential.serverId) {
       this.#set({ error: "A retained new-task submission belongs to a different saved Joko connection and was not replayed." });
       return;
@@ -19512,8 +19534,10 @@ export class MobileClient {
       this.#set({ error: `Operation ${operationId} is not yet confirmed. Its retained new-task input was not resent automatically.` });
       return undefined;
     }
-    if (operation.operationId !== operationId || operation.connectionId !== submission.connectionId) {
-      this.#set({ error: `Operation ${operationId} returned with the wrong Joko connection identity and was ignored.` });
+    const matches = (value: Operation) => submission.phase === "creating" ? this.#matchesNewTaskCreation(value, submission)
+      : value.operationId === operationId && value.connectionId === submission.connectionId;
+    if (!matches(operation)) {
+      this.#set({ error: `Operation ${operationId} does not match the retained request. Its input has not been resent.` });
       return undefined;
     }
     const pending = this.#state.pending.find((item) => item.operationId === operationId)
@@ -19535,8 +19559,8 @@ export class MobileClient {
       return undefined;
     }
     if (!this.#current(epoch)) return undefined;
-    if (operation.operationId !== operationId || operation.connectionId !== submission.connectionId) {
-      this.#set({ error: `Operation ${operationId} completed with the wrong Joko connection identity and was ignored.` });
+    if (!matches(operation)) {
+      this.#set({ error: `Operation ${operationId} completed with a different request. Its retained input has not been resent.` });
       return undefined;
     }
     await this.#receipt(operation, pending, epoch);

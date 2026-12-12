@@ -8803,6 +8803,55 @@ describe("native mobile connection and operation ownership", () => {
     expect(app.state.error).toMatch(/wrong durable identity/);
   });
 
+  it.each(["target revision", "worktree source", "returned project"] as const)(
+    "keeps the original pending creation on a mismatched %s and recovers all unsent input only after its rejection", async changed => {
+      const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+      const identity = { profileId: credential.profileId }, operationId = "pending-worktree";
+      const worktree = configureNewTaskWorktree(network);
+      let original!: OperationMutation, wrong!: Operation;
+      vi.mocked(network.submit).mockImplementationOnce(async (_credential, id, mutation) => {
+        original = clone(OperationMutationSchema, mutation);
+        const request = clone(OperationMutationSchema, mutation);
+        if (request.payload.case !== "createSession") throw new Error("Expected creation");
+        if (changed === "target revision") request.preconditions[0]!.expectedRevision!.value++;
+        if (changed === "worktree source") request.payload.value.worktreeSourceRef = "refs/heads/another";
+        const session = clone(SessionSchema, snapshot.sessions[0]!);
+        if (changed === "returned project") session.targetId = "another-project";
+        wrong = create(OperationSchema, { operationId: id, connectionId: credential.connectionId, mutation: request,
+          state: OperationState.SUCCEEDED, result: { payload: { case: "session", value: session } } });
+        return wrong;
+      });
+      const app = client(network, saved.storage, undefined, undefined, () => operationId, undefined, drafts);
+      await app.start();
+      await expect(app.create("target", "Retained task", plainTextMobileComposerDraft("First"), undefined, undefined, {
+        optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+        onUploadingChange: () => undefined }, worktree)).resolves.toEqual({ created: false, sent: false, definitive: false });
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Queued"));
+      await drafts.newTask.queueFollowUp(identity, operationId, "pending-follow-up", plainTextMobileComposerDraft("Queued"));
+      drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
+      await drafts.newTask.flush(identity);
+      vi.mocked(network.getOperation).mockResolvedValueOnce(undefined).mockResolvedValueOnce(create(OperationSchema, {
+        operationId, connectionId: credential.connectionId, mutation: original, state: OperationState.RUNNING
+      })).mockResolvedValueOnce(create(OperationSchema, {
+        operationId, connectionId: credential.connectionId, mutation: original, state: OperationState.FAILED
+      }));
+      vi.mocked(network.waitOperation).mockResolvedValueOnce(wrong);
+      for (const state of ["unknown", "accepted"]) {
+        await app.reconcile();
+        expect(saved.pending()).toMatchObject([{ operationId, kind: "create", state }]);
+        expect(drafts.newTask.readSync(identity)).toMatchObject({ submission: { phase: "creating", createOperationId: operationId, worktree },
+          conversation: { followUps: [{ input: { text: "Queued" } }], input: { text: "Editing" } } });
+      }
+      await app.reconcile();
+      expect(saved.pending()).toEqual([]);
+      expect(await new MobileNewTaskDraftStore(drafts.newTask.driver).read(identity)).toEqual({ name: "Retained task", targetId: "target", worktree,
+        input: plainTextMobileComposerDraft("First\n\nQueued\n\nEditing") });
+      expect(network.submit).toHaveBeenCalledOnce();
+      expect(network.getOperation).toHaveBeenCalledTimes(3);
+      expect(network.waitOperation).toHaveBeenCalledExactlyOnceWith(credential, operationId, expect.any(AbortSignal));
+    }
+  );
+
   it.each([false, true])("reconciles an unknown creation after restart and sends the retained text only once, Worktree=%s", async isolated => {
     const saved = memoryStorage(credential);
     const drafts = memoryDraftStores();
@@ -8825,12 +8874,13 @@ describe("native mobile connection and operation ownership", () => {
 
     const recoveredNetwork = fakeNetwork();
     if (isolated) configureNewTaskWorktree(recoveredNetwork);
-    vi.mocked(recoveredNetwork.getOperation).mockImplementation(async (_credential, operationId) => create(OperationSchema, {
+    // The creation receipt is visible once. A second read must not turn it into "not dispatched".
+    vi.mocked(recoveredNetwork.getOperation).mockImplementationOnce(async (_credential, operationId) => create(OperationSchema, {
       operationId,
       connectionId: credential.connectionId,
       state: OperationState.SUCCEEDED,
       result: { payload: { case: "session", value: snapshot.sessions[0]! } }
-    }));
+    })).mockResolvedValue(undefined);
     vi.mocked(recoveredNetwork.submit).mockImplementation(async (_credential, operationId, mutation) => {
       expect(mutation.payload.case).toBe("sendInput");
       return create(OperationSchema, {
@@ -8846,9 +8896,11 @@ describe("native mobile connection and operation ownership", () => {
         }) } }
       });
     });
-    const recovered = client(recoveredNetwork, saved.storage, undefined, undefined, nextId, undefined, drafts);
+    const cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) };
+    const recovered = client(recoveredNetwork, saved.storage, undefined, undefined, nextId, undefined, cold);
     await recovered.start();
 
+    expect(recoveredNetwork.getOperation).toHaveBeenCalledExactlyOnceWith(credential, "operation-1", expect.any(AbortSignal));
     expect(recoveredNetwork.submit).toHaveBeenCalledOnce();
     expect(recoveredNetwork.probeTargetWorktree).not.toHaveBeenCalled();
     expect(vi.mocked(recoveredNetwork.submit).mock.calls[0]?.[2]).toMatchObject({
@@ -8856,7 +8908,7 @@ describe("native mobile connection and operation ownership", () => {
       payload: { case: "sendInput", value: { input: { parts: [{ content: { case: "text", value: "resume this exact input" } }] } } }
     });
     expect(saved.pending()).toEqual([]);
-    expect(drafts.newTask.readSync({ profileId: credential.profileId })).toBeNull();
+    expect(cold.newTask.readSync({ profileId: credential.profileId })).toBeNull();
     expect(drafts.composer.readSync({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
   });
 
