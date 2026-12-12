@@ -348,12 +348,16 @@ describe("Session visual harness", () => {
     const { container, task } = await renderArchiveTasks();
     const inspect = vi.spyOn(worktreeRemoval, "summarizeSessionArchivePreflights");
     onTestFinished(() => { inspect.mockRestore(); });
-    for (const id of [3, 2]) {
-      await act(async () => {
-        task(id).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 }));
-        await flushUi();
-      });
-    }
+    // Ctrl+click opens a new window until a selection exists.
+    await act(async () => {
+      task(3).dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 }));
+      await flushUi();
+    });
+    expect(container.querySelector(".sidebar-bulk-actions strong")?.textContent).toBe("1");
+    await act(async () => {
+      task(2).dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 }));
+      await flushUi();
+    });
     expect(container.querySelector(".sidebar-bulk-actions strong")?.textContent).toBe("2");
     await act(async () => {
       required(container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='Archive task']")).click();
