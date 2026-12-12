@@ -14384,10 +14384,8 @@ describe("native message rewinds", () => {
     const state = { source: create(SessionSchema, { ...runtimeSession, state: SessionState.IDLE,
       nativeBinding: create(NativeSessionBindingSchema, { backendId: "backend", opaqueReference: "native-task", runtimeGeneration: 8n }) }),
       events: [started, completed], serviceGeneration: 1n, ownerRevision: 30n };
-    const backend = create(BackendDescriptorSchema, { ...runtimeBackend, capabilities: create(CapabilityManifestSchema, {
-      ...runtimeBackend.capabilities!, capabilities: [...runtimeBackend.capabilities!.capabilities,
-        create(CapabilitySchema, { name: "workspace.rewind", support: CapabilitySupport.SUPPORTED })]
-    }) });
+    const backend = clone(BackendDescriptorSchema, runtimeBackend);
+    backend.capabilities!.capabilities.push(create(CapabilitySchema, { name: "workspace.rewind", support: CapabilitySupport.SUPPORTED }));
     const workspace = create(WorkspaceDescriptorSchema, { workspaceId: "rewind-workspace", targetId: "target", serverPathDisplay: "D:\\project",
       location: { kind: { case: "serviceNode", value: {} } }, version: { revision: { value: 3n }, generation: 1n } });
     const target = create(TargetSchema, { ...snapshot.targets[0]!, workspaceId: workspace.workspaceId });
@@ -14448,6 +14446,8 @@ describe("native message rewinds", () => {
       const f = historyRewindFixture(path === "cross-generation" ? 7n : 8n);
       if (path === "no-native-rewind") {
         f.backend.capabilities!.capabilities.find(item => item.name === capabilityNames.sessionRewind)!.support = CapabilitySupport.UPSTREAM_MISSING;
+        expect(runtimeBackend.capabilities!.capabilities.find(item => item.name === capabilityNames.sessionRewind)?.support)
+          .toBe(CapabilitySupport.SUPPORTED);
       }
       const saved = memoryStorage(credential), drafts = memoryDraftStores();
       const identity = { profileId: credential.profileId, sessionId: "session" };
@@ -14523,7 +14523,7 @@ describe("native message rewinds", () => {
     const f = historyRewindFixture(), saved = memoryStorage(credential), drafts = memoryDraftStores();
     const app = client(f.network, saved.storage, undefined, undefined, undefined, undefined, drafts); await app.start();
     const save = saved.storage.savePending;
-    saved.storage.savePending = vi.fn(async items => {
+    saved.storage.savePending = vi.fn<MobileStorage["savePending"]>(async items => {
       await save(items);
       if (items.some(item => item.historyRewind)) app.state.owner!.sessions[0]!.historyRewindAllowed = false;
     });
