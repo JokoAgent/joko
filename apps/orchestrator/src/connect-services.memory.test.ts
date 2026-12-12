@@ -13,7 +13,7 @@ import {
   MEMORY_NATIVE_RESET_LOCAL_OPTION,
   type BackendAdapter
 } from "@joko/core";
-import { OperationalStore, operationBodyHash, type OperationRecord } from "@joko/store";
+import { OperationalStore, operationBodyHash, TaskShareStore, type OperationRecord } from "@joko/store";
 import { describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
@@ -84,6 +84,21 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       });
       expect(store.claimNextQueueItem({ sessionId, backendInstanceGeneration: 1 })?.id).toBe(queueItemId);
 
+      const read = (force?: boolean, requestId: string = randomUUID()) => router.executeBridgeCall({
+        authorization: `Bearer ${bridge.mcpBridge.token}`, requestId, sessionId, targetId, generation: 1,
+        serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_read",
+        arguments: { scope: "user", entry_id: preference.id, ...(force === undefined ? {} : { force }) }
+      });
+      const full = { isError: false, details: { mcpStructuredContent: { entry: { id: preference.id, body: preference.body } } } };
+      await expect(read(undefined, "original-read")).resolves.toMatchObject(full);
+      await expect(read(undefined, "original-read")).resolves.toMatchObject(full);
+      const repeated = await read();
+      expect(repeated).toMatchObject({ isError: false, details: { mcpStructuredContent: {
+        unchanged: true, entry: { id: preference.id, scope: "user" }
+      } } });
+      expect(JSON.stringify(repeated)).not.toContain(preference.body);
+      await expect(read(true)).resolves.toMatchObject(full);
+
       const pending = review();
       void pending.catch(() => {});
       const interaction = await vi.waitFor(() => {
@@ -108,7 +123,13 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(run.mock.calls[0]![1].user).toContain(preference.id);
       expect(store.listInteractions({ sessionId })).toHaveLength(1);
       expect(store.getOperation(original.id)).toMatchObject({ status: "completed", response: { suggestions: "Review the release checklist." } });
+      const shares = new TaskShareStore(store);
+      const share = shares.create({ sessionId, shareId: "read-audience", invitationSha256Hex: "1".repeat(64) });
+      await expect(read()).resolves.toMatchObject(full);
+      shares.end(share.shareId);
+      await expect(read()).resolves.toMatchObject(full);
       store.revokeConnection(connection.id);
+      await expect(read()).rejects.toThrow(/invalid or revoked/u);
       await expect(review()).rejects.toThrow(/invalid or revoked/u);
       expect(run).toHaveBeenCalledOnce();
     } finally {

@@ -573,6 +573,46 @@ describe("MakerMemoryController", () => {
     expect(memory.settings().makerCustomized).toBeUndefined();
   });
 
+  it("only suppresses a delivered memory body for the original reader, binding and content", async () => {
+    const { memory } = createFixture();
+    const provider = new MakerMemoryBridgeProvider(memory);
+    expect(provider.tools.find(tool => tool.name === "memory_read")?.inputSchema).toMatchObject({
+      properties: { force: { type: "boolean" } }
+    });
+    const fields = { kind: "project" as const, name: "checklist", title: "Checklist", description: "Release", body: "First body." };
+    const entry = memory.write("target-a", fields);
+    let reader: string | undefined = "paired-a", sequence = 0;
+    const read = async (options: { generation?: number; omitted?: boolean; sessionId?: string; force?: unknown } = {}) => {
+      let accept: ((output: unknown) => void) | undefined;
+      const result = await provider.callTool("memory_read", { entry_id: entry.id, force: options.force }, undefined, {
+        targetId: "target-a", generation: options.generation ?? 1, sessionId: options.sessionId ?? "session-a",
+        requestIdentity: String(++sequence), localProductScope: true,
+        memoryReadReceipt: { reader: () => reader, onInline: callback => { accept = callback; } }
+      });
+      accept?.(options.omitted ? { entry: { id: entry.id, scope: "project" } } : result.structuredContent);
+      return result.structuredContent;
+    };
+    const full = { entry: { body: fields.body } };
+    await expect(read({ force: "true" })).rejects.toThrow("force");
+    expect(await read({ omitted: true })).toMatchObject(full);
+    expect(await read()).toMatchObject(full);
+    expect(await read({ force: false })).toMatchObject({ unchanged: true });
+    expect(await read({ generation: 2 })).toMatchObject(full);
+    expect(await read({ sessionId: "session-b" })).toMatchObject(full);
+    reader = "paired-b";
+    expect(await read()).toMatchObject(full);
+    expect(await read()).toMatchObject({ unchanged: true });
+    reader = undefined;
+    expect(await read()).toMatchObject(full);
+    expect(await read()).toMatchObject(full);
+    reader = "paired-a";
+    memory.write("target-a", { ...fields, mode: "update", body: "Revised." });
+    expect(await read()).toMatchObject({ entry: { body: "Revised." } });
+    expect(await read()).toMatchObject({ unchanged: true });
+    memory.delete("target-a", entry.id);
+    await expect(read()).rejects.toThrow();
+  });
+
   it("scopes bridge reads to the authenticated product Target", async () => {
     const { memory } = createFixture();
     const entry = memory.write("target-b", {

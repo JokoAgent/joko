@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mapWithConcurrency } from "@joko/worktree";
 import { JokoError, redactSecrets, type BackendDescriptor } from "@joko/core";
 import { normalizeMakerMemoryFields, NotFoundError, OperationInProgressError, OperationPreviouslyFailedError } from "@joko/store";
@@ -34,6 +34,7 @@ const CURATED_KINDS = ["user", "feedback", "project", "reference"] as const;
 const MEMORY_SCAN_PAGE_SIZE = 1_000;
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 50;
+const MAX_READ_RECEIPTS = 512;
 const MEMORY_BODY_SOFT_BYTES = 2_048;
 const MEMORY_INDEX_SOFT_BYTES = 4_096;
 const MEMORY_REVIEW_CHARACTERS = 48_000;
@@ -655,9 +656,10 @@ const projectSelector = stringProperty("Optional project key from memory_scopes.
 export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
   tool("memory_scopes", "List personal and saved project memory scopes available to the owner.", objectSchema({}), false),
   tool("memory_list", "List memory metadata in the available scopes. Workspace digests are never auto-injected.", objectSchema({ scope: memoryScope, project: projectSelector }), false),
-  tool("memory_read", "Read one memory entry by opaque ID.", objectSchema({
+  tool("memory_read", "Read one memory entry by opaque ID. An unchanged repeat may omit the body; use force to recover it after compaction.", objectSchema({
     project: projectSelector,
     scope: memoryScope,
+    force: { type: "boolean", description: "Always return the complete entry, even if already read in this session." },
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), false),
   tool("memory_search", "Search curated memory across available scopes by relevance. Use type 'digest' explicitly for this workspace's compression history.", objectSchema({
@@ -704,6 +706,7 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   readonly available = true;
   readonly #memory: MakerMemoryController;
   readonly #reviewOptions: MemoryReviewOptions | undefined;
+  readonly #readReceipts = new Map<string, { fingerprint: string; requestIdentity: string }>();
 
   constructor(memory: MakerMemoryController, reviewOptions?: MemoryReviewOptions,
     readonly workerHome?: (sessionId: string, targetId: string) => string | undefined) {
@@ -720,6 +723,33 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
   }
   toolsForSession(sessionId: string, targetId: string): readonly McpToolDescriptor[] {
     return this.workerHome?.(sessionId, targetId) === undefined ? this.tools : WORKER_MEMORY_TOOLS;
+  }
+
+  #readResult(entry: MakerMemoryEntry | PersonalMemoryEntry, context: BridgeToolCallContext, force: boolean) {
+    const scope = "targetId" in entry ? "project" : "user";
+    const full = publicEntry(entry, true, scope);
+    const receipt = context.memoryReadReceipt, requestIdentity = context.requestIdentity;
+    if (!receipt || !context.localProductScope || context.workerMemoryHome || !requestIdentity) return privateResult({ entry: full });
+    const reader = receipt.reader();
+    if (!reader) return privateResult({ entry: full });
+    const key = JSON.stringify([reader, context.sessionId, context.generation, this.generation, context.targetId,
+      scope, "targetId" in entry ? entry.targetId : null, entry.id]);
+    const fingerprint = createHash("sha256").update(JSON.stringify(full)).digest("hex");
+    const previous = this.#readReceipts.get(key);
+    // A retry of the currently cached full request is not a second model read.
+    if (!force && previous?.fingerprint === fingerprint && previous.requestIdentity !== requestIdentity) {
+      return privateResult({ unchanged: true, entry: publicEntry(entry, false, scope),
+        hint: "Reuse the earlier content or call memory_read with force: true to read it again." });
+    }
+    this.#readReceipts.delete(key);
+    receipt.onInline(output => {
+      if (!isRecord(output) || !isRecord(output["entry"]) || receipt.reader() !== reader) return;
+      const delivered = output["entry"];
+      if (Object.entries(full).some(([field, value]) => delivered[field] !== value)) return;
+      this.#readReceipts.set(key, { fingerprint, requestIdentity });
+      if (this.#readReceipts.size > MAX_READ_RECEIPTS) this.#readReceipts.delete(this.#readReceipts.keys().next().value!);
+    });
+    return privateResult({ entry: full });
   }
 
   async callTool(
@@ -773,14 +803,18 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
       case "memory_read":
       case "memory_delete": {
         const id = requiredString(input, "entry_id", 512);
+        const force = input["force"];
+        if (name === "memory_read" && force !== undefined && typeof force !== "boolean") {
+          throw new Error("Memory tool argument 'force' must be a boolean.");
+        }
         const entry = personal?.list().find(item => item.id === id);
-        if (personal && entry) return name === "memory_read" ? privateResult({ entry: publicEntry(entry, true, "user") })
+        if (personal && entry) return name === "memory_read" ? this.#readResult(entry, context, force === true)
           : privateResult({ deleted: personal.delete(id) });
         if (scope === "user") throw new Error("Personal memory entry does not exist.");
         const projectEntry = this.#memory.read(targetId, id, repository);
         if (curatedOnly && projectEntry.kind === "digest") throw new Error(home
           ? "Only curated entries are available to this Worker." : "Only curated entries are available across projects.");
-        return name === "memory_read" ? privateResult({ entry: publicEntry(projectEntry, true) })
+        return name === "memory_read" ? this.#readResult(projectEntry, context, force === true)
           : privateResult({ deleted: this.#memory.delete(targetId, id, repository) });
       }
       case "memory_search": {

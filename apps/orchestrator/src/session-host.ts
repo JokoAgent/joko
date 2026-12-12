@@ -19587,7 +19587,19 @@ export class SessionHost {
     };
     const documentDispatch = serverId === DOCUMENT_TOOL_PROVIDER_ID && nativeBridge
       ? this.#active.get(sessionId)?.documentPathDispatch : undefined;
+    // A guest's one-off approval never establishes a reusable reading audience.
+    // Even an owner turn in a previously shared task must get its own full read.
+    const privateMemoryReader = ordinary && !guestMemory && !workerMemoryHome && memoryAccess && toolName === "memory_read"
+      ? () => {
+        try {
+          const connectionId = this.#store.getOperation(memoryAccess.sourceOperationId).connectionId;
+          if (!connectionId || new TaskShareStore(this.#store).list().some(share => share.sessionId === sessionId)) return;
+          const { binding, createdAt } = stored.descriptor;
+          return operationBodyHash([connectionId, sessionId, createdAt, binding.opaqueRef, binding.nativeSessionId ?? ""]);
+        } catch { return undefined; } // A missing audience proof disables deduplication, not the normal access checks.
+      } : undefined;
     const admission = { assertCurrent: guard,
+      ...(privateMemoryReader ? { privateMemoryReader } : {}),
       ...(personalMemory ? { personalMemory: true as const } : {}),
       ...(repositoryMemory ? { repositoryMemory: true as const } : {}),
       ...(workerMemoryHome ? { workerMemoryHome } : {}),

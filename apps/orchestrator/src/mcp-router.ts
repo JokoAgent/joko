@@ -281,6 +281,7 @@ export interface BridgeToolPolicyDeclaration {
 
 export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
+  readonly privateMemoryReader?: () => string | undefined;
   readonly personalMemory?: true;
   readonly repositoryMemory?: true;
   readonly workerMemoryHome?: string;
@@ -295,6 +296,11 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  /** Only a fully projected inline result can seed the private read cache. */
+  readonly memoryReadReceipt?: {
+    readonly reader: () => string | undefined;
+    readonly onInline: (accept: (output: unknown) => void) => void;
+  };
   readonly workerMemoryHome?: string;
   readonly repositoryMemory?: true;
   readonly assertCurrent?: () => void;
@@ -1439,6 +1445,7 @@ export class McpRouter {
       let hostArtifacts: readonly BridgeToolArtifactOutput[] = [];
       let completeOutputOwner: McpCompleteOutputOwner | undefined;
       let adoptDispatchedImages: (() => void) | undefined;
+      let confirmMemoryRead: ((output: unknown) => void) | undefined;
       if (bridgeProvider === undefined) {
         const runtime = this.#requireRuntime(input.serverId, serverGeneration);
         const targetRevision = this.#store.getTarget(session.targetId).revision;
@@ -1571,6 +1578,13 @@ export class McpRouter {
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope && admission?.privateMemoryReader
+                && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
+                  memoryReadReceipt: {
+                    reader: admission.privateMemoryReader,
+                    onInline: (accept: (output: unknown) => void) => { confirmMemoryRead = output => { guard(); accept(output); }; }
+                  }
+                } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.repositoryMemory ? { repositoryMemory: true as const } : {}),
               ...(admission?.workerMemoryHome ? { workerMemoryHome: admission.workerMemoryHome } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.ownerMemoryProjects
@@ -1628,6 +1642,9 @@ export class McpRouter {
         }
       }
       const projected = await this.#projectBridgeResult(result, input.serverId, input.toolName, hostImages, hostArtifacts, completeOutputOwner, computerResult);
+      if (!projected.isError && projected.details?.["mcpStructuredContent"] !== undefined) {
+        confirmMemoryRead?.(projected.details["mcpStructuredContent"]);
+      }
       adoptDispatchedImages?.();
       return modelTask ? { ...projected, details: { ...projected.details, mcpTask: modelTask } } : projected;
     } catch (error) {
