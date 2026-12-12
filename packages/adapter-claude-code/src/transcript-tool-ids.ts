@@ -158,16 +158,17 @@ export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<numb
         const id = identifier(item);
         if (!id) continue;
         const entries = calls.get(id);
-        if (entries) starts.set(id, (starts.get(id) ?? beforeRow(entries, index)) - 1);
+        // Unlike a stream announcement, a summary cannot refer to a future call.
+        if (entries?.length && entries[0]!.row < index) starts.set(id, (starts.get(id) ?? beforeRow(entries, index)) - 1);
       }
       const positions = new Map<string, number>();
       for (const [slot, item] of previous.entries()) {
         const id = identifier(item);
         if (!id) continue;
         const entries = calls.get(id), start = starts.get(id);
-        const next = entries && start !== undefined && start >= 0
-          ? entries[start]!.id : referenceCall(entries, id, index, positions) ?? isolatedId(id);
-        if (start !== undefined && start >= 0) starts.set(id, start + 1);
+        if (!entries || start === undefined) continue;
+        const next = start >= 0 ? entries[start]!.id : referenceCall(entries, id, index, positions) ?? isolatedId(id);
+        if (start >= 0) starts.set(id, start + 1);
         if (next !== id) { previous[slot] = next; changed.add(index); }
       }
     }

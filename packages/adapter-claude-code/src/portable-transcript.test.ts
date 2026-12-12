@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readClaudePortableTranscript, repairClaudeStoredTranscript } from "./portable-transcript.js";
+import { repairClaudeToolIds } from "./transcript-tool-ids.js";
 
 async function backupFixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), "joko-claude-bak-")));
@@ -108,8 +109,8 @@ describe("Claude portable transcript project ownership", () => {
       const summary = (...ids: unknown[]) => ({ type: "tool_use_summary", preceding_tool_use_ids: ids });
       const raw = [
         assistant("Read_5", "Read_5"),
-        summary("Read_5"),
-        assistant("Read_7", "Read_5"),
+        summary("Read_5", "Read_7", "Read_9"),
+        { ...assistant("Read_7", "Read_5"), preceding_tool_use_ids: ["Read_7"] },
         summary("Read_5", "Read_7", "Read_5"),
         summary("Read_7", "unknown", null, "Read_7"),
         assistant("Read_5", "Read_7")
@@ -125,9 +126,11 @@ describe("Claude portable transcript project ownership", () => {
       const ids = calls.map(call => call.id);
       expect(new Set(ids).size).toBe(6);
       expect(calls.every(call => call.id.startsWith("toolu_joko_") && call.input.file_path === "Read_5")).toBe(true);
-      expect(rows[1]!.preceding_tool_use_ids).toEqual([ids[1]]);
+      expect(rows[1]!.preceding_tool_use_ids).toEqual([ids[1], "Read_7", "Read_9"]);
+      expect(rows[2]!.preceding_tool_use_ids).toEqual(["Read_7"]);
       expect(rows[3]!.preceding_tool_use_ids).toEqual([ids[1], ids[2], ids[3]]);
       expect(rows[4]!.preceding_tool_use_ids).toEqual([ids[2], "unknown", null, ids[2]]);
+      expect(repairClaudeToolIds(rows).size).toBe(0);
       const key = createHash("sha256").update(raw).digest("base64url").slice(0, 18);
       expect(await readFile(f.path + ".bak." + key, "utf8")).toBe(raw);
       await repairClaudeStoredTranscript(f.source);
