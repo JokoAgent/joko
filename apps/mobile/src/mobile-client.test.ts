@@ -9520,6 +9520,84 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.composer.readSync({ profileId: credential.profileId, sessionId: "session" })).toBeNull();
   });
 
+  it.each(["absent", "write failure", "found", "other session"] as const)(
+    "protects the retained conversation when explicitly clearing an unknown first send: %s", async outcome => {
+      const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+      const identity = { profileId: credential.profileId }, task = { ...identity, sessionId: "session" };
+      let sequence = 0;
+      vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+        if (mutation.payload.case === "createSession") return create(OperationSchema, {
+          operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "session", value: snapshot.sessions[0]! } }
+        });
+        throw new Error("First send reply lost");
+      });
+      const first = client(network, saved.storage, undefined, undefined, () => `original-${++sequence}`, undefined, drafts);
+      await first.start();
+      await expect(first.create("target", "Retained", plainTextMobileComposerDraft("First"), undefined, undefined, {
+        optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+        onUploadingChange: () => undefined
+      })).resolves.toEqual({ sessionId: "session", created: true, sent: false, definitive: false });
+      expect(network.submit).toHaveBeenCalledTimes(2);
+      expect(saved.pending()).toMatchObject([{ kind: "send", sessionId: "session", operationId: "original-2", state: "unknown" }]);
+      const queued = localAttachmentDraft("Queued");
+      drafts.newTask.saveConversationInput(identity, "original-1", queued);
+      await drafts.newTask.queueFollowUp(identity, "original-1", "follow-up", queued);
+      drafts.newTask.saveConversationInput(identity, "original-1", plainTextMobileComposerDraft("Editing"));
+      await drafts.newTask.flush(identity);
+      drafts.composer.save(task, plainTextMobileComposerDraft("Newer task draft"));
+      await drafts.composer.flush(task);
+      first.dispose();
+      if (outcome === "other session") await saved.storage.savePending([{ ...saved.pending()[0]!, sessionId: "other" }]);
+
+      const next = fakeNetwork(), cold = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver),
+        composer: new MobileComposerDraftStore(drafts.composer.driver) };
+      const app = client(next, saved.storage, undefined, undefined, () => "not-a-retry", undefined, cold);
+      await app.start();
+      const retained = await cold.newTask.readDurable(identity), pending = saved.pending();
+      expect(retained?.submission).toMatchObject({ phase: "sending", createOperationId: "original-1", sendOperationId: "original-2" });
+      vi.mocked(next.getOperation).mockClear().mockImplementationOnce(async (_credential, operationId) => {
+        if (outcome === "found") return create(OperationSchema, {
+          operationId, connectionId: credential.connectionId, state: OperationState.RUNNING
+        });
+        if (outcome !== "other session") cold.newTask.saveConversationInput(identity, "original-1", plainTextMobileComposerDraft("Latest edit"));
+        return undefined;
+      });
+      if (outcome === "found") {
+        await expect(app.dismissUnconfirmed("original-2")).rejects.toThrow(/durable result/);
+        expect(saved.pending()).toMatchObject([{ operationId: "original-2", state: "accepted" }]);
+        expect(await cold.newTask.readDurable(identity)).toEqual(retained);
+      } else if (outcome === "other session") {
+        await app.dismissUnconfirmed("original-2");
+        expect(saved.pending()).toEqual([]);
+        expect(await cold.newTask.readDurable(identity)).toEqual(retained);
+      } else {
+        const flush = cold.composer.flush.bind(cold.composer);
+        vi.spyOn(cold.composer, "flush").mockImplementationOnce(async scope => {
+          await app.reconcile();
+          expect(saved.pending()).toEqual(pending);
+          if (outcome === "write failure") throw new Error("Task draft storage unavailable");
+          await flush(scope);
+        });
+        if (outcome === "write failure") {
+          await expect(app.dismissUnconfirmed("original-2")).rejects.toThrow(/storage unavailable/);
+          expect(saved.pending()).toEqual(pending);
+          expect(await cold.newTask.readDurable(identity)).toMatchObject({ input: { text: "First" },
+            conversation: { input: { text: "Latest edit" }, followUps: [{ input: queued }] } });
+          expect(app.state.busy).toBe(false);
+          await app.dismissUnconfirmed("original-2");
+        } else await app.dismissUnconfirmed("original-2");
+        expect(await cold.newTask.readDurable(identity)).toBeNull();
+        expect(await cold.composer.readDurable(task)).toEqual(localAttachmentDraft("First\n\nQueued\n\nLatest edit\n\nNewer task draft"));
+        expect(saved.pending()).toEqual([]);
+      }
+      if (outcome === "found" || outcome === "other session") expect(await cold.composer.readDurable(task)).toEqual(plainTextMobileComposerDraft("Newer task draft"));
+      expect(next.getOperation).toHaveBeenCalledTimes(outcome === "write failure" ? 2 : 1);
+      for (const [owner, id] of vi.mocked(next.getOperation).mock.calls) expect([owner, id]).toEqual([credential, "original-2"]);
+      expect(next.submit).not.toHaveBeenCalled();
+      expect(next.uploadBlob).not.toHaveBeenCalled();
+    });
+
   it("never sends the retained first input after the created runtime generation changes", async () => {
     const network = fakeNetwork();
     const drafts = memoryDraftStores();

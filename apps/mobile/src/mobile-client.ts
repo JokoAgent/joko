@@ -19571,6 +19571,16 @@ export class MobileClient {
     return current();
   }
 
+  #retainedFirstSend(credential: PairedCredential, pending: PendingOperation): MobileNewTaskSendSubmission | undefined {
+    if (pending.kind !== "send" || pending.state !== "unknown" || pending.taskJoinId !== undefined || this.#joinedTask
+      || pending.connectionId !== credential.connectionId || this.#activeProfileId !== credential.profileId
+      || this.#state.node?.serverId !== credential.serverId) return undefined;
+    const submission = this.newTaskDrafts?.readSync({ profileId: credential.profileId })?.submission;
+    return submission?.phase === "sending" && !submission.firstInputAccepted && submission.sessionId === pending.sessionId
+      && submission.sendOperationId === pending.operationId && submission.connectionId === credential.connectionId
+      && submission.serverId === credential.serverId ? submission : undefined;
+  }
+
   async reconcile(epoch = this.#epoch): Promise<void> {
     const credential = this.#credential;
     if (!credential || !this.#current(epoch)) return;
@@ -19591,6 +19601,9 @@ export class MobileClient {
       if (!this.#current(epoch) || credential !== this.#credential) return;
       if (!ownsPendingOperation(pending, credential) || this.#preparingInteractionReceipts.has(pending)) continue;
       try {
+        // The retained first send and an explicit transfer to the task composer
+        // share the mutation lock. Do not consume its receipt in parallel here.
+        if (this.#retainedFirstSend(credential, pending)) continue;
         if (pending.kind === "create" && !this.#joinedTask && this.newTaskDrafts && this.composerDrafts) {
           const retained = (await this.newTaskDrafts.read({ profileId: credential.profileId }))?.submission;
           if (!this.#current(epoch) || credential !== this.#credential) return;
@@ -19862,19 +19875,25 @@ export class MobileClient {
       } else await this.#receipt(operation, pending, epoch);
       throw new Error("The Joko node has this operation; its durable result was refreshed instead of discarding it.");
     }
+    if (pending.kind === "send" && !this.#joinedTask && pending.taskJoinId === undefined && this.newTaskDrafts) {
+      const identity = { profileId: credential.profileId };
+      await this.newTaskDrafts.read(identity);
+      if (!this.#current(epoch) || this.#credential !== credential || !this.#state.pending.includes(pending)) return;
+      const submission = this.#retainedFirstSend(credential, pending);
+      if (submission) {
+        const action = this.#claimMutation();
+        try {
+          // Seal the latest edits and flush all unsent input to the created
+          // task before removing the only pending proof of its first send.
+          await this.#releaseNewTaskConversation(identity, submission, true);
+          if (await this.#persistPending(pending, "remove", epoch)) this.#set({ error: undefined });
+        } finally { this.#releaseMutation(action); }
+        return;
+      }
+    }
     if (await this.#persistPending(pending, "remove", epoch)) {
       this.#set({ error: undefined });
       if (derivedTask) await this.#clearDerivedInput({ profileId: credential.profileId, sessionId: pending.sessionId! }, operationId, epoch);
-      if (this.newTaskDrafts && this.#activeProfileId) {
-        const identity = { profileId: this.#activeProfileId };
-        const draft = await this.newTaskDrafts.read(identity);
-        const submission = draft?.submission;
-        if (submission?.phase === "sending" && submission.sendOperationId === operationId
-          && submission.connectionId === credential.connectionId && submission.serverId === credential.serverId) {
-          await this.#recoverNewTaskComposerDraft(identity, submission.sessionId, submission.input);
-          await this.newTaskDrafts.clear(identity);
-        }
-      }
     }
   }
 
