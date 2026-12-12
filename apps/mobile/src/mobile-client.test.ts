@@ -9363,6 +9363,73 @@ describe("native mobile connection and operation ownership", () => {
       input: plainTextMobileComposerDraft("First\n\nQueued\n\nEditing") });
   });
 
+  it.each(["submit", "watch", "cold"] as const)("keeps the original creation when startup reports an unknown external effect via %s", async source => {
+    const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    const identity = { profileId: credential.profileId }, operationId = "interrupted-creation";
+    const worktree = configureNewTaskWorktree(network);
+    let receipt!: Operation;
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, id, mutation) => {
+      if (mutation.payload.case !== "createSession") throw new Error("Expected the original creation.");
+      receipt = create(OperationSchema, { operationId: id, connectionId: credential.connectionId, mutation,
+        state: OperationState.FAILED, error: create(ErrorInfoSchema, {
+          code: "EFFECT_OUTCOME_UNKNOWN", phase: "effect", message: "The service restarted before recording the outcome."
+        }) });
+      if (source === "cold") throw new Error("lost reply");
+      if (source === "submit") return receipt;
+      return create(OperationSchema, { operationId: id, connectionId: credential.connectionId, mutation, state: OperationState.RUNNING });
+    });
+    vi.mocked(network.waitOperation).mockImplementationOnce(async () => receipt);
+    const first = client(network, saved.storage, undefined, undefined, () => operationId, undefined, drafts);
+    await first.start();
+    await expect(first.create("target", "Retained", plainTextMobileComposerDraft("First"), undefined, undefined, {
+      optimisticConversation: true, signal: new AbortController().signal, waitForLeaveDecision: async () => false,
+      onUploadingChange: () => undefined }, worktree)).resolves.toEqual({ created: false, sent: false, definitive: false });
+    expect(network.submit).toHaveBeenCalledOnce();
+    expect(network.waitOperation).toHaveBeenCalledTimes(source === "watch" ? 1 : 0);
+    drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Queued"));
+    await drafts.newTask.queueFollowUp(identity, operationId, "original-follow-up", plainTextMobileComposerDraft("Queued"));
+    drafts.newTask.saveConversationInput(identity, operationId, plainTextMobileComposerDraft("Editing"));
+    await drafts.newTask.flush(identity);
+    const retained = drafts.newTask.readSync(identity)!;
+    const pending = saved.pending();
+    expect(pending).toMatchObject([{ kind: "create", operationId, connectionId: credential.connectionId }]);
+    first.dispose();
+
+    const next = fakeNetwork(), reopened = { ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) };
+    configureNewTaskWorktree(next);
+    vi.mocked(next.getOperation).mockResolvedValue(receipt);
+    const app = client(next, saved.storage, undefined, undefined, () => "not-a-retry", undefined, reopened);
+    await app.start();
+    await app.reconcile();
+    expect(next.getOperation).toHaveBeenCalledTimes(2);
+    for (const [owner, id] of vi.mocked(next.getOperation).mock.calls) {
+      expect(owner).toEqual(credential);
+      expect(id).toBe(operationId);
+    }
+    expect(saved.pending()).toEqual(pending);
+    expect(await reopened.newTask.readDurable(identity)).toEqual(retained);
+    expect(app.newTaskCreationStop(identity, retained.submission!)).toBeUndefined();
+    await expect(app.create("target", "Another", plainTextMobileComposerDraft("New"))).rejects.toThrow(/previous task creation/i);
+    expect(next.waitOperation).not.toHaveBeenCalled();
+    expect(next.submit).not.toHaveBeenCalled();
+    expect(next.probeTargetWorktree).not.toHaveBeenCalled();
+  });
+
+  it("releases a rejected create on EFFECT_FAILED even if the message describes an unknown outcome", async () => {
+    const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
+    vi.mocked(network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: credential.connectionId, mutation, state: OperationState.FAILED,
+      error: create(ErrorInfoSchema, { code: "EFFECT_FAILED", phase: "effect", message: "EFFECT_OUTCOME_UNKNOWN" })
+    }));
+    const app = client(network, saved.storage, undefined, undefined, () => "rejected-create", undefined, drafts);
+    await app.start();
+    const input = plainTextMobileComposerDraft("Keep this");
+    await expect(app.create("target", "Rejected", input)).resolves.toEqual({ created: false, sent: false, definitive: true });
+    expect(saved.pending()).toEqual([]);
+    expect(await drafts.newTask.readDurable({ profileId: credential.profileId })).toEqual({ targetId: "target", name: "Rejected", input });
+    expect(network.submit).toHaveBeenCalledOnce();
+  });
+
   it("retains proof of local preparation if the initial receipt write fails before dispatch", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential), drafts = memoryDraftStores();
     const app = client(network, saved.storage, undefined, undefined, () => "local-only", undefined, drafts);

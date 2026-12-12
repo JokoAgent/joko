@@ -841,6 +841,12 @@ export interface MobileNewTaskResult {
 }
 const newTaskAwaitingSession = "The task was created. Its first message is retained until the new task appears in the authoritative snapshot.";
 
+// Startup recovery marks an interrupted external effect FAILED without
+// establishing whether the original task or its workspace was created.
+function unknownCreationOutcome(operation: Operation): boolean {
+  return operation.state === OperationState.FAILED && operation.error?.code === "EFFECT_OUTCOME_UNKNOWN";
+}
+
 export type MobileAppCommandOutcome =
   | { readonly kind: "help"; readonly status: "succeeded" }
   | { readonly kind: "jumpSession"; readonly status: "succeeded"; readonly sessionId: string }
@@ -11565,8 +11571,10 @@ export class MobileClient {
     result: TrackedMutationResult
   ): Promise<MobileNewTaskResult> {
     if (!this.newTaskDrafts || !this.composerDrafts) throw new Error("Retained new-task drafts are unavailable.");
-    if (!result.definitive) return { created: false, sent: false, definitive: false };
     const operation = result.operation;
+    if (!result.definitive || operation && unknownCreationOutcome(operation)) {
+      return { created: false, sent: false, definitive: false };
+    }
     if (!result.accepted || operation?.state !== OperationState.SUCCEEDED) {
       await this.newTaskDrafts.clearSubmission(identity, submission.createOperationId);
       return { created: false, sent: false, definitive: true };
@@ -19383,6 +19391,10 @@ export class MobileClient {
       this.#set({
         error: `Operation ${pending.operationId} returned with the wrong durable identity and was ignored. Its local receipt was retained.`
       });
+      return;
+    }
+    if (pending.kind === "create" && unknownCreationOutcome(operation)) {
+      this.#set({ error: operation.error?.message || `Operation ${pending.operationId} is not yet confirmed. The original task input was retained.` });
       return;
     }
     if (operation.state === OperationState.FAILED || operation.state === OperationState.CONFLICT || operation.state === OperationState.CANCELLED) {
