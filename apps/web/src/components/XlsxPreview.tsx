@@ -1,5 +1,5 @@
 import { SPREADSHEET_PREVIEW_MAX_FILE_BYTES } from "@joko/contracts";
-import { useCallback, useEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import type { SpreadsheetSheetPreviewView } from "../model.js";
 import {
   DEFAULT_SPREADSHEET_TABLE_LABELS,
@@ -52,35 +52,22 @@ export function XlsxPreview({
   });
 
   const readSheetRef = useRef(readSheet);
-  readSheetRef.current = readSheet;
-
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
-
+  useLayoutEffect(() => { readSheetRef.current = readSheet; }, [readSheet]);
+  const ownerRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
   const readingRef = useRef(false);
-  const pendingSheetRef = useRef<{ readonly key: string; readonly sheetIndex: number; readonly reqId: number } | null>(null);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      requestIdRef.current += 1;
-      pendingSheetRef.current = null;
-    };
-  }, []);
+  const pendingSheetRef = useRef<{ readonly signal: AbortSignal; readonly sheetIndex: number; readonly reqId: number } | null>(null);
 
   const drainReads = useCallback(async (): Promise<void> => {
-    if (readingRef.current || !visibleRef.current) return;
+    if (readingRef.current) return;
     readingRef.current = true;
     try {
-      while (pendingSheetRef.current !== null && visibleRef.current && mountedRef.current) {
+      while (pendingSheetRef.current !== null) {
         const next = pendingSheetRef.current;
         pendingSheetRef.current = null;
         try {
-          const data = await readSheetRef.current(next.sheetIndex);
-          if (!mountedRef.current || cacheRef.current.key !== next.key) continue;
+          const data = await readSheetRef.current(next.sheetIndex, next.signal);
+          if (next.signal.aborted) continue;
           const sheets = cacheRef.current.sheets;
           if (!sheets.has(data.sheetIndex) && sheets.size >= XLSX_PREVIEW_MAX_CACHED_SHEETS) {
             const oldest = sheets.keys().next();
@@ -99,7 +86,7 @@ export function XlsxPreview({
             setState({ kind: "ready", data, switchingSheet: false });
           }
         } catch (error) {
-          if (!mountedRef.current || requestIdRef.current !== next.reqId) continue;
+          if (next.signal.aborted || requestIdRef.current !== next.reqId) continue;
           const message = error instanceof Error ? error.message : String(error);
           if (/30\s*MB|exceeds.*limit/iu.test(message)) {
             setState({ kind: "oversize" });
@@ -115,13 +102,8 @@ export function XlsxPreview({
 
   const requestSheet = useCallback(
     (sheetIndex: number, isInitial: boolean): void => {
-      if (oversizeKnown) {
-        setState({ kind: "oversize" });
-        return;
-      }
-      if (cacheRef.current.key !== fileKey) {
-        cacheRef.current = { key: fileKey, selectedSheet: 0, sheets: new Map() };
-      }
+      const owner = ownerRef.current;
+      if (owner === null) return;
       cacheRef.current.selectedSheet = sheetIndex;
       const reqId = ++requestIdRef.current;
 
@@ -140,36 +122,36 @@ export function XlsxPreview({
         );
       }
 
-      pendingSheetRef.current = { key: fileKey, sheetIndex, reqId };
-      if (visibleRef.current) {
-        void drainReads();
-      }
+      pendingSheetRef.current = { signal: owner.signal, sheetIndex, reqId };
+      void drainReads();
     },
-    [drainReads, fileKey, oversizeKnown]
+    [drainReads]
   );
 
-  const prevKeyRef = useRef<string | null>(null);
-  useEffect(() => {
-    const isNewFile = prevKeyRef.current !== fileKey;
-    prevKeyRef.current = fileKey;
+  // Only a visible workbook revision owns reads. A failure is a terminal
+  // result for that request, not a state change that should start another RPC.
+  useLayoutEffect(() => {
+    const isNewFile = cacheRef.current.key !== fileKey;
+    if (isNewFile || oversizeKnown) {
+      cacheRef.current = { key: fileKey, selectedSheet: 0, sheets: new Map() };
+    }
     if (oversizeKnown) {
-      pendingSheetRef.current = null;
       setState({ kind: "oversize" });
       return;
     }
-    if (isNewFile) {
-      cacheRef.current = { key: fileKey, selectedSheet: 0, sheets: new Map() };
-      requestSheet(0, true);
+    if (!visible) {
+      if (isNewFile) setState({ kind: "loading" });
       return;
     }
-    if (visible) {
-      if (pendingSheetRef.current !== null) {
-        void drainReads();
-      } else if (!cacheRef.current.sheets.has(cacheRef.current.selectedSheet)) {
-        requestSheet(cacheRef.current.selectedSheet, state.kind !== "ready");
-      }
-    }
-  }, [drainReads, fileKey, oversizeKnown, requestSheet, state.kind, visible]);
+    const owner = new AbortController();
+    ownerRef.current = owner;
+    requestSheet(cacheRef.current.selectedSheet, isNewFile);
+    return () => {
+      ownerRef.current = null;
+      pendingSheetRef.current = null;
+      owner.abort();
+    };
+  }, [fileKey, oversizeKnown, requestSheet, visible]);
 
   const handleSelectSheet = useCallback(
     (nextIndex: number): void => {

@@ -56,7 +56,7 @@ describe("SpreadsheetTable & XlsxPreview", () => {
 
   it("coalesces rapid sheet tab switches, evicts oldest cached sheet past 4, and defers RPC while visible=false", async () => {
     const inflight = new Map<number, ReturnType<typeof deferred<SpreadsheetSheetPreviewView>>>();
-    const readSheet = vi.fn((sheetIndex: number) => {
+    const readSheet = vi.fn((sheetIndex: number, _signal?: AbortSignal) => {
       const d = deferred<SpreadsheetSheetPreviewView>();
       inflight.set(sheetIndex, d);
       return d.promise;
@@ -77,7 +77,7 @@ describe("SpreadsheetTable & XlsxPreview", () => {
       root.render(<XlsxPreview fileKey="wb-1" visible={true} readSheet={readSheet} />);
     });
     expect(readSheet).toHaveBeenCalledTimes(1);
-    expect(readSheet).toHaveBeenLastCalledWith(0);
+    expect(readSheet).toHaveBeenLastCalledWith(0, expect.any(AbortSignal));
 
     await act(async () => {
       inflight.get(0)!.resolve(sheetPayload(0));
@@ -127,7 +127,7 @@ describe("SpreadsheetTable & XlsxPreview", () => {
     // Sheet 0 was oldest and evicted -> clicking Sheet 0 triggers a fresh RPC
     await act(async () => { tabs()[0]!.click(); });
     expect(readSheet.mock.calls.length).toBe(callCountAfterFill + 1);
-    expect(readSheet).toHaveBeenLastCalledWith(0);
+    expect(readSheet).toHaveBeenLastCalledWith(0, expect.any(AbortSignal));
   });
 
   it("retains measured multiline row heights and scrollTop across hidden-tab zero-rect toggles when virtualized (>200 rows)", async () => {

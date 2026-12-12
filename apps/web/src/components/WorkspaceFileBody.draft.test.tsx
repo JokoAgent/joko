@@ -3,10 +3,11 @@
 import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { Code, ConnectError } from "@connectrpc/connect";
+import { SPREADSHEET_PREVIEW_MAX_FILE_BYTES } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { deferred } from "../deferred.test-support.js";
-import type { WorkspaceFilePreviewView } from "../model.js";
+import type { SpreadsheetSheetPreviewView, WorkspaceFilePreviewView } from "../model.js";
 import { workspaceDocumentController } from "../workspace-document-controller.js";
 import { WorkspaceFileBody, type WorkspaceFileBodyHandle } from "./WorkspaceFileBody.js";
 import type { WorkspaceFileReconnectDraft } from "./workspace-file-editor.js";
@@ -73,6 +74,62 @@ it.each([["csv", ","], ["tsv", "\t"]] as const)("keeps %s table and source on th
     expect(cells()).toEqual(["External", "42"]);
     expect(draft.current).toBeUndefined();
     expect(write).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("retires hidden and oversized XLSX reads and leaves a failed revision on its fallback without polling", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const path = "report.xlsx";
+  const sheet = (index: number, content: string): SpreadsheetSheetPreviewView => ({
+    path, name: path, sheetNames: ["First", "Second"], sheetIndex: index, sheetName: index === 0 ? "First" : "Second",
+    rows: [["Name"], [content]], totalRows: 2, totalColumns: 1, truncatedRows: false, truncatedColumns: false
+  });
+  const hidden = deferred<SpreadsheetSheetPreviewView>();
+  const replaced = deferred<SpreadsheetSheetPreviewView>();
+  const read = vi.fn<AppController["readWorkspaceSpreadsheetPreview"]>()
+    .mockResolvedValueOnce(sheet(0, "Original"))
+    .mockReturnValueOnce(hidden.promise)
+    .mockReturnValueOnce(replaced.promise)
+    .mockRejectedValueOnce(new Error("Invalid workbook"))
+    .mockResolvedValue(sheet(0, "Repaired"));
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, readWorkspaceSpreadsheetPreview: read,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const render = (revision: string, visible = true, byteSize = 1024) => act(async () => root.render(
+    <WorkspaceFileBody controller={controller} workspaceId="workspace" sessionId="task" path={path} visible={visible}
+      preview={{ path, name: path, kind: "binary", revision, byteSize, truncated: false }}
+      canWrite={false} labels={{ unavailable: "Workbook unavailable" }} />
+  ));
+  try {
+    await render("original");
+    expect(host.querySelector("tbody")?.textContent).toContain("Original");
+    await act(async () => host.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click());
+    expect(read).toHaveBeenLastCalledWith("workspace", path, { sheetIndex: 1 }, expect.any(AbortSignal));
+    await render("original", false);
+    expect(read.mock.calls[1]![3]?.aborted).toBe(true);
+    await act(async () => hidden.resolve(sheet(1, "Retired")));
+    expect(host.textContent).not.toContain("Retired");
+    expect(read).toHaveBeenCalledTimes(2);
+    await render("original");
+    expect(read.mock.calls.map(call => call[2]?.sheetIndex)).toEqual([0, 1, 1]);
+    await render("large", true, SPREADSHEET_PREVIEW_MAX_FILE_BYTES + 1);
+    expect(read.mock.calls[2]![3]?.aborted).toBe(true);
+    await act(async () => replaced.resolve(sheet(1, "Obsolete")));
+    expect(host.textContent).toContain("30 MB");
+    expect(host.querySelector("table")).toBeNull();
+    expect(read).toHaveBeenCalledTimes(3);
+
+    await render("invalid");
+    await render("invalid");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Workbook unavailable");
+    expect(read).toHaveBeenCalledTimes(4);
+    await render("repaired");
+    expect(read.mock.calls.map(call => call[2]?.sheetIndex)).toEqual([0, 1, 1, 0, 0]);
+    expect(host.querySelector("tbody")?.textContent).toContain("Repaired");
   } finally {
     await act(async () => root.unmount());
     host.remove();
