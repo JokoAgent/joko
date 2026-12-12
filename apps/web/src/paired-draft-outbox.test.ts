@@ -5,7 +5,10 @@ import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { extensionSettingsProfileKey } from "./extension-settings-operation.js";
 import { LocalState } from "./local-state.js";
-import { flushPairedDraftOutbox } from "./paired-draft-outbox.js";
+import { emptySnapshot, type AppSnapshot, type NewSessionLocalDraft } from "./model.js";
+import { plainTextToComposerDocument } from "./composer-quote-document.js";
+import { flushPairedDraftOutbox, newDraftOriginCurrent } from "./paired-draft-outbox.js";
+import type { PairedDraftPort } from "@joko/connection-transport";
 import { sha256HexSync } from "./web-crypto.js";
 
 const profile = { id: "home", deviceId: "desktop", serverId: "server", name: "Home", origin: "https://home.example" };
@@ -14,6 +17,138 @@ const draft = (text: string) => ({ text, mentions: [], attachments: [], delivery
 const receipt = (revision: bigint, digest: string) => create(ComposerDraftStateSchema, { revision, digest });
 beforeEach(() => { vi.stubGlobal("indexedDB", new IDBFactory()); vi.stubGlobal("IDBKeyRange", IDBKeyRange); });
 afterEach(() => vi.unstubAllGlobals());
+
+const scope = profile.serverId + "\u0000" + profile.id;
+const origin = { owner: task.owner, profileId: profile.id, backendId: "pi", backendGeneration: 3,
+  target: { id: "repo", revision: 4n, workspaceId: "work" } };
+const form = (text: string): NewSessionLocalDraft => ({
+  selection: { kind: "target", targetId: "repo" }, nativeStart: { kind: "fresh" }, providerId: "provider", modelId: "private-setting",
+  fastMode: false, permissionMode: "ask", planMode: false, text, editorDocument: plainTextToComposerDocument(text), mentions: [], attachments: []
+});
+const replay = (local: LocalState, port: PairedDraftPort, current = () => true) =>
+  flushPairedDraftOutbox(local, profile, new AbortController().signal, () => false, () => undefined, { current, open: () => port });
+
+it("replays only an edited new form after reopening storage and reconciles a lost receipt without duplicating it", async () => {
+  const first = await LocalState.open();
+  await first.saveProfile(profile, "paired");
+  await first.saveNewSessionDraft(scope, form("legacy"));
+  await first.saveNewSessionDraft(scope, { ...form("legacy"), planMode: true }, origin);
+  expect(await first.pendingNewComposerDraft(profile)).toBeUndefined();
+  await first.saveNewSessionDraft(scope, form("typed offline"), origin);
+  const local = await LocalState.open();
+  let head = receipt(0n, "");
+  const write = vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
+    expect(body?.spans).toHaveLength(1);
+    expect(body?.spans[0]?.value.value).toBe("typed offline");
+    head = receipt(revision + 1n, sha256HexSync(pairedDraftBytes(undefined, body!)));
+    throw new Error("receipt lost");
+  });
+  const port = { read: async () => head, write };
+  expect(await replay(local, port)).toBe(true);
+  expect(await local.pendingNewComposerDraft(profile)).toBeDefined();
+  expect(await replay(local, port)).toBe(false);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+  expect(await local.newComposerCheckpoint(profile)).toEqual({ revision: "1", digest: head.digest });
+  expect(await local.readNewSessionDraft(scope)).toMatchObject({ text: "typed offline", modelId: "private-setting" });
+});
+
+it("retains a newer empty-input tombstone when the previous new-form acknowledgement arrives late", async () => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  await local.saveNewSessionDraft(scope, form("first"), origin);
+  let head = receipt(0n, "");
+  const write = vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
+    head = receipt(revision + 1n, body ? sha256HexSync(pairedDraftBytes(undefined, body)) : "");
+    if (revision === 0n) await local.saveNewSessionDraft(scope, form(""), origin);
+    return head;
+  });
+  const port = { read: async () => head, write };
+  await replay(local, port);
+  expect((await local.pendingNewComposerDraft(profile))?.draft.text).toBe("");
+  await replay(local, port);
+  expect(write).toHaveBeenLastCalledWith(1n, undefined);
+  expect(await local.newComposerCheckpoint(profile)).toEqual({ revision: "2", digest: "" });
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+});
+
+it.each(["newer", "pending", "different", "settled"] as const)(
+  "retires the saved form only for an accepted receipt when another window records a %s checkpoint", async change => {
+    const local = await LocalState.open(), other = await LocalState.open();
+    await local.saveProfile(profile, "paired");
+    await local.saveNewSessionDraft(scope, form("offline"), origin);
+    const saved = await local.pendingNewComposerDraft(profile);
+    expect(saved).toBeDefined();
+    const write = vi.fn(async (revision: bigint, body?: PairedComposerDraft) => {
+      const digest = sha256HexSync(pairedDraftBytes(undefined, body!));
+      expect(await other.newComposerCheckpoint(profile)).toEqual({ revision: "0", digest: "", pending: digest });
+      await other.newComposerCheckpoint(profile, {
+        revision: change === "newer" ? "2" : "1", digest: change === "different" ? "a".repeat(64) : digest,
+        ...(change === "pending" ? { pending: "" } : {})
+      });
+      return receipt(revision + 1n, digest);
+    });
+    expect(await replay(local, { read: async () => receipt(0n, ""), write })).toBe(false);
+    expect(write).toHaveBeenCalledTimes(1);
+    const checkpoint = await local.newComposerCheckpoint(profile);
+    expect(checkpoint?.revision).toBe(change === "newer" ? "2" : "1");
+    expect(checkpoint?.pending).toBe(change === "pending" ? "" : undefined);
+    if (change === "different") expect(checkpoint?.digest).toBe("a".repeat(64));
+    expect((await local.pendingNewComposerDraft(profile))?.row).toEqual(change === "settled" ? undefined : saved!.row);
+  }
+);
+
+it("does not revive a submitted form or push on conflict, a live editor, or a replaced pairing", async () => {
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  await local.saveNewSessionDraft(scope, form("offline"), origin);
+  const port = { read: vi.fn(async () => receipt(2n, "b".repeat(64))), write: vi.fn() };
+  await replay(local, port, () => false);
+  expect(port.read).not.toHaveBeenCalled();
+  await replay(local, port);
+  expect(await local.pendingNewComposerDraft(profile)).toBeDefined();
+  port.read.mockImplementationOnce(async () => { await local.clearNewSessionDraft(scope); return receipt(0n, ""); });
+  await replay(local, port);
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+  expect(await local.readNewSessionDraft(scope)).toBeUndefined();
+  await local.saveNewSessionDraft(scope, form("next"), origin);
+  const next = { ...profile, deviceId: "replacement" };
+  await local.saveProfile(next, "new-pairing");
+  expect(await local.pendingNewComposerDraft(next)).toBeUndefined();
+  await replay(local, port);
+  expect(port.read).toHaveBeenCalledTimes(2);
+  expect(port.write).not.toHaveBeenCalled();
+});
+
+it("rechecks the original trusted project, workspace and backend generation before a background publish", async () => {
+  const target = { ...origin.target, backendId: "pi", name: "Original", workspaceName: "Project", trusted: true, pinned: false, archived: false };
+  const snapshot: AppSnapshot = { ...emptySnapshot(), targets: [target], backends: [{ id: "pi", version: "1", name: "Pi",
+    health: "healthy", instanceGeneration: 3, capabilities: new Map([["input.text", { name: "input.text", supported: true, options: [] }]]) }] };
+  expect(newDraftOriginCurrent(origin, snapshot)).toBe(true);
+  for (const changed of [{ trusted: false }, { archived: true }, { workspaceId: "replacement" }, { revision: 5n }, { backendId: "other" }]) {
+    expect(newDraftOriginCurrent(origin, { ...snapshot, targets: [{ ...target, ...changed }] })).toBe(false);
+  }
+  expect(newDraftOriginCurrent(origin, { ...snapshot, backends: [{ ...snapshot.backends[0]!, instanceGeneration: 4 }] })).toBe(false);
+  const local = await LocalState.open();
+  await local.saveProfile(profile, "paired");
+  await local.saveNewSessionDraft(scope, form("original project"), origin);
+  let live: AppSnapshot = { ...snapshot, targets: [] };
+  const active = () => newDraftOriginCurrent(origin, live);
+  const port = { read: vi.fn(async () => {
+    live = { ...snapshot, targets: [{ ...target, revision: 5n, workspaceId: "replacement" }] };
+    return receipt(0n, "");
+  }), write: vi.fn() };
+  await replay(local, port, active);
+  expect(port.read).not.toHaveBeenCalled();
+  live = snapshot;
+  await replay(local, port, active);
+  await replay(local, port, active);
+  expect(port.read).toHaveBeenCalledTimes(1);
+  expect(port.write).not.toHaveBeenCalled();
+  expect((await local.pendingNewComposerDraft(profile))?.row.target).toEqual(origin.target);
+  await local.saveNewSessionDraft(scope, form("original project"), { ...origin, target: live.targets[0]! });
+  expect(await local.pendingNewComposerDraft(profile)).toBeUndefined();
+});
 
 it("replays an offline edit from a fresh database connection without the original editor and recovers a lost receipt", async () => {
   const first = await LocalState.open();

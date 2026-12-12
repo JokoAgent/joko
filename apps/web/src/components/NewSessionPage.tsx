@@ -2,6 +2,7 @@ import type { JSONContent } from "@tiptap/core";
 import { automaticTaskProviderGroupPrefix, checkPairedDraftRoundTrip, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
 import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { decodeWebDraft, encodeNewComposerDraft } from "../paired-composer-draft.js";
+import type { PairedNewDraftOrigin } from "../paired-draft-outbox.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
@@ -374,7 +375,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const controllerRef = useRef(controller);
   const translatorRef = useRef(t);
   const draftSaveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const latestDraftRef = useRef<{ readonly controller: AppController; readonly draft: NewSessionLocalDraft } | undefined>(undefined);
+  const latestDraftRef = useRef<{ readonly controller: AppController; readonly draft: NewSessionLocalDraft;
+    readonly paired?: PairedNewDraftOrigin } | undefined>(undefined);
   const contactsDialogueRef = useRef<NewSessionLocalDraft["contactsDialogue"]>(undefined);
   const restoredExecutionRef = useRef<NewSessionLocalDraft | undefined>(undefined);
   const consumedModelRequestRef = useRef<string | undefined>(undefined);
@@ -435,8 +437,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       preparationRef.current = receipt;
       setPreparation(receipt);
       const draft = { ...current.draft, preparation: receipt };
-      latestDraftRef.current = { controller: current.controller, draft };
-      await enqueueNewSessionDraftSave(draftSaveChainRef, { current: current.controller }, draft);
+      latestDraftRef.current = { ...current, draft };
+      await enqueueNewSessionDraftSave(draftSaveChainRef, { current: current.controller }, draft, current.paired);
       if (preparationOwnerRef.current !== preparationOwner) throw new Error("The new task draft owner changed.");
     }
   }), [preparationOwner]);
@@ -1113,7 +1115,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       mountedRef.current = false;
       const latest = latestDraftRef.current;
       if (!submittingRef.current && latest !== undefined) {
-        void enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, latest.draft).catch(() => undefined);
+        void enqueueNewSessionDraftSave(draftSaveChainRef, { current: latest.controller }, latest.draft, latest.paired).catch(() => undefined);
       }
       revokeAttachments(attachmentsRef.current);
       revokeBrowserCommentPreviews(browserCommentsRef.current);
@@ -1600,6 +1602,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (resolveModelSpeed(selectedModel, fastMode) !== fastMode) setFastMode(false);
   }, [modelKey, selectedModel?.modelId, selectedModel?.providerId, selectedModel?.supportsFast, selectedModel?.supportsUltrafast, fastMode]);
 
+  const pairedEligible = !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
+    && !controller.state.sessionAccess && !controller.state.partnerWindowOwner && controller.state.taskSource?.kind !== "joined"
+    && !contactsDraft && !recommendationNonce && !regionCaptureAttachment && !recommendationBusy && startKind === "fresh"
+    && !personalDevelopmentLaunch && !objectiveDialog && !composerBuiltInCommand(text, commandOptions)
+    && !submitting && !voice.active && !pastedTextTarget && (selection?.kind !== "target" || selected?.trusted === true && !selected.archived);
   useEffect(() => {
     if (!hydrated || hydratedProfileScope !== profileScope || submitting) return;
     const draft: NewSessionLocalDraft = {
@@ -1631,14 +1638,19 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       ...(canSelectExtraDirectories ? { extraDirectoryIds } : {})
     };
     const sourceControllerRef = { current: controllerRef.current };
-    latestDraftRef.current = { controller: sourceControllerRef.current, draft };
+    const paired = pairedEligible && pairedPin && controller.state.activeProfile && controller.openNewComposerDraft && backend && selection
+      ? { owner: pairedPin, profileId: controller.state.activeProfile.id, backendId: backend.id, backendGeneration: backend.instanceGeneration,
+        ...(selected ? { target: { id: selected.id, revision: selected.revision, workspaceId: selected.workspaceId } } : {}) }
+      : undefined;
+    latestDraftRef.current = { controller: sourceControllerRef.current, draft, paired };
     let cancelled = false;
     const timer = window.setTimeout(() => {
       if (latestDraftRef.current?.draft !== draft) return;
-      void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft).then(() => { if (!cancelled) setDraftError(undefined); }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
+      void enqueueNewSessionDraftSave(draftSaveChainRef, sourceControllerRef, draft, paired).then(() => { if (!cancelled) setDraftError(undefined); }).catch((error: unknown) => { if (!cancelled) setDraftError(messageOf(error)); });
     }, 420);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [controller.saveNewSessionDraft, attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, worktreeEnabled, worktreeSourceRef]);
+  }, [controller.saveNewSessionDraft, controller.openNewComposerDraft, pairedEligible, pairedPin, backend?.id, backend?.instanceGeneration, selected?.revision, selected?.workspaceId,
+    attachments, browserComments, canSelectExtraDirectories, editorDocument, effort, execution.effortSupported, execution.fastModeSupported, execution.permissionModes, execution.planModeSupported, extraDirectoryIds, fastMode, hydrated, hydratedProfileScope, mentions, inlineMentionRanges, modelKey, nativeReference, permissionMode, planMode, preparation, profileScope, refreshWorktreeRemote, selected?.id, selectedModel?.efforts, selectedModel?.supportsFast, selectionKey, startKind, submitting, taskModelGroupId, taskModelGroupsAllowed, text, worktreeEnabled, worktreeSourceRef]);
 
   const draftMedia = [...attachments, ...browserComments.map((item) => item.screenshot)];
   const attachmentsAllowed = draftAttachmentsAllowed(draftMedia, attachmentPolicy);
@@ -1775,11 +1787,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }), [text, editorDocument, attachments, browserComments, mentions, inlineMentionRanges, pairedSkillIntent]);
   const [pairedNotice, setPairedNotice] = useState<DraftNotice>();
   const pairedLabels = draftLabels(controller.state.effectiveLocale);
-  const pairedReady = !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
-    && controller.state.connectionState === "connected" && !controller.state.sessionAccess && !controller.state.partnerWindowOwner
-    && !contactsDraft && !recommendationNonce && !regionCaptureAttachment && !recommendationBusy && startKind === "fresh"
-    && !personalDevelopmentLaunch && !objectiveDialog && !composerBuiltInCommand(text, commandOptions)
-    && !submitting && !voice.active && !pastedTextTarget && (selection?.kind !== "target" || selected?.trusted === true && !selected.archived);
+  const pairedReady = pairedEligible && controller.state.connectionState === "connected";
   useLayoutEffect(() => {
     setPairedNotice(undefined);
     const open = controller.openNewComposerDraft;
@@ -3734,9 +3742,10 @@ function draftAttachmentsAllowed(
 function enqueueNewSessionDraftSave(
   chainRef: { current: Promise<void> },
   controllerRef: { current: AppController },
-  draft: NewSessionLocalDraft
+  draft: NewSessionLocalDraft,
+  paired?: PairedNewDraftOrigin
 ): Promise<void> {
-  const operation = controllerRef.current.saveNewSessionDraft(draft);
+  const operation = paired ? controllerRef.current.saveNewSessionDraft(draft, paired) : controllerRef.current.saveNewSessionDraft(draft);
   chainRef.current = operation.catch(() => undefined);
   return operation;
 }

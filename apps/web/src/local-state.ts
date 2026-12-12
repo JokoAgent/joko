@@ -3,7 +3,7 @@ import { normalizeImageAnnotationStrokes, sameImageAnnotationStrokes, type Image
 import { shouldRecordDraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft } from "@joko/contracts";
 import type { DraftCheckpoint } from "@joko/connection-transport";
-import type { PendingPairedDraft, PairedDraftTask } from "./paired-draft-outbox.js";
+import type { PendingPairedDraft, PairedDraftTask, PairedNewDraftOrigin, PendingPairedNewDraft } from "./paired-draft-outbox.js";
 import { offlineInboxProfileKeyPrefix } from "@joko/contracts";
 import { endpointOrigin, normalizeEndpointTransport, rememberEndpointTransport, rememberEndpointTrust, retainIrohRelayRequest, retireEndpointTrust, selectEndpointTransport, trustedEndpointTransport, type RetainedIrohRelayRequest } from "@joko/connection-transport/trust";
 import { builtinSkillIntentForText } from "./builtin-skill-intent.js";
@@ -20,7 +20,7 @@ import {
   normalizeNavigationWidth,
   type NavigationMode
 } from "./navigation-layout.js";
-import { persistentWebSecretEncryptionAvailable } from "./web-crypto.js";
+import { persistentWebSecretEncryptionAvailable, randomUuid } from "./web-crypto.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
   readRendererPreferenceValues, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
@@ -116,6 +116,7 @@ interface PersistedComposerDraft extends Omit<ComposerDraft, "attachments" | "br
 interface PersistedNewSessionLocalDraft extends Omit<NewSessionLocalDraft, "attachments" | "browserComments"> {
   readonly attachments: readonly PersistedAttachment[];
   readonly browserComments: readonly PersistedBrowserCommentDraftItem[];
+  readonly pairedOutbox?: PendingPairedNewDraft;
 }
 
 interface PersistedPendingExtensionSuggestion extends Omit<PendingExtensionSuggestionView, "draft"> {
@@ -1328,16 +1329,48 @@ export class LocalState {
     return current && (finish || !!draft && draft.revision === row.revision);
   }
 
-  async newComposerCheckpoint(profile: ConnectionProfile, next?: DraftCheckpoint) {
+  async pendingNewComposerDraft(profile: ConnectionProfile) {
+    const key = newSessionDraftKey(profile.serverId + "\u0000" + profile.id);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE]), done = transactionDone(tx);
+    const [saved, owner] = await Promise.all([
+      requestResult<PersistedNewSessionLocalDraft | undefined>(tx.objectStore(DRAFT_STORE).get(key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))
+    ]);
+    await done;
+    const row = saved?.pairedOutbox;
+    if (!saved || !row?.token || !owner || row.profileId !== profile.id || row.owner !== extensionSettingsProfileKey(profile)
+      || row.owner !== extensionSettingsProfileKey(owner)) return;
+    const draft = restoreNewSessionLocalDraft(saved);
+    if (!draft || draft.nativeStart.kind !== "fresh" || draft.contactsDialogue || draft.attachments.length !== saved.attachments.length
+      || saved.browserComments.length || draft.extraDirectoryIds?.length || !newDraftSelectionMatches(draft, row)) return;
+    return { row, draft };
+  }
+
+  async newComposerCheckpoint(profile: ConnectionProfile, next?: DraftCheckpoint, expected?: PendingPairedNewDraft) {
     const pin = extensionSettingsProfileKey(profile);
-    const key = newSessionDraftKey(profile.serverId + "\u0000" + profile.id) + "\u0000paired";
+    const draftKey = newSessionDraftKey(profile.serverId + "\u0000" + profile.id), key = draftKey + "\u0000paired";
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], next ? "readwrite" : "readonly"), done = transactionDone(tx);
     const store = tx.objectStore(DRAFT_STORE);
-    const [row, owner] = await Promise.all([requestResult<{ pin: string; receipt: DraftCheckpoint } | undefined>(store.get(key)),
-      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id))]);
+    const [row, owner, saved] = await Promise.all([requestResult<{ pin: string; receipt: DraftCheckpoint } | undefined>(store.get(key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(profile.id)),
+      expected && requestResult<PersistedNewSessionLocalDraft | undefined>(store.get(draftKey))]);
     const current = owner && extensionSettingsProfileKey(owner) === pin;
     const samePairing = !row || row.pin === pin;
-    if (current && samePairing && next && shouldRecordDraftCheckpoint(row?.receipt, next)) store.put({ pin, receipt: next }, key);
+    if (expected && (!current || expected.owner !== pin || saved?.pairedOutbox?.token !== expected.token)) {
+      await done;
+      throw new LocalOnlyDraft("The pending new-task draft changed.");
+    }
+    if (current && samePairing && next) {
+      const prior = row?.receipt;
+      const record = shouldRecordDraftCheckpoint(prior, next);
+      if (record) store.put({ pin, receipt: next }, key);
+      // Another window can advance the checkpoint without rewriting the saved form.
+      const settled = prior?.revision === next.revision && prior.digest === next.digest && prior.pending === undefined;
+      if (saved && next.pending === undefined && (record || settled)) {
+        const { pairedOutbox: _finished, ...retained } = saved;
+        store.put(retained, draftKey);
+      }
+    }
     await done;
     if (!current) throw new Error("The original new-task profile is unavailable.");
     if (!samePairing) throw new LocalOnlyDraft("The new-task draft belongs to another pairing.");
@@ -1634,10 +1667,36 @@ export class LocalState {
     return true;
   }
 
-  async saveNewSessionDraft(scope: string, draft: NewSessionLocalDraft): Promise<void> {
+  async saveNewSessionDraft(scope: string, draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void> {
     const normalized = normalizeNewSessionLocalDraft(draft);
     if (normalized === undefined) throw new Error("The new-task draft is invalid.");
-    await this.put(DRAFT_STORE, newSessionDraftKey(scope), persistNewSessionLocalDraft(normalized));
+    const key = newSessionDraftKey(scope), value = persistNewSessionLocalDraft(normalized);
+    if (!paired || normalized.nativeStart.kind !== "fresh" || normalized.contactsDialogue || normalized.builtinSkillIntent
+      || normalized.extraDirectoryIds?.length || draft.browserComments?.length || draft.attachments.length !== normalized.attachments.length
+      || !newDraftSelectionMatches(normalized, paired)) return this.put(DRAFT_STORE, key, value);
+    const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx);
+    const store = tx.objectStore(DRAFT_STORE);
+    const [previous, owner] = await Promise.all([
+      requestResult<PersistedNewSessionLocalDraft | undefined>(store.get(key)),
+      requestResult<ConnectionProfile | undefined>(tx.objectStore(PROFILE_STORE).get(paired.profileId))
+    ]);
+    if (!owner || paired.owner !== extensionSettingsProfileKey(owner) || scope !== owner.serverId + "\u0000" + owner.id) {
+      await done;
+      throw new Error("The original new-task profile is unavailable.");
+    }
+    // Hydrating an old unmarked form or changing only its model is not a new edit.
+    const prior = restoreNewSessionLocalDraft(previous);
+    const edited = prior ? prior.text !== normalized.text || JSON.stringify(prior.editorDocument) !== JSON.stringify(normalized.editorDocument)
+      || !sameAttachmentList(prior.attachments, normalized.attachments) : !!normalized.text || normalized.attachments.length > 0;
+    const pending = previous?.pairedOutbox;
+    const retain = pending && pending.owner === paired.owner && pending.backendId === paired.backendId && pending.backendGeneration === paired.backendGeneration
+      && pending.target?.id === paired.target?.id && pending.target?.workspaceId === paired.target?.workspaceId
+      && pending.target?.revision === paired.target?.revision;
+    // Empty saved input is an explicit clear. Removing the form itself retires its embedded token.
+    const pairedOutbox = edited || retain ? { ...paired, token: randomUuid() } : undefined;
+    store.put(pairedOutbox ? { ...value, pairedOutbox } : value, key);
+    await done;
+    if (pairedOutbox) this.pairedDraftChanges.dispatchEvent(new Event("pending"));
   }
 
   async readNewSessionDraft(scope: string): Promise<NewSessionLocalDraft | undefined> {
@@ -2681,6 +2740,11 @@ function restorePersistedAttachments(value: unknown): readonly AttachmentDraft[]
     });
   }
   return attachments;
+}
+
+function newDraftSelectionMatches(draft: NewSessionLocalDraft, origin: PairedNewDraftOrigin): boolean {
+  return origin.target ? draft.selection.kind === "target" && draft.selection.targetId === origin.target.id
+    : draft.selection.kind === "dialogue" && draft.selection.backendId === origin.backendId;
 }
 
 function persistNewSessionLocalDraft(draft: NewSessionLocalDraft): PersistedNewSessionLocalDraft {

@@ -19,7 +19,7 @@ import { createIrohClientIdentity, createTailcatClientIdentity, endpointIdentity
 import type { NativeTaskStatusLiveSource } from "./native-task-status-sources.js";
 import { nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "./native-task-status-projection.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
-import { flushPairedDraftOutbox, type PairedDraftTask, type PendingPairedDraft } from "./paired-draft-outbox.js";
+import { flushPairedDraftOutbox, newDraftOriginCurrent, type PairedDraftTask, type PairedNewDraftOrigin, type PendingPairedDraft } from "./paired-draft-outbox.js";
 import type { NativeTaskStatusCompletionSource } from "./native-task-status-completion.js";
 import { nativeTaskStatusAvatar } from "./native-task-status-avatar.js";
 import { readDesktopMenuBarUsage, type DesktopMenuBarSource, type DesktopMenuBarUsage } from "./desktop-menu-bar.js";
@@ -475,7 +475,7 @@ export interface AppController extends OperationApi {
     appendToExisting: boolean, isCurrent: () => boolean): Promise<"adopted" | "existing" | "stale">;
   restoreFirstInputDraft(sessionId: string, input: ComposerDraft): Promise<void>;
   readNewSessionDraft(): Promise<NewSessionLocalDraft | undefined>;
-  saveNewSessionDraft(draft: NewSessionLocalDraft): Promise<void>;
+  saveNewSessionDraft(draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void>;
   clearNewSessionDraft(): Promise<void>;
   prepareContactsDialogue(...args: Parameters<OrchestratorGateway["prepareContactsDialogue"]>): ReturnType<OrchestratorGateway["prepareContactsDialogue"]>;
   readRecentProjects(): Promise<readonly RecentProject[]>;
@@ -4285,8 +4285,12 @@ export function useAppController(): AppController {
         await newTaskDraftOperationTailsRef.current.get(selectedScope);
         return requireLocal(draftStore).readNewSessionDraft(selectedScope);
       },
-      saveNewSessionDraft: (draft: NewSessionLocalDraft): Promise<void> => {
+      saveNewSessionDraft: (draft: NewSessionLocalDraft, paired?: PairedNewDraftOrigin): Promise<void> => {
         const selectedScope = draftScope();
+        const query = new URLSearchParams(window.location.search);
+        if (paired && selectedScope === newTaskDraftScope && !query.has("partnerWindow") && !query.has("sessionWindow")) {
+          return enqueue(selectedScope, () => requireLocal(draftStore).saveNewSessionDraft(selectedScope, draft, paired));
+        }
         return enqueue(selectedScope, () => requireLocal(draftStore).saveNewSessionDraft(selectedScope, draft));
       },
       clearNewSessionDraft: (): Promise<void> => {
@@ -4346,14 +4350,17 @@ export function useAppController(): AppController {
   }, [taskGateway, state.activeProfile, draftStore, withDraftSurface]);
   useEffect(() => {
     const profile = state.activeProfile;
-    if (!profile || !draftStore || !artifactGateway?.pairedDraft || state.connectionState !== "connected" || state.sessionAccess
-      || new URLSearchParams(window.location.search).has("sessionWindow") || partnerApplicationWindowIdentity(window.location)) return;
+    const query = new URLSearchParams(window.location.search);
+    if (!profile || !draftStore || !artifactGateway || !artifactGateway.pairedDraft && !artifactGateway.newComposerDraft
+      || state.connectionState !== "connected" || state.sessionAccess || state.taskSource?.kind === "joined"
+      || query.has("sessionWindow") || query.has("partnerWindow") || partnerApplicationWindowIdentity(window.location)) return;
     const lifetime = new AbortController();
+    const original = (pin: string) => !lifetime.signal.aborted && gatewayRef.current === artifactGateway
+      && gatewayGenerationRef.current === linkGatewayGeneration && connectionStateRef.current === "connected"
+      && !partnerWindowOwnerRef.current && activeProfileRef.current !== undefined && extensionSettingsProfileKey(activeProfileRef.current) === pin;
     const current = (row: PendingPairedDraft) => {
       const task = snapshotRef.current.sessions.find(item => item.id === row.id), route = routeRef.current;
-      return !lifetime.signal.aborted && gatewayRef.current === artifactGateway && gatewayGenerationRef.current === linkGatewayGeneration
-        && connectionStateRef.current === "connected" && activeProfileRef.current !== undefined
-        && extensionSettingsProfileKey(activeProfileRef.current) === row.owner
+      return original(row.owner)
         && task?.composerDraftSync === true && !task.archived && task.generation === row.generation && task.backendId === row.backendId
         && task.targetId === row.targetId && !((route.kind === "session" || route.kind === "files") && route.sessionId === row.id);
     };
@@ -4364,7 +4371,12 @@ export function useAppController(): AppController {
       if (running) { requested = true; return; }
       running = true;
       const retry = await flushPairedDraftOutbox(draftStore, profile, lifetime.signal, current,
-        row => taskGateway().pairedDraft?.(row.id, row.generation, lifetime.signal)).catch(() => true);
+        row => taskGateway().pairedDraft?.(row.id, row.generation, lifetime.signal),
+        artifactGateway.newComposerDraft && routeRef.current.kind !== "newSession" ? {
+          current: row => original(row.owner) && routeRef.current.kind !== "newSession"
+            && !newTaskDraftOperationTailsRef.current.has(newSessionDraftScope(profile)) && newDraftOriginCurrent(row, snapshotRef.current),
+          open: () => taskGateway().newComposerDraft?.(profile, lifetime.signal)
+        } : undefined).catch(() => true);
       running = false;
       if (!lifetime.signal.aborted && (requested || retry)) {
         timer = setTimeout(run, requested ? 200 : delay);
@@ -4379,7 +4391,7 @@ export function useAppController(): AppController {
     window.addEventListener("online", wake);
     return () => { lifetime.abort(); clearTimeout(timer); draftStore.pairedDraftChanges?.removeEventListener("pending", wake);
       window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
-  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.route, draftStore, artifactGateway, linkGatewayGeneration, taskGateway]);
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, state.route, draftStore, artifactGateway, linkGatewayGeneration, taskGateway]);
   const readDraft = useCallback<AppController["readDraft"]>(async (sessionId) => {
     if (draftServerId === undefined || draftProfileId === undefined) return Promise.reject(new Error("Connect to Joko before reading a task draft."));
     return withDraftSurface(sessionId, surface => requireLocal(draftStore).readDraft(draftServerId, draftProfileId, sessionId, surface), "current-task");

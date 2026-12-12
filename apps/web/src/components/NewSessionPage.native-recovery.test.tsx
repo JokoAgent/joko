@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
 import { ComposerDraftStateSchema, PairedComposerDraftSchema, pairedDraftBytes } from "@joko/contracts";
 import { sha256HexSync } from "../web-crypto.js";
+import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
@@ -101,6 +102,23 @@ afterEach(async () => {
 });
 
 describe("new-task native draft recovery", () => {
+  it("pins the offline ordinary form to its original target when leaving before the debounce", async () => {
+    vi.useFakeTimers();
+    const profile = connectionProfile("paired", "node");
+    const api = controller({ discover: async () => [], draft: freshWorktreeDraft(false), profile });
+    const open = vi.fn(async () => undefined);
+    api.openNewComposerDraft = open;
+    const submit = vi.fn(async () => undefined);
+    const page = await renderPage({ ...api, state: { ...api.state, connectionState: "offline" } }, submit);
+    await act(async () => latestEditorProps!.onDocumentChange!(plainTextToComposerDocument("offline edit"), false));
+    await unmountPage(page.root);
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ text: "offline edit" }),
+      { owner: extensionSettingsProfileKey(profile), profileId: profile.id, backendId: "backend-1", backendGeneration: 1,
+        target: { id: "target-1", revision: 1n, workspaceId: "workspace-1" } });
+    expect(open).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("installs the chosen phone version in the ordinary form and preserves local creation settings", async () => {
     vi.useFakeTimers();
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
