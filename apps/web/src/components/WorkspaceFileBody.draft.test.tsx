@@ -81,6 +81,47 @@ it.each([["csv", ","], ["tsv", "\t"]] as const)("keeps %s table and source on th
   }
 });
 
+it.each([
+  ["at the limit", SPREADSHEET_PREVIEW_MAX_FILE_BYTES, 1],
+  ["over the limit", SPREADSHEET_PREVIEW_MAX_FILE_BYTES + 1, 0],
+  ["with unknown byte size", undefined, 1]
+] as const)("uses the first Files XLSX metadata %s before starting a sheet read", async (_label, byteSize, expectedReads) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const path = "balances.xlsx";
+  const read = vi.fn<AppController["readWorkspaceSpreadsheetPreview"]>(async () => ({
+    path, name: path, sheetNames: ["Report"], sheetIndex: 0, sheetName: "Report",
+    rows: [["Total"], ["42"]], totalRows: 2, totalColumns: 1, truncatedRows: false, truncatedColumns: false
+  }));
+  const download = vi.fn();
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, readWorkspaceSpreadsheetPreview: read,
+    downloadArtifact: download, getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const render = (preview?: WorkspaceFilePreviewView) => act(async () => root.render(
+    <WorkspaceFileBody controller={controller} workspaceId="workspace" sessionId="task" path={path}
+      preview={preview} loading={preview === undefined} canWrite={false} />
+  ));
+  try {
+    await render();
+    expect(read).not.toHaveBeenCalled();
+    await render({ path, name: path, kind: "binary", revision: "first", blobId: "original", truncated: false,
+      ...(byteSize === undefined ? {} : { byteSize }) });
+    expect(read).toHaveBeenCalledTimes(expectedReads);
+    if (expectedReads === 0) {
+      expect(host.querySelector(".spreadsheet-preview__fallback")?.textContent).toContain("30 MB");
+      expect(host.querySelector("table")).toBeNull();
+    } else {
+      expect(read).toHaveBeenCalledWith("workspace", path, { sheetIndex: 0 }, expect.any(AbortSignal));
+      expect(host.querySelector("tbody")?.textContent).toContain("42");
+    }
+    await act(async () => host.querySelector<HTMLButtonElement>(".workspace-file-body__download")!.click());
+    expect(download).toHaveBeenCalledExactlyOnceWith("original", path, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("retires hidden and oversized XLSX reads and leaves a failed revision on its fallback without polling", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const path = "report.xlsx";

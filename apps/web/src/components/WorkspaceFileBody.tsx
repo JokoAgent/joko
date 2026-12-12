@@ -610,16 +610,19 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     return <BodyState className={className} error>{error}</BodyState>;
   }
   if (isXlsxSpreadsheetPath(path) && controller.readWorkspaceSpreadsheetPreview !== undefined) {
-    if (loading && activePreview === undefined) {
+    // Files delivers the revision and clears loading together. Use that
+    // snapshot before the local editor effect to avoid an unversioned read.
+    const workbook = preview?.path === path ? preview : activePreview;
+    if (loading && workbook === undefined) {
       return <DelayedLoading className={className} label={labels.loading} />;
     }
     const isZh = controller.state.effectiveLocale === "zh-CN";
-    const fileKey = JSON.stringify([workspaceId, path, activePreview?.revision ?? "", activePreview?.byteSize ?? 0, activePreview?.modifiedAt ?? 0]);
+    const fileKey = JSON.stringify([workspaceId, path, workbook?.revision ?? "", workbook?.byteSize ?? 0, workbook?.modifiedAt ?? 0]);
     return (
       <section className={cx("workspace-file-body", className)} data-file-kind="spreadsheet" data-file-path={path}>
         <XlsxPreview
           fileKey={fileKey}
-          byteSize={activePreview?.byteSize}
+          byteSize={workbook?.byteSize}
           visible={visible}
           readSheet={(sheetIndex, signal) => controller.readWorkspaceSpreadsheetPreview!(workspaceId, path, { sheetIndex }, signal)}
           labels={{
@@ -635,9 +638,9 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
             truncatedRows: (sr, tr) => isZh ? `仅显示前 ${sr.toLocaleString()} / 共 ${tr.toLocaleString()} 行` : `Showing first ${sr.toLocaleString()} of ${tr.toLocaleString()} rows`,
             truncatedColumns: (sc, tc) => isZh ? `仅显示前 ${sc.toLocaleString()} / 共 ${tc.toLocaleString()} 列` : `Showing first ${sc.toLocaleString()} of ${tc.toLocaleString()} columns`
           }}
-          fileActions={activePreview !== undefined && <>
-            <FileMeta preview={activePreview} locale={controller.state.effectiveLocale} />
-            <DownloadAction controller={controller} preview={activePreview} labels={labels} />
+          fileActions={workbook !== undefined && <>
+            <FileMeta preview={workbook} locale={controller.state.effectiveLocale} />
+            <DownloadAction controller={controller} preview={workbook} labels={labels} />
           </>}
         />
       </section>
