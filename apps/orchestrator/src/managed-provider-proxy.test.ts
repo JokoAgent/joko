@@ -7,7 +7,7 @@ import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-claude-code
 import { modelTokenPricesAt } from "@joko/core";
 import type { AdapterContext, EventPayload, ManagedProviderRouteOwner, NativeSessionBinding, SessionDescriptor, TargetDescriptor } from "@joko/core";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { mkdir, readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
@@ -17,7 +17,7 @@ import { mkdtemp } from "./test-paths.js";
 type FixtureBody = string | ((turnMetadata: string | undefined) => string);
 
 async function fixture(
-  nativeResponses = false,
+  nativeProbe: false | "environment" | "image" = false,
   protocol: "openai-responses" | "openai-completions" | "anthropic-messages" = "openai-responses",
   providerId = "provider",
   configuredPath?: string | null,
@@ -69,7 +69,7 @@ async function fixture(
       return;
     }
     response.writeHead(200, { "content-type": fixtureResponseContentType });
-    if (nativeResponses) {
+    if (nativeProbe === "environment") {
       const index = received.length;
       const toolOutput = protocol === "openai-completions" && Array.isArray(body.messages)
         ? body.messages.find((item: Record<string, unknown>) => item.role === "tool" && item.tool_call_id === "check-tool-environment")?.content
@@ -155,7 +155,7 @@ async function fixture(
     : protocol === "openai-completions" ? "/custom/chat/completions" : "/custom/responses");
   const baseUrl = officialRoute?.baseUrl ?? (configuredPath === null ? `${endpoint}/v1` : endpoint);
   const catalogModels = [
-    { id: owner.modelId, input: ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
+    { id: owner.modelId, input: nativeProbe === "image" ? ["text", "image"] as const : ["text"] as const, contextWindow: 64_000, maxTokens: 4_000 },
     { id: "child-model", input: ["text"] as const, contextWindow: 128_000, maxTokens: 8_000 }
   ];
   const write = async (revision: bigint, secret: string, modelEndpoint?: string) => {
@@ -1026,12 +1026,17 @@ describe("Managed Provider native proxy", () => {
     return { adapter, profile, target };
   }
 
-  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server through a managed server error after one plan update", async () => {
-    const f = await fixture();
+  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server through a managed server error after one image read", async () => {
+    const f = await fixture("image");
     const { adapter, target } = await installedCodex(f);
-    const plan = { plan: [{ step: "Record the original effect", status: "completed" }] };
-    const tool = { type: "function_call", id: "item-plan", call_id: "call-plan", name: "update_plan",
-      arguments: JSON.stringify(plan), status: "completed" };
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGPQSDlxIkUDAAlTAqltBY9kAAAAAElFTkSuQmCC";
+    const file = "original.png";
+    const tool = { type: "function_call", id: "item-image", call_id: "call-image", name: "view_image",
+      arguments: JSON.stringify({ path: file }), status: "completed" };
+    const advertised = () => {
+      const tools = f.receivedBodies[0]?.tools;
+      return Array.isArray(tools) && tools.some(candidate => candidate.type === "function" && candidate.name === tool.name);
+    };
     const samples: { threadId: unknown; turnId: unknown; kind: unknown }[] = [];
     const masked = "The response stream failed before completion.";
     f.respondWith(raw => {
@@ -1040,8 +1045,8 @@ describe("Managed Provider native proxy", () => {
       samples.push({ threadId: metadata?.thread_id, turnId: metadata?.turn_id, kind: metadata?.request_kind });
       const id = "response-" + samples.length;
       const created = chatEvent({ type: "response.created", response: { id, status: "in_progress", output: [] } });
-      // The native plan tool has an observable effect and a result without depending on shell permission.
-      if (samples.length === 1) return created
+      // Only request the native read if this app-server actually offered it.
+      if (samples.length === 1 && advertised()) return created
         + chatEvent({ type: "response.output_item.added", output_index: 0, item: { ...tool, status: "in_progress" } })
         + chatEvent({ type: "response.output_item.done", output_index: 0, item: tool })
         + chatEvent({ type: "response.completed", response: { id, status: "completed", model: "model", output: [tool],
@@ -1063,6 +1068,7 @@ describe("Managed Provider native proxy", () => {
       storeArtifact: async () => { throw new Error("No artifacts in this fixture."); }
     });
     try {
+      await writeFile(join(target.workspaceRoot, file), Buffer.from(png, "base64"), { flag: "wx" });
       binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context("create"));
       const run = async (operationId: string, code: string) => {
         await adapter.send({ disposition: "prompt", text: "Sample " + operationId, images: [], files: [], mentions: [] }, context(operationId));
@@ -1070,6 +1076,7 @@ describe("Managed Provider native proxy", () => {
         await vi.waitFor(() => expect(events().filter(event => event.type === "done")).toEqual([
           { type: "done", outcome: "failed" }
         ]), { timeout: 20_000 });
+        expect(advertised(), "The original Responses request must offer view_image").toBe(true);
         expect(events().filter(event => event.type === "error" && event.terminal)).toMatchObject([
           { error: { code, stateMayHaveChanged: true } }
         ]);
@@ -1080,8 +1087,11 @@ describe("Managed Provider native proxy", () => {
       const sample = { threadId: binding.nativeSessionId, turnId, kind: "turn" };
       expect(samples).toEqual([sample, sample]);
       const history = f.receivedBodies[1]?.input;
-      expect(Array.isArray(history) && history.filter(item => item.type === "function_call_output" && item.call_id === tool.call_id))
-        .toMatchObject([{ output: "Plan updated" }]);
+      // A rejected call or a text placeholder is not proof the native tool read the fixture.
+      expect(Array.isArray(history) && history.filter(item => item.call_id === tool.call_id)).toMatchObject([
+        { type: "function_call", name: tool.name, arguments: tool.arguments },
+        { type: "function_call_output", output: [{ type: "input_image", image_url: "data:image/png;base64," + png }] }
+      ]);
       expect(dispatches).toEqual(["original"]);
       await run("control", "CODEX_TURN_FAILED");
       expect(await adapter.inspectSession(binding, context("inspect"))).toMatchObject({
@@ -1092,9 +1102,6 @@ describe("Managed Provider native proxy", () => {
       expect(samples).toHaveLength(3);
       expect(samples[2]).toMatchObject({ threadId: binding.nativeSessionId, turnId: expect.any(String), kind: "turn" });
       expect(samples[2]?.turnId).not.toBe(turnId);
-      expect(observed.filter(({ event }) => event.type === "tool_start" && event.name === "update_plan")).toMatchObject([
-        { operationId: "original", event: { callId: "plan:" + turnId, input: JSON.stringify(plan) } }
-      ]);
       expect(observed.filter(({ event }) => event.type === "done").map(entry => entry.operationId)).toEqual(["original", "control"]);
       expect(observed.filter(({ event }) => event.type === "error" && event.terminal).map(entry => entry.operationId))
         .toEqual(["original", "control"]);
@@ -1106,7 +1113,7 @@ describe("Managed Provider native proxy", () => {
   it.skipIf(nativeFixtureCommand === undefined).each(["openai-responses", "openai-completions"] as const)(
     "runs the installed native app-server over %s on the original thread with an isolated profile", async protocol => {
     const providerId = protocol === "openai-completions" ? "ollama" : "provider";
-    const f = await fixture(true, protocol, providerId);
+    const f = await fixture("environment", protocol, providerId);
     const { adapter, profile, target } = await installedCodex(f);
     const events: EventPayload[] = [];
     let binding: NativeSessionBinding | undefined;
