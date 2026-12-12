@@ -76,6 +76,26 @@ describe("ProviderSettings model advanced journey", () => {
     expect(document.activeElement).toBe(mounted.container.querySelector(".provider-model-advanced-button"));
   });
 
+  it.each([
+    { a: false, b: true, expected: ["Runtime a · Unsupported", "Runtime b · Supported"] },
+    { a: true, b: false, expected: ["Runtime a · Supported", "Runtime b · Unsupported"] },
+    { a: undefined, b: true, expected: ["Runtime a · Not declared", "Runtime b · Supported"] },
+    { a: false, b: undefined, expected: ["Runtime a · Unsupported", "Runtime b · Not declared"] },
+    { a: true, b: true, expected: ["Supported"] },
+    { a: undefined, b: undefined, expected: ["Not declared"] }
+  ])("shows declared Fast support independently of admission for chat engines a=$a and b=$b", async ({ a, b, expected }) => {
+    const mounted = await mount({ models: [
+      model("a", "model-primary", { supportsFast: !a, metadata: { fastMode: a } }),
+      model("b", "model-secondary", { supportsFast: !b, metadata: { fastMode: b } })
+    ] });
+    await open();
+    const fast = required([...document.querySelectorAll(".model-advanced-drawer .model-advanced-fact")]
+      .find(row => row.firstElementChild?.textContent === "Fast"));
+    expect([...required(fast.lastElementChild).children].map(item => item.textContent)).toEqual(expected);
+    expect(mounted.api.saveProvider).not.toHaveBeenCalled();
+    expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
+  });
+
   it.each([true, "ultrafast"] as const)("applies effort to exact routes and preserves the stored speed %s", async fast => {
     setModelConfiguration("node", "a", "provider", "model-primary", { effort: "high", fast });
     setModelConfiguration("node", "b", "provider", "model-secondary", { effort: "low" });
@@ -275,9 +295,9 @@ describe("ProviderSettings model advanced journey", () => {
   });
 });
 
-async function mount(overrides: Record<string, unknown> = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false, secondaryWorkingContext = false) {
+async function mount({ models, ...overrides }: Record<string, unknown> & { models?: readonly ModelView[] } = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false, secondaryWorkingContext = false) {
   const config = configuration();
-  const snapshot: AppSnapshot = { ...emptySnapshot(), models: [model("a", "model-primary", modelOverrides), model("b", "model-secondary", { efforts: ["low", "medium"], metadata: { defaultEffort: "medium", outboundProtocol: "anthropic-messages", protocolMode: "compatibility" } })],
+  const snapshot: AppSnapshot = { ...emptySnapshot(), models: models ?? [model("a", "model-primary", modelOverrides), model("b", "model-secondary", { efforts: ["low", "medium"], metadata: { defaultEffort: "medium", outboundProtocol: "anthropic-messages", protocolMode: "compatibility" } })],
     backends: ["a", "b"].map(id => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy",
       capabilities: new Map([["input.image", { name: "input.image", supported: true, options: [] }], ...(id === "b" && secondaryWorkingContext
         ? [["model.working_context", { name: "model.working_context", supported: true, options: [] }] as const] : [])]),

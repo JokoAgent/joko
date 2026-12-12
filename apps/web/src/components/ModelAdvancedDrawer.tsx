@@ -70,6 +70,8 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   };
   if (primary === undefined) return null;
   const metadata = primary.metadata;
+  const fastMode = (chatRoutes[0] ?? primary).metadata?.fastMode;
+  const fastMixed = chatRoutes.some(route => route.metadata?.fastMode !== fastMode);
   const modelCatalogProvider = (route: ModelView): string | undefined => {
     const endpoint = configuration?.runtimes.find(item => item.backendId === route.backendId)?.endpoint;
     if (endpoint) return publicProviderCatalogId(endpoint);
@@ -173,7 +175,11 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             : <Capability value={metadata?.imageInput} t={t} />}</Fact>
           <Fact label={t("settings.inputModalities")}>{metadata?.inputModalities?.length ? metadata.inputModalities.join(" · ") : t("settings.modelAdvanced.undeclared")}</Fact>
           <Fact label={t("settings.modelAdvanced.outputModalities")}>{metadata?.outputModalities?.length ? metadata.outputModalities.join(" · ") : t("settings.modelAdvanced.undeclared")}</Fact>
-          <Fact label="Fast"><Capability value={metadata?.fastMode} t={t} /></Fact>
+          <Fact label="Fast">{fastMixed ? chatRoutes.map(route =>
+            <div key={modelPreferenceKey(route.backendId, route.providerId, route.modelId)}>
+              {snapshot.backends.find(backend => backend.id === route.backendId)?.name ?? route.backendId} · <Capability value={route.metadata?.fastMode} t={t} />
+            </div>
+          ) : <Capability value={fastMode} t={t} />}</Fact>
           <Fact label="Ultrafast"><Capability value={metadata?.ultrafastMode} t={t} /></Fact>
         </Section>
         <ModelPricing controller={controller} model={primary} ownerKey={ownerKey} refreshRevision={priceRevision} disabled={!connected || pending} onEdit={() => onEditPrice(primary)} t={t} />
