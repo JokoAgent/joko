@@ -3,7 +3,8 @@ import { join, resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT } from "@joko/adapter-claude-code";
+import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
+import { piProviderModel } from "@joko/adapter-pi";
 import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -239,8 +240,15 @@ describe("mounted Provider configuration", () => {
       expect(runtime).toMatchObject({ catalogPresetId: providerId, endpoint: origin + "/apps/anthropic" });
       expect(runtime.models.find(item => item.modelId === modelId)).toMatchObject({
         endpoint: origin + "/compatible-mode/v1", reasoning: true, defaultEffort: "high",
-        thinkingLevels: ["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId }))
+        thinkingLevels: [...["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId })), { effortId: "medium" }]
       });
+      // Check the effective Claude projection from this saved model, not just its Settings mappings.
+      const { provider } = providers.get(backendId, providerId);
+      const model = provider.models.find(item => item.id === modelId)!;
+      expect(model.thinkingLevelMap).toEqual({ low: "low", high: "high", max: "max", medium: null });
+      const descriptor = piProviderModel(provider, model, "anthropic-messages");
+      expect(descriptor.defaultEffort).toBe("high");
+      expect(claudeManagedThinkingLevels(descriptor.thinkingLevels, model.thinkingLevelMap!)).toEqual(["low", "high", "max"]);
       const route = providers.resolveInferenceRoute(backendId, providerId, modelId, { requireImages: true });
       expect(route).toMatchObject({ backendId, providerId, modelId, api: "openai-completions",
         baseUrl: origin + "/compatible-mode/v1", authorization: "Bearer " + key });

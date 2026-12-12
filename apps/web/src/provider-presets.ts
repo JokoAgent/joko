@@ -11,6 +11,7 @@ interface PresetModelOptions {
   readonly maxOutputTokens?: number;
   readonly reasoning?: boolean;
   readonly reasoningEfforts?: readonly string[];
+  readonly disabledReasoningEfforts?: readonly string[];
   readonly piEffortAliases?: Readonly<Record<string, string>>;
   readonly reasoningDefaultEffort?: string;
   readonly piApi?: string;
@@ -312,6 +313,10 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
   const canonicalEfforts = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
   const supportedEfforts = efforts.filter(effort => canonicalEfforts.includes(effort));
   const reasoning = thinking && (options.reasoning ?? supportedEfforts.some(effort => effort !== "off" && effort !== "minimal"));
+  // The host fills omitted ordinary levels before projecting a managed Claude model.
+  // Only an explicitly selected seed route may opt out of that inherited behavior.
+  const disabledEfforts = routed && reasoning ? (override?.disabledReasoningEfforts ?? [])
+    .filter(level => canonicalEfforts.includes(level) && !supportedEfforts.includes(level)) : [];
   const defaultEffort = options.reasoningDefaultEffort ?? declared.defaultEffort ?? undefined;
   const imageInput = preferred?.defaults?.modalities?.input?.includes("image") ?? preferred?.defaults?.supportsImageInput
     ?? options.supportsImageInput ?? declared.modalities?.input?.includes("image") ?? declared.supportsImageInput;
@@ -335,8 +340,9 @@ function presetModel(model: PresetModel, catalogId: string, endpoint: string, co
       // Pi enables its ordinary levels when a mapping is omitted. Explicitly disable the excluded levels.
       ? canonicalEfforts.map(effortId => supportedEfforts.includes(effortId)
         ? { effortId, nativeLevel: options.piEffortAliases?.[effortId] ?? effortId } : { effortId })
-      : supportedEfforts.map(effortId => ({ effortId,
+      : [...supportedEfforts.map(effortId => ({ effortId,
         ...(kind === "pi" || (effortId !== "off" && effortId !== "minimal") ? { nativeLevel: effortId } : {}) })),
+        ...disabledEfforts.map(effortId => ({ effortId }))],
     defaultEffort: reasoning && defaultEffort !== undefined && supportedEfforts.includes(defaultEffort)
       && (kind !== "claude-code" || (defaultEffort !== "off" && defaultEffort !== "minimal")) ? defaultEffort : undefined,
     supportsFastMode: supportsProviderField(backend, "modelFastMode") && declared.supportsFastMode === true,

@@ -35,13 +35,23 @@ it.each(["aliyun-bailian-token-plan-cn", "aliyun-bailian-token-plan-team-cn"])(
     expect(runtime.models.filter(item => item.modelId === modelId)).toEqual([expect.objectContaining({
       endpoint: origin + "/compatible-mode/v1", compatibility: "openaiCompletions", contextWindowTokens: 1_000_000,
       inputModalities: ["text", "image"], reasoning: true, defaultEffort: "high",
-      thinkingLevels: ["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId }))
+      thinkingLevels: [...["low", "high", "max"].map(effortId => ({ effortId, nativeLevel: effortId })), { effortId: "medium" }]
     })]);
+    const priorPreset = { ...preset, models: preset.models.map(model => {
+      if (model.id !== modelId) return model;
+      const { disabledReasoningEfforts, ...previous } = model.engineOverrides!["claude-code"]!;
+      expect(disabledReasoningEfforts).toEqual(["medium"]);
+      return { ...model, engineOverrides: { ...model.engineOverrides, "claude-code": previous } };
+    }) };
+    const prior = providerPresetRuntime(priorPreset, claude)!;
+    expect(runtime).toEqual({ ...prior, models: prior.models.map(model => model.modelId !== modelId ? model
+      : { ...model, thinkingLevels: [...model.thinkingLevels, { effortId: "medium" }] }) });
     expect(discoveredProviderModelInterface(modelId, claude, runtime.endpoint, id)).toMatchObject({
       api: "openai-completions", baseUrl: origin + "/compatible-mode/v1"
     });
     expect(runtime.models.find(item => item.modelId === "qwen3.8-max")).toMatchObject({ endpoint: undefined, compatibility: undefined });
     for (const backend of [codex, pi]) {
+      expect(providerPresetRuntime(preset, backend)).toEqual(providerPresetRuntime(priorPreset, backend));
       const peer = providerPresetRuntime(preset, backend)!.models.find(item => item.modelId === modelId)!;
       expect(peer.inputModalities).toEqual(backend === codex ? ["text"] : ["text", "image"]);
       expect(peer.defaultEffort).toBeUndefined();
