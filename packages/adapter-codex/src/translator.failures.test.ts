@@ -162,13 +162,18 @@ describe("native failure signals at the public event boundary", () => {
     expect(JSON.stringify(result)).not.toContain("private");
   });
 
-  it("attributes a masked server error only to the observed active turn without replaying prior tool effects", () => {
+  it.each([
+    { kind: "masked server error", code: "UPSTREAM_SERVER_ERROR", detail: "The response stream failed before completion." },
+    { kind: "clean EOF", code: "UPSTREAM_STREAM_INTERRUPTED", detail: "stream closed before response.completed" }
+  ])("attributes a $kind only to the observed active turn without replaying prior tool effects", ({ kind, code, detail }) => {
     const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
     state.activeTurnId = "turn";
+    const observed = (thread: string, turn: string) => thread === "thread" && turn === "turn";
     const options = { observeNativeReconnect: true,
-      hasUpstreamServerError: (thread: string, turn: string) => thread === "thread" && turn === "turn" };
+      hasUpstreamServerError: kind === "masked server error" ? observed : undefined,
+      hasUpstreamStreamInterruption: kind === "clean EOF" ? observed : undefined };
     const ids = { threadId: "thread", turnId: "turn" };
-    const error = { codexErrorInfo: "other", message: "stream disconnected before completion: The response stream failed before completion." };
+    const error = { codexErrorInfo: "other", message: "stream disconnected before completion: " + detail };
     const tool = { type: "commandExecution", id: "tool", command: "fixture", status: "completed", aggregatedOutput: "effect" };
     const events = [
       ...translator.translate("item/started", { ...ids, item: { ...tool, status: "inProgress" } }, state, options),
@@ -186,15 +191,18 @@ describe("native failure signals at the public event boundary", () => {
         .toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
     }
     expect(translator.translate("error", notice, state)).toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
+    expect(translator.translate("error", notice, state, {
+      hasUpstreamServerError: options.hasUpstreamStreamInterruption, hasUpstreamStreamInterruption: options.hasUpstreamServerError
+    })).toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
     expect(translator.translate("error", { ...notice, error: { ...error, codexErrorInfo: "unauthorized" } }, state, options))
       .toMatchObject([{ type: "error", error: { code: "AUTH_REQUIRED" } }]);
     expect(translator.translate("error", notice, state, options)).toMatchObject([
       { type: "status", key: "codex_sampling_interrupted:text" },
-      { type: "error", terminal: false, error: { code: "UPSTREAM_SERVER_ERROR", stateMayHaveChanged: true } }
+      { type: "error", terminal: false, error: { code, stateMayHaveChanged: true } }
     ]);
     const completed = { threadId: "thread", turn: { id: "turn", status: "failed", error, items: [tool] } };
     expect(translator.translate("turn/completed", completed, state, options)).toMatchObject([
-      { type: "error", terminal: true, error: { code: "UPSTREAM_SERVER_ERROR", stateMayHaveChanged: true } },
+      { type: "error", terminal: true, error: { code, stateMayHaveChanged: true } },
       { type: "done", outcome: "failed" }
     ]);
     expect(translator.translate("turn/completed", completed, state, options)).toEqual([]);

@@ -12,7 +12,7 @@ import type { ProviderCatalogManager, ProviderInferenceRoute } from "./credentia
 import { ManagedAnthropicToolIds, supportsManagedAnthropicToolIdRepair } from "./managed-anthropic-tool-ids.js";
 import { estimateClaudeInputTokens, prepareClaudeResponsesRequest, writeClaudeResponse } from "./managed-claude-responses.js";
 import { managedProviderFailure, readManagedProviderResponse } from "./managed-provider-response.js";
-import { createManagedResponsesSseRepair, createManagedSseRepair } from "./managed-responses-sse-repair.js";
+import { createManagedResponsesSseRepair, createManagedSseRepair, type ManagedResponsesObserver } from "./managed-responses-sse-repair.js";
 import { prepareChatCompletion, writeResponsesFromChat } from "./responses-chat-bridge/transport.js";
 
 const BODY_LIMIT = 32 * 1024 * 1024;
@@ -742,7 +742,7 @@ export class ManagedProviderProxy {
         assertCurrent,
         repair: selected.native ? undefined : createManagedResponsesSseRepair({
           protocol: "openai-responses",
-          onTerminal: upstream.status === 200 ? attempt?.onTerminal : undefined,
+          observe: upstream.status === 200 ? attempt?.observe : undefined,
           contentType: upstream.headers.get("content-type") ?? ""
         })
       });
@@ -886,7 +886,7 @@ export class ManagedProviderProxy {
         repair: toolIds === undefined
           ? createManagedResponsesSseRepair({
             protocol: state.protocol, contentType: upstream.headers.get("content-type"),
-            onTerminal: upstream.status === 200 ? attempt?.onTerminal : undefined
+            observe: upstream.status === 200 ? attempt?.observe : undefined
           })
           : createManagedSseRepair(upstream.headers.get("content-type"), toolIds.repair)
       });
@@ -1008,11 +1008,11 @@ export class ManagedProviderProxy {
 interface ResponsesIdentity {
   readonly threadId: string;
   readonly turnId: string;
-  failedAt?: number;
+  failure?: { readonly kind: "server_error" | "eof"; readonly at: number };
 }
 
 interface ResponsesAttempt {
-  readonly onTerminal: (serverError: boolean) => void;
+  readonly observe: ManagedResponsesObserver;
   readonly end: () => void;
 }
 
@@ -1026,27 +1026,33 @@ class ManagedResponsesAttempts {
     const identity = this.#active === 0 ? rootResponsesIdentity(request) : undefined;
     this.#active++;
     this.#latest = identity;
+    let started = false;
     let settled = false;
     return {
-      onTerminal: serverError => {
-        if (settled) return;
+      observe: signal => {
+        if (settled || identity === undefined || this.#latest !== identity) return;
+        if (signal === "created" && !started) { started = true; return; }
         settled = true;
-        if (serverError && identity !== undefined && this.#latest === identity) identity.failedAt = performance.now();
+        if (signal === "server_error" || (signal === "eof" && started)) {
+          identity.failure = { kind: signal, at: performance.now() };
+        }
       },
       end: () => { this.#active--; }
     };
   }
 
   lease(release: () => void, assertCurrent: () => void): ManagedProviderOperationLease {
+    const observed = (threadId: string, turnId: string) => {
+      const latest = this.#latest;
+      if (latest?.failure === undefined || latest.threadId !== threadId || latest.turnId !== turnId
+        || performance.now() - latest.failure.at > 30_000) return undefined;
+      try { assertCurrent(); } catch { return undefined; }
+      return latest.failure.kind;
+    };
     return {
       release,
-      hasUpstreamServerError: (threadId, turnId) => {
-        const latest = this.#latest;
-        if (latest?.failedAt === undefined || latest.threadId !== threadId || latest.turnId !== turnId
-          || performance.now() - latest.failedAt > 30_000) return false;
-        try { assertCurrent(); } catch { return false; }
-        return true;
-      }
+      hasUpstreamServerError: (threadId, turnId) => observed(threadId, turnId) === "server_error",
+      hasUpstreamStreamInterruption: (threadId, turnId) => observed(threadId, turnId) === "eof"
     };
   }
 }

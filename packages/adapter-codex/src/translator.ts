@@ -415,20 +415,20 @@ function unsupportedMention(): Error {
   });
 }
 
-function observedServerError(
-  state: TranslatorState, threadId: unknown, turnId: unknown, lookup: ManagedProviderOperationLease["hasUpstreamServerError"]
-): boolean {
-  return typeof threadId === "string" && threadId === state.threadId
-    && typeof turnId === "string" && turnId === state.activeTurnId
-    && lookup?.(threadId, turnId) === true;
+type ManagedResponsesEvidence = Pick<ManagedProviderOperationLease, "hasUpstreamServerError" | "hasUpstreamStreamInterruption">;
+
+function observedResponseFailure(
+  state: TranslatorState, threadId: unknown, turnId: unknown, evidence: ManagedResponsesEvidence
+): "server_error" | "eof" | undefined {
+  if (typeof threadId !== "string" || threadId !== state.threadId
+    || typeof turnId !== "string" || turnId !== state.activeTurnId) return undefined;
+  if (evidence.hasUpstreamServerError?.(threadId, turnId)) return "server_error";
+  return evidence.hasUpstreamStreamInterruption?.(threadId, turnId) ? "eof" : undefined;
 }
 
 export class CodexEventTranslator {
   translate(method: string, params: JsonValue, state: TranslatorState,
-    options: {
-      readonly observeNativeReconnect?: boolean;
-      readonly hasUpstreamServerError?: ManagedProviderOperationLease["hasUpstreamServerError"];
-    } = {}): readonly EventPayload[] {
+    options: ManagedResponsesEvidence & { readonly observeNativeReconnect?: boolean } = {}): readonly EventPayload[] {
     switch (method) {
       case "turn/started": {
         const record = objectValue(params, "turn started");
@@ -449,9 +449,9 @@ export class CodexEventTranslator {
           return [];
         }
         const failure = turn.status === "failed" ? publicNativeTurnError(turn.error,
-          observedServerError(state, record["threadId"], turn.id, options.hasUpstreamServerError)) : undefined;
+          observedResponseFailure(state, record["threadId"], turn.id, options)) : undefined;
         const sampling = options.observeNativeReconnect && turn.status !== "completed"
-          && record["threadId"] === state.threadId && (samplingStreamFailure(turn.error) || failure?.code === "UPSTREAM_SERVER_ERROR")
+          && record["threadId"] === state.threadId && samplingStreamFailure(turn.error, failure?.code)
           ? failSamplingItems(state, turn.id) : [];
         if (record["threadId"] === state.threadId) clearSamplingItems(state, turn.id);
         if (state.activeTurnId === turn.id) state.activeTurnId = undefined;
@@ -562,8 +562,8 @@ export class CodexEventTranslator {
         return [{ type: "session_changed" }];
       case "error": {
         const record = objectValue(params, "Codex error");
-        const error = publicNativeTurnError(record["error"], (record["willRetry"] === false || record["willRetry"] === undefined)
-          && observedServerError(state, record["threadId"], record["turnId"], options.hasUpstreamServerError));
+        const error = publicNativeTurnError(record["error"], record["willRetry"] === false || record["willRetry"] === undefined
+          ? observedResponseFailure(state, record["threadId"], record["turnId"], options) : undefined);
         if (options.observeNativeReconnect && record["willRetry"] === true && error.code === "NETWORK_ERROR") {
           const progress = codexReconnectProgress(record["error"]);
           if (progress !== undefined) {
@@ -577,7 +577,7 @@ export class CodexEventTranslator {
         }
         const sampling = options.observeNativeReconnect && state.activeTurnId !== undefined && state.threadId !== undefined
           && record["threadId"] === state.threadId && record["turnId"] === state.activeTurnId
-          && (samplingStreamFailure(record["error"]) || error.code === "UPSTREAM_SERVER_ERROR")
+          && samplingStreamFailure(record["error"], error.code)
           ? failSamplingItems(state, state.activeTurnId) : [];
         return [...sampling, {
           type: "error",
@@ -746,9 +746,10 @@ export class CodexEventTranslator {
   }
 }
 
-function samplingStreamFailure(error: unknown): boolean {
+function samplingStreamFailure(error: unknown, code: string | undefined): boolean {
   const tag = nativeTurnErrorTag(error);
-  return tag === "responseStreamDisconnected" || tag === "responseTooManyFailedAttempts";
+  return tag === "responseStreamDisconnected" || tag === "responseTooManyFailedAttempts"
+    || code === "UPSTREAM_SERVER_ERROR" || code === "UPSTREAM_STREAM_INTERRUPTED";
 }
 
 function failSamplingItems(state: TranslatorState, turnId: string): readonly EventPayload[] {

@@ -11,10 +11,12 @@ export interface ManagedResponsesSseRepair {
   finish(): readonly Uint8Array[];
 }
 
+export type ManagedResponsesObserver = (signal: "created" | "server_error" | "settled" | "eof") => void;
+
 export interface ManagedResponsesSseRepairOptions {
   readonly protocol: string;
   readonly contentType: string | null | undefined;
-  readonly onTerminal?: (serverError: boolean) => void;
+  readonly observe?: ManagedResponsesObserver;
 }
 
 const MAXIMUM_PENDING_FRAME_BYTES = 16 * 1024 * 1024;
@@ -29,7 +31,7 @@ export function createManagedResponsesSseRepair(
   options: ManagedResponsesSseRepairOptions
 ): ManagedResponsesSseRepair | undefined {
   return options.protocol === "openai-responses" && isEventStream(options.contentType)
-    ? new ManagedSseRepairState(repairEvent, options.onTerminal) : undefined;
+    ? new ManagedSseRepairState(repairEvent, options.observe) : undefined;
 }
 
 export function createManagedSseRepair(
@@ -47,7 +49,7 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
 
   constructor(
     readonly repair: (value: unknown) => JsonObject | undefined,
-    readonly onTerminal?: (serverError: boolean) => void
+    readonly observe?: ManagedResponsesObserver
   ) {}
 
   write(chunk: Uint8Array): readonly Uint8Array[] {
@@ -69,7 +71,10 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
       this.#oversizedSuffix = EMPTY_BYTES;
       return [];
     }
-    if (this.#pending.byteLength === 0) return [];
+    if (this.#pending.byteLength === 0) {
+      this.observe?.("eof");
+      return [];
+    }
     const pending = this.#pending;
     this.#pending = EMPTY_BYTES;
     return [rewriteFrame(pending, EMPTY_BYTES, pending, this.repair)];
@@ -85,17 +90,17 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
       const framed = buffered.subarray(offset, boundary.end);
       const delimiter = buffered.subarray(boundary.start, boundary.end);
       if (frame.byteLength > MAXIMUM_PENDING_FRAME_BYTES) {
-        this.onTerminal?.(false);
+        this.observe?.("settled");
         output.push(framed);
       } else {
-        output.push(rewriteFrame(frame, delimiter, framed, this.repair, this.onTerminal));
+        output.push(rewriteFrame(frame, delimiter, framed, this.repair, this.observe));
       }
       offset = boundary.end;
     }
     this.#pending = buffered.slice(offset);
     if (this.#pending.byteLength <= MAXIMUM_PENDING_FRAME_BYTES) return;
 
-    this.onTerminal?.(false);
+    this.observe?.("settled");
     output.push(this.#pending);
     this.#oversizedFrame = true;
     this.#oversizedSuffix = tailForBoundary(this.#pending);
@@ -121,13 +126,13 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
 
 function rewriteFrame(
   frame: Uint8Array, delimiter: Uint8Array, original: Uint8Array, repair: (value: unknown) => JsonObject | undefined,
-  onTerminal?: (serverError: boolean) => void
+  observe?: ManagedResponsesObserver
 ): Uint8Array {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
   } catch {
-    onTerminal?.(false);
+    observe?.("settled");
     return original;
   }
   const lines = splitLines(text);
@@ -143,7 +148,7 @@ function rewriteFrame(
   const payload = data.join("\n");
   if (payload.length === 0) return original;
   if (payload === "[DONE]") {
-    onTerminal?.(false);
+    observe?.("settled");
     return original;
   }
 
@@ -151,12 +156,12 @@ function rewriteFrame(
   try {
     event = JSON.parse(payload);
   } catch {
-    onTerminal?.(false);
+    observe?.("settled");
     return original;
   }
-  // Only fully delimited frames reach this observer. Never infer a provider
-  // failure from EOF, a trailing JSON fragment, or text in an output item.
-  if (onTerminal !== undefined) observeResponsesTerminal(event, lines, onTerminal);
+  // Only fully delimited frames reach this observer. EOF is distinct from a
+  // declared failure; a trailing fragment never establishes either category.
+  if (observe !== undefined) observeResponsesEvent(event, lines, observe);
   const repaired = repair(event);
   if (repaired === undefined) return original;
 
@@ -172,14 +177,19 @@ function rewriteFrame(
 
 const TERMINAL_EVENTS = new Set(["response.completed", "response.incomplete", "response.cancelled", "response.failed", "error"]);
 
-function observeResponsesTerminal(event: unknown, lines: SseLine[], observe: (serverError: boolean) => void): void {
+function observeResponsesEvent(event: unknown, lines: SseLine[], observe: ManagedResponsesObserver): void {
   const names = lines.filter(line => line.text.startsWith("event:")).map(line => line.text.slice(6).replace(/^ /u, ""));
   const type = isObject(event) && typeof event.type === "string" ? event.type : "";
-  if (names.length > 1 || names.some(name => name !== type)) return observe(false);
-  if (!TERMINAL_EVENTS.has(type) || !isObject(event)) return;
+  if (!isObject(event) || !type || names.length > 1 || names.some(name => name !== type)) return observe("settled");
+  if (type === "response.created") {
+    const response = event.response;
+    return observe(isObject(response) && response.status === "in_progress" && response.error == null
+      && typeof response.id === "string" && response.id.length <= 512 && response.id.trim() !== "" ? "created" : "settled");
+  }
+  if (!TERMINAL_EVENTS.has(type)) return;
   const failure = type === "response.failed" && isObject(event.response) ? event.response.error
     : type === "error" ? event.error ?? event : undefined;
-  observe(isObject(failure) && failure.code === "server_error");
+  observe(isObject(failure) && failure.code === "server_error" ? "server_error" : "settled");
 }
 
 function repairEvent(value: unknown): JsonObject | undefined {

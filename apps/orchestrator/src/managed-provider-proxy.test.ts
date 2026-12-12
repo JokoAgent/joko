@@ -1074,7 +1074,8 @@ describe("Managed Provider native proxy", () => {
     return { adapter, profile, target };
   }
 
-  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server through a managed server error after one image read", async () => {
+  it.skipIf(nativeFixtureCommand === undefined).each(["server error", "clean EOF"] as const)(
+    "runs the installed native app-server through a managed %s after one image read", async ending => {
     const f = await fixture("image");
     const { adapter, target } = await installedCodex(f);
     const png = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGPQSDlxIkUDAAlTAqltBY9kAAAAAElFTkSuQmCC";
@@ -1086,7 +1087,7 @@ describe("Managed Provider native proxy", () => {
       return Array.isArray(tools) && tools.some(candidate => candidate.type === "function" && candidate.name === tool.name);
     };
     const samples: { threadId: unknown; turnId: unknown; kind: unknown }[] = [];
-    const masked = "The response stream failed before completion.";
+    const masked = ending === "clean EOF" ? "stream closed before response.completed" : "The response stream failed before completion.";
     f.respondWith(raw => {
       let metadata: Record<string, unknown> | undefined;
       try { metadata = JSON.parse(raw ?? "{}"); } catch { /* Assert missing metadata below, outside the HTTP handler. */ }
@@ -1099,6 +1100,8 @@ describe("Managed Provider native proxy", () => {
         + chatEvent({ type: "response.output_item.done", output_index: 0, item: tool })
         + chatEvent({ type: "response.completed", response: { id, status: "completed", model: "model", output: [tool],
           usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } });
+      // The fixture ends the HTTP 200 body cleanly, with no error or completion frame.
+      if (samples.length === 2 && ending === "clean EOF") return created;
       // Identical native error text on the next turn must not inherit the previous turn's code.
       return created + chatEvent({ type: "response.failed", response: { id, status: "failed", output: [],
         error: { code: samples.length === 2 ? "server_error" : "other", message: masked } } });
@@ -1129,7 +1132,7 @@ describe("Managed Provider native proxy", () => {
           { error: { code, stateMayHaveChanged: true } }
         ]);
       };
-      await run("original", "UPSTREAM_SERVER_ERROR");
+      await run("original", ending === "clean EOF" ? "UPSTREAM_STREAM_INTERRUPTED" : "UPSTREAM_SERVER_ERROR");
       const turnId = samples[0]?.turnId;
       if (typeof turnId !== "string" || !turnId) throw new Error("Missing native turn id on the original request.");
       const sample = { threadId: binding.nativeSessionId, turnId, kind: "turn" };
@@ -1368,6 +1371,7 @@ describe("Managed Provider native proxy", () => {
       const activate = (operationId: string) => binding.activate({ operationId, signal: new AbortController().signal, assertCurrent: () => undefined });
       const lease = await activate("original");
       const evidence = lease.hasUpstreamServerError!;
+      const interrupted = lease.hasUpstreamStreamInterruption!;
       const metadata = { thread_id: "thread", turn_id: "turn", request_kind: "turn" };
       const request = async (meta = metadata) => {
         const response = await fetch(binding.baseUrl + "/responses", {
@@ -1388,12 +1392,28 @@ describe("Managed Provider native proxy", () => {
       expect(await request()).toBe(observedStream);
       expect(f.received).toHaveLength(1);
       expect(evidence("thread", "turn")).toBe(true);
+      expect(interrupted("thread", "turn")).toBe(false);
       expect(evidence("other-thread", "turn")).toBe(false);
       expect(evidence("thread", "other-turn")).toBe(false);
       const expired = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
       try { expect(evidence("thread", "turn")).toBe(false); } finally { expired.mockRestore(); }
 
+      const created = chatEvent({ type: "response.created", response: { id: "original", status: "in_progress", output: [] } });
+      f.respondWith(created + tool);
+      expect(await request()).toBe(created + tool);
+      expect(interrupted("thread", "turn")).toBe(true);
+      expect(interrupted("other-thread", "turn")).toBe(false);
+      expect(interrupted("thread", "other-turn")).toBe(false);
+      expect(evidence("thread", "turn")).toBe(false);
+      const later = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
+      try { expect(interrupted("thread", "turn")).toBe(false); } finally { later.mockRestore(); }
+      await request({ ...metadata, request_kind: "compact" });
+      expect(interrupted("thread", "turn")).toBe(false);
       for (const stream of [
+        created + created, created + failure.trimEnd(), created + "data: {bad}\n\n", created + "data: [DONE]\n\n",
+        created + chatEvent({ type: "response.incomplete" }), created + chatEvent({ type: "response.cancelled" }),
+        created + chatEvent({ type: "response.failed", response: { error: { code: "other" } } }),
+        created + chatEvent({ type: "response.completed" }),
         tool, failure.trimEnd(), "event: response.completed\n" + failure,
         chatEvent({ type: "response.completed", response: { status: "completed" } }) + failure,
         chatEvent({ type: "response.output_text.delta", delta: failure }),
@@ -1402,6 +1422,7 @@ describe("Managed Provider native proxy", () => {
         f.respondWith(stream);
         expect(await request()).toBe(stream);
         expect(evidence("thread", "turn")).toBe(false);
+        expect(interrupted("thread", "turn")).toBe(false);
       }
       f.respondWith(chatEvent({ type: "error", code: "server_error" }));
       await request({ ...metadata, request_kind: "compact" });
@@ -1424,14 +1445,16 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
-  it("preserves declared streamed provider failures without attributing overlapping or delegated attempts", async () => {
+  it.each(["server error", "clean EOF"] as const)("preserves declared streamed provider failures without attributing overlapping or delegated attempts (%s)", async ending => {
     const f = await fixture();
     let unblock!: () => void;
     try {
       f.delayHeadersUntil(new Promise<void>(resolve => { unblock = resolve; }));
-      f.respondWith(chatEvent({ type: "error", error: { code: "server_error" } }));
+      f.respondWith(ending === "clean EOF" ? chatEvent({ type: "response.created", response: { id: "response", status: "in_progress" } })
+        : chatEvent({ type: "error", error: { code: "server_error" } }));
       const binding = await f.port.prepare(f.owner);
       const lease = await binding.activate({ operationId: "overlap", signal: new AbortController().signal, assertCurrent: () => undefined });
+      const evidence = ending === "clean EOF" ? lease.hasUpstreamStreamInterruption! : lease.hasUpstreamServerError!;
       const request = async (headers: Record<string, string> = {}) => {
         const result = await fetch(binding.baseUrl + "/responses", {
           method: "POST", headers: { authorization: "Bearer " + f.token, "thread-id": "thread",
@@ -1444,12 +1467,14 @@ describe("Managed Provider native proxy", () => {
       const pending = Promise.all([request(), request()]);
       try { await vi.waitFor(() => expect(f.received).toHaveLength(2)); } finally { unblock(); }
       await pending;
-      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      expect(evidence("thread", "turn")).toBe(false);
       await request({ "x-openai-subagent": "collab_spawn" });
-      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      expect(evidence("thread", "turn")).toBe(false);
       await request();
-      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(true);
+      expect(evidence("thread", "turn")).toBe(true);
       expect(f.received).toHaveLength(4);
+      await f.credentials.delete("credential-0");
+      expect(evidence("thread", "turn")).toBe(false);
       lease.release();
       binding.dispose();
     } finally { await f.dispose(); }

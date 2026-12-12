@@ -5368,6 +5368,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               ? []
               : this.#translator.translate(method, params, runtime.state, {
                 hasUpstreamServerError: runtime.managedOperation?.lease?.hasUpstreamServerError,
+                hasUpstreamStreamInterruption: runtime.managedOperation?.lease?.hasUpstreamStreamInterruption,
                 observeNativeReconnect: !runtime.remote && runtime.runtimePolicy === "standard"
                   && runtime.pendingTurnStart === undefined && runtime.yieldContinuation === undefined
                   && runtime.activeTurnContext?.inputAttemptId !== undefined && runtime.activeTurnContext.onNativeTurnDispatch !== undefined

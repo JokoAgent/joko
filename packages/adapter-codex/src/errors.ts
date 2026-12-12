@@ -39,16 +39,20 @@ const STREAM_SERVER_OVERLOADED_RE =
   /[{,]\s*"(?:code|type)"\s*:\s*"server_overloaded"|\bserver_overloaded\b|\bserver overloaded\b/iu;
 
 /** Only the category crosses the public boundary, including the untagged rejection from older servers. */
-export function publicNativeTurnError(error: unknown, observedUpstreamServerError = false): PublicError {
+export function publicNativeTurnError(error: unknown, observed?: "server_error" | "eof"): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
   const tag = nativeTurnErrorTag(error);
   const details = variant !== undefined && tag !== undefined ? objectRecord(variant[tag]) : undefined;
   const networkTag = tag === "httpConnectionFailed" || tag === "responseStreamConnectionFailed" || tag === "responseStreamDisconnected";
   const rawStatus = networkTag || tag === "responseTooManyFailedAttempts" ? details?.["httpStatusCode"] : undefined;
   const status = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
-  const serverError = observedUpstreamServerError && (info == null || tag === "other")
-    && (record?.["additionalDetails"] == null || record["additionalDetails"] === "")
+  const noDetails = record?.["additionalDetails"] == null || record["additionalDetails"] === "";
+  const serverError = observed === "server_error" && (info == null || tag === "other") && noDetails
     && record?.["message"] === "stream disconnected before completion: The response stream failed before completion.";
+  // The pinned app-server reports a clean Responses EOF as "other". Its
+  // message alone is not evidence: an explicit provider error can copy it.
+  const cleanEof = observed === "eof" && info === "other" && noDetails
+    && record?.["message"] === "stream disconnected before completion: stream closed before response.completed";
   const code = tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
@@ -60,7 +64,7 @@ export function publicNativeTurnError(error: unknown, observedUpstreamServerErro
     : status === 402 ? "BILLING_ERROR"
     : status === 429 ? "RATE_LIMITED"
     : serverError ? "UPSTREAM_SERVER_ERROR"
-    : isCodexStreamInterrupted(tag, status, record) ? "UPSTREAM_STREAM_INTERRUPTED"
+    : cleanEof || isCodexStreamInterrupted(tag, status, record) ? "UPSTREAM_STREAM_INTERRUPTED"
     : networkTag ? "NETWORK_ERROR"
     : "CODEX_TURN_FAILED";
   const messages: Record<typeof code, string> = {
