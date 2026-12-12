@@ -29,7 +29,7 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(37);
+    expect(APP_SHORTCUT_IDS).toHaveLength(38);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
@@ -38,6 +38,7 @@ describe("application shortcut registry", () => {
   });
 
   it.each([
+    { action: "rename task", id: "rename-task" },
     { action: "open task in new window", id: "open-task-new-window" },
     { action: "copy task link", id: "copy-session-link" }
   ] as const)("leaves $action unbound until explicitly assigned", ({ id }) => {
@@ -241,6 +242,7 @@ describe("application shortcut registry", () => {
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "rename-task",
       "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",
@@ -267,6 +269,7 @@ describe("application shortcut registry", () => {
       "right-tab-prev",
       "right-tab-next",
       "open-terminal",
+      "rename-task",
       "copy-session-link",
       "copy-conversation-markdown",
       "open-task-new-window",

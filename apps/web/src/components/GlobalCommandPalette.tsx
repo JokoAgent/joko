@@ -15,7 +15,7 @@ import { Modal, modalOwnsKeyboardEvent } from "./ui.js";
 // Never synthesize keystrokes or infer executable actions from translated labels.
 const commandIds = [
   "new-maker", "open-settings", "toggle-sidebar", "toggle-right-sidebar", "session-history-back", "session-history-forward",
-  "copy-session-link", "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
+  "rename-task", "copy-session-link", "open-task-new-window", "zoom-in", "zoom-out", "zoom-reset"
 ] as const satisfies readonly AppShortcutId[];
 type CommandId = (typeof commandIds)[number];
 type CommandAction = (() => void) | string;

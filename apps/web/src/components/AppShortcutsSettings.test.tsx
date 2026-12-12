@@ -93,11 +93,12 @@ describe("application shortcut settings", () => {
   });
 
   it.each([
+    { id: "rename-task", label: "Rename task", capability: undefined, other: "open-task-new-window" },
     { id: "open-task-new-window", label: "Open task in new window", capability: "session.windows", other: "copy-session-link" },
     { id: "copy-session-link", label: "Copy task link", capability: "navigation.deepLinks", other: "open-task-new-window" }
   ])("offers $label only on a capable Desktop and lists its unbound command on search", async ({ id, label, capability, other }) => {
     Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
-      platform: "win32", capabilities: [capability], sessionWindows: { open: vi.fn() }
+      platform: "win32", capabilities: capability ? [capability] : [], sessionWindows: { open: vi.fn() }
     } });
     try {
       const container = document.body.appendChild(document.createElement("div"));
@@ -141,6 +142,7 @@ describe("application shortcut settings", () => {
     expect(container.querySelector('[aria-label="Edit shortcut for Show keyboard shortcuts"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Open terminal"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Copy conversation as Markdown"]')).not.toBeNull();
+    expect(container.querySelector('[data-shortcut-id="rename-task"]')).toBeNull();
     expect(container.textContent).toContain("Focus address bar");
     expect(container.textContent).toContain("Reload page");
     expect(container.textContent).not.toContain("Save file");

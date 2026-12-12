@@ -181,7 +181,81 @@ describe("Desktop system handoff App boundary", () => {
     } finally { clipboard.restore(); }
   });
 
+  it("uses rename task on focused split B only after explicit Save, without changing route A", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1_000);
+    const { state, open, press } = taskWindowShortcutFixture("rename-task");
+    const [a, b] = state.snapshot.sessions;
+    const profile = state.activeProfile!;
+    const renameSession = vi.fn<AppController["renameSession"]>().mockResolvedValue(undefined);
+    const navigate = vi.fn();
+    writeSessionSplitLayout(profile.serverId, addSessionSplit({}, b!.id, a!.id, "right"));
+    const view = renderApp(state, { navigate, renameSession });
+    const editor = () => document.querySelector<HTMLInputElement>(".rename-session input");
+    try {
+      await view.render();
+      const pane = view.container.querySelector<HTMLElement>('[data-session-split-pane="task-b"]')!;
+      await act(async () => { pane.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })); });
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      trigger.focus();
+      await act(async () => { expect(press(trigger, { code: "KeyP", key: "P" })).toBe(true); });
+      const command = document.querySelector<HTMLButtonElement>('[data-command-id="rename-task"]')!;
+      expect(command.disabled).toBe(false);
+      await act(async () => command.click());
+      expect(editor()?.value).toBe(b!.name);
+      expect(renameSession).not.toHaveBeenCalled();
+      await act(async () => {
+        expect(press(editor()!)).toBe(false);
+        editor()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(editor()).toBeNull();
+      expect(renameSession).not.toHaveBeenCalled();
+
+      trigger.focus();
+      await act(async () => { expect(press(trigger)).toBe(true); });
+      expect(editor()?.value).toBe(b!.name);
+      const form = await editTaskTitle("  Focused title  ");
+      await view.render({ ...state, snapshot: { ...state.snapshot, revision: state.snapshot.revision + 1n } });
+      expect(editor()?.value).toBe("  Focused title  ");
+      expect(renameSession).not.toHaveBeenCalled();
+      await act(async () => { form.requestSubmit(); form.requestSubmit(); });
+      expect(renameSession).toHaveBeenCalledExactlyOnceWith(b!.id, "Focused title");
+      expect(editor()).toBeNull();
+      expect(open).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      await view.dispose();
+      writeSessionSplitLayout(profile.serverId, {});
+    }
+  });
+
+  it("retires rename task on generation or access change and checks a pending handoff again at Save", async () => {
+    const { state, press } = taskWindowShortcutFixture("rename-task");
+    const renameSession = vi.fn<AppController["renameSession"]>().mockResolvedValue(undefined);
+    let handoff = false;
+    const view = renderApp(state, { renameSession, isMachineRouteHandoffPending: () => handoff });
+    const begin = async () => {
+      await view.render();
+      expect(document.querySelector(".rename-session")).toBeNull();
+      const trigger = view.container.querySelector<HTMLElement>(".skip-link")!;
+      trigger.focus();
+      await act(async () => { expect(press(trigger)).toBe(true); });
+      return editTaskTitle("Must not be applied");
+    };
+    await begin();
+    await view.render({ ...state, snapshot: { ...state.snapshot, sessions: [{ ...state.snapshot.sessions[0]!, generation: 9n }] } });
+    expect(document.querySelector(".rename-session")).toBeNull();
+    await begin();
+    await view.render({ ...state, sessionAccess: { role: "guest", editableQueueItemIds: new Set<string>() } });
+    expect(document.querySelector(".rename-session")).toBeNull();
+    const form = await begin();
+    handoff = true;
+    await act(async () => form.requestSubmit());
+    expect(document.querySelector(".rename-session")).toBeNull();
+    expect(renameSession).not.toHaveBeenCalled();
+  });
+
   it.each([
+    { action: "rename task", id: "rename-task" },
     { action: "open task in new window", id: "open-task-new-window" },
     { action: "copy task link", id: "copy-session-link" }
   ] as const)("does not $action from a guest, provisional draft, cached state or auxiliary window", async ({ id }) => {
@@ -208,10 +282,12 @@ describe("Desktop system handoff App boundary", () => {
       window.history.replaceState(null, "", "?sessionWindow=1&bootSession=task-a#/tasks/task-a");
       await attempt(state);
       window.history.replaceState(null, "", previousUrl);
-      Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      if (id === "rename-task") Reflect.deleteProperty(window, "jokoDesktop");
+      else Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
         ...window.jokoDesktop, capabilities: [id === "copy-session-link" ? "session.windows" : "navigation.deepLinks"]
       } });
       await attempt(state);
+      expect(document.querySelector(".rename-session")).toBeNull();
       expect(open).not.toHaveBeenCalled();
       expect(fallback).not.toHaveBeenCalled();
       expect(clipboard.writeText).not.toHaveBeenCalled();
@@ -2131,11 +2207,20 @@ function taskLinkClipboard() {
   } };
 }
 
-function taskWindowShortcutFixture(id: "open-task-new-window" | "copy-session-link" = "open-task-new-window") {
+async function editTaskTitle(title: string): Promise<HTMLFormElement> {
+  const editor = document.querySelector<HTMLInputElement>(".rename-session input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(editor, title);
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return editor.form!;
+}
+
+function taskWindowShortcutFixture(id: "open-task-new-window" | "copy-session-link" | "rename-task" = "open-task-new-window") {
   const open = vi.fn<JokoDesktopApi["sessionWindows"]["open"]>().mockResolvedValue({ opened: true });
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
     ...desktopDeepLinkApi(vi.fn(), async () => true), sessionWindows: { open },
-    capabilities: id === "copy-session-link" ? ["navigation.deepLinks"] : ["navigation.deepLinks", "session.windows"]
+    capabilities: id === "rename-task" ? [] : id === "copy-session-link" ? ["navigation.deepLinks"] : ["navigation.deepLinks", "session.windows"]
   } });
   const base = connectedState({ route: { kind: "session", sessionId: "task-a" },
     sessions: [session("task-a"), { ...session("task-b"), generation: 8n }] });

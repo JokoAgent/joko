@@ -375,14 +375,18 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     const timeout = window.setTimeout(() => setRegionAttachment(value => value === regionAttachment ? undefined : value), 30_000);
     return () => window.clearTimeout(timeout);
   }, [connectionOwner, regionAttachment]);
-  const [renameRequest, setRenameRequest] = useState<{ readonly session: SessionView; readonly owner: string }>();
-  const renameSession = renameRequest?.owner === connectionOwner ? renameRequest?.session : undefined;
-  const requestRename = (session: SessionView): void => {
-    if (connectionOwner !== undefined) setRenameRequest({ session, owner: connectionOwner });
+  const [renameRequest, setRenameRequest] = useState<{
+    readonly session: SessionView;
+    readonly owner: string;
+    readonly commandFocus?: TaskCommandFocus;
+    readonly navigationRevision?: number;
+  }>();
+  const renameSubmitted = useRef(false);
+  const requestRename = (session: SessionView, commandFocus?: TaskCommandFocus): void => {
+    if (connectionOwner === undefined) return;
+    renameSubmitted.current = false;
+    setRenameRequest({ session, owner: connectionOwner, commandFocus, navigationRevision: state.navigationRevision });
   };
-  useEffect(() => {
-    setRenameRequest(current => current?.owner === connectionOwner ? current : undefined);
-  }, [connectionOwner]);
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
   const [archiveRemoval, setArchiveRemoval] = useState<SessionRemovalDialogRequest>();
   const removeArchivedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
@@ -1791,7 +1795,22 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     : undefined;
   const hasTaskCommandOwner = !auxiliaryApplicationWindow
     && activeSession !== undefined && !backgroundTaskRoute && !explicitSessionOwnerPending && connectionOwner !== undefined;
-  const taskCommand = (id: "open-task-new-window" | "copy-session-link", focus: TaskCommandFocus | undefined) => {
+  // The dialog takes focus. Keep its original pane instead of resolving the route again at Save.
+  const currentRenameSession = (source: AppController): SessionView | undefined => {
+    if (!renameRequest || renameRequest.owner !== authenticatedConnectionKey(source.state)) return;
+    const { session, commandFocus } = renameRequest;
+    if (!commandFocus) return session;
+    if (!hasTaskCommandOwner || !shortcutAvailableInWindow("rename-task") || source.isMachineRouteHandoffPending?.()
+      || source.state.navigationRevision !== renameRequest.navigationRevision || !nativeTaskStatusVisibleSessionIds.includes(session.id)) return;
+    const live = focusedCommandTask(source.state, commandFocus);
+    if (!live || live.targetId !== session.targetId || live.backendId !== session.backendId || live.name !== session.name) return;
+    return session;
+  };
+  const renameSession = currentRenameSession(controller);
+  useEffect(() => {
+    if (renameRequest && !renameSession) setRenameRequest(current => current === renameRequest ? undefined : current);
+  }, [renameRequest, renameSession]);
+  const taskCommand = (id: "open-task-new-window" | "copy-session-link" | "rename-task", focus: TaskCommandFocus | undefined) => {
     if (!hasTaskCommandOwner || !focus || !nativeTaskStatusVisibleSessionIds.includes(focus.sessionId)
       || !shortcutAvailableInWindow(id)) return;
     const task = focusedCommandTask(state, focus);
@@ -1801,7 +1820,8 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       if (current.isMachineRouteHandoffPending?.() || !shortcutAvailableInWindow(id)
         || authenticatedConnectionKey(current.state) !== connectionOwner || current.state.navigationRevision !== state.navigationRevision
         || focusedCommandTask(current.state, focus)?.targetId !== task.targetId) return false;
-      if (id === "copy-session-link") copyTaskLink(task, state.activeProfile?.id, focus);
+      if (id === "rename-task") requestRename(task, focus);
+      else if (id === "copy-session-link") copyTaskLink(task, state.activeProfile?.id, focus);
       else openTaskWindow(task);
       return true;
     };
@@ -2113,6 +2133,10 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     if (!ownsTaskShortcut(event)) return false;
     return taskCommand("copy-session-link", captureTaskCommandFocus(document))?.() === true;
   }, { enabled: hasTaskCommandOwner && shortcutAvailableInWindow("copy-session-link") });
+  useAppShortcut("rename-task", shortcutOverrides, event => {
+    if (!ownsTaskShortcut(event)) return false;
+    return taskCommand("rename-task", captureTaskCommandFocus(document))?.() === true;
+  }, { enabled: hasTaskCommandOwner && shortcutAvailableInWindow("rename-task") });
   useAppShortcut("toggle-right-sidebar", shortcutOverrides, event => {
     if (!toggleTaskInspector || !ownsTaskShortcut(event)) return false;
     toggleTaskInspector();
@@ -2294,6 +2318,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "toggle-right-sidebar": toggleTaskInspector ?? t("commandPalette.sidebarUnavailable"),
     "open-task-new-window": { forTask: focus => taskCommand("open-task-new-window", focus) ?? t("common.unavailable") },
     "copy-session-link": { forTask: focus => taskCommand("copy-session-link", focus) ?? t("common.unavailable") },
+    "rename-task": { forTask: focus => taskCommand("rename-task", focus) ?? t("common.unavailable") },
     "session-history-back": visitCommand(previousVisit),
     "session-history-forward": visitCommand(nextVisit),
     "zoom-in": zoomCommand("zoom-in", "increase"),
@@ -3428,12 +3453,19 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
         onSuggest={renameSession !== undefined && state.snapshot.backends
           .find((backend) => backend.id === renameSession.backendId)
           ?.capabilities.get("session.ai_rename")?.supported === true
-          ? (signal) => controller.suggestSessionTitle(renameSession.id, signal)
+          ? async (signal) => {
+              const source = controllerRef.current;
+              if (!currentRenameSession(source)) throw new Error(t("common.unavailable"));
+              return source.suggestSessionTitle(renameSession.id, signal);
+            }
           : undefined}
         onRename={(name) => {
-          const session = renameSession;
+          const source = controllerRef.current;
+          const session = currentRenameSession(source);
           setRenameRequest(undefined);
-          if (session !== undefined) runAction(`rename:${session.id}`, () => controller.renameSession(session.id, name));
+          if (!session || renameSubmitted.current) return;
+          renameSubmitted.current = true;
+          runAction(`rename:${session.id}`, () => source.renameSession(session.id, name));
         }}
       />
       {snoozeRequest && snoozeSession && <Suspense fallback={null}><TaskSnoozeDialog session={snoozeSession}
