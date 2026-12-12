@@ -26,9 +26,11 @@ export class WorkspaceTextPreviewCache {
   }
 
   set(scope: string, workspaceId: string, preview: WorkspaceFilePreviewView): void {
-    if (preview.kind !== "text" || preview.text === undefined || preview.blobId !== undefined) return;
-    const key = JSON.stringify([scope, workspaceId, preview.path]), bytes = preview.text.length * 2;
+    // A successful revalidation can replace text with a Blob without a watcher event.
+    const key = JSON.stringify([scope, workspaceId, preview.path]);
     this.#remove(key);
+    if (preview.kind !== "text" || preview.text === undefined || preview.blobId !== undefined) return;
+    const bytes = preview.text.length * 2;
     if (bytes > MAX_BYTES) return;
     this.#entries.set(key, { workspaceId, path: preview.path, bytes, preview: { ...preview } }); this.#bytes += bytes;
     while (this.#entries.size > MAX_ITEMS || this.#bytes > MAX_BYTES) this.#remove(this.#entries.keys().next().value!);

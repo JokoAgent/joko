@@ -149,6 +149,32 @@ describe("formal Workspace Files gateway", () => {
     expect(gateway.peekWorkspaceFile?.("workspace-1", "src/a.ts")).toBeUndefined();
   });
 
+  it("retires only the replaced text preview after a successful Blob read without a watcher event", async () => {
+    const path = "src/data.txt", sibling = "src/other.txt";
+    let current = textResponse(path, "before");
+    const gateway = await connectedGateway(transportFor((method, input) => {
+      if (method.localName !== "readWorkspaceFile") throw new Error("Unexpected file request");
+      return input.relativePath === sibling ? textResponse(sibling, "unchanged") : current;
+    }, snapshotWithWorkspace()));
+    try {
+      await gateway.readWorkspaceFile("workspace-1", path);
+      await gateway.readWorkspaceFile("workspace-1", sibling);
+      expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("before");
+
+      current = create(ReadWorkspaceFileResponseSchema, { preview: {
+        entry: entry(path, "data.txt", "revision-binary"),
+        content: { case: "blob", value: { blobId: "replacement", fileName: "data.txt", mediaType: "application/octet-stream", byteSize: 8n, sha256Hex: "c".repeat(64) } }
+      } });
+      await expect(gateway.readWorkspaceFile("workspace-1", path)).resolves.toMatchObject({ kind: "blob", blobId: "replacement" });
+      expect(gateway.peekWorkspaceFile?.("workspace-1", path)).toBeUndefined();
+      expect(gateway.peekWorkspaceFile?.("workspace-1", sibling)?.text).toBe("unchanged");
+
+      current = textResponse(path, "after");
+      await gateway.readWorkspaceFile("workspace-1", path);
+      expect(gateway.peekWorkspaceFile?.("workspace-1", path)?.text).toBe("after");
+    } finally { gateway.disconnect(); }
+  });
+
   it("keeps transient failure copies but retires cache on denied reads and workspace replacement", async () => {
     let failure: Code | undefined;
     const snapshot = snapshotWithWorkspace();
