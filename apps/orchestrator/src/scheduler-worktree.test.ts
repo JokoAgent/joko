@@ -268,8 +268,93 @@ describe("scheduled isolated workspaces", () => {
     expect(restore).toHaveBeenCalledOnce();
     expect(fixture.store.getSession(first.sessionId!).descriptor.archived).toBe(true);
     expect(fixture.store.getOperation("manual-schedule-same-restore-restore").status).toBe("started");
+    fixture.store.recoverStartup();
+    expect(fixture.store.getOperation("manual-schedule-same-restore-restore")).toMatchObject({
+      status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" }
+    });
+    await expect(scheduler.runNowWithResult(id, "same-restore")).rejects.toThrow();
+    expect(restore).toHaveBeenCalledOnce();
+    expect(fixture.store.listRuns({ sessionId: first.sessionId! })).toHaveLength(1);
     expect(fixture.adapter.creationRoots).toHaveLength(1);
   });
+
+  it.each(["renew", "before", "singleton", "occurrence", "singleton-expired", "occurrence-expired", "after", "admission"] as const)(
+    "fences the original bound restore and its dispatch transaction at %s", async boundary => {
+      const { store, host, adapter, worktrees } = await createFixture();
+      let now = Date.now();
+      const scheduler = new ScheduleCoordinator(store, host, { now: () => now, schedulerInstanceId: "restore-owner" });
+      const id = "restore-lease", operationId = "manual-schedule-original";
+      store.upsertSchedule(worktreeSchedule(id));
+      const first = await scheduler.runNowWithResult(id, "initial");
+      await eventually(() => store.getRun(first.runId).descriptor.state === "completed");
+      await host.reconcileScheduledWorktrees();
+      const sessionId = first.sessionId!, schedule = store.getSchedule(id);
+      store.upsertSchedule(worktreeSchedule(id, { sessionMode: "bound", sessionId, expectedRevision: schedule.revision,
+        executionSnapshot: withoutNewWorktree(schedule.executionSnapshot) }));
+      const owner = store.getSchedulerRuntimeOwner()!;
+      const takeOver = () => store.claimSchedulerRuntimeOwner({ ownerId: owner.ownerId, startedAt: now, leaseExpiresAt: now + 120_000 });
+      const restoreTarget = host.restoreScheduledTarget.bind(host);
+      vi.spyOn(host, "restoreScheduledTarget").mockImplementationOnce(async input => {
+        if (boundary === "before") takeOver();
+        const restored = await restoreTarget(input);
+        if (boundary === "after") takeOver();
+        return restored;
+      });
+      const restore = worktrees.restore.bind(worktrees);
+      let recoveredRunId: string | undefined;
+      vi.spyOn(worktrees, "restore").mockImplementationOnce(async taskId => {
+        await restore(taskId);
+        // The Session's automationOrigin is from the first fire, not the restoring one.
+        const row = store.listScheduleRuntimeOccurrences({ scheduleId: id }).find(item => item.runId !== first.runId)!;
+        const fence = { runId: row.runId, ownerId: row.ownerId, ownerGeneration: row.ownerGeneration };
+        if (boundary === "singleton") takeOver();
+        if (boundary === "occurrence") {
+          store.markScheduleRuntimeOccurrenceStalled({ ...fence, expectedLastProgressAt: row.lastProgressAt, stalledAt: now, leaseExpiresAt: now + 60_000 });
+          const claimed = store.claimStalledScheduleRuntimeOccurrence({ runId: row.runId, expectedOwnerId: row.ownerId,
+            expectedOwnerGeneration: row.ownerGeneration, expectedLastProgressAt: row.lastProgressAt, recoveryOwnerId: row.ownerId,
+            recoveryGenerationFloor: owner.generation, claimedAt: now, leaseExpiresAt: now + 60_000 });
+          expect(claimed?.ownerGeneration).toBe(row.ownerGeneration + 1);
+          recoveredRunId = row.runId;
+        }
+        if (boundary === "renew" || boundary === "singleton-expired" || boundary === "occurrence-expired") {
+          const touch = { heartbeatAt: now + 1, leaseExpiresAt: now + 120_000 };
+          if (boundary !== "singleton-expired") expect(store.touchSchedulerRuntimeOwner({ ...touch, ownerId: owner.ownerId, generation: owner.generation })).toBe(true);
+          if (boundary !== "occurrence-expired") expect(store.touchScheduleRuntimeOccurrence({ ...touch, ...fence })).toBeDefined();
+          now = Math.max(owner.leaseExpiresAt, row.leaseExpiresAt);
+        }
+      });
+      const createRun = vi.spyOn(store, "createRun"), enqueueItem = vi.spyOn(store, "enqueueQueueItem");
+      const enqueue = host.enqueueScheduledInput.bind(host);
+      let dispatchAtCheck: string | undefined;
+      const admission = vi.spyOn(host, "enqueueScheduledInput").mockImplementationOnce(input => {
+        if (boundary !== "admission") return enqueue(input);
+        takeOver();
+        return enqueue({ ...input, assertOccurrenceCurrent: () => {
+          dispatchAtCheck = store.findOperation(operationId)?.status;
+          input.assertOccurrenceCurrent?.();
+        } });
+      });
+      const pending = scheduler.runNowWithResult(id, "original");
+      if (boundary === "renew") {
+        await expect(pending).resolves.toMatchObject({ sessionId, status: "queued" });
+        expect(createRun).toHaveBeenCalledOnce();
+        expect(enqueueItem).toHaveBeenCalledOnce();
+        await eventually(() => store.getRun(createRun.mock.calls[0]![0].id).descriptor.state === "completed");
+      } else {
+        await expect(pending).rejects.toThrow(/occurrence authority/u);
+        expect(createRun).not.toHaveBeenCalled();
+        expect(enqueueItem).not.toHaveBeenCalled();
+        expect(store.listRuns({ sessionId }).map(item => item.descriptor.id)).toEqual([first.runId]);
+        if (boundary === "admission") expect(dispatchAtCheck).toBe("started");
+        else expect(admission).not.toHaveBeenCalled();
+        if (boundary === "occurrence") expect(store.getScheduleRuntimeOccurrence(recoveredRunId!).phase).toBe("recovering");
+      }
+      const committed = boundary === "after" || boundary === "admission" || boundary === "renew";
+      expect(store.findOperation(operationId + "-restore")?.status).toBe(boundary === "before" ? undefined : committed ? "completed" : "started");
+      expect(store.getSession(sessionId).descriptor.archived).toBe(!committed);
+      expect(worktrees.restores).toEqual(boundary === "before" ? [] : [sessionId]);
+      expect(adapter.creationRoots).toHaveLength(1);
+    });
 
   it("does not unarchive or dispatch when the Schedule changes during worktree recovery", async () => {
     const fixture = await createFixture(), scheduler = new ScheduleCoordinator(fixture.store, fixture.host), id = "restore-revoked";

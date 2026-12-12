@@ -43,6 +43,7 @@ interface OccurrenceFence {
 }
 
 interface TrackedOccurrence {
+  readonly runtimeOwner: Pick<SchedulerRuntimeOwnerRecord, "ownerId" | "generation">;
   occurrence: ScheduleRuntimeOccurrenceRecord;
   readonly abort: () => unknown;
   readonly signal?: AbortSignal;
@@ -211,12 +212,32 @@ export class SchedulerOccurrenceRecovery {
       throw error;
     }
     this.#tracked.set(input.runId, {
+      runtimeOwner: owner,
       occurrence,
       abort: input.abort,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       forceReleased,
       resolveForceReleased
     });
+  }
+
+  /** A bound restore may outlive either durable lease before the next heartbeat. */
+  assertRestoreOccurrenceCurrent(runId: string, signal: AbortSignal): void {
+    const tracked = this.#tracked.get(runId);
+    if (!tracked || tracked.signal !== signal || signal.aborted || this.wasForceReleased(signal)
+      || !this.#store.readConsistent(store => {
+        const owner = store.getSchedulerRuntimeOwner();
+        const current = store.findScheduleRuntimeOccurrence(runId);
+        const now = this.#now();
+        // Renewals change revisions and expiry times, not these two independent fences.
+        return owner?.ownerId === tracked.runtimeOwner.ownerId && owner.generation === tracked.runtimeOwner.generation
+          && owner.leaseExpiresAt > now && current !== undefined && current.leaseExpiresAt > now
+          && sameFence(current, tracked.occurrence) && current.scheduleId === tracked.occurrence.scheduleId
+          && current.source === tracked.occurrence.source && current.scheduledAt === tracked.occurrence.scheduledAt
+          && (current.phase === "claiming" || current.phase === "running" || current.phase === "queued");
+      })) {
+      throw new Error("The bound task restore lost its original Schedule occurrence authority.");
+    }
   }
 
   transition(

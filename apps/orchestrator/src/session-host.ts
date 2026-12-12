@@ -4855,6 +4855,7 @@ export class SessionHost {
     readonly operationId: string;
     readonly schedule: ScheduleRecord;
     readonly sessionId: string;
+    readonly assertOccurrenceCurrent?: () => void;
     readonly admitDelivery?: (sessionId: string) => void;
     readonly scheduledAt: number;
     readonly boundBackendId?: string;
@@ -4927,6 +4928,7 @@ export class SessionHost {
     const execution = this.#store.runOperation(
       { id: input.operationId, kind: "schedule_dispatch", body },
       (store) => {
+        input.assertOccurrenceCurrent?.();
         if (!isProjectScheduleTargetTrusted(store, input.schedule.executionSnapshot, input.schedule.targetId)) {
           throw new JokoError(projectScheduleTrustFailure);
         }

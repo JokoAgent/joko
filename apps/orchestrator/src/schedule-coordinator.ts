@@ -955,6 +955,7 @@ export class ScheduleCoordinator {
       return { runId, status: "failed" };
     }
     let restoredArchivedTarget = false;
+    let assertOccurrenceCurrent: (() => void) | undefined;
     if (schedule.sessionMode !== "fresh" && schedule.sessionId !== undefined) {
       const session = this.#store.findSession(schedule.sessionId);
       if (options.source === "automatic" && schedule.enabled && schedule.kind === "interval"
@@ -973,8 +974,13 @@ export class ScheduleCoordinator {
       }
       if (session && session.descriptor.deletedAt === undefined
         && (session.descriptor.archived || session.descriptor.worktree?.state === "preserved")) {
+        if (schedule.sessionMode === "bound") {
+          assertOccurrenceCurrent = () => this.#recovery.assertRestoreOccurrenceCurrent(runId, signal);
+          assertOccurrenceCurrent();
+        }
         restoredArchivedTarget = await this.#host.restoreScheduledTarget({ sessionId: session.descriptor.id, operationId: `${operationId}-restore`, assertCurrent: () => {
           signal.throwIfAborted();
+          assertOccurrenceCurrent?.();
           subscription?.assertCurrent();
           assertProjectTrust();
           const current = this.#store.findSchedule(schedule.id);
@@ -983,6 +989,7 @@ export class ScheduleCoordinator {
             throw new Error("The Schedule changed or was cancelled before its task could be restored.");
           }
         } });
+        assertOccurrenceCurrent?.();
       }
     }
     const preRunRevision = schedule.revision;
@@ -990,6 +997,7 @@ export class ScheduleCoordinator {
       return { runId, status: "aborted" };
     }
     const assertTriggerCurrent = () => {
+      assertOccurrenceCurrent?.();
       subscription?.assertCurrent();
       assertProjectTrust();
       if (options.canDispatch?.() === false) throw new Error("Schedule trigger authority changed.");
@@ -997,6 +1005,7 @@ export class ScheduleCoordinator {
     if (options.canDispatch?.() === false) return { runId, status: "aborted" };
     const preRun = await this.evaluatePreRunHook(schedule, runId, scheduledAt, extension.preRunHook, signal, assertTriggerCurrent);
     if (this.#recovery.wasForceReleased(signal)) return { runId, status: "failed" };
+    if (!signal.aborted) assertOccurrenceCurrent?.();
     if ((options.pullRequestUrl !== undefined || options.pluginBatch !== undefined) && (signal.aborted || options.canDispatch?.() === false)) {
       return { runId, status: "aborted" };
     }
@@ -1096,6 +1105,7 @@ export class ScheduleCoordinator {
       });
     }
     const resolved = await this.resolveSession(schedule, operationId, runId, worktree, signal, options.canDispatch);
+    if (!signal.aborted) assertOccurrenceCurrent?.();
     schedule = resolved.schedule;
     const sessionId = resolved.sessionId;
     const createdFreshSession = schedule.sessionMode === "fresh"
@@ -1179,6 +1189,7 @@ export class ScheduleCoordinator {
     }).length > 0;
     const queuedBehindBusy = schedule.sessionMode !== "fresh"
       && (busy || hasPendingQueue || queueControl.paused || queueControl.interactionLocked);
+    assertOccurrenceCurrent?.();
     this.#admittedRuns.add(runId);
     if (queuedBehindBusy) this.#recovery.transition(runId, "queued");
     let queued;
@@ -1186,6 +1197,7 @@ export class ScheduleCoordinator {
       operationId,
       schedule,
       sessionId,
+      ...(assertOccurrenceCurrent === undefined ? {} : { assertOccurrenceCurrent }),
       ...(admitDelivery === undefined ? {} : { admitDelivery }),
       scheduledAt,
       ...(restoredArchivedTarget || createdFreshSession ? { quietArchiveSince } : {}),
