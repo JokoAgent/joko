@@ -356,6 +356,98 @@ describe("scheduled isolated workspaces", () => {
       expect(adapter.creationRoots).toHaveLength(1);
     });
 
+  it.each(["accepted", "backend_accepted"] as const)(
+    "drops the old scheduler's local slot without cancelling a restored Run adopted at %s", async state => {
+      const { store, host, adapter, worktrees } = await createFixture();
+      const before = new ScheduleCoordinator(store, host, { schedulerInstanceId: "before-adoption" });
+      cleanups.push(() => before.stop());
+      const id = "adopt-restored";
+      store.upsertSchedule(worktreeSchedule(id));
+      const first = await before.runNowWithResult(id, "first");
+      await eventually(() => store.getRun(first.runId).descriptor.state === "completed");
+      await host.reconcileScheduledWorktrees();
+      const sessionId = first.sessionId!, schedule = store.getSchedule(id);
+      store.upsertSchedule(worktreeSchedule(id, { sessionMode: "bound", sessionId, expectedRevision: schedule.revision,
+        executionSnapshot: withoutNewWorktree(schedule.executionSnapshot) }));
+      const send = vi.spyOn(adapter, "send");
+      if (state === "accepted") store.setQueuePaused({ sessionId, paused: true, traceId: "hold-adoption" });
+      else send.mockResolvedValueOnce(undefined);
+      const { runId } = await before.runNowWithResult(id, "adopt-original");
+      await eventually(() => store.findQueueItemByRunId(sessionId, runId)?.state === state);
+      const item = store.findQueueItemByRunId(sessionId, runId)!;
+      const original = store.getScheduleRuntimeOccurrence(runId);
+      const cancel = vi.spyOn(store, "cancelQueueItem"), abort = vi.spyOn(host, "abort");
+
+      // One file-backed Store, two coordinators. Construction adopts the durable
+      // queue or observes the active Run before the old coordinator's next pulse.
+      const after = new ScheduleCoordinator(store, host, { schedulerInstanceId: "after-adoption" });
+      cleanups.push(() => after.stop());
+      const adopted = store.getScheduleRuntimeOccurrence(runId);
+      expect(adopted.ownerId).toBe("after-adoption");
+      expect(adopted.ownerGeneration).toBeGreaterThan(original.ownerGeneration);
+      const heartbeat = vi.spyOn(store, "touchSchedulerRuntimeOwner");
+      before.start();
+      expect(heartbeat).toHaveReturnedWith(false);
+      expect(before.runtimeSnapshot().inFlight).toBe(0);
+      expect(after.runtimeSnapshot().inFlightRuns.map(run => run.runId)).toEqual([runId]);
+      expect(store.getScheduleRuntimeOccurrence(runId)).toEqual(adopted);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(abort).not.toHaveBeenCalled();
+      expect(store.getRun(runId).descriptor.state).toBe(state === "accepted" ? "queued" : "running");
+      expect(store.getQueueItem(item.id)).toMatchObject({ runId, state, operationId: "manual-schedule-adopt-original" });
+      expect(store.listQueueItems({ sessionId }).filter(row => row.runId === runId)).toHaveLength(1);
+      expect(store.listRuns({ sessionId })).toHaveLength(2);
+      expect(store.getOperation("manual-schedule-adopt-original-restore").status).toBe("completed");
+      expect(worktrees.restores).toEqual([sessionId]);
+      before.stop();
+      if (state === "accepted") {
+        expect(send).not.toHaveBeenCalled();
+        store.setQueuePaused({ sessionId, paused: false, traceId: "release-adoption" });
+        host.requestQueueDrain(sessionId);
+        await eventually(() => store.getRun(runId).descriptor.state === "completed");
+      } else {
+        await after.abortSchedule(id);
+        await eventually(() => store.getRun(runId).descriptor.state === "aborted");
+      }
+      expect(send).toHaveBeenCalledOnce();
+    });
+
+  it.each(["current", "adopted"] as const)("checks stall abort authority again at Host control (%s)", async mode => {
+    const { store, host, adapter } = await createFixture();
+    let now = Date.now();
+    const before = new ScheduleCoordinator(store, host, { schedulerInstanceId: "stall-owner", now: () => now, runStallMs: 100 });
+    cleanups.push(() => before.stop());
+    vi.spyOn(adapter, "send").mockResolvedValueOnce(undefined);
+    const id = "stall-adoption";
+    store.upsertSchedule(worktreeSchedule(id));
+    const { runId } = await before.runNowWithResult(id, "stall-original");
+    await eventually(() => store.getRun(runId).descriptor.state === "running");
+    const nativeAbort = vi.spyOn(adapter, "abort");
+    const abort = host.abort.bind(host);
+    let control: Promise<void> | undefined;
+    vi.spyOn(host, "abort").mockImplementationOnce((...args) => {
+      if (mode === "adopted") {
+        const after = new ScheduleCoordinator(store, host, { schedulerInstanceId: "stall-successor", now: () => now });
+        cleanups.push(() => after.stop());
+      }
+      control = abort(...args);
+      return control;
+    });
+    now += 101;
+    before.start();
+    expect(control).toBeDefined();
+    if (mode === "current") {
+      await control;
+      expect(nativeAbort).toHaveBeenCalledOnce();
+      await eventually(() => store.getRun(runId).descriptor.state === "aborted");
+    } else {
+      await expect(control).rejects.toThrow(/stall authority/u);
+      expect(nativeAbort).not.toHaveBeenCalled();
+      expect(store.getRun(runId).descriptor.state).toBe("running");
+      expect(store.getScheduleRuntimeOccurrence(runId)).toMatchObject({ ownerId: "stall-successor", phase: "running" });
+    }
+  });
+
   it("does not unarchive or dispatch when the Schedule changes during worktree recovery", async () => {
     const fixture = await createFixture(), scheduler = new ScheduleCoordinator(fixture.store, fixture.host), id = "restore-revoked";
     fixture.store.upsertSchedule(worktreeSchedule(id));

@@ -299,7 +299,8 @@ export class ScheduleCoordinator {
           scheduleId: schedule.id, scheduleName: schedule.name, runId: run.id,
           source: prior?.source ?? "automatic", executionMode: "agent", scheduledAt: history.firedAt,
           phase: queued ? "queued" : "running", ...(queued ? { resumeQueued: true } : { resumeActive: true }),
-          abort: () => this.abortOccurrence(schedule.id, history)
+          onFenced: () => { this.#admittedRuns.delete(run.id); },
+          abort: assertCurrent => this.abortOccurrence(schedule.id, history, assertCurrent)
         });
         this.#admittedRuns.add(run.id);
       }
@@ -343,7 +344,9 @@ export class ScheduleCoordinator {
       this.#recovery.begin({
         scheduleId: schedule.id, scheduleName: schedule.name, runId,
         source, executionMode: "agent", scheduledAt: history.firedAt,
-        phase: "queued", resumeQueued: true, abort: () => this.abortOccurrence(schedule.id, history)
+        phase: "queued", resumeQueued: true,
+        onFenced: () => { this.#admittedRuns.delete(runId); },
+        abort: assertCurrent => this.abortOccurrence(schedule.id, history, assertCurrent)
       });
       this.#admittedRuns.add(runId);
     }
@@ -369,24 +372,27 @@ export class ScheduleCoordinator {
     if (errors.length) throw errors[0];
   }
 
-  private async abortOccurrence(scheduleId: string, occurrence: LinkedScheduleOccurrence): Promise<void> {
+  private async abortOccurrence(scheduleId: string, occurrence: LinkedScheduleOccurrence, assertCurrent?: () => void): Promise<void> {
     for (const [controller, runId] of this.#activeOccurrences.get(scheduleId) ?? []) {
       if (runId === occurrence.runId) controller.abort();
     }
-    await this.abortAdmittedOccurrence(scheduleId, occurrence);
+    await this.abortAdmittedOccurrence(scheduleId, occurrence, assertCurrent);
   }
 
-  private async abortAdmittedOccurrence(scheduleId: string, occurrence: LinkedScheduleOccurrence): Promise<void> {
+  private async abortAdmittedOccurrence(scheduleId: string, occurrence: LinkedScheduleOccurrence, assertCurrent?: () => void): Promise<void> {
     if (occurrence.sessionId === undefined) return;
     const run = this.#store.findRun(occurrence.runId);
     if (run === undefined || run.descriptor.sessionId !== occurrence.sessionId || !activeScheduleRunState(run.descriptor.state)) return;
     const queueItem = this.#store.findQueueItemByRunId(occurrence.sessionId, occurrence.runId);
     if (queueItem?.state === "accepted") {
-      this.#store.cancelQueueItem({ queueItemId: queueItem.id, traceId: `schedule:${scheduleId}:cancelled` });
+      const cancel = () => this.#store.cancelQueueItem({ queueItemId: queueItem.id, traceId: `schedule:${scheduleId}:cancelled` });
+      if (assertCurrent === undefined) cancel();
+      else this.#store.transaction(() => { assertCurrent(); cancel(); });
       void this.#host.reconcileScheduledWorktrees();
     } else {
       try {
-        await this.#host.abort(occurrence.sessionId, occurrence.runId);
+        if (assertCurrent === undefined) await this.#host.abort(occurrence.sessionId, occurrence.runId);
+        else await this.#host.abort(occurrence.sessionId, occurrence.runId, assertCurrent);
       } catch (error) {
         const current = this.#store.findRun(occurrence.runId)?.descriptor;
         if (current && activeScheduleRunState(current.state)) throw error;
@@ -759,10 +765,14 @@ export class ScheduleCoordinator {
       phase: "loading",
       ...(extension?.preRunHook === undefined ? {} : { reservePrecheck: true }),
       signal: controller.signal,
-      abort: () => {
+      onFenced: () => {
+        this.#admittedRuns.delete(runtimeRunId);
+        controller.abort();
+      },
+      abort: assertCurrent => {
         controller.abort();
         const history = this.#store.findScheduleRunByRunId(runtimeRunId);
-        if (history !== undefined) return this.abortAdmittedOccurrence(schedule.id, history);
+        if (history !== undefined) return this.abortAdmittedOccurrence(schedule.id, history, assertCurrent);
       }
     });
     let controllers = this.#activeOccurrences.get(schedule.id);

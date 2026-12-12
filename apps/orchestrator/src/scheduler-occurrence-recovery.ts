@@ -45,7 +45,8 @@ interface OccurrenceFence {
 interface TrackedOccurrence {
   readonly runtimeOwner: Pick<SchedulerRuntimeOwnerRecord, "ownerId" | "generation">;
   occurrence: ScheduleRuntimeOccurrenceRecord;
-  readonly abort: () => unknown;
+  readonly abort: ScheduleOccurrenceBeginInput["abort"];
+  readonly onFenced?: () => void;
   readonly signal?: AbortSignal;
   readonly forceReleased: Promise<void>;
   readonly resolveForceReleased: () => void;
@@ -73,7 +74,9 @@ export interface ScheduleOccurrenceBeginInput {
   readonly phase?: ScheduleRunPhase;
   readonly reservePrecheck?: true;
   readonly signal?: AbortSignal;
-  readonly abort: () => unknown;
+  /** Losing the lease can only withdraw this process's work, not the durable Run. */
+  readonly onFenced?: () => void;
+  readonly abort: (assertCurrent: () => void) => unknown;
 }
 
 export type ScheduleOccurrenceRaceResult<T> =
@@ -215,6 +218,7 @@ export class SchedulerOccurrenceRecovery {
       runtimeOwner: owner,
       occurrence,
       abort: input.abort,
+      ...(input.onFenced === undefined ? {} : { onFenced: input.onFenced }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
       forceReleased,
       resolveForceReleased
@@ -225,19 +229,24 @@ export class SchedulerOccurrenceRecovery {
   assertRestoreOccurrenceCurrent(runId: string, signal: AbortSignal): void {
     const tracked = this.#tracked.get(runId);
     if (!tracked || tracked.signal !== signal || signal.aborted || this.wasForceReleased(signal)
-      || !this.#store.readConsistent(store => {
-        const owner = store.getSchedulerRuntimeOwner();
-        const current = store.findScheduleRuntimeOccurrence(runId);
-        const now = this.#now();
-        // Renewals change revisions and expiry times, not these two independent fences.
-        return owner?.ownerId === tracked.runtimeOwner.ownerId && owner.generation === tracked.runtimeOwner.generation
-          && owner.leaseExpiresAt > now && current !== undefined && current.leaseExpiresAt > now
-          && sameFence(current, tracked.occurrence) && current.scheduleId === tracked.occurrence.scheduleId
-          && current.source === tracked.occurrence.source && current.scheduledAt === tracked.occurrence.scheduledAt
-          && (current.phase === "claiming" || current.phase === "running" || current.phase === "queued");
-      })) {
+      || !this.#ownsOccurrence(tracked, current => current.phase === "claiming" || current.phase === "running" || current.phase === "queued")) {
       throw new Error("The bound task restore lost its original Schedule occurrence authority.");
     }
+  }
+
+  #ownsOccurrence(tracked: TrackedOccurrence, accepts: (current: ScheduleRuntimeOccurrenceRecord) => boolean): boolean {
+    const original = tracked.occurrence;
+    if (this.#tracked.get(original.runId) !== tracked) return false;
+    return this.#store.readConsistent(store => {
+      const owner = store.getSchedulerRuntimeOwner();
+      const current = store.findScheduleRuntimeOccurrence(original.runId);
+      const now = this.#now();
+      // Renewals change revisions and expiry times, not these two independent fences.
+      return owner?.ownerId === tracked.runtimeOwner.ownerId && owner.generation === tracked.runtimeOwner.generation
+        && owner.leaseExpiresAt > now && current !== undefined && current.leaseExpiresAt > now
+        && sameFence(current, original) && current.scheduleId === original.scheduleId
+        && current.source === original.source && current.scheduledAt === original.scheduledAt && accepts(current);
+    });
   }
 
   transition(
@@ -433,8 +442,14 @@ export class SchedulerOccurrenceRecovery {
       previousPhase: run.phase
     };
     this.#runtime.transition(run.runId, "stalled", { markProgress: false });
+    const assertCurrent = () => {
+      if (!this.#ownsOccurrence(tracked, current => current.phase === "stalled" && current.lastProgressAt === stalled.lastProgressAt)) {
+        throw new Error("The Schedule lost its original stall authority.");
+      }
+    };
     try {
-      const result = tracked.abort();
+      assertCurrent();
+      const result = tracked.abort(assertCurrent);
       if (isPromiseLike(result)) void Promise.resolve(result).catch((error) => this.#report(error));
     } catch (error) {
       this.#report(error);
@@ -613,8 +628,7 @@ export class SchedulerOccurrenceRecovery {
     if (!this.#tracked.delete(runId)) return;
     if (tracked.signal) this.#forceReleased.add(tracked.signal);
     try {
-      const result = tracked.abort();
-      if (isPromiseLike(result)) void Promise.resolve(result).catch((error) => this.#report(error));
+      tracked.onFenced?.();
     } catch (error) {
       this.#report(error);
     }
