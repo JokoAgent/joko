@@ -1,6 +1,6 @@
 import { FileKind, type Artifact, type WorkspaceEntry } from "@joko/contracts";
 import { mobileImageGalleryMediaType } from "./mobile-image-gallery";
-import { artifactTitle, canonicalWorkspacePath, workspaceBasename, workspaceEntryRevisionKey, type MobileFilePreview, type MobileFilesComposerSource } from "./workspace-files";
+import { artifactTitle, canonicalWorkspacePath, isMobileWorkspaceMermaid, workspaceBasename, workspaceEntryRevisionKey, type MobileFilePreview, type MobileFilesComposerSource } from "./workspace-files";
 import { sortMobileGeneratedArtifacts, sortMobileWorkspaceEntries, type MobileFilesSortMode } from "./mobile-files-presentation";
 
 export type MobileFilesPreviewPage = {
@@ -14,7 +14,7 @@ export function mobileFilesPreviewCanSwipe(preview: MobileFilePreview | undefine
   if (preview?.kind === "pdf" || preview?.kind === "model") return false;
   const html = preview?.kind === "text" && (/\.html?$/iu.test(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel)
     || /^text\/html(?:;|$)/iu.test(preview.mediaType));
-  return !html || sourceView;
+  return sourceView || (!html && !isMobileWorkspaceMermaid(preview));
 }
 export function mobileWorkspacePreviewPages(entries: readonly WorkspaceEntry[], sort: MobileFilesSortMode,
   selected: WorkspaceEntry, selectedSource: MobileFilesComposerSource): readonly MobileFilesPreviewPage[] {

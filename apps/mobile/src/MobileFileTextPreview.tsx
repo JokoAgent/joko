@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { FileKind } from "@joko/contracts";
 import { AppState, FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, type TextLayoutEvent } from "react-native";
 import { WebView } from "react-native-webview";
-import type { MobileFilePreview } from "./workspace-files";
+import { isMobileWorkspaceMermaid, workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
 import type { MobileClient } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { buildMobileFileMarkdownHtml, mobileFileMarkdownImagesScript } from "./mobile-file-markdown-html";
-import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
+import { buildMobileMarkdownRichHtml, parseMobileMarkdownRichStatus, type MobileMarkdownColors } from "./mobile-markdown-rich-html";
 import type { MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { useMobilePreviewResourceLifecycle } from "./use-mobile-preview-resource-lifecycle";
 import richRuntime from "./rich-markdown-runtime.richjs";
@@ -27,10 +28,19 @@ export function MobileFileTextPreview(props: Props) {
 }
 
 function FileTextPage({ preview, locale, colors, client, onViewChange, actions, workspaceHtmlNavigation }: Props) {
-  const markdown = /\.(?:md|mdx|markdown)$/iu.test(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel)
-    || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType);
-  const html = /\.html?$/iu.test(preview.fileName ?? preview.workspaceEntry?.relativePath ?? preview.sourceLabel) || /^text\/html(?:;|$)/iu.test(preview.mediaType);
-  const [view, setView] = useState<"rendered" | "source">(markdown || html ? "rendered" : "source");
+  const mermaid = isMobileWorkspaceMermaid(preview);
+  const entry = preview.workspaceEntry;
+  const name = preview.fileName ?? entry?.relativePath ?? preview.sourceLabel;
+  const markdown = !mermaid && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
+  const html = !mermaid && (/\.html?$/iu.test(name) || /^text\/html(?:;|$)/iu.test(preview.mediaType));
+  const diagramOwner = mermaid && entry?.kind === FileKind.REGULAR && entry.revision?.opaqueRevision
+    && entry.relativePath === preview.sourceLabel && entry.relativePath === preview.workspacePath
+    && workspaceEntryRevisionKey(entry.revision) === preview.revisionKey && entry.revision.byteSize === preview.byteSize
+    && !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize
+    && preview.text.length > 0 && preview.text.length <= 100_000 ? client?.filesMarkdownResourceOwnerKey(preview) : undefined;
+  const renderable = markdown || html || !!diagramOwner;
+  const [selectedView, setView] = useState<"rendered" | "source">(renderable && !(mermaid && preview.focusLine) ? "rendered" : "source");
+  const view = renderable ? selectedView : "source";
   useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
   const visibleSource = useMemo(() => mobileFileTextSource(preview.text), [preview.text]); const lines = visibleSource.lines;
   const focusLineLimit = view === "rendered" && markdown && !html ? visibleSource.totalLines : lines.length;
@@ -58,7 +68,7 @@ function FileTextPage({ preview, locale, colors, client, onViewChange, actions, 
       {mobileMessage(locale, "files.preview.lineLimit", { count: mobileFileTextMaximumLines })}</Text>}
     {preview.focusLine && <Text accessibilityRole={focusIndex === undefined ? "alert" : "text"} style={[styles.notice, { color: colors.muted }]}>
       {mobileMessage(locale, focusIndex === undefined ? "preview.lineOutsideWindow" : "preview.focusLine", { line: preview.focusLine })}</Text>}
-    {(markdown || html) && <View style={[styles.toolbar, { borderColor: colors.border }]}>
+    {renderable && <View style={[styles.toolbar, { borderColor: colors.border }]}>
       {(["rendered", "source"] as const).map((mode) => <Pressable key={mode} accessibilityRole="button"
         accessibilityLabel={mobileMessage(locale, mode === "rendered" ? "files.preview.rendered" : "files.preview.source")} accessibilityState={{ selected: view === mode }} onPress={() => { actions?.cancel(); setView(mode); }}
         style={[styles.mode, { backgroundColor: view === mode ? colors.surface : colors.background }]}>
@@ -73,7 +83,9 @@ function FileTextPage({ preview, locale, colors, client, onViewChange, actions, 
       </Pressable>
     </View>}
     {view === "rendered" && lines.length === 0 && <Text style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "preview.emptyFile")}</Text>}
-    {view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
+    {view === "rendered" && diagramOwner && client ? <FileMermaidReader key={diagramOwner} owner={diagramOwner}
+      preview={preview} colors={colors} client={client} locale={locale} />
+      : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
       workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={client}
       actions={actions}
       focusLine={focusIndex === undefined ? undefined : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
@@ -89,6 +101,38 @@ function FileTextPage({ preview, locale, colors, client, onViewChange, actions, 
           <Text selectable onTextLayout={index === focusIndex ? onFocusLayout : undefined} style={[styles.text, { color: colors.ink }]}>{item || " "}</Text>
         </View>} />}
   </View>;
+}
+
+function FileMermaidReader({ preview, colors, locale, client, owner }: Props & { client: ResourceClient; owner: string }) {
+  const [failed, setFailed] = useState(false);
+  const lifecycle = useMobilePreviewResourceLifecycle({ ownerKey: JSON.stringify([owner, colors]),
+    releaseRenderer: useCallback(() => undefined, []), reportFailure: useCallback(() => setFailed(true), []) });
+  const token = lifecycle.rendererToken;
+  const instanceId = "file-diagram:" + useId().replace(/[^a-z0-9._:-]/giu, "") + ":" + lifecycle.rendererGeneration;
+  useEffect(() => client.subscribe(() => {
+    if (client.filesMarkdownResourceOwnerKey(preview) !== owner) setFailed(true);
+  }), [client, owner, preview]);
+  const current = () => lifecycle.ownsRenderer(token) && client.filesMarkdownResourceOwnerKey(preview) === owner;
+  const source = useMemo(() => ({ baseUrl: "about:blank", html: buildMobileMarkdownRichHtml({
+    instanceId, kind: "mermaid", source: preview.text.replace(/^\uFEFF/u, ""), colors, zoomable: true
+  }, richRuntime) }), [colors, instanceId, preview.text]);
+  if (failed) return <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>;
+  if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
+  // Route every URL to the deny-by-default callback instead of the native Linking fallback.
+  return <WebView key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
+    javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}
+    mixedContentMode="never" allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
+    sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
+    onShouldStartLoadWithRequest={(request) => current() && request.url === "about:blank"}
+    onMessage={(event) => {
+      if (!current()) return;
+      const status = parseMobileMarkdownRichStatus(event.nativeEvent.data, instanceId);
+      if (status?.state === "ready") lifecycle.onRendererReady(token);
+      else if (status?.state === "error") setFailed(true);
+    }}
+    onError={() => { if (current()) setFailed(true); }}
+    onContentProcessDidTerminate={() => { lifecycle.onRendererProcessLost(token); }}
+    onRenderProcessGone={() => { lifecycle.onRendererProcessLost(token); }} />;
 }
 
 function FileMarkdownReader({ preview, text, colors, locale, client, focusLine, actions }: Props & { readonly text: string; readonly focusLine?: number }) {

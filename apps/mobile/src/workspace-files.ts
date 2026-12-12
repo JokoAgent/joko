@@ -116,6 +116,10 @@ export type MobileFilePreview =
       readonly reason: string;
     });
 
+export function isMobileWorkspaceMermaid(preview: MobileFilePreview | undefined): boolean {
+  return preview?.kind === "text" && /\.(?:mmd|mermaid)$/iu.test(preview.workspaceEntry?.relativePath ?? "");
+}
+
 export interface MobileFilesState {
   readonly open: boolean;
   readonly status: "idle" | "loading" | "ready" | "offline" | "error";

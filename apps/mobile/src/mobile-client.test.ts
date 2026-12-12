@@ -107,6 +107,7 @@ import {
   type MobileModelPreviewFileSnapshot
 } from "./mobile-model-preview";
 import type { MobileFileShare } from "./mobile-file-share";
+import { mobileFilesPreviewCanSwipe } from "./mobile-files-preview-pager";
 import { MobileOfflineCache, type MobileOfflineCacheStorage } from "./mobile-offline-cache";
 import type { MobileLocalComposerAttachment } from "./mobile-attachments";
 import type { MobilePlainStorageDriver } from "./connection-storage";
@@ -15982,10 +15983,10 @@ describe("native current-task branch navigation", () => {
 });
 
 describe("native current-task Files ownership", () => {
-  async function textActionFixture(body = "\uFEFF# First\r\n\r\nSelected 😀 text\r\n") {
+  async function textActionFixture(body = "\uFEFF# First\r\n\r\nSelected 😀 text\r\n", fileName = "README.md", mediaType = "text/markdown") {
     const length = BigInt(new TextEncoder().encode(body).length); const digest = sha256Hex(new TextEncoder().encode(body));
-    const observed = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/README.md", displayName: "README.md",
-      kind: FileKind.REGULAR, mediaType: "text/markdown", revision: { opaqueRevision: "file-r1", byteSize: length, modifiedAt: { seconds: 100n } } });
+    const observed = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/" + fileName, displayName: fileName,
+      kind: FileKind.REGULAR, mediaType, revision: { opaqueRevision: "file-r1", byteSize: length, modifiedAt: { seconds: 100n } } });
     const canonical = create(WorkspaceEntrySchema, { ...observed, revision: { ...observed.revision!, opaqueRevision: `sha256:${digest}:${length}`, sha256Hex: digest } });
     const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
     vi.mocked(network.listWorkspaceDirectory).mockResolvedValue({ entries: [observed], revision: "text-directory" });
@@ -16000,6 +16001,25 @@ describe("native current-task Files ownership", () => {
     const identity = { profileId: credential.profileId, sessionId: "session" };
     return { app, network, drafts, identity, observed, response, preview };
   }
+
+  it.each(["plan.mmd", "plan.MERMAID"])("keeps the original Workspace revision and source while the diagram owns gestures: %s", async (fileName) => {
+    const body = "\uFEFFflowchart LR\r\nA --> B\r\n";
+    const { app, network, preview, observed } = await textActionFixture(body, fileName, "text/plain");
+    expect(network.readWorkspaceFile).toHaveBeenCalledWith(credential, "workspace", observed.relativePath, observed.revision, expect.any(AbortSignal));
+    expect(preview).toMatchObject({ fileName, workspacePath: observed.relativePath, text: body, truncated: false, endByte: preview.byteSize });
+    expect(app.filesMarkdownResourceOwnerKey(preview)).toBeTruthy();
+    expect(app.filesMarkdownResourceOwnerKey({ ...preview })).toBeUndefined();
+    expect(mobileFilesPreviewCanSwipe(preview, false)).toBe(false);
+    expect(mobileFilesPreviewCanSwipe(preview, true)).toBe(true);
+    const copy = await app.prepareFileTextSourceCopy(preview, new AbortController().signal);
+    expect(copy.text).toBe(body);
+    expect(network.readWorkspaceFile).toHaveBeenLastCalledWith(credential, "workspace", observed.relativePath, preview.workspaceEntry!.revision, expect.any(AbortSignal));
+    expect(network.materializeWorkspaceFileBlob).not.toHaveBeenCalled();
+    expect(network.downloadBlob).not.toHaveBeenCalled();
+    app.closeFilesPreview();
+    expect(app.filesMarkdownResourceOwnerKey(preview)).toBeUndefined();
+    expect(() => copy.assertCurrent()).toThrow(/source changed/u);
+  });
 
   it("quotes canonical selected file text into the retained draft and copies only displayed source with exact BOM and line endings", async () => {
     const body = "\uFEFF# First\r\n" + Array.from({ length: 5_001 }, (_, i) => "Row " + i).join("\r\n");

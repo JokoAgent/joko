@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
 import { FileKind, WorkspaceEntrySchema } from "@joko/contracts";
+import { createRequire } from "node:module";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,7 +13,7 @@ import type { MobileFileHtmlClient } from "./MobileFileHtmlPreview";
 import type { MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { useMobileFileTextActions } from "./use-mobile-file-text-actions";
 import { MobileFilesClipboard, type MobileFilesClipboardLease } from "./mobile-files-clipboard";
-import type { MobileFilePreview } from "./workspace-files";
+import { workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-files";
 
 const native = vi.hoisted(() => ({
   scrollToIndex: vi.fn(), scrollToOffset: vi.fn(), inject: vi.fn(), openURL: vi.fn(async (_url: string) => undefined), canOpenURL: vi.fn(async () => true),
@@ -72,6 +73,125 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("native file reading", () => {
   beforeEach(() => { native.platform = "android"; native.currentState = "active"; native.scrollToIndex.mockClear(); native.inject.mockClear(); native.openURL.mockClear(); });
+
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  function diagram(fileName: string, text: string) {
+    const path = "docs/" + fileName; const size = BigInt(new TextEncoder().encode(text).length);
+    const workspaceEntry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: path, displayName: fileName,
+      kind: FileKind.REGULAR, mediaType: "text/plain", revision: { opaqueRevision: "file-1", byteSize: size } });
+    const preview = { ...base, fileName, text, workspaceEntry, workspacePath: path, sourceLabel: path, byteSize: size, endByte: size,
+      revisionKey: workspaceEntryRevisionKey(workspaceEntry.revision) };
+    let active = true; let update: (() => void) | undefined;
+    const client = {
+      filesHtmlResourceOwnerKey: vi.fn(), prepareFilesHtmlResources: vi.fn(), assertFilesHtmlResourcesCurrent: vi.fn(), releaseFilesHtmlResources: vi.fn(),
+      filesMarkdownResourceOwnerKey: () => active ? "original-files-owner" : undefined, prepareFilesMarkdownResources: vi.fn(),
+      assertMarkdownResourcesCurrent: vi.fn(), releaseMarkdownResources: vi.fn(),
+      subscribe: (listener: Parameters<MobileClient["subscribe"]>[0]) => {
+        update = () => listener({} as MobileClient["state"]); return () => { update = undefined; };
+      }
+    };
+    return { props: { preview, client, colors, locale: "en" as const }, revoke() { active = false; update?.(); } };
+  }
+
+  it.each(["plan.mmd", "plan.MERMAID"])("mounts the isolated zoomable diagram, keeps exact source and retires the old page: %s", async (fileName) => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const text = "\uFEFFflowchart LR\r\nA --> B\r\n%% </script><script>window.injected=true</script>";
+    const { props, revoke } = diagram(fileName, text);
+    const render = vi.fn(async (_id: string, _source: string) => ({ svg: '<svg><a href="https://invalid.test">ok</a></svg>' }));
+    const initialize = vi.fn(); const receipts: string[] = [];
+    try {
+      await act(async () => { root.render(createElement(MobileFileTextPreview, props)); });
+      expect(container.querySelector('[aria-label="Rendered"]')?.getAttribute("aria-pressed")).toBe("true");
+      const reader = native.web!;
+      const dom = new JSDOM(reader.source.html, { runScripts: "dangerously", beforeParse(window: Window) {
+        Object.assign(window, { jokoMermaid: { render, initialize }, ReactNativeWebView: { postMessage: (data: string) => receipts.push(data) } });
+      } });
+      try {
+        await vi.waitFor(() => expect(dom.window.document.querySelector("#root.diagram svg")).not.toBeNull());
+        expect(render).toHaveBeenCalledExactlyOnceWith("diagram", text.slice(1));
+        expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ securityLevel: "strict", startOnLoad: false }));
+        expect(dom.window.document.querySelector("a[href]")).toBeNull();
+        expect(dom.window.injected).toBeUndefined();
+        expect(dom.window.document.querySelector('meta[name="viewport"]')?.getAttribute("content")).toContain("maximum-scale=5");
+        expect(dom.window.document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content")).toContain("connect-src 'none'");
+        await act(async () => { for (const data of receipts) reader.onMessage!({ nativeEvent: { data } }); });
+      } finally { dom.window.close(); }
+      const decision = vi.fn();
+      const navigate = createOnShouldStartLoadWithRequest(decision, reader.originWhitelist, reader.onShouldStartLoadWithRequest);
+      for (const url of ["https://invalid.test", "file:///private", "custom://other"]) {
+        navigate({ nativeEvent: { url, lockIdentifier: 1 } } as Parameters<typeof navigate>[0]);
+        expect(decision).toHaveBeenLastCalledWith(false, url, 1);
+      }
+      expect(native.openURL).not.toHaveBeenCalled(); expect(native.canOpenURL).not.toHaveBeenCalled();
+      expect(props.client.prepareFilesHtmlResources).not.toHaveBeenCalled();
+      expect(props.client.prepareFilesMarkdownResources).not.toHaveBeenCalled();
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+      expect(native.list!.data).toEqual(text.split("\r\n")); expect(container.querySelector("[data-document]")).toBeNull();
+      expect(reader.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(false);
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click(); });
+      const current = native.web!;
+      expect(current.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(true);
+      await act(async () => { revoke(); });
+      expect(current.onShouldStartLoadWithRequest({ url: "about:blank" })).toBe(false);
+      expect(container.querySelector("[data-document]")).toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
+
+  it("retains diagram source after parsing fails and ignores the old renderer after switching files", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const first = diagram("broken.mmd", "not a diagram"); const second = diagram("next.mmd", "flowchart LR\nC --> D");
+    try {
+      await act(async () => { root.render(createElement(MobileFileTextPreview, first.props)); });
+      const old = native.web!; const receipts: string[] = [];
+      const render = vi.fn(async () => { throw new Error("Unrecognized diagram"); });
+      const dom = new JSDOM(old.source.html, { runScripts: "dangerously", beforeParse(window: Window) {
+        Object.assign(window, { jokoMermaid: { initialize: vi.fn(), render }, ReactNativeWebView: { postMessage: (data: string) => receipts.push(data) } });
+      } });
+      try {
+        await vi.waitFor(() => expect(receipts.some((data) => JSON.parse(data).state === "error")).toBe(true));
+        expect(render).toHaveBeenCalledWith("diagram", "not a diagram");
+        await act(async () => { for (const data of receipts) old.onMessage!({ nativeEvent: { data } }); });
+        expect(container.textContent).toContain("Could not render this file");
+        await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Source"]')!.click(); });
+        expect(native.list!.data).toEqual(["not a diagram"]);
+      } finally { dom.window.close(); }
+      await act(async () => { root.render(createElement(MobileFileTextPreview, second.props)); });
+      const current = native.web!;
+      await act(async () => {
+        for (const data of receipts) {
+          old.onMessage!({ nativeEvent: { data } }); current.onMessage!({ nativeEvent: { data } });
+        }
+      });
+      expect(container.querySelector("[data-document]")?.getAttribute("data-document")).toContain("C --&gt; D");
+      expect(current.source.html).not.toContain("not a diagram");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
+
+  it("never renders partial, over-limit, unowned or mismatched diagrams; a line target opens Source", async () => {
+    const container = document.createElement("div"); const root = createRoot(container);
+    const { props } = diagram("plan.mmd", "flowchart LR\nA --> B"); const { preview } = props;
+    try {
+      const limit = "flowchart LR\nA --> B\n%% ".padEnd(100_000, "x");
+      await act(async () => { root.render(createElement(MobileFileTextPreview, diagram("long.mmd", limit).props)); });
+      expect(container.querySelector('[aria-label="Rendered"]')?.getAttribute("aria-pressed")).toBe("true");
+      expect(new DOMParser().parseFromString(native.web!.source.html, "text/html").querySelector("#root pre")?.textContent).toBe(limit);
+      for (const candidate of [{ ...preview, truncated: true }, { ...preview, startByte: 1n },
+        { ...preview, endByte: preview.endByte - 1n }, { ...preview, revisionKey: "wrong" }, { ...preview, sourceLabel: "other.mmd" },
+        { ...preview, workspaceEntry: undefined }, diagram("long.mmd", limit + "x").props.preview]) {
+        await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, preview: candidate })); });
+        expect(container.querySelector("[data-document]")).toBeNull();
+        expect(container.querySelector('[aria-label="Rendered"]')).toBeNull();
+      }
+      await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, client: undefined })); });
+      expect(container.querySelector('[aria-label="Rendered"]')).toBeNull();
+      await act(async () => { root.render(createElement(MobileFileTextPreview, { ...props, preview: { ...preview, focusLine: 2 } })); });
+      expect(container.querySelector('[aria-label="Source"]')?.getAttribute("aria-pressed")).toBe("true");
+      expect(container.querySelector("[data-document]")).toBeNull();
+      await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Rendered"]')!.click(); });
+      expect(container.querySelector("[data-document]")).not.toBeNull();
+    } finally { await act(async () => { root.unmount(); }); }
+  });
 
   it("preserves the ready iPhone Markdown reader across inactive and recovers an actual process loss", async () => {
     native.platform = "ios";
