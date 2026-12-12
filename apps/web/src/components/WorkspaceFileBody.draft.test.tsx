@@ -23,6 +23,63 @@ vi.mock("./WorkspaceTextEditor.js", async () => {
   };
 });
 
+it.each([["csv", ","], ["tsv", "\t"]] as const)("keeps %s table and source on the same snapshot while a reconnect draft waits for its editor", async (extension, separator) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const path = `report.${extension}`;
+  const contents = (name: string) => `Name${separator}Count\n${name}${separator}42`;
+  const draft: WorkspaceFileReconnectDraft = { current: {
+    baseline: { path, text: contents("Disk"), revision: "original" }, editorText: contents("Recovered")
+  } };
+  const write = vi.fn();
+  const controller = { state: { effectiveLocale: "en", preferences: {} }, writeWorkspaceTextFile: write,
+    getArtifactUrl: vi.fn(), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+  const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+  const render = (canWrite: boolean, name = "Disk", revision = "original") => act(async () => root.render(
+    <WorkspaceFileBody controller={controller} workspaceId="workspace" sessionId="task" path={path}
+      preview={{ path, name: path, kind: "text", text: contents(name), revision, truncated: false }}
+      canWrite={canWrite} reconnectDraft={draft} labels={{ unsaved: "Draft pending", reloadDisk: "Reload disk" }} />
+  ));
+  const click = (label: string) => act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === label)!.click());
+  const cells = () => [...host.querySelectorAll("tbody td")].map(cell => cell.textContent);
+  const editor = () => host.querySelector("textarea")!;
+  try {
+    await render(false);
+    expect(cells()).toEqual(["Disk", "42"]);
+    expect(host.querySelector(".workspace-file-body__mode-bar")?.textContent).not.toContain("Draft pending");
+    await click("Source");
+    expect(editor().readOnly).toBe(true);
+    expect(editor().value).toBe(contents("Disk"));
+    await click("Table");
+    expect(cells()).toEqual(["Disk", "42"]);
+    expect(draft.current?.editorText).toBe(contents("Recovered"));
+
+    await render(true);
+    expect(cells()).toEqual(["Recovered", "42"]);
+    expect(host.querySelector(".workspace-file-body__mode-bar")?.textContent).toContain("Draft pending");
+    await click("Source");
+    expect(editor().value).toBe(contents("Recovered"));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor(), contents("Latest"));
+      editor().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("Table");
+    expect(cells()).toEqual(["Latest", "42"]);
+    await render(true, "External", "changed");
+    expect(cells()).toEqual(["Latest", "42"]);
+    await click("Source");
+    await click("Reload disk");
+    expect(editor().value).toBe(contents("External"));
+    await click("Table");
+    expect(cells()).toEqual(["External", "42"]);
+    expect(draft.current).toBeUndefined();
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("restores the original draft and disk baseline after the Files editor remounts", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const identity = { sessionId: "reconnect-task", workspaceId: "reconnect-workspace", path: "notes.txt" };

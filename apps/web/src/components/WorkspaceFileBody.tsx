@@ -68,7 +68,7 @@ import {
 } from "./workspace-markdown-images.js";
 import { isWorkspaceMarkdownPath } from "./workspace-file-types.js";
 import { materializeWorkspaceModelSource } from "./workspace-gltf-source.js";
-import { parseDelimitedPreview, type ParsedDelimitedTable } from "../lib/csv-parser.js";
+import { parseDelimitedPreview } from "../lib/csv-parser.js";
 import { SpreadsheetTable, SpreadsheetViewModeToggle } from "./SpreadsheetTable.js";
 import { XlsxPreview } from "./XlsxPreview.js";
 import { Button, IconButton, Spinner, cx } from "./ui.js";
@@ -261,11 +261,6 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
   const hasJumpTarget = (jumpQuery !== null && jumpQuery !== undefined && jumpQuery !== "") || (jumpLine !== null && jumpLine !== undefined);
   const [svgSource, setSvgSource] = useState(hasJumpTarget);
   const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (hasJumpTarget ? "raw" : "table"));
-  const [csvParsedCache, setCsvParsedCache] = useState<{
-    readonly raw: string;
-    readonly separator: "," | "\t";
-    readonly parsed: ParsedDelimitedTable;
-  } | null>(null);
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
   const lastJumpKeyRef = useRef<string | undefined>(undefined);
@@ -284,7 +279,6 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     setDocumentSearchState(EMPTY_DOCUMENT_SEARCH_STATE);
     setCsvViewMode(hasJumpTarget ? "raw" : "table");
     setSvgSource(hasJumpTarget);
-    setCsvParsedCache(null);
   }, [path]);
 
   useEffect(() => () => onDirtyChangeRef.current?.(false), []);
@@ -593,40 +587,21 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     onSearchJumpConsumed?.();
   }, [editorMounted, jumpLine, jumpQuery, onSearchJumpConsumed, readDocumentSearchState, svg, textPreview?.path]);
 
-  const effectiveCsvText = delimitedSeparator !== null && textPreview !== undefined
-    ? (draftBuffer.current?.editorText ?? editorPreview?.text ?? textPreview.text ?? "")
+  // A reconnect draft can outlive its editor. A read-only cached preview
+  // must use the same disk text for the table and Source until editing resumes.
+  const currentDraft = editorMounted && draftBuffer.current?.baseline.path === path ? draftBuffer.current : undefined;
+  const showCsvTable = delimitedSeparator !== null && csvViewMode === "table";
+  const effectiveCsvText = showCsvTable && visible && textPreview !== undefined
+    ? (currentDraft?.editorText ?? editorPreview?.text ?? textPreview.text ?? "")
     : null;
-
-  useEffect(() => {
-    if (delimitedSeparator === null || effectiveCsvText === null || csvViewMode !== "table" || !visible) {
-      return;
-    }
-    if (csvParsedCache !== null && csvParsedCache.raw === effectiveCsvText && csvParsedCache.separator === delimitedSeparator) {
-      return;
-    }
-    setCsvParsedCache({
-      raw: effectiveCsvText,
-      separator: delimitedSeparator,
-      parsed: parseDelimitedPreview(effectiveCsvText, delimitedSeparator)
-    });
-  }, [csvParsedCache, csvViewMode, delimitedSeparator, effectiveCsvText, visible]);
+  const csvTableData = useMemo(() => effectiveCsvText !== null && delimitedSeparator !== null
+    ? parseDelimitedPreview(effectiveCsvText, delimitedSeparator)
+    : null, [effectiveCsvText, delimitedSeparator]);
 
   const handleCsvViewModeChange = useCallback((nextMode: "table" | "raw"): void => {
-    if (nextMode === "table" && delimitedSeparator !== null) {
-      const latestText = draftBuffer.current?.editorText ?? editorPreview?.text ?? textPreview?.text ?? "";
-      if (csvParsedCache === null || csvParsedCache.raw !== latestText || csvParsedCache.separator !== delimitedSeparator) {
-        setCsvParsedCache({
-          raw: latestText,
-          separator: delimitedSeparator,
-          parsed: parseDelimitedPreview(latestText, delimitedSeparator)
-        });
-      }
-      if (documentSearchOpen) {
-        clearDocumentSearch();
-      }
-    }
+    if (nextMode === "table" && documentSearchOpen) clearDocumentSearch();
     setCsvViewMode(nextMode);
-  }, [clearDocumentSearch, csvParsedCache, delimitedSeparator, documentSearchOpen, draftBuffer, editorPreview?.text, textPreview?.text]);
+  }, [clearDocumentSearch, documentSearchOpen]);
 
   if (path === null || path === undefined || path === "") {
     return <BodyState className={className}>{labels.selectFile}</BodyState>;
@@ -707,15 +682,8 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
     };
     const showOutline = outlineItems.length >= OUTLINE_TOGGLE_MIN_HEADINGS;
     const isZh = controller.state.effectiveLocale === "zh-CN";
-    const csvTableData = delimitedSeparator !== null
-      ? (csvParsedCache !== null && csvParsedCache.separator === delimitedSeparator
-          ? csvParsedCache.parsed
-          : parseDelimitedPreview(effectiveCsvText ?? "", delimitedSeparator))
-      : null;
-    const showCsvTable = delimitedSeparator !== null && csvViewMode === "table" && csvTableData !== null;
     const svgCanRender = svg && !diskText.truncated && diskText.text !== undefined;
     const showSvgPreview = svgCanRender && !svgSource;
-    const currentDraft = editorMounted && draftBuffer.current?.baseline.path === textPreview.path ? draftBuffer.current : undefined;
     const downloadWorkspaceFile = controller.downloadWorkspaceFile;
     return <section ref={markdownImageRootRef} className={cx("workspace-file-body", className)} data-file-kind={delimitedSeparator !== null ? "spreadsheet" : markdown ? "markdown" : "text"} data-file-path={path} data-local-page-search-owner="true" data-outline-toggle={showOutline ? "true" : undefined}>
       {svg && <div className="workspace-file-body__mode-bar workspace-file-body__svg-controls">
@@ -745,12 +713,12 @@ const WorkspaceFileBodyContent = forwardRef<WorkspaceFileBodyHandle, WorkspaceFi
             rawLabel={isZh ? "源码" : "Source"}
             ariaLabel={isZh ? "表格与源码切换" : "Table and source view"}
           />
-          {dirty ? <span className="workspace-file-body__meta">{labels.unsaved}</span> : null}
+          {currentDraft !== undefined ? <span className="workspace-file-body__meta">{labels.unsaved}</span> : null}
         </div>
       )}
       {diskText === undefined && <div className="workspace-file-body__truncated" role="status">{labels.changedToBinary}</div>}
       {diskText?.truncated && <div className="workspace-file-body__truncated" role="status">{labels.truncated}</div>}
-      {showCsvTable && (
+      {csvTableData !== null && (
         <div className="workspace-file-body__csv-table-stage">
           <SpreadsheetTable
             rows={csvTableData.rows}
