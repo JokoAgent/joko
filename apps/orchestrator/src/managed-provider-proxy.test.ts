@@ -14,6 +14,8 @@ import { CredentialVault } from "./credential-vault.js";
 import { assertManagedProviderOwner, ManagedProviderProxy, normalizeAgnesResponsesSearch } from "./managed-provider-proxy.js";
 import { mkdtemp } from "./test-paths.js";
 
+type FixtureBody = string | ((turnMetadata: string | undefined) => string);
+
 async function fixture(
   nativeResponses = false,
   protocol: "openai-responses" | "openai-completions" | "anthropic-messages" = "openai-responses",
@@ -43,7 +45,7 @@ async function fixture(
   }[] = [];
   let hold = false; let rejection: { status: number; body?: string } | undefined; let pending: ServerResponse | undefined; let closed = false;
   let beforeHeaders: Promise<void> | undefined;
-  let fixtureResponseBody = "data: fixture\n\n";
+  let fixtureResponseBody: FixtureBody = "data: fixture\n\n";
   let fixtureResponseContentType = "text/event-stream";
   let nativeResponseBody = "data: native fixture\n\n";
   let toolOutcome: "absent" | "present" | "denied" | undefined;
@@ -110,7 +112,9 @@ async function fixture(
       emit({ type: "response.completed", response: { id: `response-${index}`, status: "completed", model: body.model, output: [item], usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } });
       response.end(); return;
     }
-    response.write(fixtureResponseBody);
+    const metadata = request.headers["x-codex-turn-metadata"];
+    response.write(typeof fixtureResponseBody === "string" ? fixtureResponseBody
+      : fixtureResponseBody(typeof metadata === "string" ? metadata : undefined));
     if (hold) { pending = response; response.once("close", () => { closed = true; }); }
     else response.end();
   });
@@ -196,7 +200,7 @@ async function fixture(
     token: port.environment[port.secretEnvironmentNames[0]!]!, toolOutcome: () => toolOutcome,
     hold: () => { hold = true; }, reject: (status = 302, body?: string) => { rejection = { status, ...(body === undefined ? {} : { body }) }; },
     delayHeadersUntil: (gate: Promise<void>) => { beforeHeaders = gate; },
-    respondWith: (body: string, contentType = "text/event-stream") => {
+    respondWith: (body: FixtureBody, contentType = "text/event-stream") => {
       fixtureResponseBody = body;
       fixtureResponseContentType = contentType;
     },
@@ -1012,16 +1016,98 @@ describe("Managed Provider native proxy", () => {
   });
 
   const nativeFixtureCommand = process.env.JOKO_CODEX_MANAGED_FIXTURE_COMMAND ?? process.env.JOKO_CODEX_HOSTED_TEST_BINARY;
-  it.skipIf(nativeFixtureCommand === undefined).each(["openai-responses", "openai-completions"] as const)(
-    "runs the installed native app-server over %s on the original thread with an isolated profile", async protocol => {
-    const providerId = protocol === "openai-completions" ? "ollama" : "provider";
-    const f = await fixture(true, protocol, providerId);
+  async function installedCodex(f: Awaited<ReturnType<typeof fixture>>) {
     const profile = join(f.directory, "profile"); const workspaceRoot = join(f.directory, "workspace");
     await mkdir(profile); await mkdir(workspaceRoot);
     const adapter = createCodexAdapter({ id: "runtime", instanceGeneration: 3, managedProviders: f.port,
       appServer: { transport: { command: nativeFixtureCommand!, args: ["app-server", "--listen", "stdio://"], cwd: workspaceRoot,
         env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, PATH: process.env.PATH, TEMP: f.directory, TMP: f.directory, USERPROFILE: profile, HOME: profile, CODEX_HOME: profile, OTEL_SDK_DISABLED: "true" } } } });
     const target: TargetDescriptor = { id: "target", backendId: "runtime", displayName: "Isolated target", workspaceRoot, managed: true, trusted: true };
+    return { adapter, profile, target };
+  }
+
+  it.skipIf(nativeFixtureCommand === undefined)("runs the installed native app-server through a managed server error after one plan update", async () => {
+    const f = await fixture();
+    const { adapter, target } = await installedCodex(f);
+    const plan = { plan: [{ step: "Record the original effect", status: "completed" }] };
+    const tool = { type: "function_call", id: "item-plan", call_id: "call-plan", name: "update_plan",
+      arguments: JSON.stringify(plan), status: "completed" };
+    const samples: { threadId: unknown; turnId: unknown; kind: unknown }[] = [];
+    const masked = "The response stream failed before completion.";
+    f.respondWith(raw => {
+      let metadata: Record<string, unknown> | undefined;
+      try { metadata = JSON.parse(raw ?? "{}"); } catch { /* Assert missing metadata below, outside the HTTP handler. */ }
+      samples.push({ threadId: metadata?.thread_id, turnId: metadata?.turn_id, kind: metadata?.request_kind });
+      const id = "response-" + samples.length;
+      const created = chatEvent({ type: "response.created", response: { id, status: "in_progress", output: [] } });
+      // The native plan tool has an observable effect and a result without depending on shell permission.
+      if (samples.length === 1) return created
+        + chatEvent({ type: "response.output_item.added", output_index: 0, item: { ...tool, status: "in_progress" } })
+        + chatEvent({ type: "response.output_item.done", output_index: 0, item: tool })
+        + chatEvent({ type: "response.completed", response: { id, status: "completed", model: "model", output: [tool],
+          usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 } } });
+      // Identical native error text on the next turn must not inherit the previous turn's code.
+      return created + chatEvent({ type: "response.failed", response: { id, status: "failed", output: [],
+        error: { code: samples.length === 2 ? "server_error" : "other", message: masked } } });
+    });
+    const dispatches: string[] = [];
+    const observed: { operationId: string; event: EventPayload }[] = [];
+    const selection = { providerId: f.owner.providerId, modelId: f.owner.modelId };
+    let binding: NativeSessionBinding | undefined;
+    const context = (operationId: string): AdapterContext => ({
+      sessionId: f.owner.sessionId, generation: f.owner.sessionGeneration, backendInstanceGeneration: 3, target,
+      ...(binding === undefined ? {} : { binding }), modelSelection: selection, operationId, signal: new AbortController().signal,
+      onNativeTurnDispatch: () => { dispatches.push(operationId); },
+      emit: async event => { observed.push({ operationId, event }); },
+      requestInteraction: async () => ({ kind: "cancelled" }), artifactCapacityBytes: 1_024,
+      storeArtifact: async () => { throw new Error("No artifacts in this fixture."); }
+    });
+    try {
+      binding = await adapter.createSession({ target, ...selection, permissionMode: "auto", fastMode: false }, context("create"));
+      const run = async (operationId: string, code: string) => {
+        await adapter.send({ disposition: "prompt", text: "Sample " + operationId, images: [], files: [], mentions: [] }, context(operationId));
+        const events = () => observed.filter(entry => entry.operationId === operationId).map(entry => entry.event);
+        await vi.waitFor(() => expect(events().filter(event => event.type === "done")).toEqual([
+          { type: "done", outcome: "failed" }
+        ]), { timeout: 20_000 });
+        expect(events().filter(event => event.type === "error" && event.terminal)).toMatchObject([
+          { error: { code, stateMayHaveChanged: true } }
+        ]);
+      };
+      await run("original", "UPSTREAM_SERVER_ERROR");
+      const turnId = samples[0]?.turnId;
+      if (typeof turnId !== "string" || !turnId) throw new Error("Missing native turn id on the original request.");
+      const sample = { threadId: binding.nativeSessionId, turnId, kind: "turn" };
+      expect(samples).toEqual([sample, sample]);
+      const history = f.receivedBodies[1]?.input;
+      expect(Array.isArray(history) && history.filter(item => item.type === "function_call_output" && item.call_id === tool.call_id))
+        .toMatchObject([{ output: "Plan updated" }]);
+      expect(dispatches).toEqual(["original"]);
+      await run("control", "CODEX_TURN_FAILED");
+      expect(await adapter.inspectSession(binding, context("inspect"))).toMatchObject({
+        binding: { nativeSessionId: binding.nativeSessionId }, streaming: false
+      });
+      expect(dispatches).toEqual(["original", "control"]);
+      expect(f.received).toHaveLength(3);
+      expect(samples).toHaveLength(3);
+      expect(samples[2]).toMatchObject({ threadId: binding.nativeSessionId, turnId: expect.any(String), kind: "turn" });
+      expect(samples[2]?.turnId).not.toBe(turnId);
+      expect(observed.filter(({ event }) => event.type === "tool_start" && event.name === "update_plan")).toMatchObject([
+        { operationId: "original", event: { callId: "plan:" + turnId, input: JSON.stringify(plan) } }
+      ]);
+      expect(observed.filter(({ event }) => event.type === "done").map(entry => entry.operationId)).toEqual(["original", "control"]);
+      expect(observed.filter(({ event }) => event.type === "error" && event.terminal).map(entry => entry.operationId))
+        .toEqual(["original", "control"]);
+      expect(observed.some(({ event }) => event.type === "retry")).toBe(false);
+      expect(JSON.stringify(observed)).not.toContain(masked);
+    } finally { await adapter.dispose(); await f.dispose(); }
+  }, 60_000);
+
+  it.skipIf(nativeFixtureCommand === undefined).each(["openai-responses", "openai-completions"] as const)(
+    "runs the installed native app-server over %s on the original thread with an isolated profile", async protocol => {
+    const providerId = protocol === "openai-completions" ? "ollama" : "provider";
+    const f = await fixture(true, protocol, providerId);
+    const { adapter, profile, target } = await installedCodex(f);
     const events: EventPayload[] = [];
     let binding: NativeSessionBinding | undefined;
     const context = (operationId: string): AdapterContext => ({ sessionId: "session", generation: 4, backendInstanceGeneration: 3, target,
