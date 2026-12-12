@@ -982,6 +982,75 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("QuartzPlugin");
   });
 
+  it("hides only proven schedule-created tasks from the list, composes with plugin source and resets both", async () => {
+    const manual = { ...session(), id: "manual", name: "Daily check", taskSource: { extensionId: "extension", installationId: "install" } };
+    const scheduled = { ...manual, id: "scheduled", automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } };
+    const detached = { ...scheduled, id: "detached", name: "HiddenRunNeedle", automationOrigin: { kind: "scheduler" as const, scheduleId: "another" } };
+    const snapshot = scheduleSnapshot([scheduled, manual, detached, { ...scheduled, id: "pinned", pinned: true },
+      { ...session(), id: "unknown", automationOrigin: { kind: "scheduler", scheduleId: " " } }]);
+    const onSidebarOwnerLayoutChange = vi.fn();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, onSidebarOwnerLayoutChange });
+    const ids = () => [...view.container.querySelectorAll<HTMLElement>(".sidebar-main-view [data-session-id]")].map(row => row.dataset.sessionId).sort();
+    expect(ids()).toEqual(["detached", "manual", "scheduled", "unknown"]);
+    const menu = await openOrganizer(view.container);
+    await act(async () => buttonWithText(menu, "nav.filters").click());
+    const filters = required(document.body.querySelector<HTMLElement>(".sidebar-list-settings__submenu"));
+    const hide = buttonWithExactText(filters, "nav.hideScheduledTasks");
+    expect(hide.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(hide.getAttribute("aria-checked")).toBe("false");
+    await act(async () => hide.click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ hideScheduledTasks: true });
+    const hidden = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideScheduledTasks: true };
+    await view.rerenderOwnerLayouts({ owner: hidden });
+    expect(hide.getAttribute("aria-checked")).toBe("true");
+    expect(ids()).toEqual(["manual", "unknown"]);
+    expect(view.container.querySelector(".session-section--pinned [data-session-id='pinned']")).not.toBeNull();
+    await view.rerenderOwnerLayouts({ owner: { ...hidden, taskSource: "plugins" } });
+    expect(ids()).toEqual(["manual"]);
+    await act(async () => buttonWithText(filters, "nav.searchFilterReset").click());
+    expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ projectFilter: "all", taskSource: undefined, hideScheduledTasks: false });
+    await view.rerenderOwnerLayouts({});
+    expect(ids()).toEqual(["detached", "manual", "scheduled", "unknown"]);
+    await view.rerenderOwnerLayouts({ owner: hidden });
+    await act(async () => setNativeValue(required(view.container.querySelector<HTMLInputElement>("#conversation-search-input")), "HiddenRunNeedle"));
+    expect(view.container.querySelector("#conversation-search-results")?.textContent).toContain("HiddenRunNeedle");
+  });
+
+  it("never subtracts an unproven remote schedule or borrows a same-ID local task's origin", async () => {
+    const local = activeProfileMachineControl("local");
+    const remote = { id: "remote", serverId: "server-remote", deviceId: "device-remote", origin: "https://remote.example", name: "Remote" };
+    const manual = { ...session(), id: "twin", taskSource: { extensionId: "", installationId: "" } };
+    const scheduled = { ...manual, automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } };
+    const snapshot = { ...emptySnapshot(), revision: 1n, generation: 1n, sessions: [scheduled] };
+    const cache = machineCacheFromSnapshot(remote, snapshot);
+    const live = { profile: remote, snapshot, epoch: 1 };
+    const machineControl = { ...local, profiles: [...local.profiles, remote], caches: [cache],
+      presenceByProfile: { local: "current", remote: "online" } as const, liveProjectSources: [live] };
+    const hidden = { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, hideScheduledTasks: true };
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot([scheduled]), machineControl, sidebarOwnerLayouts: { owner: hidden }
+    });
+    const remoteRow = () => view.container.querySelector(".session-row--remote [data-session-id='twin']");
+    expect(remoteRow()).toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [{ ...live, snapshot: { ...snapshot, sessions: [manual] } }] });
+    expect(remoteRow()).not.toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, caches: [{ ...cache, deviceId: "previous" }] });
+    expect(remoteRow()).not.toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, liveProjectSources: [{ ...live, snapshot: {
+      ...snapshot, sessions: [{ ...scheduled, backendId: "other" }]
+    } }] });
+    expect(remoteRow()).not.toBeNull();
+    await view.rerenderMachineControl({ ...machineControl, presenceByProfile: { local: "current", remote: "offline" } });
+    expect(remoteRow()).not.toBeNull();
+    await view.rerenderOwnerLayouts({ owner: { ...hidden, taskSource: "ordinary" } });
+    expect(remoteRow()).toBeNull();
+    await view.rerenderMachineControl(machineControl);
+    expect(remoteRow()).toBeNull();
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } });
+    expect(remoteRow()).not.toBeNull();
+    expect(machineControl.onRefresh).not.toHaveBeenCalled();
+  });
+
   it("collapses every visible main-list group and omits the fold action when only pinned tasks remain", async () => {
     const onOwnerLayoutChange = vi.fn();
     const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { onSidebarOwnerLayoutChange: onOwnerLayoutChange });

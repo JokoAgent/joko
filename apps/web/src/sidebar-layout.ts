@@ -36,6 +36,7 @@ export interface SidebarOwnerLayout {
   readonly projectFilter: SidebarProjectFilter;
   /** Omitted for all sources, including legacy sessions without a source projection. */
   readonly taskSource?: "ordinary" | "plugins" | undefined;
+  readonly hideScheduledTasks?: boolean;
   readonly manualProjectOrder: readonly string[];
   readonly manualPinnedOrder: readonly string[];
   readonly collapsedProjectIds: readonly string[];
@@ -265,6 +266,7 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
   return {
     projectFilter: normalizeSidebarProjectFilter(record["projectFilter"]),
     ...(record["taskSource"] === "ordinary" || record["taskSource"] === "plugins" ? { taskSource: record["taskSource"] } : {}),
+    ...(record["hideScheduledTasks"] === true ? { hideScheduledTasks: true } : {}),
     manualProjectOrder: normalizeIdentityList(record["manualProjectOrder"]),
     manualPinnedOrder: normalizeIdentityList(record["manualPinnedOrder"]),
     collapsedProjectIds: normalizeIdentityList(record["collapsedProjectIds"]),
@@ -335,13 +337,14 @@ export function toggleSidebarProjectFilter(
 
 export function sidebarContentFilterCount(layout: Pick<
   SidebarLayout,
-  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource"
+  "status" | "backendId" | "lastActivity" | "projectFilter" | "taskSource" | "hideScheduledTasks"
 >): number {
   return Number(layout.status !== "active")
     + Number(layout.backendId !== "all")
     + Number(layout.lastActivity !== "all")
     + Number(layout.projectFilter !== "all")
-    + Number(layout.taskSource !== undefined);
+    + Number(layout.taskSource !== undefined)
+    + Number(layout.hideScheduledTasks === true);
 }
 
 export function filterSidebarSessions(

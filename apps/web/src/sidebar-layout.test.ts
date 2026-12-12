@@ -53,6 +53,18 @@ describe("owner-scoped sidebar layout", () => {
     expect(sidebarContentFilterCount({ ...filters, ...sidebarOwnerLayoutFor(cleared, "owner-b") })).toBe(0);
   });
 
+  it("only hides schedule-created rows for an owner that explicitly opted in", () => {
+    const restored = normalizeSidebarOwnerLayouts({
+      enabled: { hideScheduledTasks: true, taskSource: "plugins" },
+      other: { hideScheduledTasks: "true" }
+    });
+    const enabled = sidebarOwnerLayoutFor(restored, "enabled");
+    expect(sidebarContentFilterCount({ ...normalizeSidebarDisplayPreferences({}), ...enabled })).toBe(2);
+    expect(sidebarOwnerLayoutFor(restored, "other")).toEqual(DEFAULT_SIDEBAR_OWNER_LAYOUT);
+    const off = withSidebarOwnerLayout(restored, "enabled", { hideScheduledTasks: false });
+    expect(sidebarOwnerLayoutFor(off, "enabled")).toEqual({ ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "plugins" });
+  });
+
   it("keeps each Orchestrator owner's custom order and collapsed projects isolated", () => {
     const first = withSidebarOwnerLayout({}, "owner-a", {
       manualProjectOrder: ["target-b", "target-a"],
