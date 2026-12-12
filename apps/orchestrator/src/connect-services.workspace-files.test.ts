@@ -151,7 +151,7 @@ describe("Connect formal Workspace Files contracts", () => {
       recursive: false,
       maximumEntries: 10_000,
       listingPolicy: "document_tree"
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal), assertCurrent: expect.any(Function) }));
 
     const second = await services.workspace.listWorkspaceEntries(request(nextPageToken), context());
     expect(second.entries?.map((entry) => entry.relativePath)).toEqual(["ignored/result.txt"]);

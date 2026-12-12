@@ -32,6 +32,8 @@ import {
   WorkspaceScanError,
   WorkspaceSearchError,
   WorkspaceTextFileWriteError,
+  compareDocumentTreeNames,
+  documentTreeEntryExcluded,
   fileHash,
   gitRemoteUrlContainsCredentials,
   isUnmergedGitStatus,
@@ -260,7 +262,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
       }
       let result: unknown;
       switch (method) {
-        case "list": result = await this.#list(registration, transports.files, args[0] as string, args[1] as WorkspaceEntryListingOptions | undefined); break;
+        case "list": result = await this.#list(registration, transports.files, args[0] as string, args[1] as WorkspaceEntryListingOptions | undefined, request?.signal); break;
         case "preview": result = await this.#preview(registration, transports.files, args[0] as string, args[1] as number, args[2] as number | undefined, request?.signal, transports.assertCurrent); break;
         case "materializeFile": result = await this.#materialize(registration, transports.files, args, transports.assertCurrent); break;
         case "materializeDirectory": result = await this.#materializeDirectory(registration, transports.files,
@@ -360,26 +362,34 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     signal?: AbortSignal
   ): Promise<readonly WorkspaceEntryRecord[]> {
     const start = remoteWorkspacePath(registration, directory, true);
+    const parent = canonicalRelative(directory, true);
+    const showIgnored = options?.listingPolicy === "document_tree_show_ignored";
+    const documentTree = showIgnored || options?.listingPolicy === "document_tree";
+    // The Files tree uses built-in presentation rules, not VCS ignores. Restored
+    // expanded paths are requested independently, even after hiding their parent.
+    if (documentTree && parent.split("/").some((part) => documentTreeEntryExcluded(part, true, showIgnored))) return [];
     const maximum = Math.min(Math.max(options?.maximumEntries ?? 10_000, 1), MAXIMUM_TREE_ENTRIES);
     const output: WorkspaceEntryRecord[] = [];
     const visit = async (absolute: string, prefix: string, depth: number): Promise<void> => {
       if (depth > 128) throw new WorkspaceScanError("Remote workspace tree is too deep.", "limit");
       if (await files.realpath(absolute, signal) !== absolute || (await files.stat(absolute, signal)).kind !== "directory") throw new WorkspaceScanError("Remote listing requires a canonical directory.", "scan_failed");
-      const entries = [...await files.list(absolute, signal)].sort(compareRemoteEntries);
+      const entries = [...await files.list(absolute, signal)].sort((left, right) => compareRemoteEntries(left, right, documentTree));
       for (const entry of entries) {
         if (!safeEntryName(entry.name) || entry.kind === "symbolic_link" || entry.kind === "other") continue;
         if (entry.name === ".git") continue;
+        if (documentTree && documentTreeEntryExcluded(entry.name, entry.kind === "directory", showIgnored)) continue;
         const relativePath = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
         const path = pathApi(registration).join(absolute, entry.name);
         const info = await files.stat(path, signal);
         if (info.kind !== "file" && info.kind !== "directory") continue;
+        if (documentTree && info.kind !== entry.kind) continue;
         if (await files.realpath(path, signal) !== path) continue;
         if (output.length >= maximum) throw new WorkspaceScanError("Remote workspace listing exceeded its limit.", "limit");
         output.push(remoteEntry(relativePath, info));
         if (info.kind === "directory" && options?.recursive === true) await visit(path, relativePath, depth + 1);
       }
     };
-    await visit(start, canonicalRelative(directory, true), 0);
+    await visit(start, parent, 0);
     return output;
   }
 
@@ -1498,8 +1508,9 @@ function remoteEntry(relativePath: string, info: RemoteFileStat, revision = remo
   };
 }
 
-function compareRemoteEntries(left: RemoteDirectoryEntry, right: RemoteDirectoryEntry): number {
-  return Number(right.kind === "directory") - Number(left.kind === "directory") || left.name.localeCompare(right.name);
+function compareRemoteEntries(left: RemoteDirectoryEntry, right: RemoteDirectoryEntry, documentTree: boolean): number {
+  return Number(right.kind === "directory") - Number(left.kind === "directory")
+    || (documentTree ? compareDocumentTreeNames(left.name, right.name) : left.name.localeCompare(right.name));
 }
 
 async function expectMissing(files: RemoteFileTransportPort, path: string): Promise<void> {

@@ -3973,22 +3973,27 @@ export function createConnectServices(application: OrchestratorApplication, proj
       }
     },
     listWorkspaceEntries: async (request, context) => {
-      authenticate(context);
+      const connection = authenticate(context);
       const listingPolicy = nativeWorkspaceEntryListingPolicy(request.listingPolicy);
-      const entries = await dependencies.workspaceService.list(request.workspaceId, request.parentRelativePath, {
-        recursive: false,
-        maximumEntries: 10_000,
-        listingPolicy
-      });
-      const visible = request.includeHidden ? entries : entries.filter((item) => !isHiddenPath(item.path));
-      const normalized = visible.map((item) => mapWorkspaceEntry(request.workspaceId, item));
-      const revision = workspaceEntryListingRevision(normalized);
-      const result = paginateWorkspaceEntries(normalized, request.page, revision);
-      return {
-        entries: result.values,
-        page: result.page,
-        revision: create(contract.RevisionSchema, { value: 0n, etag: revision })
-      };
+      const owner = captureWorkspaceFileRequest(dependencies.connections, connection, context.signal);
+      try {
+        const entries = await dependencies.workspaceService.list(request.workspaceId, request.parentRelativePath, {
+          recursive: false,
+          maximumEntries: 10_000,
+          listingPolicy
+        }, owner);
+        owner.assertCurrent();
+        const visible = request.includeHidden ? entries : entries.filter((item) => !isHiddenPath(item.path));
+        const normalized = visible.map((item) => mapWorkspaceEntry(request.workspaceId, item));
+        const revision = workspaceEntryListingRevision(normalized);
+        const result = paginateWorkspaceEntries(normalized, request.page, revision);
+        return {
+          entries: result.values,
+          page: result.page,
+          revision: create(contract.RevisionSchema, { value: 0n, etag: revision })
+        };
+      } catch (error) { owner.assertCurrent(); throw error; }
+      finally { owner.dispose(); }
     },
     listWorkspaceFiles: async (request, context) => {
       authenticate(context);

@@ -771,11 +771,11 @@ export class WorkspaceService {
     await Promise.all([this.#changeStream.close(), this.#remoteDelegate?.close()]);
   }
 
-  async list(workspaceId: string, directory = "", options?: WorkspaceEntryListingOptions): Promise<readonly WorkspaceEntryRecord[]> {
-    const showIgnored = options?.listingPolicy === "document_tree_show_ignored";
+  async list(workspaceId: string, directory = "", options?: WorkspaceEntryListingOptions,
+    request?: WorkspaceFileRequestAuthority): Promise<readonly WorkspaceEntryRecord[]> {
+    request?.assertCurrent();
     if (this.#isRemote(workspaceId)) {
-      if (showIgnored) throw new WorkspaceScanError("Showing ignored directories is available for local workspaces.", "scan_failed");
-      return this.#remoteInvoke(workspaceId, "list", [directory, options]);
+      return this.#remoteInvoke(workspaceId, "list", [directory, options], request);
     }
     const workspace = this.requireWorkspace(workspaceId);
     await assertSafeWorkspaceListingDirectory(workspace, directory);
@@ -783,6 +783,8 @@ export class WorkspaceService {
     const maximum = normalizeWorkspaceListMaximum(options?.maximumEntries);
     const listingPolicy = options?.listingPolicy ?? "default";
     const documentTree = listingPolicy !== "default";
+    const showIgnored = listingPolicy === "document_tree_show_ignored";
+    if (documentTree && directory.split("/").some((part) => documentTreeEntryExcluded(part, true, showIgnored))) return [];
     const output: WorkspaceEntryRecord[] = [];
     try {
       const ignoreStrategy = listingPolicy === "default"
@@ -841,6 +843,9 @@ export class WorkspaceService {
         }
       };
       await visit(root, []);
+      if (request !== undefined && this.requireWorkspace(workspaceId) !== workspace) {
+        throw new WorkspaceScanError("The workspace changed while listing files.", "scan_failed");
+      }
       return output;
     } catch (error) {
       if (error instanceof WorkspaceScanError) throw error;
@@ -3769,15 +3774,15 @@ function compareWorkspaceNames(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function compareDocumentTreeNames(left: string, right: string): number {
+export function compareDocumentTreeNames(left: string, right: string): number {
   const foldedLeft = left.toLocaleLowerCase("en-US");
   const foldedRight = right.toLocaleLowerCase("en-US");
   return compareWorkspaceNames(foldedLeft, foldedRight) || compareWorkspaceNames(left, right);
 }
 
-function documentTreeEntryExcluded(name: string, directory: boolean, showIgnored: boolean): boolean {
+export function documentTreeEntryExcluded(name: string, directory: boolean, showIgnored: boolean): boolean {
   const folded = name.toLocaleLowerCase("en-US");
-  if (folded.endsWith(".meta") || DOCUMENT_TREE_EXCLUDED_FILE_NAMES.has(folded)) return true;
+  if (folded === ".git" || folded.endsWith(".meta") || DOCUMENT_TREE_EXCLUDED_FILE_NAMES.has(folded)) return true;
   return directory && (DOCUMENT_TREE_EXCLUDED_DIRECTORY_NAMES.has(folded)
     || (!showIgnored && DOCUMENT_TREE_IGNORED_DIRECTORY_NAMES.has(folded)));
 }

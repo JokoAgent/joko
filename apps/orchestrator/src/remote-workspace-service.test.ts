@@ -223,7 +223,42 @@ describe("RemoteWorkspaceService", () => {
     await workspaces.close();
   });
 
-  it.each(["read-preflight", "read-in-flight", "directory-in-flight", "write"] as const)("retires a revoked Connect Owner during a remote workspace %s", async (stage) => {
+  it("applies the Files tree visibility policy before remote traversal without filtering downloads or reading VCS ignores", async () => {
+    const { files, workspaces, registration } = await memoryWorkspaceFixture();
+    try {
+      for (const name of [".git", ".svn", ".hg", "Node_Modules", "src/build", "src/assets.meta", "notes"]) {
+        await files.mkdir(`/workspace/${name}`, { recursive: true });
+      }
+      for (const name of [".gitignore", ".DS_Store", "Thumbs.db", "notes/kept.md", "Node_Modules/index.js",
+        "src/build/result.js", "src/build/result.js.meta", "src/assets.meta/data", "src/bin"]) {
+        await files.write({ path: `/workspace/${name}`, content: Buffer.from(name === ".gitignore" ? "notes/\n" : "data") });
+      }
+      const read = vi.spyOn(files, "read");
+      const list = vi.spyOn(files, "list");
+      const tree = { listingPolicy: "document_tree" } as const;
+      const revealed = { listingPolicy: "document_tree_show_ignored" } as const;
+      const visible = await workspaces.list(registration.id, "", { ...tree, recursive: true, maximumEntries: 5 });
+      expect(visible.map(entry => entry.path)).toEqual(["notes", "notes/kept.md", "src", "src/bin", ".gitignore"]);
+      expect(await workspaces.list(registration.id, "src/build", tree)).toEqual([]);
+      expect(list.mock.calls.map(([path]) => path)).toEqual(["/workspace", "/workspace/notes", "/workspace/src"]);
+      await expect(workspaces.list(registration.id, "", { ...revealed, recursive: true, maximumEntries: 5 }))
+        .rejects.toMatchObject({ kind: "limit" });
+      const all = await workspaces.list(registration.id, "", { ...revealed, recursive: true });
+      expect(all.map(entry => entry.path)).toEqual([
+        "Node_Modules", "Node_Modules/index.js", "notes", "notes/kept.md", "src", "src/build", "src/build/result.js", "src/bin", ".gitignore"
+      ]);
+      expect((await workspaces.list(registration.id, "src/build", revealed)).map(entry => entry.path)).toEqual(["src/build/result.js"]);
+      expect(await workspaces.list(registration.id, "src/assets.meta", revealed)).toEqual([]);
+      expect(read).not.toHaveBeenCalled();
+      const ordinary = await workspaces.list(registration.id, "", { recursive: true });
+      expect(ordinary.map(entry => entry.path)).toEqual(expect.arrayContaining(["src/build/result.js.meta", "Node_Modules/index.js", ".DS_Store"]));
+    } finally {
+      vi.restoreAllMocks();
+      await workspaces.close();
+    }
+  });
+
+  it.each(["read-preflight", "read-in-flight", "directory-in-flight", "list-in-flight", "write"] as const)("retires a revoked Connect Owner during a remote workspace %s", async (stage) => {
     const f = await memoryWorkspaceFixture();
     const store = new OperationalStore(":memory:");
     let release!: () => void;
@@ -250,6 +285,29 @@ describe("RemoteWorkspaceService", () => {
         artifacts: { maximumBlobBytes: 1024, ingestFileHandle }, sessionHost: {}, scheduler: {}, adapters: [], browserActivity: [] } as unknown as OrchestratorApplication);
       const path = "/workspace/note.txt", fields = { workspaceId: f.registration.id, relativePath: "note.txt" };
       await f.files.write({ path, content: Buffer.from("Original text") });
+      if (stage === "list-in-flight") {
+        await f.files.mkdir("/workspace/build");
+        const request = create(contract.ListWorkspaceEntriesRequestSchema, {
+          workspaceId: fields.workspaceId, includeHidden: true, listingPolicy: contract.WorkspaceEntryListingPolicy.DOCUMENT_TREE_SHOW_IGNORED
+        });
+        const list = f.files.list.bind(f.files);
+        vi.spyOn(f.files, "list").mockImplementationOnce(async directory => {
+          const entries = await list(directory);
+          await pause();
+          return entries;
+        });
+        const stat = vi.spyOn(f.files, "stat");
+        const denied = expect(services.workspace.listWorkspaceEntries(request, original.context))
+          .rejects.toMatchObject({ code: Code.Unauthenticated });
+        await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+        connections.revokeDevice(original.connection.deviceId);
+        release();
+        await denied;
+        expect(stat.mock.calls.some(([name]) => name === "/workspace/build")).toBe(false);
+        const current = await services.workspace.listWorkspaceEntries(request, observer.context);
+        expect(current.entries?.map(entry => entry.relativePath)).toEqual(["build", "note.txt"]);
+        return;
+      }
       if (stage === "directory-in-flight") {
         await f.files.mkdir("/workspace/docs");
         await f.files.write({ path: "/workspace/docs/note.txt", content: Buffer.from("Original directory file") });

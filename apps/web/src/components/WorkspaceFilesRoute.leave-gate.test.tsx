@@ -28,6 +28,57 @@ afterEach(() => {
 });
 
 describe("WorkspaceFilesRoute leave gate", () => {
+  it("reveals ignored directories on remote Files and drops a late tree when the same workspace switches nodes", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const preference = "joko:workspace-files:show-ignored-directories:v1";
+    const previous = localStorage.getItem(preference);
+    localStorage.removeItem(preference);
+    const ssh: WorkspaceView = { ...workspace(), remoteWorkspace: {
+      kind: "ssh", hostId: "ssh-host", hostTargetId: "ssh-target", workspaceRoot: "/project"
+    } };
+    const peer: WorkspaceView = { ...ssh, remoteWorkspace: {
+      kind: "device_peer", controllerDeviceId: "owner", targetDeviceId: "peer", workspaceRoot: "/project"
+    } };
+    const directory = (name: string) => ({ path: name, name, kind: "directory" as const, generated: true });
+    let finishSsh!: () => void;
+    const sshList = vi.fn<AppController["listWorkspaceEntries"]>(async (_id, _parent, options) => {
+      if (options?.policy !== "documentTreeShowIgnored") return [];
+      await new Promise<void>(resolve => { finishSsh = resolve; });
+      return [directory("node_modules")];
+    });
+    const peerList = vi.fn<AppController["listWorkspaceEntries"]>(async (_id, _parent, options) =>
+      options?.policy === "documentTreeShowIgnored" ? [directory("build")] : []);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const toggle = () => host.querySelector<HTMLButtonElement>('button[aria-label="workspace.showIgnoredDirectories"]')!;
+    const row = (path: string) => host.querySelector(`[data-workspace-tree-row][data-relative-path="${path}"]`);
+    try {
+      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: sshList }, backend(), ssh)));
+      expect(toggle().getAttribute("aria-pressed")).toBe("false");
+      expect(sshList).toHaveBeenCalledWith(ssh.id, "", { policy: "documentTree", includeHidden: true });
+      await act(async () => toggle().click());
+      expect(sshList).toHaveBeenCalledWith(ssh.id, "", { policy: "documentTreeShowIgnored", includeHidden: true });
+      expect(localStorage.getItem(preference)).toBe("true");
+
+      await act(async () => root.render(routeView({ ...controller(), listWorkspaceEntries: peerList }, backend(), peer)));
+      expect(peerList).toHaveBeenCalledWith(peer.id, "", { policy: "documentTreeShowIgnored", includeHidden: true });
+      expect(toggle().getAttribute("aria-pressed")).toBe("true");
+      expect(row("build")).not.toBeNull();
+      await act(async () => finishSsh());
+      expect(row("node_modules")).toBeNull();
+      expect(row("build")).not.toBeNull();
+      await act(async () => toggle().click());
+      expect(peerList).toHaveBeenCalledWith(peer.id, "", { policy: "documentTree", includeHidden: true });
+      expect(row("build")).toBeNull();
+      expect(toggle().getAttribute("aria-pressed")).toBe("false");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      if (previous === null) localStorage.removeItem(preference);
+      else localStorage.setItem(preference, previous);
+    }
+  });
+
   it("scopes a warm filename filter to its node and device before the next node's first watch event", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const view = { ...workspace(), id: "workspace-local" };

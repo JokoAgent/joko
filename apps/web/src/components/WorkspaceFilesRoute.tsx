@@ -180,9 +180,7 @@ export function WorkspaceFilesRoute({
   const [leavePrompt, setLeavePrompt] = useState<LeavePromptState | undefined>(undefined);
   const [previewState, setPreviewState] = useState<FilePreviewState>({ loading: false });
   const [previewRefreshSequence, setPreviewRefreshSequence] = useState(0);
-  const [showIgnoredDirectories, setShowIgnoredDirectories] = useState(readShowIgnoredDirectories);
-  const canShowIgnoredDirectories = workspace.remoteWorkspace === undefined && target.remoteWorkspace === undefined;
-  const showIgnored = canShowIgnoredDirectories && showIgnoredDirectories;
+  const [showIgnored, setShowIgnoredDirectories] = useState(readShowIgnoredDirectories);
   useEffect(() => {
     const ownerWindow = rootRef.current?.ownerDocument.defaultView;
     const onStorage = (event: StorageEvent): void => {
@@ -535,7 +533,7 @@ export function WorkspaceFilesRoute({
         includeHidden: true
       })).map(mapWorkspaceEntry)
     );
-  }, [showIgnored, workspace.id]);
+  }, [previewOwnerKey, showIgnored, workspace.id]);
 
   const loadFileIndex = useCallback(async (
     { workspaceId }: { readonly workspaceId: string },
@@ -868,11 +866,11 @@ export function WorkspaceFilesRoute({
           activeTargetId={target.id}
           projectOptions={projectOptions}
           labels={workspaceSidebarLabels(t)}
-          ignoredDirectories={canShowIgnoredDirectories ? { shown: showIgnored, onToggle: () => {
+          ignoredDirectories={{ shown: showIgnored, onToggle: () => {
             const next = !showIgnored;
             setShowIgnoredDirectories(next);
             writeStorage(WORKSPACE_SHOW_IGNORED_DIRECTORIES_KEY, String(next));
-          } } : undefined}
+          } }}
           documentActions={documentActions}
           loadDirectory={loadDirectory}
           loadFileIndex={loadFileIndex}

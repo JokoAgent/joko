@@ -165,6 +165,9 @@ describe("WorkspaceService file discovery", () => {
     ]));
     await expect(service.list("document-tree", ".git", { listingPolicy: "document_tree" }))
       .rejects.toBeInstanceOf(WorkspaceScanError);
+    expect(await service.list("document-tree", "nested/build", { listingPolicy: "document_tree" })).toEqual([]);
+    expect((await service.list("document-tree", "nested/build", { listingPolicy: "document_tree_show_ignored" }))
+      .map(entry => entry.path)).toEqual(["nested/build/output.js"]);
     await expect(service.list("document-tree", "linked", { listingPolicy: "document_tree" }))
       .rejects.toBeInstanceOf(WorkspaceScanError);
     await expect(service.list("document-tree", "nested/../ignored-dir", { listingPolicy: "document_tree" }))
