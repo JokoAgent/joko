@@ -359,6 +359,60 @@ describe("ProviderSettings model visibility", () => {
     expect(nativeRow.querySelector("small")?.textContent).toBe("3 models");
   });
 
+  it.each(["apiKey", "oauth", "subscription"] as const)("returns an enabled but empty %s template to Add provider after sign-out", async kind => {
+    const base = emptySnapshot();
+    const template = provider("builtin", "Built-in account", {
+      kind, enabled: true, runtimes: [runtimeConfiguration({ keyless: false, endpoint: "" })]
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const render = async (authenticationState: ProviderRuntimeView["authenticationState"]) => {
+      const snapshot = { ...base, settings: { ...base.settings, providers: [template] },
+        providers: [providerRuntime(template, { authenticationState, supportsLogin: true, supportsLogout: true, endpoint: "" })] };
+      await act(async () => root.render(<ProviderSettings controller={controllerFor(snapshot)} snapshot={snapshot}
+        runAction={() => undefined} t={(key, values) => translate("en", key, values)} />));
+    };
+    await render("authenticated");
+    expect(providerNames(container)).toEqual([template.name]);
+    await render("signedOut");
+    expect(providerNames(container)).toEqual([]);
+    expect(container.querySelector(".provider-detail")?.textContent).not.toContain(template.name);
+    await act(async () => required(container.querySelector<HTMLButtonElement>(".provider-master__footer button")).click());
+    const choices = [...document.body.querySelectorAll<HTMLButtonElement>(".provider-add-wizard__catalog button")]
+      .filter(button => button.querySelector("strong")?.textContent === template.name);
+    expect(choices).toHaveLength(1);
+    await act(async () => choices[0]!.click());
+    expect(document.body.querySelector(".provider-login-modal")?.textContent).toContain("Add Built-in account");
+    expect(required(document.body.querySelector<HTMLButtonElement>(".provider-login .button--primary")).disabled).toBe(false);
+  });
+
+  it("keeps existing configurations, actionable states and independent image-key setup available in the rail", () => {
+    const base = emptySnapshot();
+    const account = provider("builtin", "Built-in account", { kind: "apiKey", runtimes: [runtimeConfiguration({ keyless: false })] });
+    const visible = (configuration: ProviderConfigurationView, overrides: Partial<ProviderRuntimeView> = {}) =>
+      providerSettingsEntries({ ...base, settings: { ...base.settings, providers: [configuration] },
+        providers: [providerRuntime(configuration, { authenticationState: "signedOut", supportsLogin: true,
+          supportsLogout: true, loginMethods: ["apiKey"], ...overrides })] }).configured.length;
+    for (const authenticationState of ["pending", "refreshing", "authenticated", "expired", "error"] as const) {
+      expect(visible(account, { authenticationState })).toBe(1);
+    }
+    expect(visible({ ...account, kind: "customEndpoint" })).toBe(1);
+    expect(visible({ ...account, kind: "localKeyless", runtimes: [runtimeConfiguration()] })).toBe(1);
+    expect(visible({ ...account, runtimes: [runtimeConfiguration({ keyless: false, models: [configuredModel("mine", "Mine")] })] })).toBe(1);
+    expect(visible({ ...account, runtimes: [runtimeConfiguration({ keyless: false, credentialId: "bound" })] })).toBe(1);
+    expect(visible({ ...account, runtimes: [runtimeConfiguration({ keyless: false, environmentName: "PROVIDER_API_KEY" })] })).toBe(1);
+    for (const supportsLogin of [false, true]) {
+      const image = providerRuntime(account, { ownerManaged: false, authenticationState: "signedOut",
+        supportsLogin, loginMethods: supportsLogin ? ["apiKey"] : [], credentialSurfaces: [{
+          id: "image-generation", capability: "imageGeneration", kind: "apiKey", configured: false,
+          models: [{ modelId: "image", name: "Image" }]
+        }] });
+      expect(providerSettingsEntries({ ...base, providers: [image] }).configured.map(entry => entry.runtime)).toEqual([image]);
+    }
+  });
+
   it("keeps unconfigured login templates out of the rail and offers only supported templates in the add wizard", async () => {
     const base = emptySnapshot();
     const configured = provider("configured", "Configured");

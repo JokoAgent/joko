@@ -4881,6 +4881,15 @@ export function providerConfiguredForSettings(
   provider: ProviderConfigurationView,
   runtime?: AppSnapshot["providers"][number]
 ): boolean {
+  // Pi can retain an enabled catalog entry after its native credential is gone.
+  // Only an empty, signed-out login template can move back to Add provider.
+  const [template] = provider.runtimes;
+  if (runtime?.ownerManaged && runtime.authenticationState === "signedOut" && runtime.supportsLogin
+    && runtime.loginMethods.length > 0 && runtime.credentialSurfaces.length === 0
+    && (provider.kind === "apiKey" || provider.kind === "oauth" || provider.kind === "subscription")
+    && provider.runtimes.length === 1 && template !== undefined && template.backendId === runtime.backendId
+    && !template.keyless && template.models.length === 0 && !template.credentialId && !template.environmentName
+    && template.headers.length === 0) return false;
   if (provider.enabled) return true;
   if (providerConfigurationEditable(provider) && runtime?.supportsLogin !== true) return true;
   return runtime?.authenticationState === "pending"
