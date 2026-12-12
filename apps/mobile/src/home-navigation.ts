@@ -1,6 +1,6 @@
 import { activeInboxSchedule, classifyTaskInbox, unreadInboxRunTimes, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections,
-  taskSnoozeDeadline, WorkspaceKind, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
+  taskSnoozeDeadline, TargetState, WorkspaceKind, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
@@ -64,6 +64,7 @@ export interface BuildMobileHomeSectionsOptions {
   readonly statusFilter: MobileHomeStatusFilter;
   readonly query: string;
   readonly searchSort?: MobileHomeSearchSort;
+  readonly searchDisplay?: MobileHomeDisplayPreferences;
   readonly display?: MobileHomeDisplayPreferences;
   readonly projectId?: string;
   readonly now?: number;
@@ -98,7 +99,9 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const parsed = parseConversationSearchQuery(options.query);
   if (parsed.explicit && parsed.terms.length === 0) return [];
   const inboxLabels = options.projectId === undefined && !normalizedQuery ? options.inboxLabels : undefined;
-  const display = options.display ?? DEFAULT_MOBILE_HOME_DISPLAY;
+  const display = (normalizedQuery ? options.searchDisplay : options.display) ?? DEFAULT_MOBILE_HOME_DISPLAY;
+  if (normalizedQuery && display.backendId !== null && (!display.backendId
+    || !snapshot.backends.some(backend => backend.backendId === display.backendId))) return [];
   const cutoff = display.lastActivity === "all" ? undefined
     : (options.now ?? Date.now()) - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000;
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
@@ -115,8 +118,17 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
     const project = workspace?.kind === WorkspaceKind.USER_PROJECT;
     const groupKey = project ? `project:${projectId}` : "dialogue";
     if (options.projectId !== undefined && (!project || projectId !== options.projectId)) return [];
-    if (!normalizedQuery && inboxLabels === undefined && !session.pinned) {
-      if (display.projectFilter !== "all" && !display.projectFilter.includes(groupKey)) return [];
+    if (inboxLabels === undefined && (normalizedQuery || !session.pinned)) {
+      if (display.projectFilter !== "all") {
+        if (!display.projectFilter.includes(groupKey)) return [];
+        // The ordinary list groups unresolved rows under Dialogue. That fallback
+        // is not evidence that a row matches an explicit search restriction.
+        if (normalizedQuery) {
+          const id = projectId ?? session.targetId;
+          if (!id || targets.get(id)?.state !== TargetState.ACTIVE
+            || workspaces.get(id)?.kind !== (project ? WorkspaceKind.USER_PROJECT : WorkspaceKind.MANAGED_DIALOGUE)) return [];
+        }
+      }
       if (display.backendId !== null && display.backendId !== session.backendId) return [];
       if (cutoff !== undefined && sessionActivityMillis(session) < cutoff) return [];
     }

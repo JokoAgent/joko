@@ -1658,6 +1658,105 @@ describe("actual Home navigation hosts", () => {
     expect(preferences.has("joko.mobile.home-display.v1.another")).toBe(false);
   });
 
+  it("narrows only current Home search hits by exact project, Agent and activity without changing ordinary preferences or the RPC", async () => {
+    const now = Date.UTC(2026, 10, 18, 17);
+    vi.setSystemTime(now);
+    const task = (id: string, name: string, projectId: string, backendId: string, age?: number) => create(SessionSchema, {
+      sessionId: id, displayName: name, targetId: projectId, projectId, backendId, state: SessionState.IDLE, pinned: id === "old",
+      ...(age === undefined ? {} : { lastActivityAt: { seconds: BigInt(now / 1_000 - age) } })
+    });
+    const owner = create(SnapshotSchema, { ...state.owner!,
+      targets: ["east", "west"].map(targetId => create(TargetSchema, { targetId, displayName: "Twin", state: TargetState.ACTIVE })),
+      workspaces: ["east", "west"].map(targetId => create(WorkspaceDescriptorSchema, { targetId, workspaceId: "ws-" + targetId,
+        kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/" + targetId })),
+      backends: [{ backendId: "codex", displayName: "Codex" }, { backendId: "pi", displayName: "Pi" }],
+      sessions: [
+        task("title", "Needle title", "east", "codex", 10), task("body", "Body hit", "east", "codex", 86_400),
+        task("old", "Needle pinned", "east", "codex", 86_401), task("missing", "Needle unknown time", "east", "codex"),
+        task("west", "Needle west", "west", "codex", 10), task("pi", "Needle Pi", "east", "pi", 10),
+        task("unused", "Unmatched", "east", "codex", 10)
+      ] });
+    const hit = { sessionId: "body", eventId: "original-message" };
+    const ordinary = { ...DEFAULT_MOBILE_HOME_DISPLAY, backendId: "pi" };
+    const rows = () => Array.from(host.querySelectorAll('[data-testid="home-list"] button[aria-label^="Open task "]'),
+      item => item.getAttribute("aria-label")!.slice("Open task ".length));
+    await render({ viewState: { ...viewState, display: ordinary }, state: { ...state, owner, homeSearchStatus: "ready",
+      homeSearchQuery: "needle", homeSearchPoolCapped: true, homeSearchMatches: [hit, { sessionId: "not-granted" }] } });
+    expect(rows()).toEqual(["Needle pinned", "Needle Pi"]);
+    searchHome.mockClear();
+    await type(message("home.search"), "needle");
+    const allHits = rows();
+    expect(allHits).toHaveLength(6);
+    await press(message("home.searchFilters"));
+    expect(host.textContent).not.toContain(message("home.display.projectOrder"));
+    await press("Twin · /east");
+    await press("Codex");
+    await press(message("home.display.activity.1d"));
+    await press(message("common.close"));
+    expect(rows()).toEqual(["Needle title", "Body hit"]);
+    expect(host.textContent).toContain(message("home.searchPartial"));
+    await act(async () => vi.advanceTimersByTimeAsync(180));
+    await press("Open task Body hit");
+    expect(runNavigation).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "body", searchMatch: hit });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(rows()).toEqual(["Needle title"]);
+    await press(message("home.searchFilters") + " (3)");
+    await press(message("home.display.reset"));
+    expect(rows()).toEqual(allHits);
+    await press("Codex");
+    await press(message("common.close"));
+    expect(searchHome).toHaveBeenCalledExactlyOnceWith("needle", "active");
+    const retiredOpen = nativePresses.get(button(message("home.searchFilters") + " (1)"))!;
+    await press(message("conversationSearch.clear"));
+    await act(async () => retiredOpen());
+    expect(rows()).toEqual(["Needle pinned", "Needle Pi"]);
+    expect(viewState.display).toEqual(ordinary);
+    await type(message("home.search"), "needle");
+    expect(host.textContent).not.toContain(message("home.display.reset"));
+    expect(rows()).toEqual(allHits);
+  });
+
+  it("does not resolve missing projects as Dialogue or retain a search sheet across pairings and stale results", async () => {
+    const owner = create(SnapshotSchema, { ...state.owner!,
+      targets: [{ targetId: "chat", displayName: "Chat", state: TargetState.ACTIVE }],
+      workspaces: [{ workspaceId: "chat", targetId: "chat", kind: WorkspaceKind.MANAGED_DIALOGUE }],
+      backends: [{ backendId: "codex", displayName: "Codex" }],
+      sessions: [
+        { sessionId: "chat", targetId: "chat", backendId: "codex", displayName: "Needle chat" },
+        { sessionId: "unknown", targetId: "gone", projectId: "gone", backendId: "codex", displayName: "Needle unresolved" },
+        { sessionId: "body", targetId: "chat", backendId: "codex", displayName: "Earlier result" }
+      ] });
+    const result = { sessionId: "body", eventId: "old-message" };
+    await render({ state: { ...state, owner, homeSearchQuery: "needle", homeSearchStatus: "ready", homeSearchMatches: [result] } });
+    await type(message("home.search"), "needle");
+    await press(message("home.searchFilters"));
+    await press(message("home.section.dialogue"));
+    await press("Codex");
+    await press(message("common.close"));
+    expect(host.textContent).not.toContain("Needle unresolved");
+    expect(button("Open task Earlier result")).toBeDefined();
+    await type(message("home.search"), "Needle chat");
+    expect(host.textContent).not.toContain("Earlier result");
+    await render({ state: { ...state, owner: create(SnapshotSchema, { ...owner, backends: [] }) } });
+    expect(host.querySelector('[data-testid="home-list"] button')).toBeNull();
+    const retiredOpen = nativePresses.get(button(message("home.searchFilters") + " (2)"))!;
+    await press(message("home.searchFilters") + " (2)");
+    const retiredReset = nativePresses.get(button(message("home.display.reset")))!;
+    await render({ state: { ...state, activeProfileId: "other-pairing", owner, homeSearchStatus: "idle", homeSearchMatches: [] } });
+    expect(host.textContent).not.toContain(message("home.display.reset"));
+    expect(button(message("home.searchFilters"))).toBeDefined();
+    await type(message("home.search"), "needle");
+    expect(button("Open task Needle unresolved")).toBeDefined();
+    expect(host.textContent).not.toContain("Earlier result");
+    await press(message("home.searchFilters"));
+    await press(message("home.section.dialogue"));
+    await press(message("common.close"));
+    await act(async () => { retiredOpen(); retiredReset(); });
+    expect(button(message("home.searchFilters") + " (1)")).toBeDefined();
+    expect(host.textContent).not.toContain("Needle unresolved");
+    expect(runNavigation).not.toHaveBeenCalled();
+  });
+
   it("sorts Home search by relevance or either activity direction and restores the ordinary list on clear", async () => {
     const owner = create(SnapshotSchema, { ...state.owner!,
       workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "project-workspace", targetId: "project", displayName: "Project", kind: WorkspaceKind.USER_PROJECT })],

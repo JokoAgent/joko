@@ -1522,6 +1522,18 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const handledSearchFocus = useRef(0);
   const swipeRegistry = useMemo(() => createSwipeRowRegistry(), []);
   const normalizedSearch = projectView === undefined ? search.trim() : "";
+  const searchScope = normalizedSearch ? homeScopeKey : undefined;
+  const activeSearchScope = useRef<string | undefined>(undefined);
+  activeSearchScope.current = foreground ? searchScope : undefined;
+  const [searchOptions, setSearchOptions] = useState<{ source: string; display: MobileHomeDisplayPreferences; open: boolean }>();
+  const searchDisplay = searchOptions && searchOptions.source === searchScope ? searchOptions.display : DEFAULT_MOBILE_HOME_DISPLAY;
+  const searchFilterCount = Number(searchDisplay.projectFilter !== "all") + Number(searchDisplay.backendId !== null)
+    + Number(searchDisplay.lastActivity !== "all");
+  const activityFilter = normalizedSearch ? searchDisplay.lastActivity : display.lastActivity;
+  useEffect(() => {
+    setSearchOptions(current => current?.source !== searchScope ? undefined
+      : current?.open && !foreground ? { ...current, open: false } : current);
+  }, [foreground, searchScope]);
   const taskInboxShown = currentView.taskInbox === true && projectView === undefined && normalizedSearch === "";
   const listRef = useRef<SectionList<MobileHomeSessionItem, MobileHomeSection>>(null);
   const scrollKey = JSON.stringify(projectView === undefined ? [homeScopeKey, host, taskInboxShown ? "task-inbox" : statusFilter]
@@ -1556,6 +1568,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     statusFilter: listStatusFilter,
     query: projectView === undefined ? search : "",
     searchSort,
+    searchDisplay,
     display: projectView === undefined ? display : { ...DEFAULT_MOBILE_HOME_DISPLAY, sortBy: display.sortBy },
     projectId: projectView?.projectId,
     now: filterNow,
@@ -1566,7 +1579,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       snoozed: mobileMessage(locale, "taskInbox.snoozed"), archived: mobileMessage(locale, "common.archived")
     } : undefined,
     labels: mobileHomeSectionLabels(locale)
-  }), [activeCollaborationLeadSessionIds, client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
+  }), [activeCollaborationLeadSessionIds, client, currentMessageMatches, display, filterNow, listStatusFilter, locale, offlineInboxAvailable, projectView, search, searchDisplay, searchSort, state.offlineInbox, state.owner, taskInboxShown]);
   const clearScope = taskInboxShown && foreground && state.status === "connected" && state.owner && !state.error
     && state.offlineSnapshotAt === undefined && !hasMobileHomeDisplayFilters(display) ? JSON.stringify([homeScopeKey, state.owner.generation.toString()]) : undefined;
   const [clearedInbox, setClearedInbox] = useState<MobileInboxClear>();
@@ -1602,11 +1615,11 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
 
   useEffect(() => { restoreListScroll(); }, [listSections, restoreListScroll]);
   useEffect(() => {
-    if (!foreground || normalizedSearch || (display.lastActivity === "all" && !hasLongProjectPreview)) return;
+    if (!foreground || (activityFilter === "all" && !hasLongProjectPreview)) return;
     setFilterNow(Date.now());
     const timer = setInterval(() => setFilterNow(Date.now()), 60_000);
     return () => clearInterval(timer);
-  }, [display.lastActivity, foreground, hasLongProjectPreview, normalizedSearch]);
+  }, [activityFilter, foreground, hasLongProjectPreview]);
   useEffect(() => {
     if (foreground) setFilterNow(Date.now());
   }, [foreground, state.owner?.sessions]);
@@ -1927,7 +1940,13 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
         <Text style={[styles.headerIcon, { color: colors.muted }]}>×</Text>
       </Pressable>}
       {searchPending && <ActivityIndicator accessibilityLabel={mobileMessage(locale, "home.search")} color={colors.accent} />}
-      {!normalizedSearch && <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
+      {normalizedSearch ? <Action colors={colors} compact
+        label={mobileMessage(locale, "home.searchFilters") + (searchFilterCount ? ` (${searchFilterCount})` : "")}
+        onPress={() => {
+          if (activeSearchScope.current !== homeScopeKey || mobileHomeSourceKey(client.state) !== homeScopeKey) return;
+          setSearchOptions(current => current === searchOptions ? { source: homeScopeKey, display: searchDisplay, open: true } : current);
+        }} />
+        : <Action label={mobileMessage(locale, "home.display")} colors={colors} compact
         onPress={() => setDisplaySource(homeScopeKey)} />}
     </View>}
     {normalizedSearch !== "" && currentSearch && !searchPending && state.homeSearchPoolCapped === true && <View
@@ -2056,6 +2075,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       refreshing={state.status === "connecting"} onRefresh={() => void client.refresh()}
       onScrollBeginDrag={() => { listScroll.pendingOffset = 0; swipeRegistry.closeOpenRow(); }}
       contentContainerStyle={styles.list} />
+    {foreground && searchOptions?.open && searchOptions.source === searchScope && <MobileHomeDisplaySheet
+      search state={state} display={searchDisplay} colors={colors} locale={locale}
+      onClose={() => setSearchOptions(current => current === searchOptions ? { ...searchOptions, open: false } : current)}
+      onChange={next => setSearchOptions(current => current === searchOptions ? { ...searchOptions, display: next } : current)} />}
     {displaySource === homeScopeKey && foreground && !normalizedSearch && projectView === undefined && <MobileHomeDisplaySheet
       state={state} display={display} colors={colors} locale={locale}
       onClose={() => setDisplaySource(undefined)}
@@ -2195,8 +2218,9 @@ function MobileHomeProjectHeading({ section, expanded, colors, locale, reorderab
   </View>;
 }
 
-function MobileHomeDisplaySheet({ state, colors, locale, display, onChange, onClose }: ScreenProps & {
+function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChange, onClose }: ScreenProps & {
   readonly display: MobileHomeDisplayPreferences;
+  readonly search?: boolean;
   readonly onChange: (display: MobileHomeDisplayPreferences) => void;
   readonly onClose: () => void;
 }) {
@@ -2204,7 +2228,8 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, onChange, onCl
   const targets = new Map(state.owner?.targets.map(target => [target.targetId, target] as const));
   const projects = state.owner?.workspaces.flatMap(workspace => {
     const target = targets.get(workspace.targetId);
-    if (workspace.kind !== WorkspaceKind.USER_PROJECT || target?.state === TargetState.ARCHIVED || target?.state === TargetState.DELETING) return [];
+    if (workspace.kind !== WorkspaceKind.USER_PROJECT || target?.state === TargetState.ARCHIVED || target?.state === TargetState.DELETING
+      || search && target?.state !== TargetState.ACTIVE) return [];
     return [{ key: `project:${workspace.targetId}`, label: target?.displayName || workspace.displayName || mobileMessage(locale, "home.section.project"), path: workspace.serverPathDisplay }];
   }).sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)) ?? [];
   const projectChoices = [{ key: "dialogue", label: mobileMessage(locale, "home.section.dialogue"), path: "" }, ...projects];
@@ -2224,7 +2249,7 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, onChange, onCl
       {checked && <Text accessible={false} style={[styles.label, { color: colors.accent }]}>✓</Text>}
     </Pressable>
   );
-  const title = mobileMessage(locale, "home.display");
+  const title = mobileMessage(locale, search ? "home.searchFilters" : "home.display");
   return <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={onClose}>
     <View style={styles.sheetRoot}>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.cancel")} onPress={onClose} style={styles.modalBackdrop} />
@@ -2245,15 +2270,17 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, onChange, onCl
           <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.lastActivity")}</Text>
           {MOBILE_HOME_ACTIVITY_FILTERS.map(range => option(`range:${range}`, mobileMessage(locale, `home.display.activity.${range}`),
             display.lastActivity === range, () => onChange({ ...display, lastActivity: range })))}
-          <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.sort")}</Text>
-          {MOBILE_HOME_TASK_SORTS.map(sortBy => option(`sort:${sortBy}`, mobileMessage(locale,
-            sortBy === "activity" ? "home.searchSort.activityDesc" : `home.display.sort.${sortBy}`),
-          display.sortBy === sortBy, () => onChange({ ...display, sortBy })))}
-          <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.projectOrder")}</Text>
-          {option("project-order-activity", mobileMessage(locale, "home.display.projectOrderActivity"), display.projectOrder === "activity",
-            () => onChange({ ...display, projectOrder: "activity" }))}
-          {option("project-order-manual", mobileMessage(locale, "home.display.projectOrderManual"), display.projectOrder === "manual",
-            () => onChange({ ...display, projectOrder: "manual" }))}
+          {!search && <>
+            <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.sort")}</Text>
+            {MOBILE_HOME_TASK_SORTS.map(sortBy => option(`sort:${sortBy}`, mobileMessage(locale,
+              sortBy === "activity" ? "home.searchSort.activityDesc" : `home.display.sort.${sortBy}`),
+            display.sortBy === sortBy, () => onChange({ ...display, sortBy })))}
+            <Text accessibilityRole="header" style={[styles.listSectionTitle, { color: colors.muted }]}>{mobileMessage(locale, "home.display.projectOrder")}</Text>
+            {option("project-order-activity", mobileMessage(locale, "home.display.projectOrderActivity"), display.projectOrder === "activity",
+              () => onChange({ ...display, projectOrder: "activity" }))}
+            {option("project-order-manual", mobileMessage(locale, "home.display.projectOrderManual"), display.projectOrder === "manual",
+              () => onChange({ ...display, projectOrder: "manual" }))}
+          </>}
         </ScrollView>
         <View style={styles.actionRow}>
           <Action label={mobileMessage(locale, "home.display.reset")} colors={colors} compact disabled={!hasMobileHomeDisplayFilters(display)}

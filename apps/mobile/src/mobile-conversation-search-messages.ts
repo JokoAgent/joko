@@ -1,5 +1,6 @@
 export const mobileConversationSearchMessages = {
   en: {
+    "home.searchFilters": "Filter tasks",
     "conversationSearch.title": "Search conversation",
     "conversationSearch.placeholder": "Search this conversation",
     "conversationSearch.keyword": "Enter a keyword",
@@ -10,6 +11,7 @@ export const mobileConversationSearchMessages = {
     "conversationSearch.failed": "Could not load earlier messages. Try again."
   },
   "zh-CN": {
+    "home.searchFilters": "筛选任务",
     "conversationSearch.title": "搜索对话",
     "conversationSearch.placeholder": "搜索此对话",
     "conversationSearch.keyword": "请输入关键词",
