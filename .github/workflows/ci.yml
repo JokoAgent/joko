@@ -149,7 +149,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/InspectorWorkspace.test.tsx -t 'main window width'
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/main-inspector-geometry.test.ts test/preload-deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionSourceDialog.test.tsx src/components/ExtensionNetworkSection.test.tsx src/components/ExtensionCard.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/components/SchedulesPage.worktree.test.tsx src/components/SchedulesPage.run-now.test.tsx
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/VoiceInputSettings.test.tsx src/components/MessagingSettings.test.tsx src/components/AppShortcutsSettings.test.tsx src/app-shortcuts.test.ts src/components/SchedulesPage.worktree.test.tsx src/components/SchedulesPage.run-now.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/SkillTools.test.tsx src/contacts-sync-settings.test.tsx
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts test/tray-menu.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
@@ -452,7 +452,7 @@ jobs:
         run: |
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'cold offline inbox|last observed reminder|session history side buttons|macOS session history swipes|task Inspector shortcut'
       - name: Verify Mobile inbox actions and persisted retry receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
@@ -963,7 +963,7 @@ jobs:
       - name: Check Mobile authority and connection lifecycle
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobileSettingsScreen mobile-theme-preference mobile-native-intent App.home-navigation App.runtime-resource-command MobileMarkdownMessage MobileAutomationsScreen mobile-automation-authoring MobileRuntimeControlsSheet.test.tsx 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
+        run: pnpm --filter @joko/mobile exec vitest run device-authorization network mobile-client connection-storage mobile-connection-protocol MobileSharedConnectionScreen MobileSettingsScreen mobile-theme-preference mobile-native-intent App.home-navigation App.runtime-resource-command MobileMarkdownMessage MobileFileTextPreview MobileFilesPreviewPager mobile-markdown-rich-runtime MobileAutomationsScreen mobile-automation-authoring MobileRuntimeControlsSheet.test.tsx 2>&1 | tee "$RUNNER_TEMP/device-authorization/mobile.log"
       - name: Check Desktop invitation delivery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
@@ -1493,7 +1493,7 @@ jobs:
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.browser.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         shell: bash
         run: |
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.workspace-files.test.ts -t 'projects committed workspace trust' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust.log"
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.workspace-files.test.ts -t 'projects committed workspace trust|retires only the replaced text preview|workspace preview read ordering|keeps transient failure copies|discards a late response|invalidates watcher paths' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust.log"
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/collaboration-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust-gui.log"
         env:
           XDG_SESSION_TYPE: x11
