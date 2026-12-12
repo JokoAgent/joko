@@ -787,7 +787,61 @@ it("rejects replaced share previews, missing owner epochs, ambiguous profiles an
   expect(claimIncomingShare).not.toHaveBeenCalled();
 });
 
+it("ignores a queued item removal after switching back to the same profile or losing its verified device", async () => {
+  const { a, b, epoch, batch, show } = prepareUnboundShare();
+  incomingShareSnapshot = { supported: true, busy: false, batch: { ...batch, boundProfileId: "profile" } };
+  removeIncomingItem.mockReset().mockResolvedValue(undefined);
+  const label = "Remove shared item 1";
+  await show(a);
+  const first = button(label), pressA = nativePresses.get(first)!;
+  epoch.mockReturnValue("B/2");
+  await show(b);
+  await act(async () => pressA());
+  epoch.mockReturnValue("A/3");
+  await show(a);
+  expect(button(label)).not.toBe(first);
+  await act(async () => pressA());
+  const current = nativePresses.get(button(label))!;
+  const revoked = create(SnapshotSchema, { ...a.owner!, devices: [{ ...a.owner!.devices[0]!, revoked: true }] });
+  await show({ ...a, owner: revoked });
+  expect(button(label).disabled).toBe(true);
+  await act(async () => current());
+  epoch.mockReturnValue(undefined);
+  await show(a);
+  expect(button(label).disabled).toBe(true);
+  await act(async () => current());
+  expect(removeIncomingItem).not.toHaveBeenCalled();
+  epoch.mockReturnValue("A/4");
+  await show(a);
+  await press(label);
+  expect(removeIncomingItem).toHaveBeenCalledExactlyOnceWith("share", "profile", "note");
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(sendTask).not.toHaveBeenCalled();
+});
+
+it.each(["removed", "failed"] as const)("ignores a late last-item result after the original connection retires (%s)", async outcome => {
+  const { a, epoch, batch, show } = prepareUnboundShare();
+  incomingShareSnapshot = { supported: true, busy: false, batch: { ...batch, boundProfileId: "profile" } };
+  let release!: () => void;
+  removeIncomingItem.mockReset().mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    if (outcome === "failed") throw new Error("Old removal failed");
+    incomingShareSnapshot = { supported: true, busy: false };
+  });
+  await show(a);
+  await press("Remove shared item 1");
+  expect(removeIncomingItem).toHaveBeenCalledOnce();
+  epoch.mockReturnValue("A/2");
+  await show(a);
+  await act(async () => release());
+  expect(onBack).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain(message("incoming.actionFailed"));
+  expect(claimIncomingShare).not.toHaveBeenCalled();
+});
+
 it("removes individual bound shares before target selection and leaves the chooser only after the last item", async () => {
+  const { a, show: showOwner } = prepareUnboundShare();
   const identity = { profileId: "profile" };
   newTaskDrafts.save(identity, { targetId: "", name: "Phone title", input: plainTextMobileComposerDraft("Keep my input") });
   await newTaskDrafts.flush(identity);
@@ -800,8 +854,7 @@ it("removes individual bound shares before target selection and leaves the choos
     ] };
   const show = async (batch: MobileIncomingShareReadyBatch) => {
     incomingShareSnapshot = { supported: true, busy: false, batch };
-    await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew,
-      onImportedExistingTask() {}, showIncomingShareEmpty: true })));
+    await showOwner(a);
   };
   const bound = { ...share, boundProfileId: identity.profileId };
   const remaining = { ...bound, items: share.items.slice(1) };

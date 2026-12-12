@@ -3044,6 +3044,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const canEditIncomingShare = incomingShareBatch?.status === "ready" && !incomingShareBatch.claim
     && !!profileId && incomingShareBatch.boundProfileId === profileId && ownerReady && state.status === "connected"
     && mobileIncomingShare.canRemoveItems;
+  const incomingEditKey = canEditIncomingShare ? incomingShareBindingKey(state) : undefined;
+  const incomingEditDisabled = !incomingEditKey || incomingShareState.busy || incomingSelectingTask || attachmentBusy;
   const incomingSearch = incomingSessionSearch.trim().toLocaleLowerCase();
   const incomingMatchingSessions = incomingSessions.filter((session) => {
     if (!incomingSearch) return true;
@@ -3492,18 +3494,22 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }
   };
   const removeIncomingItem = async (batch: MobileIncomingShareReadyBatch, itemId: string): Promise<void> => {
-    const ownerProfileId = profileIdRef.current;
-    if (!mountedRef.current || !canEditIncomingShare || !ownerProfileId || batch.boundProfileId !== ownerProfileId
-      || client.state.activeProfileId !== ownerProfileId || client.state.status !== "connected" || AppState.currentState !== "active"
-      || mobileIncomingShare.snapshot.batch !== batch || attachmentNativeActivityRef.current || incomingSelectingTask) return;
+    const sameOwner = () => mountedRef.current && AppState.currentState === "active"
+      && profileIdRef.current === profileId && incomingShareBindingKey(client.state) === incomingEditKey;
+    if (incomingEditDisabled || !profileId || batch.boundProfileId !== profileId || !sameOwner()
+      || mobileIncomingShare.snapshot !== incomingShareState || incomingShareState.batch !== batch
+      || attachmentNativeActivityRef.current) return;
     setError("");
     setIncomingShareNotice("");
     try {
-      await mobileIncomingShare.removeItem(batch.batchId, ownerProfileId, itemId);
-      if (!mountedRef.current || client.state.activeProfileId !== ownerProfileId || AppState.currentState !== "active") return;
-      if (!mobileIncomingShare.snapshot.batch && !mobileIncomingShare.snapshot.error && showIncomingShareEmpty) requestLeave();
+      await mobileIncomingShare.removeItem(batch.batchId, profileId, itemId);
+      if (!sameOwner()) return;
+      const remainder = mobileIncomingShare.snapshot;
+      if (!remainder.busy && !remainder.batch && !remainder.error && showIncomingShareEmpty) requestLeave();
     } catch {
-      if (mountedRef.current && client.state.activeProfileId === ownerProfileId) setError(mobileMessage(locale, "incoming.actionFailed"));
+      if (sameOwner() && mobileIncomingShare.snapshot.batch?.batchId === batch.batchId) {
+        setError(mobileMessage(locale, "incoming.actionFailed"));
+      }
     }
   };
   const importIncomingShare = async (batch: MobileIncomingShareReadyBatch): Promise<void> => {
@@ -4051,10 +4057,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
                       ? mobileMessage(locale, "incoming.previewFile", { name: item.fileName, size: formatMobileAttachmentBytes(item.byteSize) })
                       : mobileMessage(locale, item.kind === "url" ? "incoming.previewUrl" : "incoming.previewText"))}
                   </Text>
-                  {canEditIncomingShare && <Pressable accessibilityRole="button"
+                  {canEditIncomingShare && <Pressable key={JSON.stringify([incomingShareBatch.batchId, incomingEditKey])} accessibilityRole="button"
                     accessibilityLabel={mobileMessage(locale, "incoming.removeItem", { index: item.ordinal + 1 })}
-                    disabled={incomingShareState.busy || incomingSelectingTask || attachmentBusy}
-                    accessibilityState={{ disabled: incomingShareState.busy || incomingSelectingTask || attachmentBusy }}
+                    disabled={incomingEditDisabled} accessibilityState={{ disabled: incomingEditDisabled }}
                     style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
                     onPress={() => void removeIncomingItem(incomingShareBatch, item.itemId)}>
                     <Text style={[styles.caption, { color: colors.negative }]}>{mobileMessage(locale, "common.remove")}</Text>
