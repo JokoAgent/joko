@@ -5118,6 +5118,120 @@ describe("ClaudeCodeAdapter", () => {
     await adapter.closeSession(binding, contextFor(binding).context);
   });
 
+  test("withholds Claude child memory inputs and matching results without crossing task or root call IDs", async () => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+    const storeArtifact = vi.fn<AdapterContext["storeArtifact"]>();
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const active = contextFor(binding, { operationId: "child-memory" }), session = binding.nativeSessionId!;
+      await adapter.send(textPrompt("Delegate"), { ...active.context, artifactCapacityBytes: 512 * 1024, storeArtifact });
+      const query = runtime.queries[0]!, id = "same-id";
+      const name = "mcp__" + claudeMcpServerName("joko_memory") + "__memory_read";
+      const other = "mcp__" + claudeMcpServerName("another_memory") + "__memory_read";
+      const call = childAssistantMessage(session, randomUUID(), "agent-a", [
+        { type: "text", text: "Checking" },
+        { type: "tool_use", id, name, input: { entry: "sentinel-input" } },
+        { type: "tool_use", id: "failed", name, input: { entry: "sentinel-failed" } }
+      ]);
+      const reply = childUserToolResult(session, randomUUID(), "agent-a", id, "sentinel-body" + " row".repeat(10_000), false);
+      const original = structuredClone([call, reply]);
+      query.push(assistantMessage(session, randomUUID(), [
+        { type: "tool_use", id: "agent-a", name: "Agent", input: {} },
+        { type: "tool_use", id: "agent-b", name: "Agent", input: {} },
+        { type: "tool_use", id, name: other, input: { entry: "root" } }
+      ]));
+      query.push(call); // Buffered until the native task identity arrives.
+      query.push(taskStarted(session, "task-a", "agent-a", { taskType: "local_agent", description: "First" }));
+      query.push(taskStarted(session, "task-b", "agent-b", { taskType: "local_agent", description: "Second" }));
+      query.push(childAssistantMessage(session, randomUUID(), "agent-b", [{ type: "tool_use", id, name: other, input: { entry: "ordinary" } }]));
+      query.push(userToolResult(session, randomUUID(), id, "root result", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent-b", id, "ordinary result", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent-b", "failed", "unmatched", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent-a", "failed", "sentinel-error", true));
+      query.push(reply);
+      query.push(childAssistantMessage(session, randomUUID(), "agent-a", [{ type: "tool_use", id, name: other, input: {} }]));
+      query.push(childUserToolResult(session, randomUUID(), "agent-a", id, "reused after end", false));
+      query.push({ ...reply, uuid: randomUUID() }); // Late replay of the first result, not a duplicate frame UUID.
+      query.push(childUserToolResult(session, randomUUID(), "agent-b", id, "still ordinary", false));
+      await eventually(() => active.events.some(event => event.type === "subagent_transcript" && event.entry.content === "still ordinary"));
+      const entries = active.events.filter(event => event.type === "subagent_transcript").map(event => event.entry);
+      expect(entries.filter(entry => entry.toolPhase === "start" && entry.toolName === name).map(entry => entry.toolInputJson))
+        .toEqual(["[private memory payload withheld]", "[private memory payload withheld]"]);
+      expect(entries).toContainEqual(expect.objectContaining({ childTitle: "Second", toolName: other, toolInputJson: '{"entry":"ordinary"}' }));
+      expect(entries.filter(entry => entry.toolPhase === "end").map(entry =>
+        [entry.childTitle, entry.toolCallId, entry.toolName, entry.content, entry.isError])).toEqual([
+        ["Second", id, other, "ordinary result", false],
+        ["Second", "failed", "Tool", "unmatched", false],
+        ["First", "failed", name, "[private memory result withheld]", true],
+        ["First", id, name, "[private memory result withheld]", false],
+        ["First", id, "Tool", "[ambiguous tool result withheld]", false],
+        ["First", id, "Tool", "[ambiguous tool result withheld]", false],
+        ["Second", id, other, "still ordinary", false]
+      ]);
+      expect(active.events).toContainEqual(expect.objectContaining({ type: "tool_result", callId: id, name: other, output: "root result" }));
+      expect(JSON.stringify(active.events)).not.toContain("sentinel-");
+      expect(storeArtifact).not.toHaveBeenCalled();
+      expect([call, reply]).toEqual(original);
+    } finally { await adapter.dispose(); }
+  });
+
+  test("joins child memory by native identity, never a shared redacted ID or malformed identifier", async () => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
+    const name = "mcp__" + claudeMcpServerName("joko_memory") + "__memory_search";
+    const adapter = adapterFor(runtime, { redactValues: ["private-id", "ordinary-id", name] });
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const active = contextFor(binding, { operationId: "child-redaction" }), session = binding.nativeSessionId!;
+      await adapter.send(textPrompt("Delegate"), active.context);
+      const query = runtime.queries[0]!;
+      query.push(taskStarted(session, "task", "agent", { taskType: "local_agent", description: "Child" }));
+      query.push(childAssistantMessage(session, randomUUID(), "agent", [
+        { type: "tool_use", id: "private-id", name, input: { query: "sentinel-private" } },
+        { type: "tool_use", id: "ordinary-id", name: "Read", input: { path: "visible" } },
+        { type: "tool_use", id: "", name, input: { query: "sentinel-malformed" } }
+      ]));
+      query.push(childUserToolResult(session, randomUUID(), "agent", "private-id", "sentinel-result", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent", "ordinary-id", "ordinary", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent", "", "unmatched", false));
+      await eventually(() => active.events.some(event => event.type === "subagent_transcript" && event.entry.content === "unmatched"));
+      const entries = active.events.filter(event => event.type === "subagent_transcript").map(event => event.entry);
+      expect(entries.filter(entry => entry.toolPhase === "start").map(entry => entry.toolInputJson)).toEqual([
+        "[private memory payload withheld]", '{"path":"visible"}', "[private memory payload withheld]"
+      ]);
+      const ends = entries.filter(entry => entry.toolPhase === "end");
+      expect(ends[0]?.toolCallId).toBe("[REDACTED]");
+      expect(ends[1]?.toolCallId).toBe(ends[0]?.toolCallId);
+      expect(ends.map(entry => [entry.toolName, entry.content])).toEqual([
+        ["[REDACTED]", "[private memory result withheld]"], ["Read", "ordinary"], ["Tool", "unmatched"]
+      ]);
+      expect(JSON.stringify(active.events)).not.toContain("sentinel-");
+    } finally { await adapter.dispose(); }
+  });
+
+  test.each([true, false])("does not attribute overlapping child IDs to either tool when memory starts first: %s", async memoryFirst => {
+    const runtime = new FakeSdkRuntime({ autoAdmitTurns: true }), adapter = adapterFor(runtime);
+    try {
+      const binding = await adapter.createSession(createInput(), contextFor().context);
+      const active = contextFor(binding, { operationId: "child-conflict" }), session = binding.nativeSessionId!;
+      await adapter.send(textPrompt("Delegate"), active.context);
+      const query = runtime.queries[0]!, id = "conflict";
+      const memory = "mcp__" + claudeMcpServerName("joko_memory") + "__memory_review";
+      query.push(taskStarted(session, "task", "agent", { taskType: "local_agent", description: "Child" }));
+      for (const name of memoryFirst ? [memory, "Read"] : ["Read", memory]) {
+        query.push(childAssistantMessage(session, randomUUID(), "agent", [{ type: "tool_use", id, name, input: {} }]));
+      }
+      query.push(childUserToolResult(session, randomUUID(), "agent", id, "sentinel-one", false));
+      query.push(childUserToolResult(session, randomUUID(), "agent", id, "sentinel-two", true));
+      const results = () => active.events.filter(event => event.type === "subagent_transcript").map(event => event.entry)
+        .filter(entry => entry.toolPhase === "end");
+      await eventually(() => results().length === 2);
+      expect(results().map(entry => [entry.toolName, entry.content, entry.isError])).toEqual([
+        ["Tool", "[ambiguous tool result withheld]", false], ["Tool", "[ambiguous tool result withheld]", true]
+      ]);
+      expect(JSON.stringify(active.events)).not.toContain("sentinel-");
+    } finally { await adapter.dispose(); }
+  });
+
   test("publishes buffered native child messages before the first task notification closes the transcript", async () => {
     const runtime = new FakeSdkRuntime({ autoAdmitTurns: true });
     const adapter = adapterFor(runtime);

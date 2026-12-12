@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isClaudeMemoryTool } from "@joko/core";
 import type {
   AdapterContext,
   EventPayload,
@@ -66,7 +67,10 @@ interface NativeTaskRecord {
   readonly activity: SubagentActivityEntry[];
   readonly identityAliases: string[];
   readonly seenFrames: Set<string>;
-  readonly toolNames: Map<string, string>;
+  readonly toolCalls: Map<string, {
+    readonly name: string;
+    readonly source: "ordinary" | "memory" | "ambiguous";
+  }>;
   readonly lastToolProgressSecond: Map<string, number>;
   state: SubagentRunState;
   backgroundState: "queued" | "running" | "waiting" | "completed" | "failed" | "aborted";
@@ -471,6 +475,8 @@ export class ClaudeNativeTaskProjection {
   ): readonly NativeTaskEmission[] {
     const projected = this.#projection.assistant(frame.envelope);
     const nativeMessage = record(frame.envelope["message"]);
+    const nativeCalls = childToolBlocks(frame.envelope, "tool_use");
+    let callIndex = 0;
     const modelId = optionalProjected(this.#projection, nativeMessage?.["model"], 512);
     if (modelId !== undefined) task.modelId = modelId;
     const transcript: SubagentTranscriptEntry[] = [];
@@ -491,10 +497,21 @@ export class ClaudeNativeTaskProjection {
         }));
       } else if (block.kind === "tool_call") {
         observedTool = true;
-        if (!task.toolNames.has(block.callId) && task.toolNames.size >= MAX_TASK_TOOL_ENTRIES) {
+        const native = nativeCalls[callIndex++];
+        const rawName = native?.["name"];
+        const memory = typeof rawName === "string" && isClaudeMemoryTool(rawName);
+        const key = childToolKey(native?.["id"]);
+        const index = key ?? `display:${block.callId}`;
+        const previous = task.toolCalls.get(index);
+        if (!previous && task.toolCalls.size >= MAX_TASK_TOOL_ENTRIES) {
           throw new ProjectionLimitError("The native child tool count exceeded its limit.");
         }
-        task.toolNames.set(block.callId, block.name);
+        // A late replay can have a different frame UUID even after the first
+        // result. A conflicting ID stays ambiguous for this child's lifetime.
+        const ambiguous = previous && (previous.source !== "ordinary" || memory);
+        task.toolCalls.set(index, {
+          name: block.name, source: ambiguous ? "ambiguous" : memory ? "memory" : "ordinary"
+        });
         transcript.push(this.#transcript(task, {
           role: "tool",
           content: `${block.name} started.`,
@@ -504,7 +521,7 @@ export class ClaudeNativeTaskProjection {
           toolName: block.name,
           toolCallId: block.callId,
           toolPhase: "start",
-          toolInputJson: block.input
+          toolInputJson: memory ? "[private memory payload withheld]" : block.input
         }));
         nestedEmissions.push(...this.bindToolScope(task.context, block.callId, block.name, task.rawId));
       }
@@ -520,16 +537,20 @@ export class ClaudeNativeTaskProjection {
     frame: Extract<PendingChildFrame, { kind: "user" }>
   ): readonly NativeTaskEmission[] {
     const projected = this.#projection.user(frame.envelope);
-    const transcript = projected.toolResults.map((result) => {
+    const nativeResults = childToolBlocks(frame.envelope, "tool_result");
+    const transcript = projected.toolResults.map((result, index) => {
       this.completeToolScope(result.callId);
-      const name = task.toolNames.get(result.callId) ?? "Tool";
+      const key = childToolKey(nativeResults[index]?.["tool_use_id"]);
+      const call = key === undefined ? undefined : task.toolCalls.get(key);
+      const ambiguous = call?.source === "ambiguous";
       return this.#transcript(task, {
         role: "tool",
-        content: result.output,
+        content: ambiguous ? "[ambiguous tool result withheld]"
+          : call?.source === "memory" ? "[private memory result withheld]" : result.output,
         occurredAt: frame.occurredAt,
         childId: childIdFor(task.id),
         childTitle: task.title,
-        toolName: name,
+        toolName: ambiguous ? "Tool" : call?.name ?? "Tool",
         toolCallId: result.callId,
         toolPhase: "end",
         isError: result.isError
@@ -548,7 +569,8 @@ export class ClaudeNativeTaskProjection {
     const seconds = finite(frame.envelope["elapsed_time_seconds"]);
     if (seconds === undefined) return [];
     const callId = this.#projection.identifier(frame.envelope["tool_use_id"], "unknown-tool");
-    const name = this.#projection.identifier(frame.envelope["tool_name"], task.toolNames.get(callId) ?? "Tool");
+    const key = childToolKey(frame.envelope["tool_use_id"]);
+    const name = this.#projection.identifier(frame.envelope["tool_name"], task.toolCalls.get(key ?? `display:${callId}`)?.name ?? "Tool");
     const wholeSeconds = Math.max(0, Math.floor(seconds));
     const previous = task.lastToolProgressSecond.get(callId);
     if (previous !== undefined && wholeSeconds - previous < 5) return [];
@@ -591,7 +613,7 @@ export class ClaudeNativeTaskProjection {
       activity: [],
       identityAliases: [publicId],
       seenFrames: new Set(),
-      toolNames: new Map(),
+      toolCalls: new Map(),
       lastToolProgressSecond: new Map(),
       state: "running",
       backgroundState: "running",
@@ -910,6 +932,19 @@ function publicTaskId(rawTaskId: string): string {
 
 function childIdFor(publicTaskIdValue: string): string {
   return `${publicTaskIdValue}:child`;
+}
+
+// SafeProjection has already bounded the frame and preserves native tool order.
+function childToolBlocks(envelope: Readonly<Record<string, unknown>>, type: "tool_use" | "tool_result") {
+  const content = record(envelope["message"])?.["content"];
+  return Array.isArray(content) ? content.map(record).filter(block => block?.["type"] === type) : [];
+}
+
+// Display IDs may coalesce after secret removal. Keep only a bounded native
+// identity digest here, and never join a result on a display-only fallback.
+function childToolKey(value: unknown): string | undefined {
+  const id = validNativeIdentity(value);
+  return id?.trim() ? createHash("sha256").update(id, "utf16le").digest("hex") : undefined;
 }
 
 function validNativeIdentity(value: unknown): string | undefined {
