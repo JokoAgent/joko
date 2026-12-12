@@ -35,7 +35,7 @@ import {
   AttemptState, AuthenticationState, ProviderAccountUsageSnapshotSchema,
   AcknowledgementSchema, ArtifactKind, ArtifactSchema, AudioArtifactKind, BackendDescriptorSchema, BackendModelAccessSettingsSchema, BackendSettingsSchema, BlobDisposition, BlobRefSchema,
   CapabilityManifestSchema, CapabilityOptionsSchema, CapabilitySchema, CapabilitySupport, CompactSessionOutcome, ConnectionSchema, ConnectionState,
-  ContextUsageSchema, DeviceKind, DevicePresenceState, DeviceSchema, EntityKind, EntityVersionSchema,
+  ContextUsageSchema, DeviceKind, DevicePresenceState, DeviceSchema, EntityKind, EntityRefSchema, EntityVersionSchema,
   FileKind, FilePreviewSchema, FileRevisionSchema, TextFilePreviewSchema, TargetSchema, WorkspaceDescriptorSchema, WorkspaceEntrySchema, WorkspaceFileChangeKind, WorkspaceFileChangeSchema,
   WorkspaceSearchMatchSchema, WorkspaceChangeSetSchema, WorkspaceRewindPreviewSchema, WorkspaceRewindResultSchema, RewindSafety, FileChangeKind,
   JOKO_API_VERSION, NativeEntryKind, NativeSessionBindingSchema, NativeSessionTreeNodeSchema, NativeSessionTreeSchema, OperationSchema,
@@ -44,7 +44,7 @@ import {
   CustomToolPermissionSubjectSchema, PermissionRequestSchema, PermissionSubjectSchema, PlanReviewDecisionKind, ImageThumbnailSchema,
   EventCursorSchema, EventIdentitySchema, EventSchema, ImageRefSchema, MessageCompletedEventSchema, MessageDeletedEventSchema, MessageInputDelivery, MessageRole, MessageStartedEventSchema,
   ModelDescriptorSchema, ModelInputModality, ModelKeySchema, ModelOutputModality, ModelSelectionSchema,
-  OperationMutationSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
+  OperationMutationSchema, OperationPreconditionSchema, OperationResultSchema, OperationState, OwnerSnapshotScopeSchema, PermissionMode, PiSessionEntrySchema, PiSessionSnapshotSchema, PiSnapshotSchema,
   ProviderDescriptorSchema, ProviderKind, RevisionSchema, SessionMessageSearchMatchSchema, SessionSnapshotScopeSchema,
   SettingsSnapshotSchema, SnapshotScopeSchema, UsageSchema, UsageHistorySchema, ManagedResourceSchema,
   VoiceInputServiceSettingsSchema, VoiceInputServiceSettingsPatchSchema, VoiceInputTranscriptionProtocol,
@@ -2382,7 +2382,7 @@ describe("ordinary task attention", () => {
       attentionCursor: { opaqueToken: "durable-attention-11", sequence: 11n, generation: 9n } });
     // The projected result is not proof of what the old operation read.
     vi.mocked(network.getOperation).mockResolvedValue(create(OperationSchema, { ...receipt,
-      result: { payload: { case: "sessionAttention", value: later } } }));
+      result: create(OperationResultSchema, { payload: { case: "sessionAttention", value: later } }) }));
     const app = client(network, cold, undefined, undefined, () => "new-view");
     await app.start();
     await vi.waitFor(async () => expect(await pending()).toEqual([]));
@@ -2462,7 +2462,9 @@ describe("ordinary task attention", () => {
     vi.mocked(network.submit).mockImplementationOnce(async (source, operationId, mutation) => {
       if (mutation.payload.case !== "acknowledgeSessionAttention") throw new Error("Expected a view");
       return create(OperationSchema, { operationId, connectionId: source.connectionId, state: OperationState.SUCCEEDED,
-        mutation: create(OperationMutationSchema, { ...mutation, preconditions: [{ expectedGeneration: 7n }] }),
+        mutation: create(OperationMutationSchema, { ...mutation, preconditions: [create(OperationPreconditionSchema, {
+          entity: create(EntityRefSchema, { kind: EntityKind.SESSION, id: mutation.payload.value.sessionId }), expectedGeneration: 7n
+        })] }),
         result: { payload: { case: "sessionAttention", value: { readThroughCursor: mutation.payload.value.throughCursor } } } });
     });
     await expect(view(app)).rejects.toThrow(/could not be confirmed/);
