@@ -110,6 +110,36 @@ describe("mounted Provider configuration", () => {
     expect(errors).toEqual([]);
   });
 
+  mountedIt("saves Tencent Code Latest by default without hiding a previously enabled GLM-5", { timeout: 90_000 }, async () => {
+    const providerId = "tencentcloud-coding-plan";
+    const baseUrl = "https://api.lkeap.cloud.tencent.com/coding/anthropic";
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("Tencent", catalog =>
+      catalog.upsertConfiguration({
+        providerId, displayName: "Original GLM selection", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
+          provider: { id: providerId, catalogPresetId: providerId, keyless: true, baseUrl, api: "anthropic-messages",
+            models: [{ id: "glm-5", name: "My GLM-5", defaultVisible: true }] } }]
+      }));
+    const selected = providers.resolveInferenceRoute(backendId, providerId, "glm-5");
+    expect(selected).toMatchObject({ providerId, modelId: "glm-5", api: "anthropic-messages", baseUrl });
+    await add("Tencent Cloud Coding Plan", "mounted-tencent-secret");
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === providerId + "-2")!;
+    const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+    expect(runtime).toMatchObject({ catalogPresetId: providerId, endpoint: baseUrl, models: [
+      { modelId: "tc-code-latest", displayName: "Tencent Code Latest" },
+      { modelId: "glm-5", displayName: "GLM-5", defaultVisible: false }
+    ] });
+    expect(runtime.models[0]!.defaultVisible).not.toBe(false);
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, "tc-code-latest"))
+      .toMatchObject({ providerId: saved.providerId, modelId: "tc-code-latest", api: "anthropic-messages", baseUrl });
+    expect(settings.providers.find(item => item.providerId === providerId)?.runtimes).toMatchObject([
+      { backendId, models: [{ modelId: "glm-5", displayName: "My GLM-5", defaultVisible: true }] }
+    ]);
+    expect(providers.resolveInferenceRoute(backendId, providerId, "glm-5")).toEqual(selected);
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("saves each Bailian preset's Claude model override without rerouting its other models", { timeout: 90_000 }, async () => {
     const { backendId, inspector, providers, add, errors } = await openClaudePresets("Bailian");
     const origin = "https://token-plan.cn-beijing.maas.aliyuncs.com";

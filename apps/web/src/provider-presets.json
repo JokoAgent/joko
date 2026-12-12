@@ -542,7 +542,7 @@
     },
     "models": [
       {"id":"tc-code-latest","name":"Tencent Code Latest"},
-      {"id":"glm-5","name":"GLM-5"}
+      {"id":"glm-5","name":"GLM-5","defaultEnabled":false}
     ]
   },
   {

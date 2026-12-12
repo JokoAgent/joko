@@ -78,6 +78,15 @@ it("offers the LongCat 2.5 image model and keeps 2.0 hidden by default on the or
   }
 });
 
+it("keeps Tencent Code Latest visible and GLM-5 optional on every Tencent Cloud Coding Plan runtime", () => {
+  const preset = providerPresets.find(item => item.id === "tencentcloud-coding-plan")!;
+  for (const backend of [claude, codex, pi]) {
+    const runtime = providerPresetRuntime(preset, backend)!;
+    expect(runtime.models.map(model => model.modelId)).toEqual(["tc-code-latest", "glm-5"]);
+    expect(runtime.models.filter(model => model.defaultVisible !== false).map(model => model.modelId)).toEqual(["tc-code-latest"]);
+  }
+});
+
 it("configures the Hy4 native off mapping and high reasoning default on both Pi gateways", () => {
   for (const providerId of ["openrouter", "vercel-ai-gateway"]) {
     const runtime = providerPresetRuntime(providerPresets.find(item => item.id === providerId)!, pi)!;
