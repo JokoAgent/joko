@@ -19681,6 +19681,7 @@ async function dispatchMutation(
             : undefined
         );
       }
+      const releaseWorktree = projectArchive === undefined && existing.descriptor.worktree !== undefined;
       let cleanup: SessionLifecycleCleanupRecord | undefined;
       try {
         const execution = await host.mutate({
@@ -19718,6 +19719,14 @@ async function dispatchMutation(
               if (error instanceof StoreError) throw new ConnectError(error.message, Code.FailedPrecondition);
               throw error;
             }
+            // A peer checkout has no archive/restore owner. Reject a new explicit
+            // request before durable cleanup closes the task and starts retrying it.
+            if (mutation.payload.case === "archiveSession" && releaseWorktree && store.findSessionLifecycleCleanup(operationId) === undefined) {
+              const worktree = store.getSession(payload.value.sessionId).descriptor.worktree;
+              if (worktree?.state === "active" && worktree.remote?.binding.kind === "device_peer") {
+                throw new ConnectError("Archiving an active worktree on a paired device is not supported.", Code.FailedPrecondition);
+              }
+            }
           },
           effect: async () => {
             if (offline && !dependencies.store.findSessionLifecycleCleanup(operationId)) {
@@ -19734,7 +19743,7 @@ async function dispatchMutation(
                 operationId,
                 sessionId: payload.value.sessionId,
                 disposition: "archive",
-                releaseWorktree: projectArchive === undefined && existing.descriptor.worktree !== undefined,
+                releaseWorktree,
                 at: (dependencies.now ?? Date.now)()
               });
             cleanup = await advanceSessionLifecycleCleanup(dependencies, cleanup);

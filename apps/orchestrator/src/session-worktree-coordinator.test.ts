@@ -16,7 +16,7 @@ import type {
   PromptInput,
   SessionDescriptor
 } from "@joko/core";
-import { OperationalStore } from "@joko/store";
+import { OperationalStore, operationBodyHash } from "@joko/store";
 import { acquireWorktreeSourceUse, EphemeralWorktreeService } from "@joko/worktree";
 import type { RemoteGitCheckoutLease, RemoteGitCheckoutPlan } from "@joko/remote-ssh";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
@@ -1020,6 +1020,15 @@ describe("remote checkout coordination", () => {
     f.registerRemote.mockClear();
     await f.restart();
 
+    const { host, hooks, client, auth } = await remoteLifecycleClient(f, token);
+    const interrupted = f.store.getOperation(original.operationId);
+    expect(interrupted).toMatchObject({ status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" } });
+    expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+    expect(f.owner.assertExact).not.toHaveBeenCalled();
+    return { f, task, active, operationId, archive, original, interrupted, owner, host, client, auth, request, hooks };
+  }
+
+  async function remoteLifecycleClient(f: Awaited<ReturnType<typeof remoteFixture>>, token: string, closeTerminal?: (id: string) => Promise<void>) {
     const artifactRepository = new OperationalArtifactRepository(f.store);
     const artifacts = new ArtifactStore({ rootDirectory: join(f.root, "artifacts"), repository: artifactRepository, ingestRoots: [] });
     const host = new SessionHost(f.store, artifacts, [], { worktrees: f.worktrees });
@@ -1029,7 +1038,7 @@ describe("remote checkout coordination", () => {
       publishSessionLifecycle: vi.fn() } satisfies NonNullable<OrchestratorApplication["extensionMessageHooks"]>;
     const application = {
       config: { publicOrigin: "http://127.0.0.1:4318" }, store: f.store, sessionHost: host, sessionWorktrees: f.worktrees,
-      extensionMessageHooks: hooks,
+      extensionMessageHooks: hooks, ...(closeTerminal === undefined ? {} : { terminals: { closeSession: closeTerminal } }),
       workspaces: f.workspaces, connections: new ConnectionManager(f.store), artifacts, artifactRepository,
       adapters: [], scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
       registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
@@ -1037,12 +1046,98 @@ describe("remote checkout coordination", () => {
     const client = createClient(contract.OperationService, createRouterTransport(router =>
       router.service(contract.OperationService, createConnectServices(application).operation)));
     const auth = { headers: { authorization: `Bearer ${token}` } };
-    const interrupted = f.store.getOperation(original.operationId);
-    expect(interrupted).toMatchObject({ status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" } });
-    expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.FAILED);
-    expect(f.owner.assertExact).not.toHaveBeenCalled();
-    return { f, task, active, operationId, archive, original, interrupted, owner, host, client, auth, request, hooks };
+    return { host, hooks, client, auth };
   }
+
+  async function remoteArchiveFixture(kind: "device_peer" | "ssh") {
+    const f = await remoteFixture(kind === "device_peer" ? "claude-agent-sdk-stdio" : "fixture", kind);
+    const task = f.session("child", "native://child");
+    const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
+    f.store.createSession({ ...task, worktree: binding });
+    const token = "remote-archive-owner-key";
+    const owner = f.store.createConnection({ id: "remote-archive-owner", name: "Owner", authKeyDigest: digestAuthKey(token),
+      ...(kind === "device_peer" ? { deviceId: "controller" } : {}) });
+    const request = (operationId: string, sessionId = task.id, archived = true) => create(contract.SubmitOperationRequestSchema, {
+      operationId, connectionId: owner.id, mutation: { payload: { case: "archiveSession", value: { sessionId, archived } } }
+    });
+    await f.worktrees.initialize();
+    const closeTerminal = vi.fn(async (_sessionId: string) => undefined);
+    const services = await remoteLifecycleClient(f, token, closeTerminal);
+    expect(f.workspaces.listRegistrations()).toContainEqual(expect.objectContaining({ id: binding.workspaceId, root: binding.path }));
+    for (const call of Object.values(f.owner)) call.mockClear();
+    f.registerRemote.mockClear();
+    return { f, task, binding, owner, request, closeTerminal, ...services };
+  }
+
+  test("rejects a new Device peer worktree archive before cleanup and replays the original failed and pending Operations", async () => {
+    const { f, task, owner, request, client, auth, host, hooks, closeTerminal } = await remoteArchiveFixture("device_peer");
+    const before = f.store.getSession(task.id);
+    const registrations = f.workspaces.listRegistrations();
+    const prepare = vi.spyOn(f.store, "prepareSessionLifecycleCleanup");
+    const retiring = vi.spyOn(host, "prepareSessionLifecycleClose");
+    const close = vi.spyOn(host, "closeIfActive");
+    const archive = vi.spyOn(f.worktrees, "archive");
+    const denied = request("denied-peer-archive");
+    await expect(client.submitOperation(denied, auth)).rejects.toMatchObject({
+      code: Code.FailedPrecondition, rawMessage: "Archiving an active worktree on a paired device is not supported."
+    });
+    const failure = f.store.getOperation(denied.operationId);
+    expect(failure).toMatchObject({ status: "failed", kind: "archiveSession", connectionId: owner.id,
+      bodyHash: operationBodyHash(denied.mutation!) });
+    expect((await client.submitOperation(denied, auth)).operation?.state).toBe(contract.OperationState.FAILED);
+    expect(f.store.getOperation(denied.operationId)).toEqual(failure);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(f.store.findSessionLifecycleCleanup(denied.operationId)).toBeUndefined();
+    expect(f.store.getSession(task.id)).toEqual(before);
+
+    // An older version may already have handed this checkout to its own cleanup.
+    const original = request("existing-peer-archive");
+    const { operation } = f.store.claimAuthorizedDeferredEffectOperation(owner.id, owner.authKeyDigest, {
+      id: original.operationId, kind: "archiveSession", body: original.mutation!
+    });
+    const pending = f.store.prepareSessionLifecycleCleanup({
+      operationId: original.operationId, sessionId: task.id, disposition: "archive", releaseWorktree: true
+    });
+    expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.RUNNING);
+    expect(f.store.getOperation(original.operationId)).toEqual(operation);
+    expect(f.store.findPendingSessionLifecycleCleanup(task.id)).toEqual(pending);
+    expect(prepare).toHaveBeenCalledOnce();
+    for (const call of [retiring, close, closeTerminal, archive, f.registerRemote, hooks.publishSessionLifecycle, ...Object.values(f.owner)]) {
+      expect(call).not.toHaveBeenCalled();
+    }
+    expect(f.workspaces.listRegistrations()).toEqual(registrations);
+  });
+
+  test("keeps Device peer metadata-only archive, success replay and unarchive available", async () => {
+    const { f, task, binding, request, client, auth, closeTerminal } = await remoteArchiveFixture("device_peer");
+    const ordinary = request("peer-without-checkout", "source");
+    expect((await client.submitOperation(ordinary, auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    const success = f.store.getOperation(ordinary.operationId);
+    expect(f.store.getSessionLifecycleCleanup(ordinary.operationId)).toMatchObject({ state: "completed", releaseWorktree: false });
+    expect(f.store.getSession("source").descriptor.archived).toBe(true);
+    expect((await client.submitOperation(request("restore-peer-source", "source", false), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect((await client.submitOperation(ordinary, auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(f.store.getOperation(ordinary.operationId)).toEqual(success);
+    expect(f.store.getSession("source").descriptor.archived).toBe(false);
+    expect(closeTerminal).toHaveBeenCalledExactlyOnceWith("source");
+
+    f.store.updateSession(task.id, { archived: true });
+    expect((await client.submitOperation(request("restore-peer-metadata", task.id, false), auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: false, worktree: binding });
+    for (const call of Object.values(f.owner)) expect(call).not.toHaveBeenCalled();
+    expect(f.registerRemote).not.toHaveBeenCalled();
+  });
+
+  test("still archives an active SSH checkout through its own verification and cleanup", async () => {
+    const { f, task, binding, request, client, auth, closeTerminal } = await remoteArchiveFixture("ssh");
+    const original = request("ordinary-ssh-archive");
+    expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(closeTerminal).toHaveBeenCalledExactlyOnceWith(task.id);
+    expect(f.owner.assertExact).toHaveBeenCalledExactlyOnceWith(task.id, binding);
+    expect(f.owner.releaseExact).not.toHaveBeenCalled();
+    expect(f.store.getSessionLifecycleCleanup(original.operationId)).toMatchObject({ state: "completed", releaseWorktree: true });
+    expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: true, worktree: { leaseId: binding.leaseId, state: "preserved" } });
+  });
 
   test("rechecks the original SSH lease on explicit unarchive after the workspace activation outlives its Operation", async () => {
     const { f, task, active, operationId, archive, original, interrupted, request, client, auth } = await interruptedSshFixture();
