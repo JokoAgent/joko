@@ -76,8 +76,9 @@ import {
 } from "./desktop-application-menu.js";
 import { useAppShortcut } from "./use-app-shortcut.js";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
+import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
-import type { WindowZoomIntent } from "./appearance-settings.js";
+import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
 import { GAMEPAD_PANEL_EVENT, useGamepadInput } from "./gamepad-client.js";
 import { toggleGamepadFullscreen } from "./gamepad-fullscreen.js";
 import { currentGamepadTaskRoot, isGamepadInspectorAction, type GamepadInspectorRequest } from "./gamepad-actions.js";
@@ -2215,6 +2216,34 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const settingsRoute = state.route.kind === "settings";
   const shellNavigationOpen = navigationOpen && !settingsRoute;
   const creatingNewSession = state.route.kind === "newSession";
+  const commandOwner = !auxiliaryApplicationWindow && state.route.kind !== "sharedTask" && state.sessionAccess === undefined
+    && state.taskSource?.kind !== "joined" ? connectionOwner : undefined;
+  const openCommandRoute = (route: { kind: "newSession" } | { kind: "settings" }) => {
+    const source = window.location.hash;
+    runAction("command:" + route.kind, async () => {
+      await navigateFromApplicationMenu(route, () => {
+        const current = controllerRef.current.state;
+        return commandOwner !== undefined && authenticatedConnectionKey(current) === commandOwner
+          && current.navigationRevision === state.navigationRevision && current.sessionAccess === undefined
+          && current.taskSource?.kind !== "joined" && current.route.kind === state.route.kind && window.location.hash === source;
+      });
+    });
+  };
+  const zoomCommand = (id: "zoom-in" | "zoom-out" | "zoom-reset", intent: WindowZoomIntent) =>
+    windowZoomAfterIntent(state.preferences.windowZoom, intent) === state.preferences.windowZoom
+      ? t("commandPalette.zoomUnchanged") : () => applicationMenuCommandQueue.handle(id);
+  const visitCommand = (visit: typeof previousVisit) => visit && accessibleHistoryIds.has(visit.id)
+    ? () => { visitTask(visit); } : t("commandPalette.noHistory");
+  const windowCommands: WindowCommands = {
+    "new-maker": creatingNewSession ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "newSession" }),
+    "open-settings": settingsRoute ? t("commandPalette.alreadyOpen") : () => openCommandRoute({ kind: "settings" }),
+    "toggle-sidebar": settingsRoute || formalFilesMode ? t("commandPalette.sidebarUnavailable") : () => setWindowNavigationOpen(!effectiveNavigationOpen),
+    "session-history-back": visitCommand(previousVisit),
+    "session-history-forward": visitCommand(nextVisit),
+    "zoom-in": zoomCommand("zoom-in", "increase"),
+    "zoom-out": zoomCommand("zoom-out", "decrease"),
+    "zoom-reset": zoomCommand("zoom-reset", "reset")
+  };
   const inspectorOpen = state.preferences.inspectorOpen && state.route.kind === "session" && activeSession !== undefined && activeReviewerRun === undefined;
   const inspectorAttached = inspectorOpen && !inspectorDetached;
   const openInspector = (): void => {
@@ -2928,6 +2957,9 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       <TaskActivityBanner />
       <a className="skip-link" href="#main-content">{t("app.skipToContent")}</a>
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />
+      {commandOwner !== undefined && <GlobalCommandPalette
+        key={JSON.stringify([commandOwner, state.navigationRevision, state.route.kind, activeSession?.id, activeSession?.generation.toString()])}
+        actions={windowCommands} overrides={shortcutOverrides} t={t} />}
       {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
         const source = window.location.hash;
         runAction("shortcut-help:settings", async () => {

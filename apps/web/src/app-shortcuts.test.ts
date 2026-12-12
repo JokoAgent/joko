@@ -29,12 +29,22 @@ const ctrlG: AppShortcutCombo = { code: "KeyG", meta: false, ctrl: true, alt: fa
 
 describe("application shortcut registry", () => {
   it("registers every executable action including the interactive terminal and region capture", () => {
-    expect(APP_SHORTCUT_IDS).toHaveLength(32);
+    expect(APP_SHORTCUT_IDS).toHaveLength(33);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toEqual(APP_SHORTCUT_IDS);
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("open-terminal");
     expect(APP_SHORTCUT_DEFINITION_LIST.map((definition) => definition.id)).toContain("capture-region");
     expect(effectiveAppShortcutCombos("copy-conversation-markdown", {}, "win32")).toEqual([]);
     expect(SWITCH_SESSION_SHORTCUT_IDS).toHaveLength(9);
+  });
+
+  it("opens commands on the platform Shift+P chord and yields to existing custom actions", () => {
+    const palette = { code: "KeyP", meta: false, ctrl: true, shift: true, alt: false };
+    expect(effectiveAppShortcutCombos("command-palette-commands", {}, "win32")).toEqual([palette]);
+    expect(effectiveAppShortcutCombos("command-palette-commands", {}, "darwin")).toEqual([{ ...palette, ctrl: false, meta: true }]);
+    const custom = withAppShortcutOverride({}, "new-maker", palette, "linux");
+    expect(effectiveAppShortcutCombos("command-palette-commands", custom, "linux")).toEqual([]);
+    expect(effectiveAppShortcutCombos("new-maker", custom, "linux")).toEqual([palette]);
+    expect(eventMatchesAppShortcut("command-palette-commands", keyEvent({ code: "KeyK" }), {}, "linux")).toBe(false);
   });
 
   it("gives shortcut help the platform slash key without displacing an existing user binding", () => {
@@ -198,6 +208,7 @@ describe("application shortcut registry", () => {
       "right-tab-next",
       "open-terminal",
       "copy-conversation-markdown",
+      "command-palette-commands",
       "shortcut-cheatsheet",
       "find-in-page",
       "search-in-project",
@@ -220,6 +231,7 @@ describe("application shortcut registry", () => {
       "open-terminal",
       "copy-conversation-markdown",
       "capture-region",
+      "command-palette-commands",
       "shortcut-cheatsheet",
       "find-in-page",
       "search-in-project",

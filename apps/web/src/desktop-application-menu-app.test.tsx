@@ -7,12 +7,102 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AppWithController } from "./App.js";
 import { currentAppShortcutPlatform } from "./app-shortcuts.js";
+import * as messages from "./i18n.js";
 import type { AppController, ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES } from "./local-state.js";
 import { emptySnapshot } from "./model.js";
 import { acquireStartupUpdateInteractionBarrier } from "./startup-update-interaction.js";
 
 describe("Desktop application-menu App lifecycle", () => {
+  it("runs the selected window command once by ID, even with duplicate labels, without taking editor or guest shortcuts", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const original = messages.translate;
+    const translated = vi.spyOn(messages, "translate").mockImplementation((locale, id, values) =>
+      id === "settings.shortcuts.items.new-maker.label" || id === "settings.shortcuts.items.zoom-in.label"
+        ? "Shared label" : original(locale, id, values));
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      platform: "win32", capabilities: ["application.menu", "appearance.zoom", "selection.quote.contextMenu"],
+      applicationMenu: { configure: vi.fn(async () => undefined), onCommand: vi.fn(() => vi.fn()) },
+      selectionContextMenu: { setLocale: vi.fn(async () => undefined), onAddToChat: vi.fn() }
+    } as unknown as JokoDesktopApi });
+    const base = controllerWithState(true, { ...DEFAULT_UI_PREFERENCES, locale: "en" }, true, { kind: "settings" });
+    const controller = { ...base, state: { ...base.state, connectionGeneration: 7, machineCaches: [], machinePresenceByProfile: {} } };
+    const render = (value: AppController) => act(async () => root.render(createElement(AppWithController, { controller: value })));
+    const press = (target: EventTarget, code = "KeyP", extra: KeyboardEventInit = {}) => {
+      const event = new KeyboardEvent("keydown", { key: code, code, cancelable: true, bubbles: true,
+        ...(code === "KeyP" ? { key: "P", ctrlKey: true, shiftKey: true } : {}), ...extra });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const dialog = () => document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
+    const search = () => dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const filter = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search(), value);
+      search().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      window.location.hash = "#/settings/shortcuts";
+      await import("./components/SettingsPage.js");
+      await render(controller);
+      const trigger = container.querySelector<HTMLAnchorElement>(".skip-link")!;
+      const editor = container.querySelector<HTMLInputElement>(".shortcut-settings__search input")!;
+      editor.focus();
+      await act(async () => { expect(press(editor)).toBe(false); });
+      expect(document.activeElement).toBe(editor);
+      trigger.focus();
+      await act(async () => {
+        expect(press(trigger, "KeyK", { key: "k", ctrlKey: true })).toBe(false);
+        expect(press(trigger, "KeyP", { isComposing: true })).toBe(false);
+        expect(press(trigger, "KeyP", { repeat: true })).toBe(false);
+      });
+      expect(dialog()).toBeNull();
+      await act(async () => { expect(press(trigger)).toBe(true); });
+      expect(document.activeElement).toBe(search());
+      expect(dialog()!.querySelector('[data-command-id="open-terminal"]')).toBeNull();
+      await filter("toggle-sidebar");
+      expect(dialog()!.querySelector('[aria-disabled="true"]')?.textContent).toContain("The sidebar is hidden in this view.");
+      await act(async () => { press(search(), "Enter"); });
+      expect(controller.setNavigationOpen).not.toHaveBeenCalled();
+      expect(dialog()).not.toBeNull();
+      await filter("Shared label");
+      const rows = [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+      expect(rows.map(row => row.dataset.commandId)).toEqual(["new-maker", "zoom-in"]);
+      await act(async () => { press(search(), "ArrowDown"); });
+      expect(search().getAttribute("aria-activedescendant")).toBe(rows[1]!.id);
+      await act(async () => { press(search(), "Enter", { isComposing: true }); press(search(), "Enter", { repeat: true }); });
+      expect(controller.changeWindowZoom).not.toHaveBeenCalled();
+      const input = search();
+      await act(async () => { press(input, "Enter"); press(input, "Enter"); rows[1]!.click(); });
+      expect(controller.changeWindowZoom).toHaveBeenCalledExactlyOnceWith("increase");
+      expect(controller.navigate).not.toHaveBeenCalled();
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(trigger);
+      await act(async () => { press(trigger); });
+      await filter("Shared label");
+      await act(async () => { press(search(), "Enter"); });
+      expect(controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "newSession" });
+      expect(controller.changeWindowZoom).toHaveBeenCalledTimes(1);
+      await act(async () => { press(trigger); });
+      await act(async () => { press(search(), "Escape"); });
+      expect(document.activeElement).toBe(trigger);
+      await act(async () => { press(trigger); });
+      const stale = dialog()!.querySelector<HTMLButtonElement>('[data-command-id="new-maker"]')!;
+      await render({ ...controller, state: { ...controller.state, connectionGeneration: 8 } });
+      expect(dialog()).toBeNull();
+      stale.click();
+      await render({ ...controller, state: { ...controller.state, sessionAccess: { role: "guest", editableQueueItemIds: new Set<string>() } } });
+      await act(async () => { expect(press(trigger)).toBe(false); });
+      expect(controller.navigate).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { root.unmount(); });
+      translated.mockRestore();
+      container.remove();
+      window.location.hash = "";
+      Reflect.deleteProperty(window, "jokoDesktop");
+    }
+  });
+
   it("opens instant shortcut help from the connected workbench, restores focus, and reaches the guarded shortcut settings route", async () => {
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);

@@ -22,6 +22,7 @@ export const APP_SHORTCUT_IDS = [
   "copy-conversation-markdown",
   "capture-region",
   "open-settings",
+  "command-palette-commands",
   "shortcut-cheatsheet",
   "find-in-page",
   "search-in-project",
@@ -126,6 +127,7 @@ const CORE_SHORTCUT_DEFINITIONS: readonly AppShortcutDefinition[] = [
     menuBacked: true,
     platforms: ["darwin"]
   }),
+  definition("command-palette-commands", "app", platform => [modCombo("KeyP", platform, { shift: true })], { yieldsToUserBindings: true }),
   definition("shortcut-cheatsheet", "app", (platform) => [modCombo("Slash", platform)], { yieldsToUserBindings: true }),
   definition("find-in-page", "app", (platform) => [modCombo("KeyF", platform)]),
   definition("search-in-project", "workdir-doc", (platform) => [modCombo("KeyF", platform, { shift: true })]),

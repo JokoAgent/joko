@@ -88,7 +88,8 @@ describe("application shortcut settings", () => {
 
     expect(container.querySelector("h2")?.textContent).toBe("Keyboard shortcuts");
     expect(container.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
-    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(17);
+    expect(container.querySelectorAll('[aria-label^="Edit shortcut for "]')).toHaveLength(18);
+    expect(container.querySelector('[aria-label="Edit shortcut for Show commands"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Show keyboard shortcuts"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Open terminal"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="Edit shortcut for Copy conversation as Markdown"]')).not.toBeNull();

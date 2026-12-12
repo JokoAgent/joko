@@ -3830,6 +3830,12 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .shortcut-help h3 { margin: 12px 0 4px; color: var(--text-soft); font-size: var(--text-11); font-weight: 700; letter-spacing: .1em; }
 .shortcut-help__row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; border-bottom: 1px solid var(--line); padding: 6px 0; font-size: var(--text-12); overflow-wrap: anywhere; }
 .shortcut-help__row .shortcut-combo-group { flex-wrap: wrap; }
+.command-palette__option { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: 100%; padding: 8px; border: 0; border-left: 2px solid transparent; border-bottom: 1px solid var(--line); background: transparent; color: var(--text); text-align: left; font: inherit; scroll-margin-top: 56px; }
+.command-palette__option > span:first-child { flex: 1 1 180px; display: grid; min-width: 0; overflow-wrap: anywhere; gap: 2px; font-size: var(--text-12); }
+.command-palette__option small { color: var(--text-soft); font-size: var(--text-11); }
+.command-palette__option:not(:disabled):hover, .command-palette__option[aria-selected="true"] { background: var(--surface-hover); border-left-color: var(--accent); }
+.command-palette__option:disabled { color: var(--text-soft); cursor: not-allowed; }
+.command-palette .shortcut-combo-group { flex-wrap: wrap; }
 .shortcut-settings__global-error { margin: -10px 0 12px; color: var(--red); font-size: var(--text-11); }
 .shortcut-settings__card { padding: 0 var(--settings-card-padding); }
 .shortcut-settings__row { min-height: var(--settings-row-height); display: grid; grid-template-columns: minmax(0, 1fr) minmax(86px, auto) auto; align-items: center; gap: var(--settings-row-gap); border-bottom: 1px solid var(--line); padding: var(--settings-card-padding) 0; }

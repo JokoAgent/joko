@@ -12,6 +12,12 @@ import { Button, Modal, modalOwnsKeyboardEvent } from "./ui.js";
 const scopes = ["app", "composer", "workdir-doc", "browser"] as const;
 const editor = "input, textarea, select, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=combobox], .cm-editor, .ProseMirror, .xterm, iframe, webview, [inert]";
 
+export function canOpenShortcutDialog(event: KeyboardEvent): boolean {
+  return !document.body.classList.contains("modal-open") && !document.querySelector('[aria-modal="true"]')
+    && !document.activeElement?.closest(editor)
+    && !event.composedPath().some(node => node instanceof Element && node.matches(editor));
+}
+
 /** Read-only, live projection of the shortcuts owned by this workbench window. */
 export function ShortcutHelpDialog({ overrides, t, onCustomize }: {
   readonly overrides: AppShortcutOverrides;
@@ -29,9 +35,7 @@ export function ShortcutHelpDialog({ overrides, t, onCustomize }: {
       setOpen(false);
       return true;
     }
-    if (document.body.classList.contains("modal-open") || document.querySelector('[aria-modal="true"]')
-      || document.activeElement?.closest(editor)
-      || event.composedPath().some(node => node instanceof Element && node.matches(editor))) return false;
+    if (!canOpenShortcutDialog(event)) return false;
     setQuery("");
     setOpen(true);
     return true;
