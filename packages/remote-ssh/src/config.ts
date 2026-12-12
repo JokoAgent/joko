@@ -73,7 +73,10 @@ export class SshConfigDocument {
             ? directives.filter((directive) => directive.name.toLowerCase() === name).map((directive) => importedDirective([directive], name))
             : [importedDirective(directives, name)];
           const inactive = name === "identitiesonly" || name === "canonicalizehostname" ? "no" : "none";
-          if (candidates.some((value) => value !== undefined && (name === "hostkeyalias" || value.toLowerCase() !== inactive))) {
+          // Imported hosts default to the system agent. IdentityAgent none
+          // explicitly disables it, unlike an absent option.
+          if (candidates.some((value) => value !== undefined
+            && (name === "identityagent" || name === "hostkeyalias" || value.toLowerCase() !== inactive))) {
             throw new RemoteSshError("CONFIG_INVALID", "SSH routing or identity options require an explicitly configured connection.", false);
           }
         }

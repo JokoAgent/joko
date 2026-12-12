@@ -9,6 +9,7 @@ import {
   AgentAuthConnectorFailure,
   RemoteSshError,
   SshKeyError,
+  parseSshConfig,
   sshHostKeyFingerprint,
   type AgentAuthConnection,
   type RemoteFileTransportPort,
@@ -195,6 +196,27 @@ describe("RemoteHostRegistry owner-private catalog", () => {
       ["upserted", "changed"],
       ["upserted", "added"]
     ]);
+  });
+
+  it("rejects a disabled agent before reconciling any alias in a mixed config", async () => {
+    const fixture = createFixture();
+    const document = parseSshConfig([
+      "Host stable", "  HostName changed.example.test", "Host added",
+      "Host *.internal", "  IdentityAgent none", "Host build.internal"
+    ].join("\n"));
+    const catalog: SshConfigFilePort = { ...configPort([]), importHosts: async scope => document.concreteHosts(scope) };
+    const registry = fixture.registry({ sshConfig: catalog, defaultSshUser: "maker" });
+    registry.create(hostCreate({ id: "stable", source: "ssh_config" }));
+    registry.create(hostCreate({ id: "absent", source: "ssh_config" }));
+    const before = registry.list("target-a");
+    const changes: RemoteHostRegistryChange[] = [];
+    registry.subscribe("target-a", change => changes.push(change));
+    await expect(registry.refresh("target-a")).rejects.toMatchObject({ code: "CONFIG_INVALID", retryable: false });
+    expect(registry.list("target-a")).toEqual(before);
+    expect(changes).toEqual([]);
+    expect(catalog.read).not.toHaveBeenCalled();
+    expect(catalog.upsert).not.toHaveBeenCalled();
+    expect(catalog.remove).not.toHaveBeenCalled();
   });
 
   it("fails config refresh before mutation for duplicate, wrong-scope, or active routing changes", async () => {

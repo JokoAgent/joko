@@ -38,6 +38,19 @@ describe("SSH config document", () => {
     expect(serializeSshConfig(parseSshConfig(unicodeSeparator))).toBe(unicodeSeparator);
   });
 
+  it("keeps explicit file and proxy disables on aliases outside the effective agent restriction", () => {
+    const source = [
+      "Host *.internal !public.internal", "  IdentityAgent none",
+      "Host public.internal", "  IdentityFile none", "  CertificateFile none",
+      "  ProxyJump none", "  ProxyCommand none", "  IdentitiesOnly no", "  CanonicalizeHostname no"
+    ].join("\n");
+    const document = parseSshConfig(source);
+    expect(document.concreteHosts({ ...scope, defaultUser: "local" })).toEqual([
+      { ...scope, id: "public.internal", hostname: "public.internal", port: 22, user: "local", source: "ssh_config" }
+    ]);
+    expect(serializeSshConfig(document)).toBe(source);
+  });
+
   it("imports every concrete alias while skipping wildcard and negated patterns", () => {
     const document = parseSshConfig([
       "Host one two *.internal !blocked",
@@ -88,7 +101,8 @@ describe("SSH config document", () => {
     "ProxyJump bastion", "ProxyCommand ssh -W %h:%p bastion", "IdentityFile ~/.ssh/private",
     "IdentitiesOnly yes", "IdentityAgent another-agent", "CanonicalizeHostname yes", "HostKeyAlias different-host",
     "Port invalid", "HostName %h.example", "Include other.conf", "Match all",
-    "ProxyCommand no", "IdentityFile none\n IdentityFile ~/.ssh/required", "HostKeyAlias none"
+    "ProxyCommand no", "IdentityFile none\n IdentityFile ~/.ssh/required", "HostKeyAlias none",
+    "IdentityAgent none", 'IdentityAgent = "NoNe" # disabled', "IdentityAgent none\n IdentityAgent another-agent"
   ])("rejects unsupported routing or invalid connection semantics: %s", (directive) => {
     const document = parseSshConfig(`Host alpha\n  ${directive}\n`);
     expect(() => document.concreteHosts({ ...scope, defaultUser: "local" })).toThrowError(expect.objectContaining({ code: "CONFIG_INVALID", retryable: false }));
