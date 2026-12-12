@@ -346,7 +346,7 @@ describe("OperationalStore", () => {
       payload: { type: "subagent_transcript" as const, subagentRunId, entry: {
         id: `${subagentRunId}:entry:${sequence}`, sequence, childId, role: "tool" as const, occurredAt: 10 + sequence,
         content: `${name} started.`, toolPhase: "start" as const, toolName: name, toolCallId: "shared-id",
-        toolInputJson: '{"key":"child-input-sentinel"}', ...patch
+        toolInputJson: '{"entry_id":"child-input-sentinel"}', ...patch
       } }
     });
     // Missing wire fields must be absent: the Store encodes explicit undefined as null.
@@ -371,11 +371,18 @@ describe("OperationalStore", () => {
     expect(receipt.payload).toEqual(visible);
     expect(published).toEqual([receipt]);
     for (const control of controls) f.store.appendEvent(control);
+    // Generic credential redaction precedes the memory-specific public projection.
+    const ordinary = start(11, { toolName: "mcp__ordinary__memory_read",
+      toolInputJson: '{"entry_id":"public-entry","key":"credential-sentinel"}' });
+    const sanitized = { ...ordinary.payload, entry: { ...ordinary.payload.entry,
+      toolInputJson: '{"entry_id":"public-entry","key":"[REDACTED]"}' } };
+    expect(f.store.appendEvent(ordinary).payload).toEqual(sanitized);
     f.store.close();
     f.replaceStore(new OperationalStore(file));
     expect(f.store.findEvent(legacy.id)).toEqual(receipt);
     expect(f.store.listEvents({ sessionId: legacy.sessionId }).find(event => event.id === legacy.id)).toEqual(receipt);
     for (const control of controls) expect(f.store.findEvent(control.id)?.payload).toEqual(control.payload);
+    expect(f.store.findEvent(ordinary.id)?.payload).toEqual(sanitized);
     const page = { sessionId: legacy.sessionId, subagentRunId, childId, limit: 1 };
     const first = f.store.listSubagentTranscript(page);
     expect(first.entries).toEqual([visible.entry]);
@@ -390,6 +397,8 @@ describe("OperationalStore", () => {
     try {
       const row = db.prepare("SELECT payload_json FROM events WHERE id = ?").get(legacy.id)!;
       expect(JSON.parse(String(row["payload_json"]))).toMatchObject({ payload: legacy.payload });
+      const ordinaryRow = db.prepare("SELECT payload_json FROM events WHERE id = ?").get(ordinary.id)!;
+      expect(JSON.parse(String(ordinaryRow["payload_json"]))).toMatchObject({ payload: sanitized });
     } finally { db.close(); }
   });
 
