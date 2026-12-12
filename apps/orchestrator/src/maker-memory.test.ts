@@ -172,6 +172,100 @@ describe("MakerMemoryController", () => {
     } });
   });
 
+  it("promotes authorized worktree notes and keeps sources edited during approval on the original receipt", async () => {
+    const { memory, store, directory } = createFixture();
+    const main = path.join(directory, "main"), linked = path.join(directory, "linked");
+    const git = (...args: string[]) => execFileSync("git", ["-C", main, ...args], { windowsHide: true, stdio: "pipe" });
+    await mkdir(main);
+    git("init");
+    git("-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
+    git("worktree", "add", "--detach", linked);
+    store.upsertTarget({ ...store.getTarget("target-a").descriptor, workspaceRoot: main });
+    store.upsertTarget({ ...store.getTarget("target-b").descriptor, workspaceRoot: linked });
+    const provider = new MakerMemoryBridgeProvider(memory);
+    const local = { localProductScope: true, personalMemory: true, repositoryMemory: true } as const;
+    const fields = { title: "Preference", description: "Release checklist", body: "Original version." };
+    await provider.callTool("memory_write", { ...fields, type: "project", name: "shared" }, undefined, {
+      ...local, targetId: "target-a", sessionId: "owner", generation: 1
+    });
+    const shared = store.findMakerMemoryEntry("target-a", "project", "shared")!;
+    expect(store.makerMemoryRepositoryKey(shared.id)).toMatch(/^sha256:/u);
+    const changeProject = { ...fields, name: "edited", kind: "project" as const };
+    const changeUser = { ...fields, name: "edited", kind: "user" as const };
+    const project = memory.write("target-b", changeProject);
+    const user = memory.personal.write(changeUser);
+    const remove = memory.personal.write({ ...changeUser, name: "obsolete" });
+    const approve = vi.fn(async () => {
+      memory.write("target-b", { ...changeProject, mode: "update", body: "Concurrent project edit." });
+      memory.personal.write({ ...changeUser, mode: "update", body: "Concurrent personal edit." });
+    });
+    const context = { ...maintenanceContext("promote"), ...local, targetId: "target-b",
+      memoryMaintenance: { sourceOperationId: "send-input-a", authorize: approve } };
+    const request = { scope: "user", sources: [shared.id, project.id, shared.id, user.id, remove.id],
+      target: { ...fields, type: "user", name: "summary", body: "Consolidated preference." } };
+    const merge = () => provider.callTool("memory_consolidate", request, undefined, context);
+    const receipt = await merge();
+    const summary = memory.personal.list().find(entry => entry.slug === "summary")!;
+    expect(summary.body).toBe("Consolidated preference.");
+    expect(receipt.structuredContent).toEqual({ entryId: summary.id, scope: "user", operation_id: "mcp-memory:promote",
+      deletedSources: [shared.id, remove.id], retainedSources: [project.id, user.id] });
+    expect(memory.read("target-b", project.id).body).toBe("Concurrent project edit.");
+    expect(memory.personal.list().find(entry => entry.id === user.id)?.body).toBe("Concurrent personal edit.");
+    expect(memory.personal.list().some(entry => entry.id === remove.id)).toBe(false);
+    expect(memory.search("target-a", "Original")).toEqual([]);
+    expect(store.makerMemoryRepositoryKey(shared.id)).toBeUndefined();
+    await expect(merge()).resolves.toEqual(receipt);
+    expect(approve).toHaveBeenCalledOnce();
+    memory.dispose();
+  }, 30_000);
+
+  it("fences scoped destinations, rejects foreign sources and rolls back a failed cross-scope write", async () => {
+    const { memory, store } = createFixture();
+    const provider = new MakerMemoryBridgeProvider(memory);
+    const fields = { name: "notes", title: "Notes", description: "Policy", body: "Original." };
+    const privateNote = memory.personal.write({ ...fields, kind: "user" });
+    const foreign = memory.write("target-b", { ...fields, kind: "project" });
+    const local = memory.write("target-a", { ...fields, kind: "project" });
+    const owner = { localProductScope: true, personalMemory: true, repositoryMemory: true } as const;
+    const target = { ...fields, type: "project", body: "Merged policy." };
+    const request = { scope: "project", target, sources: [privateNote.id, ` ${local.id} `] };
+    const call = (id: string, args: Record<string, unknown>, extra: Partial<BridgeToolCallContext> = {}) =>
+      provider.callTool("memory_consolidate", args, undefined, { ...maintenanceContext(id), ...owner, ...extra });
+    await expect(call("no-owner", request, { personalMemory: undefined })).rejects.toThrow("private owner");
+    await expect(call("wrong-project", { ...request, sources: [privateNote.id, foreign.id] })).rejects.toThrow("this workspace");
+    await expect(call("conflict", request, { memoryMaintenance: { sourceOperationId: "send-input-a", authorize: async () => {
+      memory.write("target-a", { ...fields, kind: "project", mode: "update", body: "Owner edited this." });
+    } } })).rejects.toThrow("target changed");
+    await expect(call("too-large", { ...request, target: { ...target, body: "界".repeat(3000) } })).rejects.toThrow("private storage boundary");
+    expect(memory.personal.list()).toEqual([privateNote]);
+    expect(memory.read("target-a", local.id).body).toBe("Owner edited this.");
+    expect(memory.read("target-b", foreign.id)).toEqual(foreign);
+    expect(store.getOperation("mcp-memory:too-large")).toMatchObject({ status: "failed", error: { stateMayHaveChanged: false } });
+    const saved = await call("merge-project", request);
+    expect(saved.structuredContent).toMatchObject({ entryId: local.id, scope: "project", deletedSources: [privateNote.id] });
+    expect(memory.personal.list()).toEqual([]);
+    expect(memory.read("target-a", local.id).body).toBe(target.body);
+  });
+
+  it("uses only the explicitly selected project and its current owner grant for consolidation", async () => {
+    const { memory, store } = createFixture();
+    const fields = { name: "notes", title: "Notes", description: "Policy", body: "Original." };
+    const source = memory.write("target-b", { ...fields, kind: "project" });
+    const project = memory.toolMemoryProjects().find(row => row.target.descriptor.id === "target-b")!.key;
+    const provider = new MakerMemoryBridgeProvider(memory);
+    const request = { project, sources: [source.id], target: { ...fields, type: "reference", name: "merged" } };
+    const owner = { ...maintenanceContext("saved-project"), localProductScope: true, personalMemory: true, repositoryMemory: true,
+      ownerMemoryProjects: { selectedTargetId: "target-b" } } as const;
+    await expect(provider.callTool("memory_consolidate", request, undefined,
+      { ...owner, ownerMemoryProjects: undefined })).rejects.toThrow("unavailable");
+    await expect(provider.callTool("memory_consolidate", { ...request, scope: "user" }, undefined, owner)).rejects.toThrow("unavailable");
+    const result = await provider.callTool("memory_consolidate", request, undefined, owner);
+    const merged = store.findMakerMemoryEntry("target-b", "reference", "merged")!;
+    expect(result.structuredContent).toMatchObject({ entryId: merged.id, scope: "project", deletedSources: [source.id] });
+    expect(memory.list("target-a")).toEqual([]);
+    expect(memory.list("target-b")).toEqual([merged]);
+  });
+
   it("rejects foreign and digest sources, and rolls back the target, source and FTS on a failed commit", async () => {
     const { memory, store } = createFixture();
     const target = { type: "project", name: "merged-policy", title: "Merged policy", description: "Project policy", body: "proposedpolicy" };

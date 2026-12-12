@@ -94,13 +94,17 @@ class PersonalMakerMemory {
   }
 
   delete(id: string): boolean {
+    return this.deleteMany(new Set([id])) === 1;
+  }
+
+  deleteMany(ids: ReadonlySet<string>): number {
     return this.store.transaction(store => {
       const entries = this.list();
-      const remaining = entries.filter(entry => entry.id !== id);
-      if (remaining.length === entries.length) return false;
+      const remaining = entries.filter(entry => !ids.has(entry.id));
+      if (remaining.length === entries.length) return 0;
       if (remaining.length) store.setSetting("service", this.owner, "entries", remaining);
       else store.deleteSetting("service", this.owner, "entries");
-      return true;
+      return entries.length - remaining.length;
     });
   }
 
@@ -463,6 +467,10 @@ export class MakerMemoryController {
 
   read(targetId: string, id: string, repository?: RepositoryMemoryScope): MakerMemoryEntry {
     repository?.assertCurrent();
+    return this.#readInScope(targetId, id, repository);
+  }
+
+  #readInScope(targetId: string, id: string, repository?: RepositoryMemoryScope): MakerMemoryEntry {
     const entry = this.#store.getMakerMemoryEntry(id);
     const pinned = repository && this.#store.makerMemoryRepositoryKey(id);
     if (pinned && pinned !== repository?.key) throw new Error("Memory entry is outside this workspace scope.");
@@ -524,29 +532,71 @@ export class MakerMemoryController {
     return this.#store.deleteMakerMemoryEntry(id);
   }
 
-  consolidate(context: BridgeToolCallContext, sources: readonly string[], target: MemoryWriteInput, signal?: AbortSignal) {
-    const { targetId } = context;
-    return this.#runMaintenance(context, MEMORY_CONSOLIDATE_TOOL, signal, () => store => {
-      const candidates = [...new Set(sources)].flatMap(id => {
-        let source: MakerMemoryEntry;
-        try { source = store.getMakerMemoryEntry(id); }
-        catch (error) { if (error instanceof NotFoundError) return []; throw error; }
-        if (source.targetId !== targetId || source.kind === "digest") {
-          throw new Error("Every source must be a curated memory entry in this workspace.");
+  consolidate(context: BridgeToolCallContext, sources: readonly string[], target: MemoryWriteInput, signal?: AbortSignal,
+    scope?: { readonly destination: "user" | "project"; readonly repository: RepositoryMemoryScope;
+      readonly targetId: string; readonly personal?: PersonalMakerMemory }) {
+    const targetId = scope?.targetId ?? context.targetId;
+    const repository = scope?.repository, personal = scope?.personal;
+    const ids = [...new Set(sources.map(id => id.trim()))];
+    // A personal entry has no per-row revision. Its timestamp alone can collide
+    // within a millisecond, so include the full note in the in-memory fingerprint.
+    const version = (entry: MakerMemoryEntry | PersonalMemoryEntry) => "revision" in entry
+      ? `project:${entry.id}:${entry.revision}` : createHash("sha256").update(JSON.stringify(entry)).digest("hex");
+    const snapshot = () => {
+      repository?.assertCurrent();
+      const notes = personal?.list() ?? [];
+      const prior = scope?.destination === "user"
+        ? notes.find(note => note.kind === target.kind && note.slug === target.name.trim().toLowerCase())
+        : this.#namedEntry(targetId, target.kind, target.name, repository);
+      const candidates = new Map<string, { version: string; personal: boolean }>();
+      for (const id of ids) {
+        const note = notes.find(entry => entry.id === id);
+        let source: MakerMemoryEntry | undefined;
+        try { source = this.#readInScope(targetId, id, repository); }
+        catch (error) {
+          if (!(error instanceof NotFoundError)) throw new Error("Every source must be a curated memory entry in this workspace.");
         }
-        return [source.id];
-      });
-      const prior = store.findMakerMemoryEntry(targetId, target.kind, target.name);
-      const entry = this.write(targetId, { ...target, mode: prior === undefined ? "create" : "update" });
-      const deletedSources = candidates.filter(id => id !== entry.id && store.deleteMakerMemoryEntry(id));
+        if (source && (note || source.kind === "digest")) throw new Error("Every source must be a curated memory entry in this workspace.");
+        const entry = note ?? source;
+        if (entry) candidates.set(id, { version: version(entry), personal: note !== undefined });
+      }
+      return { destination: prior && version(prior), priorId: prior?.id, candidates };
+    };
+    let before: ReturnType<typeof snapshot>;
+    return this.#runMaintenance(context, MEMORY_CONSOLIDATE_TOOL, signal, () => store => {
+      const current = snapshot();
+      if (before.destination !== current.destination) throw new Error("The consolidation target changed during approval.");
+      const deletedSources: string[] = [], retainedSources: string[] = [];
+      const personalSources = new Set<string>();
+      for (const [id, source] of current.candidates) {
+        if (id === current.priorId) continue;
+        if (before.candidates.get(id)?.version !== source.version) {
+          retainedSources.push(id);
+          continue;
+        }
+        deletedSources.push(id);
+        if (source.personal) personalSources.add(id);
+      }
+      // Free personal index space inside the same transaction. Project sources
+      // stay put until the destination write revalidates the repository membership.
+      if (personalSources.size && personal?.deleteMany(personalSources) !== personalSources.size) {
+        throw new Error("The personal consolidation sources changed.");
+      }
+      const fields: MemoryWriteInput = { ...target, mode: current.destination === undefined ? "create" : "update" };
+      const entry = scope?.destination === "user" ? personal?.write(fields) : this.write(targetId, fields, undefined, repository);
+      if (!entry) throw new Error("Personal memory is unavailable for this input.");
+      if (scope?.destination === "user") repository?.assertCurrent();
+      for (const id of deletedSources) {
+        if (!personalSources.has(id) && !store.deleteMakerMemoryEntry(id)) throw new Error("The project consolidation sources changed.");
+      }
       context.partnerLearningSave?.recordSaved(store, {
-        kind: "memory", entryId: entry.id, title: entry.title, action: prior === undefined ? "created" : "updated"
+        kind: "memory", entryId: entry.id, title: entry.title, action: current.destination === undefined ? "created" : "updated"
       });
       const warningDetail = this.writeWarning(entry);
-      return { entryId: entry.id, deletedSources, ...(warningDetail === undefined ? {} : {
-        warning: warningDetail.kind, warningDetail
-      }) };
-    });
+      return { entryId: entry.id, deletedSources, ...(scope && { scope: scope.destination }),
+        ...(retainedSources.length ? { retainedSources } : {}),
+        ...(warningDetail === undefined ? {} : { warning: warningDetail.kind, warningDetail }) };
+    }, () => { before = snapshot(); });
   }
 
   review(context: BridgeToolCallContext, routing: MemoryReviewRouting, redact: (value: string) => string,
@@ -591,7 +641,8 @@ export class MakerMemoryController {
     context: BridgeToolCallContext,
     kind: typeof MEMORY_REVIEW_TOOL | typeof MEMORY_CONSOLIDATE_TOOL,
     signal: AbortSignal | undefined,
-    prepare: (operationId: string, assertCurrent: () => void) => ((store: OperationalStore) => T) | Promise<(store: OperationalStore) => T>
+    prepare: (operationId: string, assertCurrent: () => void) => ((store: OperationalStore) => T) | Promise<(store: OperationalStore) => T>,
+    captureBeforeApproval?: () => void
   ) {
     const { operation, assertCurrent } = this.#maintenanceOperation(context, kind, signal);
     const operationId = operation.id;
@@ -615,8 +666,14 @@ export class MakerMemoryController {
     const { bodyHash } = claim.operation;
     let reviewPrepared = false;
     try {
+      // Only a newly claimed operation takes a baseline; replays need no live source rows.
+      let captureFailure: { error: unknown } | undefined;
+      try { captureBeforeApproval?.(); }
+      catch (error) { captureFailure = { error }; }
       await context.memoryMaintenance?.authorize?.();
       assertCurrent();
+      // Never reveal source existence or scope errors before the owner's decision.
+      if (captureFailure) throw captureFailure.error;
       const commit = await prepare(operationId, assertCurrent);
       reviewPrepared = kind === MEMORY_REVIEW_TOOL;
       const execution = this.#store.completeDeferredEffectOperation(operationId, bodyHash, store => {
@@ -704,7 +761,9 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     entry_id: stringProperty("Opaque entry ID returned by memory_list or memory_search.")
   }, ["entry_id"]), true),
   tool(MEMORY_REVIEW_TOOL, "Ask the configured auxiliary model to review curated memory available to this input, including personal and repository memory in eligible owner tasks. Returns suggestions. Provider usage may apply.", objectSchema({}), true),
-  tool(MEMORY_CONSOLIDATE_TOOL, "Save a merged curated memory entry and remove the specified obsolete entries from this workspace.", objectSchema({
+  tool(MEMORY_CONSOLIDATE_TOOL, "Merge curated entries and remove obsolete sources. Omit scope for this workspace only. In private owner tasks, set scope to merge personal and authorized repository entries into that scope. A project key selects only that project's curated entries. Changed sources are kept and reported in retainedSources.", objectSchema({
+    scope: memoryScope,
+    project: projectSelector,
     sources: { type: "array", items: stringProperty("Opaque entry ID returned by memory_list or memory_search."), minItems: 1, maxItems: 1_000 },
     target: objectSchema({
       type: { type: "string", enum: [...CURATED_KINDS] },
@@ -797,11 +856,12 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
     const scope = selected || home ? "project" : input["scope"];
     const curatedOnly = selected || home !== undefined;
     if (scope !== undefined && scope !== "user" && scope !== "project") throw new Error("Unknown memory scope.");
-    const personal = scope !== "project" && context.personalMemory && context.localProductScope && this.#memory.available
+    const scopedMerge = name === MEMORY_CONSOLIDATE_TOOL && scope !== undefined;
+    const personal = (scope !== "project" || scopedMerge && !selected) && context.personalMemory && context.localProductScope && this.#memory.available
       ? this.#memory.personal : undefined;
     if (scope === "user" && !personal) throw new Error("Personal memory is unavailable for this input.");
-    const repository = !home && context.repositoryMemory && context.localProductScope && scope !== "user"
-      ? await this.#memory.repositoryScope(targetId, name, true, signal) : undefined;
+    const repository = !home && context.repositoryMemory && context.localProductScope && (scope !== "user" || scopedMerge)
+      ? await this.#memory.repositoryScope(targetId, name, !(scopedMerge && selected), signal) : undefined;
     context.assertCurrent?.();
     switch (name) {
       case "memory_scopes": {
@@ -895,12 +955,18 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
       }
       case MEMORY_CONSOLIDATE_TOOL: {
         const { sources, target } = input;
-        if (Object.keys(input).length !== 2 || !Array.isArray(sources) || sources.length < 1 || sources.length > 1_000
+        if (Object.keys(input).some(key => !["sources", "target", "scope", "project"].includes(key))
+          || !Array.isArray(sources) || sources.length < 1 || sources.length > 1_000
           || !isRecord(target) || Object.keys(target).length !== 5) {
           throw new Error("Memory consolidation requires source entry IDs and one target entry.");
         }
         const ids = sources.map(id => requiredString({ entry_id: id }, "entry_id", 512));
-        return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal));
+        if (scope === undefined) return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal));
+        if (!repository || (!selected && !personal) || context.partnerLearningSave) {
+          throw new Error("Scoped consolidation requires an authorized private owner input.");
+        }
+        return privateResult(await this.#memory.consolidate(context, ids, memoryWriteFields(target), signal,
+          { destination: scope, targetId, repository, personal }));
       }
       default:
         throw new Error("Memory bridge tool is not available in this generation.");

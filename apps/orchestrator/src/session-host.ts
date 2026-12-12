@@ -19621,20 +19621,27 @@ export class SessionHost {
     const memoryReview = memoryTool && toolName === MEMORY_REVIEW_TOOL;
     const maintenance = memoryReview || memoryTool && toolName === MEMORY_CONSOLIDATE_TOOL;
     const projectMemoryRequest = memoryTool && (toolName === "memory_scopes" || args["project"] !== undefined);
-    const ordinaryMemoryInput = () => memoryTool && (!maintenance || memoryReview && !guestMemory)
+    const scopedMerge = maintenance && !memoryReview && (args["scope"] !== undefined || projectMemoryRequest);
+    // Keep legacy two-argument merges local to their original Target. A broader
+    // merge needs a private owner turn both at admission and after any approval.
+    const ordinaryMemoryInput = () => memoryTool && (!maintenance || !guestMemory && (memoryReview || scopedMerge))
       && !authority && target.trusted && currentQueue?.disposition === "prompt" && currentQueue.state !== "dispatch_unknown"
       && currentQueue.body.messagingOrigin === undefined && this.isOrdinaryLocalSession(this.#store.getSession(sessionId))
       && this.#store.findCollaborationWorkerBySession(sessionId) === undefined
       && this.#store.getRun(currentQueue.runId).descriptor.parentRunId === undefined
       && this.#store.getRun(currentQueue.runId).descriptor.source === "user"
-      && (guestMemory || this.isOwnerRunInput(currentQueue));
+      && (guestMemory || this.isOwnerRunInput(currentQueue))
+      && (!scopedMerge || !new TaskShareStore(this.#store).list().some(share => share.sessionId === sessionId));
     const ordinary = ordinaryMemoryInput();
-    const personalMemory = ordinary && (args["scope"] !== "project" || projectMemoryRequest);
+    const personalMemory = ordinary && (args["scope"] !== "project" || projectMemoryRequest || scopedMerge);
     const ordinaryProject = () => ordinaryMemoryTarget(this.#store.getTarget(target.id))
       && !this.#store.findActiveCollaborationGoalByLeadSession(sessionId);
-    const repositoryMemory = ordinary && !guestMemory && args["scope"] !== "user" && toolName !== "memory_scopes" && ordinaryProject();
+    const repositoryMemory = ordinary && !guestMemory && (args["scope"] !== "user" || scopedMerge) && toolName !== "memory_scopes" && ordinaryProject();
+    if (scopedMerge && (!personalMemory || !repositoryMemory)) {
+      throw new AuthorizationError("Scoped consolidation requires an authorized private owner input.");
+    }
     if (projectMemoryRequest && (!personalMemory || guestMemory || !ordinaryProject()
-      || maintenance || toolName === "memory_scopes" && Object.keys(args).length !== 0)) {
+      || memoryReview || toolName === "memory_scopes" && Object.keys(args).length !== 0)) {
       throw new AuthorizationError("Only an owner input in a trusted local project can manage other project memory.");
     }
     const selectedProject = projectMemoryRequest && args["project"] !== undefined
@@ -19755,7 +19762,11 @@ export class SessionHost {
         title: selectedProject ? `Allow ${toolName} in ${selectedProject.descriptor.displayName}?` : guestMemory ? "Allow this guest's memory request?" : contactWrite ? "Allow this Contacts action?" : computerApproval ? "Allow this computer control action?" : "Allow this application tool?", toolName: `${serverId}/${toolName}`,
         summary: memoryMaintenance !== undefined && memoryReview
           ? `Send ${personalMemory ? "personal and authorized project memories" : "this workspace's curated memory"} to the configured auxiliary model for a review. Provider usage may apply.`
-          : redactSecrets(JSON.stringify(args)).slice(0, 8000),
+          : scopedMerge
+            ? (selectedProject ? "Merge curated entries in the selected project and delete unchanged sources. "
+              : `Merge personal and authorized project entries into ${args["scope"] === "user" ? "personal" : "project"} memory and delete unchanged sources. `)
+                + redactSecrets(JSON.stringify(args)).slice(0, 7800)
+            : redactSecrets(JSON.stringify(args)).slice(0, 8000),
         risk: contactEffect === "sensitive" || computerApproval ? "high" : "medium", choices: ["allow_once", "deny_once"] }, { signal });
       guard();
       if (!(answer.kind === "confirmed" && answer.confirmed || answer.kind === "selected" && answer.value === "allow_once"))

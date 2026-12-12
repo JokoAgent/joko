@@ -140,11 +140,57 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       }
       store.deleteSetting("service", "orchestrator", "settings.policy");
       expect(store.listInteractions({ sessionId })).toHaveLength(1);
+      const source = store.findMakerMemoryEntry(targetId, "project", "release")!;
+      const promote = (requestId: string) => router.executeBridgeCall({ authorization: `Bearer ${bridge.mcpBridge.token}`, requestId,
+        sessionId, targetId, generation: 1, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_consolidate",
+        arguments: { scope: "user", sources: [source.id], target: { type: "feedback", name: "release-format",
+          title: "Release format", description: "Reusable review preference", body: "Group checklist entries by priority." } } });
+      const merging = promote("private-promotion");
+      void merging.catch(() => {});
+      const approval = await vi.waitFor(() => {
+        const opened = store.listInteractions({ sessionId, status: "open" });
+        expect(opened).toHaveLength(1);
+        return opened[0]!;
+      }, { timeout: 5_000 });
+      expect(approval).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_consolidate",
+        summary: expect.stringContaining("into personal memory and delete unchanged sources") } });
+      const mergeOperation = store.listOperations().find(operation => operation.kind === "memory_consolidate")!;
+      expect(mergeOperation).toMatchObject({ status: "started", body: { sourceOperationId: operationId, queueItemId, runId, attemptId, targetId } });
+      expect(memory.read(targetId, source.id)).toEqual(source);
+      host.resolveInteraction(approval.id, approval.generation, { kind: "permission", decision: "allow_once" }, "allow-memory-promotion");
+      const merged = await merging;
+      const promoted = memory.personal.list().find(entry => entry.slug === "release-format")!;
+      expect(merged).toMatchObject({ isError: false, details: { mcpStructuredContent: {
+        entryId: promoted.id, scope: "user", deletedSources: [source.id], operation_id: mergeOperation.id
+      } } });
+      expect(store.findMakerMemoryEntry(targetId, "project", "release")).toBeUndefined();
+      await expect(promote("private-promotion")).resolves.toEqual(merged);
+      expect(store.listInteractions({ sessionId })).toHaveLength(2);
+
+      const other = "other-workspace";
+      store.upsertTarget({ id: other, backendId, displayName: "Other", workspaceRoot: join(root, "other"), trusted: true, managed: false });
+      const protectedNote = memory.write(other, { kind: "project", name: "protected", title: "Protected",
+        description: "Only this project", body: "Preserve the original." });
+      const project = memory.toolMemoryProjects().find(row => row.target.descriptor.id === other)!.key;
+      store.setSetting("service", "orchestrator", "settings.policy", create(contract.PolicySettingsSchema, { rules: [{
+        policyRuleId: "deny-merge", targetId: other, effect: contract.PolicyEffect.DENY, subjectKind: contract.PolicySubjectKind.MCP,
+        toolProviderId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_consolidate", ceiling: contract.PermissionRisk.CRITICAL, enabled: true
+      }] }));
+      await expect(router.executeBridgeCall({ authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: "denied-project-merge",
+        sessionId, targetId, generation: 1, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_consolidate",
+        arguments: { project, sources: [protectedNote.id], target: { type: "project", name: "summary",
+          title: "Summary", description: "Review", body: "Merged." } } })).rejects.toThrow("destination project's memory policy");
+      expect(memory.list(other)).toEqual([protectedNote]);
+      store.deleteSetting("service", "orchestrator", "settings.policy");
+
       const shares = new TaskShareStore(store);
       const share = shares.create({ sessionId, shareId: "read-audience", invitationSha256Hex: "1".repeat(64) });
+      await expect(promote("shared-promotion")).rejects.toThrow("private owner");
       expect(await save("shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       shares.end(share.shareId);
+      await expect(promote("formerly-shared-promotion")).rejects.toThrow("private owner");
+      expect(store.listInteractions({ sessionId })).toHaveLength(2);
       expect(await save("formerly-shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       store.revokeConnection(connection.id);
