@@ -70,6 +70,15 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   };
   if (primary === undefined) return null;
   const metadata = primary.metadata;
+  const catalogRoutes = chatRoutes.length > 1 ? chatRoutes : [primary];
+  const backendName = (route: ModelView) => snapshot.backends.find(backend => backend.id === route.backendId)?.name ?? route.backendId;
+  const contextRoutes = chatRoutes.map(route => {
+    const backend = snapshot.backends.find(item => item.id === route.backendId);
+    return { name: backend?.name ?? route.backendId, generation: backend?.instanceGeneration,
+      readable: ownerId !== undefined && runtime === undefined && route.available && route.routingEnabled !== false
+        && (route.source === undefined || route.source.kind === "local") && backend?.health !== "unavailable"
+        && backend?.capabilities.get("model.working_context")?.supported === true };
+  });
   const fastMode = (chatRoutes[0] ?? primary).metadata?.fastMode;
   const fastMixed = chatRoutes.some(route => route.metadata?.fastMode !== fastMode);
   const modelCatalogProvider = (route: ModelView): string | undefined => {
@@ -125,7 +134,6 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
                   </SelectControl> : protocol === undefined ? t("settings.modelAdvanced.undeclared") : protocolLabel(protocol)}</p>
                   <p>{t(route.metadata?.protocolMode === "matching" || protocol !== undefined && protocol === referenceProtocol ? "settings.modelAdvanced.matching"
                     : route.metadata?.protocolMode === "compatibility" || protocol !== undefined && referenceProtocol !== undefined ? "settings.modelAdvanced.compatibility" : "settings.modelAdvanced.protocolUnknown")}</p>
-                  {route.contextWindow !== primary.contextWindow && route.contextWindow > 0 && <small>{formatTokens(route.contextWindow)} {t("settings.modelAdvanced.tokens")}</small>}
                   {route.metadata?.fastMode === false && metadata?.fastMode === true && <small>{t("settings.modelAdvanced.noFast")}</small>}
                 </>}</div>
                 <SwitchControl aria-label={t("settings.modelAdvanced.showRoute", { name })} checked={route !== undefined && connected && route.available && isModelVisible(preferences, route.backendId, route.providerId, route.modelId, route.defaultVisible ?? true)} disabled={route === undefined || !route.available || !connected || ownerId === undefined || pending} onChange={event => { if (route !== undefined) setModelVisible(ownerId, route.backendId, route.providerId, route.modelId, event.target.checked, route.defaultVisible ?? true); }} />
@@ -155,6 +163,7 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             })()}
           >
             {runtime?.capabilities.supportsRepositoryModels && installed?.repositoryModel !== undefined ? <ManagedModelContextSettings controller={controller} runtime={runtime} modelId={installed.name} repositoryModel={installed.repositoryModel} disabled={!connected || pending || runtime.capabilities.canConfigure !== true} locale={controller.state.effectiveLocale} /> : <WorkingContextSettings controller={controller} target={target} routes={chatRoutes} ownerKey={ownerKey} disabled={!connected || pending} t={t}
+              contextRoutes={contextRoutes} providerRevision={configuration?.revision}
               refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} onDefaultContextChange={setWorkingDefaultTokens} />}
           </Section>}
           {compactionTarget !== undefined && <ModelCompactionSettings key={JSON.stringify([ownerKey, compactionTarget])}
@@ -162,8 +171,20 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
             refreshRevision={workingSettingsRevision} onCommitted={workingSettingsChanged} />}
         </>}
           <Section title={t("settings.modelAdvanced.specifications")}>
-            <Fact label={t("settings.contextWindow")}>{primary.contextWindow > 0 ? <>{formatTokens(primary.contextWindow)} {t("settings.modelAdvanced.tokens")} <small>{t(metadata?.contextWindowSource === "estimated" ? "settings.modelAdvanced.estimated" : metadata?.contextWindowSource === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown")}</small></> : t("settings.modelAdvanced.undeclared")}</Fact>
-            {metadata?.contextWindowMax !== undefined && <Fact label={t("settings.modelAdvanced.maximumContext")}>{formatTokens(metadata.contextWindowMax)} {t("settings.modelAdvanced.tokens")}</Fact>}
+            <Fact label={t("settings.contextWindow")}>{catalogRoutes.map(route =>
+              <div key={modelPreferenceKey(route.backendId, route.providerId, route.modelId)}>
+                {catalogRoutes.length > 1 && backendName(route) + " · "}
+                {route.contextWindow > 0 ? <>{formatTokens(route.contextWindow)} {t("settings.modelAdvanced.tokens")}
+                  <small>{t(route.metadata?.contextWindowSource === "estimated" ? "settings.modelAdvanced.estimated" : route.metadata?.contextWindowSource === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown")}</small>
+                </> : t("settings.modelAdvanced.undeclared")}
+              </div>
+            )}</Fact>
+            {catalogRoutes.some(route => route.metadata?.contextWindowMax !== undefined) && <Fact label={t("settings.modelAdvanced.maximumContext")}>
+              {catalogRoutes.map(route => <div key={modelPreferenceKey(route.backendId, route.providerId, route.modelId)}>
+                {catalogRoutes.length > 1 && backendName(route) + " · "}
+                {route.metadata?.contextWindowMax === undefined ? t("settings.modelAdvanced.undeclared") : formatTokens(route.metadata.contextWindowMax) + " " + t("settings.modelAdvanced.tokens")}
+              </div>)}
+            </Fact>}
             {primary.maximumOutputTokens > 0 && <Fact label={t("settings.maximumOutput")}>{formatTokens(primary.maximumOutputTokens)} {t("settings.modelAdvanced.tokens")} <small>{t(metadata?.maxOutputTokensSource === "estimated" ? "settings.modelAdvanced.estimated" : metadata?.maxOutputTokensSource === "declared" ? "settings.modelAdvanced.declared" : "settings.modelAdvanced.sourceUnknown")}</small></Fact>}
           </Section>
       </div>
@@ -199,8 +220,10 @@ export function ModelAdvancedDrawer({ controller, snapshot, routes, configuratio
   </Modal>;
 }
 
-function WorkingContextSettings({ controller, target, routes, ownerKey, disabled, t, refreshRevision, onCommitted, onDefaultContextChange }: {
+function WorkingContextSettings({ controller, target, routes, contextRoutes, providerRevision, ownerKey, disabled, t, refreshRevision, onCommitted, onDefaultContextChange }: {
   readonly controller: AppController; readonly target: ModelWorkingContextTarget; readonly routes: readonly ModelView[];
+  readonly contextRoutes: readonly { readonly name: string; readonly generation?: number; readonly readable: boolean }[];
+  readonly providerRevision?: bigint;
   readonly ownerKey: string; readonly disabled: boolean; readonly t: Translator;
   readonly refreshRevision: number; readonly onCommitted: (() => void) | undefined;
   readonly onDefaultContextChange?: (tokens: number | undefined) => void;
@@ -260,6 +283,10 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   const effectiveTokens = context?.limitTokens ?? context?.effectiveContextWindowTokens;
   const shown = dirty.current ? tokens : effectiveTokens;
   const exact = (value: number): string => new Intl.NumberFormat(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en").format(value);
+  const separateBudgets = routes.length <= 3 && contextRoutes.filter(route => route.readable).length > 1
+    && new Set(routes.map(route => route.backendId)).size === routes.length && routes.every(route => route.providerId === target.providerId);
+  const showBudgets = routes.length === 1 || (!disabled && !loading && !writing && !error && observedTarget.current === `${ownerKey}:${targetKey}`);
+  const firstName = routes.length > 1 ? contextRoutes[0]!.name + " · " : "";
   return <div
     className="model-working-context"
     aria-busy={loading || writing}
@@ -270,8 +297,15 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
   >
     {loading && <Spinner label={t("settings.modelAdvanced.contextLoading")} />}
     {context !== undefined && <>
-      <Fact label={t("settings.modelAdvanced.defaultContext")}>{context.defaultContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.defaultContextWindowTokens)}</Fact>
-      <Fact label={t("settings.modelAdvanced.effectiveContext")}>{context.effectiveContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.effectiveContextWindowTokens)}</Fact>
+      {showBudgets && (!separateBudgets ? <>
+        <Fact label={firstName + t("settings.modelAdvanced.defaultContext")}>{context.defaultContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.defaultContextWindowTokens)}</Fact>
+        <Fact label={firstName + t("settings.modelAdvanced.effectiveContext")}>{context.effectiveContextWindowTokens === undefined ? t("settings.modelAdvanced.undeclared") : exact(context.effectiveContextWindowTokens)}</Fact>
+      </> : routes.map((route, index) =>
+        <RouteBudgetFacts key={JSON.stringify([ownerKey, targetKey, providerRevision?.toString(), context.sourceRevision, context.revision.toString(),
+          route.backendId, route.contextWindow, route.metadata?.contextWindowMax, route.metadata?.contextWindowSource, contextRoutes[index]])}
+          controller={controller} route={route} name={contextRoutes[index]!.name} revision={context.revision}
+          readable={contextRoutes[index]!.readable} t={t} exact={exact} />
+      ))}
       {context.mixed && <p role="status">{t("settings.modelAdvanced.contextMixed")}</p>}
       {!context.canConfigure && <p role="status">{t("settings.modelAdvanced.contextReadOnly")}</p>}
       {presets.length > 1 && <div className="model-advanced-context-presets" data-context-limit-presets="">
@@ -312,6 +346,35 @@ function WorkingContextSettings({ controller, target, routes, ownerKey, disabled
     </>}
     {error && <p className="danger-text" role="alert">{t("settings.modelAdvanced.contextFailed")} <Button disabled={loading || writing || disabled} onClick={() => setRevision(value => value + 1)}>{t("common.retry")}</Button></p>}
   </div>;
+}
+
+/** A grouped observation describes the first route's defaults, not every engine's budget. */
+function RouteBudgetFacts({ controller, route, name, revision, readable, t, exact }: {
+  readonly controller: AppController; readonly route: ModelView; readonly name: string; readonly revision: bigint;
+  readonly readable: boolean; readonly t: Translator; readonly exact: (tokens: number) => string;
+}): JSX.Element {
+  const [budget, setBudget] = useState<ModelWorkingContextView>();
+  const { backendId, providerId, modelId } = route;
+  const current = useRef(controller);
+  current.current = controller;
+  useLayoutEffect(() => {
+    if (!readable) return;
+    const abort = new AbortController();
+    void current.current.getModelWorkingContext({ backendId, providerId, modelId }, abort.signal).then(result => {
+      if (abort.signal.aborted || result.revision !== revision || result.mixed || !result.canConfigure
+        || result.target.backendId !== backendId || result.target.providerId !== providerId || result.target.modelId !== modelId) return;
+      setBudget(result);
+    }, () => { /* Keep unavailable routes unknown, never borrow another engine's value. */ });
+    return () => abort.abort();
+  }, [backendId, providerId, modelId, revision, readable]);
+  const format = (value?: number, explicit = false) => value === undefined ? t("settings.modelAdvanced.undeclared") : <>
+    {exact(value)}{!explicit && value === route.contextWindow && route.metadata?.contextWindowSource === "estimated"
+      && <small>{t("settings.modelAdvanced.estimated")}</small>}
+  </>;
+  return <Fact label={name}>
+    <div>{t("settings.modelAdvanced.defaultContext")} · {format(budget?.defaultContextWindowTokens)}</div>
+    <div>{t("settings.modelAdvanced.effectiveContext")} · {format(budget?.effectiveContextWindowTokens, budget?.customized)}</div>
+  </Fact>;
 }
 
 function ModelImageInputSetting({ controller, target, connected, declared, t }: {

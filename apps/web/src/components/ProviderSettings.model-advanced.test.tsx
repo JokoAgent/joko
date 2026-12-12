@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { readModelConfiguration, readModelPickerOwnerPreferences, resetModelPickerPreferencesForTests, setModelConfiguration } from "../model-picker-preferences.js";
-import { emptySnapshot, type AppSnapshot, type ManagedModelRuntimeView, type ModelPriceOverrideView, type ModelView, type ModelWorkingContextView, type ProviderConfigurationView, type ProviderModelConfigurationView } from "../model.js";
+import { emptySnapshot, type AppSnapshot, type ManagedModelRuntimeView, type ModelPriceOverrideView, type ModelView, type ModelWorkingContextTarget, type ModelWorkingContextView, type ProviderConfigurationView, type ProviderModelConfigurationView } from "../model.js";
 import { ProviderSettings } from "./SettingsPage.js";
 
 const roots: Root[] = [];
@@ -110,6 +110,77 @@ describe("ProviderSettings model advanced journey", () => {
     expect(readModelConfiguration(readModelPickerOwnerPreferences("node"), "a", "provider", "model-primary")).toEqual({ fast });
     expect(readModelConfiguration(readModelPickerOwnerPreferences("node"), "b", "provider", "model-secondary")).toBeUndefined();
     expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
+  });
+
+  const first = { backendId: "a", providerId: "provider", modelId: "model-primary" };
+  const second = { backendId: "b", providerId: "provider", modelId: "model-secondary" };
+  const group = { ...first, relatedTargets: [second] };
+  const facts = (label: string) => required([...document.querySelectorAll(".model-advanced-drawer .model-advanced-fact")]
+    .find(row => row.firstElementChild?.textContent === label)).lastElementChild!;
+
+  it("reads exact engine budgets separately from the reported catalog windows without saving", async () => {
+    const get = vi.fn(async (target: ModelWorkingContextTarget) => {
+      if (target.relatedTargets) return context({ limitTokens: 80_000, defaultContextWindowTokens: 400_000, effectiveContextWindowTokens: 400_000 });
+      return target.backendId === "a"
+        ? context({ target: first, mixed: false, customized: false, defaultContextWindowTokens: 400_000, effectiveContextWindowTokens: 400_000 })
+        : context({ target: second, mixed: false, limitTokens: 80_000, defaultContextWindowTokens: 128_000, effectiveContextWindowTokens: 80_000 });
+    });
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get, models: [
+      model("a", first.modelId, { contextWindow: 1_000_000, metadata: { contextWindowSource: "estimated", contextWindowMax: 1_050_000 } }),
+      model("b", second.modelId, { contextWindow: 128_000, metadata: { contextWindowSource: "declared" } })
+    ] });
+    await open();
+    expect(facts("Context window tokens").textContent).toContain("Runtime a · 1,000,000 tokens");
+    expect(facts("Context window tokens").querySelector("small")?.textContent).toBe("Estimated");
+    expect(facts("Context window tokens").textContent).toContain("Runtime b · 128,000 tokens");
+    expect(facts("Maximum context capacity").textContent).toContain("Runtime a · 1,050,000 tokens");
+    expect(facts("Maximum context capacity").textContent).toContain("Runtime b · Not declared");
+    expect(facts("Runtime a").textContent).toContain("Effective budget · 400,000");
+    expect(facts("Runtime b").textContent).toContain("Default budget · 128,000");
+    expect(facts("Runtime b").textContent).toContain("Effective budget · 80,000");
+    // One grouped edit observation, the existing compaction read, then one exact read per route.
+    expect(get.mock.calls.map(([target]) => target)).toEqual([group, first, first, second]);
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.resetModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.saveProvider).not.toHaveBeenCalled();
+    expect(mounted.api.updateBackendSettings).not.toHaveBeenCalled();
+  });
+
+  it.each(["unknown", "different target", "old revision"] as const)("never borrows a sibling budget for a route with %s", async kind => {
+    const get = vi.fn(async (target: ModelWorkingContextTarget) => target.backendId === "a" ? context({ mixed: false })
+      : context({ mixed: false, target: kind === "different target" ? first : second, revision: kind === "old revision" ? 6n : 7n,
+        defaultContextWindowTokens: undefined, effectiveContextWindowTokens: kind === "unknown" ? undefined : 512_345 }));
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get });
+    await open();
+    expect(facts("Runtime a").textContent).toContain("Effective budget · 100,123");
+    expect(facts("Runtime b").textContent).toContain("Effective budget · Not declared");
+    expect(document.body.textContent).not.toContain("512,345");
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+  });
+
+  it("retires a late per-engine budget before reopening the same route on a new connection", async () => {
+    let finish!: (value: ModelWorkingContextView) => void;
+    let oldSignal: AbortSignal | undefined;
+    const get = vi.fn(async (target: ModelWorkingContextTarget, signal: AbortSignal) => {
+      if (target.backendId === "a") return context({ mixed: false });
+      if (oldSignal) return context({ target: second, mixed: false, effectiveContextWindowTokens: 64_000 });
+      oldSignal = signal;
+      return new Promise<ModelWorkingContextView>(resolve => { finish = resolve; });
+    });
+    const mounted = await mount({ workingContexts: true, getModelWorkingContext: get });
+    await open();
+    expect(oldSignal?.aborted).toBe(false);
+    await act(async () => { mounted.api.state.connectionGeneration++; mounted.root.render(mounted.element()); });
+    expect(oldSignal?.aborted).toBe(true);
+    expect(document.querySelector(".model-advanced-drawer")).toBeNull();
+    await open();
+    await act(async () => finish(context({ target: second, mixed: false, effectiveContextWindowTokens: 512_345 })));
+    expect(facts("Runtime b").textContent).toContain("Effective budget · 64,000");
+    expect(document.body.textContent).not.toContain("512,345");
+    await act(async () => window.dispatchEvent(new Event("pagehide")));
+    expect(document.body.textContent).not.toContain("Effective budget · 64,000");
+    expect(mounted.api.setModelWorkingContext).not.toHaveBeenCalled();
+    expect(mounted.api.resetModelWorkingContext).not.toHaveBeenCalled();
   });
 
   it("preserves exact unedited K values and saves one grouped context above declared capacity", async () => {
@@ -295,11 +366,11 @@ describe("ProviderSettings model advanced journey", () => {
   });
 });
 
-async function mount({ models, ...overrides }: Record<string, unknown> & { models?: readonly ModelView[] } = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false, secondaryWorkingContext = false) {
+async function mount({ models, workingContexts, ...overrides }: Record<string, unknown> & { models?: readonly ModelView[]; workingContexts?: boolean } = {}, managed?: ManagedModelRuntimeView, modelOverrides: Partial<ModelView> = {}, includePi = false, secondaryWorkingContext = false) {
   const config = configuration();
   const snapshot: AppSnapshot = { ...emptySnapshot(), models: models ?? [model("a", "model-primary", modelOverrides), model("b", "model-secondary", { efforts: ["low", "medium"], metadata: { defaultEffort: "medium", outboundProtocol: "anthropic-messages", protocolMode: "compatibility" } })],
     backends: ["a", "b"].map(id => ({ id, name: `Runtime ${id}`, version: "1", health: "healthy",
-      capabilities: new Map([["input.image", { name: "input.image", supported: true, options: [] }], ...(id === "b" && secondaryWorkingContext
+      capabilities: new Map([["input.image", { name: "input.image", supported: true, options: [] }], ...(workingContexts || id === "b" && secondaryWorkingContext
         ? [["model.working_context", { name: "model.working_context", supported: true, options: [] }] as const] : [])]),
       providerRuntimeSupport: { protocols: ["openaiChat", "anthropic"], fields: ["modelCompatibility"] } })),
     providers: ["a", "b"].map(backendId => ({ backendId, id: "provider", name: "Provider", kind: "customEndpoint", compatibility: "openaiChat", authenticationState: "notRequired", endpoint: "https://provider.invalid/v1", ownerManaged: true, supportsLogin: false, supportsLogout: false, supportsRefresh: false, supportsModelRefresh: false, capabilities: new Set(), credentialSurfaces: [], loginMethods: [], routingEnabled: true })),
