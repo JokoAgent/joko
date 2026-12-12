@@ -1424,7 +1424,7 @@ function persistProcessManifest(query, owned, executable) {
   if (!Number.isSafeInteger(owned.child.pid) || owned.child.pid < 1) throw fault("process_identity_unavailable", true);
   const expectedExecutable = absolutePath(process.env.JOKO_CLAUDE_EXECUTABLE);
   if (executable !== expectedExecutable) throw fault("process_identity_unavailable", true);
-  const fingerprint = processFingerprintSync(owned.child.pid);
+  const fingerprint = processFingerprintSync(owned.child.pid, { spawning: true });
   if (!fingerprint || (typeof process.getuid === "function" && fingerprint.uid !== process.getuid())) {
     throw fault("process_identity_unavailable", true);
   }
@@ -1522,25 +1522,45 @@ async function removeManifest(path) {
   }
 }
 
-function processFingerprintSync(pid) {
+function linuxProcessStamp(pid, spawning) {
+  const info = lstatSync(`/proc/${pid}`);
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  if (stat.length > 16 * 1024) return undefined;
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/u);
+  if (!fields[19] || !/^[0-9]+$/u.test(fields[19])) return undefined;
+  if (spawning && (fields[0] === "Z" || Number(fields[1]) !== process.pid
+    || Number(fields[2]) !== pid || Number(fields[3]) !== pid || info.uid !== process.getuid())) return undefined;
+  const executable = statSync(`/proc/${pid}/exe`, { bigint: true });
+  return {
+    pid,
+    birth: `linux:${fields[19]}`,
+    executableHash: createHash("sha256").update(`${executable.dev}:${executable.ino}`).digest("hex"),
+    uid: info.uid
+  };
+}
+
+function processFingerprintSync(pid, { spawning = false } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return undefined;
   if (process.platform === "linux") {
     try {
-      const info = lstatSync(`/proc/${pid}`);
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const command = readFileSync(`/proc/${pid}/cmdline`);
-      if (stat.length > 16 * 1024 || command.byteLength === 0 || command.byteLength > 64 * 1024) return undefined;
-      const end = stat.lastIndexOf(")");
-      const fields = stat.slice(end + 2).trim().split(/\s+/u);
-      if (!fields[19] || !/^[0-9]+$/u.test(fields[19])) return undefined;
-      const executable = statSync(`/proc/${pid}/exe`, { bigint: true });
-      return {
-        pid,
-        birth: `linux:${fields[19]}`,
-        commandHash: createHash("sha256").update(command).digest("hex"),
-        executableHash: createHash("sha256").update(`${executable.dev}:${executable.ino}`).digest("hex"),
-        uid: info.uid
-      };
+      const stamp = linuxProcessStamp(pid, spawning);
+      if (!stamp) return undefined;
+      let command = readFileSync(`/proc/${pid}/cmdline`);
+      // The exec pipe can close before Linux publishes argv. Only the synchronous
+      // first capture of our detached child may wait for that same image.
+      if (spawning && command.byteLength === 0) {
+        const delay = new Int32Array(new SharedArrayBuffer(4));
+        for (const ms of [1, 2, 4, 8, 16]) {
+          Atomics.wait(delay, 0, 0, ms);
+          command = readFileSync(`/proc/${pid}/cmdline`);
+          const current = linuxProcessStamp(pid, true);
+          if (!current || current.birth !== stamp.birth || current.uid !== stamp.uid
+            || current.executableHash !== stamp.executableHash) return undefined;
+          if (command.byteLength !== 0) break;
+        }
+      }
+      if (command.byteLength === 0 || command.byteLength > 64 * 1024) return undefined;
+      return { ...stamp, commandHash: createHash("sha256").update(command).digest("hex") };
     } catch { return undefined; }
   }
   if (process.platform === "win32") {

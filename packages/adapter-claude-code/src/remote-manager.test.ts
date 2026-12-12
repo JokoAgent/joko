@@ -1,7 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,12 +11,23 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { ListResourcesRequestSchema, ListRootsRequestSchema, ListRootsResultSchema, ReadResourceRequestSchema, JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { acquireManagerLock, createManagerState, ManagerConnection } from "./remote-manager/manager.mjs";
 import { deferred } from "./async-input-gate.js";
 import * as sessionStoreModule from "./claude-session-store.js";
 import * as freshContextModule from "./fresh-context-owner.js";
+
+type ProcRead = (path: string, value: string | Buffer) => string | Buffer;
+const procfs = vi.hoisted(() => ({ read: undefined as ProcRead | undefined }));
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readFileSync(...args: Parameters<typeof fs.readFileSync>) {
+    const value = fs.readFileSync(...args);
+    return procfs.read && typeof args[0] === "string" && /^\/proc\/\d+\/(?:stat|cmdline)$/u.test(args[0])
+      ? procfs.read(args[0], value) : value;
+  } };
+});
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const QUERY_ID = "22222222-2222-4222-8222-222222222222";
@@ -654,7 +665,7 @@ describe("remote Claude manager protocol", () => {
     })).resolves.toBeUndefined();
   });
 
-  it("drains the owned CLI's stderr before its stdout and exit receipt", { timeout: 45_000 }, async () => {
+  async function ownedCliFixture() {
     const { root, connection, sdk } = await freshManagerFixture();
     const cwd = await realpath(root), executable = await realpath(process.execPath);
     const previousMode = process.env["JOKO_CLAUDE_LOCATOR_MODE"];
@@ -673,23 +684,81 @@ describe("remote Claude manager protocol", () => {
     const spawnCli = options["spawnClaudeCodeProcess"] as (input: {
       command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv;
     }) => ChildProcessWithoutNullStreams;
-    const child = spawnCli({ command: executable, cwd, env: options["env"] as NodeJS.ProcessEnv, args: ["-e",
-      "process.stdin.once('data', () => process.stderr.write(Buffer.alloc(1024 * 1024), () => process.stdout.end('complete')))"
-    ] });
+    const launch = (read?: ProcRead) => {
+      procfs.read = read;
+      try {
+        return spawnCli({ command: executable, cwd, env: options["env"] as NodeJS.ProcessEnv, args: ["-e",
+          "process.stdin.once('data', () => process.stderr.write(Buffer.alloc(1024 * 1024), () => process.stdout.end('complete')))"
+        ] });
+      } finally { procfs.read = undefined; }
+    };
+    const retire = () => connection.request("query.retire", {
+      ...owner, queryId: QUERY_ID, attachmentId: start.attachmentId, timeoutMs: 5_000
+    });
+    return { launch, manifests, owner, retire };
+  }
+
+  async function drainOwnedCli(read?: ProcRead) {
+    const { launch, manifests, owner, retire } = await ownedCliFixture();
+    const child = launch(read);
     let output = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { output += chunk; });
     const closed = once(child, "close", { signal: AbortSignal.timeout(15_000) });
     try {
+      if (read) {
+        const command = await readFile(`/proc/${child.pid}/cmdline`);
+        expect(command.byteLength).toBeGreaterThan(0);
+        const manifest = JSON.parse(await readFile(join(manifests, `${QUERY_ID}-${child.pid}.json`), "utf8"));
+        expect(manifest).toMatchObject({ ...owner, queryId: QUERY_ID, pid: child.pid, uid: process.getuid!(),
+          commandHash: createHash("sha256").update(command).digest("hex") });
+      }
       child.stdin.end("start");
       expect(await closed).toEqual([0, null]);
       expect(output).toBe("complete");
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();
     }
-    await expect(connection.request("query.retire", {
-      ...owner, queryId: QUERY_ID, attachmentId: start.attachmentId, timeoutMs: 5_000
-    })).resolves.toEqual({ retired: true });
+    await expect(retire()).resolves.toEqual({ retired: true });
     expect(await readdir(manifests)).toEqual([]);
+    return child.pid;
+  }
+
+  it("drains the owned CLI's stderr before its stdout and exit receipt", { timeout: 45_000 }, async () => {
+    await drainOwnedCli();
+  });
+
+  it.skipIf(process.platform !== "linux")("waits for the same owned CLI's argv before publishing its manifest", { timeout: 45_000 }, async () => {
+    const observed: string[] = [];
+    const pid = await drainOwnedCli((path, value) => {
+      if (!path.endsWith("/cmdline")) return value;
+      observed.push(path);
+      return observed.length <= 2 ? Buffer.alloc(0) : value;
+    });
+    expect(observed.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(observed)).toEqual(new Set([`/proc/${pid}/cmdline`]));
+  });
+
+  it.skipIf(process.platform !== "linux")("rejects absent argv or changed Linux birth without publishing an owner", async () => {
+    const { launch, manifests, retire } = await ownedCliFixture();
+    for (const changeBirth of [false, true]) {
+      let reads = 0, changed = false;
+      const read: ProcRead = (path, value) => {
+        if (path.endsWith("/cmdline")) return ++reads === 1 || !changeBirth ? Buffer.alloc(0) : value;
+        if (!changeBirth || reads === 0 || typeof value !== "string") return value;
+        const start = value.lastIndexOf(")") + 2;
+        const fields = value.slice(start).split(" ");
+        fields[19] = String(BigInt(fields[19]!) + 1n);
+        changed = true;
+        return value.slice(0, start) + fields.join(" ");
+      };
+      // If the manager incorrectly accepts this child, stop it before failing.
+      expect(() => launch(read).kill()).toThrow("process_manifest_failed");
+      expect(changed).toBe(changeBirth);
+      expect(reads).toBeGreaterThan(1);
+      expect(reads).toBeLessThanOrEqual(6);
+      expect(await readdir(manifests)).toEqual([]);
+    }
+    await expect(retire()).resolves.toEqual({ retired: true });
   });
 
   it("coalesces matching starts from two connections while the native Query options are pending", async () => {
