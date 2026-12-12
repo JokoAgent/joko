@@ -1517,7 +1517,7 @@ interface NativeImportItem {
 
 interface NativeImportScan {
   readonly items: readonly NativeImportItem[];
-  readonly errors: ReadonlyMap<string, string>;
+  readonly failedSources: ReadonlySet<string>;
   readonly sourceResults: ReadonlyMap<string, NativeImportSourceResult>;
   readonly rejectedCount: number;
   readonly existingCount: number;
@@ -1544,6 +1544,24 @@ interface NativeImportBatch {
   readonly isCurrentOwner: () => boolean;
 }
 
+type NativeImportIssue = "scanSourceFailed" | "changed" | "item.workspace" | "item.move"
+  | "item.conflict" | "item.unavailable" | "item.error";
+type NativeImportOutcome = "success" | { readonly issue: NativeImportIssue };
+
+// Only public catalog codes from task creation identify a native failure.
+// Text (including transport errors) can contain private paths and references.
+function nativeImportIssue(stage: "workspace" | "move" | "create", error: unknown): NativeImportIssue {
+  if (stage === "workspace") return "item.workspace";
+  if (stage === "move") return "item.move";
+  switch (error instanceof Error && "code" in error ? error.code : undefined) {
+    case "CODEX_CATALOG_SOURCE_CHANGED":
+    case "CATALOG_SOURCE_CHANGED": return "changed";
+    case "CODEX_CATALOG_TARGET_CONFLICT": return "item.conflict";
+    case "CODEX_CATALOG_MATERIALIZATION_UNAVAILABLE": return "item.unavailable";
+    default: return "item.error";
+  }
+}
+
 function nativeImportScanOwner(state: AppController["state"]): string {
   return state.activeProfile === undefined
     ? "disconnected"
@@ -1568,25 +1586,21 @@ async function collectNativeImportScan(
   sources: readonly NativeImportSource[],
   force: boolean,
   signal: AbortSignal,
-  t: Translator,
   previous: NativeImportScan | undefined
 ): Promise<NativeImportScan> {
   const results = await Promise.all(sources.map(async ({ backend }) => {
     try {
       const result = await controller.scanNativeSessionCatalog(backend.id, { force, signal });
       return { backend, result } as const;
-    } catch (error) {
-      return {
-        backend,
-        error: error instanceof Error ? error.message : t("settings.sessionImport.scanSourceFailed")
-      } as const;
+    } catch {
+      return { backend, result: undefined } as const;
     }
   }));
-  const errors = new Map<string, string>();
+  const failedSources = new Set<string>();
   const sourceResults = new Map<string, NativeImportSourceResult>();
   for (const result of results) {
-    if (!("result" in result) || result.result === undefined) {
-      errors.set(result.backend.id, result.error ?? t("settings.sessionImport.scanSourceFailed"));
+    if (result.result === undefined) {
+      failedSources.add(result.backend.id);
       const previousResult = previous?.sourceResults.get(result.backend.id);
       if (previousResult !== undefined) sourceResults.set(result.backend.id, previousResult);
       continue;
@@ -1608,7 +1622,7 @@ async function collectNativeImportScan(
     .sort((left, right) => right.candidate.modifiedAt - left.candidate.modifiedAt);
   return {
     items,
-    errors,
+    failedSources,
     sourceResults,
     rejectedCount: [...sourceResults.values()].reduce((total, result) => total + result.rejectedCount, 0),
     existingCount: [...sourceResults.values()].reduce((total, result) => total + result.existingCount, 0),
@@ -1620,8 +1634,7 @@ function beginNativeImportScan(
   cacheKey: string,
   controller: AppController,
   sources: readonly NativeImportSource[],
-  force: boolean,
-  t: Translator
+  force: boolean
 ): Promise<NativeImportScan> {
   const current = nativeImportScanFlights.get(cacheKey);
   if (!force && current !== undefined) return current.promise;
@@ -1634,7 +1647,6 @@ function beginNativeImportScan(
     sources,
     force,
     abort.signal,
-    t,
     nativeImportScanCache.get(cacheKey)
   )
     .then((scan) => {
@@ -1725,6 +1737,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     value: nativeImportScanCache.get(scanCacheKey)
   }));
   const scan = scanState.key === scanCacheKey ? scanState.value : nativeImportScanCache.get(scanCacheKey);
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
   const [scanning, setScanning] = useState(false);
   const [sourceFilter, setSourceFilter] = useState("all");
   const [placementFilter, setPlacementFilter] = useState<"all" | "project" | "dialogue">("all");
@@ -1736,7 +1750,8 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const [review, setReview] = useState<NativeImportBatch>();
   const [importing, setImporting] = useState(false);
   const [adoptionRefresh, setAdoptionRefresh] = useState(0);
-  const [itemStates, setItemStates] = useState<ReadonlyMap<string, "success" | "error">>(() => new Map());
+  const [outcomes, setItemStates] = useState<ReadonlyMap<string, NativeImportOutcome>>(() => new Map());
+  const itemStates = scanState.key === scanCacheKey ? outcomes : new Map<string, NativeImportOutcome>();
   const [results, setResults] = useState<{
     readonly scope: string;
     readonly receipts: readonly NativeImportReceipt[];
@@ -1751,12 +1766,19 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     const generation = ++scanGeneration.current;
     setScanning(true);
     try {
-      const next = await beginNativeImportScan(scanCacheKey, controllerRef.current, sourcesRef.current, force, tRef.current);
+      const next = await beginNativeImportScan(scanCacheKey, controllerRef.current, sourcesRef.current, force);
       if (!activeScope.current || generation !== scanGeneration.current) return;
+      const previous = new Map(scanRef.current?.items.map((item) => [item.key, item.candidate] as const));
+      const nextItems = new Map(next.items.map((item) => [item.key, item.candidate] as const));
+      const unchanged = (key: string): boolean => {
+        const before = previous.get(key);
+        const after = nextItems.get(key);
+        return before !== undefined && after !== undefined && sameNativeImportDestination(before, after);
+      };
       setScanState({ key: scanCacheKey, value: next });
-      const nextKeys = new Set(next.items.map((item) => item.key));
-      setSelected((current) => new Set([...current].filter((key) => nextKeys.has(key))));
-      setItemStates((current) => new Map([...current].filter(([key]) => nextKeys.has(key))));
+      setSelected((current) => new Set([...current].filter(unchanged)));
+      setItemStates((current) => new Map([...current].filter(([key, outcome]) =>
+        outcome === "success" ? nextItems.has(key) : unchanged(key))));
     } finally {
       if (generation === scanGeneration.current) setScanning(false);
     }
@@ -1846,7 +1868,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     return entries.sort((left, right) => right.modifiedAt - left.modifiedAt);
   }, [visibleItems]);
   const canSelect = (item: NativeImportItem): boolean => itemStates.get(item.key) !== "success" && nativeImportItemSelectable(item);
-  const itemState = (item: NativeImportItem): "importing" | "success" | "error" | undefined =>
+  const itemState = (item: NativeImportItem): "importing" | NativeImportOutcome | undefined =>
     itemStates.get(item.key) ?? (importing && selected.has(item.key) ? "importing" : undefined);
   const selectableVisibleItems = visibleItems.filter(canSelect);
   const recentVisibleItems = selectableVisibleItems.filter((item) => item.candidate.modifiedAt >= recentCutoff);
@@ -1913,22 +1935,23 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
       try {
         assertBatchOwner();
         const pending = [...batchItems];
-        const preflightResults = new Map<string, NativeSessionCatalogView | Error>();
+        const preflightResults = new Map<string, NativeSessionCatalogView>();
         await Promise.all([...new Set(batchItems.map((item) => item.backendId))].map(async (backendId) => {
           try {
             preflightResults.set(
               backendId,
               await batchController.scanNativeSessionCatalog(backendId, { force: true })
             );
-          } catch (error) {
-            preflightResults.set(
-              backendId,
-              error instanceof Error ? error : new Error(tRef.current("settings.sessionImport.scanSourceFailed"))
-            );
+          } catch {
+            // Missing preflight results fail each item of this source without submitting it.
           }
         }));
-        const failures = new Set<string>();
-        const failureMessages = new Map<string, string>();
+        const failures = new Map<string, NativeImportIssue>();
+        const fail = (item: NativeImportItem, issue: NativeImportIssue): void => {
+          failures.set(item.key, issue);
+          if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, { issue }));
+        };
+        let cleanupFailed = false;
         let importedCount = 0;
         let updatedCount = 0;
         const completed = new Map<string, NativeImportReceipt>();
@@ -1965,17 +1988,21 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
             if (!isCurrentBatchOwner()) return;
             const item = pending.shift();
             if (item === undefined) return;
+            const preflight = preflightResults.get(item.backendId);
+            if (preflight === undefined) {
+              fail(item, "scanSourceFailed");
+              continue;
+            }
+            const candidate = preflight.entries.find((fresh) =>
+              fresh.reference === item.candidate.reference && fresh.placement === item.candidate.placement);
+            if (candidate === undefined || !sameNativeImportDestination(item.candidate, candidate)) {
+              fail(item, "changed");
+              continue;
+            }
             let createdSessionId: string | undefined;
             let visibleProjectTargetId: string | undefined;
+            let stage: "workspace" | "move" | "create" = "workspace";
             try {
-              const preflight = preflightResults.get(item.backendId);
-              if (preflight === undefined) throw new Error(tRef.current("settings.sessionImport.scanSourceFailed"));
-              if (preflight instanceof Error) throw preflight;
-              const candidate = preflight.entries.find((fresh) =>
-                fresh.reference === item.candidate.reference && fresh.placement === item.candidate.placement);
-              if (candidate === undefined || !sameNativeImportDestination(item.candidate, candidate)) {
-                throw new Error(tRef.current("settings.sessionImport.changed"));
-              }
               if (candidate.existingSessionId !== undefined) {
                 const original = existingSessions.get(candidate.existingSessionId);
                 if (candidate.placement === "project") {
@@ -1988,6 +2015,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                   visibleProjectTargetId = projectTarget.targetId;
                 }
                 assertBatchOwner();
+                stage = "move";
                 await batchController.moveSessionProject(
                   candidate.existingSessionId,
                   visibleProjectTargetId,
@@ -2020,6 +2048,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               const execution = resolveNewSessionExecutionOptions(backend, activeSnapshot.models, "");
               const desiredPermission = defaults?.permissionMode ?? activeSnapshot.settings.policy.defaultMode;
               assertBatchOwner();
+              stage = "create";
               const { sessionId, generation: runtimeGeneration } = await batchController.createSession({
                 targetId: runtimeTarget.targetId,
                 name: candidate.title?.trim() || candidate.id,
@@ -2048,49 +2077,41 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
               });
               if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "success"));
             } catch (error) {
-              let message = nativeImportErrorMessage(error, tRef.current("error.unexpected"));
               if (createdSessionId !== undefined && isCurrentBatchOwner()) {
                 try {
                   await batchController.deleteSession(createdSessionId, false);
-                } catch (cleanupFailure) {
-                  message = `${message} ${nativeImportErrorMessage(cleanupFailure, tRef.current("error.unexpected"))}`;
+                } catch {
+                  cleanupFailed = true;
                 }
               }
-              failures.add(item.key);
-              failureMessages.set(item.key, message);
-              if (isCurrentBatchOwner()) setItemStates((current) => new Map(current).set(item.key, "error"));
+              fail(item, nativeImportIssue(stage, error));
             }
           }
         };
         await Promise.all(Array.from({ length: Math.min(3, batchItems.length) }, () => worker()));
-        let ownerChanged = !isCurrentBatchOwner();
-        let cleanupError: unknown;
+        assertBatchOwner();
         try {
-          if (ownerChanged) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
           await Promise.all([...createdTargetIds]
             .filter((targetId) => !visibleProjectTargetIds.has(targetId))
             .map((targetId) => {
               assertBatchOwner();
               return batchController.archiveTarget(targetId, true);
             }));
-        } catch (error) {
-          cleanupError = error;
+        } catch {
+          cleanupFailed = true;
         }
-        ownerChanged ||= !isCurrentBatchOwner();
-        let refreshError: unknown;
-        if (!ownerChanged) {
-          try {
-            assertBatchOwner();
-            await batchController.refresh();
-            assertBatchOwner();
-            await runScan(true);
-          } catch (error) {
-            refreshError = error;
-          }
+        assertBatchOwner();
+        let refreshFailed = false;
+        try {
+          await batchController.refresh();
+          assertBatchOwner();
+          await runScan(true);
+        } catch {
+          refreshFailed = true;
         }
-        ownerChanged ||= !isCurrentBatchOwner();
-        if (isCurrentBatchOwner()) setSelected(failures);
-        if (!ownerChanged && (importedCount > 0 || updatedCount > 0)) {
+        assertBatchOwner();
+        setSelected((current) => new Set([...current].filter((key) => failures.has(key))));
+        if (importedCount > 0 || updatedCount > 0) {
           if (authenticatedConnectionKey(controllerRef.current.state) !== undefined) {
             const receipts = batchItems.flatMap((item) => completed.get(item.key) ?? []);
             setResults({
@@ -2100,15 +2121,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
           }
           onSuccess(tRef.current("settings.sessionImport.importComplete", { imported: importedCount, updated: updatedCount }));
         }
-        const details = [...new Set(failureMessages.values())];
-        if (cleanupError !== undefined) details.push(nativeImportErrorMessage(cleanupError, tRef.current("error.unexpected")));
-        if (refreshError !== undefined) details.push(nativeImportErrorMessage(refreshError, tRef.current("error.unexpected")));
-        if (ownerChanged) details.push(tRef.current("settings.sessionImport.ownerChanged"));
-        if (ownerChanged || failures.size > 0 || cleanupError !== undefined || refreshError !== undefined) {
+        if (failures.size > 0 || cleanupFailed || refreshFailed) {
+          const details = [...new Set(failures.values())].map((issue) => tRef.current(`settings.sessionImport.${issue}`));
+          if (cleanupFailed) details.push(tRef.current("settings.sessionImport.cleanupFailed"));
+          if (refreshFailed) details.push(tRef.current("settings.sessionImport.refreshFailed"));
           const summary = failures.size > 0
             ? tRef.current("settings.sessionImport.importFailed", { count: failures.size })
             : tRef.current("settings.sessionImport.followupFailed");
-          throw new Error(`${summary} ${[...new Set(details)].join(" ")}`.trim());
+          throw new Error(`${summary} ${details.join(" ")}`);
         }
       } finally {
         setImporting(false);
@@ -2144,7 +2164,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         {project
           ? <Button disabled={importing} onClick={onClearProject}>{t("settings.sessionImport.clearProject")}</Button>
           : <Button disabled={onImportPortable === undefined} title={onImportPortable === undefined ? t("portable.importUnavailable") : undefined} onClick={onImportPortable}><FileInput aria-hidden="true" />{t("settings.sessionImport.packageAction")}</Button>}
-        <Button tone="primary" disabled={scanning || sources.length === 0} onClick={() => void runScan(true)}><RefreshCw className={cx(scanning && "is-spinning")} aria-hidden="true" />{scanning ? t("settings.sessionImport.scanning") : t("settings.sessionImport.scan")}</Button>
+        <Button tone="primary" disabled={importing || scanning || sources.length === 0} onClick={() => void runScan(true)}><RefreshCw className={cx(scanning && "is-spinning")} aria-hidden="true" />{scanning ? t("settings.sessionImport.scanning") : t("settings.sessionImport.scan")}</Button>
       </div>
     </header>
     <NativeCatalogAdoptionRecovery controller={controller} t={t} refreshKey={adoptionRefresh} onResolved={() => {
@@ -2184,7 +2204,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                     setCollapsedMatches(new Set());
                   }} />
               </div>
-              {scan.errors.size > 0 && <div className="task-import-source-errors" role="status">{[...scan.errors].map(([backendId, message]) => <p key={backendId}>{sources.find(({ backend }) => backend.id === backendId)?.backend.name ?? backendId}: {message}</p>)}</div>}
+              {scan.failedSources.size > 0 && <div className="task-import-source-errors" role="status">{[...scan.failedSources].map((backendId) => <p key={backendId}>{sources.find(({ backend }) => backend.id === backendId)?.backend.name ?? backendId}: {t("settings.sessionImport.scanSourceFailed")}</p>)}</div>}
             </div>
             {listEntries.length > 0 && <div className="task-import-selection">
               <label className="task-import-select-all">
@@ -2221,11 +2241,16 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 };
                 const selectable = group.items.filter(canSelect);
                 const selectedCount = selectable.filter((item) => selected.has(item.key)).length;
+                const failedCount = group.items.filter((item) => typeof itemStates.get(item.key) === "object").length;
                 return <section className="task-import-group" key={group.key}>
                   <div className="task-import-group__header">
                     <CheckboxControl aria-label={t("settings.sessionImport.selectGroup")} checked={selectable.length > 0 && selectedCount === selectable.length} indeterminate={selectedCount > 0 && selectedCount < selectable.length} disabled={importing || selectable.length === 0} onChange={() => toggleSelection(selectable.map((item) => item.key))} />
                     <button type="button" aria-expanded={open} aria-label={open ? t("settings.sessionImport.collapse") : t("settings.sessionImport.expand")} onClick={toggleGroup}><ChevronRight aria-hidden="true" /></button>
-                    <button type="button" className="task-import-group__identity" onClick={toggleGroup}><strong>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : nativeImportWorkspaceName(group.projectDirectory)}</strong><span>{group.projectDirectory ?? t("settings.sessionImport.noWorkspace")} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span></button>
+                    <button type="button" className="task-import-group__identity" onClick={toggleGroup}>
+                      <strong>{group.projectDirectory === undefined ? t("settings.sessionImport.noWorkspace") : nativeImportWorkspaceName(group.projectDirectory)}</strong>
+                      <span>{group.projectDirectory ?? t("settings.sessionImport.noWorkspace")} · {t("settings.sessionImport.taskCount", { count: group.items.length })}</span>
+                      {!open && failedCount > 0 && <span>{t("settings.sessionImport.needsReview", { count: failedCount })}</span>}
+                    </button>
                     {selectedCount > 0 && <span className="task-import-group__selected">{selectedCount}/{group.items.length}</span>}
                     <time dateTime={new Date(group.modifiedAt).toISOString()} title={new Date(group.modifiedAt).toLocaleString(controller.state.effectiveLocale === "zh-CN" ? "zh-CN" : "en-US")}>{formatRelativeTime(group.modifiedAt, controller.state.effectiveLocale)}</time>
                   </div>
@@ -2294,10 +2319,6 @@ function nativeImportWorkspaceName(workspaceRoot: string): string {
   return normalized.split(/[\\/]/u).at(-1) || workspaceRoot;
 }
 
-function nativeImportErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim() !== "" ? error.message : fallback;
-}
-
 function ImportSummaryCell({ label, hint, value }: { readonly label: string; readonly hint: string; readonly value: number }): JSX.Element {
   return <div><strong>{value}</strong><span>{label}</span><small>{hint}</small></div>;
 }
@@ -2307,7 +2328,7 @@ function NativeImportRow({ item, checked, direct = false, busy, state, locale, o
   readonly checked: boolean;
   readonly direct?: boolean;
   readonly busy: boolean;
-  readonly state?: "importing" | "success" | "error";
+  readonly state?: "importing" | NativeImportOutcome;
   readonly locale: Locale;
   readonly onChange: () => void;
   readonly t: Translator;
@@ -2318,10 +2339,12 @@ function NativeImportRow({ item, checked, direct = false, busy, state, locale, o
     ? t("settings.sessionImport.importUnavailable")
     : !selectable
       ? t("settings.sessionImport.missingWorkspace")
-    : state === undefined ? undefined : t(`settings.sessionImport.item.${state}`);
+      : typeof state === "object" ? t(`settings.sessionImport.${state.issue}`)
+      : state === undefined ? undefined : t(`settings.sessionImport.item.${state}`);
   const title = item.candidate.title?.trim() || t("settings.sessionImport.untitled");
   const absoluteTime = new Date(item.candidate.modifiedAt).toLocaleString(locale === "zh-CN" ? "zh-CN" : "en-US");
-  return <label className={cx("task-import-row", direct && "task-import-row--direct", disabled && "is-disabled", state !== undefined && `is-${state}`)}>
+  return <label className={cx("task-import-row", direct && "task-import-row--direct", disabled && "is-disabled",
+    typeof state === "object" ? "is-error" : state !== undefined && `is-${state}`)}>
     <CheckboxControl checked={checked} disabled={disabled} onChange={onChange} />
     <span><strong>{title}</strong><span className="task-import-row__badges"><b>{item.backendName}</b>{item.candidate.archived && <b>{t("settings.sessionImport.archived")}</b>}{item.candidate.placement === "dialogue" && <b>{t("settings.sessionImport.dialogueBadge")}</b>}</span><small title={item.candidate.workingDirectory || undefined}>{item.candidate.workingDirectory || t("settings.sessionImport.noWorkspace")}</small><small><time dateTime={new Date(item.candidate.modifiedAt).toISOString()} title={absoluteTime}>{formatRelativeTime(item.candidate.modifiedAt, locale)}</time></small></span>
     {status !== undefined && <em>{status}</em>}

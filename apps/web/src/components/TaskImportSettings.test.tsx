@@ -62,7 +62,8 @@ describe("TaskImportSettings", () => {
     expect(container.textContent).not.toContain("Unsupported Runtime");
     expect(container.textContent).not.toContain("Unrelated Runtime");
     expect([...container.querySelectorAll(".task-import-summary strong")].map((node) => node.textContent)).toEqual(["3", "2", "1", "7"]);
-    expect(container.querySelector(".task-import-source-errors")?.textContent).toContain("Runtime Gamma: profile is unreadable");
+    expect(container.querySelector(".task-import-source-errors")?.textContent).toBe("Runtime Gamma: settings.sessionImport.scanSourceFailed");
+    expect(container.textContent).not.toContain("profile is unreadable");
     expect(container.querySelector(".task-import-list")?.firstElementChild?.classList.contains("task-import-row--direct")).toBe(true);
     expect(container.querySelector(".task-import-row--direct")?.textContent).toContain("settings.sessionImport.untitled");
     expect(container.querySelector(".task-import-row--direct")?.textContent).toContain("settings.sessionImport.archived");
@@ -365,12 +366,15 @@ describe("TaskImportSettings", () => {
     await waitFor(() => host.querySelector(".task-import-select-all") !== null);
     await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
     await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
-    await act(async () => { await expect(actionPromise).rejects.toThrow("Not imported"); });
+    await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.item.error"); });
     expect(host.querySelector(".task-import-results")).toBeNull();
     const ready = importedSession("created", "New task");
     const moved = { ...original, projectId: "target-batch" };
     await render([moved, importedSession("unrelated", fail!.title!), ready]);
     expect(host.querySelector(".task-import-results")?.textContent).toContain("settings.sessionImport.completedTasks:2");
+    expect(host.querySelector(".task-import-group__identity")?.textContent).toContain("settings.sessionImport.needsReview:1");
+    await searchCatalog(host, fail!.title!);
+    expect(host.querySelector(".task-import-row.is-error em")?.textContent).toBe("settings.sessionImport.item.error");
     const rows = [...host.querySelectorAll<HTMLButtonElement>(".task-import-results button:not([aria-expanded])")];
     expect(rows.map((button) => button.textContent)).toEqual(["New task", "Existing"]);
     await act(async () => { rows[0]!.click(); rows[1]!.click(); });
@@ -385,6 +389,10 @@ describe("TaskImportSettings", () => {
     await render([ready, moved], 4);
     expect(stillCurrent()).toBe(false);
     expect(host.querySelector(".task-import-results")).toBeNull();
+    await searchCatalog(host, fail!.title!);
+    expect(host.querySelector(".task-import-row strong")?.textContent).toBe(fail!.title);
+    expect(host.querySelector(".task-import-row.is-error")).toBeNull();
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
     expect(createSession).toHaveBeenCalledTimes(4);
     expect(base.moveSessionProject).toHaveBeenCalledOnce();
   });
@@ -419,6 +427,10 @@ describe("TaskImportSettings", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.changed"); });
+    await act(async () => container.querySelector<HTMLButtonElement>(".task-import-group__identity")?.click());
+    expect(container.querySelector(".task-import-row strong")?.textContent).toBe(item.title);
+    expect(container.querySelector(".task-import-row.is-error")).toBeNull();
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
     expect(current.moveSessionProject).not.toHaveBeenCalled();
     expect(current.createSession).not.toHaveBeenCalled();
     expect(current.createTarget).not.toHaveBeenCalled();
@@ -452,7 +464,8 @@ describe("TaskImportSettings", () => {
     await act(async () => buttonWithText(secondRender, "settings.sessionImport.scan").click());
     await waitFor(() => secondScan.mock.calls.length === 2);
     expect(secondScan.mock.calls[1]?.[1]?.force).toBe(true);
-    await waitFor(() => secondRender.textContent?.includes("refresh unavailable") === true);
+    await waitFor(() => secondRender.textContent?.includes("settings.sessionImport.scanSourceFailed") === true);
+    expect(secondRender.textContent).not.toContain("refresh unavailable");
     expect(secondRender.textContent).toContain("Fresh task");
     expect(secondRender.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
 
@@ -556,7 +569,58 @@ describe("TaskImportSettings", () => {
     expect(onSuccess).toHaveBeenCalledExactlyOnceWith("settings.sessionImport.importComplete");
   });
 
-  it("rejects the batch with the native failure reason and keeps the failed task selected", async () => {
+  it("keeps each public catalog issue on its own project row without exposing diagnostics or carrying issues across projects", async () => {
+    const codes = ["CODEX_CATALOG_SOURCE_CHANGED", "CATALOG_SOURCE_CHANGED", "CODEX_CATALOG_TARGET_CONFLICT",
+      "CODEX_CATALOG_MATERIALIZATION_UNAVAILABLE", "UNKNOWN"];
+    const data = catalog(batchEntries(8).map((item, index) => ({
+      ...item, projectDirectory: "C:\\Orchard", projectTargetId: "orchard",
+      ...(index === 5 ? { existingSessionId: "previous" } : {}),
+      ...(index === 6 ? { targetId: undefined, workingDirectory: "C:\\worktrees\\unavailable" } : {})
+    })));
+    const failure = (code: string) => Object.assign(new Error("CODEX_CATALOG_TARGET_CONFLICT C:\\private native://secret"), { code });
+    const createSession = vi.fn<AppController["createSession"]>(async (draft) => {
+      const code = codes[data.entries.findIndex((item) => item.title === draft.name)];
+      if (code) throw failure(code);
+      return { sessionId: "confirmed", generation: 1n };
+    });
+    const current = controller({
+      scanNativeSessionCatalog: async () => data, createSession,
+      createTarget: async () => { throw failure("CODEX_CATALOG_SOURCE_CHANGED"); },
+      moveSessionProject: async () => { throw failure("CODEX_CATALOG_TARGET_CONFLICT"); }
+    });
+    let actionPromise: Promise<void> | undefined;
+    const { host, render } = projectImportFixture(current, "issues", (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    await render("orchard");
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    let message = "";
+    await act(async () => { await actionPromise?.catch((error: Error) => { message = error.message; }); });
+    expect(message).toContain("settings.sessionImport.importFailed:7");
+    expect(message.match(/settings\.sessionImport\.changed/gu)).toHaveLength(1);
+    expect(message + host.textContent).not.toMatch(/CODEX_CATALOG|private|native:\/\//u);
+    expect(host.querySelector(".task-import-group__identity")?.textContent).toContain("settings.sessionImport.needsReview:7");
+    await act(async () => host.querySelector<HTMLButtonElement>(".task-import-group__identity")?.click());
+    const rows = [...host.querySelectorAll(".task-import-row")];
+    expect(rows.map((row) => row.querySelector("em")?.textContent)).toEqual([
+      "changed", "changed", "item.conflict", "item.unavailable", "item.error", "item.move", "item.workspace", "item.success"
+    ].map((key) => `settings.sessionImport.${key}`));
+    expect(rows.filter((row) => row.matches(".is-error"))).toHaveLength(7);
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:7");
+    await render("pear");
+    await render("orchard");
+    await act(async () => host.querySelector<HTMLButtonElement>(".task-import-group__identity")?.click());
+    expect(host.querySelectorAll(".task-import-row")).toHaveLength(8);
+    expect(host.querySelector(".task-import-row.is-error")).toBeNull();
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+    expect(createSession).toHaveBeenCalledTimes(6);
+    expect(current.createTarget).toHaveBeenCalledOnce();
+    expect(current.moveSessionProject).toHaveBeenCalledOnce();
+  });
+
+  it("reports a failed preflight on its original row without submitting or exposing the source error", async () => {
     const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => catalog([
       entry({ id: "broken", reference: "native://broken", title: "Broken task", placement: "dialogue" })
     ]));
@@ -565,11 +629,10 @@ describe("TaskImportSettings", () => {
       actionPromise = action();
       void actionPromise.catch(() => undefined);
     };
-    const container = await renderSettings(controller({
-      scanNativeSessionCatalog,
-      createSession: vi.fn(async () => { throw new Error("runtime is unavailable"); })
-    }), makeSnapshot([backend("failure", true, "Failure Runtime")]), runAction);
+    const current = controller({ scanNativeSessionCatalog });
+    const container = await renderSettings(current, makeSnapshot([backend("failure", true, "Failure Runtime")]), runAction);
     await waitFor(() => container.querySelector(".task-import-row--direct") !== null);
+    scanNativeSessionCatalog.mockRejectedValueOnce(new Error("native://secret"));
     await act(async () => container.querySelector<HTMLInputElement>(".task-import-row--direct input")?.click());
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     await waitFor(() => actionPromise !== undefined);
@@ -583,9 +646,11 @@ describe("TaskImportSettings", () => {
     });
 
     expect(actionError).toBeInstanceOf(Error);
-    expect((actionError as Error).message).toContain("runtime is unavailable");
+    expect((actionError as Error).message).toBe("settings.sessionImport.importFailed:1 settings.sessionImport.scanSourceFailed");
+    expect(current.createSession).not.toHaveBeenCalled();
+    expect(current.createTarget).not.toHaveBeenCalled();
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
-    expect(container.querySelector(".task-import-row--direct")?.textContent).toContain("settings.sessionImport.item.error");
+    expect(container.querySelector(".task-import-row--direct.is-error em")?.textContent).toBe("settings.sessionImport.scanSourceFailed");
   });
 
   it("keeps partial import results when refresh fails and retries only failed tasks", async () => {
@@ -626,9 +691,8 @@ describe("TaskImportSettings", () => {
       try { await actionPromise; } catch (error) { firstError = error; }
     });
 
-    expect((firstError as Error).message).toContain("native import failed");
-    expect((firstError as Error).message).toContain("temporary target cleanup failed");
-    expect((firstError as Error).message).toContain("snapshot refresh failed");
+    expect((firstError as Error).message).toBe("settings.sessionImport.importFailed:1 settings.sessionImport.item.error "
+      + "settings.sessionImport.cleanupFailed settings.sessionImport.refreshFailed");
     expect(onSuccess).toHaveBeenCalledExactlyOnceWith("settings.sessionImport.importComplete");
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
     const rows = [...container.querySelectorAll<HTMLElement>(".task-import-row--direct")];
@@ -669,10 +733,12 @@ describe("TaskImportSettings", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     expect(container.querySelector(".task-import-row.is-importing")?.textContent).toContain("Pending");
+    expect(buttonWithText(container, "settings.sessionImport.scan").disabled).toBe(true);
     (currentController.state as unknown as { connectionGeneration: number }).connectionGeneration = 2;
     preflight.resolve(data);
     await act(async () => { await expect(actionPromise).rejects.toThrow("settings.sessionImport.ownerChanged"); });
     expect(container.querySelector(".task-import-row.is-importing")).toBeNull();
+    expect(buttonWithText(container, "settings.sessionImport.scan").disabled).toBe(false);
     expect(container.querySelector(".task-import-row.is-success")?.textContent).toContain("Complete");
     expect(container.querySelectorAll('.task-import-row [role="checkbox"]:enabled')).toHaveLength(1);
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());

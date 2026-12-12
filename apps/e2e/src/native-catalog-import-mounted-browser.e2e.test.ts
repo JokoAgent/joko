@@ -19,8 +19,11 @@ mountedIt("imports only the recent filtered project task through the mounted Set
   const day = 86_400_000;
   const bound: string[] = [];
   let directory = "";
+  let omitOlderOnce = false;
   class CatalogAdapter extends InstrumentedFakeAdapter {
     async scanNativeSessionCatalog(): Promise<NativeSessionCatalogResult> {
+      const omitOlder = omitOlderOnce;
+      omitOlderOnce = false;
       const row = (id: string, title: string, age: number, placement: "project" | "dialogue"): NativeSessionCatalogEntry => ({
         nativeReference: `fake://catalog/${id}`, nativeSessionId: id, title,
         workingDirectory: directory, ...(placement === "project" ? { projectDirectory: directory } : {}),
@@ -32,7 +35,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
           row("older", "Quartz notes", 12, "project"),
           row("dialogue", "Unrelated dialogue", 1, "dialogue"),
           ...Array.from({ length: 48 }, (_, index) => row(`archive-${index}`, `Archive ${index}`, 40, "project"))
-        ].filter((entry) => !bound.includes(entry.nativeReference)),
+        ].filter((entry) => !(omitOlder && entry.nativeSessionId === "older") && !bound.includes(entry.nativeReference)),
         rejectedCount: 0
       };
     }
@@ -107,10 +110,20 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await openProjectImport();
     expect(await footer.textContent()).toBe("0 selected");
     await search.fill("Quartz");
+    const older = catalog.locator(".task-import-row").filter({ hasText: "Quartz notes" });
+    await older.getByRole("checkbox").click();
+    omitOlderOnce = true;
+    await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
+    await older.getByText("The task or its destination changed. Review the latest scan.", { exact: true }).waitFor();
+    await catalog.getByRole("button", { name: "Import selected", exact: true }).waitFor();
+    expect(await footer.textContent()).toBe("1 selected");
+    expect(await catalog.locator(".task-import-row.is-error").count()).toBe(1);
+    expect(bound).toEqual([]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
     await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
+    expect(await older.locator("em").textContent()).toBe("The task or its destination changed. Review the latest scan.");
     expect(bound).toEqual(["fake://catalog/recent"]);
     const imported = fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor);
     expect(imported).toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
