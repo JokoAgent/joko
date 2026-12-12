@@ -141,6 +141,7 @@ import {
   type ConversationSearchStatusFilter
 } from "./conversation-search.js";
 import type { Translator } from "./types.js";
+import type { PaletteTaskScope } from "./command-palette-tasks.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
@@ -333,6 +334,7 @@ const SIDEBAR_SESSION_INFO_OPTIONS = [
 ] as const;
 export interface SidebarProps {
   readonly appShortcutOverrides?: SidebarFrameProps["appShortcutOverrides"];
+  readonly renderTaskPalette?: (scope: PaletteTaskScope) => ReactNode;
   readonly groupNavigation?: ReactNode;
   readonly snapshot: AppSnapshot;
   readonly activeSessionId?: string;
@@ -705,6 +707,26 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const remoteProjectMembers = useMemo(() => remotePinsOnly ? new Map(remoteSearchScopes.map(scope => [scope.profileId, scope.pinned])) : selectedRemoteSearchProjects === undefined ? undefined : new Map(selectedRemoteProfiles.map(profile => [
     profile.id, new Set(selectedRemoteSearchProjects.filter(choice => choice.profileId === profile.id).flatMap(choice => choice.sessionIds))
   ] as const)), [remotePinsOnly, remoteSearchScopes, selectedRemoteProfiles, selectedRemoteSearchProjects]);
+  // Share the sidebar's selected scope without writing its query, starting message searches or opening a drawer.
+  const paletteScope: PaletteTaskScope = (profile, source) => {
+    const local = profile.id === currentSearchProfileId;
+    const taskSource = local ? localTaskSource : remoteTaskSource;
+    if (!searchContextAvailable || taskSource === false
+      || local && (!currentMachineIncluded || !searchCurrentProject)
+      || !local && (lockedSearchTargetId !== undefined || sidebarLayout.projectFilter !== "all"
+        || typeof remoteTaskSource === "object" && remoteTaskSource.profileKey !== remoteMachineProfileKey(profile))) return [];
+    const now = Date.now();
+    const cutoff = sidebarLastActivityCutoff(messageSearchLastActivity, now);
+    const candidates = sessionsForSidebarStatus(local ? localSearchSessions : source.sessions,
+      messageSearchStatus === "all" ? sidebarLayout.status : messageSearchStatus);
+    return filterSidebarSessions(candidates, sidebarLayout, now, hiddenProjectIds).filter(session => {
+      if (!matchesSearchTaskSource(session, taskSource) || messageSearchBackendId !== "all" && session.backendId !== messageSearchBackendId
+        || cutoff !== undefined && session.updatedAt < cutoff) return false;
+      if (local) return localSearchProjectIds === "all" || session.projectId !== undefined && localSearchProjectIds.includes(session.projectId);
+      return !remoteDeletedKeys.has(federatedSessionSearchKey(profile.id, session.id))
+        && (remoteProjectMembers === undefined || remoteProjectMembers.get(profile.id)?.has(session.id) === true);
+    });
+  };
   const remoteLastActivityCutoff = sidebarLastActivityCutoff(sidebarLayout.lastActivity, Date.now());
   const remoteMachineTaskEntries = useMemo(() => sidebarLayout.projectFilter !== "all" ? [] : remoteMachineCaches.flatMap((cache) => cache.sessions
     .filter((session) => !sidebarTaskPinned(session) && remoteSessionMatchesSidebarStatus(session, sidebarLayout.status)
@@ -2232,7 +2254,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     </div>
   );
 
-  return <>{extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrameBody
+  return <>{props.renderTaskPalette?.(paletteScope)}
+  {extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrameBody
     t={t}
     railSearchButtonRef={railSearchButtonRef}
     railSearchHasPopup="dialog"

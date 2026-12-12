@@ -146,6 +146,122 @@ describe("Desktop system handoff App boundary", () => {
     await fixture.dispose();
   });
 
+  it("uses only selected live tasks in the mixed palette and disarms a retired task instead of choosing its namesake", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const shared = { ...session("shared"), name: "Shared needle", updatedAt: 20 };
+    const hidden = { ...session("hidden"), name: "Hidden needle", hidden: true };
+    const sideChat: SessionView = { ...session("side"), name: "Side needle", derivationOrigin: {
+      kind: "fork", sourceSessionId: shared.id, sideChat: true, sourceSessionAvailable: true, sourceMessageAvailable: true
+    } };
+    const base = connectedState({ route: { kind: "session", sessionId: "current" }, sessions: [session("current"), shared, hidden, sideChat] });
+    const profile = { id: "profile-b", deviceId: "device-b", serverId: "server-b", name: "East", origin: "https://east.example" };
+    const live = { profile, epoch: 3, partners: [], snapshot: { ...emptySnapshot(), generation: 7n, revision: 1n,
+      sessions: [{ ...shared, generation: 8n, updatedAt: 10 }, hidden, sideChat] } };
+    const initial: ControllerState = { ...base, profiles: [...base.profiles, profile], snapshot: { ...base.snapshot, generation: 1n },
+      machinePresenceByProfile: { "profile-a": "current", "profile-b": "online" }, nativeTaskStatusLiveSources: [live],
+      machineCaches: [machineCacheFromSnapshot(profile, { ...live.snapshot, sessions: [{ ...shared, name: "Cached needle" }] })] };
+    const navigate = vi.fn<AppController["navigate"]>();
+    const pending = deferred<void>();
+    const openMachineSession = vi.fn<AppController["openMachineSession"]>(() => pending.promise);
+    const searchRemoteSessionMessages = vi.fn<AppController["searchRemoteSessionMessages"]>();
+    const searchAllSessionMessages = vi.fn<AppController["searchAllSessionMessages"]>();
+    const view = renderApp(initial, { navigate, openMachineSession, searchRemoteSessionMessages, searchAllSessionMessages });
+    await view.render();
+    const trigger = view.container.querySelector<HTMLAnchorElement>(".skip-link")!;
+    const editor = view.container.querySelector<HTMLInputElement>("#conversation-search-input")!;
+    const dialog = () => document.querySelector<HTMLElement>('.command-palette[role="dialog"]');
+    const input = () => dialog()!.querySelector<HTMLInputElement>('[role="combobox"]')!;
+    const rows = () => [...dialog()!.querySelectorAll<HTMLButtonElement>("[data-task-option]")];
+    const active = () => document.getElementById(input().getAttribute("aria-activedescendant") ?? "");
+    const key = (element: HTMLElement, code: string, extra: KeyboardEventInit = {}) => {
+      const mac = currentAppShortcutPlatform() === "darwin";
+      const event = new KeyboardEvent("keydown", { key: code, code, cancelable: true, bubbles: true,
+        ...(code === "KeyK" ? { key: "K", ctrlKey: !mac, metaKey: mac, shiftKey: true } : {}), ...extra });
+      element.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const filter = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), text);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const open = async () => {
+      trigger.focus();
+      await act(async () => { expect(key(trigger, "KeyK")).toBe(true); });
+      expect(document.activeElement).toBe(input());
+    };
+    editor.focus();
+    await act(async () => { expect(key(editor, "KeyK")).toBe(false); });
+    expect(document.activeElement).toBe(editor);
+    trigger.focus();
+    await act(async () => {
+      expect(key(trigger, "KeyK", { isComposing: true })).toBe(false);
+      expect(key(trigger, "KeyK", { shiftKey: false, key: "k" })).toBe(false);
+    });
+    expect(dialog()).toBeNull();
+    await open();
+    await filter(">new-maker");
+    expect(rows()).toHaveLength(0);
+    expect(active()?.dataset.commandId).toBe("new-maker");
+    await act(async () => { key(input(), "Escape"); });
+    expect(document.activeElement).toBe(trigger);
+
+    await open();
+    await filter("needle");
+    expect(rows().map(row => row.querySelector("small")?.textContent)).toEqual(["Local", "East"]);
+    expect(rows().map(row => row.querySelector("strong")?.textContent)).toEqual([shared.name, shared.name]);
+    await act(async () => { key(input(), "ArrowDown"); });
+    expect(active()).toBe(rows()[1]);
+    const newer = { ...live, snapshot: { ...live.snapshot, sessions: [{ ...live.snapshot.sessions[0]!, updatedAt: 30 }] } };
+    await view.render({ ...initial, nativeTaskStatusLiveSources: [newer] });
+    expect(active()).toBe(rows()[0]);
+    expect(active()?.textContent).toContain("East");
+    const stale = rows()[0]!;
+    const replaced = { ...initial, nativeTaskStatusLiveSources: [{ ...newer, epoch: 4 }] };
+    await view.render(replaced);
+    expect(input().hasAttribute("aria-activedescendant")).toBe(false);
+    await act(async () => { key(input(), "Enter"); stale.click(); });
+    expect(openMachineSession).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    await act(async () => { key(input(), "ArrowDown"); });
+    const selected = rows()[0]!;
+    await act(async () => { key(input(), "Enter", { isComposing: true }); key(input(), "Enter", { repeat: true }); });
+    expect(openMachineSession).not.toHaveBeenCalled();
+    await act(async () => { key(input(), "Enter"); selected.click(); });
+    expect(openMachineSession).toHaveBeenCalledExactlyOnceWith(profile.id, shared.id, expect.objectContaining({
+      serverId: profile.serverId, expectedGeneration: 8n, openAtLatest: true, isCurrent: expect.any(Function)
+    }));
+    const current = openMachineSession.mock.calls[0]![2]!.isCurrent!;
+    expect(current()).toBe(true);
+    expect(dialog()).toBeNull();
+    await view.render({ ...replaced, machinePresenceByProfile: { ...initial.machinePresenceByProfile, "profile-b": "accessDenied" } });
+    expect(current()).toBe(false);
+    await act(async () => pending.resolve(undefined));
+    await open();
+    await filter("needle");
+    expect(rows().map(row => row.querySelector("small")?.textContent)).toEqual(["Local"]);
+    await view.render({ ...initial, nativeTaskStatusLiveSources: [{ ...live, profile: { ...profile, deviceId: "replaced" } }] });
+    expect(rows()).toHaveLength(1);
+    await view.render({ ...initial, preferences: { ...initial.preferences, machineSelection: [profile.id] } });
+    expect(rows().map(row => row.querySelector("small")?.textContent)).toEqual(["East"]);
+    expect(active()).toBeNull();
+    await act(async () => { key(input(), "Enter"); });
+    expect(openMachineSession).toHaveBeenCalledTimes(1);
+    await view.render({ ...initial, machinePresenceByProfile: { ...initial.machinePresenceByProfile, "profile-b": "offline" } });
+    expect(rows().map(row => row.querySelector("small")?.textContent)).toEqual(["Local"]);
+    await act(async () => rows()[0]!.click());
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: shared.id, openAtLatest: true },
+      { isCurrent: expect.any(Function) });
+    expect(searchAllSessionMessages).not.toHaveBeenCalled();
+    expect(searchRemoteSessionMessages).not.toHaveBeenCalled();
+    await open();
+    await view.render({ ...initial, connectionGeneration: 2 });
+    expect(dialog()).toBeNull();
+    await view.render({ ...initial, sessionAccess: { role: "guest", editableQueueItemIds: new Set<string>() } });
+    trigger.focus();
+    await act(async () => { expect(key(trigger, "KeyK")).toBe(false); });
+    expect(dialog()).toBeNull();
+  });
+
   it("passes a remote search hit into the owned machine open and lets a newer New Task navigation stand", async () => {
     vi.useFakeTimers();
     const task = session("remote-task");

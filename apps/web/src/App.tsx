@@ -77,6 +77,7 @@ import {
 import { useAppShortcut } from "./use-app-shortcut.js";
 import { ShortcutHelpDialog } from "./components/ShortcutHelpDialog.js";
 import { GlobalCommandPalette, type WindowCommands } from "./components/GlobalCommandPalette.js";
+import { paletteTasks, type PaletteTaskScope } from "./components/command-palette-tasks.js";
 import { EMPTY_SESSION_VISIT_HISTORY, sessionVisitTarget, updateSessionVisitHistory } from "./session-visit-history.js";
 import { windowZoomAfterIntent, type WindowZoomIntent } from "./appearance-settings.js";
 import { GAMEPAD_PANEL_EVENT, useGamepadInput } from "./gamepad-client.js";
@@ -2218,6 +2219,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
   const creatingNewSession = state.route.kind === "newSession";
   const commandOwner = !auxiliaryApplicationWindow && state.route.kind !== "sharedTask" && state.sessionAccess === undefined
     && state.taskSource?.kind !== "joined" ? connectionOwner : undefined;
+  const commandKey = JSON.stringify([commandOwner, state.navigationRevision, state.route.kind, activeSession?.id, activeSession?.generation.toString()]);
   const openCommandRoute = (route: { kind: "newSession" } | { kind: "settings" }) => {
     const source = window.location.hash;
     runAction("command:" + route.kind, async () => {
@@ -2244,6 +2246,35 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
     "zoom-out": zoomCommand("zoom-out", "decrease"),
     "zoom-reset": zoomCommand("zoom-reset", "reset")
   };
+  const renderTaskPalette = (scope: PaletteTaskScope) => commandOwner === undefined || state.route.kind === "files"
+    || explicitSessionOwnerPending || backgroundTaskPending ? null : <GlobalCommandPalette
+    key={commandKey} actions={windowCommands} overrides={shortcutOverrides} t={t}
+    tasks={{
+      list: () => paletteTasks(state, scope),
+      contains: key => paletteTasks(controllerRef.current.state, scope).some(task => task.key === key),
+      open: (task, stillVisible) => {
+        const isCurrent = () => {
+          const current = controllerRef.current.state;
+          return authenticatedConnectionKey(current) === commandOwner && current.navigationRevision === state.navigationRevision
+            && current.route.kind === state.route.kind && current.sessionAccess === undefined && current.taskSource?.kind !== "joined"
+            && stillVisible();
+        };
+        const current = controllerRef.current;
+        if (current.isMachineRouteHandoffPending?.() || !isCurrent()) return false;
+        if (task.remote) {
+          runAction("open-machine-session:" + task.profileId + ":" + task.sessionId, () =>
+            current.openMachineSession(task.profileId, task.sessionId, {
+              serverId: task.serverId, expectedGeneration: task.generation, openAtLatest: true, isCurrent
+            }));
+        } else {
+          messageJumpGenerationRef.current += 1;
+          setTimelineFocusRequest(undefined);
+          setSearchTimelineWindow(undefined);
+          current.navigate({ kind: "session", sessionId: task.sessionId, openAtLatest: true }, { isCurrent });
+        }
+        return true;
+      }
+    }} />;
   const inspectorOpen = state.preferences.inspectorOpen && state.route.kind === "session" && activeSession !== undefined && activeReviewerRun === undefined;
   const inspectorAttached = inspectorOpen && !inspectorDetached;
   const openInspector = (): void => {
@@ -2958,7 +2989,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       <a className="skip-link" href="#main-content">{t("app.skipToContent")}</a>
       <DesktopPageSearchBar overrides={shortcutOverrides} t={t} onOpenChange={setDesktopPageSearchOpen} />
       {commandOwner !== undefined && <GlobalCommandPalette
-        key={JSON.stringify([commandOwner, state.navigationRevision, state.route.kind, activeSession?.id, activeSession?.generation.toString()])}
+        key={commandKey}
         actions={windowCommands} overrides={shortcutOverrides} t={t} />}
       {!auxiliaryApplicationWindow && <ShortcutHelpDialog key={connectionOwner} overrides={shortcutOverrides} t={t} onCustomize={() => {
         const source = window.location.hash;
@@ -2970,6 +3001,7 @@ export function AppWithController({ controller, initialInspectorSubagentFocusReq
       }} />}
       {applicationMenuFeedback}
       {!formalFilesMode && !settingsRoute && <Sidebar
+        renderTaskPalette={renderTaskPalette}
         appShortcutOverrides={shortcutOverrides}
         groupNavigation={<><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerNetworkNavigation controller={controller} onClose={closeNavigation} /></>}
         snapshot={sidebarSnapshot}
