@@ -151,11 +151,23 @@ export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<numb
     }
     const previous = row["preceding_tool_use_ids"];
     if (Array.isArray(previous)) {
+      // A summary names the last N preceding calls per original ID, possibly
+      // across assistant rows. A negative start keeps the old partial-history fallback.
+      const starts = new Map<string, number>();
+      for (const item of previous) {
+        const id = identifier(item);
+        if (!id) continue;
+        const entries = calls.get(id);
+        if (entries) starts.set(id, (starts.get(id) ?? beforeRow(entries, index)) - 1);
+      }
       const positions = new Map<string, number>();
       for (const [slot, item] of previous.entries()) {
         const id = identifier(item);
         if (!id) continue;
-        const next = referenceCall(calls.get(id), id, index, positions) ?? isolatedId(id);
+        const entries = calls.get(id), start = starts.get(id);
+        const next = entries && start !== undefined && start >= 0
+          ? entries[start]!.id : referenceCall(entries, id, index, positions) ?? isolatedId(id);
+        if (start !== undefined && start >= 0) starts.set(id, start + 1);
         if (next !== id) { previous[slot] = next; changed.add(index); }
       }
     }

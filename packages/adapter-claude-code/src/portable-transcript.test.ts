@@ -100,6 +100,42 @@ describe("Claude portable transcript project ownership", () => {
     }
   });
 
+  it("maps repeated tool summary IDs to the latest preceding calls without borrowing later calls on resume", async () => {
+    const f = await backupFixture();
+    try {
+      const assistant = (...ids: string[]) => ({ type: "assistant", message: { role: "assistant",
+        content: ids.map(id => ({ type: "tool_use", id, name: "Read", input: { file_path: "Read_5" } })) } });
+      const summary = (...ids: unknown[]) => ({ type: "tool_use_summary", preceding_tool_use_ids: ids });
+      const raw = [
+        assistant("Read_5", "Read_5"),
+        summary("Read_5"),
+        assistant("Read_7", "Read_5"),
+        summary("Read_5", "Read_7", "Read_5"),
+        summary("Read_7", "unknown", null, "Read_7"),
+        assistant("Read_5", "Read_7")
+      ].map(row => JSON.stringify({ ...row, sessionId: f.source.sessionId, uuid: randomUUID() }) + "\n").join("");
+      await writeFile(f.path, raw);
+      await repairClaudeStoredTranscript(f.source);
+      const repaired = await readFile(f.path, "utf8");
+      const rows = repaired.trimEnd().split("\n").map(line => JSON.parse(line) as {
+        message: { content: { id: string; input: { file_path: string } }[] };
+        preceding_tool_use_ids: unknown[];
+      });
+      const calls = [rows[0]!, rows[2]!, rows[5]!].flatMap(row => row.message.content);
+      const ids = calls.map(call => call.id);
+      expect(new Set(ids).size).toBe(6);
+      expect(calls.every(call => call.id.startsWith("toolu_joko_") && call.input.file_path === "Read_5")).toBe(true);
+      expect(rows[1]!.preceding_tool_use_ids).toEqual([ids[1]]);
+      expect(rows[3]!.preceding_tool_use_ids).toEqual([ids[1], ids[2], ids[3]]);
+      expect(rows[4]!.preceding_tool_use_ids).toEqual([ids[2], "unknown", null, ids[2]]);
+      const key = createHash("sha256").update(raw).digest("base64url").slice(0, 18);
+      expect(await readFile(f.path + ".bak." + key, "utf8")).toBe(raw);
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path, "utf8")).toBe(repaired);
+      expect(await readdir(f.directory)).toHaveLength(2);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it.each(["timestamp", "version", "mode-key"])("reuses a verified same-transcript %s backup without moving it", async kind => {
     const f = await backupFixture();
     try {
