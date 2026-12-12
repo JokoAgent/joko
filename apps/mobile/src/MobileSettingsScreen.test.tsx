@@ -13,11 +13,13 @@ import {
   DeviceSchema,
   ProviderAccountUsageSnapshotSchema,
   type ProviderAccountUsageSnapshot,
+  UsageHistorySchema,
   SnapshotSchema
 } from "@joko/contracts";
 import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '@joko/contracts';
 import { MobileServerAccessSettings } from './MobileServerAccessSettings';
 import { emptyMobileAutomationsState } from "./mobile-automation";
+import { mobileComputerUsage } from "./mobile-computer-usage";
 import type { MobileState, SavedMobileConnection } from "./mobile-client";
 import { emptyMobileFilesState } from "./workspace-files";
 import { emptyMobilePartnerPrivateState } from "./mobile-partner-private";
@@ -704,6 +706,56 @@ describe("MobileSettingsScreen", () => {
     act(() => { expect(native.hardwareBack?.()).toBe(true); });
     expect(mounted.container.textContent).toContain("Connection settings");
     expect(mounted.onBack).not.toHaveBeenCalled();
+  });
+
+  it.each(["en", "zh-CN"] as const)("shows model counts only for the chosen Token card without merging or fetching a second ledger (%s)", async locale => {
+    const now = Date.parse("2026-03-16T13:00:00Z");
+    vi.useFakeTimers({ now });
+    try {
+      const zh = locale === "zh-CN";
+      const office = { ...profile, profileId: "office", displayName: "Office", serverId: "office-server", origin: "https://office.example" };
+      let incomplete = false;
+      const read = vi.fn<NonNullable<MobileSettingsClient["readComputerUsage"]>>(async (profileId, signal) => {
+        const remote = profileId === office.profileId;
+        const day = "2026-03-16", key = "receipt:" + profileId;
+        const counts = remote ? [7n, 5n, 4n, 3n, 1n] : [9_007_199_254_740_992n, 1n];
+        const history = create(UsageHistorySchema, {
+          generatedAt: { seconds: BigInt(now / 1000 - (remote ? 0 : 1)) },
+          days: [{ day, usage: { totalTokens: remote ? 20n : 9_007_199_254_740_993n } }],
+          modelDaily: counts.slice(0, remote && incomplete ? -1 : counts.length).map((totalTokens, index) => ({
+            day, backendId: "native", model: { providerId: "provider", modelId: (remote ? "Office-" : "Local-") + index },
+            usage: { totalTokens }
+          }))
+        });
+        const { tokenCard } = mobileComputerUsage([{ profileId, source: { key, providers: [] } }],
+          new Map([[profileId, { sourceKey: key, receivedAt: now, history }]]), now, profileId);
+        return { profileId, name: profileId, receivedAt: now, expiresAt: now + 60_000, partial: false,
+          isCurrent: () => !signal.aborted, tokenCard, quotas: [] };
+      });
+      const view = mount({ state: mobileState({ saved: [profile, office] }), client: mobileClient({ readComputerUsage: read }),
+        locale: { ...readyLocale, effectiveLocale: locale } });
+      const all = zh ? "所有已配对电脑" : "All paired computers";
+      const heading = zh ? "今日各模型用量" : "Today’s tokens by model";
+      act(() => button(view.container, zh ? "用量与配额" : "Usage and quotas").click());
+      await act(async () => button(view.container, all).click());
+      expect(view.container.textContent).toContain(heading);
+      expect(view.container.textContent).toContain("35%Office-0 · 7");
+      expect(view.container.textContent).toContain("native · provider");
+      expect(view.container.textContent).toContain(zh ? "20%其他模型 · 4" : "20%Other models · 4");
+      expect(view.container.textContent).not.toContain("Office-3");
+      expect(view.container.textContent).not.toContain("Local-");
+      await act(async () => button(view.container, "Field phone · " + profile.origin).click());
+      expect(view.container.textContent).toContain(">99%Local-0 · 9007199254740992");
+      expect(view.container.textContent).toContain("<1%Local-1 · 1");
+      expect(view.container.textContent).not.toContain("Office-0");
+      incomplete = true;
+      await act(async () => button(view.container, all).click());
+      expect(view.container.textContent).toContain("20 · 2026-03-16 UTC");
+      expect(view.container.textContent).not.toContain(heading);
+      expect(view.container.textContent).not.toContain("Local-");
+      expect(view.container.textContent).not.toContain("Office-0");
+      expect(read.mock.calls.map(([id]) => id)).toEqual([profile.profileId, office.profileId, profile.profileId, profile.profileId, office.profileId]);
+    } finally { vi.useRealTimers(); }
   });
 
   it("does not restore cancelled or revoked late usage after returning to the foreground", async () => {

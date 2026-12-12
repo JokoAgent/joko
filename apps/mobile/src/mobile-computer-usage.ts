@@ -30,6 +30,39 @@ interface TokenCard {
   generatedAt: number;
   receivedAt: number;
   totalTokens: bigint;
+  modelBreakdown?: readonly TokenModelBucket[];
+}
+
+interface TokenModelBucket {
+  /** Omitted only for the combined tail of a verified ledger. */
+  readonly model?: { backendId: string; providerId: string; modelId: string };
+  readonly totalTokens: bigint;
+}
+
+// GetUsageHistory(days: 1) already includes daily rows from this exact ledger.
+// Neither the undated model summaries nor a second computer can fill a gap.
+function dailyModelBreakdown(history: UsageHistory | undefined, day: string, total: bigint): TokenModelBucket[] | undefined {
+  if (!history || history.days.length !== 1 || total <= 0n || !history.modelDaily?.length || history.modelDaily.length > 4_096) return;
+  const seen = new Set<string>();
+  const rows: TokenModelBucket[] = [];
+  let sum = 0n;
+  for (const row of history.modelDaily) {
+    const tokens = row.usage?.totalTokens;
+    if (row.day !== day || !row.model || typeof tokens !== "bigint" || tokens < 0n) return;
+    const { backendId, model: { providerId, modelId } } = row;
+    const route = [backendId, providerId, modelId];
+    if (route.some(id => typeof id !== "string" || !id || id.length > 512 || id.trim() !== id || /[\x00-\x1f\x7f\u2028-\u202e\u2066-\u2069]/u.test(id))) return;
+    const key = JSON.stringify(route);
+    if (seen.has(key)) return;
+    seen.add(key);
+    sum += tokens;
+    if (tokens > 0n) rows.push({ model: { backendId, providerId, modelId }, totalTokens: tokens });
+  }
+  if (sum !== total) return;
+  rows.sort((a, b) => a.totalTokens === b.totalTokens ? 0 : a.totalTokens > b.totalTokens ? -1 : 1);
+  if (rows.length <= 4) return rows;
+  const top = rows.slice(0, 3);
+  return [...top, { totalTokens: total - top.reduce((count, row) => count + row.totalTokens, 0n) }];
 }
 
 /** Selection follows the same UTC ledger rule for raw snapshots and verified per-computer receipts.
@@ -133,7 +166,8 @@ export function mobileComputerUsage(computers: readonly MobileUsageComputer[], s
     // The undated "today" summary is not a fallback. Never add ledgers across computers.
     if (day === today && generatedAt !== undefined && totalTokens !== undefined) {
       history.push({ profileId, state: "ready", day });
-      cards.push({ profileId, day, generatedAt, receivedAt, totalTokens });
+      const modelBreakdown = dailyModelBreakdown(snapshot.history, day, totalTokens);
+      cards.push({ profileId, day, generatedAt, receivedAt, totalTokens, ...(modelBreakdown ? { modelBreakdown } : {}) });
     } else history.push({ profileId, state: day && day !== today ? "different-day" : "waiting", day });
 
     // A normal provider ID, name or matching allowance is never proof of a shared account.

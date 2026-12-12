@@ -779,12 +779,14 @@ function usageCopy(locale: MobileSupportedLocale) {
     all: "所有已配对电脑", singleLedger: "Token 只显示一台电脑最新的当日快照，不跨电脑相加。", offline: "电脑离线或暂时无法访问。",
     empty: "没有可用的配对电脑。", loading: "正在核对这台电脑的用量…", failed: "无法核实用量。请检查电脑是否在线且仍已配对。",
     source: "统计来源", tokens: "今日 Token", quota: "账户额度", unavailable: "暂无可用数据", partial: "部分账户额度暂不可用。",
+    byModel: "今日各模型用量", otherModels: "其他模型",
     cancel: "取消读取", refresh: "快照已过期，请重新选择电脑。"
   } : {
     title: "Usage and quotas", choose: "Choose paired computers to see today’s usage without switching your connection.",
     all: "All paired computers", singleLedger: "Tokens come from one computer’s latest snapshot for today, not a sum.", offline: "Offline or unreachable.",
     empty: "No paired computers available.", loading: "Checking usage on this computer…", failed: "Couldn’t verify usage. Check that the computer is online and still paired.",
     source: "Source", tokens: "Today’s tokens", quota: "Account limits", unavailable: "Unavailable", partial: "Some account limits are unavailable.",
+    byModel: "Today’s tokens by model", otherModels: "Other models",
     cancel: "Cancel read", refresh: "Snapshot expired. Choose the computer again."
   };
 }
@@ -820,6 +822,20 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   });
   const tokenCard = mobileUsageTokenCard(visible.map(row => row.result?.tokenCard), now);
   const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
+  const tokens = <>
+    <InformationRow label={copy.tokens} value={tokenCard
+      ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
+    {tokenCard?.modelBreakdown && tokenCard.totalTokens > 0n && <>
+      <Text accessibilityRole="header" style={[styles.label, { color: colors.ink }]}>{copy.byModel}</Text>
+      {tokenCard.modelBreakdown.map(({ model, totalTokens }) => {
+        const percent = (totalTokens * 100n + tokenCard.totalTokens / 2n) / tokenCard.totalTokens;
+        const label = percent === 0n ? "<1%" : percent === 100n && totalTokens < tokenCard.totalTokens ? ">99%" : percent.toString() + "%";
+        return <InformationRow key={model ? JSON.stringify([model.backendId, model.providerId, model.modelId]) : "other"}
+          label={label} value={(model?.modelId ?? copy.otherModels) + " · " + totalTokens.toString()
+            + (model ? "\n" + model.backendId + " · " + model.providerId : "")} colors={colors} />;
+      })}
+    </>}
+  </>;
 
   // Only redraw the visible windows and credits. Their deadlines do not retire a computer's ledger.
   const [quotaTick, redrawQuota] = useState(0);
@@ -916,8 +932,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
       onPress={() => load([profile], false)} />)}
     {visible[0]?.read.all && <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <Text style={[styles.label, { color: colors.ink }]}>{copy.all}</Text>
-      <InformationRow label={copy.tokens} value={tokenCard
-        ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />
+      {tokens}
       {tokenCard && tokenSource?.result && <InformationRow label={copy.source} value={tokenSource.result.name + " · "
         + tokenSource.profile.origin + " · " + new Date(tokenCard.generatedAt).toLocaleString(language)} colors={colors} />}
       <Text style={[styles.caption, { color: colors.muted }]}>{copy.singleLedger}</Text>
@@ -934,8 +949,7 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
         {read.error && <ErrorNotice text={copy[read.error]} colors={colors} />}
         {read.result && !result && <ErrorNotice text={copy.refresh} colors={colors} />}
         {result && <>
-          {!read.all && <InformationRow label={copy.tokens} value={tokenCard
-            ? tokenCard.totalTokens.toString() + " · " + tokenCard.day + " UTC" : copy.unavailable} colors={colors} />}
+          {!read.all && tokens}
           {!result.quotas.length && <InformationRow label={copy.quota} value={copy.unavailable} colors={colors} />}
           {result.quotas.map(row => <MobileAccountUsageSummary key={JSON.stringify([profile.profileId, row.backendId, row.providerId])}
             snapshot={row.usage} providerName={row.name + " · " + row.backendId} now={now} colors={colors} locale={language} />)}

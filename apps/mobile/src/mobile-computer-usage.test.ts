@@ -58,6 +58,53 @@ describe("Mobile computer usage snapshots", () => {
     expect(mobileComputerUsage(computers, cache, now, "missing")).toEqual({ history: [], tokenCard: undefined, quotas: [] });
   });
 
+  const modelRow = (modelId: string, totalTokens: bigint, backendId = "native", providerId = "provider") => ({
+    day: "2026-03-16", backendId, model: { providerId, modelId }, usage: { totalTokens }
+  });
+  it("keeps the selected computer's entire daily breakdown, separate lookalikes and exact combined tail", () => {
+    const large = 9_007_199_254_740_993n;
+    const ledger = create(UsageHistorySchema, { ...history(now - 1000, large + 13n), modelDaily: [
+      modelRow("extra", 1n), modelRow("same", 7n, "second"), modelRow("same", 3n, "native", "other"),
+      modelRow("same", large), modelRow("small", 2n), modelRow("idle", 0n)
+    ] });
+    const computers = [computer("a"), computer("b")];
+    const cache = new Map([
+      ["a", snapshot("a", { history: ledger })],
+      ["b", snapshot("b", { history: history(now, 10n) })]
+    ]);
+    const selected = mobileComputerUsage(computers, cache, now, "a").tokenCard!;
+    expect(selected.totalTokens).toBe(large + 13n);
+    expect(selected.modelBreakdown).toEqual([
+      { model: { backendId: "native", providerId: "provider", modelId: "same" }, totalTokens: large },
+      { model: { backendId: "second", providerId: "provider", modelId: "same" }, totalTokens: 7n },
+      { model: { backendId: "native", providerId: "other", modelId: "same" }, totalTokens: 3n },
+      { totalTokens: 3n }
+    ]);
+    const latest = mobileComputerUsage(computers, cache, now).tokenCard!;
+    expect(latest).toMatchObject({ profileId: "b", totalTokens: 10n });
+    expect(latest.modelBreakdown).toBeUndefined();
+  });
+
+  it.each([
+    { reason: "missing", rows: [] },
+    { reason: "duplicate", rows: [modelRow("model", 4n), modelRow("model", 6n)] },
+    { reason: "different day", rows: [modelRow("today", 4n), { ...modelRow("old", 6n), day: "2026-03-15" }] },
+    { reason: "incomplete", rows: [modelRow("partial", 9n)] },
+    { reason: "excess", rows: [modelRow("excess", 11n)] },
+    { reason: "negative", rows: [modelRow("first", 11n), modelRow("negative", -1n)] },
+    { reason: "missing usage", rows: [modelRow("model", 10n), { ...modelRow("missing", 0n), usage: undefined }] },
+    { reason: "missing key", rows: [{ ...modelRow("model", 10n), model: undefined }] },
+    { reason: "missing provider", rows: [modelRow("model", 10n, "native", "")] },
+    { reason: "malformed ID", rows: [modelRow("line\nbreak", 10n)] },
+    { reason: "mixed days", rows: [modelRow("model", 10n)] }
+  ])("retains just the exact day's total with $reason model facts", ({ reason, rows }) => {
+    const ledger = create(UsageHistorySchema, { ...history(now, 10n), modelDaily: rows,
+      models: [{ backendId: "native", model: { providerId: "provider", modelId: "undated" }, usage: { totalTokens: 10n } }] });
+    if (reason === "mixed days") ledger.days.push(...history(now - 86_400_000, 42n).days);
+    const result = mobileComputerUsage([computer("a")], new Map([["a", snapshot("a", { history: ledger })]]), now);
+    expect(result.tokenCard).toEqual({ profileId: "a", day: "2026-03-16", generatedAt: now, receivedAt: now, totalTokens: 10n });
+  });
+
   it("does not revive a removed, offline or replaced owner from cache; rejects duplicate or missing daily facts", () => {
     const duplicate = history(now, 33n);
     duplicate.days.push(...duplicate.days);

@@ -5609,6 +5609,8 @@ describe("explicit saved-computer usage reads", () => {
       models: [create(ModelDescriptorSchema, { backendId: "shared", key: create(ModelKeySchema, { providerId: "account", modelId: "model" }),
         source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.SHARE }) })] }) };
     const history = create(UsageHistorySchema, { generatedAt: { seconds: BigInt(now / 1000) },
+      modelDaily: [{ day: "2026-03-16", backendId: "native", model: { providerId: "account", modelId: "Original" },
+        usage: { totalTokens: 9_007_199_254_740_999n } }],
       days: [{ day: "2026-03-16", usage: { totalTokens: 9_007_199_254_740_999n } }] });
     vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? remoteNode : node);
     vi.mocked(network.readOwner).mockImplementation(async value => value.profileId === remote.profileId ? owner : { connection, device, snapshot });
@@ -5635,6 +5637,9 @@ describe("explicit saved-computer usage reads", () => {
     expect(network.getHomeUsage).toHaveBeenCalledExactlyOnceWith(remote, expect.any(AbortSignal));
     expect(network.getProviderUsage).toHaveBeenCalledExactlyOnceWith(remote, "native", "account", expect.any(AbortSignal));
     expect(result.tokenCard).toMatchObject({ profileId: remote.profileId, day: "2026-03-16", totalTokens: 9_007_199_254_740_999n });
+    expect(result.tokenCard?.modelBreakdown).toEqual([
+      { model: { backendId: "native", providerId: "account", modelId: "Original" }, totalTokens: 9_007_199_254_740_999n }
+    ]);
     expect(result.quotas).toMatchObject([{ name: "Plan", usage: { primaryWindow: { usedPercent: 21 } } }]);
     expect(app.state.owner).toBe(active); expect(app.state.selectedId).toBe(selected);
     expect(app.state.activeProfileId).toBe(credential.profileId); expect(saved.automaticProfile()).toBe(credential.profileId);
