@@ -4800,13 +4800,14 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
   const messageRows = useMemo(() => state.window !== undefined
     ? observedRows
     : optimisticOwnerKey === undefined && state.status !== "connecting"
-      ? projectMobilePendingOutboxRows(observedRows, localOutbox.filter(record => record.state === "accepted"), state.status === "connected")
+      ? projectMobilePendingOutboxRows(observedRows, localOutbox.filter(record => record.state === "accepted"), state.status === "connected", taskTimelineEvents)
     : projectMobilePendingOutboxRows(projectMobileOptimisticUserRows(
         observedRows,
         ownerOptimisticRows,
         optimisticOwnerKey ?? ownerOptimisticRows[0]?.ownerKey ?? "",
         state.selectedId ?? ""
-      ), localOutbox, state.status === "connected"), [localOutbox, observedRows, optimisticOwnerKey, ownerOptimisticRows, state.selectedId, state.status, state.window]);
+      ), localOutbox, state.status === "connected", taskTimelineEvents),
+  [localOutbox, observedRows, optimisticOwnerKey, ownerOptimisticRows, state.selectedId, state.status, state.window, taskTimelineEvents]);
   const rows = useMemo(() => {
     const rawRows = mobilePublicConversationInputs(messageRows, partnerIdentity.partner?.partnerId).flatMap((row) => {
       const attached = delegatedAffinity.byEventId.get(row.eventId);

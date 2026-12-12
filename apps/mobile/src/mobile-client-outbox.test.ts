@@ -21,6 +21,7 @@ import { mobileIncomingShareStorageId, parseMobileIncomingSharePartIdentity } fr
 import { MobileOfflineCache } from "./mobile-offline-cache";
 import { MobileTaskOutboxStore, type MobileTaskOutboxRecord } from "./mobile-task-outbox";
 import { projectMobilePendingOutboxRows } from "./mobile-pending-send";
+import { mobileWorkItems } from "./mobile-work-projection";
 import { timelineRows } from "./timeline";
 import { rebalanceSuggestionFixture } from "./test/provider-group-rebalance";
 import type { MobileNetwork, NodeIdentity, PairedCredential } from "./network";
@@ -307,6 +308,68 @@ describe("durable ordinary mobile task inputs", () => {
     expect(recovered.client.taskOutboxItems()).toEqual([]);
   });
 
+  it("restores the original accepted input before its own early reply on a cold offline open without resending", async () => {
+    const f = await fixture(), first = f.makeClient();
+    const operationId = "reply-before-history";
+    await first.client.start();
+    await first.client.send(plainTextMobileComposerDraft("Sent from this phone"), { operationId });
+    f.publishHistory(false);
+    f.online();
+    await first.client.refresh();
+
+    const input = create(InputContentSchema, { parts: [{ content: { case: "text", value: "Sent from this phone" } }] });
+    const history = acceptedHistory(operationId, input, 12);
+    const unrelated = acceptedHistory("other", input, 11);
+    unrelated.identity!.operationId = operationId;
+    unrelated.identity!.queueItemId = history.identity!.queueItemId; // Same operation and Queue, wrong Run.
+    const reply = create(EventSchema, { eventId: "reply", identity: { ...history.identity!, sequence: 13n },
+      cursor: { opaqueToken: "event-13", generation: serviceEpoch, sequence: 13n },
+      payload: { kind: { case: "messageCompleted", value: { role: MessageRole.ASSISTANT, messageId: "answer",
+        blocks: [{ content: { case: "text", value: "An answer" } }] } } } });
+    f.detail.timeline = [unrelated, reply];
+    f.detail.resumeCursor = reply.cursor;
+    await first.client.refresh();
+    first.client.dispose();
+    f.online(false);
+    const reopened = f.makeClient();
+    await reopened.client.start();
+    expect(reopened.client.state.status).toBe("offline");
+    const records = reopened.client.taskOutboxItems(), events = reopened.client.state.detail!.timeline;
+    expect(records).toMatchObject([{ operationId, state: "accepted", queueReceipt: {
+      queueItemId: `queue-${operationId}`, runId: `run-${operationId}`, acceptedSequence: "10" } }]);
+    const projected = projectMobilePendingOutboxRows(timelineRows(events), records, false, events);
+    expect(mobileWorkItems(projected, false).map(row => row.id)).toEqual(["message-other", `optimistic-user:${operationId}`, "answer"]);
+    expect(projected[1]).toMatchObject({ optimistic: true, operationId, completed: false, pendingSend: { phase: "accepted" } });
+
+    for (const state of ["confirming", "failed"] as const) {
+      const unsettled = records.map(record => ({ ...record, state }));
+      expect(projectMobilePendingOutboxRows(timelineRows([reply]), unsettled, true, [reply]).map(row => row.id))
+        .toEqual(["answer", `optimistic-user:${operationId}`]);
+    }
+
+    for (const mismatch of [{ operationId: "other" }, { queueItemId: "other" }, { runId: "other" },
+      { sessionId: "other" }, { backendId: "other" }, { targetId: "other" }, { generation: nativeGeneration + 1n }]) {
+      const foreign = clone(EventSchema, reply);
+      Object.assign(foreign.identity!, mismatch);
+      expect(projectMobilePendingOutboxRows(timelineRows([foreign]), records, false, [foreign]).map(row => row.id))
+        .toEqual(["answer", `optimistic-user:${operationId}`]);
+    }
+
+    f.detail.timeline = [history, reply];
+    f.failCacheWrite("detail");
+    f.online();
+    await reopened.client.refresh();
+    const live = reopened.client.state.detail!.timeline;
+    expect(reopened.client.taskOutboxItems()[0]?.queueReceipt?.historyEventId).toBe(history.eventId);
+    expect(projectMobilePendingOutboxRows(timelineRows(live), reopened.client.taskOutboxItems(), true, live))
+      .toEqual(timelineRows(live));
+    f.failCacheWrite();
+    await reopened.client.refresh();
+    expect(reopened.client.taskOutboxItems()).toEqual([]);
+    expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
+    expect(f.network.getOperation).not.toHaveBeenCalled();
+  });
+
   it.each(["detail", "manifest"] as const)("keeps an accepted input across a failed offline %s write and hands it to disk once", async (failure) => {
     const f = await fixture(), first = f.makeClient();
     await first.client.start();
@@ -330,13 +393,13 @@ describe("durable ordinary mobile task inputs", () => {
     f.detail.timeline.push(unrelated);
     await first.client.refresh();
     expect(first.client.taskOutboxItems()[0]?.state).toBe("accepted");
-    expect(projectMobilePendingOutboxRows(timelineRows([unrelated]), first.client.taskOutboxItems(), true)).toHaveLength(2);
+    expect(projectMobilePendingOutboxRows(timelineRows([unrelated]), first.client.taskOutboxItems(), true, [unrelated])).toHaveLength(2);
     f.detail.timeline = [history];
     f.failCacheWrite(failure);
     await first.client.refresh();
     expect(first.client.state.error).toContain(`Offline ${failure} write failed`);
     const liveRows = timelineRows(first.client.state.detail!.timeline);
-    expect(projectMobilePendingOutboxRows(liveRows, first.client.taskOutboxItems(), true)).toEqual(liveRows);
+    expect(projectMobilePendingOutboxRows(liveRows, first.client.taskOutboxItems(), true, first.client.state.detail!.timeline)).toEqual(liveRows);
     expect(first.client.taskOutboxItems()[0]?.queueReceipt?.historyEventId).toBe(history.eventId);
     const previous = await f.cache.load(profileFromCredential(credential), "session");
     expect(previous?.detail?.timeline.map(event => event.eventId)).toEqual([unrelated.eventId]);
@@ -346,7 +409,7 @@ describe("durable ordinary mobile task inputs", () => {
     const reopened = f.makeClient();
     await reopened.client.start();
     expect(reopened.client.state.status).toBe("offline");
-    expect(projectMobilePendingOutboxRows([], reopened.client.taskOutboxItems(), false)).toEqual([
+    expect(projectMobilePendingOutboxRows([], reopened.client.taskOutboxItems(), false, [])).toEqual([
       expect.objectContaining({ text: "Keep this accepted message", pendingSend: expect.objectContaining({ phase: "accepted" }) })
     ]);
     f.failCacheWrite();
@@ -734,8 +797,8 @@ describe("durable ordinary mobile task inputs", () => {
     await client.send({ ...plainTextMobileComposerDraft("Original input"), attachments: inputs }, { operationId: "partial-upload", onProgress: progress });
     const original = client.taskOutboxItems()[0]!;
     expect(original.createdAt).toBe(2_000); expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "waiting", sentAt: 2_000 }));
-    expect(projectMobilePendingOutboxRows([], [original], false)[0]?.pendingSend?.phase).toBe("waiting");
-    expect(projectMobilePendingOutboxRows([], [original], true)[0]?.pendingSend?.phase).toBe("preparing");
+    expect(projectMobilePendingOutboxRows([], [original], false, [])[0]?.pendingSend?.phase).toBe("waiting");
+    expect(projectMobilePendingOutboxRows([], [original], true, [])[0]?.pendingSend?.phase).toBe("preparing");
     const upload = f.network.uploadBlob.getMockImplementation()!;
     f.network.uploadBlob.mockImplementationOnce(upload).mockRejectedValueOnce(new Error("Second file upload failed"));
     f.online(); await client.refresh();
@@ -743,7 +806,7 @@ describe("durable ordinary mobile task inputs", () => {
     expect(failed).toMatchObject({ state: "failed", failureKind: "preparation", attempted: false, createdAt: 2_000,
       uploadAttachmentId: failed.input.attachments[1]!.attachmentId });
     expect(failed.input.attachments.map(item => item.state)).toEqual(["uploaded", "local"]);
-    expect(projectMobilePendingOutboxRows([], [failed], true)[0]).toMatchObject({ startedAtMs: 2_000, pendingSend: {
+    expect(projectMobilePendingOutboxRows([], [failed], true, [])[0]).toMatchObject({ startedAtMs: 2_000, pendingSend: {
       phase: "failed", attachmentId: failed.input.attachments[1]!.attachmentId } });
     expect(f.network.submit).not.toHaveBeenCalled(); client.dispose();
     const restored = f.makeClient(); await restored.client.start();
@@ -806,7 +869,7 @@ describe("durable ordinary mobile task inputs", () => {
     const reopened = f.makeClient();
     await reopened.client.start();
     expect(reopened.client.taskOutboxItems()).toEqual([]);
-    expect(projectMobilePendingOutboxRows(timelineRows(reopened.client.state.detail!.timeline), reopened.client.taskOutboxItems(), true))
+    expect(projectMobilePendingOutboxRows(timelineRows(reopened.client.state.detail!.timeline), reopened.client.taskOutboxItems(), true, reopened.client.state.detail!.timeline))
       .toHaveLength(3);
     const store = new MobileTaskOutboxStore(f.plain);
     await store.load();

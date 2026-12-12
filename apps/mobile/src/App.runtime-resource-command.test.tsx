@@ -408,6 +408,28 @@ it("shows the original file share failure in the open preview and retires it whe
   expect(host.textContent).not.toContain("Previous file revision could not be shared");
 });
 
+it("positions a restored accepted row before its exact assistant on the mounted task, not in an older window", async () => {
+  const operationId = "accepted-first";
+  retainedOutbox = [{ id: operationId, operationId,
+    owner: { profileId: "profile", origin: "https://owned.invalid", serverId: "server", connectionId: "connection", deviceId: "device" },
+    sessionId: "session", backendId: "backend", targetId: "target", runtimeGeneration: "7", createdAt: 1000,
+    deliveryMode: QueueDeliveryMode.PROMPT, permissionMode: PermissionMode.ASK, planMode: false,
+    input: plainTextMobileComposerDraft("Sent before reconnect"), storageIds: [], state: "accepted", attempted: true,
+    queueReceipt: { queueItemId: "original-queue", runId: "original-run", acceptedSequence: "99" } }];
+  const previous = taskUserInput("previous", "other", 1n, "An older question");
+  const reply = taskAssistantDelta("reply", 2n, "The reply");
+  reply.identity = create(EventIdentitySchema, { sessionId: "session", backendId: "backend", targetId: "target", generation: 7n,
+    operationId, queueItemId: "original-queue", runId: "original-run" });
+  renderedState = { ...state, live: [previous, reply] };
+  await act(async () => root.render(taskScreen()));
+  expect(timelineList!.data).toMatchObject([{ id: "previous" }, { operationId, optimistic: true, pendingSend: { phase: "accepted" } },
+    { id: "streaming-reply" }]);
+  renderedState = { ...renderedState, window: [previous] };
+  await act(async () => root.render(taskScreen()));
+  expect(timelineList!.data).toMatchObject([{ id: "previous" }]);
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("offers the original retained input retry in the latest timeline only after non-admission was confirmed", async () => {
   sendFollowSourceKey = "owned-task";
   const original: MobileTaskOutboxRecord = { id: "source-input", operationId: "original-offline-operation",

@@ -276,12 +276,17 @@ export function mobileTaskOutboxQueueMatches(record: MobileTaskOutboxRecord, ite
     && (!record.queueReceipt || item.queueItemId === record.queueReceipt.queueItemId && item.runId === record.queueReceipt.runId);
 }
 
-export function mobileTaskOutboxHistoryMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
-  const receipt = record.queueReceipt, identity = event.identity, payload = event.payload?.kind;
+export function mobileTaskOutboxEventMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
+  const receipt = record.queueReceipt, identity = event.identity;
   return receipt !== undefined && event.eventId !== "" && identity !== undefined && identity.operationId === record.operationId
     && identity.queueItemId === receipt.queueItemId && identity.runId === receipt.runId
     && identity.sessionId === record.sessionId && identity.backendId === record.backendId && identity.targetId === record.targetId
-    && identity.generation.toString() === record.runtimeGeneration && payload?.case === "messageStarted"
+    && identity.generation.toString() === record.runtimeGeneration;
+}
+
+export function mobileTaskOutboxHistoryMatches(record: MobileTaskOutboxRecord, event: Event): boolean {
+  const payload = event.payload?.kind;
+  return mobileTaskOutboxEventMatches(record, event) && payload?.case === "messageStarted"
     && payload.value.role === MessageRole.USER && payload.value.userInputAccepted && payload.value.userInput !== undefined;
 }
 
