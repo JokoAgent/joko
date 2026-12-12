@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants as fileConstants } from "node:fs";
-import { mkdir, mkdtemp, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { Script, runInNewContext } from "node:vm";
@@ -367,6 +367,14 @@ describe("remote Git checkout authority", () => {
 
         const manifestPath = join(storageRoot, "leases", plan.leaseId + ".json");
         const manifest = await readFile(manifestPath);
+        // Run the real native Git/Node path with an SSH binding on Windows too.
+        expect(plan.authority.binding.kind).toBe("ssh");
+        const persisted = JSON.parse(manifest.toString("utf8")) as { pendingWriter?: unknown };
+        if (phase === "preparing" && (process.platform === "linux" || process.platform === "darwin")) {
+          expect(persisted.pendingWriter).toMatchObject({ nonce: expect.any(String) });
+        } else {
+          expect(persisted).not.toHaveProperty("pendingWriter");
+        }
         const recovered = await localRemoteCheckoutService(storageRoot);
         const retire = () => lease === undefined ? recovered.cleanupPending(plan) : recovered.releaseExact(lease);
         const assertRetained = async () => {
@@ -410,6 +418,114 @@ describe("remote Git checkout authority", () => {
         await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
         expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + plan.branch]).trim()).toBe(plan.sourceCommit);
       } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  );
+
+  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+    "keeps SSH cleanup pending while Git still owns the preparing checkout after helper exit",
+    { timeout: 60_000 }, async () => {
+      const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-writer-")));
+      const repositoryRoot = join(root, "project");
+      const storageRoot = join(root, "worktrees");
+      const hooks = join(root, "hooks");
+      const git = (args: readonly string[]) => execFileSync("git", args, {
+        cwd: repositoryRoot, encoding: "utf8", timeout: 30_000
+      });
+      const helpers: ChildProcess[] = [];
+      try {
+        await mkdir(repositoryRoot);
+        git(["init", "--initial-branch=main"]);
+        git(["-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"]);
+        await mkdir(hooks);
+        // The real worktree add -b prepares the branch before registering the new checkout.
+        await writeFile(join(hooks, "reference-transaction"), [
+          "#!/bin/sh",
+          '[ "$1" = prepared ] && grep -q " refs/heads/joko/remote-" || exit 0',
+          'd=$(dirname "$0")',
+          'echo ready > "$d/entered"',
+          "i=0",
+          'while [ -d "$d" ] && [ ! -f "$d/leave" ]; do',
+          "  i=$((i + 1)); [ \"$i\" -lt 900 ] || exit 1; sleep 0.02",
+          "done",
+          "exit 1", ""
+        ].join("\n"), { mode: 0o755 });
+        git(["config", "core.hooksPath", hooks]);
+        const recovered = await localRemoteCheckoutService(storageRoot);
+        const plan = await recovered.plan({
+          sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
+          authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+        });
+        const creator = new RemoteGitCheckoutService({
+          storageRoot, nodeExecutable: await realpath(process.execPath), pathStyle: "posix",
+          assertCurrent: () => undefined,
+          execute: request => new Promise<RemoteSshExecutionResult>((_, reject) => {
+            const helper = spawn(request.executable, request.args, { stdio: ["pipe", "ignore", "ignore"] });
+            helpers.push(helper);
+            helper.once("error", reject);
+            helper.once("exit", () => reject(new Error("helper disconnected")));
+            helper.stdin.once("error", reject);
+            helper.stdin.end(request.input);
+          })
+        });
+        const interrupted = creator.derive(plan).catch((error: unknown) => error);
+        await vi.waitFor(async () => expect(await readFile(join(hooks, "entered"), "utf8")).toBe("ready\n"), { timeout: 10_000 });
+        const manifestPath = join(storageRoot, "leases", plan.leaseId + ".json");
+        const manifest = await readFile(manifestPath, "utf8");
+        const record = JSON.parse(manifest) as { phase: string; pendingWriter: { nonce: string } };
+        expect(record.phase).toBe("preparing");
+        await expect(lstat(plan.path)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(git(["worktree", "list", "--porcelain", "-z"])).not.toContain(plan.leaseId);
+        const assertPending = async () => {
+          const before = await readFile(manifestPath, "utf8");
+          await expect(recovered.cleanupPending(plan)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
+          expect(await readFile(manifestPath, "utf8")).toBe(before);
+          await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "pending" });
+        };
+        await assertPending();
+        const helper = helpers[0]!;
+        expect(helper.kill("SIGKILL")).toBe(true);
+        await expect(interrupted).resolves.toMatchObject({ code: "OUTCOME_UNKNOWN" });
+        expect(helper.signalCode).toBe("SIGKILL");
+        const fifo = join(storageRoot, "leases", plan.leaseId + "." + plan.manifestId + "." + record.pendingWriter.nonce + ".fifo");
+        const probeReader = async () => {
+          const fd = await open(fifo, fileConstants.O_WRONLY | fileConstants.O_NONBLOCK | fileConstants.O_NOFOLLOW);
+          await fd.close();
+        };
+        // Only Git and its descendants can still hold the inherited descriptor.
+        await expect(probeReader()).resolves.toBeUndefined();
+        await assertPending();
+        await writeFile(join(hooks, "leave"), "abort branch transaction");
+        await vi.waitFor(async () => {
+          await expect(probeReader()).rejects.toMatchObject({ code: "ENXIO" });
+        }, { timeout: 10_000 });
+
+        await writeFile(manifestPath, JSON.stringify({ ...record, pendingWriter: undefined }));
+        await assertPending(); // A legacy manifest does not prove process exit.
+        await writeFile(manifestPath, manifest);
+        const original = fifo + ".original";
+        await rename(fifo, original);
+        await assertPending();
+        await writeFile(fifo, "unrelated user content");
+        await assertPending();
+        expect(await readFile(fifo, "utf8")).toBe("unrelated user content");
+        await rename(fifo, fifo + ".unrelated");
+        await symlink(original, fifo);
+        await assertPending();
+        expect(await readlink(fifo)).toBe(original);
+        await rm(fifo);
+        execFileSync("mkfifo", ["-m", "600", fifo], { timeout: 5_000 });
+        await assertPending();
+        await rename(fifo, fifo + ".replacement");
+        await rename(original, fifo);
+        await expect(recovered.cleanupPending(plan)).resolves.toBe("released");
+        await expect(recovered.inspectExact(plan)).resolves.toEqual({ status: "released" });
+        await expect(lstat(fifo)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(recovered.cleanupPending(plan)).resolves.toBe("released");
+        expect(git(["rev-parse", "HEAD"]).trim()).toBe(plan.sourceCommit);
+      } finally {
+        for (const helper of helpers) if (helper.exitCode === null && helper.signalCode === null) helper.kill("SIGKILL");
         await rm(root, { recursive: true, force: true, maxRetries: 3 });
       }
     }

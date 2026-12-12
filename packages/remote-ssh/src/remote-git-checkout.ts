@@ -466,6 +466,7 @@ const gitEnv = {PATH:process.env.PATH||'',HOME:process.env.HOME||process.env.USE
   GIT_COMMITTER_NAME:'Joko Workspace',GIT_COMMITTER_EMAIL:'workspace@invalid.example'};
 function git(cwd,args,options={}) {
   const result=cp.spawnSync('git',args,{cwd,encoding:'buffer',maxBuffer:16*1024*1024,timeout:30000,
+    stdio:options.reader===undefined?'pipe':['pipe','pipe','pipe',options.reader],
     env:{...gitEnv,...options.env}});
   if(result.error || result.status!==0 || result.signal) fail(options.code||'REMOTE_FAILED',options.changed===true);
   return result.stdout;
@@ -744,6 +745,59 @@ function orphaned(plan) {
   if(fs.existsSync(plan.path)) return true;
   return branchPresent(plan.repositoryRoot,plan.branch);
 }
+// SSH can kill the helper without stopping Git. Publish a private FIFO with the
+// preparing record and pass its read end to Git. Liveness belongs to the kernel,
+// not the existence or age of a lock file. No data is sent through this pipe.
+function tracksSshWriter(plan) {
+  return plan.authority.binding.kind==='ssh'&&(process.platform==='linux'||process.platform==='darwin');
+}
+function writerPath(root,plan,nonce) {
+  if(typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)) fail('OUTCOME_UNKNOWN',true);
+  checkLayout(root,plan.path);
+  const dir=path.join(root,'leases'), parent=fs.lstatSync(root), leases=fs.lstatSync(dir);
+  if(parent.uid!==process.getuid()||(parent.mode&0o022)||leases.uid!==process.getuid()||(leases.mode&0o077)) fail('CHECKOUT_UNSAFE');
+  return path.join(dir,plan.leaseId+'.'+plan.manifestId+'.'+nonce+'.fifo');
+}
+function checkedWriterPath(root,plan,writer) {
+  const p=writerPath(root,plan,writer?.nonce);
+  const s=fs.lstatSync(p,{bigint:true,throwIfNoEntry:false});
+  if(!s?.isFIFO()||s.nlink!==1n||Number(s.uid)!==process.getuid()||(Number(s.mode)&0o077)||
+    String(s.dev)!==writer.dev||String(s.ino)!==writer.ino) fail('OUTCOME_UNKNOWN',true);
+  return p;
+}
+function openWriter(root,plan) {
+  if(!tracksSshWriter(plan)) return;
+  const nonce=crypto.randomBytes(16).toString('hex'), p=writerPath(root,plan,nonce);
+  const result=cp.spawnSync('mkfifo',['-m','600',p],{env:{PATH:'/usr/bin:/bin'},stdio:'ignore',timeout:5000});
+  if(result.error||result.signal||result.status!==0) fail('REMOTE_FAILED');
+  const s=fs.lstatSync(p,{bigint:true});
+  const writer={nonce,dev:String(s.dev),ino:String(s.ino)};
+  checkedWriterPath(root,plan,writer);
+  const fd=fs.openSync(p,fs.constants.O_RDONLY|fs.constants.O_NONBLOCK|fs.constants.O_NOFOLLOW);
+  const opened=fs.fstatSync(fd,{bigint:true});
+  if(opened.dev!==s.dev||opened.ino!==s.ino) { fs.closeSync(fd); fail('CHECKOUT_UNSAFE'); }
+  return {fd,writer};
+}
+function assertWriterExited(root,m) {
+  if(!tracksSshWriter(m.plan)) return;
+  const p=checkedWriterPath(root,m.plan,m.pendingWriter);
+  let fd;
+  try { fd=fs.openSync(p,fs.constants.O_WRONLY|fs.constants.O_NONBLOCK|fs.constants.O_NOFOLLOW); }
+  catch(e) {
+    if(e.code!=='ENXIO') fail('OUTCOME_UNKNOWN',true);
+    checkedWriterPath(root,m.plan,m.pendingWriter);
+    // The writer may have published active between our first read and its exit.
+    if(JSON.stringify(readManifest(root,m.plan.leaseId))!==JSON.stringify(m)) fail('LEASE_CONFLICT');
+    return;
+  }
+  fs.closeSync(fd);
+  fail('OUTCOME_UNKNOWN',true);
+}
+function discardWriter(root,m) {
+  if(!tracksSshWriter(m.plan)) return;
+  try { fs.unlinkSync(checkedWriterPath(root,m.plan,m.pendingWriter)); }
+  catch { /* Never unlink an unverified replacement or reverse a terminal receipt. */ }
+}
 function derive(root,plan) {
   if(readManifest(root,plan.leaseId)) fail('LEASE_CONFLICT');
   if(orphaned(plan)) fail('LEASE_CONFLICT');
@@ -751,11 +805,23 @@ function derive(root,plan) {
   if(!equalCapture(source,capture(source.root))) fail('SOURCE_CHANGED');
   if(sourceSnapshot(probeSource(plan,root))!==plan.sourceSnapshot) fail('SOURCE_CHANGED');
   ensureRoot(root);
-  const record={format:1,phase:'preparing',plan,sourceHead:source.head,repositoryRoot:source.root,
+  const held=openWriter(root,plan);
+  const record={format:1,phase:'preparing',plan,pendingWriter:held?.writer,sourceHead:source.head,repositoryRoot:source.root,
     repositoryCommon:source.common,repositoryCommonDev:source.commonDev,repositoryCommonIno:source.commonIno};
-  saveManifest(root,record,true);
-  git(source.root,['worktree','add','-b',plan.branch,plan.path,source.head],{changed:true});
-  if(source.stash) git(plan.path,['stash','apply','--index',source.stash],{changed:true});
+  try {
+    saveManifest(root,record,true);
+    return materialize(root,record,source,held?.fd);
+  } finally {
+    if(held) {
+      fs.closeSync(held.fd);
+      if(readManifest(root,plan.leaseId)?.pendingWriter?.nonce!==held.writer.nonce) discardWriter(root,record);
+    }
+  }
+}
+function materialize(root,record,source,reader) {
+  const plan=record.plan;
+  git(source.root,['worktree','add','-b',plan.branch,plan.path,source.head],{changed:true,reader});
+  if(source.stash) git(plan.path,['stash','apply','--index',source.stash],{changed:true,reader});
   for(const file of source.untracked) {
     const to=path.join(plan.path,file.name);
     const bytes=readExactUntracked(source.root,file);
@@ -773,7 +839,7 @@ function derive(root,plan) {
   const lease={id:plan.leaseId,sessionId:plan.sessionId,path:plan.path,repositoryRoot:source.root,branch:plan.branch,
     source:{ref:source.head,commit:source.head,refreshed:false,strategy:'explicit'},acquiredAt:Date.now(),
     remote:{...plan.authority,manifestId:plan.manifestId}};
-  saveManifest(root,{...record,phase:'active',lease,checkoutGitDirectory:made.dir,
+  saveManifest(root,{...record,phase:'active',pendingWriter:undefined,lease,checkoutGitDirectory:made.dir,
     checkoutGitDevice:made.dirDev,checkoutGitInode:made.dirIno});
   return lease;
 }
@@ -792,7 +858,8 @@ function finishPendingCleanup(root,m) {
   if(registered(plan.repositoryRoot,plan.path,plan.branch)) fail('OUTCOME_UNKNOWN',true);
   checkLayout(root,plan.path);
   if(fs.lstatSync(plan.path,{throwIfNoEntry:false})!==undefined) fail('OUTCOME_UNKNOWN',true);
-  saveManifest(root,{...m,phase:'released'}); return 'released';
+  saveManifest(root,{...m,phase:'released',pendingWriter:undefined});
+  discardWriter(root,m); return 'released';
 }
 function cleanup(root,plan) {
   const m=readManifest(root,plan.leaseId);
@@ -802,6 +869,7 @@ function cleanup(root,plan) {
   if((m.phase!=='preparing'&&m.phase!=='cleaning')||m.lease) fail('LEASE_CONFLICT');
   if(m.repositoryRoot!==plan.repositoryRoot||m.sourceHead!==plan.sourceCommit) fail('LEASE_CONFLICT');
   checkLayout(root,plan.path);
+  assertWriterExited(root,m);
   if(fs.lstatSync(plan.path,{throwIfNoEntry:false})===undefined) return finishPendingCleanup(root,m);
   ordinary(plan.path);
   const meta=metadata(plan.path), source=metadata(m.repositoryRoot);
