@@ -606,9 +606,11 @@ describe("remote Git checkout authority", () => {
     }
   );
 
-  it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
-    "reconciles an SSH releasing lease without reopening or repeating an uncertain removal",
-    { timeout: 60_000 }, async () => {
+  const releaseTransports: ReadonlyArray<"ssh" | "device_peer"> =
+    process.platform === "win32" ? ["device_peer"] : ["ssh", "device_peer"];
+  it.each(releaseTransports)(
+    "reconciles a releasing %s lease without reopening or repeating an uncertain removal",
+    { timeout: 60_000 }, async transport => {
       const root = await realpath(await mkdtemp(join(tmpdir(), "joko-remote-release-recovery-")));
       const repositoryRoot = join(root, "project");
       const storageRoot = join(root, "worktrees");
@@ -619,23 +621,27 @@ describe("remote Git checkout authority", () => {
         await mkdir(repositoryRoot);
         git(["init", "--initial-branch=main"]);
         git(["-c", "user.name=Joko Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "initial"]);
-        const service = await localRemoteCheckoutService(storageRoot);
+        const service = await localRemoteCheckoutService(storageRoot, transport);
         const plan = await service.plan({
           sessionId: "child", sourceSessionId: "parent", workspaceId: "workspace-child", sourceCwd: repositoryRoot,
-          authority: { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
+          authority: transport === "device_peer" ? {
+            ...authority, executionIdentity: "device-peer:desktop",
+            binding: { kind: "device_peer", controllerDeviceId: "controller", targetDeviceId: "desktop", workspaceRoot: repositoryRoot }
+          } : { ...authority, binding: { ...authority.binding, workspaceRoot: repositoryRoot } }
         });
         const lease = await service.derive(plan);
+        expect(lease.remote.binding.kind).toBe(transport);
         git(["worktree", "lock", lease.path]);
         await expect(service.releaseExact(lease)).rejects.toMatchObject({ code: "REMOTE_FAILED", stateMayHaveChanged: true });
         git(["worktree", "unlock", lease.path]);
         const manifestPath = join(storageRoot, "leases", lease.id + ".json");
         const manifest = await readFile(manifestPath, "utf8");
         const record = JSON.parse(manifest) as {
-          phase: string; pendingWriter: { nonce: string }; repositoryCommon: string;
+          phase: string; pendingWriter?: { nonce: string }; repositoryCommon: string;
           checkoutGitDirectory: string; checkoutGitDevice: string; checkoutGitInode: string;
         };
         expect(record).toMatchObject({ phase: "releasing", plan, lease });
-        const recovered = await localRemoteCheckoutService(storageRoot);
+        const recovered = await localRemoteCheckoutService(storageRoot, transport);
         const assertPending = async () => {
           await expect(recovered.releaseExact(lease)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
           expect(await readFile(manifestPath, "utf8")).toBe(manifest);
@@ -654,8 +660,8 @@ describe("remote Git checkout authority", () => {
 
         const moved = join(root, "moved");
         git(["worktree", "move", lease.path, moved]);
-        expect(git(["-C", moved, "rev-parse", "--path-format=absolute", "--git-common-dir"])).toBe(record.repositoryCommon);
-        expect(git(["-C", moved, "rev-parse", "--absolute-git-dir"])).toBe(record.checkoutGitDirectory);
+        expect(await realpath(git(["-C", moved, "rev-parse", "--path-format=absolute", "--git-common-dir"]))).toBe(await realpath(record.repositoryCommon));
+        expect(await realpath(git(["-C", moved, "rev-parse", "--absolute-git-dir"]))).toBe(await realpath(record.checkoutGitDirectory));
         const identity = await lstat(record.checkoutGitDirectory, { bigint: true });
         expect([String(identity.dev), String(identity.ino)]).toEqual([record.checkoutGitDevice, record.checkoutGitInode]);
         await assertPending();
@@ -671,14 +677,20 @@ describe("remote Git checkout authority", () => {
         expect(git(["-C", other, "branch", "--show-current"])).toBe(lease.branch);
         git(["-C", other, "switch", "--quiet", "--detach"]);
 
-        const fifo = join(storageRoot, "leases", lease.id + "." + plan.manifestId + "." + record.pendingWriter.nonce + ".fifo");
-        const reader = await open(fifo, fileConstants.O_RDONLY | fileConstants.O_NONBLOCK | fileConstants.O_NOFOLLOW);
-        try { await assertPending(); }
-        finally { await reader.close(); }
+        let fifo: string | undefined;
+        if (transport === "ssh" && (process.platform === "linux" || process.platform === "darwin")) {
+          expect(record.pendingWriter).toMatchObject({ nonce: expect.any(String) });
+          fifo = join(storageRoot, "leases", lease.id + "." + plan.manifestId + "." + record.pendingWriter!.nonce + ".fifo");
+          const reader = await open(fifo, fileConstants.O_RDONLY | fileConstants.O_NONBLOCK | fileConstants.O_NOFOLLOW);
+          try { await assertPending(); }
+          finally { await reader.close(); }
+        } else {
+          expect(record).not.toHaveProperty("pendingWriter");
+        }
         await expect(recovered.releaseExact(lease)).resolves.toBe("released");
         await expect(recovered.assertReleased(lease)).resolves.toBeUndefined();
         await expect(recovered.releaseExact(lease)).resolves.toBe("released");
-        await expect(lstat(fifo)).rejects.toMatchObject({ code: "ENOENT" });
+        if (fifo !== undefined) await expect(lstat(fifo)).rejects.toMatchObject({ code: "ENOENT" });
         expect(await readFile(join(other, "unrelated.txt"), "utf8")).toBe("keep me");
         expect(git(["show-ref", "--verify", "--hash", "refs/heads/" + lease.branch])).toBe(plan.sourceCommit);
       } finally {
@@ -710,11 +722,9 @@ describe("remote Git checkout authority", () => {
       await expect(service.assertReleased(lease)).rejects.toMatchObject({ code: "LEASE_CONFLICT", stateMayHaveChanged: false });
       await expect(service.assertExact(lease)).resolves.toBeUndefined();
       await writeFile(manifestPath, JSON.stringify({ ...active, phase: "releasing" }));
-      if (process.platform === "linux" || process.platform === "darwin") {
-        // A pre-writer receipt authorizes no retry while the checkout still exists.
-        await expect(service.releaseExact(lease)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
-        await expect(service.inspectExact(plan)).resolves.toEqual({ status: "releasing", lease });
-      }
+      // A receipt without writer proof authorizes no retry while the checkout still exists.
+      await expect(service.releaseExact(lease)).rejects.toMatchObject({ code: "OUTCOME_UNKNOWN", stateMayHaveChanged: true });
+      await expect(service.inspectExact(plan)).resolves.toEqual({ status: "releasing", lease });
       git(["worktree", "remove", lease.path]);
       await expect(readFile(join(lease.path, ".git"))).rejects.toMatchObject({ code: "ENOENT" });
       expect(git(["worktree", "list", "--porcelain"]).split(/\r?\n/u)
@@ -748,16 +758,22 @@ describe("remote Git checkout authority", () => {
   });
 });
 
-async function localRemoteCheckoutService(storageRoot: string): Promise<RemoteGitCheckoutService> {
+async function localRemoteCheckoutService(storageRoot: string, transport: "ssh" | "device_peer" = "ssh"): Promise<RemoteGitCheckoutService> {
+  const node = await realpath(process.execPath);
+  const nodeExecutable = transport === "device_peer" ? "joko-runtime:node" : node;
   return new RemoteGitCheckoutService({
-    storageRoot, nodeExecutable: await realpath(process.execPath),
+    storageRoot, nodeExecutable,
     pathStyle: process.platform === "win32" ? "win32" : "posix",
     assertCurrent: () => undefined,
-    execute: async (request) => ({
-      stdout: execFileSync(request.executable, request.args, {
-        input: request.input, encoding: "utf8", windowsHide: true, timeout: request.timeoutMs
-      }), stderr: "", exitCode: 0, outputCapped: false
-    })
+    execute: async request => {
+      // Resolve the reserved Device runtime token at the transport boundary, not in the helper.
+      expect(request.executable).toBe(nodeExecutable);
+      return {
+        stdout: execFileSync(node, request.args, {
+          input: request.input, encoding: "utf8", windowsHide: true, timeout: request.timeoutMs
+        }), stderr: "", exitCode: 0, outputCapped: false
+      };
+    }
   });
 }
 

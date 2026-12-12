@@ -614,7 +614,7 @@ function saveManifest(root,m,exclusive=false) {
     if(!previous||!samePlan(previous.plan,m.plan)||!
       ((previous.phase==='preparing'&&['active','cleaning','released'].includes(m.phase))||
        (previous.phase==='active'&&m.phase==='releasing')||
-       (previous.phase==='releasing'&&['active','released'].includes(m.phase))||
+       (previous.phase==='releasing'&&m.phase==='released')||
        (previous.phase==='cleaning'&&['cleaning','released'].includes(m.phase)))) fail('LEASE_CONFLICT');
   }
   const tmp=p+'.'+crypto.randomUUID()+'.tmp';
@@ -899,33 +899,25 @@ function release(root,lease) {
   if(!m||!m.lease||!sameLease(m.lease,lease)) fail('LEASE_CONFLICT');
   if(m.phase==='released') return 'released';
   const tracked=tracksSshWriter(lease.remote);
-  if(tracked) {
+  if(tracked||m.phase==='releasing') {
     const p=m.plan;
     if(!sameOwner(lease.remote,p.authority)||lease.remote.targetRevision!==p.authority.targetRevision||
       lease.remote.manifestId!==p.manifestId||lease.id!==p.leaseId||lease.sessionId!==p.sessionId||
-      lease.branch!==p.branch||lease.path!==p.path||p.storageRoot!==root||lease.path!==path.join(root,'checkouts',lease.id)||
+      lease.branch!==p.branch||lease.path!==p.path||!samePath(p.storageRoot,root)||!samePath(lease.path,path.join(root,'checkouts',lease.id))||
       lease.repositoryRoot!==p.repositoryRoot||m.repositoryRoot!==p.repositoryRoot||
       lease.source.commit!==p.sourceCommit||m.sourceHead!==p.sourceCommit) fail('LEASE_CONFLICT');
     if(m.phase==='releasing') {
-      // Reconcile only. Even a clean checkout or an exited writer is not another
-      // remove authorization. Older receipts can only prove an already absent checkout.
-      if(m.pendingWriter!==undefined) assertWriterExited(root,m);
+      // Reconcile only on every transport. A Device peer or older receipt has
+      // no writer proof, so only an already absent checkout can settle.
+      if(m.pendingWriter!==undefined) {
+        if(!tracked) fail('OUTCOME_UNKNOWN',true);
+        assertWriterExited(root,m);
+      }
       return finishRemoval(root,m);
     }
   }
-  if(m.phase==='releasing') {
-    checkLayout(root,lease.path);
-    if(fs.lstatSync(lease.path,{throwIfNoEntry:false})===undefined) {
-      verifyLeaseRepository(m);
-      if(registered(lease.repositoryRoot,lease.path)) fail('OUTCOME_UNKNOWN',true);
-      saveManifest(root,{...m,phase:'released'}); return 'released';
-    }
-  }
   verifyActive(root,m);
-  if(!removableCheckout(lease.path,m.checkoutGitDirectory)) {
-    if(m.phase==='releasing') saveManifest(root,{...m,phase:'active'});
-    return 'preserved';
-  }
+  if(!removableCheckout(lease.path,m.checkoutGitDirectory)) return 'preserved';
   if(tracked) {
     const pending=withWriter(root,{...m,phase:'releasing'},(intent,reader)=>{
       verifyActive(root,intent);
