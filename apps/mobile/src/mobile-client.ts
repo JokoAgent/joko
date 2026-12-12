@@ -12693,6 +12693,10 @@ export class MobileClient {
       return item.state === QueueItemState.COMPLETED
         || ((item.state === QueueItemState.CANCELLED || item.state === QueueItemState.FAILED) && isTruncatedSessionTimeline(taskDetail));
     }
+    // A successful send Operation confirms admission, not a cached user event.
+    // Without a bounded tail, a missing Queue (even after a terminal Run)
+    // cannot show that this input has already scrolled out of history.
+    if (!isTruncatedSessionTimeline(taskDetail)) return false;
     if (taskOutboxAgedOutOfTimeline(record, taskDetail)) return true;
     const receipt = record.queueReceipt;
     const run = receipt ? uniqueValue(taskDetail.runs, candidate => candidate.runId === receipt.runId && candidate.sessionId === record.sessionId) : undefined;
@@ -12716,7 +12720,7 @@ export class MobileClient {
         if (!current()) return false;
       }
     }
-    if (isTruncatedSessionTimeline(taskDetail) && typeof this.network.readHistory === "function") {
+    if (typeof this.network.readHistory === "function") {
       let before = taskDetail.timeline[0]?.cursor;
       for (let pageIndex = 0; pageIndex < 2 && before?.opaqueToken && before.sequence > 0n; pageIndex += 1) {
         try {
@@ -12736,8 +12740,7 @@ export class MobileClient {
       try {
         const operation = await this.network.getOperation(credential, record.operationId, signal);
         if (!current()) return false;
-        if (operation !== undefined && isTerminal(operation.state)) return true;
-        if (operation === undefined && isTruncatedSessionTimeline(taskDetail)) return true;
+        if (operation === undefined || isTerminal(operation.state)) return true;
       } catch {
         if (!current()) return false;
       }

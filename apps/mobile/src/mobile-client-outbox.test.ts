@@ -6,7 +6,7 @@ import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
   EntityKind, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
-  ScheduleRunOutcome, ScheduleSchema, ScheduleState,
+  RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
   extensionCardFormDeliveryScope, releaseExtensionCardFormDelivery, trackExtensionCardFormDelivery,
   type InputContent, type Operation
@@ -372,6 +372,61 @@ describe("durable ordinary mobile task inputs", () => {
       expect(cold.client.taskOutboxItems()).toEqual([]);
       expect((await f.cache.load(profileFromCredential(credential), "session"))?.detail?.timeline.map(event => event.eventId))
         .toEqual([`history-${operationId}`]);
+      expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
+      expect(f.network.getOperation).not.toHaveBeenCalled();
+    });
+
+  it.each(["lookup", "snapshot operation", "terminal run"] as const)(
+    "keeps the accepted online text through an empty task snapshot despite a successful %s", async evidence => {
+      const f = await fixture(), first = f.makeClient();
+      f.online();
+      await first.client.start();
+      const operationId = "empty-after-acceptance", input = plainTextMobileComposerDraft("Keep my accepted input");
+      f.publishHistory(false);
+      confirmFirstOnlineSend(f, operation => {
+        f.detail.queueItems = [];
+        f.network.getOperation.mockResolvedValue(operation);
+        if (evidence === "snapshot operation") f.detail.operations = [operation];
+        if (evidence === "terminal run") f.detail.runs = [create(RunSchema, {
+          runId: `run-${operationId}`, sessionId: "session", backendId: "backend", targetId: "target",
+          sourceQueueItemId: `queue-${operationId}`, state: RunState.SUCCEEDED, version: { generation: nativeGeneration }
+        })];
+      });
+      expect(await first.client.send(input, { operationId, ordinarySourceKey: first.client.taskHeaderSourceKey() })).toBe(true);
+      expect(first.client.state.detail).toMatchObject({ queueItems: [], timeline: [] });
+      expect(first.client.state.pending).toEqual([]);
+      expect(first.client.taskOutboxItems()).toMatchObject([{ operationId, input, state: "accepted" }]);
+      first.client.dispose();
+
+      f.online(false);
+      const cold = f.makeClient();
+      await cold.client.start();
+      expect(cold.client.state.status).toBe("offline");
+      expect(cold.client.state.detail).toMatchObject({ queueItems: [], timeline: [] });
+      expect(projectMobilePendingOutboxRows([], cold.client.taskOutboxItems(), false, [])).toMatchObject([
+        { operationId, text: input.text, pendingSend: { phase: "accepted" } }
+      ]);
+      await expect(cold.client.retryTaskOutbox(operationId)).rejects.toThrow("Only a failed");
+
+      const mutation = f.network.submit.mock.calls[0]![2].payload;
+      if (mutation.case !== "sendInput") throw new Error("Missing original input");
+      const history = acceptedHistory(operationId, mutation.value.input!, 12);
+      const other = acceptedHistory(operationId, mutation.value.input!, 11);
+      other.eventId = "different-run-history";
+      other.identity!.runId = "another-run";
+      f.detail.timeline = [other];
+      f.detail.resumeCursor = other.cursor;
+      f.online();
+      await cold.client.refresh();
+      expect(cold.client.taskOutboxItems()).toMatchObject([{ operationId, input, state: "accepted" }]);
+      f.detail.timeline = [other, history];
+      f.detail.resumeCursor = history.cursor;
+      await cold.client.refresh();
+      const disk = new MobileTaskOutboxStore(f.plain);
+      await disk.load();
+      expect(disk.records).toEqual([]);
+      const cached = await f.cache.load(profileFromCredential(credential), "session");
+      expect(cached?.detail?.timeline.find(event => event.eventId === history.eventId)?.identity?.runId).toBe(`run-${operationId}`);
       expect(f.network.submit.mock.calls.map(call => call[1])).toEqual([operationId]);
       expect(f.network.getOperation).not.toHaveBeenCalled();
     });
