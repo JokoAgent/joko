@@ -263,6 +263,39 @@ describe("managed Pi subagent extension", () => {
     )).toThrow(/not available in this session/u);
   });
 
+  it("omits parent thinking on a different child route without bypassing explicit overrides or guest scope", () => {
+    const helpers = invocationHelpers();
+    const parent = { provider: "first", id: "shared", reasoning: true };
+    const plain = { provider: "first", id: "plain", reasoning: false };
+    const other = { provider: "second", id: "shared", reasoning: true, thinkingLevelMap: { high: null } };
+    const context = { model: parent, thinkingLevel: "high", modelRegistry: { getAvailable: () => [parent, plain, other] } };
+    const tasks = helpers.normalizeTasks({ tasks: [
+      { agent: "scout", task: "Plain", model: "plain" },
+      { agent: "scout", task: "Same id, other provider", provider: "second", model: "shared" },
+      { agent: "scout", task: "Same route" },
+      { agent: "scout", task: "Explicit", provider: "second", model: "shared", thinking: "low" }
+    ] });
+    const routes = tasks.map(task => helpers.routeFromContext(context, task));
+    expect(routes).toEqual([
+      { provider: "first", model: "plain", effort: "native-default" },
+      { provider: "second", model: "shared", effort: "native-default" },
+      { provider: "first", model: "shared", effort: "high" },
+      { provider: "second", model: "shared", effort: "low" }
+    ]);
+    expect(routes.map(helpers.childThinkingArgs)).toEqual([[], [], ["--thinking", "high"], ["--thinking", "low"]]);
+    expect(() => helpers.childThinkingArgs({ effort: "native-default-extra" })).toThrow("invalid managed child thinking level");
+    expect(() => helpers.routeFromContext({
+      ...context, modelRegistry: { getAvailable: () => [{ id: "plain", reasoning: false }] }
+    }, tasks[0]!)).toThrow("provider/model identity is incomplete");
+    const [explicit] = helpers.normalizeTasks({ thinking: "high", tasks: [{ agent: "scout", task: "Plain", model: "plain" }] });
+    expect(() => helpers.routeFromContext(context, explicit!)).toThrow("unsupported by the selected model");
+    expect(() => helpers.normalizeTasks({ agent: "scout", task: "Invalid", thinking: "native-default" })).toThrow("unsupported subagent thinking");
+    const guest = invocationHelpers({ trust: "guest", providerId: "first", modelIds: ["shared"] });
+    for (const task of tasks.slice(0, 2)) {
+      expect(() => guest.routeFromContext(context, task)).toThrow("does not allow this subagent model");
+    }
+  });
+
   it("validates the managed subagent deadline boundary", () => {
     const helpers = invocationHelpers();
     expect(helpers.timeoutMs({})).toBe(1_800_000);
@@ -550,6 +583,7 @@ interface InvocationHelpers {
     context: Record<string, unknown>,
     task: { provider: string; model: string; thinking: string }
   ): { provider: string; model: string; effort: string };
+  childThinkingArgs(route: { effort: string }): string[];
   timeoutMs(params: Record<string, unknown>): number;
 }
 
@@ -591,7 +625,7 @@ function invocationHelpers(hostedExecution?: { trust: "owner" | "guest"; provide
     MANAGED_SUBAGENT_SOURCE.slice(normalizationStart, normalizationEnd),
     MANAGED_SUBAGENT_SOURCE.slice(timeoutStart, timeoutEnd),
     MANAGED_SUBAGENT_SOURCE.slice(routingStart, routingEnd),
-    "return { normalizeTasks, routeFromContext, timeoutMs };"
+    "return { normalizeTasks, routeFromContext, childThinkingArgs, timeoutMs };"
   ].join("\n\n");
   return Function(body)() as InvocationHelpers;
 }

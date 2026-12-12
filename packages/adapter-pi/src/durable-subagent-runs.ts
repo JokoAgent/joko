@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { piError } from "./errors.js";
 import { readManagedSubagentRecoveryInventory } from "./managed-subagent-process-inventory.js";
+import { currentProviderId } from "./managed-subagent-route.js";
 
 const RUN_FORMAT = 1;
 const MAX_STATUS_BYTES = 512 * 1024;
@@ -15,7 +16,6 @@ const PRIVATE_FILE_READ_RETRY_MS = 2;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const SESSION_KEY_PATTERN = /^[0-9a-f]{40}$/u;
 const TERMINAL_STATES = new Set(["completed", "failed", "aborted"]);
-const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 interface DurableRunStatus {
   readonly format: number;
@@ -825,19 +825,6 @@ async function reconcileDeadRunOwners(
     await atomicWriteJson(join(claimedEntry.directory, "status.json"), failed, MAX_STATUS_BYTES);
     return { ...claimedEntry, status: failed };
   }));
-}
-
-function currentProviderId(value: unknown): string | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const route = value as Record<string, unknown>;
-  if (typeof route["provider"] !== "string"
-      || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(route["provider"])
-      || typeof route["model"] !== "string"
-      || !/^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,499}$/u.test(route["model"])
-      || typeof route["effort"] !== "string" || !THINKING_LEVELS.has(route["effort"])) {
-    return undefined;
-  }
-  return route["provider"];
 }
 
 async function removeDeadRunNativeSessions(entry: ValidatedDurableRun): Promise<void> {

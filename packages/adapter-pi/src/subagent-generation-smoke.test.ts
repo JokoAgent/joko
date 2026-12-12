@@ -13,6 +13,51 @@ import { mkdtemp } from "./test-paths.js";
 import { PiCacheCompatibilityStore, piCacheRouteKey } from "./request-option-compatibility.js";
 
 describe("real managed Pi subagent smoke", () => {
+  it("delegates across models without imposing the reasoning parent's level on a plain child", { timeout: 75_000 }, async () => {
+    const requests: Record<string, unknown>[] = [];
+    const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-child-route-"));
+    const target: TargetDescriptor = {
+      id: "real-pi-child-route", backendId: "pi", displayName: "Real Pi child route",
+      workspaceRoot: await mkdtemp(join(tmpdir(), "joko-pi-child-workspace-")), managed: true, trusted: false
+    };
+    const server = await startSubagentProvider(requests, "fixture", 10, "/v1", "plain-child");
+    const adapter = createPiAdapter({
+      agentHome, sessionRoot: agentHome,
+      providers: [{
+        id: "subagent-smoke", baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+        api: "openai-completions", keyless: true,
+        models: [
+          { id: "subagent-smoke-model", name: "Reasoning parent", reasoning: true, contextWindow: 16_384, maxTokens: 1_024 },
+          { id: "plain-child", name: "Plain child", reasoning: false, contextWindow: 16_384, maxTokens: 1_024 }
+        ]
+      }]
+    });
+    const sink = new SubagentEventSink();
+    const context = subagentContext(target, sink);
+    try {
+      const binding = await adapter.createSession({
+        target, providerId: "subagent-smoke", modelId: "subagent-smoke-model", effort: "high", fastMode: false, permissionMode: "ask"
+      }, context);
+      await adapter.send({
+        text: "Delegate one foreground scout task to plain-child.", images: [], files: [], mentions: [], disposition: "prompt"
+      }, { ...context, binding });
+      await sink.waitFor(event => event.type === "done", "cross-model parent completion");
+      expect(requests.map(request => request["model"])).toEqual(["subagent-smoke-model", "plain-child", "subagent-smoke-model"]);
+      expect(JSON.stringify(requests)).not.toContain("native-default");
+      const completion = await sink.waitFor(event => event.type === "subagent_run" && event.run.state === "completed", "plain child completion");
+      const route = { providerId: "subagent-smoke", modelId: "plain-child", thinkingLevel: "off" };
+      expect(completion).toMatchObject({ run: { route, children: [{ route }] } });
+      const directory = join(agentHome, "subagent-runs", managedSubagentSessionKey(context.sessionId));
+      const [runId] = await waitForRunDirectories(directory, 1, 5_000);
+      const config = JSON.parse(await readFile(join(directory, runId!, "config.json"), "utf8"));
+      expect(config.route).toEqual({ provider: "subagent-smoke", model: "plain-child", effort: "native-default" });
+      expect(config).not.toHaveProperty("effort");
+    } finally {
+      await adapter.dispose().catch(() => undefined);
+      await closeServer(server);
+    }
+  });
+
   it("runs a durable background child against a local fake provider with stable sessions and no ambient resources or credential disclosure", { timeout: 75_000 }, async () => {
     const credentialCanary = "joko-subagent-secret-canary-value";
     const requests: Record<string, unknown>[] = [];
@@ -335,7 +380,8 @@ async function startSubagentProvider(
   requests: Record<string, unknown>[],
   credentialCanary: string,
   childDelayMs = 100,
-  basePath = "/v1"
+  basePath = "/v1",
+  foregroundModel?: string
 ): Promise<Server> {
   let parentRequestCount = 0;
   const server = createServer((request, response) => {
@@ -354,7 +400,7 @@ async function startSubagentProvider(
           writeToolCall(response, {
             agent: "scout",
             task: "Return one short conclusion without invoking tools.",
-            background: true,
+            ...(foregroundModel === undefined ? { background: true } : { background: false, provider: "subagent-smoke", model: foregroundModel }),
             timeoutSeconds: 30
           });
         } else if (parentRequestCount === 3) {
@@ -378,7 +424,7 @@ async function startSubagentProvider(
         } else if (parentRequestCount === 8) {
           writeText(response, "CHAINED_RESUME_STARTED");
         } else {
-          writeText(response, "PARENT_BACKGROUND_STARTED");
+          writeText(response, foregroundModel === undefined ? "PARENT_BACKGROUND_STARTED" : "FOREGROUND_COMPLETE");
         }
         return;
       }

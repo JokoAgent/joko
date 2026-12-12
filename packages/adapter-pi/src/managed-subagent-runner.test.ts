@@ -733,9 +733,10 @@ describe("managed detached subagent runner", () => {
     await expect(readFile(fixture.statusPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("stops every exact Provider child regardless of native-auth mode and preserves sibling durable runs", { timeout: 20_000 }, async () => {
+  it.each(["off", "native-default"] as const)("stops every exact Provider child regardless of native-auth mode and preserves sibling durable runs (%s)", { timeout: 20_000 }, async (launchEffort) => {
     const target = await createRunnerFixture({
       settleDelayMs: 10_000,
+      launchEffort,
       providerId: "managed-secret"
     });
     const sibling = await createRunnerFixture({
@@ -781,6 +782,8 @@ describe("managed detached subagent runner", () => {
   it.each([
     ["absent", undefined],
     ["malformed", { provider: 42, model: "fixture", effort: "off" }],
+    ["missing effort", { provider: "managed-secret", model: "fixture" }],
+    ["unknown effort", { provider: "managed-secret", model: "fixture", effort: "native-default-extra" }],
     ["illegal Provider", { provider: "invalid provider", model: "fixture", effort: "off" }]
   ])("fails Provider retirement closed for an active local child with an %s immutable route", async (_label, route) => {
     const fixture = await createRunnerFixture({ settleDelayMs: 10_000, providerId: "managed-secret" });
@@ -1068,6 +1071,7 @@ interface ThinkingFixture {
 async function createRunnerFixture(options: {
   readonly settleDelayMs: number;
   readonly thinking?: ThinkingFixture;
+  readonly launchEffort?: "off" | "native-default";
   readonly settleOnAbort?: boolean;
   readonly requestApproval?: true | string;
   readonly parallelCommandGate?: boolean;
@@ -1144,7 +1148,7 @@ async function createRunnerFixture(options: {
     task: "Inspect the fixture",
     profile: { name: "review-fixture", toolClass: "read", tools: "read", prompt: "Keep the original read role.", rolePrompt: "Check the receipt." },
     model: "fixture/model",
-    effort: "off",
+    effort: options.launchEffort === "native-default" ? undefined : "off",
     toolClass: "read",
     readOnly: true,
     nativeAuthRequired: options.nativeAuthRequired === true,
@@ -1153,7 +1157,7 @@ async function createRunnerFixture(options: {
     route: {
       provider: options.providerId ?? "native-provider",
       model: "fixture",
-      effort: "off"
+      effort: options.launchEffort ?? "off"
     },
     ...(options.nativeAuthRequired === true ? {
       nativeAuthReservationId,

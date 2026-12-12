@@ -760,7 +760,7 @@ jobs:
           pnpm --filter @joko/adapter-hosted exec vitest run --reporter=verbose src/adapter.test.ts -t 'original workspace retirement|handled deletion after an idle reopen'
       - name: Verify Pi child retirement and observed thinking
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
-        run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles|records the observed thinking level'
+        run: pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/managed-subagent-runner.test.ts -t 'exhaust the original relative lifetime|acknowledges abort but never settles|records the observed thinking level|stops every exact Provider child|fails Provider retirement closed for an active local child'
       - name: Verify managed Personal Development tasks and terminal authority
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         run: |

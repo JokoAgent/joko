@@ -31,6 +31,7 @@ import {
 } from "./policy-decision-bridge.js";
 import { redactManagedSecrets } from "./errors.js";
 import { managedSubagentSessionKey } from "./durable-subagent-runs.js";
+import { currentProviderId } from "./managed-subagent-route.js";
 import type { PiManagedDurableRunSnapshot, PiManagedDurableStore } from "./managed-durable-store.js";
 import type { PiHostedBackgroundScope } from "./hosted-executor.js";
 
@@ -1655,19 +1656,6 @@ function projectLogicalRun(
     latest,
     physicalRuns
   };
-}
-
-function currentProviderId(value: unknown): string | undefined {
-  if (!isRecord(value)) return undefined;
-  const providerId = value["provider"];
-  const modelId = value["model"];
-  const effort = value["effort"];
-  if (typeof providerId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(providerId)
-      || typeof modelId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,499}$/u.test(modelId)
-      || typeof effort !== "string" || !THINKING_LEVELS.has(effort)) {
-    return undefined;
-  }
-  return providerId;
 }
 
 function transcriptOf(

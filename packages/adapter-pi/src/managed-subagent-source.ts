@@ -1,3 +1,5 @@
+import { NATIVE_SUBAGENT_DEFAULT } from "./managed-subagent-route.js";
+
 export const MANAGED_SUBAGENT_FILE_NAME = "joko-managed-subagent.ts";
 export const MANAGED_SUBAGENT_TOOL_NAME = "subagent";
 export const MANAGED_SUBAGENT_STATUS_TOOL_NAME = "subagent_status";
@@ -115,6 +117,7 @@ const SAFE_ENV_NAMES = [
   "VITEST_MAX_FORKS", "VITEST_MAX_THREADS", "CARGO_BUILD_JOBS", "MAKEFLAGS"
 ];
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const NATIVE_DEFAULT = ${JSON.stringify(NATIVE_SUBAGENT_DEFAULT)};
 const CUSTOM_TOOL_CLASSES = {
   read: "read",
   search: "read,grep,find,ls"
@@ -1402,7 +1405,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
       "--mode", "rpc", "--session-dir", childSessionDirectory, "--no-approve", "--no-extensions",
       "--extension", retryPath, "--extension", bridgePath, "--extension", subagentPath,
       "--no-skills", "--no-prompt-templates", "--offline", "--tools", job.profile.tools,
-      "--provider", job.route.provider, "--model", job.route.model, "--thinking", job.route.effort,
+      "--provider", job.route.provider, "--model", job.route.model, ...childThinkingArgs(job.route),
       "--append-system-prompt", job.profile.prompt
     ];
     if (hostedExecution?.trust === "guest") childArgs.push("--no-context-files");
@@ -1440,7 +1443,7 @@ async function launchReservedDurableJob(pi, job, message, resumeSessionPath, onU
       route: sanitizedClone(job.route),
       profile: sanitizedClone(job.profile),
       model: job.route.provider + "/" + job.route.model,
-      effort: job.route.effort,
+      effort: job.route.effort === NATIVE_DEFAULT ? undefined : job.route.effort,
       toolClass: job.profile.toolClass,
       readOnly: job.profile.readOnly !== false,
       nativeAuthRequired: requiresNativeAuth,
@@ -1835,18 +1838,26 @@ function routeFromContext(ctx, task) {
     if (!selected) throw new Error("subagent provider/model override is not available in this session");
   }
 
-  const effort = task && task.thinking
-    ? task.thinking
-    : ctx && typeof ctx.thinkingLevel === "string" && THINKING_LEVELS.has(ctx.thinkingLevel)
-      ? ctx.thinkingLevel
-      : "off";
-  validateThinkingForModel(selected, effort);
   const selectedProvider = routeToken(selected.provider, 128, "selected subagent provider", /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u);
   const selectedModel = routeToken(selected.id, MAX_MODEL_CHARS, "selected subagent model", /^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,499}$/u);
+  if (!selectedProvider || !selectedModel) throw new Error("subagent provider/model identity is incomplete");
   if (hostedExecution?.trust === "guest" && (selectedProvider !== hostedExecution.providerId || !hostedExecution.modelIds.includes(selectedModel))) {
     throw new Error("The shared Provider does not allow this subagent model");
   }
+  // A different model (including the same id on another Provider) owns its
+  // default. An explicit task/global override must still pass validation.
+  if (!task?.thinking && (selectedProvider !== currentProvider || selectedModel !== currentModel)) {
+    return { provider: selectedProvider, model: selectedModel, effort: NATIVE_DEFAULT };
+  }
+  const effort = task?.thinking || (THINKING_LEVELS.has(ctx.thinkingLevel) ? ctx.thinkingLevel : "off");
+  validateThinkingForModel(selected, effort);
   return { provider: selectedProvider, model: selectedModel, effort: effort };
+}
+
+function childThinkingArgs(route) {
+  if (route.effort === NATIVE_DEFAULT) return [];
+  if (!THINKING_LEVELS.has(route.effort)) throw new Error("invalid managed child thinking level");
+  return ["--thinking", route.effort];
 }
 
 function guideText() {
@@ -2288,7 +2299,7 @@ async function startController(job, onProgress, ctx) {
     "--tools", profile.tools,
     "--provider", job.route.provider,
     "--model", job.route.model,
-    "--thinking", job.route.effort,
+    ...childThinkingArgs(job.route),
     "--append-system-prompt", profile.prompt
   ];
   if (hostedExecution?.trust === "guest") args.push("--no-context-files");

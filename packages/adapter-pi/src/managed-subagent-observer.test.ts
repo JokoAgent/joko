@@ -426,7 +426,7 @@ describe("managed Subagent public observation", () => {
     expect(store.controls[0]!.value).not.toHaveProperty("seq");
   });
 
-  it("stops only the remote durable runs holding the revoked Provider route", async () => {
+  it.each(["high", "native-default"])("stops only the remote durable runs holding the revoked Provider route (%s)", async (effort) => {
     const root = join(await mkdtemp(join(tmpdir(), "joko-subagent-remote-auth-revoke-")), "subagent-runs");
     const revokedSessionId = `session-${randomUUID()}`;
     const siblingSessionId = `session-${randomUUID()}`;
@@ -434,7 +434,7 @@ describe("managed Subagent public observation", () => {
       revokedSessionId,
       "remote-revoked:1",
       `approval-${randomUUID()}`,
-      { providerId: "revoked-provider", terminateOnStop: true }
+      { providerId: "revoked-provider", terminateOnStop: true, route: { provider: "revoked-provider", model: "fixture", effort } }
     );
     const siblingStore = new DurableStoreFixture(
       siblingSessionId,
@@ -473,6 +473,8 @@ describe("managed Subagent public observation", () => {
   it.each([
     ["absent", { omitRoute: true }],
     ["malformed", { route: { provider: 42, model: "fixture", effort: "high" } }],
+    ["missing effort", { route: { provider: "revoked-provider", model: "fixture" } }],
+    ["unknown effort", { route: { provider: "revoked-provider", model: "fixture", effort: "native-default-extra" } }],
     ["illegal Provider", { route: { provider: "invalid provider", model: "fixture", effort: "high" } }]
   ])("fails Provider retirement closed for a live remote child with an %s immutable route", async (_label, routeOptions) => {
     const root = join(await mkdtemp(join(tmpdir(), "joko-subagent-remote-auth-route-")), "subagent-runs");
