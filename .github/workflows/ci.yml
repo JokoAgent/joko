@@ -932,6 +932,7 @@ jobs:
           pnpm --filter @joko/device-peer build
           pnpm --filter @joko/remote-desktop-sync build
           pnpm --filter @joko/voice-speaker build
+          pnpm --filter '@joko/adapter-codex...' -r build
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
