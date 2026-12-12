@@ -139,6 +139,36 @@ describe("authenticated code-host Provider", () => {
     const stale = await read();
     expect(stale.checks).toBeUndefined();
     expect(stale.activity?.checks).toBeUndefined();
+    expect(stale.unresolvedReviewThreadCount).toBe(1);
+  });
+
+  it.each([
+    ["different heads", "a", "b", false],
+    ["missing REST head", undefined, "a", false],
+    ["missing GraphQL head", "a", undefined, false],
+    ["both heads missing", undefined, undefined, false],
+    ["truncated threads on the current head", "a", "a", true]
+  ] as const)("omits unverified follow threads without changing ordinary badges: %s", async (_label, rest, graph, truncated) => {
+    const sha = rest?.repeat(40);
+    const fetch = vi.fn<typeof globalThis.fetch>(async input => new URL(String(input)).pathname === "/graphql"
+      ? jsonResponse({ data: { repository: { pullRequest: {
+        headRefOid: graph?.repeat(40),
+        reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: truncated } }
+      } } } })
+      : jsonResponse({ state: "open", draft: false, merged: false, merged_at: null, title: "PR",
+        head: { ref: "feature", sha }, review_comments: 5 }));
+    const provider = new AuthenticatedCodeHostProvider({
+      authorization: authorization(), credentialSource: credentialSource("gho_scheduled_review"), fetch
+    });
+
+    const follow = await provider.getPullRequest(reference, { ...requestOptions(), purpose: "follow" });
+    expect(follow).toMatchObject({ state: "open", headBranch: "feature", activity: { reviewCommentCount: 5 } });
+    expect(follow.activity?.headSha).toBe(sha);
+    expect(follow).not.toHaveProperty("unresolvedReviewThreadCount");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const badge = await provider.getPullRequest(reference, requestOptions());
+    expect(badge.unresolvedReviewThreadCount).toBe(truncated ? undefined : 1);
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it("projects the current head's check counts for task badges and keeps equally named jobs from other workflows", async () => {

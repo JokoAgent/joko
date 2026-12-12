@@ -213,9 +213,11 @@ export class AuthenticatedCodeHostProvider implements CodeHostProvider {
       }
     }
     const result = parsePullRequest(raw);
-    const unresolvedReviewThreadCount = review === undefined ? undefined : parseUnresolvedReviewThreadCount(review);
     const activity = githubPullRequestActivity(raw);
     const currentReview = activity.headSha !== undefined && review?.["headRefOid"] === activity.headSha ? review : undefined;
+    // Concurrent reads can straddle a push. Only follow observations may wake a task.
+    const threadSource = follow ? currentReview : review;
+    const unresolvedReviewThreadCount = threadSource === undefined ? undefined : parseUnresolvedReviewThreadCount(threadSource);
     const checks = currentReview === undefined || activity.headSha === undefined
       ? undefined : githubGraphQlChecks(currentReview, activity.headSha);
     const mergeable = currentReview?.["mergeable"];
