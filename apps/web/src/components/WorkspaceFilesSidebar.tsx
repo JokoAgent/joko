@@ -169,6 +169,7 @@ export interface WorkspaceFilesSidebarLabels {
   readonly filterEmpty: string;
   readonly filterTruncated: string;
   readonly searchPlaceholder: string;
+  readonly clearSearch: string;
   readonly matchCase: string;
   readonly searchEmpty: string;
   readonly searching: string;
@@ -334,6 +335,7 @@ const DEFAULT_LABELS: WorkspaceFilesSidebarLabels = {
   filterEmpty: "No matching files.",
   filterTruncated: "More files match. Refine the filter.",
   searchPlaceholder: "Search in files",
+  clearSearch: "Clear search",
   matchCase: "Match case",
   searchEmpty: "Enter a query to search workspace text.",
   searching: "Searching…",
@@ -1382,12 +1384,29 @@ function useWorkspaceSearch(input: {
   };
 }
 
+function WorkspaceClearQueryButton({ label, inputRef, onChange }: {
+  readonly label: string;
+  readonly inputRef: RefObject<HTMLInputElement | null>;
+  readonly onChange: (value: string) => void;
+}): JSX.Element {
+  return <IconButton label={label} onMouseDown={(event) => event.preventDefault()} onClick={(event) => {
+    event.stopPropagation();
+    onChange("");
+    inputRef.current?.focus({ preventScroll: true });
+  }}><X aria-hidden="true" size={14} /></IconButton>;
+}
+
 function WorkspaceFileFilter({ value, labels, onChange }: {
   readonly value: string;
   readonly labels: WorkspaceFilesSidebarLabels;
   readonly onChange: (value: string) => void;
 }): JSX.Element {
-  return <div className="workspace-file-filter"><Search aria-hidden="true" /><input type="text" value={value} placeholder={labels.filterPlaceholder} aria-label={labels.filterPlaceholder} onChange={(event) => onChange(event.target.value)} />{value !== "" && <IconButton label={labels.clearFilter} onClick={() => onChange("")}><X aria-hidden="true" /></IconButton>}</div>;
+  const inputRef = useRef<HTMLInputElement>(null);
+  return <div className="workspace-file-filter">
+    <Search aria-hidden="true" />
+    <input ref={inputRef} type="text" value={value} placeholder={labels.filterPlaceholder} aria-label={labels.filterPlaceholder} onChange={(event) => onChange(event.target.value)} />
+    {value !== "" && <WorkspaceClearQueryButton label={labels.clearFilter} inputRef={inputRef} onChange={onChange} />}
+  </div>;
 }
 
 function WorkspaceFilterResults({ paths, state, truncated, selectedPath, labels, onRetry, onSelect }: {
@@ -1432,6 +1451,7 @@ function WorkspaceSearchPanel({ query, caseSensitive, state, labels, inputRef, o
   return <div className="workspace-files-search-panel">
     <div className="workspace-files-search-panel__input">
       <input ref={inputRef} type="text" value={query} placeholder={labels.searchPlaceholder} aria-label={labels.searchPlaceholder} spellCheck={false} onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onExit(); } }} />
+      {query !== "" && <WorkspaceClearQueryButton label={labels.clearSearch} inputRef={inputRef} onChange={onQueryChange} />}
       <IconButton className={cx(caseSensitive && "is-active")} label={labels.matchCase} aria-pressed={caseSensitive} onClick={() => onCaseSensitiveChange(!caseSensitive)}>Aa</IconButton>
     </div>
     <div className={cx("workspace-files-search-panel__summary", state.status === "error" && "is-error")} aria-live="polite" {...(state.errorCode === undefined ? {} : { "data-error-code": state.errorCode })}><span>{summary}</span>{state.matches.length > 0 && <ListTree aria-hidden="true" />}{state.status === "error" && <button type="button" onClick={onRetry}>{labels.retry}</button>}</div>

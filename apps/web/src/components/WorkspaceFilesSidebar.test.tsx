@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { unicodeCorpus } from "../i18n/test-corpus.js";
+import { deferred } from "../deferred.test-support.js";
 import { act, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -12,7 +13,8 @@ import {
   splitWorkspaceSearchPreview,
   workspaceSearchErrorText,
   type WorkspaceFilesDocumentActions,
-  type WorkspaceFilesSidebarHandle
+  type WorkspaceFilesSidebarHandle,
+  type WorkspaceFilesSidebarProps
 } from "./WorkspaceFilesSidebar.js";
 import type { WorkspaceFilesEntryView } from "./workspace-tree-state.js";
 
@@ -97,6 +99,74 @@ describe("WorkspaceFilesSidebar static document-host surface", () => {
   it("clamps a fixed menu within the owner viewport", () => {
     expect(clampWorkspaceFilesMenuPosition(990, 790, 1000, 800)).toEqual({ x: 768, y: 580 });
     expect(clampWorkspaceFilesMenuPosition(-50, -20, 1000, 800)).toEqual({ x: 8, y: 8 });
+  });
+});
+
+describe("WorkspaceFilesSidebar search clearing", () => {
+  const type = (input: HTMLInputElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("clears the content search in place, aborts its stream and preserves focus and match case", async () => {
+    vi.useFakeTimers();
+    const late = deferred<void>();
+    const search = vi.fn<WorkspaceFilesSidebarProps["searchWorkspace"]>(emptyWorkspaceSearch)
+      .mockImplementationOnce(async function* () {
+        await late.promise;
+        yield { kind: "error" as const, code: "SEARCH_FAILED", message: "Retired search failed" };
+      });
+    const host = mountDirectoryHost(search);
+    await host.render("workspace-a");
+    await act(async () => host.requests[0]!.resolve([]));
+    const button = (label: string) => host.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    await act(async () => button("Search files")!.click());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    const input = host.container.querySelector<HTMLInputElement>('input[aria-label="Search in files"]')!;
+    expect(button("Clear search")).toBeNull();
+    await act(async () => button("Match case")!.click());
+    await type(input, "Needle");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    const [request, signal] = search.mock.calls[0]!;
+    expect(request).toEqual({ workspaceId: "workspace-a", query: "Needle", caseSensitive: true });
+    expect(signal.aborted).toBe(false);
+
+    const clear = button("Clear search")!;
+    await act(async () => { clear.focus(); clear.click(); });
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(button("Clear search")).toBeNull();
+    expect(button("Exit search")).not.toBeNull();
+    expect(button("Match case")!.getAttribute("aria-pressed")).toBe("true");
+    expect(signal.aborted).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(search).toHaveBeenCalledOnce();
+
+    await type(input, "Needle");
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(search.mock.calls[1]![0]).toEqual(request);
+    await act(async () => late.resolve());
+    expect(host.container.textContent).toContain("No matching text.");
+    expect(host.container.textContent).not.toContain("Retired search failed");
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    expect(button("Search files")).not.toBeNull();
+    expect(input.value).toBe("Needle");
+  });
+
+  it("returns focus to the filename filter and restores the tree without starting content search", async () => {
+    const search = vi.fn(emptyWorkspaceSearch);
+    const host = mountDirectoryHost(search);
+    await host.render("workspace-a");
+    await act(async () => host.requests[0]!.resolve([{ path: "note.txt", name: "note.txt", kind: "file" }]));
+    const input = host.container.querySelector<HTMLInputElement>('input[aria-label="Filter files"]')!;
+    await type(input, "absent");
+    expect(host.container.querySelector('[role="tree"]')).toBeNull();
+    const clear = host.container.querySelector<HTMLButtonElement>('button[aria-label="Clear file filter"]')!;
+    await act(async () => { clear.focus(); clear.click(); });
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(host.container.querySelector('[role="tree"]')?.textContent).toContain("note.txt");
+    expect(search).not.toHaveBeenCalled();
   });
 });
 
@@ -276,7 +346,7 @@ async function mountOperationHost(documentActions: WorkspaceFilesDocumentActions
   };
 }
 
-function mountDirectoryHost() {
+function mountDirectoryHost(searchWorkspace: WorkspaceFilesSidebarProps["searchWorkspace"] = emptyWorkspaceSearch) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -298,7 +368,7 @@ function mountDirectoryHost() {
         workspaceId={workspaceId}
         workspaceDisplayName={workspaceId}
         loadDirectory={loadDirectory}
-        searchWorkspace={emptyWorkspaceSearch}
+        searchWorkspace={searchWorkspace}
         onSelectFile={() => undefined}
         onOpenSearchMatch={() => undefined}
         onLeaveDocumentMode={() => undefined}

@@ -1281,6 +1281,7 @@ function workspaceSidebarLabels(t: Translator) {
     filterEmpty: t("workspace.filterEmpty"),
     filterTruncated: t("workspace.filterTruncated"),
     searchPlaceholder: t("workspace.searchPlaceholder"),
+    clearSearch: t("nav.clearSearch"),
     matchCase: t("workspace.matchCase"),
     searchEmpty: t("workspace.searchEmpty"),
     searching: t("workspace.searching"),
