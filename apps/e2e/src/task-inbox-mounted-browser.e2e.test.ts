@@ -87,9 +87,29 @@ mountedIt("keeps a read failure visible until a second window dismisses it, reta
         const { clientX: x, clientY: y } = event;
         const target = event.composedPath()[0];
         const top = doc.elementFromPoint(x, y);
+        // Distinguish a moving shell from reflow inside the same visible notice.
+        // Only collect geometry and state, never task, file or terminal content.
+        const banner = live?.closest(".error-tail-banner");
+        const app = banner?.closest(".app");
+        const span = (node: Element | null | undefined) => {
+          if (!node) return null;
+          const { x, width, height } = node.getBoundingClientRect();
+          return { x, width, visible: width > 0 && height > 0 && getComputedStyle(node).visibility === "visible" };
+        };
         return {
           x, y,
           button: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+          layout: {
+            navigation: span(app?.querySelector(".sidebar")), main: span(banner?.closest(".app__main")),
+            inspector: span(app?.querySelector(".inspector")), dock: span(app?.querySelector(".inspector-dock-group")),
+            terminal: span(app?.querySelector(".xterm")), shellAnimations: app?.getAnimations().length,
+            pane: span(banner?.closest(".session-pane")), overlay: span(banner?.closest(".session-bottom-overlay")),
+            banner: span(banner), title: span(banner?.querySelector("strong")), error: span(banner?.querySelector("p")),
+            fonts: doc.fonts.status, fontSize: banner ? getComputedStyle(banner).fontSize : null,
+            children: Array.from(banner?.children ?? [], child => ({
+              tag: child.localName, span: span(child), hit: target instanceof Node && child.contains(target)
+            }))
+          },
           inside: !!rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom,
           target: target instanceof Element ? target.localName : null,
           top: top?.localName ?? null,
