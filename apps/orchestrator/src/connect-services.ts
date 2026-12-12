@@ -565,7 +565,7 @@ import { installSessionCodeHostContextRuntime, parseManagedPullRequestUrls, read
 import { CodeHostPullRequestNotFoundError } from "@joko/code-host";
 import { SessionCodeHostLogin } from "./session-code-host-login.js";
 import type { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
-import { recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
+import { matchesRemoteWorktreeTargetRevision, recordSshWorktreeDisplayRename } from "./ssh-worktree-rename-authority.js";
 import { advanceSessionLifecycleCleanup } from "./session-lifecycle-cleanup.js";
 import { assertPersonalDevelopmentInput, isPersonalDevelopmentTarget, readPersonalDevelopmentPurpose } from "./personal-development-purpose.js";
 import { RuntimeProcessControl } from "./runtime-process-control.js";
@@ -20375,17 +20375,44 @@ async function dispatchMutation(
         }));
       }
       const sendingSession = dependencies.store.getSession(payload.value.sessionId).descriptor;
-      const needsWorkspaceRestore = sendingSession.archived && sendingSession.worktree?.state === "preserved";
+      const worktree = sendingSession.worktree;
+      // An interrupted unarchive can leave an active SSH checkout on an archived
+      // Session. Prove that lease in this send, without restoring or registering it again.
+      const interruptedSsh = sendingSession.archived && worktree?.state === "active" && worktree.remote?.binding.kind === "ssh"
+        ? { worktree, binding: worktree.remote.binding, targetRevision: dependencies.store.getTarget(sendingSession.targetId).revision }
+        : undefined;
+      const needsWorkspaceRestore = sendingSession.archived && (worktree?.state === "preserved" || interruptedSsh !== undefined);
       if (starterEventId !== undefined && needsWorkspaceRestore) throw new ConnectError("The original Partner opening is no longer available.", Code.FailedPrecondition);
       const messageHooks = dependencies.extensionMessageHooks;
       const sessionId = payload.value.sessionId;
+      const assertRestorable = (store: OperationalStore) => {
+        host.assertArchivedSessionSendRestorable(sessionId);
+        if (interruptedSsh === undefined) return;
+        const current = store.getSession(sessionId).descriptor;
+        const target = store.getTarget(sendingSession.targetId);
+        const bindingHash = operationBodyHash(interruptedSsh.binding);
+        if (!current.archived || current.targetId !== sendingSession.targetId || current.backendId !== sendingSession.backendId
+          || operationBodyHash(current.binding) !== operationBodyHash(sendingSession.binding)
+          || current.worktree === undefined || operationBodyHash(current.worktree) !== operationBodyHash(interruptedSsh.worktree)
+          || current.remoteWorkspace === undefined || operationBodyHash(current.remoteWorkspace) !== bindingHash
+          || target.revision !== interruptedSsh.targetRevision || !target.descriptor.trusted || !target.descriptor.managed
+          || target.descriptor.backendId !== current.backendId || target.descriptor.remoteWorkspace === undefined
+          || operationBodyHash(target.descriptor.remoteWorkspace) !== bindingHash
+          || !matchesRemoteWorktreeTargetRevision(store, target, sessionId, interruptedSsh.worktree)) {
+          throw new StoreError("The archived SSH task or its checkout changed before sending.");
+        }
+      };
+      const assertSendCurrent = () => {
+        dependencies.connections.fence(connection);
+        validatePreconditions(dependencies.store, mutation);
+        if (interruptedSsh !== undefined) assertRestorable(dependencies.store);
+      };
       const hookTarget = messageHooks !== undefined && starterEventId === undefined && prompt.text.trim() !== ""
         ? host.extensionMessageHookTarget(sessionId, generation, sendingSession.archived) : undefined;
       const screen = messageHooks !== undefined && hookTarget !== undefined && messageHooks.hasMessageHook("will-user-message", hookTarget)
         ? async () => {
           const assertCurrent = () => {
-            dependencies.connections.fence(connection);
-            validatePreconditions(dependencies.store, mutation);
+            assertSendCurrent();
             if (host.extensionMessageHookTarget(sessionId, generation, sendingSession.archived) !== hookTarget) {
               throw new StoreError("The original task can no longer share this message with an extension.");
             }
@@ -20410,10 +20437,25 @@ async function dispatchMutation(
         kind: payload.case,
         body: mutation,
         ...(needsWorkspaceRestore ? {
-          precondition: () => host.assertArchivedSessionSendRestorable(payload.value.sessionId),
+          precondition: assertRestorable,
           effect: async () => {
+            if (interruptedSsh !== undefined) {
+              const worktrees = dependencies.sessionWorktrees;
+              if (worktrees === undefined) throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
+              const verifyLease = () => {
+                assertSendCurrent();
+                return worktrees.assertActiveRemoteWorktree(sessionId, interruptedSsh.worktree, { register: false });
+              };
+              await verifyLease();
+              if (screen !== undefined) {
+                assertSendCurrent();
+                await screen();
+                await verifyLease();
+              }
+              return;
+            }
             await screen?.();
-            host.assertArchivedSessionSendRestorable(payload.value.sessionId);
+            assertRestorable(dependencies.store);
             if (dependencies.sessionWorktrees === undefined) throw new ConnectError("Isolated workspace lifecycle is unavailable.", Code.FailedPrecondition);
             await dependencies.sessionWorktrees.restore(payload.value.sessionId, {
               startFreshWhenMerged: true,

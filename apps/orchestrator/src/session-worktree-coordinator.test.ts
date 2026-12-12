@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { create } from "@bufbuild/protobuf";
-import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import type {
   AdapterContext,
@@ -987,9 +987,10 @@ describe("remote checkout coordination", () => {
     expect(f.owner.releaseExact).not.toHaveBeenCalled();
   });
 
-  test("rechecks the original SSH lease on explicit unarchive after the workspace activation outlives its Operation", async () => {
+  async function interruptedSshFixture() {
     const f = await remoteFixture();
-    const task = f.session("child", "native://child");
+    const child = f.session("child", "native://child");
+    const task = { ...child, binding: { ...child.binding, generation: 1 } };
     const binding = remoteBindingFromLease(f.plan.workspaceId, f.lease);
     f.store.createSession({ ...task, worktree: binding });
     await f.worktrees.initialize();
@@ -1024,8 +1025,11 @@ describe("remote checkout coordination", () => {
     const host = new SessionHost(f.store, artifacts, [], { worktrees: f.worktrees });
     cleanups.push(() => host.dispose());
     await host.initialize();
+    const hooks = { hasMessageHook: vi.fn(() => true), screenMessage: vi.fn(async () => ({ action: "allow" as const })),
+      publishSessionLifecycle: vi.fn() } satisfies NonNullable<OrchestratorApplication["extensionMessageHooks"]>;
     const application = {
       config: { publicOrigin: "http://127.0.0.1:4318" }, store: f.store, sessionHost: host, sessionWorktrees: f.worktrees,
+      extensionMessageHooks: hooks,
       workspaces: f.workspaces, connections: new ConnectionManager(f.store), artifacts, artifactRepository,
       adapters: [], scheduler: {}, blobTransfers: {}, workspaceChanges: {}, browserActivity: [],
       registerServiceCleanup: (close: () => void) => { cleanups.push(close); return () => undefined; }
@@ -1037,7 +1041,11 @@ describe("remote checkout coordination", () => {
     expect(interrupted).toMatchObject({ status: "failed", error: { code: "EFFECT_OUTCOME_UNKNOWN" } });
     expect((await client.submitOperation(original, auth)).operation?.state).toBe(contract.OperationState.FAILED);
     expect(f.owner.assertExact).not.toHaveBeenCalled();
+    return { f, task, active, operationId, archive, original, interrupted, owner, host, client, auth, request, hooks };
+  }
 
+  test("rechecks the original SSH lease on explicit unarchive after the workspace activation outlives its Operation", async () => {
+    const { f, task, active, operationId, archive, original, interrupted, request, client, auth } = await interruptedSshFixture();
     f.owner.assertExact.mockRejectedValueOnce(new Error("The original SSH lease no longer matches."));
     const denied = request("recheck-mismatched-ssh-lease");
     expect((await client.submitOperation(denied, auth)).operation?.state).toBe(contract.OperationState.FAILED);
@@ -1058,6 +1066,64 @@ describe("remote checkout coordination", () => {
     expect(f.owner.derive).not.toHaveBeenCalled();
     expect(f.owner.releaseExact).not.toHaveBeenCalled();
   });
+
+  test.each(["exact", "mismatch", "binding changed", "revoked", "invalid before hook", "invalid after hook"] as const)(
+    "guards sendInput after an interrupted SSH unarchive without registering the checkout: %s", async boundary => {
+      const { f, task, active, operationId, archive, original, interrupted, owner, host, client, auth, hooks } = await interruptedSshFixture();
+      f.store.upsertBackend({ ...f.store.getBackend(task.backendId).descriptor,
+        capabilities: new Map([["input.text", { key: "input.text", supported: true }]]) });
+      const drain = vi.spyOn(host, "drainQueuedInput").mockImplementation(() => undefined);
+      // Real SSH tasks are ineligible for local hooks. Exercise the ordering
+      // defensively in two cases without changing the product's eligibility.
+      const withHook = boundary === "invalid before hook" || boundary === "invalid after hook";
+      if (withHook) vi.spyOn(host, "extensionMessageHookTarget").mockReturnValue(task.targetId);
+      const send = create(contract.SubmitOperationRequestSchema, {
+        operationId: "send-after-interrupted-ssh-restore", connectionId: owner.id,
+        mutation: { preconditions: [{ entity: { kind: contract.EntityKind.SESSION, id: task.id }, expectedGeneration: 1n }],
+          payload: { case: "sendInput", value: { sessionId: task.id, deliveryMode: contract.QueueDeliveryMode.PROMPT,
+            input: { parts: [{ content: { case: "text", value: "Continue once" } }] } } } }
+      });
+      let claimed: unknown;
+      let current = active;
+      f.owner.assertExact.mockImplementationOnce(async () => {
+        claimed = f.store.getOperation(send.operationId);
+        if (boundary === "mismatch" || boundary === "invalid before hook") throw new Error("The SSH lease no longer matches.");
+        // A worktree receipt can change independently of the Session generation.
+        if (boundary === "binding changed") current = f.store.updateSessionWorktreeState(task.id, "active", active.updatedAt + 1);
+        if (boundary === "revoked") f.store.revokeConnection(owner.id);
+        return undefined;
+      });
+      if (boundary === "invalid after hook") f.owner.assertExact.mockRejectedValueOnce(new Error("The SSH lease changed during the hook."));
+      const result = await client.submitOperation(send, auth);
+      const accepted = boundary === "exact";
+      expect(claimed).toMatchObject({ id: send.operationId, kind: "sendInput", connectionId: owner.id, status: "started" });
+      expect(result.operation?.state).toBe(accepted ? contract.OperationState.SUCCEEDED : contract.OperationState.FAILED);
+      if (boundary === "revoked") {
+        await expect(client.submitOperation(send, auth)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      } else {
+        expect(await client.submitOperation(send, auth)).toEqual(result);
+      }
+      expect(hooks.hasMessageHook).toHaveBeenCalledTimes(withHook ? 1 : 0);
+      expect(hooks.screenMessage).toHaveBeenCalledTimes(boundary === "invalid after hook" ? 1 : 0);
+      expect(f.owner.assertExact).toHaveBeenCalledTimes(boundary === "invalid after hook" ? 2 : 1);
+      expect(f.owner.assertExact).toHaveBeenNthCalledWith(1, task.id, active);
+      if (boundary === "invalid after hook") {
+        const hookCall = hooks.screenMessage.mock.invocationCallOrder[0]!;
+        expect(f.owner.assertExact.mock.invocationCallOrder[0]).toBeLessThan(hookCall);
+        expect(f.owner.assertExact.mock.invocationCallOrder[1]).toBeGreaterThan(hookCall);
+        expect(f.owner.assertExact).toHaveBeenNthCalledWith(2, task.id, active);
+      }
+      expect(f.registerRemote).not.toHaveBeenCalled();
+      expect(f.workspaces.listRegistrations()).toEqual([]);
+      expect(f.owner.derive).not.toHaveBeenCalled();
+      expect(f.owner.releaseExact).not.toHaveBeenCalled();
+      expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: !accepted, binding: task.binding, worktree: current });
+      expect(f.store.listQueueItems({ sessionId: task.id }).map(item => item.operationId)).toEqual(accepted ? [send.operationId] : []);
+      expect(f.store.listRuns({ sessionId: task.id })).toHaveLength(accepted ? 1 : 0);
+      expect(drain).toHaveBeenCalledTimes(accepted ? 1 : 0);
+      expect(f.store.getOperation(original.operationId)).toEqual(interrupted);
+      expect(f.store.getSessionLifecycleCleanup(operationId)).toEqual(archive);
+    });
 
   test("settles only the original SSH deletion after the released binding survives a restart", async () => {
     const f = await remoteFixture();
