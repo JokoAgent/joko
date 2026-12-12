@@ -14,6 +14,7 @@ import {
 } from "../model.js";
 import type { RunAction, Translator } from "./types.js";
 import { TaskImportSettings } from "./SettingsPage.js";
+import { importProjectIdFromHash, withoutImportProject } from "./native-import-project.js";
 
 const roots: Root[] = [];
 const t: Translator = (key, values) => values?.count === undefined ? key : `${key}:${values.count}`;
@@ -174,6 +175,94 @@ describe("TaskImportSettings", () => {
     await act(async () => { await actionPromise; });
     expect(scanNativeSessionCatalog.mock.calls[2]).toEqual(["backend-recent", { force: true }]);
     expect(createSession.mock.calls.map(([draft]) => draft.nativeStart)).toEqual([{ kind: "attach", reference: "native://recent" }]);
+  });
+
+  it("scopes native import to the local project owner and drops selection and review when its route changes", async () => {
+    const data = catalog([
+      ...batchEntries(51).map((item) => ({ ...item, projectTargetId: "orchard", projectDirectory: "C:\\Orchard",
+        workingDirectory: "C:\\worktrees\\orchard", targetId: "worktree" })),
+      entry({ id: "pear", reference: "native://pear", projectTargetId: "pear", projectDirectory: "C:\\Pear", targetId: "pear-runtime" }),
+      entry({ id: "dialogue", reference: "native://dialogue", placement: "dialogue", workingDirectory: "C:\\Orchard" }),
+      entry({ id: "other", reference: "native://other", projectTargetId: "other", projectDirectory: "C:\\Orchard" }),
+      entry({ id: "unbound", reference: "native://unbound", projectDirectory: "C:\\Orchard" }),
+      entry({ id: "relocated", reference: "native://relocated", projectTargetId: "orchard", projectDirectory: "C:\\Elsewhere" })
+    ]);
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => data);
+    const current = controller({ scanNativeSessionCatalog });
+    let actionPromise: Promise<void> | undefined;
+    const { host, render } = projectImportFixture(current, "grouped", (_key, action) => { actionPromise = action(); });
+    await render("orchard");
+    const selectAll = () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')!;
+    expect(host.querySelector(".task-import-select-all")?.textContent).toBe("settings.sessionImport.selectAll:51");
+    expect(host.querySelector(".task-import-row--direct")).toBeNull();
+    await act(async () => selectAll().click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    expect(host.querySelector('[role="alertdialog"]')?.textContent).toContain("settings.sessionImport.reviewTitle:51");
+    await render("pear");
+    expect(host.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(host.querySelector(".task-import-select-all")?.textContent).toBe("settings.sessionImport.selectAll:1");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:0");
+    expect(current.createSession).not.toHaveBeenCalled();
+    await act(async () => selectAll().click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    await act(async () => { await actionPromise; });
+    expect(current.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetId: "pear-runtime", nativeStart: { kind: "attach", reference: "native://pear" },
+      catalogImport: expect.objectContaining({ projectId: "pear" })
+    }));
+    expect(new Set(scanNativeSessionCatalog.mock.calls.map(([id]) => id))).toEqual(new Set(["backend-grouped"]));
+  });
+
+  it("ignores an earlier project's pending refresh and stops its preflight across a route switch", async () => {
+    const data = catalog(["Orchard", "Pear"].map((name) => entry({
+      id: name, title: name, reference: "native://" + name, projectTargetId: name.toLowerCase(), projectDirectory: "C:\\" + name
+    })));
+    const manual = deferred<NativeSessionCatalogView>();
+    const preflight = deferred<NativeSessionCatalogView>();
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => data);
+    const current = controller({ scanNativeSessionCatalog });
+    let actionPromise: Promise<void> | undefined;
+    const { host, render } = projectImportFixture(current, "switch", (_key, action) => {
+      actionPromise = action();
+      void actionPromise.catch(() => undefined);
+    });
+    await render("orchard");
+    scanNativeSessionCatalog.mockReturnValueOnce(manual.promise);
+    await act(async () => buttonWithText(host, "settings.sessionImport.scan").click());
+    await render("pear");
+    await act(async () => manual.resolve(catalog([])));
+    expect(host.querySelector(".task-import-group__identity")?.textContent).toContain("Pear");
+    scanNativeSessionCatalog.mockReturnValueOnce(preflight.promise);
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.importing");
+    await render("orchard");
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await act(async () => {
+      preflight.resolve(data);
+      await expect(actionPromise).rejects.toThrow("settings.sessionImport.ownerChanged");
+    });
+    expect(host.querySelector(".task-import-group__identity")?.textContent).toContain("Orchard");
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:1");
+    expect(current.createTarget).not.toHaveBeenCalled();
+    expect(current.createSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps unavailable and ambiguous project links closed until their project filter is cleared", async () => {
+    const current = controller({ scanNativeSessionCatalog: async () => catalog([]) });
+    const { host, render, clear } = projectImportFixture(current, "unavailable", () => undefined);
+    expect(importProjectIdFromHash("#/settings/import?project=local+%2B%26%2F%23")).toBe("local +&/#");
+    for (const hash of ["#/settings/import?project=missing", "#/settings/import?project=", "#/settings/import?project=orchard&project=pear"]) {
+      await render(importProjectIdFromHash(hash));
+      expect(host.textContent).toContain("settings.sessionImport.projectUnavailable");
+      expect(host.querySelector(".task-import-select-all")).toBeNull();
+    }
+    expect(current.scanNativeSessionCatalog).not.toHaveBeenCalled();
+    await act(async () => buttonWithText(host, "settings.sessionImport.clearProject").click());
+    expect(clear).toHaveBeenCalledOnce();
+    const cleared = withoutImportProject("#/settings/import?help=1&project=orchard");
+    expect(cleared).toBe("#/settings/import?help=1");
+    expect(importProjectIdFromHash(cleared)).toBeUndefined();
   });
 
   it("starts exactly 50 eligible imports without a bulk review", async () => {
@@ -569,6 +658,31 @@ describe("TaskImportSettings", () => {
   });
 });
 
+function projectImportFixture(current: AppController, key: string, runAction: RunAction) {
+  const source = backend(key, true, "Local source");
+  const targets = ["Orchard", "Pear"].map((name) => ({
+    id: name.toLowerCase(), backendId: source.id, name, workspaceId: "workspace-" + name, workspaceName: name,
+    revision: 1n, trusted: true, archived: false, pinned: false
+  }));
+  const snapshot: AppSnapshot = {
+    ...makeSnapshot([source, backend(key + "-other", true, "Other source")]), targets,
+    workspaces: targets.map((target) => ({
+      id: target.workspaceId, targetId: target.id, name: target.name, trusted: true,
+      serverPath: "c:/" + target.name.toLowerCase() + "/", kind: "userProject", dirty: false, entries: []
+    }))
+  };
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  roots.push(root);
+  const clear = vi.fn();
+  const render = (projectId?: string) => act(async () => root.render(<TaskImportSettings
+    controller={current} snapshot={snapshot} projectId={projectId} onClearProject={clear}
+    runAction={runAction} onSuccess={() => undefined} t={t}
+  />));
+  return { host, render, clear };
+}
+
 async function renderSettings(
   controllerValue: AppController,
   snapshot: AppSnapshot,
@@ -607,6 +721,7 @@ function controller(options: {
 }): AppController {
   return {
     state: { preferences: { locale: "en" } },
+    listNativeCatalogAdoptions: vi.fn(async () => []),
     scanNativeSessionCatalog: vi.fn(options.scanNativeSessionCatalog),
     createTarget: vi.fn(options.createTarget ?? (async () => "target-created")),
     refresh: vi.fn(options.refresh ?? (async () => undefined)),

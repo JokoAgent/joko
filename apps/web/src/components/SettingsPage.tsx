@@ -7,6 +7,7 @@ import { UsageHistorySection } from "./UsageHistorySection.js";
 import { ProviderAccountBalance } from "./ProviderAccountBalance.js";
 import { ProviderAccountResets } from "./ProviderAccountResets.js";
 import { NativeCatalogAdoptionRecovery } from "./NativeCatalogAdoptionRecovery.js";
+import { importProjectIdFromHash, nativeImportProject, withoutImportProject, type NativeImportProject } from "./native-import-project.js";
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { capabilityNames, type ProviderModelWithdrawalReview } from "@joko/contracts";
 import {
@@ -250,6 +251,11 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
     setNavigationHash(hash);
     if (window.location.hash !== hash) window.history.replaceState(window.history.state, "", hash);
   };
+  const clearImportProject = (): void => {
+    const hash = withoutImportProject(navigationHash);
+    setNavigationHash(hash);
+    window.history.replaceState(window.history.state, "", hash);
+  };
   const selectSubsection = (next: SettingsSubsection): void => {
     const parent = SETTINGS_SUBSECTION_PARENTS[next];
     setLocation({ section: parent, subsection: next });
@@ -367,7 +373,11 @@ export function SettingsPage({ controller, snapshot, activeTargetId, returnRoute
             {section === "providers" && <SettingsPageSection id="providers"><ProviderSettings key={searchEntry === undefined ? subsection : `${searchEntry.id}:${searchActivation}`} controller={controller} snapshot={snapshot} runAction={runAction} onSuccess={showSuccess} initialView={searchEntry?.providerView ?? (subsection === "credentials" ? "credentials" : undefined)} t={t} /></SettingsPageSection>}
             {section === "tools" && <><SettingsHeading title={t("settings.toolPolicies.nav")} body={t("settings.toolsBody")} /><SettingsPageSection id="tools"><SettingsSectionHeading title={t("settings.toolPolicies.title")} body={t("settings.toolPolicies.body")} /><ToolPolicySettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} showHeading={false} t={t} /></SettingsPageSection><SettingsPageSection id="mcp"><McpSettings controller={controller} snapshot={snapshot} runAction={runAction} t={t} /></SettingsPageSection></>}
             {section === "automation" && <SettingsPageSection id="automation"><AutomationSettings controller={controller} snapshot={snapshot} activeTargetId={activeTargetId} runAction={runAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}
-            {section === "import" && <SettingsPageSection id="import"><TaskImportSettings controller={controller} snapshot={snapshot} onImportPortable={onImportPortableSession} runAction={runAction} onSuccess={showSuccess} t={t} /></SettingsPageSection>}
+            {section === "import" && <SettingsPageSection id="import">
+              <TaskImportSettings controller={controller} snapshot={snapshot} onImportPortable={onImportPortableSession}
+                projectId={importProjectIdFromHash(navigationHash)} onClearProject={clearImportProject}
+                runAction={runAction} onSuccess={showSuccess} t={t} />
+            </SettingsPageSection>}
             {section === "contacts" && <SettingsPageSection id="contacts"><ContactsSettings key={controller.state.activeProfile?.id ?? "disconnected"} controller={controller} locale={locale} t={t} /></SettingsPageSection>}
             {section === "sharing" && <SettingsPageSection id="sharing"><ProviderSharingOwnerSettings key={`providers:${controller.state.activeProfile?.id}:${controller.state.connectionGeneration}`} controller={controller} /><TaskSharingSettings key={`${controller.state.activeProfile?.id}:${controller.state.connectionGeneration}`} controller={controller} t={t} /></SettingsPageSection>}
             {section === "messaging" && <SettingsPageSection id="messaging"><MessagingSettings key={controller.state.activeProfile?.id ?? "disconnected"} controller={controller} snapshot={snapshot} t={t} /></SettingsPageSection>}
@@ -1657,21 +1667,44 @@ type NativeImportListEntry = {
   readonly modifiedAt: number;
 };
 
-export function TaskImportSettings({ controller, snapshot, onImportPortable, runAction, onSuccess, t }: {
+interface TaskImportSettingsProps {
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
   readonly onImportPortable?: () => void;
+  readonly projectId?: string;
+  readonly onClearProject?: () => void;
   readonly runAction: RunAction;
   readonly onSuccess: (text: string) => void;
   readonly t: Translator;
-}): JSX.Element {
+}
+
+export function TaskImportSettings(props: TaskImportSettingsProps): JSX.Element {
+  const { projectId, snapshot, t, onClearProject } = props;
+  const target = projectId === undefined ? undefined : snapshot.targets.find((candidate) => candidate.id === projectId);
+  const project = target && nativeImportProject(target,
+    snapshot.workspaces.find((workspace) => workspace.id === target.workspaceId),
+    snapshot.backends.find((backend) => backend.id === target.backendId));
+  if (projectId !== undefined && !project) return <div className="task-import-empty" role="status">
+    <strong>{t("settings.sessionImport.projectUnavailable")}</strong>
+    <Button onClick={onClearProject}>{t("settings.sessionImport.clearProject")}</Button>
+  </div>;
+  return <NativeImportWorkbench key={project?.scopeKey ?? "all"} {...props} project={project} />;
+}
+
+function NativeImportWorkbench({ controller, snapshot, onImportPortable, project, onClearProject, runAction, onSuccess, t }:
+  TaskImportSettingsProps & { readonly project?: NativeImportProject }): JSX.Element {
   const sources = useMemo<readonly NativeImportSource[]>(() => snapshot.backends
-    .filter((backend) => backend.capabilities.get("session.catalog")?.supported === true)
-    .map((backend) => ({ backend })), [snapshot.backends]);
+    .filter((backend) => (!project || backend.id === project.backendId) && backend.capabilities.get("session.catalog")?.supported === true)
+    .map((backend) => ({ backend })), [snapshot.backends, project?.backendId]);
   const scanOwnerKey = nativeImportScanOwner(controller.state);
   const sourceScanKey = sources.map(({ backend }) =>
     `${backend.id}\u0000${backend.instanceGeneration ?? 0}`).sort().join("\u0001");
-  const scanCacheKey = `${scanOwnerKey}\u0002${sourceScanKey}`;
+  const scanCacheKey = `${scanOwnerKey}\u0002${sourceScanKey}\u0002${project?.scopeKey ?? "all"}`;
+  const activeScope = useRef(false);
+  useLayoutEffect(() => {
+    activeScope.current = true;
+    return () => { activeScope.current = false; };
+  }, []);
   const controllerRef = useRef(controller);
   const sourcesRef = useRef(sources);
   const snapshotRef = useRef(snapshot);
@@ -1700,12 +1733,12 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
   const scanGeneration = useRef(0);
 
   const runScan = useCallback(async (force: boolean): Promise<void> => {
-    if (sourcesRef.current.length === 0) return;
+    if (!activeScope.current || sourcesRef.current.length === 0) return;
     const generation = ++scanGeneration.current;
     setScanning(true);
     try {
       const next = await beginNativeImportScan(scanCacheKey, controllerRef.current, sourcesRef.current, force, tRef.current);
-      if (generation !== scanGeneration.current) return;
+      if (!activeScope.current || generation !== scanGeneration.current) return;
       setScanState({ key: scanCacheKey, value: next });
       const nextKeys = new Set(next.items.map((item) => item.key));
       setSelected((current) => new Set([...current].filter((key) => nextKeys.has(key))));
@@ -1744,13 +1777,16 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     return (scan?.items ?? []).flatMap((item) => {
       const backend = backends.get(item.backendId);
       if (backend === undefined) return [];
+      if (project && (item.candidate.placement !== "project" || item.candidate.projectTargetId !== project.id
+        || item.candidate.projectDirectory === undefined
+        || nativeImportProjectKey(item.candidate.projectDirectory) !== nativeImportProjectKey(project.directory))) return [];
       return [{
         ...item,
         backendName: backend.name,
         importEnabled: true
       }];
     });
-  }, [scan?.items, sources]);
+  }, [scan?.items, sources, project?.id, project?.directory]);
   const keyword = query.trim().toLowerCase();
   const { visibleItems, recentCutoff } = useMemo(() => {
     const now = Date.now();
@@ -1826,7 +1862,7 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
     const isCurrentBatchOwner = (): boolean => {
       const current = controllerRef.current;
       // Ordinary snapshot updates recreate the controller, but not the authenticated connection.
-      return (authenticated || current === batchController)
+      return activeScope.current && (authenticated || current === batchController)
         && nativeImportScanOwner(current.state) === scanOwnerKey
         && current.state.connectionGeneration === batchConnectionGeneration
         && current.state.connectionState === batchConnectionState
@@ -2050,9 +2086,12 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
   const dialogueCount = currentItems.length - projectCount;
   return <div className="task-import-workbench">
     <header className="task-import-header">
-      <SettingsHeading title={t("settings.sessionImport.title")} body={t("settings.sessionImport.description")} />
+      <SettingsHeading title={project ? t("settings.sessionImport.projectTitle", { name: project.name }) : t("settings.sessionImport.title")}
+        body={t("settings.sessionImport.description")} />
       <div className="task-import-header__actions">
-        <Button disabled={onImportPortable === undefined} title={onImportPortable === undefined ? t("portable.importUnavailable") : undefined} onClick={onImportPortable}><FileInput aria-hidden="true" />{t("settings.sessionImport.packageAction")}</Button>
+        {project
+          ? <Button disabled={importing} onClick={onClearProject}>{t("settings.sessionImport.clearProject")}</Button>
+          : <Button disabled={onImportPortable === undefined} title={onImportPortable === undefined ? t("portable.importUnavailable") : undefined} onClick={onImportPortable}><FileInput aria-hidden="true" />{t("settings.sessionImport.packageAction")}</Button>}
         <Button tone="primary" disabled={scanning || sources.length === 0} onClick={() => void runScan(true)}><RefreshCw className={cx(scanning && "is-spinning")} aria-hidden="true" />{scanning ? t("settings.sessionImport.scanning") : t("settings.sessionImport.scan")}</Button>
       </div>
     </header>
@@ -2065,15 +2104,20 @@ export function TaskImportSettings({ controller, snapshot, onImportPortable, run
         : scan === undefined ? <div className="task-import-empty"><FileInput aria-hidden="true" /><strong>{t("settings.sessionImport.emptyTitle")}</strong><p>{t("settings.sessionImport.emptyBody")}</p></div>
           : <>
             <div className="task-import-controls">
-              <div className="task-import-summary">
+              {project ? <div className="task-import-filter">
+                <span>{sources[0]?.backend.name}</span>
+                <span>{t("settings.sessionImport.taskCount", { count: currentItems.length })}</span>
+              </div> : <div className="task-import-summary">
                 <ImportSummaryCell label={t("settings.sessionImport.summary.total")} hint={t("settings.sessionImport.summary.totalHint")} value={currentItems.length} />
                 <ImportSummaryCell label={t("settings.sessionImport.summary.projects")} hint={t("settings.sessionImport.summary.projectsHint")} value={projectCount} />
                 <ImportSummaryCell label={t("settings.sessionImport.summary.dialogues")} hint={t("settings.sessionImport.summary.dialoguesHint")} value={dialogueCount} />
                 <ImportSummaryCell label={t("settings.sessionImport.summary.skipped")} hint={t("settings.sessionImport.summary.skippedHint")} value={scan.rejectedCount + scan.existingCount} />
-              </div>
+              </div>}
               <div className="task-import-filters">
-                <div className="task-import-filter"><span>{t("settings.sessionImport.source")}</span><SegmentedControl label={t("settings.sessionImport.source")} value={sourceFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, ...sources.map(({ backend }) => ({ value: backend.id, label: backend.name }))]} onChange={setSourceFilter} /></div>
-                <div className="task-import-filter"><span>{t("settings.sessionImport.placement")}</span><SegmentedControl label={t("settings.sessionImport.placement")} value={placementFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, { value: "project", label: t("settings.sessionImport.projects") }, { value: "dialogue", label: t("settings.sessionImport.dialogues") }]} onChange={setPlacementFilter} /></div>
+                {!project && <>
+                  <div className="task-import-filter"><span>{t("settings.sessionImport.source")}</span><SegmentedControl label={t("settings.sessionImport.source")} value={sourceFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, ...sources.map(({ backend }) => ({ value: backend.id, label: backend.name }))]} onChange={setSourceFilter} /></div>
+                  <div className="task-import-filter"><span>{t("settings.sessionImport.placement")}</span><SegmentedControl label={t("settings.sessionImport.placement")} value={placementFilter} options={[{ value: "all", label: t("settings.sessionImport.all") }, { value: "project", label: t("settings.sessionImport.projects") }, { value: "dialogue", label: t("settings.sessionImport.dialogues") }]} onChange={setPlacementFilter} /></div>
+                </>}
                 <div className="task-import-filter">
                   <span>{t("settings.sessionImport.updated")}</span>
                   <SegmentedControl label={t("settings.sessionImport.updated")} value={timeRange} options={[

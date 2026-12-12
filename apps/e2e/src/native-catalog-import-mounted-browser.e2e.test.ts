@@ -55,17 +55,35 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     directory = join(fixture.rootDirectory, "Orchard");
     await mkdir(directory);
     const targetId = "target-catalog-orchard";
+    const workspaceId = "workspace-catalog-orchard";
+    await fixture.application.workspaces.register({ id: workspaceId, root: directory, displayName: "Orchard", trusted: true });
     await fixture.application.sessionHost.registerTarget({
       id: targetId, backendId: profile.id, displayName: "Orchard", workspaceRoot: directory, managed: false, trusted: true
-    });
+    }, { workspaceId });
     browser = await chromium.launch({ executablePath: browserPath, headless: true });
     const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
-    await page.goto(`${fixture.baseUrl}/#/settings/import`);
+    const projectUrl = `${fixture.baseUrl}/#/projects/${targetId}`;
+    await page.goto(projectUrl);
     await pairMountedNode(page, fixture, "Catalog reviewer");
     const catalog = page.locator("#settings-panel-import");
     const search = catalog.getByRole("searchbox", { name: "Search by title, project, or path" });
     const titles = catalog.locator(".task-import-row strong");
     const footer = catalog.locator(".task-import-footer p");
+    const openProjectImport = async (): Promise<void> => {
+      const card = page.locator(".project-card").filter({ has: page.getByRole("heading", { name: "Orchard", exact: true }) });
+      await card.getByRole("button", { name: "Import tasks", exact: true }).click();
+      await catalog.getByText("Import tasks for Orchard", { exact: true }).waitFor();
+      expect(new URL(page.url()).hash).toBe(`#/settings/import?project=${targetId}`);
+      await expect.poll(() => catalog.locator(".task-import-select-all").textContent()).toContain("(50 tasks)");
+      expect(await catalog.locator(".task-import-row--direct").count()).toBe(0);
+    };
+    await openProjectImport();
+    await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
+    await expect.poll(() => footer.textContent()).toBe("50 selected");
+    await catalog.getByRole("button", { name: "Clear project filter", exact: true }).click();
+    await catalog.locator(".task-import-row--direct").waitFor();
+    expect(new URL(page.url()).hash).toBe("#/settings/import");
+    expect(await footer.textContent()).toBe("0 selected");
     await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
     await expect.poll(() => footer.textContent()).toBe("51 selected");
     await search.fill("  QuaRTz  ");
@@ -85,6 +103,11 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await expect.poll(() => footer.textContent()).toBe("1 selected");
     expect(bound).toEqual([]);
 
+    await page.goto(projectUrl);
+    await openProjectImport();
+    expect(await footer.textContent()).toBe("0 selected");
+    await search.fill("Quartz");
+    await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
     await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);

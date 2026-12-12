@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { Archive, FolderKanban, FolderPlus, Menu, Pencil, Pin, Plus, ScanSearch, Shield, ShieldAlert, Trash2 } from "lucide-react";
+import { Archive, FileInput, FolderKanban, FolderPlus, Menu, Pencil, Pin, Plus, ScanSearch, Shield, ShieldAlert, Trash2 } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ExtraDirectoryView, SessionView, TargetDraft, TargetView, WorkspaceView } from "../model.js";
 import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
@@ -12,6 +12,7 @@ import type { RunAction, Translator } from "./types.js";
 import { Button, IconButton, Modal, Pill, StatusDot, cx, CheckboxControl, SelectControl } from "./ui.js";
 import { WorktreeRemovalWarnings } from "./SessionDialogs.js";
 import { ProjectEditor } from "./ProjectEditor.js";
+import { nativeImportProject } from "./native-import-project.js";
 
 export function ProjectsPage({ controller, snapshot, focusProjectId, t, runAction, onOpenNavigation, prepareSessionRemoval }: {
   readonly controller: AppController;
@@ -220,6 +221,7 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
       const resourceCount = projectResources.length;
       const awaitingApproval = projectResources.filter((resource) => resource.state === "discovered" || resource.state === "awaitingApproval").length;
       const resourceDiscoverySupported = target.trusted && projectSupportsResourceDiscovery(backend, target.remoteWorkspace);
+      const importProject = nativeImportProject(target, workspace, backend);
       return <article ref={(node) => { if (node === null) projectRefs.current.delete(target.id); else projectRefs.current.set(target.id, node); }} tabIndex={-1} className={cx("project-card", target.archived && "is-archived", focusProjectId === target.id && "is-focused")} key={target.id}>
         <header><span className="project-card__icon"><FolderKanban aria-hidden="true" /></span><div><h2>{target.name}</h2><p>{workspace?.serverPath || workspace?.name || target.workspaceName}</p></div><StatusDot state={target.error === undefined ? backend?.health ?? "unavailable" : "error"} label={target.error ?? backend?.health ?? "unavailable"} /></header>
         <dl><div><dt>{t("controls.backend")}</dt><dd>{backend?.name ?? target.backendId}</dd></div><div><dt>{t("projects.workspaceType")}</dt><dd>{workspace?.kind === "managedDialogue" ? t("projects.managed") : t("projects.userProject")}</dd></div><div><dt>{t("projects.tasks")}</dt><dd>{taskCount}</dd></div></dl>
@@ -235,7 +237,12 @@ export function ProjectsPage({ controller, snapshot, focusProjectId, t, runActio
             <IconButton label={`${t("common.remove")} ${directory.serverPath}`} onClick={() => setRemoveExtra(directory)}><Trash2 aria-hidden="true" /></IconButton>
           </div>)}
         </section>}
-        <footer><Button onClick={() => runAction(`project-pin:${target.id}`, () => controller.updateTarget(target.id, { pinned: !target.pinned }, target.revision))}><Pin aria-hidden="true" />{target.pinned ? t("projects.unpin") : t("projects.pin")}</Button><Button onClick={() => openEditor(target)}><Pencil aria-hidden="true" />{t("common.edit")}</Button><Button data-project-archive-action="" disabled={archivePendingIds.has(archiveOperationKey(target.id))} onClick={(event) => toggleArchived(target, event.currentTarget)}><Archive aria-hidden="true" />{archivePendingIds.has(archiveOperationKey(target.id)) ? t("common.working") : target.archived ? t("projects.restore") : t("session.archive")}</Button><Button tone="ghost" className="project-card__delete" onClick={() => setDeleteTarget(target)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></footer>
+        <footer><Button onClick={() => runAction(`project-pin:${target.id}`, () => controller.updateTarget(target.id, { pinned: !target.pinned }, target.revision))}><Pin aria-hidden="true" />{target.pinned ? t("projects.unpin") : t("projects.pin")}</Button><Button onClick={() => openEditor(target)}><Pencil aria-hidden="true" />{t("common.edit")}</Button>
+          {importProject && <Button disabled={archivePendingIds.has(archiveOperationKey(target.id)) || controller.state.connectionState !== "connected"}
+            onClick={() => controller.navigate({ kind: "settings" }, {
+              exactHash: `#/settings/import?${new URLSearchParams({ project: importProject.id })}`
+            })}><FileInput aria-hidden="true" />{t("settings.sessionImport.projectAction")}</Button>}
+          <Button data-project-archive-action="" disabled={archivePendingIds.has(archiveOperationKey(target.id))} onClick={(event) => toggleArchived(target, event.currentTarget)}><Archive aria-hidden="true" />{archivePendingIds.has(archiveOperationKey(target.id)) ? t("common.working") : target.archived ? t("projects.restore") : t("session.archive")}</Button><Button tone="ghost" className="project-card__delete" onClick={() => setDeleteTarget(target)}><Trash2 aria-hidden="true" />{t("common.delete")}</Button></footer>
       </article>;
     })}{targets.length === 0 && <div className="project-empty"><FolderKanban aria-hidden="true" /><h2>{showArchived ? t("projects.noArchived") : t("projects.empty")}</h2><p>{t("projects.emptyBody")}</p>{!showArchived && <Button tone="primary" onClick={() => openEditor("new")}>{t("projects.new")}</Button>}</div>}</section>
     <ProjectEditor open={editor !== undefined} target={editing} controller={controller} snapshot={snapshot} t={t} saving={editorSaving}

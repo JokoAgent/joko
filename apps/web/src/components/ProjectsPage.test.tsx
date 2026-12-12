@@ -17,6 +17,35 @@ afterEach(async () => {
   document.body.replaceChildren(); vi.unstubAllGlobals();
 });
 
+it("links only a trusted local catalog project to native import without exposing its directory", async () => {
+  const navigate = vi.fn<AppController["navigate"]>();
+  const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, navigate } as unknown as AppController;
+  const local: TargetView = { id: "local +&/#", backendId: "catalog", name: "Orchard", workspaceId: "workspace",
+    revision: 1n, workspaceName: "Local", trusted: true, pinned: false, archived: false };
+  const workspace = { id: local.workspaceId, targetId: local.id, name: "Orchard", kind: "userProject" as const,
+    serverPath: "/private/orchard", trusted: true, dirty: false, entries: [] };
+  const snapshot: AppSnapshot = {
+    ...emptySnapshot(),
+    targets: [
+      local, { ...local, id: "untrusted", trusted: false }, { ...local, id: "unsupported", backendId: "unsupported" },
+      { ...local, id: "managed", workspaceId: "sandbox" },
+      { ...local, id: "ssh", remoteWorkspace: { kind: "ssh", hostTargetId: "host", hostId: "remote", workspaceRoot: "/remote" } }
+    ],
+    workspaces: [workspace, { ...workspace, id: "sandbox", targetId: "managed", kind: "managedDialogue" }],
+    backends: [{ id: local.backendId, name: "Catalog", version: "1", health: "healthy",
+      capabilities: new Map([["session.catalog", { name: "session.catalog", supported: true, options: [] }]]) }]
+  };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host); roots.push(root);
+  await act(async () => root.render(<ProjectsPage controller={controller} snapshot={snapshot}
+    t={(key) => key} onOpenNavigation={() => undefined} runAction={() => undefined} prepareSessionRemoval={async () => undefined} />));
+  const actions = [...host.querySelectorAll<HTMLButtonElement>(".project-card button")]
+    .filter((item) => item.textContent === "settings.sessionImport.projectAction");
+  expect(actions).toHaveLength(1);
+  await act(async () => actions[0]!.click());
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, { exactHash: "#/settings/import?project=local+%2B%26%2F%23" });
+});
+
 it("discovers registered remote project resources through the existing trust and capability gate with visible retry and approval status", async () => {
   const discoverProjectResources = vi.fn().mockRejectedValueOnce(new Error("Remote project is offline.")).mockResolvedValue(undefined);
   const controller = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, discoverProjectResources } as unknown as AppController;
