@@ -29,7 +29,7 @@ import type { MobileTaskHeader } from "./MobileTaskHeader";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import type { MobileThemePreferenceState } from "./mobile-theme-preference";
 import type { UseMobileVoiceInputOptions } from "./use-mobile-voice-input";
-import type { MobileIncomingShareSnapshot } from "./mobile-incoming-share";
+import type { MobileIncomingShareInbox, MobileIncomingShareReadyBatch, MobileIncomingShareSnapshot } from "./mobile-incoming-share";
 
 type NativeProps = {
   children?: ReactNode;
@@ -131,6 +131,7 @@ let observedHeaderRole: "ordinary" | "worker" = "ordinary";
 let pendingHeaderRole: Promise<"ordinary" | "worker"> | undefined;
 let voiceOptions: UseMobileVoiceInputOptions;
 let incomingShareSnapshot: MobileIncomingShareSnapshot = { supported: false, busy: false };
+const removeIncomingItem = vi.fn<MobileIncomingShareInbox["removeItem"]>();
 let headerSourceEpoch = 0;
 let shareSelectionActive = false;
 let composerProps: ComponentProps<typeof MobileComposerRichInput>;
@@ -321,7 +322,8 @@ beforeAll(async () => {
     vi.doMock(`./${name}`, () => new Proxy({}, { get: () => ({}), has: () => true,
       getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
   vi.doMock("./mobile-file-share", () => ({ mobileFileShare: { maintain: hydrate } }));
-  const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate };
+  const incomingShare = { get snapshot() { return incomingShareSnapshot; }, subscribe, refresh: hydrate,
+    canRemoveItems: true, removeItem: removeIncomingItem };
   vi.doMock("./mobile-incoming-share", () => new Proxy({ mobileIncomingShare: incomingShare }, {
     get: (object, key) => key in object ? object[key as keyof typeof object] : {}, has: () => true,
     getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: {} }) }));
@@ -700,6 +702,49 @@ it("pushes the selected phone copy from the ordinary new form without creating a
   expect(write).toHaveBeenCalledWith(4n, body);
   expect(newTaskDrafts.readSync(identity)?.name).toBe("Phone title");
   expect(createNewTask).not.toHaveBeenCalled();
+});
+
+it("removes individual bound shares before target selection and leaves the chooser only after the last item", async () => {
+  const identity = { profileId: "profile" };
+  newTaskDrafts.save(identity, { targetId: "", name: "Phone title", input: plainTextMobileComposerDraft("Keep my input") });
+  await newTaskDrafts.flush(identity);
+  const draft = newTaskDrafts.readSync(identity);
+  const share: MobileIncomingShareReadyBatch = { status: "ready", batchId: "share", orderKey: "1", createdAtUnixMs: 1,
+    overflowCount: 0, items: [
+      { state: "ready", kind: "file", itemId: "photo", ordinal: 0, uri: "file:///image.png", fileName: "image.png",
+        mediaType: "image/png", byteSize: 4, sha256Hex: "a".repeat(64) },
+      { state: "ready", kind: "text", itemId: "note", ordinal: 1, text: "Review this", byteSize: 11, sha256Hex: "b".repeat(64) }
+    ] };
+  const show = async (batch: MobileIncomingShareReadyBatch) => {
+    incomingShareSnapshot = { supported: true, busy: false, batch };
+    await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew,
+      onImportedExistingTask() {}, showIncomingShareEmpty: true })));
+  };
+  const bound = { ...share, boundProfileId: identity.profileId };
+  const remaining = { ...bound, items: share.items.slice(1) };
+  removeIncomingItem.mockReset().mockImplementationOnce(async () => {
+    incomingShareSnapshot = { supported: true, busy: false, batch: remaining };
+  }).mockImplementationOnce(async () => {
+    incomingShareSnapshot = { supported: true, busy: false };
+  });
+  await show(share);
+  expect(host.textContent).not.toContain("Review this");
+  await show({ ...bound, claim: { claimId: "claim", destinationKind: "new_task", targetId: "project",
+    surfaceOwnerKey: "owner", policyKey: "policy", acceptedItemIds: [], acceptedItemProofs: [] } });
+  expect(host.querySelector('button[aria-label^="Remove shared item"]')).toBeNull();
+  await show(bound);
+  expect(host.textContent).toContain("Review this");
+  await press("Remove shared item 1");
+  expect(removeIncomingItem).toHaveBeenNthCalledWith(1, "share", "profile", "photo");
+  expect(onBack).not.toHaveBeenCalled();
+  await show(remaining);
+  expect(host.textContent).not.toContain("image.png");
+  await press("Remove shared item 2");
+  expect(removeIncomingItem).toHaveBeenNthCalledWith(2, "share", "profile", "note");
+  expect(onBack).toHaveBeenCalledOnce();
+  expect(newTaskDrafts.readSync(identity)).toEqual(draft);
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(sendTask).not.toHaveBeenCalled();
 });
 
 it("browses and imports a Pi snapshot independently of the first-message form", async () => {

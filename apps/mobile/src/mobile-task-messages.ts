@@ -527,6 +527,7 @@ const mobileTaskMessageRows = [
   ["incoming.previewMore", "Show full content", "显示完整内容", "顯示完整內容", "全文を表示", "전체 콘텐츠 보기"],
   ["incoming.previewLess", "Show less", "收起", "收合", "折りたたむ", "접기"],
   ["incoming.itemNumber", "Shared item {index}", "分享项目 {index}", "分享項目 {index}", "共有項目 {index}", "공유 항목 {index}"],
+  ["incoming.removeItem", "Remove shared item {index}", "移除分享项目 {index}", "移除分享項目 {index}", "共有項目 {index} を削除", "공유 항목 {index} 삭제"],
   ["incoming.retry", "Retry share inbox", "重试分享收件箱", "重試分享收件匣", "共有受信箱を再試行", "공유 받은 편지함 다시 시도"],
   ["incoming.open", "Review shared content", "查看分享内容", "檢視分享內容", "共有内容を確認", "공유 콘텐츠 검토"],
   ["incoming.invalidBatch", "This share failed local validation. It remains in the inbox until you discard it.", "此分享未通过本地验证。在你丢弃前，它会保留在收件箱中。", "此分享未通過本機驗證。在你捨棄前，它會保留在收件匣中。", "この共有はローカル検証に失敗しました。破棄するまで受信箱に残ります。", "이 공유는 로컬 검증에 실패했습니다. 버릴 때까지 받은 편지함에 남습니다."],

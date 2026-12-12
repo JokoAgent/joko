@@ -117,6 +117,7 @@ export interface MobileIncomingShareNativeDriver {
   readonly supported: boolean;
   getNextBatch(): Promise<unknown | null>;
   bindBatch(batchId: string, profileId: string): Promise<unknown>;
+  removeItem?(batchId: string, profileId: string, itemId: string): Promise<unknown | null>;
   claimBatch(
     batchId: string,
     profileId: string,
@@ -174,6 +175,7 @@ export class MobileIncomingShareInbox {
   }
 
   get snapshot(): MobileIncomingShareSnapshot { return this.current; }
+  get canRemoveItems(): boolean { return this.driver.supported && typeof this.driver.removeItem === "function"; }
 
   subscribe(listener: MobileIncomingShareListener): () => void {
     this.listeners.add(listener);
@@ -204,6 +206,36 @@ export class MobileIncomingShareInbox {
     });
   }
 
+  removeItem(batchId: string, profileId: string, itemId: string): Promise<void> {
+    return this.run(async () => {
+      const batch = this.requiredBatch(batchId);
+      if (batch.status !== "ready" || batch.boundProfileId !== profileId || batch.claim || !this.driver.removeItem) {
+        throw new Error("The incoming share is no longer editable.");
+      }
+      const remaining = batch.items.filter(item => item.itemId !== itemId);
+      if (remaining.length === batch.items.length) throw new Error("The incoming share item changed.");
+      try {
+        const raw = await this.driver.removeItem(batchId, profileId, itemId);
+        if (raw === null && remaining.length === 0) {
+          await this.loadAfterRemoval();
+          return;
+        }
+        const next = normalizeBatch(raw);
+        if (next.status !== "ready" || next.batchId !== batchId || next.orderKey !== batch.orderKey
+          || next.createdAtUnixMs !== batch.createdAtUnixMs || next.boundProfileId !== profileId || next.claim
+          || next.overflowCount !== batch.overflowCount || !remaining.length
+          || JSON.stringify(next.items) !== JSON.stringify(remaining)) {
+          throw new Error("The edited incoming share could not be confirmed.");
+        }
+        this.publish({ supported: true, busy: true, batch: next });
+      } catch (failure) {
+        // A lost response can follow a committed native edit. Never reuse the old preview.
+        await this.loadAfterRemoval();
+        throw failure;
+      }
+    });
+  }
+
   claim(
     batchId: string,
     profileId: string,
@@ -219,6 +251,10 @@ export class MobileIncomingShareInbox {
         throw new Error("The incoming share is not bound to this Joko connection profile.");
       }
       const policyKey = mobileIncomingSharePolicyKey(controls.policy);
+      if (plan.accepted.some(item => !batch.items.some(candidate => candidate.state === "ready"
+        && candidate.itemId === item.itemId && candidate.ordinal === item.ordinal))) {
+        throw new Error("The incoming share changed before the target was claimed.");
+      }
       const acceptedItemIds = plan.accepted.map((item) => item.itemId);
       const next = normalizeBatch(await this.driver.claimBatch(
         batchId,
@@ -962,6 +998,7 @@ function errorText(value: unknown): string {
 interface NativeIncomingShareModule {
   getNextBatch(): Promise<unknown | null>;
   bindBatch(batchId: string, profileId: string): Promise<unknown>;
+  removeItem?(batchId: string, profileId: string, itemId: string): Promise<unknown | null>;
   claimBatch(
     batchId: string,
     profileId: string,
@@ -986,6 +1023,10 @@ const nativeIncomingShareDriver: MobileIncomingShareNativeDriver = {
   supported: Platform.OS === "ios" || Platform.OS === "android",
   getNextBatch: () => appleNativeModule().getNextBatch(),
   bindBatch: (batchId, profileId) => appleNativeModule().bindBatch(batchId, profileId),
+  get removeItem() {
+    const native = appleNativeModule();
+    return native.removeItem?.bind(native);
+  },
   claimBatch: (batchId, profileId, destinationKind, sessionId, targetId, surfaceOwnerKey, policyKey, acceptedItemIds) =>
     appleNativeModule().claimBatch(batchId, profileId, destinationKind, sessionId, targetId, surfaceOwnerKey, policyKey, acceptedItemIds),
   acknowledgeBatch: (batchId, profileId, claimId) =>

@@ -3014,6 +3014,11 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     && incomingSharePlan && incomingControls && incomingDestination
     ? mobileIncomingShareClaimMatches(incomingShareBatch, incomingDestination, incomingControls, incomingSharePlan)
     : undefined;
+  const incomingPreview = incomingDestination && (incomingDestination.kind !== "new_task" || targetAvailable)
+    ? incomingSharePlan : undefined;
+  const canEditIncomingShare = incomingShareBatch?.status === "ready" && !incomingShareBatch.claim
+    && !!profileId && incomingShareBatch.boundProfileId === profileId && ownerReady && state.status === "connected"
+    && mobileIncomingShare.canRemoveItems;
   const incomingSearch = incomingSessionSearch.trim().toLocaleLowerCase();
   const incomingMatchingSessions = incomingSessions.filter((session) => {
     if (!incomingSearch) return true;
@@ -3457,6 +3462,21 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       if (mountedRef.current) setError(mobileMessage(locale, "incoming.actionFailed"));
     }
   };
+  const removeIncomingItem = async (batch: MobileIncomingShareReadyBatch, itemId: string): Promise<void> => {
+    const ownerProfileId = profileIdRef.current;
+    if (!mountedRef.current || !canEditIncomingShare || !ownerProfileId || batch.boundProfileId !== ownerProfileId
+      || client.state.activeProfileId !== ownerProfileId || client.state.status !== "connected" || AppState.currentState !== "active"
+      || mobileIncomingShare.snapshot.batch !== batch || attachmentNativeActivityRef.current || incomingSelectingTask) return;
+    setError("");
+    setIncomingShareNotice("");
+    try {
+      await mobileIncomingShare.removeItem(batch.batchId, ownerProfileId, itemId);
+      if (!mountedRef.current || client.state.activeProfileId !== ownerProfileId || AppState.currentState !== "active") return;
+      if (!mobileIncomingShare.snapshot.batch && !mobileIncomingShare.snapshot.error && showIncomingShareEmpty) requestLeave();
+    } catch {
+      if (mountedRef.current && client.state.activeProfileId === ownerProfileId) setError(mobileMessage(locale, "incoming.actionFailed"));
+    }
+  };
   const importIncomingShare = async (batch: MobileIncomingShareReadyBatch): Promise<void> => {
     const controls = incomingControls;
     const destination = incomingDestination;
@@ -3467,7 +3487,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       : destination?.kind === "existing_task"
         && incomingExistingDraftReady && state.selectedId === destination.sessionId
         && client.taskIncomingShareControls()?.surfaceOwnerKey === controls?.surfaceOwnerKey;
-    if (!controls || !destination || !destinationReady || !ownerProfileId
+    if (!controls || !destination || !destinationReady || !ownerProfileId || mobileIncomingShare.snapshot.batch !== batch
       || controls.profileId !== ownerProfileId || batch.boundProfileId !== ownerProfileId
       || attachmentNativeActivityRef.current || incomingSelectingTask
       || state.status !== "connected" || AppState.currentState !== "active") {
@@ -3490,6 +3510,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         ? draftRef.current.input.atoms : incomingExistingDraft?.atoms;
       if (!currentAttachments || !currentAtoms) throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
       const preview = planMobileIncomingShare(batch, currentAttachments, controls.policy, currentAtoms);
+      if (!incomingPreview || preview.accepted.length !== incomingPreview.accepted.length
+        || preview.accepted.some((item, index) => incomingPreview.accepted[index]?.storageId !== item.storageId)) {
+        throw new Error(mobileMessage(locale, "incoming.authorityChanged"));
+      }
       const claimedBatch = await mobileIncomingShare.claim(
         batch.batchId,
         ownerProfileId,
@@ -3982,60 +4006,59 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
             <Action label={mobileMessage(locale, "incoming.discardClaimed")} colors={colors} compact
               disabled={incomingShareState.busy || attachmentBusy}
               onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
-          </> : !incomingControls || !incomingDestination || !incomingSharePlan
-            || incomingDestination.kind === "new_task" && !targetAvailable ? <>
-            <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "incoming.chooseCompatible")}</Text>
-            {incomingShareBatch.items.filter((item) => item.state === "rejected").map((rejection) => <Text
-              key={rejection.itemId} accessibilityRole="alert" style={[styles.caption, { color: colors.negative }]}>
-              {mobileMessage(locale, "incoming.itemNumber", { index: rejection.ordinal + 1 })}
-              {rejection.fileName ? ` · ${rejection.fileName}` : ""}: {mobileMessage(locale, "incoming.rejectedItem")}
-            </Text>)}
+          </> : <>
+            <Text style={[styles.caption, { color: colors.muted }]}>{incomingPreview
+              ? mobileMessage(locale, "incoming.preview", { accepted: incomingPreview.accepted.length, skipped: incomingPreview.rejected.length })
+              : mobileMessage(locale, "incoming.chooseCompatible")}</Text>
+            {incomingShareBatch.items.map(item => {
+              const skipped = item.state === "rejected" || incomingPreview?.rejected.some(rejection => rejection.itemId === item.itemId);
+              if (!incomingPreview && !canEditIncomingShare && !skipped) return null;
+              return <View key={item.itemId} style={{ paddingVertical: 6 }}>
+                <View style={styles.actionRow}>
+                  <Text style={[styles.caption, { flex: 1, color: colors.ink, fontWeight: "600" }]}>
+                    {mobileMessage(locale, "incoming.itemNumber", { index: item.ordinal + 1 })}
+                    {item.state === "rejected" ? (item.fileName ? ` · ${item.fileName}` : "") : " · " + (item.kind === "file"
+                      ? mobileMessage(locale, "incoming.previewFile", { name: item.fileName, size: formatMobileAttachmentBytes(item.byteSize) })
+                      : mobileMessage(locale, item.kind === "url" ? "incoming.previewUrl" : "incoming.previewText"))}
+                  </Text>
+                  {canEditIncomingShare && <Pressable accessibilityRole="button"
+                    accessibilityLabel={mobileMessage(locale, "incoming.removeItem", { index: item.ordinal + 1 })}
+                    disabled={incomingShareState.busy || incomingSelectingTask || attachmentBusy}
+                    accessibilityState={{ disabled: incomingShareState.busy || incomingSelectingTask || attachmentBusy }}
+                    style={{ minWidth: 44, minHeight: 44, justifyContent: "center" }}
+                    onPress={() => void removeIncomingItem(incomingShareBatch, item.itemId)}>
+                    <Text style={[styles.caption, { color: colors.negative }]}>{mobileMessage(locale, "common.remove")}</Text>
+                  </Pressable>}
+                </View>
+                {skipped ? <Text accessibilityRole="alert" style={[styles.caption, { color: colors.negative }]}>
+                  {mobileMessage(locale, "incoming.rejectedItem")}
+                </Text> : item.state === "ready" && item.kind !== "file" && <>
+                  <Text selectable style={[styles.body, { color: colors.ink }]}>
+                    {expandedIncomingItemIds.has(item.itemId) ? item.text : item.text.slice(0, 300)}
+                  </Text>
+                  {item.text.length > 300 && <Action compact colors={colors}
+                    label={mobileMessage(locale, expandedIncomingItemIds.has(item.itemId)
+                      ? "incoming.previewLess" : "incoming.previewMore")}
+                    onPress={() => setExpandedIncomingItemIds((current) => {
+                      const next = new Set(current);
+                      if (next.has(item.itemId)) next.delete(item.itemId); else next.add(item.itemId);
+                      return next;
+                    })} />}
+                </>}
+              </View>;
+            })}
             {incomingShareBatch.overflowCount > 0 && <Text accessibilityRole="alert"
               style={[styles.caption, { color: colors.negative }]}>{mobileMessage(locale, "incoming.overflow", {
                 count: incomingShareBatch.overflowCount,
                 items: mobileMessage(locale, incomingShareBatch.overflowCount === 1 ? "incoming.itemWas" : "incoming.itemsWere")
               })}</Text>}
-            <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingShareState.busy || attachmentBusy}
-              onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
-          </> : <>
-            <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "incoming.preview", {
-              accepted: incomingSharePlan.accepted.length, skipped: incomingSharePlan.rejected.length
-            })}</Text>
-            {incomingSharePlan.accepted.map((item) => <View key={item.itemId} style={{ paddingVertical: 6 }}>
-              <Text style={[styles.caption, { color: colors.ink, fontWeight: "600" }]}>
-                {mobileMessage(locale, "incoming.itemNumber", { index: item.ordinal + 1 })} · {item.kind === "file"
-                ? mobileMessage(locale, "incoming.previewFile", { name: item.fileName,
-                  size: formatMobileAttachmentBytes(item.byteSize) })
-                : mobileMessage(locale, item.kind === "url" ? "incoming.previewUrl" : "incoming.previewText")}</Text>
-              {item.kind !== "file" && <>
-                <Text selectable style={[styles.body, { color: colors.ink }]}>
-                  {expandedIncomingItemIds.has(item.itemId) ? item.text : item.text.slice(0, 300)}
-                </Text>
-                {item.text.length > 300 && <Action compact colors={colors}
-                  label={mobileMessage(locale, expandedIncomingItemIds.has(item.itemId)
-                    ? "incoming.previewLess" : "incoming.previewMore")}
-                  onPress={() => setExpandedIncomingItemIds((current) => {
-                    const next = new Set(current);
-                    if (next.has(item.itemId)) next.delete(item.itemId); else next.add(item.itemId);
-                    return next;
-                  })} />}
-              </>}
-            </View>)}
-            {incomingSharePlan.rejected.map((rejection, index) => <Text key={`${rejection.itemId ?? "overflow"}-${index}`}
-              accessibilityRole="alert" style={[styles.caption, { color: colors.negative }]}>
-              {rejection.itemId === undefined
-                ? mobileMessage(locale, "incoming.overflow", { count: incomingShareBatch.overflowCount,
-                  items: mobileMessage(locale, incomingShareBatch.overflowCount === 1 ? "incoming.itemWas" : "incoming.itemsWere") })
-                : `${mobileMessage(locale, "incoming.itemNumber", { index: rejection.ordinal + 1 })}`
-                  + `${rejection.fileName ? ` · ${rejection.fileName}` : ""}: ${mobileMessage(locale, "incoming.rejectedItem")}`}
-            </Text>)}
             <View style={styles.actionRow}>
-              <Action label={mobileMessage(locale, attachmentBusy || incomingShareState.busy ? "incoming.adding"
-                : incomingSharePlan.accepted.length > 0 ? "incoming.add" : "incoming.confirmClear")}
+              {incomingPreview && incomingDestination && <Action label={mobileMessage(locale, attachmentBusy || incomingShareState.busy ? "incoming.adding"
+                : incomingPreview.accepted.length > 0 ? "incoming.add" : "incoming.confirmClear")}
                 colors={colors} compact disabled={incomingShareState.busy || incomingSelectingTask || attachmentBusy
                   || incomingDestination.kind === "new_task" && !referencesEditable
                   || incomingDestination.kind === "existing_task" && (!incomingExistingDraftReady || state.busy)}
-                onPress={() => void importIncomingShare(incomingShareBatch)} />
+                onPress={() => void importIncomingShare(incomingShareBatch)} />}
               <Action label={mobileMessage(locale, "common.discard")} colors={colors} compact disabled={incomingShareState.busy || attachmentBusy}
                 onPress={() => void discardIncomingShare(incomingShareBatch.batchId)} />
             </View>

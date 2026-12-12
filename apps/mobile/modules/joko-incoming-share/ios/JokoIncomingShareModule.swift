@@ -21,7 +21,7 @@ private struct IncomingShareManifest: Codable {
   let orderKey: String
   let createdAtUnixMs: Int64
   let overflowCount: Int
-  let items: [IncomingShareManifestItem]
+  var items: [IncomingShareManifestItem]
 }
 
 private struct IncomingShareManifestItem: Codable {
@@ -78,6 +78,8 @@ private struct ValidatedIncomingShareBatch {
 }
 
 public final class JokoIncomingShareModule: Module {
+  private static let editLock = NSLock()
+
   public func definition() -> ModuleDefinition {
     Name("JokoIncomingShare")
 
@@ -88,6 +90,10 @@ public final class JokoIncomingShareModule: Module {
     AsyncFunction("bindBatch") { (batchId: String, profileId: String) -> [String: Any] in
       do { return try self.bindBatch(batchId: batchId, profileId: profileId) }
       catch { throw exposedIncomingShareError(error, fallback: "The incoming share profile binding could not be saved.") }
+    }
+    AsyncFunction("removeItem") { (batchId: String, profileId: String, itemId: String) -> [String: Any]? in
+      do { return try self.removeItem(batchId: batchId, profileId: profileId, itemId: itemId) }
+      catch { throw exposedIncomingShareError(error, fallback: "The incoming share item could not be removed.") }
     }
     AsyncFunction("claimBatch") {
       (
@@ -178,6 +184,43 @@ public final class JokoIncomingShareModule: Module {
     return batchDictionary(try validateBatch(directory))
   }
 
+  private func removeItem(batchId: String, profileId: String, itemId: String) throws -> [String: Any]? {
+    Self.editLock.lock()
+    defer { Self.editLock.unlock() }
+    try assertBatchId(batchId)
+    try assertProfileId(profileId)
+    try assertBatchId(itemId)
+    let directory = try requiredBatchDirectory(batchId: batchId)
+    let current = try validateBatch(directory)
+    var manifest = current.manifest
+    guard current.binding?.profileId == profileId, current.claim == nil,
+          let index = manifest.items.firstIndex(where: { $0.itemId == itemId }) else {
+      throw incomingShareError("The incoming share is no longer editable.")
+    }
+    let removed = manifest.items.remove(at: index)
+    if manifest.items.isEmpty {
+      try removeExactBatch(directory)
+      return nil
+    }
+    // Keep the original ordinals: they are part of the durable draft identities.
+    let data = try JSONEncoder().encode(manifest)
+    guard data.count <= incomingShareMaximumManifestBytes else {
+      throw incomingShareError("The edited incoming share exceeds its size limit.")
+    }
+    try data.write(to: directory.appendingPathComponent(incomingShareManifestName), options: .atomic)
+    // Publish first. Any leftover private copy is also collected with the batch.
+    if removed.relativePath != nil {
+      let items = directory.appendingPathComponent("items", isDirectory: true)
+      let item = items.appendingPathComponent(itemId, isDirectory: true)
+      do {
+        try assertContainedRegularDirectory(items, root: directory)
+        try assertContainedRegularDirectory(item, root: items)
+        try FileManager.default.removeItem(at: item)
+      } catch { /* The manifest no longer references this copy. */ }
+    }
+    return batchDictionary(try validateBatch(directory))
+  }
+
   private func claimBatch(
     batchId: String,
     profileId: String,
@@ -188,6 +231,8 @@ public final class JokoIncomingShareModule: Module {
     policyKey: String,
     acceptedItemIds: [String]
   ) throws -> [String: Any] {
+    Self.editLock.lock()
+    defer { Self.editLock.unlock() }
     try assertBatchId(batchId)
     try assertProfileId(profileId)
     try assertDestination(destinationKind, sessionId: sessionId)

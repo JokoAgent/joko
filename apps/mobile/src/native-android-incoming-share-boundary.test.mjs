@@ -147,6 +147,19 @@ describe("Android incoming-share native boundary", () => {
     expect(store).toContain('(character.code != 30 && character.code != 31)');
   });
 
+  it("serializes unclaimed item removal with claims and publishes the verified remainder before cleanup", () => {
+    expect(moduleSource).toContain('AsyncFunction("removeItem")');
+    expect(store).toMatch(/@Synchronized\s+fun removeItem\(/u);
+    const edit = store.slice(store.indexOf("fun removeItem("), store.indexOf("fun claimBatch("));
+    expect(edit).toContain("current.binding?.profileId == profileId && current.claim == null && removed != null");
+    expect(edit).toContain("current.manifest.items.filterNot { it.itemId == itemId }");
+    expect(edit).toContain("if (remaining.isEmpty())");
+    expect(edit).toContain("removeExactBatch(context, directory)");
+    expect(edit).toContain("Os.rename(replacement.path, File(directory, MANIFEST_NAME).path)");
+    expect(edit.indexOf("Os.rename(")).toBeLessThan(edit.indexOf("deleteTreeWithoutFollowingLinks(File(items, itemId), items)"));
+    expect(edit).toContain("return batchDictionary(validateBatch(context, directory))");
+  });
+
   it("exposes the same bind, claim, acknowledge, and discard contract without create or send authority", () => {
     expect(moduleSource).toContain('Name("JokoIncomingShare")');
     expect(moduleSource).toContain('AsyncFunction("getNextBatch")');

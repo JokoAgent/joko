@@ -16,6 +16,7 @@ import {
   mobileIncomingSharePolicyKey,
   mobileIncomingShareTesting,
   planMobileIncomingShare,
+  type MobileIncomingShareDestination,
   type MobileIncomingShareNativeDriver,
   type MobileIncomingShareReadyBatch
 } from "./mobile-incoming-share";
@@ -35,6 +36,7 @@ const batchTwo = "20000000-0000-4000-8000-000000000002";
 const itemOne = "30000000-0000-4000-8000-000000000003";
 const itemTwo = "40000000-0000-4000-8000-000000000004";
 const itemThree = "50000000-0000-4000-8000-000000000005";
+const itemFour = "70000000-0000-4000-8000-000000000007";
 const claimOne = "60000000-0000-4000-8000-000000000006";
 const profileId = "profile-one";
 const draftChoices = {
@@ -90,6 +92,103 @@ describe("mobile incoming-share native inbox", () => {
     expect(driver.acknowledgeBatch).toHaveBeenCalledWith(batchOne, profileId, claimOne);
     expect(inbox.snapshot.batch).toMatchObject({ batchId: batchTwo });
   });
+
+  it("removes the last item only from its bound, unclaimed batch and advances FIFO without claiming a draft", async () => {
+    const driver = nativeDriver([rawBatch(batchOne), rawBatch(batchTwo)]);
+    const inbox = new MobileIncomingShareInbox(driver);
+    await inbox.refresh();
+    await expect(inbox.removeItem(batchOne, profileId, itemOne)).rejects.toThrow(/editable/u);
+    await inbox.bind(batchOne, profileId);
+    await expect(inbox.removeItem(batchOne, "other-profile", itemOne)).rejects.toThrow(/editable/u);
+    await expect(inbox.removeItem(batchOne, profileId, itemTwo)).rejects.toThrow(/changed/u);
+    expect(driver.removeItem).not.toHaveBeenCalled();
+    await inbox.removeItem(batchOne, profileId, itemOne);
+    expect(inbox.snapshot.batch).toMatchObject({ batchId: batchTwo, items: [{ itemId: itemOne }] });
+    expect(inbox.snapshot.batch).not.toHaveProperty("boundProfileId");
+    await expect(inbox.removeItem(batchOne, profileId, itemOne)).rejects.toThrow(/changed/u);
+    await inbox.bind(batchTwo, profileId);
+    await inbox.removeItem(batchTwo, profileId, itemOne);
+    expect(inbox.snapshot.batch).toBeUndefined();
+    expect(driver.removeItem).toHaveBeenCalledTimes(2);
+    expect(driver.claimBatch).not.toHaveBeenCalled();
+    expect(driver.acknowledgeBatch).not.toHaveBeenCalled();
+    expect(driver.discardBatch).not.toHaveBeenCalled();
+  });
+
+  it("reloads the native remainder after a lost edit response and never falls back to discarding the batch", async () => {
+    const raw = { ...rawBatch(batchOne), boundProfileId: profileId, items: [readyItem(itemOne, 0), readyItem(itemTwo, 1)] };
+    const driver = nativeDriver([raw], { removeItem: vi.fn(async () => {
+      raw.items = [readyItem(itemTwo, 1)];
+      throw new Error("edit response lost");
+    }) });
+    const inbox = new MobileIncomingShareInbox(driver);
+    await inbox.refresh();
+    await expect(inbox.removeItem(batchOne, profileId, itemOne)).rejects.toThrow(/response lost/u);
+    expect(inbox.snapshot.batch).toMatchObject({ batchId: batchOne, items: [{ itemId: itemTwo, ordinal: 1 }] });
+    expect(driver.discardBatch).not.toHaveBeenCalled();
+    const legacy = new MobileIncomingShareInbox(nativeDriver([raw], { removeItem: undefined }));
+    await legacy.refresh();
+    expect(legacy.canRemoveItems).toBe(false);
+    await expect(legacy.removeItem(batchOne, profileId, itemTwo)).rejects.toThrow(/editable/u);
+  });
+
+  it.each(["new_task", "existing_task"] as const)(
+    "imports only remaining items into the confirmed %s and reconciles the original claim after restart", async kind => {
+      const driver = nativeDriver([{ ...rawBatch(batchOne), items: [
+        readyItem(itemOne, 0), textItem(itemTwo, 1, "Exclude this", "text"),
+        readyItem(itemThree, 2), textItem(itemFour, 3, "https://example.test/keep", "url")
+      ] }]);
+      const limited = { ...controls, policy: { ...controls.policy, maximumItems: 1 } };
+      const destination: MobileIncomingShareDestination = kind === "new_task" ? { kind, targetId: "target-one" }
+        : { kind, targetId: "target-one", sessionId: "session-one" };
+      const inbox = new MobileIncomingShareInbox(driver);
+      await inbox.refresh();
+      await inbox.bind(batchOne, profileId);
+      const original = inbox.snapshot.batch;
+      if (original?.status !== "ready") throw new Error("Missing bound share");
+      const stale = planMobileIncomingShare(original, [], limited.policy);
+      expect(stale.accepted.map(item => item.itemId)).toEqual([itemOne, itemTwo, itemFour]);
+      await inbox.removeItem(batchOne, profileId, itemOne);
+      await inbox.removeItem(batchOne, profileId, itemTwo);
+      await expect(inbox.claim(batchOne, profileId, destination, limited, stale)).rejects.toThrow(/changed/u);
+      expect(driver.claimBatch).not.toHaveBeenCalled();
+      const resumed = new MobileIncomingShareInbox(driver);
+      await resumed.refresh();
+      const remainder = resumed.snapshot.batch;
+      if (remainder?.status !== "ready") throw new Error("Missing edited share");
+      const plan = planMobileIncomingShare(remainder, [], limited.policy);
+      expect(plan.accepted.map(item => [item.itemId, item.ordinal])).toEqual([[itemThree, 2], [itemFour, 3]]);
+      const claimed = await resumed.claim(batchOne, profileId, destination, limited, plan);
+      expect(claimed.claim?.acceptedItemIds).toEqual([itemThree, itemFour]);
+      const newTask = await draftStore(), composer = composerStoreBoundary(), files = attachmentFiles();
+      const request = { profileId, controls: limited, destination, attachmentFiles: files, validateAuthority: async () => limited };
+      await expect(commitMobileIncomingShare({ ...request, batch: claimed, allowFreshClaim: true,
+        newTaskDraftStore: newTask.store, composerDraftStore: composer,
+        acknowledge: async () => { throw new Error("ack interrupted"); }
+      })).rejects.toThrow(/ack interrupted/u);
+      const cold = new MobileIncomingShareInbox(driver);
+      await cold.refresh();
+      await expect(cold.removeItem(batchOne, profileId, itemThree)).rejects.toThrow(/editable/u);
+      expect(driver.removeItem).toHaveBeenCalledTimes(2);
+      const retry = await cold.claim(batchOne, profileId, destination, limited, plan);
+      expect(retry.claim).toEqual(claimed.claim);
+      const newTaskDraftStore = new MobileNewTaskDraftStore(newTask.store.driver);
+      const composerDraftStore = new MobileComposerDraftStore(composer.driver);
+      const result = await commitMobileIncomingShare({ ...request, batch: retry, allowFreshClaim: false,
+        newTaskDraftStore, composerDraftStore, acknowledge: () => cold.acknowledge(batchOne, profileId, retry.claim!.claimId) });
+      expect(result.replayed).toBe(true);
+      const input = result.destinationKind === "new_task" ? result.draft.input : result.draft;
+      expect(input.attachments.map(item => item.attachmentId)).toEqual([mobileIncomingShareTesting.incomingShareStorageId(batchOne, itemThree, 2)]);
+      expect(input.atoms).toMatchObject([{ atomId: mobileIncomingShareTesting.incomingShareStorageId(batchOne, itemFour, 3),
+        text: "https://example.test/keep" }]);
+      if (kind === "new_task") expect(await composerDraftStore.readDurable({ profileId, sessionId: "session-one" })).toBeNull();
+      else expect((await newTaskDraftStore.readDurable({ profileId }))?.input).toEqual(emptyMobileComposerDraft());
+      expect(files.stageCandidates).toHaveBeenCalledOnce();
+      expect(files.stageCandidates.mock.calls[0]?.[3]).toMatchObject([{ itemId: itemThree }]);
+      expect(driver.acknowledgeBatch).toHaveBeenCalledWith(batchOne, profileId, claimOne);
+      expect(cold.snapshot.batch).toBeUndefined();
+    }
+  );
 
   it("surfaces native cleanup failure without claiming the batch disappeared", async () => {
     const driver = nativeDriver([rawBatch(batchOne)], {
@@ -639,6 +738,14 @@ function nativeDriver(
     bindBatch: vi.fn(async (batchId: string, boundProfileId: string) => {
       if ((queue[0]?.batchId as string | undefined) !== batchId) throw new Error("changed");
       queue[0] = { ...queue[0], boundProfileId };
+      return queue[0];
+    }),
+    removeItem: vi.fn(async (batchId: string, boundProfileId: string, itemId: string) => {
+      const batch = queue[0];
+      if (!batch || batch.batchId !== batchId || batch.boundProfileId !== boundProfileId || batch.claim) throw new Error("not editable");
+      const items = (batch.items as Record<string, unknown>[]).filter(item => item.itemId !== itemId);
+      if (items.length === 0) { queue.shift(); return null; }
+      queue[0] = { ...batch, items };
       return queue[0];
     }),
     claimBatch: vi.fn(async (

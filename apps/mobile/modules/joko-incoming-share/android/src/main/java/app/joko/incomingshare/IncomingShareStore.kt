@@ -273,6 +273,42 @@ internal object IncomingShareStore {
   }
 
   @Synchronized
+  fun removeItem(context: Context, batchId: String, profileId: String, itemId: String): Map<String, Any?>? {
+    assertUuid(batchId, "incoming share")
+    assertProfileId(profileId)
+    assertUuid(itemId, "incoming-share item")
+    val directory = requiredBatchDirectory(context, batchId)
+    val current = validateBatch(context, directory)
+    val removed = current.manifest.items.singleOrNull { it.itemId == itemId }
+    require(current.binding?.profileId == profileId && current.claim == null && removed != null) {
+      "The Android incoming share is no longer editable."
+    }
+    val remaining = current.manifest.items.filterNot { it.itemId == itemId }
+    if (remaining.isEmpty()) {
+      removeExactBatch(context, directory)
+      return null
+    }
+    // Keep the original ordinals: they are part of the durable draft identities.
+    val bytes = manifestJson(current.manifest.copy(items = remaining)).toString().toByteArray(StandardCharsets.UTF_8)
+    require(bytes.size <= MAXIMUM_MANIFEST_BYTES) { "The edited Android incoming share exceeds its size limit." }
+    val replacement = File(directory, ".$MANIFEST_NAME.${UUID.randomUUID()}.tmp")
+    try {
+      writeNewFileAtomically(replacement, bytes)
+      Os.rename(replacement.path, File(directory, MANIFEST_NAME).path)
+      syncDirectory(directory)
+    } finally {
+      if (replacement.exists()) replacement.delete()
+    }
+    // Publish first. Any leftover private copy is also collected with the batch.
+    if (removed.relativePath != null) runCatching {
+      val items = File(directory, "items")
+      assertRegularDirectory(items, directory)
+      deleteTreeWithoutFollowingLinks(File(items, itemId), items)
+    }
+    return batchDictionary(validateBatch(context, directory))
+  }
+
+  @Synchronized
   fun claimBatch(
     context: Context,
     batchId: String,

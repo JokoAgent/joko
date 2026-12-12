@@ -187,6 +187,19 @@ describe("iOS incoming-share native boundary", () => {
     expect(moduleSource).not.toMatch(/removeItem\(at:\s*(root|container)\)/u);
   });
 
+  it("persists only an unclaimed profile's edited manifest before releasing the removed item", () => {
+    expect(moduleSource).toContain('AsyncFunction("removeItem")');
+    const edit = moduleSource.slice(moduleSource.indexOf("private func removeItem("), moduleSource.indexOf("private func claimBatch("));
+    expect(edit).toContain("current.binding?.profileId == profileId, current.claim == nil");
+    expect(edit).toContain("firstIndex(where: { $0.itemId == itemId })");
+    expect(edit).toContain("if manifest.items.isEmpty");
+    expect(edit).toContain("try removeExactBatch(directory)");
+    expect(edit).toContain("incomingShareManifestName), options: .atomic");
+    expect(edit).toContain("try assertContainedRegularDirectory(item, root: items)");
+    expect(edit.indexOf("try data.write")).toBeLessThan(edit.indexOf("try FileManager.default.removeItem(at: item)"));
+    expect(edit).toContain("return batchDictionary(try validateBatch(directory))");
+  });
+
   it("keeps the native share handoff distinct from public task links", () => {
     expect(extension).toContain('url = URL(string: "\\(hostAppScheme)://expo-sharing")');
     expect(surface).toContain("void mobileIncomingShare.refresh()");

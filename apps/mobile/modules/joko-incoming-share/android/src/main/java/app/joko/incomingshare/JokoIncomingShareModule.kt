@@ -27,6 +27,14 @@ class JokoIncomingShareModule : Module() {
       }
     }
 
+    AsyncFunction("removeItem") Coroutine { batchId: String, profileId: String, itemId: String ->
+      withContext(Dispatchers.IO) {
+        safely("The Android incoming share item could not be removed.") {
+          IncomingShareStore.removeItem(applicationContext(), batchId, profileId, itemId)
+        }
+      }
+    }
+
     AsyncFunction("claimBatch") Coroutine {
         batchId: String,
         profileId: String,
