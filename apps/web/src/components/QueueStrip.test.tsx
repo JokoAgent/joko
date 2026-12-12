@@ -25,6 +25,7 @@ const api = () => ({
   editQueueItem: vi.fn< AppController["editQueueItem"]>().mockResolvedValue(undefined),
   reorderQueueItem: vi.fn< AppController["reorderQueueItem"]>().mockResolvedValue(undefined),
   cancelQueueItem: vi.fn< AppController["cancelQueueItem"]>().mockResolvedValue(undefined),
+  retry: vi.fn<AppController["retry"]>().mockResolvedValue(undefined),
   steerQueueItemNow: vi.fn< AppController["steerQueueItemNow"]>().mockResolvedValue(undefined),
   pauseQueue: vi.fn< AppController["pauseQueue"]>().mockResolvedValue(undefined),
   resumeQueue: vi.fn< AppController["resumeQueue"]>().mockResolvedValue(undefined)
@@ -43,6 +44,30 @@ async function fixture() {
   const button = (label: string, id = "first") => [...row(id).querySelectorAll<HTMLButtonElement>("button")].find((value) => value.getAttribute("aria-label") === label || value.textContent === label)!;
   return { host, controller, failures, render, row, button, actions };
 }
+it("shows a real failed queue state even without retry authority, never creating a recovery action for it", async () => {
+  const f = await fixture();
+  const failed = { ...initial[0]!, state: "failed" as const };
+  await f.render([failed]);
+  expect(f.row().textContent).toContain("timeline.failed");
+  expect(f.button("common.retry")).toBeUndefined();
+  expect(f.button("queue.edit")).toBeUndefined();
+  expect(f.button("queue.cancel")).toBeUndefined();
+
+  const retryable = { ...failed, retryRunId: "original-run" };
+  const guest = { ...f.controller, state: { sessionAccess: {
+    role: "guest", memberId: "other", editableQueueItemIds: new Set<string>()
+  } } } as typeof f.controller;
+  await f.render([retryable], guest);
+  expect(f.row().textContent).toContain("timeline.failed");
+  expect(f.button("common.retry")).toBeUndefined();
+
+  await f.render([{ ...retryable, state: "dispatchUnknown" }]);
+  expect(f.row().textContent).not.toContain("timeline.failed");
+  expect(f.button("common.retry")).toBeUndefined();
+  await f.render([retryable]);
+  await act(async () => f.button("common.retry").click());
+  expect(f.controller.retry).toHaveBeenCalledExactlyOnceWith("original-run", retryable);
+});
 it("reopens an accepted prompt for editing while immediate steer is unavailable", async () => {
   const f = await fixture();
   const item = { ...initial[0]!, mode: "prompt" as const };
