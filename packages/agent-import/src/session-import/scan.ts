@@ -17,7 +17,8 @@ import type {
   SourceSession,
 } from './types.js';
 
-export const SCAN_CACHE_TTL_MS = 60_000;
+/** @deprecated Detailed session scans are never cached across requests. */
+export const SCAN_CACHE_TTL_MS = 0;
 
 export interface ExistingSessionKeys {
   readonly importedKeys?: ReadonlySet<string>;
@@ -28,6 +29,7 @@ export interface ScanImportableSessionsOptions extends ScanContext, ExistingSess
   readonly appDataDir?: string | null;
   readonly classifyEnv?: ClassifyEnv;
   readonly adapters?: readonly SourceAdapter[];
+  /** @deprecated Scans are always fresh. Kept for existing callers. */
   readonly force?: boolean;
   readonly now?: number;
 }
@@ -41,11 +43,9 @@ export interface DetailedImportScanResult extends ImportScanResult {
   readonly byKey: ReadonlyMap<string, ScannedCandidateRecord>;
 }
 
-let cachedScan: { readonly key: string; readonly expiresAt: number; readonly result: DetailedImportScanResult } | null =
-  null;
-
+/** @deprecated No process-wide scan state remains to invalidate. */
 export function invalidateSessionImportScanCache(): void {
-  cachedScan = null;
+  // Kept for callers that invalidate after an import or deletion.
 }
 
 export function sessionImportKey(source: ImportSourceId, sourceSessionId: string): string {
@@ -224,19 +224,10 @@ export function mergeScannedSessions(input: {
 export async function scanImportableSessions(
   options: ScanImportableSessionsOptions,
 ): Promise<DetailedImportScanResult> {
+  options.signal?.throwIfAborted();
+  // Titles, source locators and exclusions belong only to this request.
   const now = options.now ?? Date.now();
   const adapters = options.adapters ?? SOURCE_ADAPTERS;
-  const cacheFingerprint = JSON.stringify({
-    homeDir: options.homeDir,
-    appDataDir: options.appDataDir ?? null,
-    adapterIds: adapters.map((a) => a.id),
-    importedCount: options.importedKeys?.size ?? 0,
-    deletedCount: options.nativeDeletedKeys?.size ?? 0,
-  });
-
-  if (!options.force && cachedScan && cachedScan.key === cacheFingerprint && cachedScan.expiresAt > now) {
-    return cachedScan.result;
-  }
 
   const classifyEnv =
     options.classifyEnv
@@ -271,7 +262,7 @@ export async function scanImportableSessions(
 
   options.signal?.throwIfAborted();
 
-  const result = mergeScannedSessions({
+  return mergeScannedSessions({
     rawSessions,
     classifyEnv,
     adapters,
@@ -281,11 +272,4 @@ export async function scanImportableSessions(
     sourceErrors,
     now,
   });
-
-  cachedScan = {
-    key: cacheFingerprint,
-    expiresAt: now + SCAN_CACHE_TTL_MS,
-    result,
-  };
-  return result;
 }

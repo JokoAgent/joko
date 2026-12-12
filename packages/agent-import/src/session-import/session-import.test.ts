@@ -14,6 +14,7 @@ import {
   readZstdFrames,
   repairImportedSessionTitle,
   scanImportableSessions,
+  type ScanImportableSessionsOptions,
   withSqliteSnapshot,
 } from './index.js';
 
@@ -31,10 +32,70 @@ async function makeTempDir(prefix = 'joko-session-import-'): Promise<string> {
   return dir;
 }
 
+function syntheticScan() {
+  let reads = 0;
+  const homeDir = '/synthetic';
+  const options: ScanImportableSessionsOptions = {
+    homeDir, now: 100,
+    classifyEnv: { homeDir, appDataDir: null, jokoPaths: { dataDirectories: [] }, tempRoots: [], platform: 'linux',
+      exists: () => true, readFile: () => null },
+    adapters: [{
+      id: 'claude', label: 'Synthetic',
+      async scan() {
+        reads++;
+        const sessions = ['A', 'B', 'C', 'D'].map(sourceSessionId => ({
+          source: 'claude' as const, sourceSessionId, title: 'Synthetic ' + sourceSessionId, cwd: '/synthetic/project',
+          createdAt: 1, updatedAt: 2, archived: false, sizeBytes: 1, locator: `fixture:${reads}:${sourceSessionId}`,
+        }));
+        return { sessions, internalCount: 0, unreadableCount: 0 };
+      },
+      parse() { throw new Error('Scanning must not parse a transcript.'); },
+    }],
+  };
+  return { options, reads: () => reads };
+}
+
 describe('session-import 21-harness catalog, safety limits, and deduplication', () => {
   it('registers all 21 supported external coding agent harnesses in canonical order', () => {
     expect(IMPORT_SOURCE_IDS).toHaveLength(21);
     expect(SOURCE_ADAPTERS.map((a) => a.id)).toEqual([...IMPORT_SOURCE_IDS]);
+  });
+
+  it('applies the exact imported and deleted identities even when their counts are unchanged', async () => {
+    const { options } = syntheticScan();
+    const scan = (imported: string, deleted: string, force = false) => scanImportableSessions({
+      ...options, force, importedKeys: new Set(['claude:' + imported]), nativeDeletedKeys: new Set(['claude:' + deleted]),
+    });
+    for (const [result, keys] of [
+      [await scan('A', 'C', true), ['claude:B', 'claude:D']],
+      [await scan('B', 'C'), ['claude:A', 'claude:D']],
+      [await scan('B', 'D'), ['claude:A', 'claude:C']],
+      [await scan('A', 'C'), ['claude:B', 'claude:D']],
+    ] as const) {
+      expect(result.candidates.map(item => item.key)).toEqual(keys);
+      expect([...result.byKey.keys()]).toEqual(keys);
+      expect(result.hiddenCounts).toMatchObject({ imported: 1, joko: 1 });
+    }
+  });
+
+  it('rejects a pre-cancelled scan without reading an adapter or returning an earlier result', async () => {
+    const { options, reads } = syntheticScan();
+    await scanImportableSessions({ ...options, force: true });
+    const reason = new Error('Cancelled before discovery');
+    await expect(scanImportableSessions({ ...options, signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+    expect(reads()).toBe(1);
+  });
+
+  it('reads fresh private locators and candidate data on every scan without manual invalidation', async () => {
+    const { options, reads } = syntheticScan();
+    const first = await scanImportableSessions(options);
+    first.candidates[0]!.title = 'Changed by the first reader';
+    const second = await scanImportableSessions(options);
+    expect(reads()).toBe(2);
+    expect(first.byKey.get('claude:A')?.session.locator).toBe('fixture:1:A');
+    expect(second.byKey.get('claude:A')?.session.locator).toBe('fixture:2:A');
+    expect(second.candidates[0]!.title).toBe('Synthetic A');
+    expect(second.byKey).not.toBe(first.byKey);
   });
 
   it('bounds long JSONL lines in readLinesBounded and streams concatenated Zstandard frames in readZstdFrames', async () => {
