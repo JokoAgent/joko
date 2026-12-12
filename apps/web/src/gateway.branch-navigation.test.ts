@@ -8,6 +8,7 @@ import {
   GetOperationResponseSchema,
   GetSessionResponseSchema,
   GetSnapshotResponseSchema,
+  ListManagedModelRuntimesResponseSchema,
   type Operation,
   OperationSchema,
   OperationState,
@@ -153,6 +154,7 @@ describe("Pi branch navigation gateway", () => {
 
   it("submits a dialogue-only rewind once and reconciles only the original acknowledged mutation", async () => {
     const calls: string[] = [];
+    let inventoryReads = 0;
     let request: any;
     let mismatch = "event";
     let runtimeGeneration = 7n;
@@ -170,6 +172,10 @@ describe("Pi branch navigation gateway", () => {
               location: { kind: { case: "serviceNode", value: {} } }, historyRewindAllowed: true,
               nativeBinding: { backendId: "native", opaqueReference: "thread", runtimeGeneration } }] })
         }));
+        if (method.parent.typeName === "joko.v1.ManagedModelRuntimeService" && method.localName === "listManagedModelRuntimes") {
+          inventoryReads += 1;
+          return response(method, create(ListManagedModelRuntimesResponseSchema));
+        }
         calls.push(method.localName);
         if (method.localName === "submitOperation") {
           request = input;
@@ -209,6 +215,7 @@ describe("Pi branch navigation gateway", () => {
       expect(snapshot?.backends.map(backend => backend.rewindCapabilityKnown)).toEqual([true, false, false]);
       await expect(gateway.navigateSessionBranch("task", { kind: "session_start" }, options)).rejects.toThrow();
       await expect(gateway.navigateSessionBranch("task", undefined, { ...options, expectedGeneration: 6n })).rejects.toThrow();
+      expect(inventoryReads).toBe(1);
       expect(calls).toEqual([]);
       await expect(gateway.navigateSessionBranch("task", undefined, options)).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
       expect(calls).toEqual(["submitOperation", "getOperation"]);
