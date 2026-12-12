@@ -197,7 +197,11 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
         const route = pluginQuotaRoute(provider.backendId, remote ? undefined : provider.id);
         const quotas = reading?.pluginQuotas?.byRoute.get(route);
         if (quotas?.providerId !== provider.id) continue;
-        const brand = text(source.snapshot.backends.find(backend => backend.id === provider.backendId)?.name ?? provider.name);
+        const engine = source.snapshot.backends.find(backend => backend.id === provider.backendId)?.name.trim();
+        // A missing engine display name is not permission to publish a login alias or a raw routing ID.
+        const brand = text(engine && engine !== provider.backendId && engine !== provider.id ? engine : t("detail.subscription"));
+        // A remote source has no local action ID. Group labels by the original pool, not by an action or a display name.
+        const accountPool = JSON.stringify([source.profile.id, provider.backendId, provider.id]);
         for (const account of quotas.accounts) {
           if (sources.length >= 500) break;
           const windows = account.windows.filter(window => window.resetsAtMs === null || window.resetsAtMs > input.now);
@@ -208,7 +212,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
           await aliasSource(id, [source.profile.serverId, provider.backendId, provider.id, "engine-account", account.id]);
           if (actionId) detailActions.set(id, { id: actionId, name: brand });
           sources.push({ ...account, id, kind: "subscription", family: "generic", logoSvg: MARK, providerId: actionId ?? id,
-            brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
+            accountPool, brand, windows, credits: null, creditsUnlimited: false, prepaidUsd: null,
             ...(remote ? { device: { id: source.profile.id, name: text(source.profile.name) } } : {}) });
         }
         continue;

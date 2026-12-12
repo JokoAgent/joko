@@ -90,6 +90,10 @@ it("maps actual Backend names, opaque node/task identities, quota and local/sele
   expect(projected.view.strings["harness.first"]).toBe("Alpha"); expect(projected.view.strings["harness.second"]).toBe("Zulu");
   expect(new Set(projected.view.tasks.map(task => task.sessionId)).size).toBe(2);
   expect(projected.view.sources).toHaveLength(2); expect(projected.view.sources[0]?.value).toBe("10");
+  expect(projected.view.sources.map(row => row.name)).toEqual(["Subscription", "Subscription · Office"]);
+  const peerId = projected.view.sources[1]!.id;
+  expect(projected.view.details[peerId]).toMatchObject({ title: "Subscription · Office", action: { kind: "open-app" } });
+  expect(projected.view.manage.find(row => row.id === peerId)?.title).toBe("Subscription · Office");
   expect(projected.view.sources.every(source => source.logoSvg === "joko:mark" && source.id.startsWith("menu-source:"))).toBe(true);
   expect(Object.values(projected.view.details).every(detail => detail.action.kind === "open-app")).toBe(true);
   expect(projected.view.usage.scopes.local.daily.at(-1)?.money).toEqual([0, 2, 0]);
@@ -174,6 +178,110 @@ it("projects only allowed plugin accounts from their own devices and keeps the o
       { id: "forgotten account", identity: "private account", quota }] }));
   const usageOnly = await readDesktopPluginQuotas({ read }, providers, false, true, abort, () => undefined);
   expect(usageOnly.byRoute.get(pluginQuotaRoute(provider.backendId))?.accounts).toMatchObject([{ id: "original-token", account: null, plan: null }]);
+});
+
+async function projectPluginWindows(windows: Array<{
+  label: string; remainingPercent: number; windowMinutes?: number; resetsAt?: ReturnType<typeof timestampFromMs>;
+}>) {
+  const base = source(), providers = [{ ...provider,
+    capabilities: new Set([capabilityNames.providerEngineAccountUsage, capabilityNames.providerEngineAccounts]) }];
+  const node = { ...base, snapshot: { ...base.snapshot, providers } };
+  const read = async () => create(PluginEngineAccountPoolSchema, { backendId: provider.backendId, providerId: provider.id,
+    accounts: [{ id: "original", original: true, quota: { windows } }] });
+  const pluginQuotas = await readDesktopPluginQuotas({ read }, providers, false, false, new AbortController().signal, () => {});
+  const { view } = await projectDesktopMenuBar({ sources: [node], settings: DEFAULT_MENUBAR_SETTINGS, locale: "en", now,
+    readings: new Map([[desktopMenuBarSourceKey(node), { value: { ...usage(), pluginQuotas } }]]) });
+  const cell = view.sources[0]!;
+  return { cell, detail: view.details[cell.id]!, lowest: view.statusTextByMode.lowest };
+}
+
+it("uses the plugin's reported window duration before its label, without inventing unknown periods", async () => {
+  const cycle = { label: "Cycle", windowMinutes: 10_080, remainingPercent: 82, resetsAt: timestampFromMs(now + 3 * 86_400_000) };
+  const burst = { label: "Burst", remainingPercent: 7, resetsAt: timestampFromMs(now + 3_600_000) };
+  const available = await projectPluginWindows([{ ...burst, windowMinutes: 360 }, cycle]);
+  expect(available.cell).toMatchObject({ value: "82", when: "Resets in 3d" });
+  expect(available.detail.bigCaption).toBe("Cycle left");
+  expect(available.lowest).toBe("82%");
+  expect((await projectPluginWindows([{ ...burst, label: "5h", windowMinutes: 361 }, cycle])).cell.value).toBe("7");
+  expect((await projectPluginWindows([{ ...burst, label: "5h" }, cycle])).cell.value).toBe("82");
+  expect((await projectPluginWindows([burst, cycle])).cell.value).toBe("7");
+  expect((await projectPluginWindows([{ ...burst, remainingPercent: 0, windowMinutes: 300 }, cycle])).cell)
+    .toMatchObject({ value: "0", when: "Resets in 1h", level: "error" });
+});
+
+it("keeps a spent plugin window blocked even when a positive cycle rounds to zero", async () => {
+  const burst = { label: "Burst", remainingPercent: 0, windowMinutes: 300, resetsAt: timestampFromMs(now + 3_600_000) };
+  const cycle = { label: "Cycle", remainingPercent: 0.4, windowMinutes: 10_080, resetsAt: timestampFromMs(now + 3 * 86_400_000) };
+  const blocked = await projectPluginWindows([cycle, burst]);
+  expect(blocked.cell).toMatchObject({ value: "0", fill: 0, when: "Resets in 1h", level: "error", emphasized: false });
+  expect(blocked.detail.bigCaption).toBe("Burst left");
+  const depleted = await projectPluginWindows([{ ...cycle, remainingPercent: 0 }, burst]);
+  expect(depleted.cell.when).toBe("Resets in 3d");
+  expect(depleted.detail.bigCaption).toBe("Cycle left");
+});
+
+it.each([false, true])("ranks a depleted plugin cycle before another pool's short pause (reverse=%s)", async reverse => {
+  const after = (hours: number) => timestampFromMs(now + hours * 3_600_000);
+  const spent = { label: "Atlas · Burst", remainingPercent: 0, windowMinutes: 300 };
+  const other = [
+    { label: "ATLAS | Cycle", remainingPercent: 0, windowMinutes: 10_080, resetsAt: after(1) },
+    { label: "Orbit · Burst", remainingPercent: 0, windowMinutes: 300, resetsAt: after(5) },
+    { label: "Orbit · Cycle", remainingPercent: 75, windowMinutes: 10_080, resetsAt: after(72) }
+  ];
+  const ordered = <T,>(rows: T[]) => reverse ? rows.reverse() : rows;
+  const known = await projectPluginWindows(ordered([{ ...spent, resetsAt: after(4) }, ...other]));
+  expect(known.cell).toMatchObject({ value: "0", when: "Resets in 4h" });
+  expect(known.detail.bigCaption).toBe("Atlas · Burst left");
+  expect(known.detail.saySecondary).toBeTruthy();
+  const unknown = await projectPluginWindows(ordered([spent, ...other]));
+  expect(unknown.cell.when).toBe("");
+  expect(unknown.detail.saySecondary).toBeNull();
+  const expired = await projectPluginWindows(ordered([{ ...spent, resetsAt: after(0) }, ...other]));
+  expect(expired.cell.when).toBe("Resets in 1h");
+  expect(expired.detail.bigCaption).toBe("ATLAS | Cycle left");
+});
+
+it.each([false, true])("keeps pooled menu labels distinct on the original device and Provider (privacy=%s)", async privacy => {
+  const current = source(), peer = source(true, "Atlas");
+  const providers = ["first", "second"].map(id => ({ ...provider, id, backendId: "private-" + id, name: "Sensitive login alias",
+    capabilities: new Set([capabilityNames.providerEngineAccounts, capabilityNames.providerEngineAccountUsage]) }));
+  const local = { ...current, snapshot: { ...current.snapshot, providers: [] } };
+  const remote = { ...peer, snapshot: { ...peer.snapshot, providers,
+    backends: providers.map(row => ({ ...peer.snapshot.backends[0]!, id: row.backendId, name: "Atlas" })) } };
+  const account = (id: string, plan: string, remainingPercent: number, identity = "alex@example.test") => ({
+    id: "private-" + id, identity, plan, state: "signed-in", quota: { windows: [{ label: "Monthly", remainingPercent }] }
+  });
+  const pool = [account("work", "Team", 90), account("office", "Team", 61), account("home", "Basic", 20),
+    account("guest", "Basic", 12, "mira@example.test"), account("no-name", "Plus", 10, "")];
+  const project = async (reversed: boolean, missingBackend = false) => {
+    const read = async (backendId: string) => {
+      const { id } = providers.find(row => row.backendId === backendId)!;
+      return create(PluginEngineAccountPoolSchema, { backendId, providerId: id, methods: [{ id: "login" }],
+        accounts: id === "first" ? (reversed ? [...pool].reverse() : pool) : [account("work", "Gold", 30)] });
+    };
+    const pluginQuotas = await readDesktopPluginQuotas({ read }, providers, false, true, new AbortController().signal, () => {});
+    const owner = missingBackend ? { ...remote, snapshot: { ...remote.snapshot, backends: [] } } : remote;
+    return (await projectDesktopMenuBar({ sources: [local, owner], settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy }, locale: "en", now,
+      readings: new Map([[desktopMenuBarSourceKey(remote), { value: { ...usage(), pluginQuotas } }]]) })).view;
+  };
+  const view = await project(false), reordered = await project(true);
+  const handle = privacy ? "a•••x" : "alex", other = privacy ? "m•••a" : "mira";
+  expect(view.sources.map(row => row.name).sort()).toEqual([
+    `Team 1 · ${handle} · Office`, `Team 2 · ${handle} · Office`, `Basic · ${handle} · Office`,
+    `${other} · Office`, "Atlas · Office", `${handle} · Office`
+  ].sort());
+  expect(view.headlinePrimary).toBe(`${view.sources.find(row => row.value === "90")!.name} has the most left.`);
+  for (const { id, name } of view.sources) {
+    expect(view.manage.find(row => row.id === id)?.title).toBe(name);
+    expect(view.details[id]).toMatchObject({ title: name, action: { kind: "open-app" } });
+    expect(reordered.sources.find(row => row.id === id)?.name).toBe(name);
+  }
+  expect(JSON.stringify(view)).not.toMatch(/private-|Sensitive login alias/u);
+  if (privacy) expect(JSON.stringify(view)).not.toMatch(/alex|mira/u);
+  expect(view.sources.find(row => row.value === "10")?.accessibilityLabel).toBe("Atlas · Office, 10% left");
+  const missing = await project(false, true);
+  expect(missing.sources.find(row => row.value === "10")?.name).toBe("Subscription · Office");
+  expect(JSON.stringify(missing)).not.toMatch(/private-|Sensitive login alias/u);
 });
 
 it("keeps identically named account slots on distinct Providers separate and leaves Provider-less legacy slot IDs unresolved", async () => {

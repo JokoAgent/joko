@@ -53,6 +53,8 @@ export interface MenubarSubscriptionInput {
   brand: string;
   /** Account email when the provider exposes one (Codex accounts). */
   account: string | null;
+  /** Projection-only identity for grouping accounts on one device and Provider. Never rendered or used as an action. */
+  accountPool?: string;
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
@@ -253,21 +255,61 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function shortWindow({ window }: WindowState): boolean {
+  if (window.kind === 'session') return true;
+  if (window.windowMinutes > 0) return window.windowMinutes <= 360;
+  if (window.kind !== 'custom') return false;
+  // Older plugin readings can name a period without reporting a duration. Do not invent a pace for them.
+  const period = window.label?.split(' · ').at(-1)?.trim() ?? '';
+  if (/^(?:hourly|hour|每小时|每小時)$/iu.test(period)) return true;
+  const match = /^(\d{1,6})\s*(m|min|mins|minutes?|分|分钟|分鐘|h|hrs?|hours?|时|時|小时|小時)$/iu.exec(period);
+  if (!match) return false;
+  const count = Number(match[1]);
+  return count > 0 && count <= (/^(?:m|分)/iu.test(match[2]!) ? 360 : 6);
+}
+
+function quotaPools(limits: WindowState[], plugin: boolean): WindowState[][] {
+  if (!limits.length) return [];
+  if (!plugin || limits.length === 1) return [limits];
+  const groups = new Map<string, WindowState[]>();
+  for (const state of limits) {
+    const { kind, label } = state.window;
+    const pool = kind === 'custom' && /^(.+?)\s+[·•|]\s+.+$/u.exec(label?.trim() ?? '')?.[1]?.trim().toLowerCase();
+    // A mix of named and unscoped windows does not establish independent pools.
+    if (!pool) return [limits];
+    const group = groups.get(pool) ?? [];
+    group.push(state);
+    groups.set(pool, group);
+  }
+  return [...groups.values()];
+}
+
+function poolLimit(pool: WindowState[]): { limit: WindowState; shortBlocked: boolean } {
+  const cycles = pool.filter(state => !shortWindow(state));
+  const tightest = (rows: WindowState[]) => rows.reduce((best, row) => {
+    if (row.remaining !== best.remaining) return row.remaining < best.remaining ? row : best;
+    // All spent windows in this pool must recover, including any with an unknown reset.
+    return row.remaining === 0 && (row.window.resetsAtMs ?? Infinity) > (best.window.resetsAtMs ?? Infinity) ? row : best;
+  });
+  const cycle = tightest(cycles.length ? cycles : pool);
+  const spent = pool.filter(row => row.remaining === 0);
+  // Round for display only. A fractional remainder on the cycle cannot undo an actual short-window block.
+  return { limit: spent.length ? tightest(spent) : cycle, shortBlocked: spent.length > 0 && cycle.remaining > 0 };
+}
+
 function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
   const windows = source.windows.filter((window) => window.resetsAtMs === null || window.resetsAtMs > nowMs)
     .map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const spent = limits.filter(state => state.remaining <= 0);
-  const cycles = limits.filter(({ window }) => window.kind !== 'session'
-    && (window.windowMinutes <= 0 || window.windowMinutes > 360));
-  // Every exhausted window must reset before the account becomes usable again.
-  const candidates = spent.length ? spent : cycles.length ? cycles : limits;
-  const limit = candidates.reduce<WindowState | null>((tightest, state) => {
-    if (!tightest || state.remaining < tightest.remaining) return state;
-    if (state.remaining === 0 && tightest.remaining === 0
-      && (state.window.resetsAtMs ?? Infinity) > (tightest.window.resetsAtMs ?? Infinity)) return state;
-    return tightest;
-  }, null);
+  const pools = quotaPools(limits, source.accountPool !== undefined).map(poolLimit);
+  const limit = pools.length ? pools.reduce((best, row) => {
+    const a = row.limit, b = best.limit;
+    if (a.remaining !== b.remaining) return a.remaining < b.remaining ? row : best;
+    if (a.remaining > 0) return a.leftMs < b.leftMs ? row : best;
+    // A depleted cycle is more restrictive than a short pause in a different pool.
+    if (row.shortBlocked !== best.shortBlocked) return row.shortBlocked ? best : row;
+    return (a.window.resetsAtMs ?? Infinity) > (b.window.resetsAtMs ?? Infinity) ? row : best;
+  }).limit : null;
   return { windows, limit, remaining: limit ? limit.remaining : null };
 }
 
@@ -314,6 +356,7 @@ export function orderSources<T extends { id: string; kind: string }>(
 
 class Builder {
   private readonly states = new Map<string, SubscriptionState>();
+  private readonly subscriptionNames = new Map<string, string>();
   private readonly timeFormat: Intl.DateTimeFormat;
   private readonly weekdayFormat: Intl.DateTimeFormat;
   private readonly dateFormat: Intl.DateTimeFormat;
@@ -334,6 +377,7 @@ class Builder {
     for (const source of input.sources) {
       if (source.kind === 'subscription') this.states.set(source.id, subscriptionState(source, input.nowMs));
     }
+    this.nameSubscriptions();
   }
 
   private get t(): MenubarTranslate {
@@ -457,15 +501,47 @@ class Builder {
     return domain ? `${this.handle(source)}@${domain}` : this.handle(source) ?? '';
   }
 
-  /** Short name under a tube and in sentences: the other computer, else the account handle, else the brand. */
+  private nameSubscriptions(): void {
+    const peers = new Map<string, MenubarSubscriptionInput[]>();
+    for (const source of this.input.sources) {
+      if (source.kind !== 'subscription') continue;
+      const base = this.handle(source) ?? source.brand;
+      const suffix = source.device ? ` · ${source.device.name}` : '';
+      const name = base.endsWith(suffix) ? base : base + suffix;
+      this.subscriptionNames.set(source.id, name);
+      if (!source.accountPool) continue;
+      const key = JSON.stringify([source.accountPool, name]);
+      const rows = peers.get(key) ?? [];
+      rows.push(source);
+      peers.set(key, rows);
+    }
+    // Compare the visible (possibly masked) handles. Order and hidden preferences must not relabel accounts.
+    for (const rows of peers.values()) {
+      if (rows.length === 1) continue;
+      const plans = new Map<string, string[]>();
+      for (const source of rows) {
+        const plan = source.plan?.trim() ?? '';
+        const ids = plans.get(plan) ?? [];
+        ids.push(source.id);
+        plans.set(plan, ids);
+      }
+      for (const [plan, ids] of plans) {
+        ids.sort().forEach((id, index) => {
+          const prefix = [plan, ids.length > 1 ? String(index + 1) : ''].filter(Boolean).join(' ');
+          if (prefix) this.subscriptionNames.set(id, `${prefix} · ${this.subscriptionNames.get(id)!}`);
+        });
+      }
+    }
+  }
+
   private who(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return source.device?.name ?? this.handle(source) ?? source.brand;
+    if (source.kind === 'subscription') return this.subscriptionNames.get(source.id) ?? source.brand;
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
   }
 
   private sourceTitle(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return source.device?.name ?? this.handle(source) ?? source.brand;
+    if (source.kind === 'subscription') return this.who(source);
     if (source.kind === 'balance') return this.t(source.quota ? 'balance.quotaName' : 'balance.name');
     return source.name;
   }
@@ -640,6 +716,7 @@ class Builder {
     }
     const state = this.state(source);
     const name = this.who(source);
+    const accessibleName = name === source.brand || name.startsWith(`${source.brand} · `) ? name : `${source.brand} ${name}`.trim();
     if (!state.limit || state.remaining === null) {
       const balance = source.balances?.[0];
       if (balance) {
@@ -659,7 +736,7 @@ class Builder {
         reserve: false,
         when: this.t('cell.noData'),
         whenLevel: 'normal',
-        accessibilityLabel: this.t('a11y.noData', { name: `${source.brand} ${name}`.trim() }),
+        accessibilityLabel: this.t('a11y.noData', { name: accessibleName }),
       };
     }
     const remaining = state.remaining;
@@ -685,8 +762,8 @@ class Builder {
       when,
       whenLevel,
       accessibilityLabel: reserve
-        ? this.t('a11y.reserve', { name: `${source.brand} ${name}` })
-        : this.t('a11y.remaining', { name: source.brand === name ? name : `${source.brand} ${name}`, n: Math.round(remaining) }),
+        ? this.t('a11y.reserve', { name: accessibleName })
+        : this.t('a11y.remaining', { name: accessibleName, n: Math.round(remaining) }),
     };
   }
 
@@ -833,6 +910,7 @@ class Builder {
 
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
+    const title = source.device ? this.who(source) : source.brand;
     const limit = state.limit;
     const handle = this.handle(source);
     const resets = source.resetCredits?.count ?? 0;
@@ -846,7 +924,7 @@ class Builder {
     if (!limit || state.remaining === null) {
       const balance = source.balances?.[0];
       if (balance) {
-        return { id: source.id, logoSvg: source.logoSvg, title: source.brand, plan: source.plan ?? '',
+        return { id: source.id, logoSvg: source.logoSvg, title, plan: source.plan ?? '',
           rings: [{ fraction: balance.amount > 0 ? 1 : 0, color: balance.amount > 0 ? 'ink' : 'error' }],
           bigValue: this.currencyBalance(balance), bigUnit: null, bigColor: null, bigCompact: true,
           bigCaption: this.t('detail.balanceCaption'), legend: [], sayPrimary: this.t('say.balance'), saySecondary: null,
@@ -855,7 +933,7 @@ class Builder {
       return {
         id: source.id,
         logoSvg: source.logoSvg,
-        title: source.brand,
+        title,
         plan: source.plan ?? '',
         rings: [{ fraction: 0, color: 'ink3' }],
         bigValue: '—',
@@ -973,7 +1051,7 @@ class Builder {
     return {
       id: source.id,
       logoSvg: source.logoSvg,
-      title: source.brand,
+      title,
       plan: source.plan ?? '',
       rings,
       bigValue: String(Math.round(remaining)),
