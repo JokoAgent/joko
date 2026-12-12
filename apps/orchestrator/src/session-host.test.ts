@@ -18829,6 +18829,7 @@ describe("SessionHost", () => {
 
   it("deletes the complete assistant turn and rebuilds before the next dispatch", async () => {
     const adapter = new MessageDeleteFakeAdapter();
+    vi.spyOn(adapter, "describe").mockResolvedValue({ ...await adapter.describe(), adapterKind: "pi" });
     const fixture = await createFixture(adapter);
     const sessionId = (await fixture.host.createSession({
       operationId: "create-message-delete",
@@ -18925,6 +18926,13 @@ describe("SessionHost", () => {
     ]);
     expect(fixture.store.findPendingContextRebuild(sessionId)).toBeUndefined();
     expect(fixture.store.getSession(sessionId).descriptor.binding.opaqueRef).toContain("/rebuild/");
+    expect(fixture.store.getSessionContextHandoff(sessionId)).toBeUndefined();
+    for (const eventId of ["delete-user-1", "delete-user-2"]) {
+      expect(fixture.store.findVisibleSessionMessageOrigin({ sessionId, eventId, role: "user" })).toMatchObject({ eventId });
+      expect(fixture.store.findVisibleSessionMessageOrigin({ sessionId, eventId, includeRetainedContext: false })).toBeUndefined();
+    }
+    expect(fixture.store.findVisibleSessionMessageOrigin({ sessionId, eventId: "delete-assistant-1" })).toBeUndefined();
+    expect(adapter.sequence.filter(step => step.startsWith("send:"))).toEqual(["send:next prompt"]);
   });
 
   it("deletes a user message that is the 100001st visible Event", { timeout: 20_000 }, async () => {

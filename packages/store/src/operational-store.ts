@@ -13078,7 +13078,13 @@ export class OperationalStore {
         throw new StoreError("Native context rebuild requires a bounded redacted handoff.");
       }
       if (input.retainContextEventCursors !== undefined) {
-        if (pending.reason !== "message_deletion" || input.restoreRuntimeHandoff !== true) {
+        // Local Pi already installed the hidden native handoff. Preserve Product
+        // cursors without asking the host to inject the same handoff again.
+        const piNativeHandoff = input.restoreRuntimeHandoff !== true
+          && current.descriptor.remoteWorkspace === undefined
+          && this.getTarget(current.descriptor.targetId).descriptor.remoteWorkspace === undefined
+          && this.getBackend(current.descriptor.backendId).descriptor.adapterKind === "pi";
+        if (pending.reason !== "message_deletion" || (input.restoreRuntimeHandoff !== true && !piNativeHandoff)) {
           throw new StoreError("Retained context history requires its exact message deletion rebuild.");
         }
         this.saveRetainedSessionContextCursors(input.sessionId, input.retainContextEventCursors, at);

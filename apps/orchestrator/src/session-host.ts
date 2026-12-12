@@ -17185,6 +17185,8 @@ export class SessionHost {
       if (claim.reason === "message_deletion") this.assertMessageDeletionSupported(sessionId);
       const rebuild = adapter.rebuildContext;
       const deletionHandoff = claim.reason === "message_deletion" && rebuild === undefined;
+      const localPiDeletion = claim.reason === "message_deletion" && rebuild !== undefined
+        && this.isOrdinaryLocalSession(stored) && this.#store.getBackend(stored.descriptor.backendId).descriptor.adapterKind === "pi";
       const prepareRestart = claim.reason === "manual_restart" || deletionHandoff ? adapter.prepareRestartContext : undefined;
       if (rebuild === undefined && claim.reason !== "manual_restart" && !deletionHandoff) {
         throw new StoreError("The Backend cannot replace an unhealthy native context.");
@@ -17232,7 +17234,8 @@ export class SessionHost {
           operationId: claim.latestDeletionOperationId,
           handoff: rebuildInput.handoff,
           restoreRuntimeHandoff: prepareRestart !== undefined || rebuild === undefined,
-          ...(deletionHandoff ? { retainContextEventCursors: retainedEventCursors } : {}),
+          // Pi carries the surviving history in a hidden native handoff, not hydrated Product rows.
+          ...(deletionHandoff || localPiDeletion ? { retainContextEventCursors: retainedEventCursors } : {}),
           replayScheduled: claim.replaySafe && this.hasContextOverflowReplay(claim),
           traceId: `context-rebuild:${claim.latestDeletionOperationId}`
         });
