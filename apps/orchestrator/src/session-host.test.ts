@@ -1244,11 +1244,22 @@ describe("SessionHost", () => {
     expect(f.host.getSessionRuntimeControl(sessionId)).toMatchObject({ effective: { backendId: second.id } });
     expect(f.host.getSessionRuntimeControl(sessionId)).not.toHaveProperty("pending");
 
+    const firstCreate = vi.spyOn(first, "createSession");
     const firstResume = vi.spyOn(first, "resumeSession"), firstSend = vi.spyOn(first, "send");
     await select(first.id);
     await send("clear-handoff-return", "Continue after clearing.");
-    expect(firstResume).not.toHaveBeenCalled();
-    expect(f.store.getSession(sessionId).descriptor.binding.nativeSessionId).not.toBe(original.nativeSessionId);
+    expect(firstCreate).toHaveBeenCalledTimes(1);
+    expect(firstCreate.mock.calls[0]![0].nativeStart).toEqual({ kind: "new" });
+    const fresh = await firstCreate.mock.results[0]!.value;
+    expect(fresh.nativeSessionId).toBeDefined();
+    expect(fresh.nativeSessionId).not.toBe(original.nativeSessionId);
+    // Ordinary activation can resume the newly adopted binding, never the one parked before clear.
+    for (const [binding] of firstResume.mock.calls) expect(binding.nativeSessionId).toBe(fresh.nativeSessionId);
+    const active = f.store.getSession(sessionId).descriptor.binding;
+    expect(active.nativeSessionId).toBe(fresh.nativeSessionId);
+    expect(firstSend.mock.calls.at(-1)?.[1].binding).toEqual(active);
+    expect(f.store.listEvents({ sessionId }).filter(event => event.payload.type === "runtime_handoff").at(-1)?.payload)
+      .toMatchObject({ type: "runtime_handoff", fromBackendId: second.id, toBackendId: first.id, resumed: false });
     expect(firstSend.mock.calls.at(-1)?.[0].text).toContain("Only the new history.");
     expect(firstSend.mock.calls.at(-1)?.[0].text).not.toMatch(/The private history before clear|Large input before clear/u);
   });
