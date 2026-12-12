@@ -94,6 +94,27 @@ describe("session runtime control", () => {
     })).toBeUndefined();
   });
 
+  it("uses a supported target default only for a Pi model switch without a reusable effort", () => {
+    const current = { ...baseline, backendId: "custom-pi-node", effort: "minimal" };
+    const target = { ...models[1], defaultEffort: "high" };
+    const patch = { providerId: target.providerId };
+    const input = { baseline: current, current, patch, models: [target], adapterKind: "pi", fastModeSupported: false };
+    expect(resolveSessionRuntimeProfile(input)).toEqual({ ...current, ...patch, effort: "high" });
+    expect(resolveSessionRuntimeProfile({ ...input, current: { ...current, effort: undefined } })).toMatchObject({ effort: "high" });
+    expect(resolveSessionRuntimeProfile({ ...input, patch: { ...patch, effort: "low" } })).toMatchObject({ effort: "low" });
+    expect(resolveSessionRuntimeProfile({ ...input, patch: { ...patch, effort: "minimal" } })).toBeUndefined();
+    expect(resolveSessionRuntimeProfile({ ...input, current: { ...current, effort: "low" } })).toMatchObject({ effort: "low" });
+    expect(resolveSessionRuntimeProfile({ ...input, current: { ...current, effort: "off" },
+      models: [{ ...target, thinkingLevels: ["off", "low", "high"] }] })).toMatchObject({ effort: "off" });
+    for (const other of [{ adapterKind: "codex" }, { adapterKind: "claude-agent-sdk-stdio" },
+      { models: [models[1]] }, { models: [{ ...target, defaultEffort: "max" }] }]) {
+      expect(resolveSessionRuntimeProfile({ ...input, ...other })).toMatchObject({ effort: "low" });
+    }
+    expect(resolveSessionRuntimeProfile({ ...input, models: [{ ...target, thinkingLevels: [] }] })).toEqual({
+      backendId: current.backendId, providerId: target.providerId, modelId: target.modelId, fastMode: false
+    });
+  });
+
   it("keeps an accepted pending route when an axis-only mutation lands", () => {
     const registry = new SessionRuntimeControlRegistry();
     const pending = { ...baseline, providerId: "provider-b", effort: "high" };

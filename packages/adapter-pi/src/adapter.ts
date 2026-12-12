@@ -2345,32 +2345,42 @@ export class PiBackendAdapter implements
         }
         await this.#advanceRuntimePolicy(runtime, identity);
         const levels = await this.getAvailableThinkingLevels(context);
-        const projected = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
+        const { model: projected, declaredDefault } = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
         const thinkingLevelMap = isRecord(rpcModel.thinkingLevelMap) ? rpcModel.thinkingLevelMap : undefined;
         const requiresThinking = projected.thinkingLevels.length > 0
           && (thinkingLevelMap?.off === null || !projected.thinkingLevels.includes("off"));
         let nextEffort = projected.thinkingLevels.length === 0 ? "off" : previousEffort;
-        if (requiresThinking) {
-          const state = await this.#requestState(runtime, context);
-          const currentEffort = state.thinkingLevel;
-          const explicitUnsupported = previousEffort !== undefined
-            && previousEffort !== "off"
-            && !projected.thinkingLevels.includes(previousEffort);
-          if (!explicitUnsupported
-            && (previousEffort === undefined || previousEffort === "off"
-              || currentEffort === undefined || currentEffort === "off"
-              || !projected.thinkingLevels.includes(currentEffort))) {
-            const reconciled = projected.defaultEffort ?? projected.thinkingLevels[0]!;
-            if (currentEffort !== reconciled) {
-              await runtime.transport.request(
-                { type: "set_thinking_level", level: reconciled as "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" },
-                { signal: context.signal, stateMayHaveChanged: true }
-              );
+        const routeChanged = previousProfile?.providerId !== providerId || previousProfile?.modelId !== modelId;
+        if (requiresThinking || (routeChanged && projected.thinkingLevels.length > 0
+          && (previousEffort !== undefined || declaredDefault !== undefined))) {
+          const readEffort = async () => {
+            const state = await this.#requestState(runtime, context);
+            if (!samePiRpcModelIdentity(identity, piRpcModelIdentity(state.model))
+              || (runtime.binding.nativeSessionId !== undefined && state.sessionId !== runtime.binding.nativeSessionId)) {
+              throw piError("PI_MODEL_SWITCH_INVALID_RESPONSE", "Pi did not confirm the selected model on the bound session", "dispatch",
+                { stateMayHaveChanged: true });
             }
-            nextEffort = reconciled;
-          } else if (currentEffort !== undefined) {
-            nextEffort = currentEffort;
+            return state.thinkingLevel;
+          };
+          const usable = (level: string | undefined): boolean => level !== undefined
+            && projected.thinkingLevels.includes(level) && !(requiresThinking && level === "off");
+          const currentEffort = await readEffort();
+          // A supported prior choice (including off) wins. Never turn the
+          // catalog's generic display fallback into a new model preference.
+          const desired = usable(previousEffort) ? previousEffort
+            : usable(declaredDefault) ? declaredDefault
+            : requiresThinking && (previousEffort === undefined || previousEffort === "off")
+              ? usable(projected.defaultEffort) ? projected.defaultEffort : projected.thinkingLevels.find(usable)
+              : undefined;
+          if (desired !== undefined && currentEffort !== desired) {
+            await runtime.transport.request(
+              { type: "set_thinking_level", level: desired as "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" },
+              { signal: context.signal, stateMayHaveChanged: true }
+            );
+            if (await readEffort() !== desired) throw piError("PI_THINKING_LEVEL_UNCONFIRMED",
+              "Pi did not apply the selected model's reasoning effort", "dispatch", { stateMayHaveChanged: true });
           }
+          nextEffort = desired ?? currentEffort;
         }
         if (previousProfile) {
           this.#spawnProfiles.set(context.sessionId, {
@@ -4603,7 +4613,7 @@ export class PiBackendAdapter implements
         runtime, model,
         samePiRpcModelIdentity(piRpcModelIdentity(model), stableCurrentModel) ? levels : undefined,
         await this.#runtimeModelSupportsFastMode(runtime, model.provider, model.id)
-      )));
+      ).model));
   }
 
   async cycleModel(context: AdapterContext): Promise<ProviderModel | undefined> {
@@ -4645,7 +4655,7 @@ export class PiBackendAdapter implements
         }
         if (!policyAdvanced) await this.#advanceRuntimePolicy(runtime, identity);
         const levels = await this.getAvailableThinkingLevels(context);
-        const projected = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
+        const { model: projected } = this.#projectRuntimeModel(runtime, rpcModel, levels, supportsFastMode);
         const responseEffort = typeof data.thinkingLevel === "string"
           && canonicalPiThinkingLevels([data.thinkingLevel]).length === 1
           ? data.thinkingLevel
@@ -5189,13 +5199,13 @@ export class PiBackendAdapter implements
     return declared?.supportsFastMode === true;
   }
 
-  #projectRuntimeModel(runtime: PiRuntime, model: PiRpcModel, levels: readonly string[] | undefined, supportsFastMode: boolean): ProviderModel {
+  #projectRuntimeModel(runtime: PiRuntime, model: PiRpcModel, levels: readonly string[] | undefined, supportsFastMode: boolean): PiModelProjection {
     const options = runtime.generationLease.generation.options;
     const provider = options.providers?.find(candidate => candidate.id === model.provider);
     const configured = provider?.models.find(candidate => candidate.id === model.id);
     const maximum = configured?.contextWindowMax
       ?? options.nativeModels?.find(candidate => candidate.providerId === model.provider && candidate.modelId === model.id)?.contextWindowMax;
-    const projected = modelFromRpc(model, levels, supportsFastMode, maximum, configured === undefined);
+    const projection = modelFromRpc(model, levels, supportsFastMode, maximum, configured === undefined);
     const stripTrailingSlash = (value: string | undefined): string | undefined => {
       if (value === undefined) return undefined;
       let end = value.length;
@@ -5204,13 +5214,13 @@ export class PiBackendAdapter implements
     };
     if (provider === undefined || configured === undefined || typeof model["baseUrl"] !== "string"
       || stripTrailingSlash(model["baseUrl"]) !== stripTrailingSlash(effectiveManagedPiModelBaseUrl(provider, configured))
-      || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projected;
+      || model.api !== (configured.api ?? provider.api ?? "openai-completions")) return projection;
     const declared = piProviderModel(provider, configured);
-    const { defaultWorkingContextTokens: _projectedDefault, ...restProjected } = projected;
-    return { ...restProjected,
+    const { defaultWorkingContextTokens: _projectedDefault, ...restProjected } = projection.model;
+    return { declaredDefault: declared.defaultEffort, model: { ...restProjected,
       ...(declared.defaultWorkingContextTokens === undefined ? {} : { defaultWorkingContextTokens: declared.defaultWorkingContextTokens }),
-      ...(declared.defaultEffort !== undefined && projected.thinkingLevels.includes(declared.defaultEffort) ? { defaultEffort: declared.defaultEffort } : {}),
-      ...(declared.pricing === undefined ? {} : { cost: declared.cost, pricing: declared.pricing }) };
+      ...(declared.defaultEffort !== undefined && restProjected.thinkingLevels.includes(declared.defaultEffort) ? { defaultEffort: declared.defaultEffort } : {}),
+      ...(declared.pricing === undefined ? {} : { cost: declared.cost, pricing: declared.pricing }) } };
   }
 
   async #initializeSessionStore(): Promise<void> {
@@ -8240,8 +8250,13 @@ function usageFromStats(
   };
 }
 
+interface PiModelProjection {
+  readonly model: ProviderModel;
+  readonly declaredDefault?: string;
+}
+
 function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] | undefined, supportsFastMode: boolean,
-  contextWindowMax: number | undefined, nativeCatalogPrices: boolean): ProviderModel {
+  contextWindowMax: number | undefined, nativeCatalogPrices: boolean): PiModelProjection {
   const metadata = createPiModelCatalogAdditions().referenceCatalogMetadata({ id: model.id, provider: model.provider, api: model.api, reasoning: model.reasoning,
     ...(typeof model["baseUrl"] === "string" ? { baseUrl: model["baseUrl"] } : {}) });
   const thinkingLevelMap = isRecord(model.thinkingLevelMap)
@@ -8258,7 +8273,7 @@ function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] 
   const priceMetadata = nativeCatalogPrices ? metadata : undefined;
   const hasNativeCost = nativeCatalogPrices ? Object.keys(nativeCost).length > 0
     : Object.values(nativeCost).some(value => value !== undefined && value > 0); // Pi fills missing managed rates with zero.
-  return {
+  const projected: ProviderModel = {
     providerId: model.provider,
     modelId: model.id,
     displayName: model.name ?? model.id,
@@ -8286,6 +8301,7 @@ function modelFromRpc(model: PiRpcModel, authoritativeLevels: readonly string[] 
       }
     })
   };
+  return { model: projected, declaredDefault: nativeCatalogPrices ? metadata?.defaultEffort : undefined };
 }
 
 export function projectPiTreeNodes(values: readonly unknown[], secrets: readonly string[]): SessionTreeNode[] {

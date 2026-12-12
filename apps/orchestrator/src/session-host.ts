@@ -2959,6 +2959,7 @@ export class SessionHost {
         current,
         patch: input.patch,
         models,
+        adapterKind: backend.adapterKind,
         fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true
       });
       if (profile === undefined) {
@@ -3230,7 +3231,7 @@ export class SessionHost {
         }
         const baseline = sessionRuntimeBaseline(stored.descriptor)!;
         const backend = this.#store.getBackend(stored.descriptor.backendId).descriptor;
-        const profile = resolveSessionRuntimeProfile({ baseline, current: snapshot.effective ?? baseline, patch, models: backend.models,
+        const profile = resolveSessionRuntimeProfile({ baseline, current: snapshot.effective ?? baseline, patch, models: backend.models, adapterKind: backend.adapterKind,
           fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
         if (!profile) throw new StoreError("The selected model no longer supports the requested settings.");
         if (await this.#requiresNativeProviderHandoff(stored, profile.providerId, assertChoice)) {
@@ -3424,6 +3425,7 @@ export class SessionHost {
       const axes: SessionRuntimeAxisPatch = {
         ...(input.effort === undefined ? {} : { effort: input.effort }), fastMode: input.fastMode };
       const profile = resolveSessionRuntimeProfile({ baseline, current,
+        adapterKind: backend.adapterKind,
         patch: { ...(axisOnly ? {} : { providerId: input.providerId, modelId: input.modelId }),
           ...(input.effort === undefined ? {} : { effort: input.effort }), fastMode: input.fastMode },
         models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
@@ -7758,6 +7760,7 @@ export class SessionHost {
     }
     const targetProfile = { ...current, backendId };
     const profile = resolveSessionRuntimeProfile({ baseline: targetProfile, current: targetProfile,
+      adapterKind: backend.adapterKind,
       patch: { ...patch, ...(selectingBackend && patch.providerId == null ? { providerId: models[0]!.providerId } : {}) },
       models: backend.models, fastModeSupported: backend.capabilities.get("model.fast_mode")?.supported === true });
     if (!profile || !this.#modelRoutingEnabled(backendId, profile.providerId, profile.modelId)) {

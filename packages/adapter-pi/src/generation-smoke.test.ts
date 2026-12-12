@@ -12,6 +12,58 @@ import { createPiAdapter } from "./adapter.js";
 import { mkdtemp } from "./test-paths.js";
 
 describe("real Pi managed generation smoke", () => {
+  it("restores the switched Pi reasoning level on the original session and sends its native value", { timeout: 60_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-switch-effort-"));
+    const workspaceRoot = join(root, "workspace");
+    await mkdir(workspaceRoot);
+    const fixture = await startGatedCompletionServer(0);
+    const providerId = "continuation-provider", modelId = "continuation-model";
+    const adapter = createPiAdapter({
+      agentHome: join(root, "home"), sessionRoot: join(root, "sessions"),
+      providers: [{
+        id: providerId, baseUrl: `http://127.0.0.1:${(fixture.server.address() as AddressInfo).port}/v1`,
+        api: "openai-completions", keyless: true,
+        models: [
+          { id: "source", reasoning: true, contextWindow: 16_384, maxTokens: 1_024 },
+          { id: modelId, reasoning: true, contextWindow: 16_384, maxTokens: 1_024, defaultEffort: "high",
+            thinkingLevelMap: { off: "none", minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: null },
+            compat: { supportsReasoningEffort: true } }
+        ]
+      }]
+    });
+    const target: TargetDescriptor = { id: "switch-effort", backendId: adapter.id, displayName: "Switch effort", workspaceRoot, managed: true, trusted: false };
+    const sink = new EventSink(), context = smokeContext(target, 1, sink);
+    const send = async (bound: AdapterContext, ordinal: number) => {
+      await adapter.send({ text: "Reply " + ordinal, images: [], files: [], mentions: [], disposition: "prompt" }, bound);
+      await sink.waitForDone(ordinal);
+    };
+    try {
+      const binding = await adapter.createSession({ target, providerId, modelId: "source", effort: "off", fastMode: false, permissionMode: "ask" }, context);
+      const bound = { ...context, binding };
+      await adapter.setModel(providerId, modelId, bound);
+      expect(await adapter.getState(bound)).toMatchObject({ sessionId: binding.nativeSessionId, thinkingLevel: "off" });
+      await send(bound, 1);
+      await adapter.setModel(providerId, "source", bound);
+      await adapter.setEffort("minimal", bound);
+      await adapter.setModel(providerId, modelId, bound);
+      expect(await adapter.getState(bound)).toMatchObject({ sessionId: binding.nativeSessionId, thinkingLevel: "high" });
+      await send(bound, 2);
+      await adapter.closeSession(binding, bound);
+      const next = { ...bound, generation: 2 };
+      const resumed = await adapter.resumeSession(binding, next);
+      expect(resumed).toMatchObject({ providerId, modelId, effort: "high", binding: { nativeSessionId: binding.nativeSessionId } });
+      await send({ ...next, binding: resumed.binding }, 3);
+      expect(fixture.requests.map(body => [body["model"], body["reasoning_effort"]])).toEqual([
+        [modelId, "none"], [modelId, "high"], [modelId, "high"]
+      ]);
+    } finally {
+      fixture.releaseResponse();
+      await adapter.dispose().catch(() => undefined);
+      await closeServer(fixture.server);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("adopts a saved same-origin Messages path on the original idle task before its next prompt", { timeout: 60_000 }, async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-real-pi-endpoint-"));
     const workspace = join(root, "workspace");

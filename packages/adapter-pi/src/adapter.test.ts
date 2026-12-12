@@ -105,6 +105,7 @@ class ScriptedPiProcess extends EventEmitter {
   contextRebuildRecords: readonly unknown[] | undefined;
   contextRebuildFileAtExit: boolean | undefined;
   thinkingLevel = "medium";
+  ignoreThinkingLevelChange = false;
   model: Record<string, unknown> & {
     provider: string;
     id: string;
@@ -447,7 +448,7 @@ class ScriptedPiProcess extends EventEmitter {
         return;
       }
       case "set_thinking_level":
-        if (typeof command.level === "string") this.thinkingLevel = command.level;
+        if (!this.ignoreThinkingLevelChange && typeof command.level === "string") this.thinkingLevel = command.level;
         this.#success(command);
         return;
       case "get_available_models":
@@ -8824,7 +8825,7 @@ describe("managed resource precedence", () => {
     }
   });
 
-  it("reconciles required-thinking model switches to defaultEffort when current effort is off or unset", async () => {
+  it("reconciles required-thinking model switches to a supported default when current effort is off, unset or unavailable", async () => {
     const agentHome = await mkdtemp(join(tmpdir(), "joko-pi-required-thinking-home-"));
     const workspace = await mkdtemp(join(tmpdir(), "joko-pi-required-thinking-workspace-"));
     const processes: ScriptedPiProcess[] = [];
@@ -8848,6 +8849,7 @@ describe("managed resource precedence", () => {
       api: "anthropic-messages",
       baseUrl: "https://api.minimax.io/anthropic",
       reasoning: true,
+      thinkingLevelMap: { off: "off", minimal: "minimal", low: "low", medium: "medium", high: "high" },
       input: ["text", "image"],
       contextWindow: 1_000_000,
       maxTokens: 524_288,
@@ -8918,7 +8920,7 @@ describe("managed resource precedence", () => {
       expect(sessionProcess.thinkingLevel).toBe("xhigh");
       expect(sessionProcess.commands.filter((c) => c.type === "set_thinking_level")).toHaveLength(countBeforeSupported);
 
-      // Explicit unsupported effort ("minimal") on M3 clamped to "low" by Pi is not overridden to "max".
+      // The M3 choice is not valid on M4. A native clamp to low is not the M4 default.
       activeLevels = ["off", "minimal", "low", "medium", "high"];
       await adapter.setModel("minimax", "MiniMax-M3", bound);
       await adapter.setEffort("minimal", bound);
@@ -8926,11 +8928,79 @@ describe("managed resource precedence", () => {
       activeLevels = ["low", "medium", "high", "xhigh", "max"];
       sessionProcess.thinkingLevel = "low";
       await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(sessionProcess.thinkingLevel).toBe("max");
+      const writes = sessionProcess.commands.filter(c => c.type === "set_thinking_level");
+      expect(writes).toHaveLength(countBeforeUnsupported + 1);
+      expect(writes.at(-1)).toMatchObject({ level: "max" });
+
+      // No declared M3 default: preserve Pi's own clamp, not the generic medium display fallback.
+      activeLevels = ["off", "minimal", "low", "medium", "high"];
+      sessionProcess.thinkingLevel = "low";
+      await adapter.setModel("minimax", "MiniMax-M3", bound);
       expect(sessionProcess.thinkingLevel).toBe("low");
-      expect(sessionProcess.commands.filter((c) => c.type === "set_thinking_level")).toHaveLength(countBeforeUnsupported);
+      expect(sessionProcess.commands.filter(c => c.type === "set_thinking_level")).toHaveLength(writes.length);
+      await adapter.setEffort("minimal", bound);
+      // The native runtime no longer advertises max; never force an unavailable catalog value.
+      activeLevels = ["low", "high"];
+      sessionProcess.thinkingLevel = "low";
+      await adapter.setModel("minimax", "MiniMax-M4", bound);
+      expect(sessionProcess.thinkingLevel).toBe("low");
+      expect(sessionProcess.commands.filter(c => c.type === "set_thinking_level")).toHaveLength(writes.length + 1);
     } finally {
       await adapter.dispose();
     }
+  });
+
+  it("reconciles optional-thinking model switches, retains explicit off and fences an unapplied native write", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-pi-optional-thinking-"));
+    const baseUrl = "http://127.0.0.1:11434/v1", api = "openai-completions" as const;
+    const models = [
+      { id: "test-model", reasoning: true },
+      { id: "optional", reasoning: true, defaultEffort: "high", thinkingLevelMap: { minimal: null, medium: null } },
+      { id: "fixed", reasoning: false }
+    ];
+    let child!: ScriptedPiProcess;
+    const adapter = createPiAdapter({
+      agentHome: root, sessionRoot: root, versionProbe: async () => "pi 99.99.99-optional-thinking-test",
+      providers: [{ id: "local", baseUrl, api, keyless: true, models }],
+      processFactory: spec => {
+        child = new ScriptedPiProcess(spec, {
+          availableModels: models.map(model => ({ ...model, provider: "local", baseUrl, api })),
+          get availableThinkingLevels() {
+            return child.model.id === "optional" ? ["off", "low", "high"] : ["off", "minimal", "low", "medium", "high"];
+          }
+        });
+        return child;
+      }
+    });
+    const target: TargetDescriptor = { id: "optional", backendId: adapter.id, displayName: "Optional", workspaceRoot: root, managed: true, trusted: false };
+    const context = makeContext(target, []);
+    try {
+      const binding = await adapter.createSession({ target, providerId: "local", modelId: "test-model", effort: "minimal",
+        fastMode: false, permissionMode: "ask" }, context);
+      const bound = { ...context, binding };
+      const writes = () => child.commands.filter(command => command.type === "set_thinking_level").map(command => command.level);
+      child.thinkingLevel = "low";
+      await adapter.setModel("local", "optional", bound);
+      expect(child.thinkingLevel).toBe("high");
+      expect(writes()).toEqual(["high"]);
+      await adapter.setEffort("off", bound);
+      child.thinkingLevel = "medium";
+      await adapter.setModel("local", "test-model", bound);
+      expect(child.thinkingLevel).toBe("off");
+      expect(writes()).toEqual(["high", "off", "off"]);
+      await adapter.setModel("local", "fixed", bound);
+      expect(writes()).toEqual(["high", "off", "off"]);
+      await adapter.setModel("local", "test-model", bound);
+      await adapter.setEffort("minimal", bound);
+      child.thinkingLevel = "low";
+      child.ignoreThinkingLevelChange = true;
+      await expect(adapter.setModel("local", "optional", bound)).rejects.toMatchObject({
+        publicError: { code: "PI_MODEL_SWITCH_UNCONFIRMED", stateMayHaveChanged: true }
+      });
+      expect(writes()).toEqual(["high", "off", "off", "minimal", "high"]);
+      expect(child.exitCode).not.toBeNull();
+    } finally { await adapter.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 });
 
