@@ -1021,6 +1021,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
         await transport.respond(request.id, cancelled);
         return;
       }
+      // The process may still own its prompt after the local Host retires the
+      // dispatch or changes its policy while the human decision is pending.
+      const authority = this.options.hosted === undefined && session.permissionMode !== "bypassPermissions"
+        ? turn.context.nativeToolAuthorization : undefined;
+      authority?.assertCurrent();
+      const revision = authority?.capture();
       const decision = session.permissionMode === "bypassPermissions" ? true
         : (await turn.context.requestInteraction({
           id: `acp-permission-${randomUUID()}`, kind: "permission", title, toolName: title,
@@ -1028,8 +1034,12 @@ export class ExtensionAcpAdapter extends CapabilityDrivenBackendAdapter {
           choices: ["allow_once", "deny_once"]
         }, { signal: turn.controller.signal }));
       const selected = decision === true || decision.kind === "selected" && decision.value === "allow_once" ? allow ?? deny : deny;
-      await transport.respond(request.id, selected === undefined || !current()
-        ? cancelled : { outcome: { outcome: "selected", optionId: selected } });
+      if (selected === undefined || !current()) {
+        await transport.respond(request.id, cancelled);
+        return;
+      }
+      authority?.assertCurrent(revision);
+      await transport.respond(request.id, { outcome: { outcome: "selected", optionId: selected } });
     } catch { await transport.respond(request.id, cancelled).catch(() => undefined); }
   }
 

@@ -131,7 +131,9 @@ it("applies the thirty-minute quiet limit to open tools only between prompts", a
   }
 });
 
-function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] }) {
+function acpLifecycleFixture(permissions?: { readonly agentName?: string; readonly choices: readonly string[] },
+  executionKind: "hosted" | "local" = "hosted") {
+  const hosted = executionKind === "hosted";
   let peer!: JsonRpcRecordChannelHandlers;
   let running = false;
   let promptId: number;
@@ -150,8 +152,8 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
   const emitBackground = vi.fn<ExtensionAcpAdapterOptions["emitBackground"]>(async () => { lifetime.signal.throwIfAborted(); });
   const requestInteraction = vi.fn<AdapterContext["requestInteraction"]>(async () => ({ kind: "cancelled" as const }));
   const replies: Array<{ id: number; result: unknown }> = [];
-  const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, hostedExecution: execution,
-    target: { id: "virtual", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: true, trusted: false },
+  const context: AdapterContext = { sessionId: "host-owned", generation: 1, signal: lifetime.signal, ...(hosted ? { hostedExecution: execution } : {}),
+    target: { id: hosted ? "virtual" : "project", backendId: "engine", displayName: "Project", workspaceRoot: root, managed: hosted, trusted: !hosted },
     emit, requestInteraction, artifactCapacityBytes: 1024,
     storeArtifact: async () => { throw new Error("Unexpected artifact"); } };
   const receive = (record: object) => peer.onData(JSON.stringify({ jsonrpc: "2.0", ...record }) + "\n");
@@ -180,11 +182,13 @@ function acpLifecycleFixture(permissions?: { readonly agentName?: string; readon
       idle, release() {}, cool() {}, clearRefusedStart: () => false } });
   const adapter = new ExtensionAcpAdapter({ id: "engine", name: "Engine", generation: 1, approved: () => true,
     remoteWorkspace: () => ({ toolsOnSource: true, isolatedGuests: true }), open,
-    hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted },
+    ...(hosted ? { hosted: { execution, servers: [], assertModelAllowed() {}, release: releaseHosted } } : {}),
     catalogChanged() {}, sessionCatalogChanged() {}, emitBackground,
     readBlob: async () => new Uint8Array() });
   const start = () => adapter.createSession({ target: context.target, permissionMode: "ask", fastMode: false }, context);
-  const send = () => adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] }, context);
+  const send = (nativeToolAuthorization?: AdapterContext["nativeToolAuthorization"]) =>
+    adapter.send({ text: "Run", disposition: "prompt", images: [], files: [], mentions: [] },
+      nativeToolAuthorization === undefined ? context : { ...context, nativeToolAuthorization });
   const loseWriter = () => { running = false; };
   const emitExit = () => peer.onExit(new TransportFault("process_exited", "Fixture engine exited."));
   const finish = (stopReason: string) => receive({ id: promptId, result: { stopReason } });
@@ -428,6 +432,57 @@ it("keeps the original ACP permission option and request ID on a live prompt onl
     await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
   } finally { await f.adapter.dispose(); }
 });
+
+it.each(["retired before opening", "revised while waiting", "current"] as const)(
+  "checks the original local ACP permission authority when %s", async phase => {
+    const f = acpLifecycleFixture(undefined, "local"), human = holdProjection();
+    let revision = "original";
+    const assertCurrent = vi.fn((expected?: string) => {
+      if (phase === "retired before opening" || expected !== undefined && expected !== revision) throw new Error("Retired authority.");
+    });
+    try {
+      await f.start();
+      await f.send({ required: false, capture: () => revision, assertCurrent, review: async () => { throw new Error("Unexpected review."); } });
+      f.requestInteraction.mockImplementationOnce(async () => {
+        if (phase === "revised while waiting") await human.pending;
+        return { kind: "selected", value: "allow_once" } as const;
+      });
+      f.receive(permissionRequest(705));
+      if (phase === "revised while waiting") {
+        await vi.waitFor(() => expect(f.requestInteraction).toHaveBeenCalledOnce());
+        revision = "replacement";
+        human.release();
+      }
+      await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+      expect(f.requestInteraction).toHaveBeenCalledTimes(phase === "retired before opening" ? 0 : 1);
+      if (phase !== "retired before opening") expect(assertCurrent).toHaveBeenLastCalledWith("original");
+      expect(f.replies).toEqual([{ id: 705, result: { outcome: phase === "current"
+        ? { outcome: "selected", optionId: "go" } : { outcome: "cancelled" } } }]);
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    } finally { human.release(); await f.adapter.dispose(); }
+  });
+
+it.each(["hosted", "bypassPermissions", "legacy local"] as const)(
+  "keeps the existing ACP permission path for %s", async mode => {
+    const f = acpLifecycleFixture(undefined, mode === "hosted" ? "hosted" : "local");
+    const unexpected = vi.fn((): never => { throw new Error("Unexpected local manual authority check."); });
+    try {
+      await f.start();
+      if (mode === "bypassPermissions") await f.adapter.setPermissionMode(mode, f.context);
+      await f.send(mode === "legacy local" ? undefined : {
+        required: false, capture: unexpected, assertCurrent: unexpected, review: unexpected
+      });
+      f.requestInteraction.mockResolvedValueOnce({ kind: "selected", value: "allow_once" });
+      f.receive(permissionRequest(706));
+      await vi.waitFor(() => expect(f.replies).toHaveLength(1));
+      expect(unexpected).not.toHaveBeenCalled();
+      expect(f.requestInteraction).toHaveBeenCalledTimes(mode === "bypassPermissions" ? 0 : 1);
+      expect(f.replies).toEqual([{ id: 706, result: { outcome: { outcome: "selected", optionId: "go" } } }]);
+      f.finish("end_turn");
+      await vi.waitFor(() => expect(f.emit).toHaveBeenCalledWith({ type: "done", outcome: "completed" }));
+    } finally { await f.adapter.dispose(); }
+  });
 
 it.each(["ask", "bypassPermissions"] as const)("cancels a same-chunk ACP permission after the prompt reply in %s", async mode => {
   const f = acpLifecycleFixture(), block = holdProjection();
