@@ -5448,7 +5448,8 @@ describe("explicit saved-computer usage reads", () => {
     const owner = { connection: otherConnection, device: phone, snapshot: create(SnapshotSchema, { ...snapshot,
       server: { ...snapshot.server!, serverId: remote.serverId }, connections: [otherConnection], devices: [phone],
       providers: [provider, { ...provider, backendId: "shared" }],
-      models: [{ backendId: "shared", key: { providerId: "account", modelId: "model" }, source: { kind: ModelSourceKind.SHARE } }] }) };
+      models: [create(ModelDescriptorSchema, { backendId: "shared", key: create(ModelKeySchema, { providerId: "account", modelId: "model" }),
+        source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.SHARE }) })] }) };
     const history = create(UsageHistorySchema, { generatedAt: { seconds: BigInt(now / 1000) },
       days: [{ day: "2026-03-16", usage: { totalTokens: 9_007_199_254_740_999n } }] });
     vi.mocked(network.inspect).mockImplementation(async origin => origin === remote.origin ? remoteNode : node);
@@ -5493,7 +5494,7 @@ describe("explicit saved-computer usage reads", () => {
       if (mismatch === "denied") vi.mocked(network.getProviderUsage!).mockRejectedValueOnce(new ConnectError("Denied", Code.PermissionDenied));
       if (["generation", "device", "revoked", "catalog"].includes(mismatch)) {
         const revised = create(DeviceSchema, { ...owner.device, revoked: mismatch === "revoked",
-          version: mismatch === "device" ? { revision: { value: 12n } } : owner.device.version });
+          version: mismatch === "device" ? create(EntityVersionSchema, { revision: create(RevisionSchema, { value: 12n }) }) : owner.device.version });
         vi.mocked(network.readOwner).mockResolvedValueOnce(owner).mockResolvedValueOnce({ ...owner, device: revised,
           snapshot: create(SnapshotSchema, { ...owner.snapshot, devices: [revised], generation: mismatch === "generation" ? 9n : 1n,
             providers: mismatch === "catalog" ? [] : owner.snapshot.providers }) });
