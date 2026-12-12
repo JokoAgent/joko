@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, realpath } from "node:fs/promises";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { OperationalStore, QueueItemRecord, StoredSession, StoredRun } from "@joko/store";
+import { EXTENSION_TASK_OWNER_SCOPE as TASKS, type OperationalStore, type QueueItemRecord, type StoredSession, type StoredRun } from "@joko/store";
 import { resourceExtensionIds, type ExtensionCatalogManager } from "./extension-catalog.js";
 import type { PiResourceDescriptor } from "./resource-manager.js";
 import type { ExtensionProjectPolicies } from "./extension-project-policy.js";
@@ -36,7 +36,7 @@ interface TaskReceipt {
 interface InputReceipt extends TaskReceipt {
   readonly sessionId: string; readonly runId: string; readonly queueItemId: string;
 }
-const TASKS = "extension-task-owners", INPUTS = "extension-task-inputs", PREFS = "extension-task-preferences", INSTALLATIONS = "extension-task-installations";
+const INPUTS = "extension-task-inputs", PREFS = "extension-task-preferences", INSTALLATIONS = "extension-task-installations";
 const PLANS = "extension-task-plans";
 interface DirectoryApproval { readonly targetId: string; readonly revision: string; readonly root: string }
 interface TeamPlan { readonly concurrency: number; readonly task: string; readonly scope: string; readonly preferences: string;

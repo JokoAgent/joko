@@ -87,6 +87,11 @@ it("omits private Partner messages from both guest events and the shared search 
   expect(response.page?.totalSize).toBe(1n);
   expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
   expect(response.matches.map(match => match.eventId)).toEqual([visible.id]);
+  // A shared reader must not be able to infer the owner's local plugin installations.
+  await expect(reads.read(lease, contract.TaskShareMethod.SEARCH_SESSION_MESSAGES,
+    toBinary(contract.SearchSessionMessagesRequestSchema, create(contract.SearchSessionMessagesRequestSchema, {
+      scope: query.scope, query: query.query, filters: { taskSource: { case: "plugin", value: false } }
+    })), signal())).rejects.toMatchObject({ code: Code.PermissionDenied });
   const around = (aroundEventId: string) => reads.read(lease, contract.TaskShareMethod.LIST_SESSION_TIMELINE,
     toBinary(contract.ListSessionTimelineRequestSchema, create(contract.ListSessionTimelineRequestSchema, { sessionId: "session", aroundEventId, limit: 1 })), signal());
   for (const id of ["untagged-reply", "absent"]) await expect(around(id)).rejects.toMatchObject({ code: Code.PermissionDenied });

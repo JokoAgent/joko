@@ -3470,6 +3470,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           vectorUsed: result.vectorUsed,
           vectorSkipReason: result.vectorSkipReason ?? "",
           poolCapped: result.poolCapped,
+          taskSourceApplied: filters?.taskSource !== undefined,
           querySyntaxVersion: result.querySyntaxVersion ?? contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION
         };
       } catch (error) {
@@ -16717,6 +16718,7 @@ export function nativeMessageSearchSemanticMode(
 export function nativeSessionMessageSearchFilters(
   value: contract.SessionMessageSearchFilters | undefined
 ): {
+  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string };
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
   readonly backendIds?: readonly string[];
@@ -16752,6 +16754,8 @@ export function nativeSessionMessageSearchFilters(
     "filters.message_created_before"
   );
   return {
+    ...(value.taskSource?.case === "plugin" ? { taskSource: value.taskSource.value ? "plugins" as const : "ordinary" as const }
+      : value.taskSource?.case === "installationId" ? { taskSource: { installationId: value.taskSource.value } } : {}),
     ...(value.targetIds === undefined ? {} : { targetIds: value.targetIds.values }),
     ...(value.sessionIds === undefined ? {} : { sessionIds: value.sessionIds.values }),
     ...(value.backendIds === undefined ? {} : { backendIds: value.backendIds.values }),

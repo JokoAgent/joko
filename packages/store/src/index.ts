@@ -1,6 +1,7 @@
 export * from "./errors.js";
 export * from "./schedule-delivery.js";
 export * from "./side-chat-history.js";
+export { EXTENSION_TASK_OWNER_SCOPE, readSessionTaskSource } from "./session-task-source.js";
 export * from "./device-authorization-store.js";
 export * from "./task-share-store.js";
 export { mobilePushPlatform, mobilePushProviderForEnvironment } from "./types.js";

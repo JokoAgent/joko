@@ -427,6 +427,14 @@ message Session {
   // The project host can prepare a visible history fork without calling the source Backend.
   optional bool history_fork_source_allowed = 38;
   optional bool composer_draft_sync = 39;
+  SessionTaskSource task_source = 40;
+}
+
+// Original task admission, not a grant. Empty fields mean ordinary;
+// an absent message means the source is unknown or not disclosed.
+message SessionTaskSource {
+  string extension_id = 1;
+  string installation_id = 2;
 }
 
 message PairedWorkerSourceLabels {

@@ -328,6 +328,80 @@ describe("Sidebar progressive conversation search", () => {
     expect(calls[2]?.filters).toEqual(expect.objectContaining({ sessionStatus: "active" }));
   });
 
+  it("filters ordinary and plugin search results by original installation on each paired machine", async () => {
+    vi.useFakeTimers();
+    const machine = remoteMachineControl();
+    const localHits = ["ordinary", "first", "second", "unknown"].map(id => ({
+      ...hit(`local ${id} needle`, id), sessionId: id
+    }));
+    const local = vi.fn<SidebarProps["onSearchMessages"]>(async () => localHits);
+    const remoteHit = { ...hit("east plugin needle", "remote-event"), sessionId: "first" };
+    const remote = vi.fn<NonNullable<SidebarProps["onSearchRemoteMessages"]>>(async () => [
+      remoteSearchPage("east", [remoteHit, { ...hit("unverified needle", "missing"), sessionId: "missing" }])
+    ]);
+    const rendered = await renderSidebar(local, { machineControl: machine, onSearchRemoteMessages: remote });
+    const template = rendered.snapshot.sessions[0]!;
+    const first = { ...template, id: "first", name: "Needle first title", taskSource: { extensionId: "reports", installationId: "site-1" } };
+    const snapshot = { ...rendered.snapshot, sessions: [
+      { ...template, id: "ordinary", taskSource: { extensionId: "", installationId: "" } },
+      first,
+      { ...template, id: "second", name: "Needle second title", taskSource: { extensionId: "reports", installationId: "site-2" } },
+      { ...template, id: "unknown", name: "Needle unknown title" }
+    ] };
+    const profile = machine.profiles[1]!;
+    const live = { profile, epoch: remoteSearchEpochs.east, snapshot: { ...snapshot, sessions: [first] } };
+    const { container } = rendered;
+    await rendered.rerender({ snapshot, machineControl: { ...machine, liveProjectSources: [live] } });
+    await changeSelect(container, "ordinary");
+    await enterQuery(container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(900));
+    const results = () => container.querySelector(".conversation-search-popup")!.textContent!;
+    expect(local.mock.calls.map(call => call[2].taskSource)).toEqual(["ordinary", "ordinary"]);
+    expect(remote.mock.calls.map(call => call[2].taskSource)).toEqual(["ordinary", "ordinary"]);
+    expect(results()).toContain("local ordinary needle");
+    expect(results()).not.toContain("Needle first title");
+    expect(results()).not.toContain("unknown");
+    expect(results()).not.toContain("east plugin needle");
+
+    await changeSelect(container, "plugins");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local.mock.calls[0]![3].aborted).toBe(true);
+    expect(results()).toContain("local first needle");
+    expect(results()).toContain("local second needle");
+    expect(results()).toContain("east plugin needle");
+    expect(results()).not.toContain("local ordinary needle");
+    expect(results()).not.toContain("unverified needle");
+
+    await changeSelect(container, "instance:1");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local.mock.calls.at(-1)![2].taskSource).toEqual({ installationId: "site-2" });
+    expect(results()).toContain("local second needle");
+    expect(results()).not.toContain("Needle first title");
+    expect(results()).not.toContain("east plugin needle");
+    const localCount = local.mock.calls.length;
+    await changeSelect(container, "instance:2");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local).toHaveBeenCalledTimes(localCount);
+    expect(remote.mock.calls.at(-1)![2].taskSource).toEqual({ installationId: "site-1", profileKey: remoteMachineProfileKey(profile) });
+    expect(results()).not.toContain("local first needle");
+    const button = [...container.querySelectorAll<HTMLButtonElement>(".conversation-search-result--remote button")]
+      .find(candidate => candidate.textContent?.includes("east plugin needle"));
+    expect(button).toBeDefined();
+    await act(async () => button!.click());
+    expect(machine.onOpenMessageMatch).toHaveBeenCalledWith("remote-east", remoteHit);
+    await enterQuery(container, "needle");
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [] } });
+    expect(results()).not.toContain("east plugin needle");
+    expect(results()).not.toContain("local first needle");
+    expect(container.textContent).toContain("nav.searchSourceUnavailable");
+    const reset = container.querySelector<HTMLButtonElement>(".conversation-search-filter__header button")!;
+    await act(async () => reset.click());
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(local.mock.calls.at(-1)![2].taskSource).toBeUndefined();
+    expect(results()).toContain("local ordinary needle");
+  });
+
   it("renders a live remote message result and activates its profile-qualified jump", async () => {
     vi.useFakeTimers();
     const openRemoteMessage = vi.fn();

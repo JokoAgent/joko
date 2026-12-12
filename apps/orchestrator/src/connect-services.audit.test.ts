@@ -1379,6 +1379,7 @@ describe("Connect security and protocol audit", () => {
         targetIds: { values: ["target-search"] },
         sessionIds: { values: ["session-search"] },
         backendIds: { values: ["backend-search"] },
+        taskSource: { case: "installationId", value: "site-one" },
         sessionStatus: contract.SessionMessageSearchSessionStatus.ARCHIVED,
         sessionActivityFrom: { seconds: 12n, nanos: 345_000_000 },
         messageCreatedFrom: { seconds: 10n, nanos: 0 },
@@ -1394,6 +1395,7 @@ describe("Connect security and protocol audit", () => {
         targetIds: ["target-search"],
         sessionIds: ["session-search"],
         backendIds: ["backend-search"],
+        taskSource: { installationId: "site-one" },
         sessionStatus: "archived",
         sessionActivityFrom: 12_345,
         messageCreatedFrom: 10_000,
@@ -1413,6 +1415,7 @@ describe("Connect security and protocol audit", () => {
     })]);
     expect(response.page).toMatchObject({ nextPageToken: "next-message-page", totalSize: 3n });
     expect(response.revision?.value).toBe(9n);
+    expect(response.taskSourceApplied).toBe(true);
     expect(response.querySyntaxVersion).toBe(contract.CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION);
 
     await expect(invoke(services.session.searchSessionMessages, {

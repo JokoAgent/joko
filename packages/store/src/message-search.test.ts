@@ -539,6 +539,38 @@ describe("OperationalStore visible message search", () => {
     expect(result.matches[0]?.snippet.length).toBeLessThan("opening filler ".repeat(30).length);
   });
 
+  it("filters ordinary and plugin task sources before pagination and binds each cursor to the original installation", () => {
+    const { store } = createFixture();
+    for (const id of ["session-a", "session-b", "session-c"] as const) {
+      appendMessage(store, `origin-${id}`, id, 10, visible("identical source needle"));
+    }
+    for (const sessionId of ["session-b", "session-c"]) {
+      const owner = { version: 1, extensionId: "one-plugin", installation: `site-${sessionId}`,
+        sessionId, revoked: sessionId === "session-c" };
+      store.setSetting("service", "extension-task-owners", sessionId, owner);
+      store.setSetting("service", "extension-task-owners", `operation-${sessionId}`, owner);
+    }
+    const query = { scope: { owner: true }, query: "needle", limit: 1 } as const;
+    const search = (taskSource: "ordinary" | "plugins" | { installationId: string }, pageToken?: string) =>
+      store.searchSessionMessages({ ...query, filters: { taskSource }, pageToken });
+    expect(search("ordinary").matches.map(match => match.sessionId)).toEqual(["session-a"]);
+    const first = search("plugins");
+    expect(first.totalSize).toBe(2);
+    expect(first.nextPageToken).toBeTruthy();
+    const second = search("plugins", first.nextPageToken);
+    expect([...first.matches, ...second.matches].map(match => match.sessionId).sort()).toEqual(["session-b", "session-c"]);
+    expect(() => search("ordinary", first.nextPageToken)).toThrow();
+    expect(() => search({ installationId: "site-session-b" }, first.nextPageToken)).toThrow();
+    expect(() => search({ installationId: "" })).toThrow();
+    for (const id of ["session-b", "session-c"]) {
+      expect(search({ installationId: `site-${id}` }).matches.map(match => match.sessionId)).toEqual([id]);
+    }
+    store.updateSession("session-b", { hidden: true });
+    expect(search("plugins").matches.map(match => match.sessionId)).toEqual(["session-c"]);
+    expect(search({ installationId: "site-session-b" }).totalSize).toBe(0);
+    expect(store.searchSessionMessages({ ...query, query: '"identical source"', filters: { taskSource: "plugins", sessionIds: ["session-a"] } }).matches).toEqual([]);
+  });
+
   it("keeps pagination deterministic, rejects stale tokens, and excludes soft-deleted Sessions", () => {
     const fixture = createFixture();
     appendMessage(fixture.store, "event-a", "session-a", 10, visible("stable needle one"));
@@ -1863,7 +1895,12 @@ describe("OperationalStore visible message search", () => {
       modelId: "voyage/voyage-4",
       queryEmbedding: embedding(0)
     } as const;
+    fixture.store.setSetting("service", "extension-task-owners", "session-filtered", {
+      version: 1, sessionId: "session-filtered", extensionId: "extension-one", installation: "site-one"
+    });
     for (const filters of [
+      { taskSource: "plugins" as const },
+      { taskSource: { installationId: "site-one" } },
       { targetIds: ["target-filtered"] },
       { sessionIds: ["session-filtered"] },
       { backendIds: ["backend-filtered"] },

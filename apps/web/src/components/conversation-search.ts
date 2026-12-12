@@ -3,6 +3,7 @@ import {
   parseConversationSearchQuery
 } from "@joko/contracts";
 import type {
+  SessionMessageSearchFiltersView,
   SessionMessageSearchMatchView,
   SessionMessageSearchScopeView,
   SessionView,
@@ -22,6 +23,7 @@ export type ConversationSearchLastActivityFilter = "1d" | "3d" | "7d" | "30d" | 
  * Backends and targets are discovered at runtime instead of being named here.
  */
 export interface ConversationSearchFilters {
+  readonly taskSource?: SessionMessageSearchFiltersView["taskSource"];
   readonly status?: ConversationSearchStatusFilter;
   /** A single dynamically discovered backend, or every backend. */
   readonly backendId?: string | "all";
@@ -260,6 +262,7 @@ function sessionMatchesSearchScope(session: SessionView, scope: SessionMessageSe
 }
 
 interface NormalizedConversationSearchFilters {
+  readonly taskSource?: SessionMessageSearchFiltersView["taskSource"];
   readonly status: ConversationSearchStatusFilter;
   readonly backendId?: string;
   readonly activityCutoff?: number;
@@ -272,6 +275,7 @@ function normalizeConversationSearchFilters(
 ): NormalizedConversationSearchFilters {
   const lastActivity = filters.lastActivity ?? "all";
   return {
+    taskSource: filters.taskSource,
     status: filters.status ?? "all",
     ...(filters.backendId === undefined || filters.backendId === "all"
       ? {}
@@ -285,10 +289,22 @@ function normalizeConversationSearchFilters(
   };
 }
 
+export function matchesSearchTaskSource(
+  session: SessionView | undefined, filter: SessionMessageSearchFiltersView["taskSource"]
+): boolean {
+  if (filter === undefined) return true;
+  const source = session?.taskSource;
+  if (source === undefined) return false;
+  if (filter === "ordinary") return source.extensionId === "" && source.installationId === "";
+  return !!source.extensionId && !!source.installationId
+    && (filter === "plugins" || filter.installationId === source.installationId);
+}
+
 function sessionMatchesConversationSearchFilters(
   session: SessionView,
   filters: NormalizedConversationSearchFilters
 ): boolean {
+  if (!matchesSearchTaskSource(session, filters.taskSource)) return false;
   if (filters.status === "active" && session.archived) return false;
   if (filters.status === "archived" && !session.archived) return false;
   if (filters.backendId !== undefined && session.backendId !== filters.backendId) return false;

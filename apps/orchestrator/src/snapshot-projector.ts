@@ -25,6 +25,7 @@ import { NATIVE_HISTORY_ASSISTANT_SOURCE_FIELD, NATIVE_HISTORY_ASSISTANT_STREAM_
 import {
   NotFoundError,
   isTargetDeleted,
+  readSessionTaskSource,
   readSideChatHistoryBoundary,
   sideChatHistoryEventVisible,
   type OperationRecord,
@@ -196,6 +197,7 @@ export function sessionProjectionContext(
   return {
     ...(options.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: options.sideChatSourceAllowed }),
     historyForkSourceAllowed: options.historyForkSourceAllowed,
+    taskSource: readSessionTaskSource(store, session.descriptor.id),
     pairedWorkerOrigin: sessionPairedWorkerOrigin(store, session.descriptor.id),
     inboxSnoozeAllowed: options.inboxSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,

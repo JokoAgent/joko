@@ -16986,6 +16986,9 @@ function mapSession(
     generation: session.nativeBinding?.runtimeGeneration ?? 0n,
     ...(session.provisionalDraftId ? { provisionalDraftId: session.provisionalDraftId } : {}),
     ...(session.sideChatSourceAllowed === undefined ? {} : { sideChatSourceAllowed: session.sideChatSourceAllowed }),
+    ...(session.taskSource === undefined ? {} : { taskSource: {
+      extensionId: session.taskSource.extensionId, installationId: session.taskSource.installationId
+    } }),
     ...(session.historyForkSourceAllowed === undefined ? {} : { historyForkSourceAllowed: session.historyForkSourceAllowed }),
     ...(descriptor !== undefined
       ? { model: mapModel(descriptor, selectedProvider) }
@@ -22891,6 +22894,9 @@ async function loadSessionMessageSearchPage(
     ...(filters === undefined ? {} : { filters: sessionMessageSearchFilters(filters) })
   }, signal === undefined ? undefined : { signal });
   throwIfAborted(signal);
+  if (filters?.taskSource !== undefined && !response.taskSourceApplied) {
+    throw new GatewayError("This node did not apply the requested task source filter.");
+  }
   const totalSize = Number(response.page?.totalSize ?? 0n);
   if (!Number.isSafeInteger(totalSize) || totalSize < 0) {
     throw new GatewayError("Orchestrator returned an invalid message-search result size.");
@@ -22914,6 +22920,9 @@ function normalizeSessionMessageSearchFilters(
   const copy = (values: readonly string[] | undefined): readonly string[] | undefined =>
     values === undefined ? undefined : [...values];
   return {
+    ...(filters.taskSource === undefined ? {} : {
+      taskSource: typeof filters.taskSource === "string" ? filters.taskSource : { ...filters.taskSource }
+    }),
     ...(filters.targetIds === undefined ? {} : { targetIds: copy(filters.targetIds) }),
     ...(filters.sessionIds === undefined ? {} : { sessionIds: copy(filters.sessionIds) }),
     ...(filters.backendIds === undefined ? {} : { backendIds: copy(filters.backendIds) }),
@@ -22925,6 +22934,7 @@ function normalizeSessionMessageSearchFilters(
 }
 
 function sessionMessageSearchFilters(filters: SessionMessageSearchFiltersView): {
+  readonly taskSource?: { readonly case: "plugin"; readonly value: boolean } | { readonly case: "installationId"; readonly value: string };
   readonly targetIds?: { readonly values: string[] };
   readonly sessionIds?: { readonly values: string[] };
   readonly backendIds?: { readonly values: string[] };
@@ -22933,7 +22943,13 @@ function sessionMessageSearchFilters(filters: SessionMessageSearchFiltersView): 
   readonly messageCreatedFrom?: { readonly seconds: bigint; readonly nanos: number };
   readonly messageCreatedBefore?: { readonly seconds: bigint; readonly nanos: number };
 } {
+  if (typeof filters.taskSource === "object" && filters.taskSource.profileKey !== undefined) {
+    throw new GatewayError("A plugin installation must be routed to its original node before search.");
+  }
   return {
+    ...(filters.taskSource === undefined ? {} : { taskSource: typeof filters.taskSource === "string"
+      ? { case: "plugin" as const, value: filters.taskSource === "plugins" }
+      : { case: "installationId" as const, value: filters.taskSource.installationId } }),
     ...(filters.targetIds === undefined ? {} : { targetIds: { values: [...filters.targetIds] } }),
     ...(filters.sessionIds === undefined ? {} : { sessionIds: { values: [...filters.sessionIds] } }),
     ...(filters.backendIds === undefined ? {} : { backendIds: { values: [...filters.backendIds] } }),

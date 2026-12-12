@@ -130,6 +130,7 @@ import {
   CONVERSATION_SEARCH_RESULT_LIMIT,
   conversationSearchHighlightRanges,
   flattenConversationSearchOptions,
+  matchesSearchTaskSource,
   moveConversationSearchSelection,
   projectConversationSearchResults,
   resolveConversationSearchActivation,
@@ -269,6 +270,24 @@ interface RemoteScheduleShortcut {
 type RemoteScheduleFor = (cache: MachineCacheView, session: MachineSessionCacheView) => RemoteScheduleShortcut | undefined;
 
 type RemoteSearchLiveSource = Pick<NativeTaskStatusLiveSource, "profile" | "snapshot" | "epoch">;
+type SearchInstallation = { readonly profileKey: string; readonly installationId: string };
+type SearchSourceSelection = "all" | "ordinary" | "plugins" | SearchInstallation;
+
+function searchInstallations(snapshot: AppSnapshot, profileKey: string, machineName?: string) {
+  const names = new Map(snapshot.extensions.map(item => [item.id, item.name]));
+  const choices = new Map<string, { readonly source: SearchInstallation; readonly label: string }>();
+  for (const session of snapshot.sessions) {
+    const source = session.taskSource;
+    if (session.hidden || session.derivationOrigin?.sideChat || !source?.installationId || !source.extensionId) continue;
+    if (choices.has(source.installationId)) continue;
+    const name = names.get(source.extensionId) ?? source.extensionId;
+    choices.set(source.installationId, {
+      source: { profileKey, installationId: source.installationId },
+      label: [name, machineName, source.installationId.slice(0, 8)].filter(Boolean).join(" · ")
+    });
+  }
+  return [...choices.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
 type SidebarRailPanelSection = "projects" | "dialogues";
 type SidebarRailOpenSource = "keyboard" | "pointer" | "hover";
 type SidebarRailProjectEntry =
@@ -486,6 +505,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const [remoteMessageSearchError, setRemoteMessageSearchError] = useState<string>();
   const [menuMatchAll, setMenuMatchAll] = useState(false);
   const [messageSearchStatus, setMessageSearchStatus] = useState<ConversationSearchStatusFilter>("all");
+  const [messageSearchSource, setMessageSearchSource] = useState<SearchSourceSelection>("all");
   const [messageSearchBackendId, setMessageSearchBackendId] = useState<string | "all">("all");
   const [messageSearchLastActivity, setMessageSearchLastActivity] = useState<ConversationSearchLastActivityFilter>("all");
   const [messageSearchProjects, setMessageSearchProjects] = useState<readonly RemoteSessionMessageSearchProject[] | "all" | "pinned">("all");
@@ -619,6 +639,32 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     selectedRemoteProfiles, remoteMachineCaches, props.machineControl?.presenceByProfile ?? {}, props.machineControl?.liveProjectSources ?? []
   ), [props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, remoteMachineCaches, selectedRemoteProfiles]);
   const remoteSearchProjects = useMemo(() => remoteSearchScopes.flatMap(scope => scope.projects), [remoteSearchScopes]);
+  // Only authenticated, current snapshots can identify an installation. Never
+  // infer ownership from a title, an extension catalog or a cached task id.
+  const searchSources = useMemo(() => [
+    ...(currentMachineIncluded ? searchInstallations(snapshot, localSearchProfileKey, props.machineControl?.activeProfile.name) : []),
+    ...selectedRemoteProfiles.flatMap(profile => {
+      if (props.machineControl?.presenceByProfile[profile.id] !== "online") return [];
+      const key = remoteMachineProfileKey(profile);
+      const live = props.machineControl.liveProjectSources?.find(candidate => remoteMachineProfileKey(candidate.profile) === key);
+      return live ? searchInstallations(live.snapshot, key, profile.name) : [];
+    })
+  ], [currentMachineIncluded, localSearchProfileKey, props.machineControl, selectedRemoteProfiles, snapshot]);
+  const selectedInstallation = typeof messageSearchSource === "string" ? -1 : searchSources.findIndex(choice =>
+    choice.source.profileKey === messageSearchSource.profileKey && choice.source.installationId === messageSearchSource.installationId);
+  const installationAvailable = selectedInstallation >= 0;
+  const sourceLabel = messageSearchSource === "all" ? t("nav.searchSourceAll")
+    : messageSearchSource === "ordinary" ? t("nav.searchSourceOrdinary")
+      : messageSearchSource === "plugins" ? t("nav.searchSourcePlugins")
+        : searchSources[selectedInstallation]?.label ?? t("nav.searchSourceUnavailable");
+  const localTaskSource = useMemo(() => {
+    if (typeof messageSearchSource === "string") return messageSearchSource === "all" ? undefined : messageSearchSource;
+    return installationAvailable && messageSearchSource.profileKey === localSearchProfileKey
+      ? { installationId: messageSearchSource.installationId } : false as const;
+  }, [installationAvailable, localSearchProfileKey, messageSearchSource]);
+  const remoteTaskSource = typeof messageSearchSource === "string"
+    ? messageSearchSource === "all" ? undefined : messageSearchSource
+    : installationAvailable && messageSearchSource.profileKey !== localSearchProfileKey ? messageSearchSource : false;
   const selectedRemoteSearchProjects = useMemo(() => typeof messageSearchProjects === "string" ? undefined : remoteSearchProjects
     .filter(choice => messageSearchProjects.some(project => sameSearchProject(project, choice.project))), [messageSearchProjects, remoteSearchProjects]);
   const remotePinsOnly = messageSearchProjects === "pinned";
@@ -728,10 +774,12 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     .map((target) => target.id)), [snapshot.backends, snapshot.targets, snapshot.workspaces]);
   const messageSearchActiveFilterCount = Number(effectiveMatchAll)
     + Number(messageSearchStatus !== "all")
+    + Number(messageSearchSource !== "all")
     + Number(messageSearchBackendId !== "all")
     + Number(messageSearchLastActivity !== "all")
     + Number(messageSearchProjects !== "all");
   const messageSearchFilterAria = t("nav.searchFilterAria", {
+    source: sourceLabel,
     sort: t(props.messageSearchSort === "relevance"
       ? "nav.searchSortRelevance"
       : props.messageSearchSort === "activityDesc"
@@ -758,7 +806,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       ? t("nav.searchProjectsAll")
       : messageSearchProjects === "pinned" ? t("nav.pinned") : t("nav.searchProjectsSelected", { count: messageSearchProjects.length })
   });
-  const localSearchCandidates = useMemo(() => normalizedQuery === "" ? [] : projectConversationSearchResults(
+  const localSearchCandidates = useMemo(() => normalizedQuery === "" || localTaskSource === false ? [] : projectConversationSearchResults(
     currentMachineIncluded ? localSearchSessions : [],
     visibleTargets,
     messageMatches,
@@ -768,16 +816,17 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     Number.MAX_SAFE_INTEGER,
     {
       ...ALL_CONVERSATION_SEARCH_FILTERS,
+      taskSource: localTaskSource,
       status: messageSearchStatus,
       backendId: messageSearchBackendId,
       lastActivity: messageSearchLastActivity,
       projectIds: localSearchProjectIds
     }
-  ), [currentMachineIncluded, localSearchProjectIds, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery, localSearchSessions, visibleTargets]);
+  ), [currentMachineIncluded, localSearchProjectIds, localTaskSource, messageMatches, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery, localSearchSessions, visibleTargets]);
   const currentRemoteMessagePages = remoteMessagePages.every((page) => page.isCurrent())
     ? remoteMessagePages
     : remoteMessagePages.filter((page) => page.isCurrent());
-  const remoteSearchCandidates = useMemo(() => normalizedQuery === "" ? [] : projectRemoteMachineSearchResults(
+  const remoteSearchCandidates = useMemo(() => normalizedQuery === "" || remoteTaskSource === false ? [] : projectRemoteMachineSearchResults(
     remoteMachineCaches,
     props.machineControl?.presenceByProfile ?? {},
     requestQuery,
@@ -785,6 +834,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       status: messageSearchStatus,
       lastActivity: messageSearchLastActivity,
       backendFilterActive: messageSearchBackendId !== "all",
+      taskSource: remoteTaskSource,
       projectFilterActive: messageSearchProjects !== "all",
       projectSessions: remoteProjectMembers,
       sort: props.messageSearchSort,
@@ -800,7 +850,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       patches: remoteSearchPatches,
       deletedKeys: remoteDeletedKeys
     }
-  ), [currentRemoteMessagePages, messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, props.messageSearchSort, remoteDeletedKeys, remoteMachineCaches, remoteProjectMembers, remoteSearchPatches, requestQuery, selectedRemoteProfiles]);
+  ), [currentRemoteMessagePages, messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.machineControl?.liveProjectSources, props.machineControl?.presenceByProfile, props.messageSearchSort, remoteDeletedKeys, remoteMachineCaches, remoteProjectMembers, remoteSearchPatches, remoteTaskSource, requestQuery, selectedRemoteProfiles]);
   const remotePoolCapped = currentRemoteMessagePages.some((page) => page.poolCapped === true);
   const hasOfflineRemoteCacheScope = useMemo(() => {
     if (lockedSearchTargetId !== undefined) return false;
@@ -823,7 +873,8 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     && !remoteMessageSearchLoading
     && messageSearchError === undefined
     && remoteMessageSearchError === undefined
-    && (localPoolCapped || remotePoolCapped || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length > 0 && hasOfflineRemoteCacheScope));
+    && (localPoolCapped || remotePoolCapped || (hasOfflineRemoteCacheScope && (
+      parsedRequestQuery.explicit && parsedRequestQuery.terms.length > 0 || typeof remoteTaskSource === "string")));
   const federatedSearchGroups = useMemo(() => projectFederatedSidebarSearchGroups(
     currentSearchProfileId,
     messageSearchLoading || messageSearchError !== undefined ? [] : localSearchCandidates,
@@ -1091,7 +1142,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   useEffect(() => {
     const generation = ++messageSearchGenerationRef.current;
     setMessageSearchError(undefined);
-    if (normalizedQuery === "" || !currentMachineIncluded || !searchCurrentProject
+    if (normalizedQuery === "" || !currentMachineIncluded || !searchCurrentProject || localTaskSource === false
       || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length === 0)) {
       setMessageMatches([]);
       setLocalPoolCapped(false);
@@ -1104,6 +1155,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     const abort = new AbortController();
     const skipHybrid = parsedRequestQuery.explicit;
     const searchFilters: SessionMessageSearchFiltersView = {
+      ...(localTaskSource === undefined ? {} : { taskSource: localTaskSource }),
       ...(messageSearchSessionScopeKey === undefined ? {} : { sessionIds: JSON.parse(messageSearchSessionScopeKey) as string[] }),
       ...(messageSearchBackendId === "all" ? {} : { backendIds: [messageSearchBackendId] }),
       ...(messageSearchStatus === "all" ? {} : { sessionStatus: messageSearchStatus }),
@@ -1143,13 +1195,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       abort.abort(new DOMException("Superseded search", "AbortError"));
       if (messageSearchGenerationRef.current === generation) messageSearchGenerationRef.current += 1;
     };
-  }, [currentMachineIncluded, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, messageSearchSessionScopeKey, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, requestQuery, searchCurrentProject, t]);
+  }, [currentMachineIncluded, localTaskSource, messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, messageSearchSessionScopeKey, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, requestQuery, searchCurrentProject, t]);
 
   useEffect(() => {
     const generation = ++remoteMessageSearchGenerationRef.current;
     setRemoteMessageSearchError(undefined);
     const searchRemoteMessages = searchRemoteMessagesRef.current;
-    if (normalizedQuery === "" || searchRemoteMessages === undefined || remoteProjectScopeKey === "[]"
+    if (normalizedQuery === "" || searchRemoteMessages === undefined || remoteProjectScopeKey === "[]" || remoteTaskSource === false
       || (parsedRequestQuery.explicit && parsedRequestQuery.terms.length === 0)) {
       setRemoteMessagePages([]);
       setRemoteMessageSearchLoading(false);
@@ -1162,6 +1214,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
     const selectedProjects = remotePinsOnly ? "pinned" : remoteProjectScopeKey === undefined ? undefined : (JSON.parse(remoteProjectScopeKey) as
       Array<{ project: RemoteSessionMessageSearchProject }>).map(choice => choice.project);
     const searchFilters: SessionMessageSearchFiltersView = {
+      ...(remoteTaskSource === undefined ? {} : { taskSource: remoteTaskSource }),
       ...(messageSearchBackendId === "all" ? {} : { backendIds: [messageSearchBackendId] }),
       ...(messageSearchStatus === "all" ? {} : { sessionStatus: messageSearchStatus }),
       ...(messageSearchLastActivity === "all"
@@ -1214,11 +1267,11 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       abort.abort(new DOMException("Superseded search", "AbortError"));
       if (remoteMessageSearchGenerationRef.current === generation) remoteMessageSearchGenerationRef.current += 1;
     };
-  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, remoteMessageSearchScopeKey, remotePinsOnly, remoteProjectScopeKey, requestQuery, t]);
+  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchStatus, normalizedQuery, parsedRequestQuery.explicit, parsedRequestQuery.terms.length, remoteMessageSearchScopeKey, remotePinsOnly, remoteProjectScopeKey, remoteTaskSource, requestQuery, t]);
 
   useEffect(() => {
     setExpandedSearchSessions(new Set());
-  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery]);
+  }, [messageSearchBackendId, messageSearchLastActivity, messageSearchProjects, messageSearchSource, messageSearchStatus, normalizedQuery, props.messageSearchSort, requestQuery]);
 
   useEffect(() => {
     setRemoteSearchPatches(new Map());
@@ -1451,6 +1504,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       setQuery(setConversationSearchAll(query, false));
     }
     setMessageSearchStatus("all");
+    setMessageSearchSource("all");
     setMessageSearchBackendId("all");
     setMessageSearchLastActivity("all");
     setMessageSearchProjects(lockedSearchTargetId === undefined ? "all" : [{ profileKey: localSearchProfileKey, projectId: lockedSearchTargetId }]);
@@ -1471,6 +1525,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       setMessageSearchOwnerId(props.sidebarOwnerId);
       setMenuMatchAll(false);
       setMessageSearchStatus("all");
+      setMessageSearchSource("all");
       setMessageSearchBackendId("all");
       setMessageSearchLastActivity("all");
     }
@@ -2004,6 +2059,26 @@ export function Sidebar(props: SidebarProps): JSX.Element {
               <option value="active">{t("nav.searchStatusActive")}</option>
               <option value="archived">{t("nav.searchStatusArchived")}</option>
               <option value="all">{t("nav.searchStatusAll")}</option>
+            </SelectControl>
+          </label>
+          <label>
+            <span>{t("nav.searchSource")}</span>
+            <SelectControl
+              value={typeof messageSearchSource === "string" ? messageSearchSource : `instance:${selectedInstallation}`}
+              onChange={event => {
+                const value = event.target.value;
+                const next = value === "all" || value === "ordinary" || value === "plugins"
+                  ? value : searchSources[Number(value.slice("instance:".length))]?.source;
+                if (next !== undefined) setMessageSearchSource(next);
+              }}
+            >
+              <option value="all">{t("nav.searchSourceAll")}</option>
+              <option value="ordinary">{t("nav.searchSourceOrdinary")}</option>
+              <option value="plugins">{t("nav.searchSourcePlugins")}</option>
+              {typeof messageSearchSource === "object" && !installationAvailable && <option value="instance:-1" disabled>{sourceLabel}</option>}
+              {searchSources.map(({ label, source }, index) => <option
+                key={JSON.stringify([source.profileKey, source.installationId])} value={`instance:${index}`}
+              >{label}</option>)}
             </SelectControl>
           </label>
           <fieldset className="conversation-search-filter__projects" disabled={lockedSearchTargetId !== undefined}>
@@ -2808,6 +2883,7 @@ function sidebarRemoteSearchScopes(
 }
 
 interface RemoteMachineSearchFilters {
+  readonly taskSource?: SessionMessageSearchFiltersView["taskSource"];
   readonly status: ConversationSearchStatusFilter;
   readonly lastActivity: ConversationSearchLastActivityFilter;
   readonly backendFilterActive: boolean;
@@ -2893,8 +2969,17 @@ export function projectRemoteMachineSearchResults(
   const profilesAreBounded = filters.profiles !== undefined;
   const results = new Map<string, RemoteMachineSearchResult>();
   const cachedTitlesAllowed = !filters.backendFilterActive && (!filters.projectFilterActive || filters.projectSessions !== undefined);
-  const inProject = (profileId: string, sessionId: string): boolean => !filters.projectFilterActive
-    || filters.projectSessions?.get(profileId)?.has(sessionId) === true;
+  const inScope = (profileId: string, sessionId: string): boolean => {
+    if (filters.projectFilterActive && !filters.projectSessions?.get(profileId)?.has(sessionId)) return false;
+    if (filters.taskSource === undefined) return true;
+    const profile = profileById.get(profileId);
+    const live = liveByProfile.get(profileId);
+    if (!profile || !live || presenceByProfile[profileId] !== "online") return false;
+    const key = remoteMachineProfileKey(profile);
+    if (key !== remoteMachineProfileKey(live.source.profile)) return false;
+    if (typeof filters.taskSource === "object" && filters.taskSource.profileKey !== key) return false;
+    return matchesSearchTaskSource(live.sessionsById.get(sessionId), filters.taskSource);
+  };
   const resolveEffectiveRemoteSession = (
     profileId: string,
     expectedServerId: string | undefined,
@@ -2924,7 +3009,7 @@ export function projectRemoteMachineSearchResults(
       if (filters.deletedKeys?.has(key)) continue;
       const session = resolveEffectiveRemoteSession(cache.profileId, cache.serverId, rawSession);
       if (session === undefined) continue;
-      if (!inProject(cache.profileId, session.id)) continue;
+      if (!inScope(cache.profileId, session.id)) continue;
       if (filters.status === "active" && session.archived) continue;
       if (filters.status === "archived" && !session.archived) continue;
       if (cutoff !== undefined && (session.lastActivityAt === undefined || session.lastActivityAt < cutoff)) continue;
@@ -2954,7 +3039,7 @@ export function projectRemoteMachineSearchResults(
   const seenHits = new Set<string>();
   for (const contentMatch of filters.messageMatches ?? []) {
     if (contentMatch.source !== "live" || !contentMatch.reachable) continue;
-    if (!inProject(contentMatch.profileId, contentMatch.match.sessionId)) continue;
+    if (!inScope(contentMatch.profileId, contentMatch.match.sessionId)) continue;
     const profile = profileById.get(contentMatch.profileId);
     if (profilesAreBounded && profile === undefined) continue;
     const cache = cacheByProfile.get(contentMatch.profileId);

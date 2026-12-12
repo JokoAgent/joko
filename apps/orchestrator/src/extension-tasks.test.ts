@@ -128,6 +128,14 @@ it("adopts hidden ordinary Sessions atomically, dispatches one durable Run, and 
   expect(messages.items.length).toBeGreaterThan(0);
   f.tasks.reveal(f.extensionId, task.taskId, () => {});
   expect(f.store.searchSessionMessages({ query: "assessment", scope: { owner: true } }).matches.length).toBeGreaterThan(0);
+  expect(projector.projectOwnerSnapshot().sessions.find(session => session.sessionId === task.taskId)?.taskSource)
+    .toMatchObject({ extensionId: f.extensionId, installationId: f.owner.installation });
+  const search = (taskSource: "ordinary" | "plugins" | { installationId: string }) =>
+    f.store.searchSessionMessages({ query: "assessment", scope: { owner: true }, filters: { taskSource } }).matches;
+  expect(search("ordinary")).toHaveLength(0);
+  expect(search("plugins").length).toBeGreaterThan(0);
+  expect(search({ installationId: f.owner.installation })).toEqual(search("plugins"));
+  expect(search({ installationId: "another-installation" })).toHaveLength(0);
 });
 it("reads only the current native branch of a plugin-owned task", async () => {
   const f = await fixture();

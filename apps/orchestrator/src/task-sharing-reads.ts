@@ -111,6 +111,8 @@ export class TaskSharingReads {
         const scope = request["scope"] as { case: string; value: string };
         if (scope?.case !== "sessionId" || scope.value !== sessionId) throw denied();
         const query = String(request["query"] ?? ""), filters = nativeSessionMessageSearchFilters(request["filters"] as contract.SessionMessageSearchFilters | undefined);
+        // The minimized guest Session does not disclose the host's plugin installation.
+        if (filters?.taskSource !== undefined) throw denied();
         const result = store.searchSessionMessages({ scope: { sessionId }, query, publicTaskMessagesOnly: true, ...(filters ? { filters } : {}),
           limit: Math.min(Math.max(page?.pageSize || 24, 1), 100), ...(page?.pageToken ? { pageToken: page.pageToken } : {}),
           semanticSkipReason: "Shared-task search uses the original durable keyword index." });

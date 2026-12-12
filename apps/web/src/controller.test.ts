@@ -22,6 +22,20 @@ import {
 import type { ConnectionProfile } from "./model.js";
 
 describe("federated message search routing", () => {
+  it("binds a plugin installation to the exact paired profile and never forwards the routing key", () => {
+    const options = { filters: { taskSource: { profileKey: "east-original", installationId: "same-instance" } } };
+    expect(remoteSessionMessageSearchOptionsForProfile("east", options, "east-original")?.filters)
+      .toEqual({ taskSource: { installationId: "same-instance" } });
+    expect(remoteSessionMessageSearchOptionsForProfile("east", options, "east-replacement")).toBeUndefined();
+    expect(remoteSessionMessageSearchOptionsForProfile("west", options, "west-original")).toBeUndefined();
+    expect(remoteSessionMessageSearchOptionsForProfile("east", {
+      filters: { taskSource: { installationId: "same-instance" } }
+    }, "east-original")).toBeUndefined();
+    for (const taskSource of ["ordinary", "plugins"] as const) {
+      expect(remoteSessionMessageSearchOptionsForProfile("west", { filters: { taskSource } })?.filters).toEqual({ taskSource });
+    }
+  });
+
   it("passes scalar filters and only node-local ids qualified for the selected profile", () => {
     const eastTarget = qualifiedRemoteSearchFilterId("east", "target-a");
     const westTarget = qualifiedRemoteSearchFilterId("west", "target-b");

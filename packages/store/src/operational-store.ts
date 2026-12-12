@@ -30,6 +30,7 @@ import {
   type ParsedConversationSearchQuery
 } from "@joko/core";
 import { SIDE_CHAT_HISTORY_BOUNDARY_KEY } from "./side-chat-history.js";
+import { taskSourcePredicate } from "./session-task-source.js";
 import { parseCurrentRunUsageEventPayload, parseRunUsageSummary, runUsageSettingKey } from "./run-usage-shape.js";
 
 import type {
@@ -833,6 +834,7 @@ interface NormalizedMessageSearchScope {
 }
 
 interface NormalizedMessageSearchFilters {
+  readonly taskSource?: NonNullable<SearchSessionMessagesInput["filters"]>["taskSource"];
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
   readonly backendIds?: readonly string[];
@@ -22146,6 +22148,11 @@ function normalizeMessageSearchFilters(
     return item;
   };
   const sessionStatus = value?.sessionStatus;
+  const taskSource = value?.taskSource;
+  if (taskSource !== undefined && taskSource !== "ordinary" && taskSource !== "plugins"
+    && (!taskSource || typeof taskSource !== "object" || typeof taskSource.installationId !== "string")) {
+    throw new StoreError("Message-search task source is unsupported.");
+  }
   if (sessionStatus !== undefined && sessionStatus !== "active" && sessionStatus !== "archived") {
     throw new StoreError("Message-search Session status filter is unsupported.");
   }
@@ -22156,6 +22163,8 @@ function normalizeMessageSearchFilters(
     targetIds: normalizeIds(value?.targetIds, "Message-search Target filter"),
     sessionIds: normalizeIds(value?.sessionIds, "Message-search Session filter"),
     backendIds: normalizeIds(value?.backendIds, "Message-search Backend filter"),
+    ...(taskSource === undefined ? {} : { taskSource: typeof taskSource === "string" ? taskSource
+      : { installationId: durableOpaqueId(taskSource.installationId, "Message-search plugin installation") } }),
     ...(sessionStatus === undefined ? {} : { sessionStatus }),
     ...(sessionActivityFrom === undefined ? {} : { sessionActivityFrom }),
     ...(messageCreatedFrom === undefined ? {} : { messageCreatedFrom }),
@@ -22182,6 +22191,11 @@ function messageSearchStructuredFilterSql(
   inList(`${eventAlias}.target_id`, filters.targetIds);
   inList(`${eventAlias}.session_id`, filters.sessionIds);
   inList(`${sessionAlias}.backend_id`, filters.backendIds);
+  if (filters.taskSource !== undefined) {
+    const source = taskSourcePredicate(`${eventAlias}.session_id`, filters.taskSource);
+    conditions.push(source.clause);
+    params.push(...source.params);
+  }
   if (filters.sessionStatus !== undefined) {
     conditions.push(`${sessionAlias}.archived = ?`);
     params.push(filters.sessionStatus === "archived" ? 1 : 0);
@@ -22206,6 +22220,7 @@ function messageSearchStructuredFilterSql(
 
 function hasMessageSearchStructuredFilters(filters: NormalizedMessageSearchFilters): boolean {
   return filters.targetIds !== undefined || filters.sessionIds !== undefined || filters.backendIds !== undefined
+    || filters.taskSource !== undefined
     || filters.sessionStatus !== undefined || filters.sessionActivityFrom !== undefined
     || filters.messageCreatedFrom !== undefined || filters.messageCreatedBefore !== undefined;
 }
@@ -22292,6 +22307,7 @@ function messageSearchQueryHash(
     filters.sessionActivityFrom ?? null,
     filters.messageCreatedFrom ?? null,
     filters.messageCreatedBefore ?? null,
+    ...(filters.taskSource === undefined ? [] : [{ taskSource: filters.taskSource }]),
     { querySyntaxVersion: CONVERSATION_SEARCH_QUERY_SYNTAX_VERSION }
   ]);
   return createHash("sha256")

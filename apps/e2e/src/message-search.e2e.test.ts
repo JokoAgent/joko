@@ -69,6 +69,44 @@ afterEach(async () => {
   }
 });
 
+it("filters identical task messages across a paired RPC by ordinary source or original plugin installation", async () => {
+  fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], serverId: "search-source" });
+  const paired = await fixture.pair();
+  const { store } = fixture.application;
+  const tasks: string[] = [];
+  for (const installation of ["", "alpha-site", "beta-site"]) {
+    const sessionId = sessionIdFrom(await submit(paired.clients.operation, paired.connectionId,
+      createSessionMutation({ backendId: PI_LIKE_PROFILE.id, targetId: fixture.targetId() })));
+    tasks.push(sessionId);
+    if (installation) store.setSetting("service", "extension-task-owners", sessionId, {
+      version: 1, extensionId: "report", installation, sessionId
+    });
+    const session = store.getSession(sessionId).descriptor;
+    store.appendEvent({ id: `source-${sessionId}`, backendId: session.backendId, targetId: session.targetId,
+      sessionId, generation: session.binding.generation, traceId: sessionId,
+      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "identical sourcewitness" }] } });
+    const detail = await paired.clients.session.getSession({ sessionId });
+    expect(detail.session?.taskSource).toMatchObject({ extensionId: installation ? "report" : "", installationId: installation });
+  }
+  const search = (taskSource: { case: "plugin"; value: boolean } | { case: "installationId"; value: string }, pageToken = "") =>
+    paired.clients.session.searchSessionMessages({ scope: { case: "owner", value: {} }, query: "sourcewitness",
+      semanticMode: SessionMessageSearchSemanticMode.KEYWORD, page: { pageSize: 1, pageToken }, filters: { taskSource } });
+  const ordinary = await search({ case: "plugin", value: false });
+  expect(ordinary.taskSourceApplied).toBe(true);
+  expect(ordinary.matches.map(match => match.sessionId)).toEqual([tasks[0]]);
+  const plugins = await search({ case: "plugin", value: true });
+  expect(plugins.page?.totalSize).toBe(2n);
+  expect(plugins.page?.nextPageToken).toBeTruthy();
+  const more = await search({ case: "plugin", value: true }, plugins.page!.nextPageToken);
+  expect([...plugins.matches, ...more.matches].map(match => match.sessionId).sort()).toEqual(tasks.slice(1).sort());
+  for (const [index, value] of ["alpha-site", "beta-site"].entries()) {
+    const result = await search({ case: "installationId", value });
+    expect(result.matches.map(match => match.sessionId)).toEqual([tasks[index + 1]]);
+  }
+  store.revokeConnection(paired.connectionId);
+  await expect(search({ case: "plugin", value: true })).rejects.toMatchObject({ code: Code.Unauthenticated });
+}, 30_000);
+
 it("restarts a real stale search cursor without returning retired pages or retrying revoked authorization", async () => {
   const serverId = "search-cursor-recovery";
   fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], serverId });

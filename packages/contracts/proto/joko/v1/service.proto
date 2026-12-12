@@ -1670,6 +1670,12 @@ message SessionMessageSearchFilters {
   google.protobuf.Timestamp session_activity_from = 5;
   google.protobuf.Timestamp message_created_from = 6;
   google.protobuf.Timestamp message_created_before = 7;
+  // Absent means any source. False selects ordinary tasks, true selects
+  // all plugin tasks. Installation identities are local to the queried node.
+  oneof task_source {
+    bool plugin = 8;
+    string installation_id = 9;
+  }
 }
 
 message SearchSessionMessagesResponse {
@@ -1681,6 +1687,8 @@ message SearchSessionMessagesResponse {
   bool pool_capped = 6;
   // 1 when the node evaluated explicit quotes and standalone '+' syntax.
   uint32 query_syntax_version = 7;
+  // A requester must not display unfiltered pages from an older node.
+  bool task_source_applied = 8;
 }
 
 message PredictNextPromptRequest {

@@ -1585,6 +1585,8 @@ export interface TaskTagDeletePreviewView {
 }
 
 export interface SessionView {
+  /** Empty ids identify ordinary tasks; absence means the node did not disclose a source. */
+  readonly taskSource?: { readonly extensionId: string; readonly installationId: string };
   readonly composerDraftSync?: boolean;
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly sideChatSourceAllowed?: boolean;
@@ -2061,6 +2063,8 @@ export type SessionMessageSearchScopeView =
   | { readonly kind: "session"; readonly sessionId: string };
 
 export interface SessionMessageSearchFiltersView {
+  /** Federated instance filters must carry the full original profile key until routed. */
+  readonly taskSource?: "ordinary" | "plugins" | { readonly installationId: string; readonly profileKey?: string };
   readonly targetIds?: readonly string[];
   readonly sessionIds?: readonly string[];
   readonly backendIds?: readonly string[];

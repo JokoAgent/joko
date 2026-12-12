@@ -2844,7 +2844,7 @@ export function useAppController(): AppController {
       const profile = profiles.get(profileId);
       const binding = remoteMachineGatewaysRef.current.get(profileId);
       if (profile === undefined || binding?.gateway === undefined || binding.liveEpoch === undefined) return undefined;
-      const routedOptions = remoteSessionMessageSearchOptionsForProfile(profileId, searchOptions);
+      const routedOptions = remoteSessionMessageSearchOptionsForProfile(profileId, searchOptions, binding.profileKey);
       if (routedOptions === undefined || binding.profileKey !== remoteMachineProfileKey(profile)) return undefined;
       const projectIds = projects === "pinned" ? [] : projects?.filter(project => project.profileKey === binding.profileKey).map(project => project.projectId);
       const projectMembers = (ids: readonly string[]): ReadonlySet<string> => {
@@ -6106,7 +6106,8 @@ export function qualifiedRemoteSearchFilterId(profileId: string, value: string):
  */
 export function remoteSessionMessageSearchOptionsForProfile(
   profileId: string,
-  options: SessionMessageSearchCollectionOptions
+  options: SessionMessageSearchCollectionOptions,
+  profileKey?: string
 ): SessionMessageSearchCollectionOptions | undefined {
   let scope: SessionMessageSearchCollectionOptions["scope"] = { kind: "owner" };
   if (options.scope !== undefined && options.scope.kind !== "owner") {
@@ -6122,11 +6123,15 @@ export function remoteSessionMessageSearchOptionsForProfile(
   const backendIds = remoteSearchFilterValuesForProfile(profileId, options.filters?.backendIds);
   if (targetIds === false || sessionIds === false || backendIds === false) return undefined;
   const filters = options.filters;
+  const taskSource = filters?.taskSource;
+  if (typeof taskSource === "object" && (!profileKey || taskSource.profileKey !== profileKey)) return undefined;
   return {
     ...options,
     scope,
     ...(filters === undefined ? {} : {
       filters: {
+        ...(taskSource === undefined ? {} : { taskSource: typeof taskSource === "string" ? taskSource
+          : { installationId: taskSource.installationId } }),
         ...(targetIds === undefined ? {} : { targetIds }),
         ...(sessionIds === undefined ? {} : { sessionIds }),
         ...(backendIds === undefined ? {} : { backendIds }),

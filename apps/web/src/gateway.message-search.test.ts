@@ -172,6 +172,31 @@ describe("durable message-history search", () => {
     gateway.disconnect();
   });
 
+  it("keeps the task source on every page, including explicit false, and rejects an unfiltered legacy page", async () => {
+    const sent: unknown[] = [];
+    let acknowledge = true;
+    const transport = transportFor(async (_method, input) => {
+      sent.push(input.filters.taskSource);
+      const second = input.page.pageToken === "next";
+      const page = searchPage([searchMatch("session-a", second ? "event-2" : "event-1", second ? 1 : 2)],
+        second ? "" : "next", 2, 1n);
+      return { ...page, taskSourceApplied: !second || acknowledge };
+    });
+    const gateway = createOrchestratorGateway(profile(), "secret", {}, () => transport);
+    await gateway.connect();
+    for (const taskSource of ["ordinary", "plugins", { installationId: "site-one" }] as const) {
+      const wire = typeof taskSource === "string" ? { case: "plugin", value: taskSource === "plugins" }
+        : { case: "installationId", value: taskSource.installationId };
+      const result = await gateway.searchAllSessionMessages("needle", { filters: { taskSource }, pageSize: 1 });
+      expect(result.matches).toHaveLength(2);
+      expect(sent.splice(0)).toEqual([wire, wire]);
+    }
+    acknowledge = false;
+    await expect(gateway.searchAllSessionMessages("needle", { filters: { taskSource: "plugins" }, pageSize: 1 }))
+      .rejects.toThrow("did not apply the requested task source");
+    gateway.disconnect();
+  });
+
   it("maps both progressive-search stages to explicit wire semantic modes", async () => {
     const semanticModes: SessionMessageSearchSemanticMode[] = [];
     const transport = transportFor(async (method, input) => {
