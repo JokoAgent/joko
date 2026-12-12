@@ -17,7 +17,9 @@ import { TaskImportSettings } from "./SettingsPage.js";
 import { importProjectIdFromHash, withoutImportProject } from "./native-import-project.js";
 
 const roots: Root[] = [];
-const t: Translator = (key, values) => values?.count === undefined ? key : `${key}:${values.count}`;
+const t: Translator = (key, values) => key
+  + (values?.bytes === undefined ? "" : `:${values.bytes}`)
+  + (values?.count === undefined ? "" : `:${values.count}`);
 
 beforeEach(() => {
   (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -266,18 +268,93 @@ describe("TaskImportSettings", () => {
     expect(importProjectIdFromHash(cleared)).toBeUndefined();
   });
 
-  it("starts exactly 50 eligible imports without a bulk review", async () => {
-    const data = catalog([...batchEntries(50), entry({ id: "ineligible", workingDirectory: undefined })]);
+  it("starts exactly 50 eligible imports totaling exactly 1 GiB without a bulk review", async () => {
+    const data = catalog([
+      ...batchEntries(50).map((item, index) => ({ ...item, sourceSizeBytes: index === 0 ? 1_073_741_824n : 0n })),
+      entry({ id: "ineligible", workingDirectory: undefined, sourceSizeBytes: 2_000_000_000n })
+    ]);
     const createSession = vi.fn<AppController["createSession"]>(async (draft) => ({ sessionId: `session:${draft.name}`, generation: 1n }));
     let actionPromise: Promise<void> | undefined;
     const container = await renderSettings(controller({ scanNativeSessionCatalog: async () => data, createSession }),
       makeSnapshot([backend("fifty", true, "Fifty")]), (_key, action) => { actionPromise = action(); });
     await waitFor(() => container.querySelector(".task-import-group") !== null);
     await act(async () => container.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.sourceSize:1,073,741,824");
     await act(async () => buttonWithText(container, "settings.sessionImport.importSelected").click());
     await act(async () => { await actionPromise; });
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(createSession).toHaveBeenCalledTimes(50);
+  });
+
+  it("includes hidden measured bytes in a mixed-size review and distinguishes unknown from zero", async () => {
+    const data = catalog(batchEntries(3).map((item, index) => ({
+      ...item, sourceSizeBytes: [1_073_741_824n, 1n, undefined][index]
+    })));
+    const current = controller({ scanNativeSessionCatalog: async () => data });
+    const runAction = vi.fn<RunAction>();
+    const host = await renderSettings(current, makeSnapshot([backend("mixed-sizes", true, "Mixed")]), runAction);
+    await waitFor(() => host.querySelector(".task-import-group") !== null);
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    await searchCatalog(host, "Task 0");
+    const footer = host.querySelector(".task-import-footer")!;
+    expect(footer.textContent).toContain("settings.sessionImport.selectedOutsideFilter:2");
+    expect(footer.textContent).toContain("settings.sessionImport.partialSize:1,073,741,825:1");
+    await act(async () => buttonWithText(host, "settings.sessionImport.importSelected").click());
+    const review = document.querySelector('[role="alertdialog"]')!;
+    expect(review.textContent).toContain("settings.sessionImport.reviewTitle:3");
+    expect(review.textContent).toContain("settings.sessionImport.reviewOverSize");
+    expect(review.textContent).toContain("settings.sessionImport.partialSize:1,073,741,825:1");
+    expect(review.textContent).toContain("settings.sessionImport.reviewHidden:2");
+    await act(async () => buttonWithText(review, "common.cancel").click());
+    expect(footer.textContent).toContain("settings.sessionImport.selected:3");
+    expect(current.scanNativeSessionCatalog).toHaveBeenCalledOnce();
+    expect(runAction).not.toHaveBeenCalled();
+  });
+
+  it("stops the entire batch before target creation, reclassification or import when preflight crosses 1 GiB or grows again", async () => {
+    let scanNumber = 0;
+    const scanNativeSessionCatalog = vi.fn<AppController["scanNativeSessionCatalog"]>(async () => {
+      const sourceSizeBytes = [undefined, 1_073_741_825n, 1_073_741_826n][Math.min(scanNumber, 2)];
+      return { ...catalog([
+        entry({ id: "move", reference: "native://move", existingSessionId: "previous", placement: "dialogue",
+          projectDirectory: undefined, sourceSizeBytes: 0n }),
+        entry({ id: "grow", reference: "native://grow", title: "Growing", sourceSizeBytes })
+      ]), snapshotToken: `size-snapshot-${++scanNumber}` };
+    });
+    const current = controller({ scanNativeSessionCatalog });
+    let actionPromise: Promise<void> | undefined;
+    const host = await renderSettings(current, makeSnapshot([backend("growth", true, "Growth")]),
+      (_key, action) => { actionPromise = action(); });
+    await waitFor(() => host.querySelector(".task-import-group") !== null);
+    await act(async () => host.querySelector<HTMLButtonElement>('.task-import-select-all [role="checkbox"]')?.click());
+    expect(host.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.partialSize:0:1");
+    const step = async (label: string): Promise<void> => {
+      await act(async () => buttonWithText(document, label).click());
+      await act(async () => { await actionPromise; });
+    };
+    for (const [label, bytes] of [
+      ["settings.sessionImport.importSelected", "1,073,741,825"],
+      ["settings.sessionImport.reviewConfirm:2", "1,073,741,826"]
+    ] as const) {
+      await step(label);
+      const review = document.querySelector('[role="alertdialog"]')!;
+      expect(review.textContent).toContain("settings.sessionImport.reviewGrowth");
+      expect(review.textContent).toContain(`settings.sessionImport.sourceSize:${bytes}`);
+      expect(current.createTarget).not.toHaveBeenCalled();
+      expect(current.moveSessionProject).not.toHaveBeenCalled();
+      expect(current.createSession).not.toHaveBeenCalled();
+      expect(current.refresh).not.toHaveBeenCalled();
+    }
+    await step("settings.sessionImport.reviewConfirm:2");
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(current.createTarget).toHaveBeenCalledOnce();
+    expect(current.moveSessionProject).toHaveBeenCalledExactlyOnceWith("previous", undefined,
+      expect.objectContaining({ snapshotToken: "size-snapshot-4" }));
+    expect(current.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      nativeStart: { kind: "attach", reference: "native://grow" },
+      catalogImport: expect.objectContaining({ snapshotToken: "size-snapshot-4" })
+    }));
+    expect(scanNativeSessionCatalog.mock.calls.map(([, options]) => options?.force)).toEqual([false, true, true, true, true]);
   });
 
   it("reviews 51 across sources, cancels without preflight, then imports the frozen set on the same connection", async () => {
@@ -304,6 +381,8 @@ describe("TaskImportSettings", () => {
     const review = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
     expect(review.textContent).toContain("settings.sessionImport.reviewTitle:51");
     expect(review.textContent).toContain("settings.sessionImport.reviewHidden:1");
+    expect(review.textContent).toContain("settings.sessionImport.unknownSizes:51");
+    expect(review.textContent).not.toContain("settings.sessionImport.reviewOverSize");
     await act(async () => buttonWithText(review, "common.cancel").click());
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     expect(container.querySelector(".task-import-footer")?.textContent).toContain("settings.sessionImport.selected:51");

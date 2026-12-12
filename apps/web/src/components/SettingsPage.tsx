@@ -1541,6 +1541,8 @@ interface NativeImportBatch {
   readonly selection: ReadonlySet<string>;
   readonly items: readonly NativeImportItem[];
   readonly hiddenCount: number;
+  readonly size: NativeImportSize;
+  readonly increased?: boolean;
   readonly isCurrentOwner: () => boolean;
 }
 
@@ -1580,6 +1582,40 @@ const nativeImportScanVersions = new Map<string, number>();
 const MAXIMUM_NATIVE_IMPORT_SCAN_CACHE_ENTRIES = 16;
 const NATIVE_IMPORT_DAY_MS = 86_400_000;
 const NATIVE_IMPORT_REVIEW_THRESHOLD = 50;
+const NATIVE_IMPORT_REVIEW_BYTES = 1_073_741_824n;
+
+interface NativeImportSize {
+  readonly count: number;
+  readonly knownBytes: bigint;
+  readonly unknownCount: number;
+}
+
+function nativeImportSize(sizes: readonly (bigint | undefined)[]): NativeImportSize {
+  let knownBytes = 0n;
+  let unknownCount = 0;
+  for (const size of sizes) {
+    if (size === undefined) unknownCount += 1;
+    else knownBytes += size;
+  }
+  return { count: sizes.length, knownBytes, unknownCount };
+}
+
+function nativeImportSizeLabel(size: NativeImportSize, locale: Locale, t: Translator): string {
+  const count = size.unknownCount;
+  if (count === size.count) return t("settings.sessionImport.unknownSizes", { count });
+  const bytes = size.knownBytes.toLocaleString(locale === "zh-CN" ? "zh-CN" : "en-US");
+  return count > 0
+    ? t("settings.sessionImport.partialSize", { bytes, count })
+    : t("settings.sessionImport.sourceSize", { bytes });
+}
+
+function needsNativeImportReview(size: NativeImportSize): boolean {
+  return size.count > NATIVE_IMPORT_REVIEW_THRESHOLD || size.knownBytes > NATIVE_IMPORT_REVIEW_BYTES;
+}
+
+function nativeImportItemKey(backendId: string, candidate: NativeSessionCatalogEntryView): string {
+  return `${backendId}\u0000${candidate.reference}\u0000${candidate.placement}`;
+}
 
 async function collectNativeImportScan(
   controller: AppController,
@@ -1607,7 +1643,7 @@ async function collectNativeImportScan(
     }
     sourceResults.set(result.backend.id, {
       items: result.result.entries.map((candidate) => ({
-        key: `${result.backend.id}\u0000${candidate.reference}\u0000${candidate.placement}`,
+        key: nativeImportItemKey(result.backend.id, candidate),
         backendId: result.backend.id,
         backendName: result.backend.name,
         importEnabled: true,
@@ -1873,6 +1909,7 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
   const selectableVisibleItems = visibleItems.filter(canSelect);
   const recentVisibleItems = selectableVisibleItems.filter((item) => item.candidate.modifiedAt >= recentCutoff);
   const selectedItems = currentItems.filter((item) => selected.has(item.key) && canSelect(item));
+  const selectedSize = nativeImportSize(selectedItems.map((item) => item.candidate.sourceSizeBytes));
   const visibleKeys = new Set(visibleItems.map((item) => item.key));
   const hiddenSelectedCount = selectedItems.filter((item) => !visibleKeys.has(item.key)).length;
   const allVisibleSelected = selectableVisibleItems.length > 0 && selectableVisibleItems.every((item) => selected.has(item.key));
@@ -1912,29 +1949,22 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
     };
     const batch: NativeImportBatch = {
       controller: batchController, scan, selection: selected, items: selectedItems,
-      hiddenCount: hiddenSelectedCount, isCurrentOwner: isCurrentBatchOwner
+      hiddenCount: hiddenSelectedCount, size: selectedSize, isCurrentOwner: isCurrentBatchOwner
     };
-    if (selectedItems.length > NATIVE_IMPORT_REVIEW_THRESHOLD) setReview(batch);
+    if (needsNativeImportReview(batch.size)) setReview(batch);
     else startImport(batch);
   };
   const startImport = (batch: NativeImportBatch): void => {
     if (importing || scanning || batch.scan !== scan || batch.selection !== selected || !batch.isCurrentOwner()) return;
     const { controller: batchController, items: batchItems, isCurrentOwner: isCurrentBatchOwner } = batch;
-    const generation = ++batchGeneration.current;
-    setResults(undefined);
+    const scanVersion = scanGeneration.current;
     const assertBatchOwner = (): void => {
       if (!isCurrentBatchOwner()) throw new Error(tRef.current("settings.sessionImport.ownerChanged"));
     };
     setImporting(true);
-    setItemStates((current) => {
-      const next = new Map(current);
-      for (const item of batchItems) next.delete(item.key);
-      return next;
-    });
     runAction("import-native-sessions", async () => {
       try {
         assertBatchOwner();
-        const pending = [...batchItems];
         const preflightResults = new Map<string, NativeSessionCatalogView>();
         await Promise.all([...new Set(batchItems.map((item) => item.backendId))].map(async (backendId) => {
           try {
@@ -1946,6 +1976,37 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
             // Missing preflight results fail each item of this source without submitting it.
           }
         }));
+        assertBatchOwner();
+        if (scanRef.current !== batch.scan || scanGeneration.current !== scanVersion) {
+          throw new Error(tRef.current("settings.sessionImport.changed"));
+        }
+        // Check the whole frozen selection before any worker can create a target or change a task.
+        // An ambiguous or changed source cannot substitute a different entry under the same ID.
+        const freshEntries = new Map<string, NativeSessionCatalogEntryView | undefined>();
+        for (const [backendId, result] of preflightResults) {
+          for (const candidate of result.entries) {
+            const key = nativeImportItemKey(backendId, candidate);
+            freshEntries.set(key, freshEntries.has(key) ? undefined : candidate);
+          }
+        }
+        const pending = batchItems.map((item) => {
+          const fresh = freshEntries.get(item.key);
+          const candidate = fresh && sameNativeImportDestination(item.candidate, fresh) ? fresh : undefined;
+          return { item, candidate, preflight: preflightResults.get(item.backendId) };
+        });
+        const size = nativeImportSize(pending.map(({ candidate }) => candidate?.sourceSizeBytes));
+        if (needsNativeImportReview(size) && size.knownBytes > batch.size.knownBytes) {
+          // A new confirmation always starts a new preflight, never a saved snapshot token.
+          setReview({ ...batch, size, increased: true });
+          return;
+        }
+        const generation = ++batchGeneration.current;
+        setResults(undefined);
+        setItemStates((current) => {
+          const next = new Map(current);
+          for (const item of batchItems) next.delete(item.key);
+          return next;
+        });
         const failures = new Map<string, NativeImportIssue>();
         const fail = (item: NativeImportItem, issue: NativeImportIssue): void => {
           failures.set(item.key, issue);
@@ -1986,16 +2047,14 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
         const worker = async (): Promise<void> => {
           while (pending.length > 0) {
             if (!isCurrentBatchOwner()) return;
-            const item = pending.shift();
-            if (item === undefined) return;
-            const preflight = preflightResults.get(item.backendId);
+            const next = pending.shift();
+            if (next === undefined) return;
+            const { item, candidate, preflight } = next;
             if (preflight === undefined) {
               fail(item, "scanSourceFailed");
               continue;
             }
-            const candidate = preflight.entries.find((fresh) =>
-              fresh.reference === item.candidate.reference && fresh.placement === item.candidate.placement);
-            if (candidate === undefined || !sameNativeImportDestination(item.candidate, candidate)) {
+            if (candidate === undefined) {
               fail(item, "changed");
               continue;
             }
@@ -2258,20 +2317,33 @@ function NativeImportWorkbench({ controller, snapshot, onImportPortable, project
                 </section>;
               })}
             </div>
-            <footer className="task-import-footer"><p>{t("settings.sessionImport.selected", { count: selectedItems.length })}{hiddenSelectedCount > 0 ? ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}` : ""}</p><Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={importSelected}><Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}</Button></footer>
+            <footer className="task-import-footer">
+              <p>{t("settings.sessionImport.selected", { count: selectedItems.length })}
+                {hiddenSelectedCount > 0 && ` · ${t("settings.sessionImport.selectedOutsideFilter", { count: hiddenSelectedCount })}`}
+                {selectedItems.length > 0 && ` · ${nativeImportSizeLabel(selectedSize, controller.state.effectiveLocale, t)}`}
+              </p>
+              <Button tone="primary" disabled={selectedItems.length === 0 || importing || scanning} onClick={importSelected}>
+                <Check aria-hidden="true" />{importing ? t("settings.sessionImport.importing") : t("settings.sessionImport.importSelected")}
+              </Button>
+            </footer>
           </>}
     </section>
     {review && <Modal open size="small" dialogRole="alertdialog"
-      title={t("settings.sessionImport.reviewTitle", { count: review.items.length })}
+      title={review.items.length === 1 ? t("settings.sessionImport.reviewOneTitle")
+        : t("settings.sessionImport.reviewTitle", { count: review.items.length })}
       description={t("settings.sessionImport.reviewBody")}
       onClose={() => setReview(undefined)}>
+      {review.increased && <p>{t("settings.sessionImport.reviewGrowth")}</p>}
+      <p>{nativeImportSizeLabel(review.size, controller.state.effectiveLocale, t)}</p>
+      {review.size.knownBytes > NATIVE_IMPORT_REVIEW_BYTES && <p>{t("settings.sessionImport.reviewOverSize")}</p>}
       {review.hiddenCount > 0 && <p>{t("settings.sessionImport.reviewHidden", { count: review.hiddenCount })}</p>}
       <div className="modal__actions">
         <Button onClick={() => setReview(undefined)}>{t("common.cancel")}</Button>
         <Button tone="primary" onClick={() => {
           setReview(undefined);
           startImport(review);
-        }}>{t("settings.sessionImport.reviewConfirm", { count: review.items.length })}</Button>
+        }}>{review.items.length === 1 ? t("settings.sessionImport.reviewOneConfirm")
+          : t("settings.sessionImport.reviewConfirm", { count: review.items.length })}</Button>
       </div>
     </Modal>}
   </div>;

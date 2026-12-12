@@ -20,12 +20,18 @@ mountedIt("imports only the recent filtered project task through the mounted Set
   const bound: string[] = [];
   let directory = "";
   let omitOlderOnce = false;
+  let recentBytes = 1_073_741_824;
+  let scansAfterBinding = 0;
   class CatalogAdapter extends InstrumentedFakeAdapter {
     async scanNativeSessionCatalog(): Promise<NativeSessionCatalogResult> {
+      if (bound.length > 0) scansAfterBinding += 1;
       const omitOlder = omitOlderOnce;
       omitOlderOnce = false;
       const row = (id: string, title: string, age: number, placement: "project" | "dialogue"): NativeSessionCatalogEntry => ({
-        nativeReference: `fake://catalog/${id}`, nativeSessionId: id, title,
+        // After adoption, surface the active identity and let the real host exclude the same placement.
+        nativeReference: bound.includes(`fake://catalog/${id}`) ? `fake://active/${id}` : `fake://catalog/${id}`,
+        nativeSessionId: id, title,
+        ...(id === "recent" ? { sourceSizeBytes: recentBytes } : id === "older" ? { sourceSizeBytes: 0 } : {}),
         workingDirectory: directory, ...(placement === "project" ? { projectDirectory: directory } : {}),
         createdAt: now - 60 * day, modifiedAt: now - age * day, archived: false, placement, existingMatch: "binding_and_placement"
       });
@@ -35,7 +41,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
           row("older", "Quartz notes", 12, "project"),
           row("dialogue", "Unrelated dialogue", 1, "dialogue"),
           ...Array.from({ length: 48 }, (_, index) => row(`archive-${index}`, `Archive ${index}`, 40, "project"))
-        ].filter((entry) => !(omitOlder && entry.nativeSessionId === "older") && !bound.includes(entry.nativeReference)),
+        ].filter((entry) => !(omitOlder && entry.nativeSessionId === "older")),
         rejectedCount: 0
       };
     }
@@ -82,13 +88,13 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     };
     await openProjectImport();
     await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
-    await expect.poll(() => footer.textContent()).toBe("50 selected");
+    await expect.poll(() => footer.textContent()).toBe("50 selected · Known size: 1,073,741,824 B · Unknown sizes: 48");
     await catalog.getByRole("button", { name: "Clear project filter", exact: true }).click();
     await catalog.locator(".task-import-row--direct").waitFor();
     expect(new URL(page.url()).hash).toBe("#/settings/import");
     expect(await footer.textContent()).toBe("0 selected");
     await catalog.locator(".task-import-select-all").getByRole("checkbox").click();
-    await expect.poll(() => footer.textContent()).toBe("51 selected");
+    await expect.poll(() => footer.textContent()).toBe("51 selected · Known size: 1,073,741,824 B · Unknown sizes: 49");
     await search.fill("  QuaRTz  ");
     await catalog.getByRole("radio", { name: "Last 7 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft"]);
@@ -96,6 +102,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
     const review = page.getByRole("alertdialog", { name: "Import 51 tasks?" });
     await review.getByText("Selected tasks outside the current filters: 50.", { exact: true }).waitFor();
+    await review.getByText("Known size: 1,073,741,824 B · Unknown sizes: 49", { exact: true }).waitFor();
     await review.getByRole("button", { name: "Cancel", exact: true }).click();
     await review.waitFor({ state: "hidden" });
     expect(await footer.textContent()).toContain("51 selected");
@@ -103,7 +110,7 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await catalog.getByRole("radio", { name: "Last 30 days", exact: true }).click();
     await expect.poll(() => titles.allTextContents()).toEqual(["Quartz draft", "Quartz notes"]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
-    await expect.poll(() => footer.textContent()).toBe("1 selected");
+    await expect.poll(() => footer.textContent()).toBe("1 selected · Source size: 1,073,741,824 B");
     expect(bound).toEqual([]);
 
     await page.goto(projectUrl);
@@ -116,16 +123,31 @@ mountedIt("imports only the recent filtered project task through the mounted Set
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
     await older.getByText("The task or its destination changed. Review the latest scan.", { exact: true }).waitFor();
     await catalog.getByRole("button", { name: "Import selected", exact: true }).waitFor();
-    expect(await footer.textContent()).toBe("1 selected");
+    expect(await footer.textContent()).toBe("1 selected · Source size: 0 B");
     expect(await catalog.locator(".task-import-row.is-error").count()).toBe(1);
     expect(bound).toEqual([]);
     await catalog.getByRole("button", { name: "Select only results from the last 7 days (1)", exact: true }).click();
+    await expect.poll(() => footer.textContent()).toBe("1 selected · Source size: 1,073,741,824 B");
+    recentBytes += 1;
     await catalog.getByRole("button", { name: "Import selected", exact: true }).click();
+    const updated = page.getByRole("alertdialog", { name: "Import this task?" });
+    await updated.getByText("Source size: 1,073,741,825 B", { exact: true }).waitFor();
+    await updated.getByText("The selected source files exceed 1 GiB.", { exact: true }).waitFor();
+    await updated.getByText("The known size increased during verification.", { exact: false }).waitFor();
+    expect(bound).toEqual([]);
+    expect(fixture.application.store.listSessions({ includeDeleted: true })).toHaveLength(0);
+    await updated.getByRole("button", { name: "Import task", exact: true }).click();
+    await expect.poll(() => [...bound], { timeout: 20_000 }).toEqual(["fake://catalog/recent"]);
+    const sessions = () => fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor);
+    await expect.poll(sessions, { timeout: 20_000 }).toMatchObject([{
+      projectId: targetId, targetId, binding: { nativeSessionId: "recent", opaqueRef: "fake://active/recent" }
+    }]);
+    await expect.poll(() => scansAfterBinding, { timeout: 20_000 }).toBeGreaterThan(0);
     await expect.poll(() => footer.textContent(), { timeout: 20_000 }).toBe("0 selected");
     await expect.poll(() => titles.allTextContents(), { timeout: 20_000 }).toEqual(["Quartz notes"]);
     expect(await older.locator("em").textContent()).toBe("The task or its destination changed. Review the latest scan.");
     expect(bound).toEqual(["fake://catalog/recent"]);
-    const imported = fixture.application.store.listSessions({ includeDeleted: true }).map((item) => item.descriptor);
+    const imported = sessions();
     expect(imported).toMatchObject([{ projectId: targetId, binding: { nativeSessionId: "recent" } }]);
     await catalog.getByRole("button", { name: "Open imported task: Quartz draft", exact: true }).click();
     await page.locator(".session-header .breadcrumbs").getByRole("button", { name: "Quartz draft", exact: true }).waitFor();

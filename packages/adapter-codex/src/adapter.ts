@@ -1923,9 +1923,12 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
           materialized ? undefined : summary.source.fingerprint
         );
         if (!materialized) sources.set(nativeReference, summary.source);
+        const sourceSizeBytes = summary.source.rollout?.size;
         const entry: NativeSessionCatalogEntry = {
           nativeReference,
           nativeSessionId: summary.nativeSessionId,
+          ...(sourceSizeBytes !== undefined && Number.isSafeInteger(sourceSizeBytes) && sourceSizeBytes >= 0
+            ? { sourceSizeBytes } : {}),
           ...(summary.title === undefined ? {} : { title: summary.title }),
           ...(summary.workingDirectory === undefined ? {} : { workingDirectory: summary.workingDirectory }),
           ...(summary.projectDirectory === undefined ? {} : { projectDirectory: summary.projectDirectory }),

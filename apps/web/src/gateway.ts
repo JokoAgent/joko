@@ -21796,6 +21796,7 @@ function mapNativeSessionCatalogEntry(entry: NativeSessionCatalogEntry): NativeS
   return {
     id: entry.nativeSessionId || entry.nativeReference,
     reference: entry.nativeReference,
+    ...(entry.sourceSizeBytes === undefined ? {} : { sourceSizeBytes: entry.sourceSizeBytes }),
     ...(entry.title === "" ? {} : { title: entry.title }),
     ...(entry.workingDirectory === undefined || entry.workingDirectory === ""
       ? {}

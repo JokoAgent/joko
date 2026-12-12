@@ -989,6 +989,7 @@ describe("Backend-neutral native session discovery", () => {
 
   it("maps one Backend task catalog without coupling it to a Target request", async () => {
     const calls: Array<{ method: string; input: unknown }> = [];
+    let sourceSizeBytes: bigint | undefined;
     const transport = {
       unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
         if (method.localName === "getSnapshot") {
@@ -1001,6 +1002,7 @@ describe("Backend-neutral native session discovery", () => {
           entries: [{
             nativeSessionId: "native-dialogue",
             nativeReference: "opaque-dialogue",
+            ...(sourceSizeBytes === undefined ? {} : { sourceSizeBytes }),
             title: "Recovered dialogue",
             workingDirectory: "D:\\workspace",
             createdAt: { seconds: 1n },
@@ -1047,6 +1049,11 @@ describe("Backend-neutral native session discovery", () => {
       method: "scanNativeSessionCatalog",
       input: { backendId: "codex", force: false }
     }]);
+    for (const measured of [0n, 9_007_199_254_740_993n]) {
+      sourceSizeBytes = measured;
+      const scan = await gateway.scanNativeSessionCatalog("codex", { force: true });
+      expect(scan.entries[0]?.sourceSizeBytes).toBe(measured);
+    }
     gateway.disconnect();
   });
 });

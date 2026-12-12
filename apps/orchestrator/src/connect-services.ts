@@ -9388,6 +9388,7 @@ function mapNativeSessionCatalogEntry(
     nativeSessionId: entry.nativeSessionId ?? "",
     nativeReference: entry.nativeReference,
     title: entry.title ?? "",
+    ...(entry.sourceSizeBytes === undefined ? {} : { sourceSizeBytes: BigInt(entry.sourceSizeBytes) }),
     ...(entry.workingDirectory === undefined ? {} : { workingDirectory: entry.workingDirectory }),
     ...(entry.projectDirectory === undefined ? {} : { projectDirectory: entry.projectDirectory }),
     modifiedAt: toProtoTimestamp(modifiedAt),
@@ -9448,6 +9449,7 @@ function assertNativeSessionCatalogResult(result: import("@joko/core").NativeSes
       || (entry.nativeSessionId !== undefined
         && (entry.nativeSessionId.length === 0 || entry.nativeSessionId.length > 1_024))
       || (entry.title !== undefined && entry.title.length > 8_192)
+      || (entry.sourceSizeBytes !== undefined && (!Number.isSafeInteger(entry.sourceSizeBytes) || entry.sourceSizeBytes < 0))
       || (entry.workingDirectory !== undefined && !validNativeCatalogDirectory(entry.workingDirectory))
       || (entry.projectDirectory !== undefined && !validNativeCatalogDirectory(entry.projectDirectory))
       || (entry.placement === "project" && entry.projectDirectory === undefined)

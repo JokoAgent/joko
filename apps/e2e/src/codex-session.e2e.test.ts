@@ -307,6 +307,7 @@ it.each([
     const entry = catalog.entries.find(candidate => candidate.nativeSessionId === threadId);
     if (entry === undefined) throw new Error("The original local Codex catalog entry is missing.");
     expect(entry.projectTargetId).toBe(targetId);
+    expect(entry.sourceSizeBytes).toBe(BigInt(Buffer.byteLength(sourceBytes)));
     const mutation = createSessionMutation({ backendId, targetId, displayName: "Original catalog history" });
     if (mutation.payload.case !== "createSession") throw new Error("Expected a catalog import mutation.");
     mutation.payload.value.initialPlacement = NativeSessionPlacement.PROJECT;

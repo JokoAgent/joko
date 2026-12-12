@@ -934,6 +934,8 @@ export interface NativeSessionCatalogEntry {
   readonly nativeReference: string;
   readonly nativeSessionId?: string;
   readonly title?: string;
+  /** Observed source bytes, if known. Not a prediction of additional disk use. */
+  readonly sourceSizeBytes?: number;
   /** The original working directory used when the native task ran. */
   readonly workingDirectory?: string;
   /** Stable navigation grouping root. It may differ from a Worktree working directory. */

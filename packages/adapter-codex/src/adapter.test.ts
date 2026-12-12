@@ -2715,6 +2715,7 @@ describe("CodexBackendAdapter", () => {
     const entry = scanned.entries[0]!;
     expect(entry).toMatchObject({
       nativeSessionId: fixture.nativeSessionId,
+      sourceSizeBytes: Buffer.byteLength(fixture.rolloutContent),
       createdAt: 1_000,
       modifiedAt: 2_000,
       placement: "dialogue"
@@ -2746,6 +2747,28 @@ describe("CodexBackendAdapter", () => {
 
     const rescanned = await adapter.scanNativeSessionCatalog();
     expect(rescanned.entries[0]?.nativeReference).toBe(first.opaqueRef);
+    expect(rescanned.entries[0]?.sourceSizeBytes).toBe(Buffer.byteLength(fixture.rolloutContent));
+  });
+
+  it("reports only the chosen catalog rollout size without borrowing an external duplicate", async () => {
+    const fixture = await catalogProfileFixture("11111111-1111-4111-8111-111111111112", false);
+    const activeRollout = join(fixture.active, "sessions", "active.jsonl");
+    await mkdir(join(fixture.active, "sessions"));
+    insertCatalogThread(fixture.active, {
+      nativeSessionId: fixture.nativeSessionId, rolloutPath: activeRollout,
+      workspace: fixture.active, title: "Active", createdAt: 500, modifiedAt: 1_000
+    });
+    const adapter = catalogOnlyAdapter(fixture.active, fixture.source);
+    cleanups.push(() => adapter.dispose());
+    const initial = await adapter.scanNativeSessionCatalog();
+    expect(initial.entries).toMatchObject([{ title: "Active" }]);
+    expect(initial.entries[0]).not.toHaveProperty("sourceSizeBytes");
+    await writeFile(activeRollout, "");
+    expect((await adapter.scanNativeSessionCatalog()).entries).toMatchObject([{ title: "Active", sourceSizeBytes: 0 }]);
+    await writeFile(activeRollout, "一\n");
+    expect((await adapter.scanNativeSessionCatalog()).entries).toMatchObject([
+      { title: "Active", sourceSizeBytes: Buffer.byteLength("一\n") }
+    ]);
   });
 
   it("classifies a claimed cross-profile placement without repeating or creating native state", async () => {

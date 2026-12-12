@@ -5785,6 +5785,7 @@ export interface NativeSessionCandidateView {
 export interface NativeSessionCatalogEntryView {
   readonly id: string;
   readonly reference: string;
+  readonly sourceSizeBytes?: bigint;
   readonly title?: string;
   readonly workingDirectory?: string;
   readonly projectDirectory?: string;

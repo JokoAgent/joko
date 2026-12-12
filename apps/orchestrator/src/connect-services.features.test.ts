@@ -3652,6 +3652,7 @@ describe("Connect typed feature boundaries", () => {
         metadata: { state: "active" }
       }
     ]);
+    let sourceSizeBytes: number | undefined = 0;
     const scanNativeSessionCatalogSnapshot = vi.fn(async () => ({
       token: "catalog-snapshot-token",
       existingCount: 1,
@@ -3661,6 +3662,7 @@ describe("Connect typed feature boundaries", () => {
           nativeReference: "opaque-native-reference",
           nativeSessionId: "native-dialogue",
           title: "Recovered dialogue",
+          ...(sourceSizeBytes === undefined ? {} : { sourceSizeBytes }),
           workingDirectory: workspaceRoot,
           createdAt: 1_000,
           modifiedAt: 3_000,
@@ -3701,6 +3703,7 @@ describe("Connect typed feature boundaries", () => {
         targetId: "target-active",
         nativeSessionId: "native-dialogue",
         nativeReference: "opaque-native-reference",
+        sourceSizeBytes: 0n,
         workingDirectory: workspaceRoot,
         createdAt: { seconds: 1n, nanos: 0 },
         archived: true,
@@ -3711,6 +3714,17 @@ describe("Connect typed feature boundaries", () => {
     expect(scanNativeSessionCatalogSnapshot).toHaveBeenCalledExactlyOnceWith("codex", true);
     expect(listTargets).toHaveBeenCalledExactlyOnceWith("codex");
     expect(findLiveSessionByNativeBinding).toHaveBeenCalledOnce();
+    const scan = () => invoke<contract.ScanNativeSessionCatalogResponse>(
+      services.session.scanNativeSessionCatalog, { backendId: "codex", force: true }
+    );
+    sourceSizeBytes = undefined;
+    expect((await scan()).entries[0]).not.toHaveProperty("sourceSizeBytes");
+    sourceSizeBytes = Number.MAX_SAFE_INTEGER;
+    expect((await scan()).entries[0]?.sourceSizeBytes).toBe(BigInt(Number.MAX_SAFE_INTEGER));
+    for (const invalid of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      sourceSizeBytes = invalid;
+      await expect(scan()).rejects.toThrow("invalid native task catalog entry");
+    }
   });
 
   it("preserves native tree parents, previews, and Pi-compatible message roles", async () => {
