@@ -7,7 +7,7 @@ import { SessionSchema, SessionState, SessionPairedWorkerOriginSchema, SnapshotS
   ServerInfoSchema, RevisionSchema, EventCursorSchema, EventSchema, MessageRole, PartnerLearningKind, PartnerLearningAction,
   SessionAttentionKind, SessionAttentionSchema, SessionTitleSuggestionStatus, SuggestSessionTitleResponseSchema, TaskTagColor, TaskTagSchema,
   ScheduleRunOutcome, ScheduleSchema, ScheduleState, SessionAutomationOriginSchema,
-  TargetState, ConnectionState, DeviceKind, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
+  TargetState, ConnectionSchema, ConnectionState, DeviceSchema, DeviceKind, CapabilitySupport, CapabilitySchema, CapabilityManifestSchema, BackendDescriptorSchema, NativeSessionBindingSchema,
   PermissionMode, TargetSchema, ToolCallState, WorkspaceDescriptorSchema, WorkspaceKind, capabilityNames } from "@joko/contracts";
 import { profilePartner } from "./test/mobile-partner-profile";
 import { ControlDesktopVoiceConversationResponseSchema, DesktopVoiceConversationAction as VoiceAction } from "@joko/contracts";
@@ -712,10 +712,10 @@ function prepareUnboundShare() {
   const paired = (profileId: string): MobileState => {
     const origin = "https://" + profileId + ".example", serverId = "node-" + profileId;
     const connectionId = "connection-" + profileId, deviceId = "phone-" + profileId;
-    const owner = create(SnapshotSchema, { ...state.owner!, server: { serverId, apiVersion: "v1" },
-      scope: { kind: { case: "owner", value: {} } },
-      connections: [{ connectionId, connectionProfileId: profileId, deviceId, state: ConnectionState.CONNECTED }],
-      devices: [{ deviceId, kind: DeviceKind.MOBILE, connectionIds: [connectionId] }] });
+    const owner = create(SnapshotSchema, { ...state.owner!, server: create(ServerInfoSchema, { serverId, apiVersion: "v1" }),
+      scope: create(SnapshotScopeSchema, { kind: { case: "owner", value: create(OwnerSnapshotScopeSchema) } }),
+      connections: [create(ConnectionSchema, { connectionId, connectionProfileId: profileId, deviceId, state: ConnectionState.CONNECTED })],
+      devices: [create(DeviceSchema, { deviceId, kind: DeviceKind.MOBILE, connectionIds: [connectionId] })] });
     return { ...state, activeProfileId: profileId, origin, owner, detail: owner,
       node: { serverId, displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
       saved: [{ profileId, origin, serverId, connectionId, deviceId, displayName: "Node",
