@@ -17,6 +17,7 @@ import * as Clipboard from "expo-clipboard";
 import Constants from "expo-constants";
 import { Code } from "@connectrpc/connect";
 import { mobileUsageTokenCard } from "./mobile-computer-usage";
+import { mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
 import { ConnectionState, DeviceKind, type Device } from "@joko/contracts";
 import type { MobileClient, MobileState, SavedMobileConnection } from "./mobile-client";
 import type { MobileThemePreference, MobileThemePreferenceState } from "./mobile-theme-preference";
@@ -819,6 +820,27 @@ function ComputerUsageSettings({ client, state, foreground, colors, language, on
   });
   const tokenCard = mobileUsageTokenCard(visible.map(row => row.result?.tokenCard), now);
   const tokenSource = visible.find(row => row.result && row.profile.profileId === tokenCard?.profileId);
+
+  // Only redraw the visible windows and credits. Their deadlines do not retire a computer's ledger.
+  const [quotaTick, redrawQuota] = useState(0);
+  let nextQuotaChange = Infinity;
+  for (const { result } of visible) {
+    if (!result) continue;
+    const consider = (at?: number) => {
+      if (at !== undefined && at > now && at < result.expiresAt) nextQuotaChange = Math.min(nextQuotaChange, at);
+    };
+    for (const { usage } of result.quotas) {
+      for (const window of mobileAccountUsageWindows(usage, undefined, now)) consider(window.resetAt);
+      const credits = usage.resetCredits;
+      if (credits && Number.isInteger(credits.availableCount) && credits.availableCount >= 0) consider(mobileUsageTimestamp(credits.earliestExpiryAt));
+    }
+  }
+  useEffect(() => {
+    if (!Number.isFinite(nextQuotaChange)) return;
+    const timer = setTimeout(() => redrawQuota(tick => tick + 1), Math.max(1, nextQuotaChange - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextQuotaChange, quotaTick]); // Re-arm if a native timer fired before the wall-clock boundary.
+
   // Cancellation retires the receipt, not its transport slot. Only its own finally releases that origin.
   const stop = () => { for (const controller of controllers.current) controller.abort(); controllers.current = []; };
   useEffect(() => stop, [client]);

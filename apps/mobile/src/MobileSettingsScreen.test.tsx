@@ -12,6 +12,7 @@ import {
   DevicePresenceState,
   DeviceSchema,
   ProviderAccountUsageSnapshotSchema,
+  type ProviderAccountUsageSnapshot,
   SnapshotSchema
 } from "@joko/contracts";
 import { GetServerAccessSettingsResponseSchema, ServerAccessEntrySchema } from '@joko/contracts';
@@ -732,7 +733,7 @@ describe("MobileSettingsScreen", () => {
     expect(read).toHaveBeenCalledTimes(3);
   });
 
-  function delayedUsage(saved: SavedMobileConnection[]) {
+  function delayedUsage(saved: SavedMobileConnection[], limits = new Map<string, ProviderAccountUsageSnapshot>()) {
     type Read = NonNullable<MobileSettingsClient["readComputerUsage"]>;
     const pending: { id: string; signal: AbortSignal; finish: (tokens: bigint, age: number, ttl?: number) => void; offline: () => void }[] = [];
     const read = vi.fn<Read>((id, signal) => new Promise<Awaited<ReturnType<Read>>>((resolve, reject) => {
@@ -742,7 +743,7 @@ describe("MobileSettingsScreen", () => {
           const receivedAt = Date.now(), generatedAt = receivedAt - age;
           resolve({ profileId: id, name: "Node " + id, receivedAt, expiresAt: receivedAt + ttl, partial: false, isCurrent: () => true,
             tokenCard: { profileId: id, totalTokens: tokens, day: new Date(generatedAt).toISOString().slice(0, 10), generatedAt, receivedAt },
-            quotas: [{ backendId: "same", providerId: "same", name: "Limit " + id, usage: create(ProviderAccountUsageSnapshotSchema, {
+            quotas: [{ backendId: "same", providerId: "same", name: "Limit " + id, usage: limits.get(id) ?? create(ProviderAccountUsageSnapshotSchema, {
               providerId: "same", observedAt: { seconds: BigInt(Math.floor(receivedAt / 1000)) }, primaryWindow: { usedPercent: 21 }
             }) }] });
         } });
@@ -782,6 +783,49 @@ describe("MobileSettingsScreen", () => {
       expect(view.container.textContent).not.toContain("Limit second");
       expect(view.pending[3]!.signal.aborted).toBe(true);
       expect(view.pending[1]!.signal.aborted).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["switch", "leave"] as const)("expires visible quota facts without rereading the ledger and clears the timer on %s", async retirement => {
+    const now = Date.parse("2026-03-16T13:00:00Z");
+    vi.useFakeTimers({ now });
+    try {
+      const office = { ...profile, profileId: "office", serverId: "office-server", origin: "https://office.example" };
+      const saved = [profile, office];
+      const at = (seconds: number) => ({ seconds: BigInt(now / 1000 + seconds) });
+      const usage = create(ProviderAccountUsageSnapshotSchema, {
+        providerId: "same", observedAt: at(0),
+        primaryWindow: { usedPercent: 11, resetAt: at(1) },
+        secondaryWindow: { usedPercent: 36, resetAt: at(5) },
+        resetCredits: { availableCount: 3, earliestExpiryAt: at(2) }
+      });
+      const view = delayedUsage(saved, new Map([[profile.profileId, usage]]));
+      const baseline = vi.getTimerCount();
+      await act(async () => { view.pending[0]!.finish(211n, 0); view.pending[1]!.finish(322n, 1000); });
+      const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+      advance(999);
+      expect(view.container.textContent).toContain("89% remaining");
+      expect(vi.getTimerCount()).toBe(baseline + 3); // Two receipt expiries and one nearest quota deadline.
+      advance(1);
+      expect(view.container.textContent).not.toContain("89% remaining");
+      expect(view.container.textContent).toContain("211 · 2026-03-16 UTC");
+      advance(999);
+      expect(view.container.textContent).toContain("Reset credits: 3");
+      advance(1);
+      expect(view.container.textContent).not.toContain("Reset credits: 3");
+      expect(view.container.textContent).toContain("64% remaining");
+      expect(view.container.textContent).toContain("79% remaining");
+      expect(view.container.textContent).toContain("211 · 2026-03-16 UTC");
+      expect(view.pending.map(row => row.signal.aborted)).toEqual([false, false]);
+
+      if (retirement === "switch") view.rerender({ state: mobileState({ saved, status: "connecting",
+        activeProfileId: office.profileId, origin: office.origin, node: undefined, owner: undefined }) });
+      else act(() => button(view.container, "Back to Settings").click());
+      expect(view.pending.map(row => row.signal.aborted)).toEqual([true, true]);
+      expect(vi.getTimerCount()).toBe(baseline);
+      advance(60_000);
+      expect(view.container.textContent).not.toContain("211 ·");
+      expect(view.ids()).toEqual([profile.profileId, office.profileId]);
     } finally { vi.useRealTimers(); }
   });
 
