@@ -114,6 +114,43 @@ function prResult(overrides: Partial<CodeHostProviderResult>): CodeHostProviderR
 
 describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
   it.each([
+    ["any", "dirty", undefined, 1],
+    ["any", "BEHIND", undefined, 1],
+    ["any", undefined, true, 1],
+    ["any", "clean", false, 0],
+    ["any", "blocked", undefined, 0],
+    ["review", "dirty", true, 0],
+    ["checks", "behind", true, 0]
+  ] as const)("filters first readable GitHub mergeability for %s (%s, conflicts=%s)", async (change, mergeState, hasConflicts, expected) => {
+    const headSha = "a".repeat(40);
+    const unknown = prResult({ activity: { headSha } });
+    const known = prResult({ activity: { headSha, ...(mergeState === undefined ? {} : { mergeState }) },
+      ...(hasConflicts === undefined ? {} : { hasConflicts }) });
+    const f = createFixture([unknown, known, prResult({ activity: { headSha, mergeState: "UNKNOWN" } }), known],
+      { url: "https://github.com/acme/repo/pull/42", change });
+    for (const calls of [0, expected, expected, expected]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it("keeps GitHub mergeability on the same head but resets it on a push", async () => {
+    const headSha = "b".repeat(40);
+    const clean = prResult({ activity: { headSha, mergeState: "clean" }, hasConflicts: false });
+    const f = createFixture([
+      prResult({ activity: { headSha: "a".repeat(40), mergeState: "dirty" }, hasConflicts: true }),
+      prResult({ activity: { headSha } }), clean, { ...clean, hasConflicts: true },
+      prResult({ activity: { headSha } }), clean
+    ]);
+    for (const calls of [0, 1, 1, 2, 2, 3]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it.each([
     ["https://github.com/acme/repo/pull/42", "review", 0],
     ["https://github.com/acme/repo/pull/42", "any", 1],
     ["https://git.team.example/group/project/-/merge_requests/7", "review", 1]

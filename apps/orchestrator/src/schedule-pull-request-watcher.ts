@@ -40,6 +40,7 @@ interface Observation {
   readonly pipelineFinishedAt?: number;
   readonly pipelineStatus?: string;
   readonly mergeState?: string;
+  readonly hasConflicts?: boolean;
   readonly reviewDecision?: string;
   readonly threads?: number;
   readonly comments?: number;
@@ -180,16 +181,23 @@ export class SchedulePullRequestWatcher {
       const read = await this.readProvider(watched, signal);
       if (!isCurrent()) return;
       if (read.result !== undefined) {
-        const current = observe(read.result);
+        const github = watched.reference.host === "github.com";
+        const current = observe(read.result, github);
         const previous: Observation | undefined = state?.baseline;
         const baseline = { ...previous, ...current };
+        // GitHub may omit mergeability while recomputing it. Only reuse
+        // known facts for the same head, never after a confirmed push.
+        if (github && previous?.headSha && current.headSha && previous.headSha !== current.headSha) {
+          if (current.mergeState === undefined) delete baseline.mergeState;
+          if (current.hasConflicts === undefined) delete baseline.hasConflicts;
+        }
         const followsGitLabState = watched.rule.change === "any" && watched.reference.webUrl.includes("/-/merge_requests/");
         const terminalAt = current.state === "merged" && (watched.rule.change === "merged" || watched.rule.change === "any")
           ? read.result.activity?.mergedAt
           : current.state === "closed" && followsGitLabState ? read.result.activity?.closedAt : undefined;
         const changed = previous === undefined
           ? terminalAt !== undefined && terminalAt > watched.schedule.createdAt && terminalAt > (watched.schedule.lastRunAt ?? 0)
-          : matchesChange(watched.rule, previous, current);
+          : matchesChange(watched.rule, previous, current, github);
         const pending = changed ? { operationId: `pull-request-schedule-${randomUUID()}`, observedAt: now(), url: watched.rule.url } : state?.pending;
         if (state === undefined || changed || !equalObservation(baseline, state.baseline)) {
           state = { format: 1, identity: watched.identity, baseline,
@@ -241,9 +249,10 @@ export class SchedulePullRequestWatcher {
   }
 }
 
-function observe(result: CodeHostProviderResult): Observation {
+function observe(result: CodeHostProviderResult, github: boolean): Observation {
   const activity = result.activity;
   const counts = result.checks;
+  const mergeState = github && activity?.mergeState?.toUpperCase() === "UNKNOWN" ? undefined : activity?.mergeState;
   return {
     state: result.state, draft: result.draft,
     ...(activity?.headSha === undefined ? {} : { headSha: activity.headSha }),
@@ -252,7 +261,8 @@ function observe(result: CodeHostProviderResult): Observation {
     ...(activity?.pipelineId === undefined ? {} : { pipelineId: activity.pipelineId }),
     ...(activity?.pipelineFinishedAt === undefined ? {} : { pipelineFinishedAt: activity.pipelineFinishedAt }),
     ...(activity?.pipelineStatus === undefined ? {} : { pipelineStatus: activity.pipelineStatus }),
-    ...(activity?.mergeState === undefined ? {} : { mergeState: activity.mergeState }),
+    ...(mergeState === undefined ? {} : { mergeState }),
+    ...(github && result.hasConflicts !== undefined ? { hasConflicts: result.hasConflicts } : {}),
     ...(activity?.reviewDecision === undefined ? {} : { reviewDecision: activity.reviewDecision }),
     ...(result.unresolvedReviewThreadCount === undefined ? {} : { threads: result.unresolvedReviewThreadCount }),
     ...(activity?.commentCount === undefined ? {} : { comments: activity.commentCount }),
@@ -276,7 +286,7 @@ function isNonActionableCiProgress(previousCounts: string | undefined, currentCo
   return failed === oldFailed && oldPending >= 0 && pending > 0;
 }
 
-function matchesChange(rule: SchedulePullRequestRule, previous: Observation, current: Observation): boolean {
+function matchesChange(rule: SchedulePullRequestRule, previous: Observation, current: Observation, github: boolean): boolean {
   const changed = (key: keyof Observation) => previous[key] !== undefined && current[key] !== undefined && previous[key] !== current[key];
   const pipelineChanged = (["pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
     .some(key => current[key] !== undefined && previous[key] !== current[key]);
@@ -285,6 +295,11 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
   const review = reviewDecisionChanged || changed("threads") || changed("reviewComments");
   const comments = changed("comments");
+  const mergeabilityChanged = changed("mergeState") || changed("hasConflicts") ||
+    (github && (
+      (previous.hasConflicts === undefined && current.hasConflicts === true) ||
+      (previous.mergeState === undefined && /^(?:dirty|behind)$/iu.test(current.mergeState ?? ""))
+    ));
   const onlyChecksOrMergeabilityChanged =
     !changed("state")
     && !changed("draft")
@@ -294,7 +309,7 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
     && !pipelineChanged;
   if (previous.draft && current.draft && onlyChecksOrMergeabilityChanged) return false;
   if (onlyChecksOrMergeabilityChanged
-    && !changed("mergeState")
+    && !mergeabilityChanged
     && checkActivityChanged
     && isNonActionableCiProgress(previous.checkCounts, current.checkCounts)) {
     return false;
@@ -304,7 +319,7 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
     // GitHub separates conversation comments from reviews. GitLab reports MR notes.
     case "review": return review || (comments && rule.url.includes("/-/merge_requests/"));
     case "checks": return checksChanged;
-    case "any": return review || comments || checksChanged || changed("state") || changed("draft") || changed("headSha") || changed("mergeState");
+    case "any": return review || comments || checksChanged || changed("state") || changed("draft") || changed("headSha") || mergeabilityChanged;
   }
 }
 

@@ -381,6 +381,53 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     expect(host.adapter().sendCalls).toHaveLength(1);
   });
 
+  it("wakes once for confirmed GitHub mergeability between status-only timer rounds", { timeout: 20_000 }, async () => {
+    let clock = Date.now(), observedAt = 0, conflict: boolean | undefined;
+    const url = "https://github.com/jokoagent/joko/pull/17";
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
+      pullRequestProviders: authority => [{ capability: "code-host.pull-request", minimumTimeToLiveMs: 5_000,
+        supports: reference => reference.webUrl === url,
+        getPullRequest: async (reference, options) => {
+          const grant = authority.authorize(options.sessionOwnerId, reference);
+          if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
+          observedAt = clock;
+          return { state: "open", draft: false, title: "PR conflict", headBranch: "feature", activity: { headSha: "a".repeat(40) },
+            ...(conflict === undefined ? {} : { hasConflicts: conflict }) };
+        } }] } });
+    const { clients, connectionId } = await host.pair("Conflict follower");
+    const { store, scheduler } = host.application;
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
+      text: "Check for conflicts.", execution: { followPullRequest: schedulePullRequestRuleToProto({ url, change: "any" }) } });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: { case: "interval", value: {
+      interval: { seconds: 300n }, anchorAt: { seconds: BigInt(Math.ceil(clock / 1_000) + 60) }
+    } } });
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, request));
+    const history = async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    const due = store.getSchedule(scheduleId).nextRunAt!;
+    const poll = async (at: number, hasConflicts?: boolean) => {
+      clock = at;
+      conflict = hasConflicts;
+      await scheduler.tick();
+      await expect.poll(() => observedAt).toBe(at);
+    };
+    await poll(due);
+    expect((await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SKIPPED]);
+    await poll(due + 65_000, true);
+    await expect.poll(async () => (await history()).map(run => run.outcome)).toEqual([ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED]);
+    expect((await history())[0]).toMatchObject({ sessionId, pullRequestUrl: url });
+    expect(store.getSchedule(scheduleId)).toMatchObject({ lastRunAt: due + 65_000, nextRunAt: due + 300_000 });
+    await poll(due + 130_000);
+    await poll(due + 300_000, true);
+    expect((await history()).map(run => run.outcome)).toEqual([
+      ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED
+    ]);
+    expect(store.getSchedule(scheduleId)).toMatchObject({ lastRunAt: due + 65_000, nextRunAt: due + 600_000 });
+    expect(host.adapter().sendCalls).toHaveLength(1);
+  });
+
   it.each([
     ["merged", "any", "creation", -1, 0], ["merged", "any", "creation", 0, 0], ["merged", "any", "creation", 1, 1],
     ["merged", "any", "last run", -1, 0], ["merged", "any", "last run", 0, 0], ["merged", "any", "last run", 1, 1],
