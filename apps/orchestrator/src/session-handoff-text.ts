@@ -1,5 +1,5 @@
 import { isInternalContinuation, redactSecrets, type MessageBlock, type ToolWorkDetails } from "@joko/core";
-import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type PersistedEvent } from "@joko/store";
+import { MAXIMUM_RUNTIME_HANDOFF_CHARACTERS, questionAnswerValues, type InteractionRecord, type MessagingChannel, type PersistedEvent } from "@joko/store";
 
 export interface HandoffSourceMessage {
   readonly role: string;
@@ -776,6 +776,12 @@ export function handoffMessageText(blocks: readonly MessageBlock[], role: "user"
   return lines.join("\n");
 }
 
+// The accepted Queue origin is private. Only project a known platform name, not IDs, actor details or raw input.
+const HANDOFF_CHANNEL_LABELS = new Map<string, string>(Object.entries({
+  telegram: "Telegram", discord: "Discord", dingtalk: "DingTalk", feishu: "Feishu", lark: "Lark",
+  wecom: "WeCom", wechat: "WeChat", slack: "Slack", imessage: "iMessage"
+} satisfies Record<MessagingChannel, string>));
+
 function handoffUserSource(payload: Extract<PersistedEvent["payload"], { type: "message_complete" }>): string {
   if (payload.taskMessageOrigin !== undefined) {
     const sender = payload.taskMessageOrigin.senderPartnerName ?? payload.taskMessageOrigin.senderSessionTitle;
@@ -784,6 +790,11 @@ function handoffUserSource(payload: Extract<PersistedEvent["payload"], { type: "
   if (payload.automationOrigin !== undefined) {
     const name = payload.automationOrigin.scheduleName;
     return name ? "[Scheduled input: " + historyLabel(name) + "]" : "[Scheduled input]";
+  }
+  const origin = payload.acceptedInput?.messagingOrigin;
+  if (origin) {
+    const channel = HANDOFF_CHANNEL_LABELS.get(origin.channel);
+    return channel ? "[External message: " + channel + "]" : "[External message]";
   }
   return "";
 }

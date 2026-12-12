@@ -224,6 +224,31 @@ describe("resolved interactions in Session handoff", () => {
 });
 
 describe("retained message labels in Session handoff", () => {
+  it("projects only known channel names from accepted messages in full and parked handoffs", () => {
+    const message = (cursor: number, channel: string, text: string) => historyEvent(cursor, "external-" + cursor, {
+      type: "message_complete", role: "user", blocks: [{ kind: "text", text }],
+      acceptedInput: { text, images: [], files: [], mentions: [], disposition: "prompt", messagingOrigin: {
+        channel, connectionId: "private-connection", channelGeneration: 1, credentialGeneration: "private-generation",
+        bindingRevision: 1, partnerId: "private-partner", conversationId: "private-conversation", requestId: "private-request",
+        providerUserId: "private-user", isOwner: false, userText: "private-original-text"
+      } }
+    });
+    const history = [
+      message(1, "discord", "Before the switch."),
+      message(2, "telegram", "[Protected message]"),
+      message(3, "private-channel]\n[Another source", "Visible text.")
+    ];
+    for (const mode of ["full", "delta"] as const) {
+      const messages = sessionHandoffMessages(history, mode === "delta" ? { afterCursor: 1n } : {});
+      const note = buildSessionHandoffText(messages, { ...handoffOptions, mode });
+      if (mode === "full") expect(note).toContain("[External message: Discord]\nBefore the switch.");
+      else expect(note).not.toMatch(/Discord|Before the switch/u);
+      expect(note).toContain("[External message: Telegram]\n[Protected message]");
+      expect(note).toContain("[External message]\nVisible text.");
+      expect(note).not.toMatch(/private-|Another source/u);
+    }
+  });
+
   it("keeps bounded attachment names and the original source of a task message or scheduled input", () => {
     const blob = (fileName: string) => ({ id: "private-blob", sha256: "a".repeat(64), byteLength: 10, mimeType: "image/png", fileName });
     const history = [
