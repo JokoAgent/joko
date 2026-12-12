@@ -5,14 +5,13 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { SessionAttentionKind, SessionState, type ProviderAccountUsageSnapshot, type ProviderDescriptor, type Session, type UsageHistory } from "@joko/contracts";
 import { mobileAccountUsageStale, mobileAccountUsageWindows, mobileUsageTimestamp } from "./mobile-account-usage";
+import { mobileTodayUsage, type MobileComputerUsageSource } from "./mobile-computer-usage";
 import type { MobileClient, MobileState } from "./mobile-client";
 import { parseMobileNativeIntent } from "./mobile-native-intent";
 import { mobileSessionAttention } from "./mobile-session-attention";
 
-export interface HomeSurfaceUsageSource {
-  readonly key: string;
+export interface HomeSurfaceUsageSource extends MobileComputerUsageSource {
   readonly catalog: string;
-  readonly providers: readonly ProviderDescriptor[];
   readQuota(provider: ProviderDescriptor, signal: AbortSignal): Promise<ProviderAccountUsageSnapshot | undefined>;
   readUsage(signal: AbortSignal): Promise<UsageHistory | undefined>;
 }
@@ -84,8 +83,7 @@ export async function readHomeSurfaceUsage(source: HomeSurfaceUsageSource, owner
     Promise.allSettled(source.providers.map(async provider => ({ provider, quota: await source.readQuota(provider, signal) })))
   ]);
   signal.throwIfAborted();
-  const now = Date.now(), day = new Date(now).toISOString().slice(0, 10);
-  const daily = dailyRead?.days.find(entry => entry.day === day);
+  const now = Date.now(), { day, daily } = mobileTodayUsage(dailyRead, now);
   const usDollars = daily?.currencyTotals.find(entry => entry.currencyCode === "USD" && entry.costComplete);
   const usage = daily?.usage === undefined ? undefined : {
     day, totalTokens: daily.usage.totalTokens.toString(),

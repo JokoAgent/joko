@@ -99,6 +99,10 @@ it("projects fresh account quota and the current UTC ledger day without estimati
     usage: { day: "2026-11-21", totalTokens: "321" },
     quotas: [{ title: "Quota account · 1h", remaining: 75, resetsAt: undefined }]
   });
+  history.days.push(...history.days);
+  const ambiguous = await readHomeSurfaceUsage(source, "a".repeat(64), "en", signal.signal);
+  expect(ambiguous.usage).toBeUndefined();
+  expect(ambiguous.quotas).toEqual([{ title: "Quota account · 1h", remaining: 75, resetsAt: undefined }]);
   signal.abort();
   await expect(readHomeSurfaceUsage(source, "a".repeat(64), "en", signal.signal)).rejects.toMatchObject({ name: "AbortError" });
 });

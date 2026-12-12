@@ -1,0 +1,150 @@
+import type { ProviderAccountUsageSnapshot, ProviderDescriptor, ProviderSharingInsights, ProviderSharingQuotaAccount, ProviderSharingReceived, UsageHistory } from "@joko/contracts";
+import { mobileAccountUsageStale, mobileProviderUsageSupported, mobileUsageTimestamp } from "./mobile-account-usage";
+
+export interface MobileComputerUsageSource {
+  readonly key: string;
+  readonly providers: readonly ProviderDescriptor[];
+}
+
+/** The caller supplies the current authorized roster, never the keys of a snapshot cache.
+ * A paired but offline computer has no live source. A removed pairing has no row at all. */
+export interface MobileUsageComputer {
+  readonly profileId: string;
+  readonly source?: MobileComputerUsageSource;
+  readonly receivedShares?: readonly ProviderSharingReceived[];
+}
+
+export interface MobileComputerUsageSnapshot {
+  /** Captured before the reads. Includes the original owner, connection epoch and provider catalog. */
+  readonly sourceKey: string;
+  readonly receivedAt: number;
+  readonly history?: UsageHistory;
+  readonly providers?: readonly { backendId: string; providerId: string; usage: ProviderAccountUsageSnapshot }[];
+  /** A projected GetReceivedProviderShareInsights result paired with the grant used to read its joinId. */
+  readonly shared?: readonly { grant: ProviderSharingReceived; insights: ProviderSharingInsights }[];
+}
+
+interface TokenCard {
+  profileId: string;
+  day: string;
+  generatedAt: number;
+  receivedAt: number;
+  totalTokens: bigint;
+}
+
+interface QuotaCard {
+  profileId: string;
+  backendId: string;
+  providerId: string;
+  shared: boolean;
+  partial: boolean;
+  stale: boolean;
+  receivedAt: number;
+  observedAt?: number;
+  accounts: readonly Pick<ProviderSharingQuotaAccount, "state" | "usage">[];
+}
+
+/** A single live widget read can lack generatedAt. Comparison across computers additionally needs a dated snapshot. */
+export function mobileTodayUsage(history: UsageHistory | undefined, now: number) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const rows = history?.days.filter(row => row.day === day);
+  const row = rows?.length === 1 ? rows[0] : undefined;
+  return { day, daily: row?.usage && row.usage.totalTokens >= 0n ? row : undefined };
+}
+
+function currentSnapshot(source: MobileComputerUsageSource, snapshot: MobileComputerUsageSnapshot | undefined, now: number) {
+  return snapshot !== undefined && snapshot.sourceKey === source.key && Number.isSafeInteger(snapshot.receivedAt) && snapshot.receivedAt > 0
+    && snapshot.receivedAt <= now ? snapshot : undefined;
+}
+
+function shareKey(grant: ProviderSharingReceived): string | undefined {
+  const identity = [grant.hostOrigin, grant.hostServerId, grant.shareId, grant.nativeBackendId, grant.providerId];
+  return identity.every(value => value.trim()) ? JSON.stringify(identity) : undefined;
+}
+
+// accessRevision is the host share's revision, unlike generation which belongs to one member.
+// A newer visibility decision on another computer also fences old cached grants in single-computer mode.
+function quotaAccess(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>, now: number) {
+  const access = new Map<string, { revision: bigint; visible: boolean }>();
+  for (const computer of computers) {
+    if (!computer.source?.key) continue;
+    const snapshot = currentSnapshot(computer.source, snapshots.get(computer.profileId), now);
+    for (const grant of computer.receivedShares ?? []) {
+      const key = shareKey(grant);
+      if (!key || grant.accessRevision <= 0n) continue;
+      const previous = access.get(key);
+      // A host can already have disabled quota even if this home has not refreshed its join yet.
+      const visible = grant.visibility?.quota === true && !snapshot?.shared?.some(read =>
+        sameGrant(grant, read.grant) && read.insights.visibility?.quota === false);
+      if (!previous || grant.accessRevision > previous.revision) access.set(key, { revision: grant.accessRevision, visible });
+      else if (grant.accessRevision === previous.revision && !visible) previous.visible = false;
+    }
+  }
+  return access;
+}
+
+function sameGrant(current: ProviderSharingReceived, captured: ProviderSharingReceived): boolean {
+  return current.state === "active" && captured.state === "active" && current.visibility?.quota === true && captured.visibility?.quota === true
+    && !!current.joinId && current.joinId === captured.joinId && !!current.memberId && current.memberId === captured.memberId
+    && !!current.backendId && current.backendId === captured.backendId && current.generation > 0n && current.generation === captured.generation
+    && current.accessRevision === captured.accessRevision && shareKey(current) === shareKey(captured);
+}
+
+function preferQuota(next: QuotaCard, previous: QuotaCard): boolean {
+  if (next.stale !== previous.stale) return !next.stale;
+  const a = next.observedAt ?? next.receivedAt, b = previous.observedAt ?? previous.receivedAt;
+  if (a !== b) return a > b;
+  if (next.partial !== previous.partial) return !next.partial;
+  return next.receivedAt > previous.receivedAt;
+}
+
+export function mobileComputerUsage(computers: readonly MobileUsageComputer[], snapshots: ReadonlyMap<string, MobileComputerUsageSnapshot>,
+  now: number, selectedProfileId?: string) {
+  const history: { profileId: string; state: "offline" | "waiting" | "different-day" | "ready"; day?: string }[] = [];
+  let tokenCard: TokenCard | undefined;
+  const quotas: QuotaCard[] = [], shared = new Map<string, QuotaCard>(), access = quotaAccess(computers, snapshots, now);
+  for (const { profileId, source, receivedShares } of computers) {
+    if (!profileId || selectedProfileId !== undefined && profileId !== selectedProfileId) continue;
+    if (!source?.key) { history.push({ profileId, state: "offline" }); continue; }
+    const snapshot = currentSnapshot(source, snapshots.get(profileId), now);
+    if (!snapshot) { history.push({ profileId, state: "waiting" }); continue; }
+    const { receivedAt } = snapshot;
+    const generatedAt = mobileUsageTimestamp(snapshot.history?.generatedAt);
+    const day = generatedAt !== undefined && generatedAt <= receivedAt + 60_000 ? new Date(generatedAt).toISOString().slice(0, 10) : undefined;
+    const { day: today, daily } = mobileTodayUsage(snapshot.history, now);
+    const totalTokens = daily?.usage?.totalTokens;
+    // The undated "today" summary is not a fallback. Never add ledgers across computers.
+    if (day === today && generatedAt !== undefined && totalTokens !== undefined) {
+      history.push({ profileId, state: "ready", day });
+      if (!tokenCard || generatedAt > tokenCard.generatedAt || generatedAt === tokenCard.generatedAt && receivedAt > tokenCard.receivedAt) {
+        tokenCard = { profileId, day, generatedAt, receivedAt, totalTokens };
+      }
+    } else history.push({ profileId, state: day && day !== today ? "different-day" : "waiting", day });
+
+    // A normal provider ID, name or matching allowance is never proof of a shared account.
+    for (const { backendId, providerId, usage } of snapshot.providers ?? []) {
+      const matches = source.providers.filter(provider => provider.backendId === backendId && provider.providerId === providerId);
+      if (matches.length !== 1 || !mobileProviderUsageSupported(matches[0]!) || usage.providerId !== providerId) continue;
+      quotas.push({ profileId, backendId, providerId, receivedAt, observedAt: mobileUsageTimestamp(usage.observedAt),
+        shared: false, partial: false, stale: mobileAccountUsageStale(usage, now), accounts: [{ state: "ready", usage }] });
+    }
+    for (const { grant, insights } of snapshot.shared ?? []) {
+      const key = shareKey(grant);
+      if (!key || !insights.visibility?.quota || insights.quotaStatus !== "ready" || !insights.accounts.length || insights.accounts.length > 512) continue;
+      const latest = access.get(key), matches = receivedShares?.filter(row => row.joinId === grant.joinId);
+      if (!latest?.visible || latest.revision !== grant.accessRevision || matches?.length !== 1 || !sameGrant(matches[0]!, grant)) continue;
+      // Account IDs are redacted. Keep one whole quota response, not a row-by-row union or the member's usage days.
+      const accounts = insights.accounts.map(({ state, usage }) => ({ state, usage }));
+      const observations = accounts.flatMap(account => account.usage ? [account.usage] : []);
+      if (!observations.length && !accounts.some(account => account.state === "unlimited")) continue;
+      const times = observations.map(usage => mobileUsageTimestamp(usage.observedAt) ?? NaN);
+      if (times.some(time => !Number.isFinite(time) || time > receivedAt + 60_000)) continue;
+      const card: QuotaCard = { profileId, backendId: grant.backendId, providerId: grant.providerId, receivedAt, shared: true,
+        accounts, partial: insights.quotaPartial, stale: observations.some(usage => mobileAccountUsageStale(usage, now)),
+        observedAt: times.length ? Math.min(...times) : undefined };
+      const previous = shared.get(key);
+      if (!previous || preferQuota(card, previous)) shared.set(key, card);
+    }
+  }
+  return { history, tokenCard, quotas: [...quotas, ...shared.values()] };
+}
