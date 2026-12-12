@@ -654,7 +654,7 @@ describe("Codex interaction translation", () => {
       name: "sleep",
       output: "",
       outputMode: "replace",
-      input: "2500 ms"
+      input: "3s"
     }]);
 
     expect(translator.translate("item/updated", {
@@ -677,7 +677,7 @@ describe("Codex interaction translation", () => {
       type: "tool_result",
       callId: "sleep-1",
       name: "sleep",
-      output: "Wait completed.",
+      output: "3s",
       isError: false
     }]);
     expect(state.itemNames.has("sleep-1")).toBe(false);
@@ -704,13 +704,13 @@ describe("Codex interaction translation", () => {
         name: "sleep",
         output: "",
         outputMode: "replace",
-        input: "1250 ms"
+        input: "1s"
       },
       {
         type: "tool_result",
         callId: "sleep-late",
         name: "sleep",
-        output: "Wait completed.",
+        output: "1s",
         isError: false
       }
     ]);
@@ -724,13 +724,13 @@ describe("Codex interaction translation", () => {
         type: "tool_start",
         callId: "sleep-only",
         name: "sleep",
-        input: "500 ms"
+        input: "500ms"
       },
       {
         type: "tool_result",
         callId: "sleep-only",
         name: "sleep",
-        output: "Wait completed.",
+        output: "500ms",
         isError: false
       }
     ]);

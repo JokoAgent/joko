@@ -15,6 +15,62 @@ function latestRun(effects: CodexNativeTaskEffects) {
 }
 
 describe("CodexNativeTaskProjection", () => {
+  it("keeps a native sleep on its own child and turn, counting the requested wait only once", () => {
+    const tasks = projection();
+    const spawn = delegatedSpawn("spawn", "child", "running");
+    const run = latestRun(tasks.observeRootNotification("item/completed", { item: spawn }))!;
+    const childId = run.children![0]!.id;
+    const startTurn = (id: string) => tasks.observeDescendantNotification("child", "turn/started", {
+      threadId: "child", turn: { id, status: "inProgress", items: [] }
+    });
+    const item = { type: "sleep", id: "native-call", durationMs: 15_000 };
+    const notification = { threadId: "child", turnId: "original-turn", item };
+    const observe = (method: string) => tasks.observeDescendantNotification("child", method, notification);
+    const transcript = (effects: CodexNativeTaskEffects) =>
+      effects.emissions.filter(event => event.type === "subagent_transcript").map(event => event.entry);
+    startTurn("original-turn");
+    expect(tasks.observeRootNotification("item/started", notification).emissions).toEqual([]);
+    expect(tasks.observeDescendantNotification("child", "item/started", { ...notification, threadId: "sibling" }).emissions).toEqual([]);
+    const started = observe("item/started");
+    const callId = transcript(started)[0]!.toolCallId;
+    expect(callId).toMatch(/^codex-tool-[a-f0-9]{32}$/u);
+    const tool = { childId, role: "tool", toolName: "sleep", toolCallId: callId, toolInputJson: '{"durationMs":15000}', isError: false };
+    expect(transcript(started)).toMatchObject([{ ...tool, toolPhase: "start", content: "sleep started (15s)." }]);
+    expect(observe("item/started").emissions).toEqual([]);
+    expect(observe("item/updated").emissions).toEqual([]);
+    const completed = observe("item/completed");
+    expect(transcript(completed)).toMatchObject([{ ...tool, toolPhase: "end", content: "sleep completed (15s)." }]);
+    expect(latestRun(completed)).toMatchObject({ id: run.id, state: "running",
+      children: [{ id: childId, state: "running", usage: { toolUses: 1 } }] });
+    expect(latestRun(completed)?.activity?.at(-1)).toMatchObject({ lastToolName: "sleep", summary: "sleep completed (15s)." });
+    expect(observe("item/completed").emissions).toEqual([]);
+    tasks.observeDescendantNotification("child", "turn/completed", { turn: { id: "original-turn", status: "completed" } });
+    startTurn("next-turn");
+    expect(observe("item/started").emissions).toEqual([]);
+    const next = tasks.observeDescendantNotification("child", "item/completed", { ...notification, turnId: "next-turn" });
+    expect(transcript(next)[0]!.toolCallId).not.toBe(callId);
+    expect(latestRun(next)?.children?.[0]?.usage?.toolUses).toBe(2);
+  });
+
+  it("keeps a late sleep duration for completion without publishing arbitrary native fields", () => {
+    const tasks = projection();
+    tasks.seed(taskHistory(delegatedSpawn("spawn", "child", "running")));
+    tasks.observeDescendantNotification("child", "turn/started", { turn: { id: "turn", status: "inProgress" } });
+    const observe = (method: string, extra: Record<string, number | string> = {}) =>
+      tasks.observeDescendantNotification("child", method, {
+        threadId: "child", turnId: "turn", item: { type: "sleep", id: "wait", ...extra }
+      });
+    const started = observe("item/started", { durationMs: "private detail" });
+    expect(JSON.stringify(started)).not.toContain("private detail");
+    expect(latestRun(started)?.activity?.at(-1)?.summary).toBe("sleep started.");
+    const updated = observe("item/updated", { duration_ms: 65_000 });
+    expect(updated.emissions.find(event => event.type === "subagent_transcript")?.entry)
+      .toMatchObject({ toolPhase: "update", toolInputJson: '{"durationMs":65000}', content: "sleep updated (1m 5s)." });
+    const completed = observe("item/completed");
+    expect(latestRun(completed)?.activity?.at(-1)?.summary).toBe("sleep completed (1m 5s).");
+    expect(latestRun(completed)?.children?.[0]?.usage?.toolUses).toBe(1);
+  });
+
   it("counts independent child requests and missed frames once, without the fork parent's history or cached input twice", () => {
     let tasks = projection();
     const spawn = delegatedSpawn("spawn", "child", "running");

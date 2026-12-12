@@ -5,6 +5,33 @@ import type { JsonObject, NativeThread, NativeThreadItem } from "./protocol.js";
 import { CodexEventTranslator, createTranslatorState } from "./translator.js";
 
 describe("Codex native history projection", () => {
+  it.each<{ duration: JsonObject; input: string; output?: string }>([
+    { duration: { durationMs: 500 }, input: "500ms" },
+    { duration: { durationMs: 15_000 }, input: "15s" },
+    { duration: { durationMs: 59_500 }, input: "1m" },
+    { duration: { duration_ms: 65_000 }, input: "1m 5s" },
+    { duration: { durationMs: 3_690_000 }, input: "1h 1m" },
+    { duration: { durationMs: 43_200_000 }, input: "12h" },
+    { duration: { durationMs: -1 }, input: "Wait", output: "Wait completed." }
+  ])("keeps the original sleep identity and readable duration live and on reopen: $input", ({ duration, input, output = input }) => {
+    const item: NativeThreadItem = { type: "sleep", id: "native-wait", ...duration };
+    const translator = new CodexEventTranslator();
+    const state = createTranslatorState("thread");
+    const params = { threadId: "thread", turnId: "turn", item };
+    const live = [...translator.translate("item/started", params, state), ...translator.translate("item/completed", params, state)];
+    expect(live).toEqual([
+      { type: "tool_start", callId: item.id, name: "sleep", input },
+      { type: "tool_result", callId: item.id, name: "sleep", output, isError: false }
+    ]);
+    const thread: NativeThread = { id: "thread", historyMode: "paginated", turns: [{ id: "turn", status: "completed", items: [item] }] };
+    const history = projectCodexNativeHistory(thread, { maximumEvents: 10 });
+    const reopened = history.events.filter(event => event.projectionKind.startsWith("tool_"));
+    expect(reopened).toMatchObject(live.map(payload => ({
+      nativeEntryId: item.id, metadata: { fields: { turnId: "turn", nativeEntryType: "sleep" } }, payload
+    })));
+    expect(history.activeEntryId).toBe(item.id);
+  });
+
   it.each<{ title: string; native: JsonObject; output: string; isError: boolean; historyIsError?: boolean }>([
     { title: "MCP business failure", native: { status: "failed", error: null, result: { content: [{ type: "text", text: "The record is locked." }] } },
       output: "The record is locked.", isError: true },

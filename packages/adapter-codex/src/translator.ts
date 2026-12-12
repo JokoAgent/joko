@@ -707,6 +707,8 @@ export class CodexEventTranslator {
         const started = state.itemNames.has(item.id);
         const previousInput = state.itemInputs.get(item.id);
         state.itemInputs.delete(item.id);
+        const duration = identity.input === "Wait" ? previousInput : identity.input;
+        const summary = duration === undefined || duration === "Wait" ? "Wait completed." : duration;
         if (!started) {
           rememberItemName(state.itemNames, item.id, identity.name);
           return [
@@ -716,7 +718,7 @@ export class CodexEventTranslator {
               name: identity.name,
               input: identity.input
             },
-            toolResult(item, state, "Wait completed.", false)
+            toolResult(item, state, summary, false)
           ];
         }
         const update = identity.input !== "Wait" && identity.input !== previousInput
@@ -729,7 +731,7 @@ export class CodexEventTranslator {
               input: identity.input
             }]
           : [];
-        return [...update, toolResult(item, state, "Wait completed.", false)];
+        return [...update, toolResult(item, state, summary, false)];
       }
       case "contextCompaction":
         return [{
@@ -965,17 +967,26 @@ export function toolIdentity(item: NativeThreadItem): { readonly name: string; r
     case "collabAgentToolCall":
       return { name: "collaboration", input: safeText(typeof item["prompt"] === "string" ? item["prompt"] : "Agent collaboration", 8_192) };
     case "sleep":
-      return { name: "sleep", input: sleepDurationText(item) };
+      return { name: "sleep", input: sleepDuration(item)?.text ?? "Wait" };
     default:
       return undefined;
   }
 }
 
-function sleepDurationText(item: NativeThreadItem): string {
-  const value = item["durationMs"] ?? item["duration_ms"];
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? `${Math.trunc(value)} ms`
-    : "Wait";
+/** The native display item carries the requested duration, not elapsed wall time. */
+export function sleepDuration(item: JsonObject): { readonly durationMs: number; readonly text: string } | undefined {
+  const durationMs = item["durationMs"] ?? item["duration_ms"];
+  if (typeof durationMs !== "number" || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
+  if (durationMs > 0 && durationMs < 1_000) return { durationMs, text: `${Math.round(durationMs)}ms` };
+  const total = Math.round(durationMs / 1_000);
+  const hours = Math.floor(total / 3_600);
+  const minutes = Math.floor(total / 60) % 60;
+  const seconds = total % 60;
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours}h`);
+  if (minutes > 0) parts.push(`${minutes}m`);
+  if (hours === 0 && (seconds > 0 || minutes === 0)) parts.push(`${seconds}s`);
+  return { durationMs, text: parts.join(" ") };
 }
 
 function toolResult(item: NativeThreadItem, state: TranslatorState, output: string, isError: boolean): EventPayload {

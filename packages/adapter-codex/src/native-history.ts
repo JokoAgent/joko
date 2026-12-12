@@ -17,7 +17,7 @@ import {
   type NativeThreadItem,
   type NativeTurn
 } from "./protocol.js";
-import { mcpToolCallErrorMessage, mcpToolCallFailed, safeIdentifier, safeJson, safePath, safeText, toolIdentity } from "./translator.js";
+import { mcpToolCallErrorMessage, mcpToolCallFailed, safeIdentifier, safeJson, safePath, safeText, sleepDuration, toolIdentity } from "./translator.js";
 import { CODEX_FILE_CHANGE_FALLBACK, projectCodexFileChanges } from "./file-change.js";
 import { codexRejectedTurnKind, isRejectedTurnRetryClientId, nextRejectedTurnRetryClientId } from "./rejected-turn-retry.js";
 import {
@@ -223,8 +223,10 @@ function projectItem(
       return standaloneToolProjections(item, "web_search", safeTextValue(item["query"], "Web search"), webSearchOutput(item));
     case "imageView":
       return standaloneToolProjections(item, "image_view", safePathValue(item["path"], "Image"), "Image inspected.");
-    case "sleep":
-      return standaloneToolProjections(item, "sleep", durationText(item["durationMs"] ?? item["duration_ms"]), "Wait completed.");
+    case "sleep": {
+      const duration = sleepDuration(item)?.text;
+      return standaloneToolProjections(item, "sleep", duration ?? "Wait", duration ?? "Wait completed.");
+    }
     case "imageGeneration":
       return standaloneToolProjections(
         item,
@@ -596,12 +598,6 @@ function safeTextValue(value: JsonValue | undefined, fallback: string, limit = 8
 
 function safePathValue(value: JsonValue | undefined, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? safePath(value) : fallback;
-}
-
-function durationText(value: JsonValue | undefined): string {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0
-    ? `${Math.trunc(value)} ms`
-    : "Wait";
 }
 
 function webSearchOutput(item: NativeThreadItem): string {

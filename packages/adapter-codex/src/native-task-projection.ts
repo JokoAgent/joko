@@ -11,7 +11,7 @@ import {
   type SubagentUsage
 } from "@joko/core";
 import { isJsonObject, type JsonObject, type JsonValue, type NativeThread } from "./protocol.js";
-import { safeText } from "./translator.js";
+import { safeText, sleepDuration } from "./translator.js";
 import { codexTokenCounts, codexTokenKeys } from "./token-usage.js";
 
 const MAXIMUM_RUNS = 2_048;
@@ -108,6 +108,7 @@ export class CodexNativeTaskProjection {
   readonly #runs = new Map<string, RunRecord>();
   readonly #children = new Map<string, ChildLocation>();
   readonly #pendingMessages = new Map<string, PendingMessage>();
+  readonly #sleepCalls = new Map<string, { duration: ReturnType<typeof sleepDuration>; completed: boolean }>();
 
   constructor(options: {
     readonly sessionId: string;
@@ -226,6 +227,7 @@ export class CodexNativeTaskProjection {
       }
     }
     this.#pendingMessages.clear();
+    this.#sleepCalls.clear();
     return [...this.#children].map(([childThreadId, { run }]) => ({ childThreadId, parentThreadId: run.parentThreadId }));
   }
 
@@ -297,6 +299,7 @@ export class CodexNativeTaskProjection {
       emissions.push(...this.#snapshot(run, [entry]));
     }
     this.#pendingMessages.clear();
+    this.#sleepCalls.clear();
     return emissions;
   }
 
@@ -308,9 +311,19 @@ export class CodexNativeTaskProjection {
     if (method === "thread/tokenUsage/updated") return this.#usageUpdated(threadId, params, occurredAt);
     if (method === "thread/status/changed") return this.#threadStatusChanged(threadId, params, occurredAt);
     if (method === "item/agentMessage/delta") return this.#messageDelta(threadId, params, occurredAt);
-    if (method !== "item/started" && method !== "item/completed") return emptyEffects();
+    if (method !== "item/started" && method !== "item/completed" && method !== "item/updated") return emptyEffects();
     const item = isJsonObject(params["item"]) ? params["item"] : undefined;
     if (item === undefined) return emptyEffects();
+    if (item["type"] === "sleep") {
+      const location = this.#children.get(threadId);
+      const turnId = nativeIdentity(params["turnId"]);
+      const itemId = nativeIdentity(item["id"]);
+      if (location === undefined || params["threadId"] !== threadId || turnId === undefined || itemId === undefined
+        || !this.ownsActiveTurn(threadId, turnId)) return emptyEffects();
+      const callId = opaqueId("codex-tool", JSON.stringify([threadId, turnId, itemId]));
+      return this.#observeSleep(location, callId, item, method === "item/completed", occurredAt);
+    }
+    if (method === "item/updated") return emptyEffects();
     return this.#observeItem(
       threadId,
       item,
@@ -318,6 +331,32 @@ export class CodexNativeTaskProjection {
       occurredAt,
       true
     );
+  }
+
+  #observeSleep(location: ChildLocation, callId: string, item: JsonObject, completed: boolean, occurredAt: number): CodexNativeTaskEffects {
+    const previous = this.#sleepCalls.get(callId);
+    const duration = sleepDuration(item) ?? previous?.duration;
+    if (previous?.completed || (previous !== undefined && !completed && previous.duration?.durationMs === duration?.durationMs)) {
+      return emptyEffects();
+    }
+    const { run, child } = location;
+    if (previous === undefined) {
+      if (this.#sleepCalls.size >= MAXIMUM_ACTIVITY_ENTRIES) this.#sleepCalls.delete(this.#sleepCalls.keys().next().value!);
+      child.usage = mergeToolUses(child.usage, ++child.toolUses);
+    }
+    this.#sleepCalls.set(callId, { duration, completed });
+    child.lastToolName = "sleep";
+    child.updatedAt = occurredAt;
+    this.#refreshRun(run, occurredAt);
+    const phase = completed ? "completed" : previous === undefined ? "started" : "updated";
+    const content = duration === undefined ? `sleep ${phase}.` : `sleep ${phase} (${duration.text}).`;
+    this.#activity(run, "progress", run.state, content, occurredAt, "sleep");
+    const entry = this.#transcript(run, {
+      role: "tool", childId: child.id, childTitle: child.title, content, occurredAt,
+      toolName: "sleep", toolCallId: callId, toolPhase: completed ? "end" : previous === undefined ? "start" : "update",
+      toolInputJson: JSON.stringify({ durationMs: duration?.durationMs }), isError: false
+    });
+    return { emissions: this.#snapshot(run, [entry]), lineages: [] };
   }
 
   #turnStarted(threadId: string, params: JsonObject, occurredAt: number): CodexNativeTaskEffects {
