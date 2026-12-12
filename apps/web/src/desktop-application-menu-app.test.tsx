@@ -634,6 +634,7 @@ function controllerWithState(
     refreshDiscoveredNodes: vi.fn(async () => undefined),
     disconnect: vi.fn(async () => undefined),
     retryManagedOrchestrator: vi.fn(async () => undefined),
+    listSkills: vi.fn<AppController["listSkills"]>(async () => ({ revision: 1n, skills: [] })),
     getTaskHistoryMaintenanceSupport: vi.fn(async () => ({ supported: false })),
     setNavigationOpen: vi.fn(async () => undefined),
     setNavigationLayout: vi.fn(async () => undefined),
