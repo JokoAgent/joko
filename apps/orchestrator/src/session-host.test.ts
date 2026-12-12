@@ -1269,7 +1269,18 @@ describe("SessionHost", () => {
       { role: "user", blocks: [{ kind: "text", text: "Keep this request" }] },
       { role: "assistant", blocks: [{ kind: "text", text: "Keep this response" }] }
     ]);
-    expect(context.handoff).not.toMatch(/Do not resend|Do not recover|Later request|Private input/u);
+    // The fixed safety instruction itself contains the discarded assistant's exact text.
+    const lines = context.handoff.split("\n");
+    expect(lines.slice(0, 3)).toEqual([
+      "[JOKO SAFE CONTEXT HANDOFF]", "Reason: message_rewind",
+      "Only the retained conversation before the selected message follows. Do not recover or replay removed work. Wait for new user input."
+    ]);
+    const retainedText = lines.slice(3).join("\n");
+    expect(retainedText).toContain("Keep this request");
+    expect(retainedText).toContain("Keep this response");
+    for (const excluded of ["Do not resend", "Do not recover", "Later request", "Private input"]) {
+      expect(retainedText).not.toContain(excluded);
+    }
     const adopted = f.store.getSession(sessionId).descriptor.binding;
     expect(adopted.generation).toBeGreaterThan(before.generation);
     expect(adopted.opaqueRef).not.toBe(before.opaqueRef);
