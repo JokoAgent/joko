@@ -99,13 +99,14 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(JSON.stringify(repeated)).not.toContain(preference.body);
       await expect(read(true)).resolves.toMatchObject(full);
 
-      const pending = review();
-      void pending.catch(() => {});
-      const interaction = await vi.waitFor(() => {
+      const waitForApproval = () => vi.waitFor(() => {
         const opened = store.listInteractions({ sessionId, status: "open" });
         expect(opened).toHaveLength(1);
         return opened[0]!;
       }, { timeout: 5_000 });
+      const pending = review();
+      void pending.catch(() => {});
+      const interaction = await waitForApproval();
       expect(interaction).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_review",
         summary: expect.stringContaining("personal and authorized project memories") } });
       const original = store.listOperations().find(operation => operation.kind === "memory_review")!;
@@ -141,17 +142,14 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       store.deleteSetting("service", "orchestrator", "settings.policy");
       expect(store.listInteractions({ sessionId })).toHaveLength(1);
       const source = store.findMakerMemoryEntry(targetId, "project", "release")!;
-      const promote = (requestId: string) => router.executeBridgeCall({ authorization: `Bearer ${bridge.mcpBridge.token}`, requestId,
-        sessionId, targetId, generation: 1, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_consolidate",
-        arguments: { scope: "user", sources: [source.id], target: { type: "feedback", name: "release-format",
+      const promote = (requestId: string, sourceId = source.id, name = "release-format") => router.executeBridgeCall({
+        authorization: `Bearer ${bridge.mcpBridge.token}`, requestId, sessionId, targetId, generation: 1,
+        serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_consolidate",
+        arguments: { scope: "user", sources: [sourceId], target: { type: "feedback", name,
           title: "Release format", description: "Reusable review preference", body: "Group checklist entries by priority." } } });
       const merging = promote("private-promotion");
       void merging.catch(() => {});
-      const approval = await vi.waitFor(() => {
-        const opened = store.listInteractions({ sessionId, status: "open" });
-        expect(opened).toHaveLength(1);
-        return opened[0]!;
-      }, { timeout: 5_000 });
+      const approval = await waitForApproval();
       expect(approval).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_consolidate",
         summary: expect.stringContaining("into personal memory and delete unchanged sources") } });
       const mergeOperation = store.listOperations().find(operation => operation.kind === "memory_consolidate")!;
@@ -183,14 +181,38 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(memory.list(other)).toEqual([protectedNote]);
       store.deleteSetting("service", "orchestrator", "settings.policy");
 
+      // Sharing a task while its owner is deciding must invalidate even an explicit allow_once.
+      const privateSource = memory.write(targetId, { kind: "project", name: "unshared", title: "Private checklist",
+        description: "For this project only", body: "Preserve this private note." });
+      const personalBefore = memory.personal.list();
+      const pendingPromotion = (requestId: string) => promote(requestId, privateSource.id, "pending-format");
+      const interrupted = pendingPromotion("sharing-transition");
+      void interrupted.catch(() => {});
+      const pendingApproval = await waitForApproval();
+      expect(pendingApproval).toMatchObject({ runId, attemptId, payload: { kind: "permission", toolName: "joko_memory/memory_consolidate",
+        summary: expect.stringContaining("pending-format") } });
+      const claimed = store.listOperations().find(operation => operation.kind === "memory_consolidate" && operation.status === "started")!;
+      expect(claimed).toMatchObject({ body: { sourceOperationId: operationId, queueItemId, runId, attemptId, targetId } });
+      await expect(pendingPromotion("sharing-transition")).resolves.toMatchObject({ isError: true, error: expect.stringContaining(claimed.id) });
+
       const shares = new TaskShareStore(store);
       const share = shares.create({ sessionId, shareId: "read-audience", invitationSha256Hex: "1".repeat(64) });
-      await expect(promote("shared-promotion")).rejects.toThrow("private owner");
+      host.resolveInteraction(pendingApproval.id, pendingApproval.generation, { kind: "permission", decision: "allow_once" }, "allow-after-sharing");
+      await expect(interrupted).resolves.toMatchObject({ isError: true, error: expect.stringContaining(claimed.id) });
+      const failure = store.getOperation(claimed.id);
+      expect(failure).toMatchObject({ status: "failed", bodyHash: claimed.bodyHash, error: {
+        code: "MEMORY_MAINTENANCE_FAILED", stateMayHaveChanged: false, message: expect.stringContaining("original memory input is no longer current")
+      } });
+      expect(memory.read(targetId, privateSource.id)).toEqual(privateSource);
+      expect(memory.personal.list()).toEqual(personalBefore);
+      await expect(pendingPromotion("shared-promotion")).rejects.toThrow("private owner");
       expect(await save("shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       shares.end(share.shareId);
-      await expect(promote("formerly-shared-promotion")).rejects.toThrow("private owner");
-      expect(store.listInteractions({ sessionId })).toHaveLength(2);
+      await expect(pendingPromotion("sharing-transition")).rejects.toThrow("private owner");
+      await expect(pendingPromotion("formerly-shared-promotion")).rejects.toThrow("private owner");
+      expect(store.getOperation(claimed.id)).toEqual(failure);
+      expect(store.listInteractions({ sessionId })).toHaveLength(3);
       expect(await save("formerly-shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       store.revokeConnection(connection.id);
