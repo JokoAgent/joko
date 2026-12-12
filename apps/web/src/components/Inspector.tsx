@@ -1830,7 +1830,11 @@ export function FilesPanel({ controller, workspace, sessionId, visible = true, c
                 />
               </div>
               {csvMode === "table" && (() => {
-                const parsed = parseDelimitedPreview(draftBuffer.current?.editorText ?? editorPreview?.text ?? selectedPreview?.text ?? "", inspectorDelimitedSep);
+                // A retained draft can outlive write access or a cached read.
+                // Match Source: only the current editor may supply draft cells.
+                const draft = editorPreview !== undefined && draftBuffer.current?.baseline.path === editorPreview.path
+                  ? draftBuffer.current : undefined;
+                const parsed = parseDelimitedPreview(draft?.editorText ?? editorPreview?.text ?? selectedPreview?.text ?? "", inspectorDelimitedSep);
                 return (
                   <div style={{ height: 340, minHeight: 220, display: "flex", flexDirection: "column", border: "1px solid var(--line)" }}>
                     <SpreadsheetTable

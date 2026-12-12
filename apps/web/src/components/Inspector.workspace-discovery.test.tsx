@@ -80,6 +80,55 @@ describe("Inspector workspace discovery", () => {
     expect(container.textContent).toContain("recovered.ts");
   });
 
+  it.each([["csv", ","], ["tsv", "\t"]] as const)("keeps Inspector %s cells aligned with Source across read-only and cached previews", async (extension, separator) => {
+    const path = `report.${extension}`, entry = file(path);
+    const contents = (name: string) => `Name${separator}Count\n${name}${separator}42`;
+    const snapshot = (name: string, revision = "same") => ({ path, name: path, kind: "text" as const, text: contents(name), revision, truncated: false });
+    const refresh = deferred<ReturnType<typeof snapshot>>();
+    const readWorkspaceFile = vi.fn<AppController["readWorkspaceFile"]>()
+      .mockResolvedValueOnce(snapshot("Disk")).mockReturnValueOnce(refresh.promise).mockResolvedValue(snapshot("Rebound"));
+    const writeWorkspaceTextFile = vi.fn();
+    const panel = (canWrite: boolean, revision = "initial", connectionGeneration = 1) => <FilesPanel
+      controller={{ state: { connectionGeneration, effectiveLocale: "en" }, listWorkspaceEntries: async () => [entry],
+        readWorkspaceFile, writeWorkspaceTextFile,
+        peekWorkspaceFile: () => connectionGeneration === 1 && revision === "refresh" ? snapshot("Cached", "cached") : undefined
+      } as unknown as AppController}
+      workspace={{ ...workspace([entry]), revision }} sessionId="session-one" canWrite={canWrite} t={t} onSelectionQuote={() => undefined} />;
+    const { container, root } = await mount(panel(true));
+    const cells = () => [...container.querySelectorAll("tbody td")].map(cell => cell.textContent);
+    const switchTo = (label: string) => act(async () => [...container.querySelectorAll<HTMLButtonElement>(".spreadsheet-mode-toggle button")]
+      .find(button => button.textContent === label)!.click());
+    await act(async () => container.querySelector<HTMLButtonElement>(".file-tree__row")!.click());
+    expect(cells()).toEqual(["Disk", "42"]);
+    await switchTo("Source");
+    const editor = container.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, contents("Draft"));
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await switchTo("Table");
+    expect(cells()).toEqual(["Draft", "42"]);
+
+    await act(async () => root.render(panel(false)));
+    expect(cells()).toEqual(["Disk", "42"]);
+    await switchTo("Source");
+    expect(container.querySelector<HTMLTextAreaElement>(".workspace-file-editor-pane--read-only textarea")?.value).toBe(contents("Disk"));
+    await switchTo("Table");
+    await act(async () => root.render(panel(false, "refresh")));
+    await act(async () => root.render(panel(true, "refresh")));
+    expect(cells()).toEqual(["Cached", "42"]);
+    expect(container.querySelector<HTMLTextAreaElement>(".workspace-file-editor-pane--read-only textarea")?.value).toBe(contents("Cached"));
+
+    await act(async () => refresh.resolve(snapshot("Disk")));
+    expect(cells()).toEqual(["Draft", "42"]);
+    expect(container.querySelector("textarea")?.value).toBe(contents("Draft"));
+    await act(async () => root.render(panel(true, "refresh", 2)));
+    expect(cells()).toEqual(["Rebound", "42"]);
+    expect(container.querySelector("textarea")?.value).toBe(contents("Rebound"));
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(3);
+    expect(writeWorkspaceTextFile).not.toHaveBeenCalled();
+  });
+
   it("retires the Inspector XLSX cache on a new connection while file metadata is pending", async () => {
     const path = "pending.xlsx", entry = file(path);
     const metadata = { path, name: path, kind: "binary" as const, revision: "same", byteSize: 1024, truncated: false };
