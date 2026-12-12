@@ -4,7 +4,7 @@ import { capabilityNames, isGeminiChatEndpoint } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, BackendView, ProviderCompatibilityView, ProviderConfigurationView, ProviderDraft, ProviderModelConfigurationView, ProviderRuntimeConfigurationView, ModelInputModalityView } from "../model.js";
 import { deferredToolsRouteEligible, emptyProviderModel, emptyProviderRuntime, providerCatalogEndpointValid, providerCompatibilityLabel, providerCredentialBindingsValid, providerEndpointOrigin, providerRequestPathValid, retainDeferredToolsOnSameRoute, supportsProviderField, updateProviderModelMetadata } from "../provider-runtime-draft.js";
-import { discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
+import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, finalizeProviderPresetEndpoint, modelInterfaceConfiguration, providerPresetRuntime, providerPresets, supportsProviderPreset, updateProviderPresetEndpoint, type ProviderPreset } from "../provider-presets.js";
 import { randomUuid } from "../web-crypto.js";
 import type { Translator } from "./types.js";
 import { Button, CheckboxControl, ErrorBanner, IconButton, Modal, SelectControl, SwitchControl, cx } from "./ui.js";
@@ -127,7 +127,9 @@ export function ProviderEditor({ open, provider, preset, backends, credentials, 
         setDraft(prepared); setSecrets((values) => ({ ...values, [value.backendId]: "" }));
       }
       if (!current()) return;
-      await api.saveProvider(prepared, owner.abort.signal);
+      await api.saveProvider(provider === undefined ? { ...prepared,
+        runtimes: prepared.runtimes.map(value => applyFreshProviderPresetDefaults(value, freshSeeds))
+      } : prepared, owner.abort.signal);
       if (current()) { setSecrets({}); onSaved(); }
     } catch { if (current()) setSaveError(t(credentialSaved ? "settings.customProvider.credentialSaved" : "settings.customProvider.saveFailed")); }
     finally { if (current()) { owner.pending = false; setSaving(false); } }

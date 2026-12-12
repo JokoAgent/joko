@@ -1,10 +1,11 @@
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT, claudeManagedThinkingLevels } from "@joko/adapter-claude-code";
-import { piProviderModel } from "@joko/adapter-pi";
+import { PI_MANAGED_PROVIDER_SUPPORT, piProviderModel } from "@joko/adapter-pi";
 import type { BackendDescriptor } from "@joko/core";
 import { CredentialManager, CredentialVault, ProviderCatalogManager, ProviderAccountBalanceProvider } from "@joko/orchestrator";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
@@ -42,17 +43,21 @@ describe("mounted Provider configuration", () => {
     vi.restoreAllMocks();
   });
 
-  async function openClaudePresets(label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
-    const backendId = "claude-code";
-    class ClaudeProviderAdapter extends ManagedProviderAdapter {
+  function openClaudePresets(label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
+    return openPresets("claude-code", label, seed);
+  }
+
+  async function openPresets(backendId: "pi" | "claude-code", label: string, seed?: (providers: ProviderCatalogManager) => Promise<void>) {
+    const displayName = backendId === "pi" ? "Pi" : "Claude Code";
+    class PresetProviderAdapter extends ManagedProviderAdapter {
       override async describe(): Promise<BackendDescriptor> {
-        return { ...await super.describe(), providerRuntimeSupport: CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
+        return { ...await super.describe(), providerRuntimeSupport: backendId === "pi" ? PI_MANAGED_PROVIDER_SUPPORT : CLAUDE_LOCAL_MANAGED_PROVIDER_SUPPORT };
       }
     }
     fixture = await OrchestratorE2eFixture.start({
       webDirectory: resolve(process.env.JOKO_MOUNTED_WEB_DIR!), profiles: [],
-      backendFactories: [{ instanceId: backendId, adapterKind: "claude-agent-sdk-stdio", displayName: "Claude Code",
-        create: () => new ClaudeProviderAdapter({ ...PI_LIKE_PROFILE, id: backendId, displayName: "Claude Code" }) }],
+      backendFactories: [{ instanceId: backendId, adapterKind: backendId === "pi" ? "pi" : "claude-agent-sdk-stdio", displayName,
+        create: () => new PresetProviderAdapter({ ...PI_LIKE_PROFILE, id: backendId, displayName }) }],
       createAuxiliaryServices: async (store, directory) => {
         const vault = await CredentialVault.open(join(directory, "provider-vault.key"));
         const credentials = new CredentialManager({ vault, storagePath: join(directory, "provider-credentials.json") });
@@ -83,6 +88,40 @@ describe("mounted Provider configuration", () => {
     };
     return { backendId, inspector, providers: fixture.application.providers!, add, errors };
   }
+
+  mountedIt("saves the Hugging Face Hy4 Pi default to its native snapshot without overriding an existing off selection", { timeout: 90_000 }, async () => {
+    const root = "https://router.huggingface.co/v1", modelId = "tencent/Hy4-preview";
+    const id = "huggingface", key = "mounted-huggingface-key";
+    const levels = { off: "none", minimal: null, low: null, medium: null, high: "high", xhigh: null, max: null };
+    const { backendId, inspector, providers, add, errors } = await openPresets("pi", "Hugging Face", catalog =>
+      catalog.upsertConfiguration({
+        providerId: id, displayName: "Original Hy4", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "pi", credentialBindings: {}, credentialOrigin: "",
+          provider: { id, catalogPresetId: id, keyless: true, baseUrl: root, api: "openai-completions",
+            models: [{ id: modelId, name: "My Hy4", reasoning: true, thinkingLevelMap: levels, defaultEffort: "off" }] } }]
+      }));
+    await add("Hugging Face", key);
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === id + "-2")!;
+    const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+    expect(runtime).toMatchObject({ catalogPresetId: id, endpoint: root, credentialOrigin: "https://router.huggingface.co" });
+    expect(runtime.models.find(model => model.modelId === modelId)).toMatchObject({
+      defaultVisible: false, defaultEffort: "high", reasoning: true, contextWindowTokens: 1_000_000n, maximumOutputTokens: 64_000n
+    });
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, modelId)).toMatchObject({
+      modelId, baseUrl: root, api: "openai-completions", supportsImages: false, authorization: "Bearer " + key
+    });
+    const snapshot = await providers.createPiGenerationSnapshot({
+      snapshotsRoot: join(fixture!.rootDirectory, "hy4-snapshots"), modelEnabled: (_, model) => model === modelId
+    });
+    expect(JSON.parse(await readFile(join(snapshot.agentHome, "settings.json"), "utf8"))).toMatchObject({
+      modelThinkingLevels: { [id + "/" + modelId]: "off", [saved.providerId + "/" + modelId]: "high" }
+    });
+    expect(JSON.parse(await readFile(join(snapshot.agentHome, "models.json"), "utf8"))).toMatchObject({
+      providers: { [saved.providerId]: { baseUrl: root, api: "openai-completions", models: [{ id: modelId, thinkingLevelMap: levels }] } }
+    });
+    expect(errors).toEqual([]);
+  });
 
   mountedIt("saves only the new Zen seeds on their own routes without borrowing a same-ID Go model", { timeout: 90_000 }, async () => {
     const root = "https://opencode.ai/inference/anthropic", endpoint = "https://opencode.ai/inference/openai/v1";

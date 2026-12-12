@@ -1,7 +1,7 @@
 import { capabilityNames, publicModelNativeApi, publicModelRecommendedBackend, publicProviderModel, providerInterfaceProfiles } from "@joko/contracts";
 import { expect, it } from "vitest";
 import type { BackendView, ProviderModelConfigurationView } from "./model.js";
-import { discoveredProviderModelInterface, providerModelInterfaceOptions, providerPresetMatches, providerPresetName, providerPresetRuntime, providerPresets, updateProviderPresetEndpoint } from "./provider-presets.js";
+import { applyFreshProviderPresetDefaults, discoveredProviderModelInterface, providerModelInterfaceOptions, providerPresetMatches, providerPresetName, providerPresetRuntime, providerPresets, updateProviderPresetEndpoint } from "./provider-presets.js";
 
 const base: Omit<BackendView, "id" | "name"> = {
   version: "1", health: "healthy", capabilities: new Map([[capabilityNames.providerManagedCatalog, { name: capabilityNames.providerManagedCatalog, supported: true, options: [] }]])
@@ -139,6 +139,51 @@ it("keeps Tencent Code Latest visible and GLM-5 optional on every Tencent Cloud 
     const runtime = providerPresetRuntime(preset, backend)!;
     expect(runtime.models.map(model => model.modelId)).toEqual(["tc-code-latest", "glm-5"]);
     expect(runtime.models.filter(model => model.defaultVisible !== false).map(model => model.modelId)).toEqual(["tc-code-latest"]);
+  }
+});
+
+it("recommends high only on the native Pi Hugging Face Hy4 preview seed and keeps off mapped to none", () => {
+  const preset = providerPresets.find(item => item.id === "huggingface")!;
+  const endpoint = "https://router.huggingface.co/v1", modelId = "tencent/Hy4-preview";
+  const runtime = providerPresetRuntime(preset, pi)!;
+  expect(runtime).toMatchObject({ endpoint, compatibility: "openaiCompletions" });
+  expect(runtime.models.filter(row => row.modelId === modelId)).toMatchObject([{
+    defaultVisible: false, defaultEffort: "high", reasoning: true, inputModalities: ["text"],
+    contextWindowTokens: 1_000_000, maximumOutputTokens: 64_000
+  }]);
+  expect(runtime.models.find(row => row.modelId === modelId)!.thinkingLevels).toEqual([
+    { effortId: "off", nativeLevel: "none" }, { effortId: "minimal" }, { effortId: "low" }, { effortId: "medium" },
+    { effortId: "high", nativeLevel: "high" }, { effortId: "xhigh" }, { effortId: "max" }
+  ]);
+  expect(runtime.models.find(row => row.modelId === "tencent/Hy3")!.defaultEffort).toBeUndefined();
+  for (const backend of [claude, { ...codex, providerRuntimeSupport: pi.providerRuntimeSupport! },
+    { ...pi, providerRuntimeSupport: { ...pi.providerRuntimeSupport!, fields: [] } }]) {
+    expect(providerPresetRuntime(preset, backend)!.models.find(row => row.modelId === modelId)!.defaultEffort).toBeUndefined();
+  }
+  for (const spec of [{ wireProtocol: "openai-responses", baseUrl: endpoint },
+    { wireProtocol: "openai-completions", baseUrl: endpoint + "/other" }]) {
+    const retargeted = providerPresetRuntime({ ...preset, runtimes: { pi: spec } }, pi)!;
+    expect(retargeted.models.find(row => row.modelId === modelId)!.defaultEffort).toBeUndefined();
+  }
+});
+
+it("applies Hugging Face Hy4 only at save and never promotes copied, edited or retargeted rows", () => {
+  const preset = providerPresets.find(item => item.id === "huggingface")!;
+  const fresh = new WeakSet<ProviderModelConfigurationView>();
+  const draft = providerPresetRuntime(preset, pi, fresh)!;
+  const seed = draft.models.find(row => row.modelId === "tencent/Hy4-preview")!;
+  const save = (runtime: typeof draft) => applyFreshProviderPresetDefaults(runtime, fresh).models.find(row => row.modelId === seed.modelId)!;
+  expect(save(draft).defaultEffort).toBe("high");
+  expect(seed.defaultEffort).toBeUndefined();
+  for (const endpoint of [draft.endpoint + "/proxy", "https://relay.example.test/v1"]) {
+    expect(save(updateProviderPresetEndpoint(preset, draft, pi, endpoint, fresh)).defaultEffort).toBeUndefined();
+  }
+  expect(save({ ...draft, requestPath: "/other" }).defaultEffort).toBeUndefined();
+  expect(save({ ...draft, compatibility: "openaiResponses" }).defaultEffort).toBeUndefined();
+  expect(save({ ...draft, backendId: "claude-code" }).defaultEffort).toBeUndefined();
+  for (const row of [{ ...seed }, { ...seed, defaultEffort: "off" }, { ...seed, thinkingLevels: [] },
+    { ...seed, endpoint: draft.endpoint + "/other" }, { ...seed, compatibility: "openaiResponses" as const }]) {
+    expect(save({ ...draft, models: [row] })).toBe(row);
   }
 });
 

@@ -82,6 +82,8 @@ const catalogNames: Readonly<Record<string, string>> = {
   "xiaomi-token-plan-ams": "MiMo Token Plan (Amsterdam)", "xiaomi-token-plan-sgp": "MiMo Token Plan (Singapore)"
 };
 const staticPresetIds = new Set(presets.map(preset => preset.id));
+const huggingFaceRoot = "https://router.huggingface.co/v1";
+const huggingFaceHy4 = "tencent/Hy4-preview";
 
 // These seeds belong to the existing, catalog-derived Zen wizard only. They
 // do not identify a saved endpoint or declare a discovery route for the host.
@@ -233,7 +235,8 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
     && (model.requiredInterfaceId === undefined
       || discoveredProviderModelInterface(model.id, backend, spec.baseUrl, preset.id)?.id === model.requiredInterfaceId)
     && publicProviderModel(preset.id, model.id)?.status !== "retired");
-  return {
+  const seeds = freshSeeds ?? new WeakSet<ProviderModelConfigurationView>();
+  const draft: ProviderRuntimeConfigurationView = {
     ...emptyProviderRuntime(backend),
     catalogPresetId: preset.id,
     compatibility,
@@ -258,12 +261,28 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
       freshSeeds?.add(row);
       return [row];
     }),
-      ...catalogSuggestions(preset.id, spec.baseUrl, compatibility, backend, backendId, new Set(preset.models.map(model => model.id)))]
+      ...catalogSuggestions(preset.id, spec.baseUrl, compatibility, backend, backendId, new Set(preset.models.map(model => model.id)),
+        spec.wireProtocol === "openai-completions" ? seeds : undefined)]
   };
+  // Standalone previews are final. In the editor, do not copy this route's
+  // recommendation into edited rows, transfers or a credential retry draft.
+  return freshSeeds ? draft : applyFreshProviderPresetDefaults(draft, seeds);
+}
+
+export function applyFreshProviderPresetDefaults(runtime: ProviderRuntimeConfigurationView,
+  freshSeeds: WeakSet<ProviderModelConfigurationView>): ProviderRuntimeConfigurationView {
+  if (runtime.catalogPresetId !== "huggingface" || runtime.backendId !== "pi" || runtime.endpoint !== huggingFaceRoot
+    || runtime.compatibility !== "openaiCompletions" || runtime.requestPath !== undefined) return runtime;
+  return { ...runtime, models: runtime.models.map(model => {
+    if (!freshSeeds.has(model) || model.modelId !== huggingFaceHy4 || !model.reasoning || model.defaultEffort !== undefined
+      || (model.endpoint ?? runtime.endpoint) !== huggingFaceRoot || (model.compatibility ?? runtime.compatibility) !== "openaiCompletions"
+      || !model.thinkingLevels.some(level => level.effortId === "high" && level.nativeLevel === "high")) return model;
+    return { ...model, defaultEffort: "high" };
+  }) };
 }
 
 function catalogSuggestions(id: string, endpoint: string, compatibility: ProviderCompatibilityView,
-  backend: BackendView, kind: PresetBackend, known: Set<string>): ProviderModelConfigurationView[] {
+  backend: BackendView, kind: PresetBackend, known: Set<string>, freshSeeds?: WeakSet<ProviderModelConfigurationView>): ProviderModelConfigurationView[] {
   if (id === "openai") return []; // The native Codex account has its own authenticated catalog.
   const origin = providerEndpointOrigin(endpoint);
   const groups = modelCatalog.get(catalogSources.get(id) ?? id) ?? [];
@@ -281,9 +300,12 @@ function catalogSuggestions(id: string, endpoint: string, compatibility: Provide
       const selection = presetModel({ id: modelId, name, contextWindow, maxOutput, supportsImageInput, reasoning, reasoningEfforts, piEffortAliases, reasoningDefaultEffort,
         piApi: group.api, route: { baseUrl: group.endpoint, wireProtocol: group.api } },
       id, endpoint, compatibility, backend, kind);
-      suggestions.push({ ...selection,
+      const row = { ...selection,
         compatibility: selection.compatibility ?? (protocol === compatibility ? undefined : protocol),
-        endpoint: selection.endpoint ?? (exactEndpoint ? undefined : group.endpoint), defaultVisible: selection.defaultVisible ?? false });
+        endpoint: selection.endpoint ?? (exactEndpoint ? undefined : group.endpoint), defaultVisible: selection.defaultVisible ?? false };
+      if (kind === "pi" && id === "huggingface" && modelId === huggingFaceHy4 && group.api === "openai-completions"
+        && group.endpoint === huggingFaceRoot && endpoint === huggingFaceRoot) freshSeeds?.add(row);
+      suggestions.push(row);
     }
   }
   return suggestions;
