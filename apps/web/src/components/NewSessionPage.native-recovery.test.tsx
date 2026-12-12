@@ -1218,6 +1218,9 @@ describe("new-task worktree authority", () => {
     expect(probe).toHaveBeenCalledTimes(2);
     expect(listSources).toHaveBeenCalledExactlyOnceWith("target-1", expect.any(AbortSignal));
     expect(worktreeSourceSelect(container).value).toBe("refs/heads/main");
+    expect(sendButton(container).disabled).toBe(true);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).not.toHaveBeenCalled();
     await act(async () => {
       setSelect(worktreeSourceSelect(container), "refs/remotes/origin/topic");
       worktreeRefreshCheckbox(container).click();
@@ -1406,16 +1409,19 @@ describe("new-task worktree authority", () => {
     expect(dialog.textContent).toContain("main");
   });
 
+  const releaseSources: readonly WorktreeSourceView[] = [
+    { ref: "refs/heads/main", commit: "a".repeat(40), name: "main", remote: false, current: true },
+    { ref: "refs/heads/release", commit: "b".repeat(40), name: "release", remote: false, current: false }
+  ];
+
   it("reclaims Worktree authority for a rehydrated draft on the same connection and Target", async () => {
     const probe = vi.fn(async (targetId: string) => ({ targetId, eligibility: "eligible" as const, canRefreshRemote: false }));
     const api = controller({
       discover: async () => [], draft: freshWorktreeDraft(true, "refs/heads/main"), worktreeEnabled: true, probe,
-      listSources: async () => [
-        { ref: "refs/heads/main", commit: "a".repeat(40), name: "main", remote: false, current: true },
-        { ref: "refs/heads/release", commit: "b".repeat(40), name: "release", remote: false, current: false }
-      ]
+      listSources: async () => releaseSources
     });
-    const { container, rerender } = await renderPage(api, vi.fn(async () => undefined));
+    const onSubmit = vi.fn(async () => undefined);
+    const { container, rerender } = await renderPage(api, onSubmit);
     await flush();
     expect(worktreeSourceSelect(container).value).toBe("refs/heads/main");
     const previousCalls = probe.mock.calls.length;
@@ -1426,7 +1432,93 @@ describe("new-task worktree authority", () => {
     expect(probe.mock.calls.length).toBeGreaterThan(previousCalls);
     expect(worktreeSourceSelect(container).value).toBe("refs/heads/release");
     expect(sendButton(container).disabled).toBe(false);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      selection: { kind: "target", targetId: "target-1" }, worktree: { sourceRef: "refs/heads/release", refreshRemote: false }
+    }), expect.anything(), expect.anything());
   });
+
+  it("persists the selected branch through workspace preparation and retries without sending before validation", async () => {
+    vi.useFakeTimers();
+    const preparation = deferred<void>();
+    const catalog = deferred<readonly WorktreeSourceView[]>();
+    const draft = freshWorktreeDraft(true, "refs/heads/release", true);
+    const probe = vi.fn<(targetId: string) => Promise<TargetWorktreeProbeView>>()
+      .mockResolvedValueOnce({ targetId: "target-1", eligibility: "unavailable", canRefreshRemote: false })
+      .mockResolvedValueOnce({ targetId: "target-1", eligibility: "eligible", currentBranch: "main", canRefreshRemote: true });
+    const api = controller({ discover: async () => [], draft, worktreeEnabled: true, probe,
+      prepareWorkspace: () => preparation.promise, listSources: () => catalog.promise });
+    const onSubmit = vi.fn(async () => undefined);
+    const { container } = await renderPage(api, onSubmit);
+    await act(async () => { await vi.advanceTimersByTimeAsync(420); });
+    expect(probe).not.toHaveBeenCalled();
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: draft.worktree }));
+    expect(sendButton(container).disabled).toBe(true);
+
+    await act(async () => preparation.resolve());
+    expect(sendButton(container).disabled).toBe(true);
+    await act(async () => buttonWithText(container, "worktree.retry").click());
+    expect(api.listTargetWorktreeSources).toHaveBeenCalledExactlyOnceWith("target-1", expect.any(AbortSignal));
+    expect(sendButton(container).disabled).toBe(true);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => catalog.resolve(releaseSources));
+    expect(worktreeSourceSelect(container).value).toBe("refs/heads/release");
+    expect(worktreeRefreshCheckbox(container).checked).toBe(true);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      worktree: { sourceRef: "refs/heads/release", refreshRemote: true }
+    }), expect.anything(), expect.anything());
+  });
+
+  it("requires an explicit replacement when the saved source is absent from the project's branch catalog", async () => {
+    vi.useFakeTimers();
+    const draft = freshWorktreeDraft(true, "refs/heads/release", true);
+    const api = controller({ discover: async () => [], draft, worktreeEnabled: true,
+      probe: async targetId => ({ targetId, eligibility: "eligible", currentBranch: "main", canRefreshRemote: true }),
+      listSources: async () => releaseSources.filter(source => source.current) });
+    Object.assign(api, {
+      getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({ targetId, eligibility: "eligible", linkedWorktrees: [] })
+    });
+    const onSubmit = vi.fn(async () => undefined);
+    const { container } = await renderPage(api, onSubmit);
+    await act(async () => { await vi.advanceTimersByTimeAsync(420); });
+    expect(container.querySelector(".new-task-worktree__recovery")?.textContent).toContain("refs/heads/release");
+    expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({ worktree: draft.worktree }));
+    expect(sendButton(container).disabled).toBe(true);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).not.toHaveBeenCalled();
+    await act(async () => buttonWithText(container, "worktree.source main").click());
+    expect(sendButton(container).disabled).toBe(false);
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      worktree: { sourceRef: "refs/heads/main", refreshRemote: false }
+    }), expect.anything(), expect.anything());
+  });
+
+  it.each(["requested Target", "pairing", "connection generation", "Target revision"] as const)(
+    "does not reuse a restored source after a change of %s even if the same branch exists", async change => {
+      const profile = connectionProfile("profile", "server");
+      const api = controller({ discover: async () => [], profile, draft: freshWorktreeDraft(true, "refs/heads/release", true),
+        worktreeEnabled: true, probe: async targetId => ({ targetId, eligibility: "eligible", currentBranch: "main", canRefreshRemote: true }),
+        listSources: async () => releaseSources });
+      const onSubmit = vi.fn(async () => undefined);
+      const { container, rerender } = await renderPage(api, onSubmit);
+      expect(worktreeSourceSelect(container).value).toBe("refs/heads/release");
+      if (change === "requested Target") await rerender(api, "target-2");
+      else if (change === "pairing") await rerender({ ...api, state: { ...api.state, activeProfile: { ...profile, deviceId: "replacement" } } });
+      else if (change === "connection generation") await rerender({ ...api, state: { ...api.state, connectionGeneration: 2 } });
+      else await rerender({ ...api, state: { ...api.state, snapshot: { ...api.state.snapshot,
+        targets: api.state.snapshot.targets.map(target => ({ ...target, revision: 2n })) } } });
+      await flush();
+      expect(worktreeSourceSelect(container).value).toBe("refs/heads/main");
+      expect(worktreeRefreshCheckbox(container).checked).toBe(false);
+      await act(async () => sendButton(container).click());
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        selection: { kind: "target", targetId: change === "requested Target" ? "target-2" : "target-1" },
+        worktree: { sourceRef: "refs/heads/main", refreshRemote: false }
+      }), expect.anything(), expect.anything());
+    });
 
   it("retires the worktree popover and its one-time choice when a new connection reuses a Target ID", async () => {
     const probe = vi.fn(async (targetId: string) => ({ targetId, eligibility: "eligible" as const, canRefreshRemote: false }));

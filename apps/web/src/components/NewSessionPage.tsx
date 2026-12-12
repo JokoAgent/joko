@@ -287,8 +287,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [planMode, setPlanMode] = useState(false);
   const [worktreeEnabled, setWorktreeEnabled] = useState(() => controller.state.preferences.newSessionWorktreeEnabled);
   const [worktreeAuthority, setWorktreeAuthority] = useState<string>();
-  const [storedWorktreeSourceRef, setWorktreeSourceRef] = useState<string>();
-  const [storedRefreshWorktreeRemote, setRefreshWorktreeRemote] = useState(false);
+  const [worktreeChoice, setWorktreeChoice] = useState<{
+    readonly owner: string; readonly sourceRef: string | undefined; readonly refreshRemote: boolean;
+  }>();
   const [worktreeProbe, setWorktreeProbe] = useState<TargetWorktreeProbeView>();
   const [worktreeSources, setWorktreeSources] = useState<readonly WorktreeSourceView[]>([]);
   const [worktreeLoading, setWorktreeLoading] = useState(false);
@@ -935,17 +936,21 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const canUseAddMenu = goalCommandSupported || attachmentPolicy.images || attachmentPolicy.files || canMention || commandItems.length > 0
     || canSelectExtraDirectories && selectableExtraDirectories.length > 0;
   const supportsWorktreeWorkspaceSummary = typeof controller.getTargetWorktreeWorkspaceSummary === "function";
-  const worktreeOwnerKey = JSON.stringify([
-    controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.deviceId,
-    controller.state.activeProfile?.endpointPublicKey, controller.state.connectionGeneration, selected?.id, selected?.revision?.toString()
+  const worktreeConnection = JSON.stringify([pairedPin, controller.state.connectionGeneration]);
+  const worktreeHydrationOwner = useRef({ profileScope, connection: worktreeConnection });
+  const worktreeOwnerKeyFor = (target: typeof selected) => JSON.stringify([
+    worktreeConnection, target?.id, target?.revision?.toString(), target?.workspaceId
   ]);
-  const worktreeApplicable = selected !== undefined && startKind === "fresh"
-    && usableWorkspace?.kind === "userProject" && selected.remoteWorkspace === undefined;
-  // Target IDs can repeat across connections. Reject the old snapshot on the
-  // first render, before the next probe effect clears and replaces its data.
+  const worktreeOwnerKey = worktreeOwnerKeyFor(selected);
+  // A local draft owns a preference, not a probe result. Keep it through workspace
+  // preparation and retries, but never borrow it for a different connection or Target.
+  const worktreeCandidate = selected !== undefined && startKind === "fresh" && selected.remoteWorkspace === undefined
+    && (workspace === undefined || workspace.kind === "userProject");
+  const worktreeApplicable = worktreeCandidate && usableWorkspace !== undefined;
   const ownsWorktreeState = worktreeApplicable && worktreeAuthority === worktreeOwnerKey;
-  const worktreeSourceRef = ownsWorktreeState ? storedWorktreeSourceRef : undefined;
-  const refreshWorktreeRemote = ownsWorktreeState && storedRefreshWorktreeRemote;
+  const currentWorktreeChoice = worktreeCandidate && worktreeChoice?.owner === worktreeOwnerKey ? worktreeChoice : undefined;
+  const worktreeSourceRef = currentWorktreeChoice?.sourceRef;
+  const refreshWorktreeRemote = currentWorktreeChoice?.refreshRemote === true;
   const wtExistingWorktree = ownsWorktreeState ? storedExistingWorktree : undefined;
   const wtOneOff = ownsWorktreeState && storedOneOff;
   const wtUseMainOnce = ownsWorktreeState && storedUseMainOnce;
@@ -962,6 +967,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ? resolveProjectWorktreeEnabled(controller.state.preferences, projectWorktreeKey)
     : controller.state.preferences.newSessionWorktreeEnabled;
   const worktreeEligible = currentWorktreeProbe?.eligibility === "eligible";
+  const worktreeCatalogReady = worktreeEligible && !worktreeLoading && worktreeError === undefined;
+  const worktreeSourceMissing = worktreeCatalogReady && worktreeSourceRef !== undefined
+    && !worktreeSources.some(source => source.ref === worktreeSourceRef);
+  const suggestedWorktreeSource = worktreeSources.find(source => source.current) ?? worktreeSources[0];
   const worktreeConfirmedIneligible = currentWorktreeProbe !== undefined
     && worktreeEligibilityConfirmsPlainTask(currentWorktreeProbe.eligibility);
   const worktreeProbeNeedsRetry = currentWorktreeProbe?.eligibility === "unsafe"
@@ -1313,8 +1322,15 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       setNativeReference(draft?.nativeStart.kind === "attach" ? draft.nativeStart.reference : "");
       setNativeSelectionWarning(undefined);
       setWorktreeEnabled(controllerRef.current.state.preferences.newSessionWorktreeEnabled);
-      setWorktreeSourceRef(draft?.worktree?.sourceRef);
-      setRefreshWorktreeRemote(draft?.worktree?.refreshRemote ?? false);
+      const priorOwner = worktreeHydrationOwner.current;
+      const sameConnection = priorOwner.profileScope !== profileScope || priorOwner.connection === worktreeConnection;
+      worktreeHydrationOwner.current = { profileScope, connection: worktreeConnection };
+      const draftTarget = sameConnection && draft?.nativeStart.kind === "fresh" && draft.selection.kind === "target"
+        && restoredSelection?.kind === "target" && draft.selection.targetId === restoredSelection.targetId
+        ? snapshot.targets.find(target => target.id === restoredSelection.targetId) : undefined;
+      setWorktreeChoice(draftTarget && draft?.worktree ? {
+        owner: worktreeOwnerKeyFor(draftTarget), sourceRef: draft.worktree.sourceRef, refreshRemote: draft.worktree.refreshRemote
+      } : undefined);
       setDraftError(hydrationError);
       setHydratedProfileScope(hydrationOwnerScope);
       if (draftResult.status === "fulfilled" && pendingResult.status === "fulfilled" && !pending
@@ -1388,8 +1404,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         : restoredOptions.permissionModes[0] ?? "ask");
       setPlanMode(restoredOptions.planModeSupported && restored.planMode);
       setWorktreeEnabled(controllerRef.current.state.preferences.newSessionWorktreeEnabled);
-      setWorktreeSourceRef(restored.worktree?.sourceRef);
-      setRefreshWorktreeRemote(restored.worktree?.refreshRemote ?? false);
       const restoredExtraDirectories = selection.kind === "target"
         ? snapshot.extraDirectories.filter(directory => directory.workspaceId === selected?.workspaceId
           && directory.trusted && directoryAccess.includes(directory.access))
@@ -1436,8 +1450,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setPermissionMode(options.permissionModes.includes(defaultPermission) ? defaultPermission : options.permissionModes[0] ?? "ask");
     setPlanMode(options.planModeSupported && (defaults?.planMode ?? false));
     setWorktreeEnabled(controllerRef.current.state.preferences.newSessionWorktreeEnabled);
-    setWorktreeSourceRef(undefined);
-    setRefreshWorktreeRemote(false);
     setStartKind("fresh");
     setNativeReference("");
     setNativeSelectionWarning(undefined);
@@ -1537,9 +1549,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (!hydrated) return;
     const authorityTargetId = worktreeApplicable ? selected!.id : undefined;
     setWorktreeAuthority(authorityTargetId === undefined ? undefined : worktreeOwnerKey);
+    if (!worktreeCandidate || worktreeChoice?.owner !== worktreeOwnerKey) setWorktreeChoice(undefined);
     if (authorityTargetId === undefined || worktreeAuthority !== undefined && worktreeAuthority !== worktreeOwnerKey) {
-      setWorktreeSourceRef(undefined);
-      setRefreshWorktreeRemote(false);
       setWtExistingWorktree(undefined);
       setWtOneOff(false);
       setWtUseMainOnce(false);
@@ -1564,9 +1575,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         throw new Error(translatorRef.current("worktree.probeTargetMismatch"));
       }
       setWorktreeProbe(probe);
-      if (!probe.canRefreshRemote) setRefreshWorktreeRemote(false);
       if (probe.eligibility !== "eligible") {
-        setWorktreeSourceRef(undefined);
+        if (worktreeEligibilityConfirmsPlainTask(probe.eligibility)) setWorktreeChoice(undefined);
         setWorktreeSummary(undefined);
         return;
       }
@@ -1584,9 +1594,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           ? undefined
           : summary.linkedWorktrees.find((candidate) => candidate.worktreeKey === current.worktreeKey));
       }
-      setWorktreeSourceRef((current) => sources.some((source) => source.ref === current)
-        ? current
-        : sources.find((source) => source.current)?.ref ?? sources[0]?.ref);
+      // Only a draft without a selected ref can adopt the default automatically.
+      setWorktreeChoice(current => {
+        const previous = current?.owner === worktreeOwnerKey ? current : undefined;
+        return { owner: worktreeOwnerKey,
+          sourceRef: previous?.sourceRef ?? sources.find(source => source.current)?.ref ?? sources[0]?.ref,
+          refreshRemote: probe.canRefreshRemote && previous?.refreshRemote === true };
+      });
     }).catch((cause: unknown) => {
       if (abort.signal.aborted || sequence !== worktreeProbeSequenceRef.current) return;
       setWorktreeError(cause instanceof Error ? cause.message : "Could not inspect isolated workspace support.");
@@ -1594,7 +1608,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!abort.signal.aborted && sequence === worktreeProbeSequenceRef.current) setWorktreeLoading(false);
     });
     return () => abort.abort();
-  }, [hydrated, hydrationRevision, selected?.id, startKind, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
+  }, [hydrated, hydrationRevision, selected?.id, startKind, worktreeCandidate, worktreeApplicable, worktreeOwnerKey, worktreeProbeRevision]);
 
   useEffect(() => {
     if (selectedModel === undefined) return;
@@ -1667,7 +1681,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
   const worktreeDecisionReady = !worktreePreferenceRelevant || (
     ownsWorktreeState && !worktreePreferenceSaving
-    && (!worktreeIsolationRequested || (!worktreeLoading && worktreeError === undefined && worktreeEligible))
+    && (!worktreeIsolationRequested || (worktreeCatalogReady && !worktreeSourceMissing))
     && (worktreeMode !== "existing" || (!worktreeLoading && worktreeError === undefined))
   );
   const contactsReady = contactsDraft === undefined || (contactsOwnerCurrent && contactsDialogueRef.current !== undefined
@@ -2328,6 +2342,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     ownerDocument.addEventListener("dragend", cancelDrop);
     return () => ownerDocument.removeEventListener("dragend", cancelDrop);
   }, [voiceRoot?.ownerDocument]);
+
+  const setWorktreeSourceRef = (sourceRef: string | undefined): void => {
+    setWorktreeChoice({ owner: worktreeOwnerKey, sourceRef, refreshRemote: !worktreeSourceMissing && refreshWorktreeRemote });
+  };
+  const setRefreshWorktreeRemote = (refreshRemote: boolean): void => {
+    setWorktreeChoice(current => ({ owner: worktreeOwnerKey,
+      sourceRef: current?.owner === worktreeOwnerKey ? current.sourceRef : undefined, refreshRemote }));
+  };
 
   const updateWorktreeEnabled = (enabled: boolean): void => {
     if (worktreePreferenceSavingRef.current || submittingRef.current) return;
@@ -3075,6 +3097,12 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         {draftError !== undefined && <div className="new-task-warning" role="alert"><AlertTriangle aria-hidden="true" /><span>{draftError}</span></div>}
         {recommendationRetry && <Button disabled={recommendationBusy} onClick={() => { setRecommendationRetry(false); if (recommendationReturn === undefined) setRecommendationHydrationRetryRevision((value) => value + 1); else setRecommendationRetryRevision((value) => value + 1); }}>{t("common.retry")}</Button>}
         {projectBrowseError !== undefined && <div className="new-task-warning" role="alert"><AlertTriangle aria-hidden="true" /><span>{projectBrowseError}</span></div>}
+        {worktreeRequested && worktreeSourceMissing && <div className="new-task-worktree__recovery" role="alert">
+          <p className="inline-error">{worktreeSourceRef}: {t("common.unavailable")}</p>
+          {suggestedWorktreeSource && <button type="button" disabled={submitting || worktreePreferenceSaving}
+            onClick={() => setWorktreeSourceRef(suggestedWorktreeSource.ref)}>{t("worktree.source")} {suggestedWorktreeSource.name}</button>}
+          <button type="button" disabled={submitting} onClick={() => setWorktreeProbeRevision(value => value + 1)}>{t("worktree.retry")}</button>
+        </div>}
         {showWorktreeControls && (supportsWorktreeWorkspaceSummary && selected !== undefined ? (
           <NewTaskWorktreeBar
             key={worktreeOwnerKey}
@@ -3093,7 +3121,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
             wtOneOff={wtOneOff}
             wtUseMainOnce={wtUseMainOnce}
             worktreeSourceRef={worktreeSourceRef}
-            refreshWorktreeRemote={refreshWorktreeRemote}
+            refreshWorktreeRemote={!worktreeSourceMissing && refreshWorktreeRemote}
             clutterSnoozed={worktreeClutterSnoozed}
             disabled={submitting || worktreePreferenceSaving}
             t={t}
@@ -3152,13 +3180,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           {worktreeEligible && <div className="new-task-worktree__options">
             <label>
               <span>{t("worktree.source")}</span>
-              <SelectControl value={worktreeSourceRef ?? ""} disabled={submitting || worktreeSources.length === 0} onChange={(event) => setWorktreeSourceRef(event.target.value || undefined)}>
+              <SelectControl value={(worktreeSourceMissing ? suggestedWorktreeSource?.ref : worktreeSourceRef) ?? ""} disabled={submitting || worktreeSources.length === 0} onChange={(event) => setWorktreeSourceRef(event.target.value || undefined)}>
                 {worktreeSources.length === 0 && <option value="">{worktreeProbe?.currentBranch ?? t("worktree.defaultSource")}</option>}
                 {worktreeSources.map((source) => <option value={source.ref} key={`${source.ref}\u0000${source.commit}`}>{source.name}{source.current ? ` · ${t("worktree.current")}` : ""}</option>)}
               </SelectControl>
             </label>
-            {currentWorktreeProbe?.canRefreshRemote && <label className="new-task-worktree__refresh"><CheckboxControl checked={refreshWorktreeRemote} disabled={submitting} onChange={(event) => setRefreshWorktreeRemote(event.target.checked)} /><span>{t("worktree.refreshRemote")}</span></label>}
-            {worktreeSourceRef && typeof controller.getTargetWorktreeBranchStatus === "function" && <WorktreeBranchSync
+            {currentWorktreeProbe?.canRefreshRemote && <label className="new-task-worktree__refresh"><CheckboxControl checked={!worktreeSourceMissing && refreshWorktreeRemote} disabled={submitting} onChange={(event) => setRefreshWorktreeRemote(event.target.checked)} /><span>{t("worktree.refreshRemote")}</span></label>}
+            {worktreeCatalogReady && !worktreeSourceMissing && worktreeSourceRef && typeof controller.getTargetWorktreeBranchStatus === "function" && <WorktreeBranchSync
               key={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.connectionGeneration, selected?.id, selected?.revision?.toString(), worktreeSourceRef])}
               api={controller} ownerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.deviceId, controller.state.activeProfile?.endpointPublicKey, selected?.revision?.toString()])}
               targetId={selected!.id} sourceRef={worktreeSourceRef} disabled={submitting} t={t}
