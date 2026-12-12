@@ -5367,6 +5367,7 @@ export class CodexBackendAdapter extends CapabilityDrivenBackendAdapter implemen
               || isAnonymousYieldHelperCompletion(method, params)
               ? []
               : this.#translator.translate(method, params, runtime.state, {
+                hasUpstreamServerError: runtime.managedOperation?.lease?.hasUpstreamServerError,
                 observeNativeReconnect: !runtime.remote && runtime.runtimePolicy === "standard"
                   && runtime.pendingTurnStart === undefined && runtime.yieldContinuation === undefined
                   && runtime.activeTurnContext?.inputAttemptId !== undefined && runtime.activeTurnContext.onNativeTurnDispatch !== undefined

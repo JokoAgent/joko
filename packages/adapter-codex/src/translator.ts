@@ -12,6 +12,7 @@ import {
   type EventPayload,
   type InteractionDecision,
   type InteractionPayload,
+  type ManagedProviderOperationLease,
   type PromptInput,
   type UsageSnapshot
 } from "@joko/core";
@@ -414,9 +415,20 @@ function unsupportedMention(): Error {
   });
 }
 
+function observedServerError(
+  state: TranslatorState, threadId: unknown, turnId: unknown, lookup: ManagedProviderOperationLease["hasUpstreamServerError"]
+): boolean {
+  return typeof threadId === "string" && threadId === state.threadId
+    && typeof turnId === "string" && turnId === state.activeTurnId
+    && lookup?.(threadId, turnId) === true;
+}
+
 export class CodexEventTranslator {
   translate(method: string, params: JsonValue, state: TranslatorState,
-    options: { readonly observeNativeReconnect?: boolean } = {}): readonly EventPayload[] {
+    options: {
+      readonly observeNativeReconnect?: boolean;
+      readonly hasUpstreamServerError?: ManagedProviderOperationLease["hasUpstreamServerError"];
+    } = {}): readonly EventPayload[] {
     switch (method) {
       case "turn/started": {
         const record = objectValue(params, "turn started");
@@ -436,8 +448,10 @@ export class CodexEventTranslator {
           rememberTerminal(state.terminalTurnIds, turn.id);
           return [];
         }
+        const failure = turn.status === "failed" ? publicNativeTurnError(turn.error,
+          observedServerError(state, record["threadId"], turn.id, options.hasUpstreamServerError)) : undefined;
         const sampling = options.observeNativeReconnect && turn.status !== "completed"
-          && record["threadId"] === state.threadId && samplingStreamFailure(turn.error)
+          && record["threadId"] === state.threadId && (samplingStreamFailure(turn.error) || failure?.code === "UPSTREAM_SERVER_ERROR")
           ? failSamplingItems(state, turn.id) : [];
         if (record["threadId"] === state.threadId) clearSamplingItems(state, turn.id);
         if (state.activeTurnId === turn.id) state.activeTurnId = undefined;
@@ -447,11 +461,11 @@ export class CodexEventTranslator {
           : [];
         const plan = state.activePlan?.turnId === turn.id ? state.activePlan : undefined;
         if (plan !== undefined) state.activePlan = undefined;
-        if (turn.status === "failed") {
+        if (failure !== undefined) {
           return [
             ...sampling,
             ...reconnect,
-            { type: "error", error: publicNativeTurnError(turn.error), terminal: true },
+            { type: "error", error: failure, terminal: true },
             { type: "done", outcome: "failed" }
           ];
         }
@@ -548,7 +562,8 @@ export class CodexEventTranslator {
         return [{ type: "session_changed" }];
       case "error": {
         const record = objectValue(params, "Codex error");
-        const error = publicNativeTurnError(record["error"]);
+        const error = publicNativeTurnError(record["error"], (record["willRetry"] === false || record["willRetry"] === undefined)
+          && observedServerError(state, record["threadId"], record["turnId"], options.hasUpstreamServerError));
         if (options.observeNativeReconnect && record["willRetry"] === true && error.code === "NETWORK_ERROR") {
           const progress = codexReconnectProgress(record["error"]);
           if (progress !== undefined) {
@@ -561,7 +576,8 @@ export class CodexEventTranslator {
           }
         }
         const sampling = options.observeNativeReconnect && state.activeTurnId !== undefined && state.threadId !== undefined
-          && record["threadId"] === state.threadId && record["turnId"] === state.activeTurnId && samplingStreamFailure(record["error"])
+          && record["threadId"] === state.threadId && record["turnId"] === state.activeTurnId
+          && (samplingStreamFailure(record["error"]) || error.code === "UPSTREAM_SERVER_ERROR")
           ? failSamplingItems(state, state.activeTurnId) : [];
         return [...sampling, {
           type: "error",

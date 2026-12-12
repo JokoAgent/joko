@@ -39,13 +39,16 @@ const STREAM_SERVER_OVERLOADED_RE =
   /[{,]\s*"(?:code|type)"\s*:\s*"server_overloaded"|\bserver_overloaded\b|\bserver overloaded\b/iu;
 
 /** Only the category crosses the public boundary, including the untagged rejection from older servers. */
-export function publicNativeTurnError(error: unknown): PublicError {
+export function publicNativeTurnError(error: unknown, observedUpstreamServerError = false): PublicError {
   const record = objectRecord(error), info = record?.["codexErrorInfo"], variant = objectRecord(info);
   const tag = nativeTurnErrorTag(error);
   const details = variant !== undefined && tag !== undefined ? objectRecord(variant[tag]) : undefined;
   const networkTag = tag === "httpConnectionFailed" || tag === "responseStreamConnectionFailed" || tag === "responseStreamDisconnected";
   const rawStatus = networkTag || tag === "responseTooManyFailedAttempts" ? details?.["httpStatusCode"] : undefined;
   const status = typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599 ? rawStatus : undefined;
+  const serverError = observedUpstreamServerError && (info == null || tag === "other")
+    && (record?.["additionalDetails"] == null || record["additionalDetails"] === "")
+    && record?.["message"] === "stream disconnected before completion: The response stream failed before completion.";
   const code = tag === "usageLimitExceeded" ? "QUOTA_EXCEEDED"
     : tag === "sessionBudgetExceeded" ? "SESSION_BUDGET_EXCEEDED"
     : tag === "contextWindowExceeded" || isCodexContextOverflow(tag, status, record) ? "CONTEXT_OVERFLOW"
@@ -56,6 +59,7 @@ export function publicNativeTurnError(error: unknown): PublicError {
     : isCodexCapacityRejection(error) || isCodexStreamOverloaded(tag, networkTag, status, record) || status === 529 ? "UPSTREAM_OVERLOADED"
     : status === 402 ? "BILLING_ERROR"
     : status === 429 ? "RATE_LIMITED"
+    : serverError ? "UPSTREAM_SERVER_ERROR"
     : isCodexStreamInterrupted(tag, status, record) ? "UPSTREAM_STREAM_INTERRUPTED"
     : networkTag ? "NETWORK_ERROR"
     : "CODEX_TURN_FAILED";
@@ -70,6 +74,7 @@ export function publicNativeTurnError(error: unknown): PublicError {
     BILLING_ERROR: "The Codex account requires billing attention.",
     RATE_LIMITED: "The Codex provider temporarily limited requests.",
     UPSTREAM_OVERLOADED: "The Codex model service is temporarily busy.",
+    UPSTREAM_SERVER_ERROR: "The upstream model service returned a server error.",
     UPSTREAM_STREAM_INTERRUPTED: "The model stream ended before the response completed.",
     NETWORK_ERROR: "Codex could not maintain its provider connection.",
     CODEX_TURN_FAILED: "The Codex turn failed."

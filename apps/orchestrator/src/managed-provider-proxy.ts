@@ -54,6 +54,7 @@ interface RuntimeOwner {
 
 interface ActiveOperation {
   readonly operationId: string;
+  readonly responses: ManagedResponsesAttempts;
   readonly route: ProviderInferenceRoute;
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
@@ -88,6 +89,7 @@ interface BindingState {
 
 interface ActiveSmartOperation {
   readonly operationId: string;
+  readonly responses: ManagedResponsesAttempts;
   readonly abort: AbortController;
   readonly assertCurrent: () => void;
   readonly release: () => void;
@@ -276,13 +278,13 @@ export class ManagedProviderProxy {
               for (const subtask of active.subtasks.values()) subtask.release();
               abort.abort();
             };
-            const active: ActiveOperation = { operationId: operation.operationId, route, abort,
+            const active: ActiveOperation = { operationId: operation.operationId, route, abort, responses: new ManagedResponsesAttempts(),
               assertCurrent: operation.assertCurrent, release, subtasks: new Map(),
               assertCredentialsCurrent: this.#providers.captureInferenceCredentialAuthority(route) };
             state.active = active;
             operation.signal.addEventListener("abort", release, { once: true });
             if (operation.signal.aborted) release();
-            return { release } satisfies ManagedProviderOperationLease;
+            return active.responses.lease(release, () => this.#assertOperation(state, active));
           },
           authorizeSubtask: async (subtask) => {
             assertCurrent();
@@ -466,6 +468,7 @@ export class ManagedProviderProxy {
             };
             const active: ActiveSmartOperation = {
               operationId: operation.operationId,
+              responses: new ManagedResponsesAttempts(),
               abort,
               assertCurrent: operation.assertCurrent,
               release,
@@ -477,7 +480,7 @@ export class ManagedProviderProxy {
             state.active = active;
             operation.signal.addEventListener("abort", release, { once: true });
             if (operation.signal.aborted) release();
-            return { release };
+            return active.responses.lease(release, () => this.#assertSmartOperation(state, active));
           },
           dispose: () => {
             state.active?.release();
@@ -653,6 +656,7 @@ export class ManagedProviderProxy {
     response.once("close", close);
     const timeout = setTimeout(close, REQUEST_TIMEOUT_MS);
     const signal = AbortSignal.any([operation.abort.signal, abort.signal]);
+    let attempt: ResponsesAttempt | undefined;
     try {
       this.#assertSmartOperation(state, operation);
       const chunks: Buffer[] = [];
@@ -717,6 +721,9 @@ export class ManagedProviderProxy {
         : parsed as Record<string, unknown>;
       const smartBody = smartNormalized === parsed ? body : Buffer.from(JSON.stringify(smartNormalized));
       if (smartBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
+      if (!selected.native && path === "/responses" && singleHeader(request, "thread-id") === state.rootThreadId) {
+        attempt = operation.responses.begin(request);
+      }
       const upstream = await this.#fetch(endpoint, { method: "POST", headers, body: smartBody, redirect: "manual", signal });
       const assertCurrent = () => { this.#assertSmartOperation(state, operation); selected.assertCurrent?.(); };
       assertCurrent();
@@ -735,6 +742,7 @@ export class ManagedProviderProxy {
         assertCurrent,
         repair: selected.native ? undefined : createManagedResponsesSseRepair({
           protocol: "openai-responses",
+          onTerminal: upstream.status === 200 ? attempt?.onTerminal : undefined,
           contentType: upstream.headers.get("content-type") ?? ""
         })
       });
@@ -743,6 +751,7 @@ export class ManagedProviderProxy {
       if (!response.headersSent) fail(response, signal.aborted ? 499 : 502);
       else response.destroy();
     } finally {
+      attempt?.end();
       abort.abort();
       clearTimeout(timeout);
       request.off("aborted", close);
@@ -774,6 +783,7 @@ export class ManagedProviderProxy {
     response.once("close", close);
     const timeout = setTimeout(close, REQUEST_TIMEOUT_MS);
     let signal = AbortSignal.any([operation.abort.signal, abort.signal]);
+    let attempt: ResponsesAttempt | undefined;
     try {
       this.#assertOperation(state, operation);
       const chunks: Buffer[] = []; let size = 0;
@@ -854,6 +864,9 @@ export class ManagedProviderProxy {
         ? Buffer.from(JSON.stringify(agnesNormalized)) : body;
       if (upstreamBody.byteLength > BODY_LIMIT) { fail(response, 413); return; }
       const fetchUpstream = this.#fetchForRoute?.(route) ?? this.#fetch;
+      if (subtask === undefined && route.api === "openai-responses" && suffix === "") {
+        attempt = operation.responses.begin(request);
+      }
       const upstream = await fetchUpstream(endpoint, { method: "POST", headers, body: upstreamBody, redirect: "manual", signal });
       const assertCurrent = () => {
         if (subtask === undefined) this.#assertOperation(state, operation);
@@ -871,7 +884,10 @@ export class ManagedProviderProxy {
         signal,
         assertCurrent,
         repair: toolIds === undefined
-          ? createManagedResponsesSseRepair({ protocol: state.protocol, contentType: upstream.headers.get("content-type") })
+          ? createManagedResponsesSseRepair({
+            protocol: state.protocol, contentType: upstream.headers.get("content-type"),
+            onTerminal: upstream.status === 200 ? attempt?.onTerminal : undefined
+          })
           : createManagedSseRepair(upstream.headers.get("content-type"), toolIds.repair)
       });
       response.end();
@@ -879,6 +895,7 @@ export class ManagedProviderProxy {
       if (!response.headersSent) fail(response, signal.aborted ? 499 : 502);
       else response.destroy();
     } finally {
+      attempt?.end();
       abort.abort();
       clearTimeout(timeout);
       request.off("aborted", close);
@@ -985,6 +1002,66 @@ export class ManagedProviderProxy {
       return;
     }
     await writeResponsesFromChat({ prepared, upstream, response, signal, assertCurrent });
+  }
+}
+
+interface ResponsesIdentity {
+  readonly threadId: string;
+  readonly turnId: string;
+  failedAt?: number;
+}
+
+interface ResponsesAttempt {
+  readonly onTerminal: (serverError: boolean) => void;
+  readonly end: () => void;
+}
+
+/** One root turn can issue several sampling requests. An overlap, an
+ * unidentifiable request or a subsequent attempt supersedes prior evidence. */
+class ManagedResponsesAttempts {
+  #active = 0;
+  #latest?: ResponsesIdentity;
+
+  begin(request: IncomingMessage): ResponsesAttempt {
+    const identity = this.#active === 0 ? rootResponsesIdentity(request) : undefined;
+    this.#active++;
+    this.#latest = identity;
+    let settled = false;
+    return {
+      onTerminal: serverError => {
+        if (settled) return;
+        settled = true;
+        if (serverError && identity !== undefined && this.#latest === identity) identity.failedAt = performance.now();
+      },
+      end: () => { this.#active--; }
+    };
+  }
+
+  lease(release: () => void, assertCurrent: () => void): ManagedProviderOperationLease {
+    return {
+      release,
+      hasUpstreamServerError: (threadId, turnId) => {
+        const latest = this.#latest;
+        if (latest?.failedAt === undefined || latest.threadId !== threadId || latest.turnId !== turnId
+          || performance.now() - latest.failedAt > 30_000) return false;
+        try { assertCurrent(); } catch { return false; }
+        return true;
+      }
+    };
+  }
+}
+
+function rootResponsesIdentity(request: IncomingMessage): ResponsesIdentity | undefined {
+  const threadId = singleHeader(request, "thread-id");
+  if (!validIdentity(threadId, 512) || request.headersDistinct["thread-id"]?.length !== 1
+    || request.headersDistinct["x-codex-turn-metadata"]?.length !== 1
+    || request.headers["x-openai-subagent"] !== undefined || request.headers["x-codex-parent-thread-id"] !== undefined) return;
+  let metadata: unknown;
+  try { metadata = JSON.parse(singleHeader(request, "x-codex-turn-metadata")); } catch { return; }
+  if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) return;
+  const { thread_id, turn_id, request_kind } = metadata as Record<string, unknown>;
+  if (request_kind === "turn" && thread_id === threadId && typeof turn_id === "string" && validIdentity(turn_id, 512)) {
+    return { threadId, turnId: turn_id };
   }
 }
 

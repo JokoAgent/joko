@@ -14,6 +14,7 @@ export interface ManagedResponsesSseRepair {
 export interface ManagedResponsesSseRepairOptions {
   readonly protocol: string;
   readonly contentType: string | null | undefined;
+  readonly onTerminal?: (serverError: boolean) => void;
 }
 
 const MAXIMUM_PENDING_FRAME_BYTES = 16 * 1024 * 1024;
@@ -27,7 +28,8 @@ const encoder = new TextEncoder();
 export function createManagedResponsesSseRepair(
   options: ManagedResponsesSseRepairOptions
 ): ManagedResponsesSseRepair | undefined {
-  return options.protocol === "openai-responses" ? createManagedSseRepair(options.contentType, repairEvent) : undefined;
+  return options.protocol === "openai-responses" && isEventStream(options.contentType)
+    ? new ManagedSseRepairState(repairEvent, options.onTerminal) : undefined;
 }
 
 export function createManagedSseRepair(
@@ -43,7 +45,10 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
   #oversizedSuffix: Uint8Array = EMPTY_BYTES;
   #pending: Uint8Array = EMPTY_BYTES;
 
-  constructor(readonly repair: (value: unknown) => JsonObject | undefined) {}
+  constructor(
+    readonly repair: (value: unknown) => JsonObject | undefined,
+    readonly onTerminal?: (serverError: boolean) => void
+  ) {}
 
   write(chunk: Uint8Array): readonly Uint8Array[] {
     if (this.#finished) throw new Error("The managed SSE body is already complete.");
@@ -79,14 +84,18 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
       const frame = buffered.subarray(offset, boundary.start);
       const framed = buffered.subarray(offset, boundary.end);
       const delimiter = buffered.subarray(boundary.start, boundary.end);
-      output.push(frame.byteLength > MAXIMUM_PENDING_FRAME_BYTES
-        ? framed
-        : rewriteFrame(frame, delimiter, framed, this.repair));
+      if (frame.byteLength > MAXIMUM_PENDING_FRAME_BYTES) {
+        this.onTerminal?.(false);
+        output.push(framed);
+      } else {
+        output.push(rewriteFrame(frame, delimiter, framed, this.repair, this.onTerminal));
+      }
       offset = boundary.end;
     }
     this.#pending = buffered.slice(offset);
     if (this.#pending.byteLength <= MAXIMUM_PENDING_FRAME_BYTES) return;
 
+    this.onTerminal?.(false);
     output.push(this.#pending);
     this.#oversizedFrame = true;
     this.#oversizedSuffix = tailForBoundary(this.#pending);
@@ -110,11 +119,15 @@ class ManagedSseRepairState implements ManagedResponsesSseRepair {
   }
 }
 
-function rewriteFrame(frame: Uint8Array, delimiter: Uint8Array, original: Uint8Array, repair: (value: unknown) => JsonObject | undefined): Uint8Array {
+function rewriteFrame(
+  frame: Uint8Array, delimiter: Uint8Array, original: Uint8Array, repair: (value: unknown) => JsonObject | undefined,
+  onTerminal?: (serverError: boolean) => void
+): Uint8Array {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
   } catch {
+    onTerminal?.(false);
     return original;
   }
   const lines = splitLines(text);
@@ -128,14 +141,22 @@ function rewriteFrame(frame: Uint8Array, delimiter: Uint8Array, original: Uint8A
   });
   if (dataIndexes.length === 0) return original;
   const payload = data.join("\n");
-  if (payload.length === 0 || payload === "[DONE]") return original;
+  if (payload.length === 0) return original;
+  if (payload === "[DONE]") {
+    onTerminal?.(false);
+    return original;
+  }
 
   let event: unknown;
   try {
     event = JSON.parse(payload);
   } catch {
+    onTerminal?.(false);
     return original;
   }
+  // Only fully delimited frames reach this observer. Never infer a provider
+  // failure from EOF, a trailing JSON fragment, or text in an output item.
+  if (onTerminal !== undefined) observeResponsesTerminal(event, lines, onTerminal);
   const repaired = repair(event);
   if (repaired === undefined) return original;
 
@@ -147,6 +168,18 @@ function rewriteFrame(frame: Uint8Array, delimiter: Uint8Array, original: Uint8A
   });
   const separator = lines.find((line) => line.ending !== "")?.ending ?? "\n";
   return concatenate(encoder.encode(repairedLines.join(separator)), delimiter);
+}
+
+const TERMINAL_EVENTS = new Set(["response.completed", "response.incomplete", "response.cancelled", "response.failed", "error"]);
+
+function observeResponsesTerminal(event: unknown, lines: SseLine[], observe: (serverError: boolean) => void): void {
+  const names = lines.filter(line => line.text.startsWith("event:")).map(line => line.text.slice(6).replace(/^ /u, ""));
+  const type = isObject(event) && typeof event.type === "string" ? event.type : "";
+  if (names.length > 1 || names.some(name => name !== type)) return observe(false);
+  if (!TERMINAL_EVENTS.has(type) || !isObject(event)) return;
+  const failure = type === "response.failed" && isObject(event.response) ? event.response.error
+    : type === "error" ? event.error ?? event : undefined;
+  observe(isObject(failure) && failure.code === "server_error");
 }
 
 function repairEvent(value: unknown): JsonObject | undefined {

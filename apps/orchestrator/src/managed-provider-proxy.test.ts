@@ -1215,6 +1215,105 @@ describe("Managed Provider native proxy", () => {
     } finally { await f.dispose(); }
   });
 
+  it.each(["ordinary", "smart"] as const)("preserves declared streamed provider failures only for the latest %s root attempt", async route => {
+    const f = await fixture();
+    try {
+      const binding = route === "ordinary" ? await f.port.prepare(f.owner) : await f.port.prepareSmartRouting!({
+        ...f.owner, nativeProviderId: "openai", rootProviderId: f.owner.providerId, rootModelId: f.owner.modelId,
+        routes: [{ providerId: "openai", modelId: "native-worker", revision: "native-catalog", native: true }],
+        revision: "smart-catalog"
+      });
+      if ("bindRoot" in binding) binding.bindRoot({ threadId: "thread", providerId: f.owner.providerId, modelId: f.owner.modelId });
+      const activate = (operationId: string) => binding.activate({ operationId, signal: new AbortController().signal, assertCurrent: () => undefined });
+      const lease = await activate("original");
+      const evidence = lease.hasUpstreamServerError!;
+      const metadata = { thread_id: "thread", turn_id: "turn", request_kind: "turn" };
+      const request = async (meta = metadata) => {
+        const response = await fetch(binding.baseUrl + "/responses", {
+          method: "POST",
+          headers: {
+            [route === "smart" ? "x-joko-provider-proxy-token" : "authorization"]: route === "smart" ? f.token : "Bearer " + f.token,
+            "thread-id": "thread", "x-codex-turn-metadata": JSON.stringify(meta), "content-type": "application/json"
+          },
+          body: JSON.stringify({ model: "model", input: "fixture", stream: true })
+        });
+        expect(response.status).toBe(200);
+        return response.text();
+      };
+      const tool = chatEvent({ type: "response.output_item.done", item: { type: "function_call", call_id: "one", arguments: "{}" } });
+      const failure = chatEvent({ type: "response.failed", response: { status: "failed", error: { code: "server_error" } } });
+      const observedStream = ": keep-alive\n\n" + tool + "event: response.failed\n" + failure;
+      f.respondWith(observedStream);
+      expect(await request()).toBe(observedStream);
+      expect(f.received).toHaveLength(1);
+      expect(evidence("thread", "turn")).toBe(true);
+      expect(evidence("other-thread", "turn")).toBe(false);
+      expect(evidence("thread", "other-turn")).toBe(false);
+      const expired = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 31_000);
+      try { expect(evidence("thread", "turn")).toBe(false); } finally { expired.mockRestore(); }
+
+      for (const stream of [
+        tool, failure.trimEnd(), "event: response.completed\n" + failure,
+        chatEvent({ type: "response.completed", response: { status: "completed" } }) + failure,
+        chatEvent({ type: "response.output_text.delta", delta: failure }),
+        chatEvent({ type: "error", error: { type: "server_error" } })
+      ]) {
+        f.respondWith(stream);
+        expect(await request()).toBe(stream);
+        expect(evidence("thread", "turn")).toBe(false);
+      }
+      f.respondWith(chatEvent({ type: "error", code: "server_error" }));
+      await request({ ...metadata, request_kind: "compact" });
+      expect(evidence("thread", "turn")).toBe(false);
+      await request({ ...metadata, thread_id: "other-thread" });
+      expect(evidence("thread", "turn")).toBe(false);
+      expect(evidence("other-thread", "turn")).toBe(false);
+      await request();
+      expect(evidence("thread", "turn")).toBe(true);
+      lease.release();
+      const next = await activate("next");
+      expect(evidence("thread", "turn")).toBe(false);
+      expect(next.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      await request();
+      expect(next.hasUpstreamServerError!("thread", "turn")).toBe(true);
+      await f.credentials.delete("credential-0");
+      expect(next.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      next.release();
+      binding.dispose();
+    } finally { await f.dispose(); }
+  });
+
+  it("preserves declared streamed provider failures without attributing overlapping or delegated attempts", async () => {
+    const f = await fixture();
+    let unblock!: () => void;
+    try {
+      f.delayHeadersUntil(new Promise<void>(resolve => { unblock = resolve; }));
+      f.respondWith(chatEvent({ type: "error", error: { code: "server_error" } }));
+      const binding = await f.port.prepare(f.owner);
+      const lease = await binding.activate({ operationId: "overlap", signal: new AbortController().signal, assertCurrent: () => undefined });
+      const request = async (headers: Record<string, string> = {}) => {
+        const result = await fetch(binding.baseUrl + "/responses", {
+          method: "POST", headers: { authorization: "Bearer " + f.token, "thread-id": "thread",
+            "x-codex-turn-metadata": JSON.stringify({ thread_id: "thread", turn_id: "turn", request_kind: "turn" }), ...headers },
+          body: JSON.stringify({ model: "model", input: "fixture", stream: true })
+        });
+        expect(result.status).toBe(200);
+        await result.text();
+      };
+      const pending = Promise.all([request(), request()]);
+      try { await vi.waitFor(() => expect(f.received).toHaveLength(2)); } finally { unblock(); }
+      await pending;
+      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      await request({ "x-openai-subagent": "collab_spawn" });
+      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(false);
+      await request();
+      expect(lease.hasUpstreamServerError!("thread", "turn")).toBe(true);
+      expect(f.received).toHaveLength(4);
+      lease.release();
+      binding.dispose();
+    } finally { await f.dispose(); }
+  });
+
   it.each(["declared failure", "bare EOF"] as const)("preserves declared streamed provider failures after partial output (%s)", async ending => {
     const f = await fixture(false, "openai-completions", "provider", null, "anthropic-messages");
     try {

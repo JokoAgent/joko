@@ -162,6 +162,44 @@ describe("native failure signals at the public event boundary", () => {
     expect(JSON.stringify(result)).not.toContain("private");
   });
 
+  it("attributes a masked server error only to the observed active turn without replaying prior tool effects", () => {
+    const translator = new CodexEventTranslator(), state = createTranslatorState("thread");
+    state.activeTurnId = "turn";
+    const options = { observeNativeReconnect: true,
+      hasUpstreamServerError: (thread: string, turn: string) => thread === "thread" && turn === "turn" };
+    const ids = { threadId: "thread", turnId: "turn" };
+    const error = { codexErrorInfo: "other", message: "stream disconnected before completion: The response stream failed before completion." };
+    const tool = { type: "commandExecution", id: "tool", command: "fixture", status: "completed", aggregatedOutput: "effect" };
+    const events = [
+      ...translator.translate("item/started", { ...ids, item: { ...tool, status: "inProgress" } }, state, options),
+      ...translator.translate("item/completed", { ...ids, item: tool }, state, options),
+      ...translator.translate("item/agentMessage/delta", { ...ids, itemId: "text", delta: "Partial." }, state, options)
+    ];
+    expect(events).toMatchObject([{ type: "tool_start", callId: "tool" },
+      { type: "tool_result", callId: "tool", output: "effect", isError: false }, { type: "text_delta", delta: "Partial." }]);
+    expect(codexRejectedTurnKind(error)).toBeUndefined();
+    const notice = { ...ids, error, willRetry: false };
+    const changes: readonly JsonObject[] = [{ threadId: "wrong" }, { turnId: "old" }, { willRetry: true },
+      { error: { ...error, additionalDetails: "private details" } }, { error: { ...error, message: error.message + " extra" } }];
+    for (const change of changes) {
+      expect(translator.translate("error", { ...notice, ...change }, state, options))
+        .toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
+    }
+    expect(translator.translate("error", notice, state)).toMatchObject([{ type: "error", error: { code: "CODEX_TURN_FAILED" } }]);
+    expect(translator.translate("error", { ...notice, error: { ...error, codexErrorInfo: "unauthorized" } }, state, options))
+      .toMatchObject([{ type: "error", error: { code: "AUTH_REQUIRED" } }]);
+    expect(translator.translate("error", notice, state, options)).toMatchObject([
+      { type: "status", key: "codex_sampling_interrupted:text" },
+      { type: "error", terminal: false, error: { code: "UPSTREAM_SERVER_ERROR", stateMayHaveChanged: true } }
+    ]);
+    const completed = { threadId: "thread", turn: { id: "turn", status: "failed", error, items: [tool] } };
+    expect(translator.translate("turn/completed", completed, state, options)).toMatchObject([
+      { type: "error", terminal: true, error: { code: "UPSTREAM_SERVER_ERROR", stateMayHaveChanged: true } },
+      { type: "done", outcome: "failed" }
+    ]);
+    expect(translator.translate("turn/completed", completed, state, options)).toEqual([]);
+  });
+
   it("maps exact stream-closed and in-stream failures without HTTP status to retryable UPSTREAM_STREAM_INTERRUPTED", () => {
     const translator = new CodexEventTranslator();
     for (const message of [
