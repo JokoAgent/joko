@@ -116,6 +116,7 @@ import type {
   NewSessionModelRequest,
   PendingExtensionSuggestionView,
   PendingExtensionUseView,
+  PendingHistoryRewind,
   PendingMessageEdit,
   PendingMessageFork,
   ScheduleDeletionResultView,
@@ -467,6 +468,11 @@ export interface AppController extends OperationApi {
     read(sessionId: string): Promise<PendingMessageEdit | undefined>;
     stage(sessionId: string, edit: PendingMessageEdit, expectedDraftRevision: number): Promise<boolean>;
     finish(sessionId: string, operationId: string, recover: boolean): Promise<void>;
+  };
+  readonly historyRewindReceipts?: {
+    read(sessionId: string, backendId: string, targetId: string): Promise<PendingHistoryRewind | undefined>;
+    claim(record: PendingHistoryRewind): Promise<boolean>;
+    finish(record: PendingHistoryRewind): Promise<void>;
   };
   readonly inputRecovery?: TaskInputRecoveryApi;
   readPendingSideChat?(sessionId: string): Promise<import("./model.js").PendingSideChatDraft | undefined>;
@@ -4149,6 +4155,20 @@ export function useAppController(): AppController {
   const draftStore = localRef.current;
   const draftServerId = state.activeProfile?.serverId;
   const draftProfileId = state.activeProfile?.id;
+  const historyRewindReceipts = useMemo<AppController["historyRewindReceipts"]>(() => {
+    const profile = state.activeProfile;
+    if (!profile || !draftStore || state.connectionState !== "connected" || state.sessionAccess !== undefined || state.taskSource?.kind === "joined") return;
+    const storage = () => {
+      taskGateway();
+      if (activeProfileRef.current !== profile) throw new Error("The original dialogue rewind connection changed.");
+      return draftStore;
+    };
+    return {
+      read: (id, backendId, targetId) => storage().readHistoryRewind(profile, id, backendId, targetId),
+      claim: record => storage().claimHistoryRewind(profile, record),
+      finish: record => storage().finishHistoryRewind(profile, record)
+    };
+  }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, draftStore, taskGateway]);
   const pendingDeletions = useMemo(() => {
     const profile = state.activeProfile, client = artifactGateway;
     if (!profile || state.connectionState !== "connected" || state.sessionAccess !== undefined || !draftStore || !client?.readTaskDeletion) return;
@@ -5303,6 +5323,7 @@ export function useAppController(): AppController {
     readPendingMessageFork,
     forkMessage,
     messageEditDrafts,
+    historyRewindReceipts,
     readPendingSideChat,
     savePendingSideChat,
     adoptPendingSideChat,
@@ -6072,7 +6093,7 @@ export function useAppController(): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, previewProviderModels, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, readRemoteSession, renameRemoteSession, pinRemoteSession, archiveRemoteSession, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

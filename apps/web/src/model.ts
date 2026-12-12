@@ -6073,6 +6073,18 @@ export interface PendingSideChatDraft {
   readonly quote?: ComposerSelectionQuoteDraft;
 }
 
+/** Only immutable IDs are kept; the source prompt and conversation never leave the Host. */
+export interface PendingHistoryRewind {
+  readonly operationId: string;
+  readonly sessionId: string;
+  readonly backendId: string;
+  readonly targetId: string;
+  readonly generation: string;
+  readonly sourceGeneration: string;
+  readonly messageId: string;
+  readonly eventId: string;
+}
+
 export interface PendingMessageFork {
   readonly operationId: string;
   readonly sourceSessionId: string;
@@ -6882,7 +6894,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     sessionId: string,
     target: NativeNavigationTargetView | undefined,
     options: { readonly expectedGeneration: bigint; readonly summarize?: boolean; readonly customInstructions?: string;
-      readonly historyRewind?: { readonly operationId: string; readonly checkOnly: boolean };
+      readonly historyRewind?: { readonly operationId: string; readonly checkOnly: boolean;
+        readonly binding?: { readonly backendId: string; readonly targetId: string } };
       readonly sourceMessage?: { readonly messageId: string; readonly eventId: string; readonly requireLatestUser?: boolean };
       readonly onSameGenerationConfirmed?: () => void;
       readonly onReplacementConfirmed?: (generation: bigint, confirmCurrentGeneration: () => Promise<bigint | undefined>) => void }

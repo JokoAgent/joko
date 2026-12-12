@@ -20,7 +20,7 @@ import {
   normalizeNavigationWidth,
   type NavigationMode
 } from "./navigation-layout.js";
-import { persistentWebSecretEncryptionAvailable, randomUuid } from "./web-crypto.js";
+import { persistentWebSecretEncryptionAvailable, randomUuid, sha256HexSync } from "./web-crypto.js";
 import { assertSavedConnectionOwner } from "./connection-owner.js";
 import { desktopAppearanceFields, isDesktopAppearanceStoreId, isDesktopAppearanceValue, readDesktopAppearanceValues,
   readRendererPreferenceValues, rendererPreferenceFields, type RendererPreferenceField, type RendererPreferenceValues,
@@ -36,7 +36,7 @@ import { composerDocumentPlainText, normalizeComposerDocument } from "./composer
 import { normalizeComposerInlineMentionRanges } from "./composer-mention-ranges.js";
 import { normalizeSelectionQuoteDrafts } from "./selection-quote.js";
 import { appendQuoteToComposerDocument } from "./composer-quote-document.js";
-import type { PendingMessageEdit, PendingMessageFork, PendingSideChatDraft } from "./model.js";
+import type { PendingHistoryRewind, PendingMessageEdit, PendingMessageFork, PendingSideChatDraft } from "./model.js";
 import { mergeRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { normalizeAppShortcutOverrides, type AppShortcutOverrides } from "./app-shortcuts.js";
 import {
@@ -625,11 +625,34 @@ function discardSessionDraftRows(store: IDBObjectStore, serverId: string, profil
   for (const owner of owners) {
     const prefix = `${owner.slice(0, -1)},`;
     store.delete(owner); // Older clients saved one draft per task.
-    const starts = [prefix, `message-edit-v1:${prefix}`, `paired-outbox:${prefix}`];
+    const starts = [prefix, `message-edit-v1:${prefix}`, `paired-outbox:${prefix}`, `history-rewind-v1:${prefix}`];
     if (profile) starts.push(taskInputProfilePrefix(profile) + prefix);
     for (const start of starts) store.delete(IDBKeyRange.bound(start, `${start}\uffff`));
     store.put(true, `deleted-task-draft-v1:${owner}`);
   }
+}
+
+/** One outstanding rewind per task across windows, pinned to the original pairing. */
+function historyRewindKey(profile: ConnectionProfile, sessionId: string, backendId: string, targetId: string): string {
+  if (!validConnectionIdentity(profile.deviceId, 512) || !validConnectionIdentity(profile.origin, 4096)
+    || !validConnectionIdentity(backendId, 512) || !validConnectionIdentity(targetId, 512)) throw new Error("Missing rewind connection.");
+  const pin = sha256HexSync(new TextEncoder().encode(extensionSettingsProfileKey(profile)));
+  return "history-rewind-v1:" + JSON.stringify([...sessionDraftOwner(profile.serverId, profile.id, sessionId), pin, backendId, targetId]);
+}
+
+function savedHistoryRewind(value: unknown, sessionId: string): PendingHistoryRewind {
+  const row = value as Partial<PendingHistoryRewind> | null;
+  const generation = (v: unknown): v is string => typeof v === "string" && /^[1-9][0-9]{0,15}$/u.test(v) && BigInt(v) <= BigInt(Number.MAX_SAFE_INTEGER);
+  if (!row || typeof row !== "object" || Object.keys(row).length !== 8 || row.sessionId !== sessionId
+    || !validConnectionIdentity(row.backendId, 512) || !validConnectionIdentity(row.targetId, 512)
+    || !validConnectionIdentity(row.sessionId, 512) || !validConnectionIdentity(row.messageId, 1024) || !validConnectionIdentity(row.eventId, 1024)
+    || !generation(row.generation) || !generation(row.sourceGeneration) || BigInt(row.sourceGeneration) > BigInt(row.generation)
+    || typeof row.operationId !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(row.operationId)) {
+    throw new Error("Invalid original dialogue rewind receipt.");
+  }
+  return { operationId: row.operationId, sessionId, backendId: row.backendId, targetId: row.targetId,
+    generation: row.generation, sourceGeneration: row.sourceGeneration,
+    messageId: row.messageId, eventId: row.eventId };
 }
 
 function taskDeletionPrefix(profile: ConnectionProfile): string {
@@ -1409,6 +1432,36 @@ export class LocalState {
     const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
     discardSessionDraftRows(transaction.objectStore(DRAFT_STORE), serverId, profileId, sessionIds);
     await transactionDone(transaction);
+  }
+
+  async readHistoryRewind(profile: ConnectionProfile, sessionId: string, backendId: string, targetId: string): Promise<PendingHistoryRewind | undefined> {
+    const raw = await this.get<unknown>(DRAFT_STORE, historyRewindKey(profile, sessionId, backendId, targetId));
+    if (raw === undefined) return undefined;
+    const row = savedHistoryRewind(raw, sessionId);
+    if (row.backendId !== backendId || row.targetId !== targetId) throw new Error("The original dialogue rewind belongs to another task.");
+    return row;
+  }
+
+  /** A new request may dispatch only after the insert is committed. Never overwrite another window's receipt. */
+  async claimHistoryRewind(profile: ConnectionProfile, input: PendingHistoryRewind): Promise<boolean> {
+    const row = savedHistoryRewind(input, input.sessionId), key = historyRewindKey(profile, row.sessionId, row.backendId, row.targetId);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const [existing, retired] = await Promise.all([requestResult(store.get(key)), readDraftRetirement(store, profile.serverId, profile.id, row.sessionId)]);
+    const claimed = existing === undefined && retired === undefined;
+    if (claimed) store.add(row, key);
+    await done;
+    return claimed;
+  }
+
+  async finishHistoryRewind(profile: ConnectionProfile, input: PendingHistoryRewind): Promise<void> {
+    const row = savedHistoryRewind(input, input.sessionId), key = historyRewindKey(profile, row.sessionId, row.backendId, row.targetId);
+    const tx = this.#database.transaction(DRAFT_STORE, "readwrite"), done = transactionDone(tx), store = tx.objectStore(DRAFT_STORE);
+    const existing: unknown = await requestResult(store.get(key));
+    if (existing !== undefined && JSON.stringify(savedHistoryRewind(existing, row.sessionId)) !== JSON.stringify(row)) {
+      throw new Error("The original dialogue rewind has changed.");
+    }
+    if (existing !== undefined) store.delete(key);
+    await done;
   }
 
   async listTaskDeletions(profile: ConnectionProfile): Promise<readonly PendingTaskDeletion[]> {

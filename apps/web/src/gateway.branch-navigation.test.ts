@@ -13,7 +13,9 @@ import {
   SubmitOperationResponseSchema
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
 import { createOrchestratorGateway } from "./gateway.js";
+import { LocalState } from "./local-state.js";
 import type { AppSnapshot } from "./model.js";
 
 describe("Pi branch navigation gateway", () => {
@@ -44,10 +46,44 @@ describe("Pi branch navigation gateway", () => {
     } finally { gateway.disconnect(); }
   });
 
+  it("keeps a single body-free receipt in IndexedDB across app restarts and concurrent windows of the exact paired task", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+    const profile = { id: "connection", deviceId: "device", name: "Browser", origin: "https://node.example", serverId: "server", endpointPublicKey: "pin" };
+    const original = { sessionId: "task", backendId: "native", targetId: "project", generation: "7", sourceGeneration: "4",
+      eventId: "event", messageId: "prompt", operationId: "12345678-9abc-4def-8012-3456789abcde" };
+    const rival = { ...original, operationId: "abcdefab-9abc-4def-8012-3456789abcde" };
+    const first = await LocalState.open(), second = await LocalState.open();
+    const privateData = { ...original, text: "Never store this prompt" };
+    await expect(first.claimHistoryRewind(profile, privateData)).rejects.toThrow();
+    await expect(first.claimHistoryRewind(profile, { ...original, sourceGeneration: "8" })).rejects.toThrow();
+    const claims = await Promise.all([first.claimHistoryRewind(profile, original), second.claimHistoryRewind(profile, rival)]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    const saved = claims[0] ? original : rival;
+    const restarted = await LocalState.open();
+    const read = () => restarted.readHistoryRewind(profile, "task", "native", "project");
+    await expect(read()).resolves.toEqual(saved);
+    for (const change of [{ id: "other" }, { origin: "https://other.example" }, { deviceId: "other" }, { serverId: "other" }, { endpointPublicKey: "different" }]) {
+      await expect(restarted.readHistoryRewind({ ...profile, ...change }, "task", "native", "project")).resolves.toBeUndefined();
+    }
+    await expect(restarted.readHistoryRewind(profile, "task", "other", "project")).resolves.toBeUndefined();
+    await expect(restarted.readHistoryRewind(profile, "task", "native", "other")).resolves.toBeUndefined();
+    await expect(restarted.finishHistoryRewind(profile, { ...saved, eventId: "other" })).rejects.toThrow();
+    await expect(read()).resolves.toEqual(saved);
+    await restarted.finishHistoryRewind(profile, saved);
+    await expect(read()).resolves.toBeUndefined();
+    await expect(restarted.claimHistoryRewind(profile, original)).resolves.toBe(true);
+    await restarted.discardDeletedSessionDrafts(profile.serverId, profile.id, [original.sessionId]);
+    await expect(read()).resolves.toBeUndefined();
+    await expect(second.claimHistoryRewind(profile, original)).resolves.toBe(false);
+  });
+
   it("submits a dialogue-only rewind once and reconciles only the original acknowledged mutation", async () => {
     const calls: string[] = [];
     let request: any;
     let mismatch = "event";
+    let runtimeGeneration = 7n;
+    let targetId = "project";
     let snapshot: AppSnapshot | undefined;
     const transport = {
       unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
@@ -57,9 +93,9 @@ describe("Pi branch navigation gateway", () => {
               { backendId: "duplicate", capabilities: { capabilities: [
                 { name: "session.rewind", support: CapabilitySupport.SUPPORTED },
                 { name: "session.rewind", support: CapabilitySupport.NOT_IMPLEMENTED }] } }],
-            sessions: [{ sessionId: "task", backendId: "native", targetId: "project", state: SessionState.IDLE,
+            sessions: [{ sessionId: "task", backendId: "native", targetId, state: SessionState.IDLE,
               location: { kind: { case: "serviceNode", value: {} } }, historyRewindAllowed: true,
-              nativeBinding: { backendId: "native", opaqueReference: "thread", runtimeGeneration: 7n } }] })
+              nativeBinding: { backendId: "native", opaqueReference: "thread", runtimeGeneration } }] })
         }));
         calls.push(method.localName);
         if (method.localName === "submitOperation") {
@@ -68,6 +104,7 @@ describe("Pi branch navigation gateway", () => {
         }
         if (method.localName !== "getOperation") throw new Error("Unexpected RPC: " + method.localName);
         expect(input.operationId).toBe("original-rewind");
+        if (mismatch === "replacement") targetId = "replacement";
         const mutation = request.mutation;
         const payload = mutation.payload;
         return response(method, create(GetOperationResponseSchema, { operation: {
@@ -92,7 +129,7 @@ describe("Pi branch navigation gateway", () => {
       "secret", { onSnapshot: value => { snapshot = value; } }, () => transport
     );
     const options = { expectedGeneration: 7n, sourceMessage: { messageId: "prompt", eventId: "event" },
-      historyRewind: { operationId: "original-rewind", checkOnly: false } };
+      historyRewind: { operationId: "original-rewind", checkOnly: false, binding: { backendId: "native", targetId: "project" } } };
     const read = () => gateway.navigateSessionBranch("task", undefined, { ...options, historyRewind: { ...options.historyRewind, checkOnly: true } });
     try {
       await gateway.connect();
@@ -111,7 +148,20 @@ describe("Pi branch navigation gateway", () => {
         await expect(read()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
       }
       mismatch = "";
+      runtimeGeneration = 8n;
+      await gateway.refresh();
+      expect(snapshot?.sessions[0]?.generation).toBe(8n);
+      const before = calls.length;
+      await expect(gateway.navigateSessionBranch("task", undefined, options)).rejects.toThrow();
+      await expect(gateway.navigateSessionBranch("task", undefined, { ...options, historyRewind: {
+        ...options.historyRewind, checkOnly: true, binding: { backendId: "other", targetId } } })).rejects.toThrow();
+      expect(calls).toHaveLength(before);
       await expect(read()).resolves.toBeUndefined();
+      mismatch = "replacement";
+      await expect(read()).rejects.toMatchObject({ code: "RESULT_UNKNOWN" });
+      const replaced = calls.length;
+      await expect(read()).rejects.toThrow();
+      expect(calls).toHaveLength(replaced);
       expect(calls.filter(method => method === "submitOperation")).toHaveLength(1);
     } finally { gateway.disconnect(); }
   });

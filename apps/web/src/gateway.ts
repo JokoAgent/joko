@@ -4698,14 +4698,16 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   ): Promise<void> {
     if (options.expectedGeneration < 1n) throw new GatewayError("A source task generation is required for navigation.");
     if (options.historyRewind !== undefined) {
-      const { operationId, checkOnly } = options.historyRewind;
+      const { operationId, checkOnly, binding } = options.historyRewind;
       const source = options.sourceMessage;
       const connectionId = this.#profile?.id;
       const session = this.#snapshot?.sessions.find(candidate => candidate.id === sessionId);
       if (target !== undefined || options.summarize !== undefined || options.customInstructions !== undefined
         || options.onSameGenerationConfirmed || options.onReplacementConfirmed || source?.requireLatestUser !== undefined
         || !source?.messageId.trim() || !source.eventId.trim() || !operationId.trim() || !connectionId
-        || this.#taskSharing !== undefined || session?.historyRewindAllowed !== true || session.generation !== options.expectedGeneration) {
+        || this.#taskSharing !== undefined || session?.historyRewindAllowed !== true
+        || (binding !== undefined && (session.targetId !== binding.targetId || session.backendId !== binding.backendId))
+        || (checkOnly && binding ? session.generation < options.expectedGeneration : session.generation !== options.expectedGeneration)) {
         throw new GatewayError("Dialogue rewind requires the original task, generation and message.");
       }
       const scope = this.captureActionScope();
@@ -4714,7 +4716,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       const preconditions = [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedGeneration: options.expectedGeneration }];
       const expected = create(OperationMutationSchema, { payload, preconditions });
       const verify = (receipt: Operation) => {
+        const current = this.#snapshot?.sessions.find(candidate => candidate.id === sessionId);
         if (scope.signal.aborted || this.#transport !== scope.transport || this.#profile?.id !== connectionId
+          || this.#taskSharing !== undefined || current?.historyRewindAllowed !== true
+          || current.generation < options.expectedGeneration || current.backendId !== session.backendId || current.targetId !== session.targetId
           || receipt.operationId !== operationId || receipt.connectionId !== connectionId
           || !receipt.mutation || !equals(OperationMutationSchema, receipt.mutation, expected)) {
           throw new GatewayError("The original dialogue rewind receipt does not match the confirmed message.", { code: "RESULT_UNKNOWN" });
@@ -4729,7 +4734,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       if (operation?.state !== OperationState.SUCCEEDED || result?.case !== "acknowledgement" || result.value.accepted !== true) {
         throw new GatewayError("The original dialogue rewind could not be confirmed.", { code: "RESULT_UNKNOWN" });
       }
-      if (checkOnly) await this.refreshAfterOperation(scope.signal);
+      if (checkOnly) {
+        await this.refreshAfterOperation(scope.signal);
+        verify(operation);
+      }
       return;
     }
     if (!target) throw new GatewayError("A native navigation target is required.");
