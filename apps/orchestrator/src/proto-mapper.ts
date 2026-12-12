@@ -5756,9 +5756,9 @@ function toProtoScheduleHistory(record: ScheduleRunRecord, run: StoredRun | unde
     error: optionalError(error),
     sessionId: record.sessionId ?? "",
     finishedAt: optionalTimestamp(finishedAt),
-    resultText: typeof script["resultText"] === "string"
-      ? redactSecrets(script["resultText"])
-      : "",
+    resultText: record.status === "skipped" && detail["reason"] === "PR_HOOK_STATUS_ONLY"
+      ? '[PR_HOOK_STATUS_ONLY] The pre-run hook did not run this round. A separate watcher triggers it on matching PR changes. Choose "any" to run it every scheduled round.'
+      : typeof script["resultText"] === "string" ? redactSecrets(script["resultText"]) : "",
     zeroCost: detail["costAttribution"] === "zero",
     pullRequestUrl: typeof detail["pullRequestUrl"] === "string" ? contract.schedulePullRequestUrl(detail["pullRequestUrl"]) ?? "" : "",
     outcome: scheduleRunOutcome(record.status),

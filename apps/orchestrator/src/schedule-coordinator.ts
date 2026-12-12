@@ -519,14 +519,22 @@ export class ScheduleCoordinator {
         // settle. A later scan must still admit unrelated due Schedules.
         if ((this.#activeOccurrences.get(schedule.id)?.size ?? 0) > 0) continue;
         const extension = occurrenceExtension(schedule);
-        if (usesTimedPullRequestCheck(extension)) {
+        const rule = extension?.followPullRequest;
+        if (rule !== undefined && (rule.change !== "any" || extension?.preRunHook === undefined)) {
           const nextRunAt = nextScheduleOccurrenceOrUndefined(schedule, dueAt);
+          // Polling is independent of the cadence. Only explain a hook that
+          // was intentionally skipped, never imply that the provider replied.
+          const skippedHook = extension?.preRunHook !== undefined && rule.url.startsWith("https://github.com/");
           this.#store.upsertSchedule(copyScheduleForCoordinator(schedule, {
             enabled: nextRunAt !== undefined,
             ...(nextRunAt === undefined ? {} : { nextRunAt }),
             expectedRevision: schedule.revision,
             now: dueAt
-          }));
+          }), skippedHook ? {
+            kind: "pr_hook_status_only",
+            runId: scheduledRunId(`pr-status-${occurrenceOperationId(schedule.id, schedule.nextRunAt ?? dueAt)}`),
+            pullRequestUrl: rule.url
+          } : undefined);
           continue;
         }
         const dispatch = this.startAutomaticOccurrence(schedule, { source: "automatic" }, extension);
@@ -1862,11 +1870,6 @@ function occurrenceExtension(schedule: ScheduleRecord): ScheduleExtensionSnapsho
   try {
     return scheduleExtensionSnapshot(schedule.executionSnapshot);
   } catch { return undefined; }
-}
-
-function usesTimedPullRequestCheck(extension: ScheduleExtensionSnapshot | undefined): boolean {
-  return extension?.followPullRequest !== undefined &&
-    !(extension.followPullRequest.change === "any" && extension.preRunHook !== undefined);
 }
 
 function scheduledRunId(operationId: string): string {

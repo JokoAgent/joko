@@ -17349,7 +17349,9 @@ export class OperationalStore {
       && !new TaskShareStore(this).list().some(share => share.sessionId === session.id && share.status === "active");
   }
 
-  upsertSchedule(input: UpsertScheduleInput, occurrence?: "consume_one_shot"): ScheduleRecord {
+  upsertSchedule(input: UpsertScheduleInput, occurrence?: "consume_one_shot" | {
+    readonly kind: "pr_hook_status_only"; readonly runId: string; readonly pullRequestUrl: string;
+  }): ScheduleRecord {
     return this.write(() => {
       if (this.findPendingScheduleDeletionCleanupForSchedule(input.id) !== undefined) {
         throw new StoreError("Schedule deletion is in progress.");
@@ -17455,6 +17457,18 @@ export class OperationalStore {
         )) this.deleteSetting("service", input.id, SCHEDULE_PULL_REQUEST_WATCH_SETTING_KEY);
       }
       const saved = this.getSchedule(input.id);
+      if (typeof occurrence === "object" && occurrence.kind === "pr_hook_status_only") {
+        if (existing?.nextRunAt === undefined || existing.nextRunAt > now) {
+          throw new StoreError("A PR status receipt requires a due Schedule.");
+        }
+        // Consume the due time and publish its receipt in this transaction.
+        // The watcher uses last_run_at to reconcile a first observed merge.
+        this.upsertScheduleRunHistory({
+          schedule: saved, runId: occurrence.runId, firedAt: existing.nextRunAt, finishedAt: now,
+          status: "skipped", historyOnly: true,
+          detail: { reason: "PR_HOOK_STATUS_ONLY", pullRequestUrl: occurrence.pullRequestUrl, costAttribution: "zero" }
+        });
+      }
       if (existing !== undefined) {
         const consumed = occurrence === "consume_one_shot" && saved.kind === "one_shot"
           && !saved.enabled && saved.nextRunAt === undefined;
@@ -17746,6 +17760,7 @@ export class OperationalStore {
   private upsertScheduleRunHistory(input: {
     readonly schedule: ScheduleRecord;
     readonly runId: string;
+    readonly historyOnly?: true;
     readonly sessionId?: string;
     readonly firedAt: number;
     readonly finishedAt?: number;
@@ -17783,12 +17798,18 @@ export class OperationalStore {
       if (existing.firedAt !== input.firedAt) {
         throw new StoreError("Schedule occurrence identity was reused with a different fire time.");
       }
+      if (input.historyOnly) return existing;
       const pullRequestUrl = isRecord(existing.detail) ? existing.detail["pullRequestUrl"] : undefined;
       const resultDelivery = isRecord(existing.detail) ? existing.detail["resultDelivery"] : undefined;
+      // Session admission can supply a PR URL after the gate has passed.
+      // Joining that same Run must not discard the durable gate result.
+      const preRunHook = existing.status === "preflight_passed" && input.sessionId !== undefined && isRecord(existing.detail)
+        ? existing.detail["preRunHook"] : undefined;
       const detail = scheduleRunDetailWithReadAt(
         input.detail === undefined ? existing.detail
-          : typeof pullRequestUrl === "string" || isRecord(resultDelivery) ? {
+          : typeof pullRequestUrl === "string" || isRecord(resultDelivery) || isRecord(preRunHook) ? {
             ...(isRecord(input.detail) ? input.detail : {}),
+            ...(isRecord(preRunHook) ? { preRunHook } : {}),
             ...(typeof pullRequestUrl === "string" ? { pullRequestUrl } : {}),
             ...(isRecord(resultDelivery) ? { resultDelivery } : {})
           } : input.detail,
@@ -17808,10 +17829,12 @@ export class OperationalStore {
       );
       id = existing.id;
     }
-    this.database.prepare(`
-      UPDATE schedules SET last_run_at = MAX(COALESCE(last_run_at, ?), ?),
-        updated_at = MAX(updated_at, ?), revision = ? WHERE id = ?
-    `).run(input.firedAt, input.firedAt, this.now(), asSqlInteger(this.requireActiveRevision()), input.schedule.id);
+    if (!input.historyOnly) {
+      this.database.prepare(`
+        UPDATE schedules SET last_run_at = MAX(COALESCE(last_run_at, ?), ?),
+          updated_at = MAX(updated_at, ?), revision = ? WHERE id = ?
+      `).run(input.firedAt, input.firedAt, this.now(), asSqlInteger(this.requireActiveRevision()), input.schedule.id);
+    }
     return this.getScheduleRun(id);
   }
 

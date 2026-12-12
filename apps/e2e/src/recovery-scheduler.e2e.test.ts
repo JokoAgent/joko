@@ -193,6 +193,75 @@ describe("Orchestrator restart recovery and unattended schedules", () => {
     } finally { editor.gateway.disconnect(); }
   });
 
+  it("explains a timed PR hook skip once without consuming the first readable merge", { timeout: 20_000 }, async () => {
+    let clock = Date.now(), mergedAt: number | undefined;
+    const url = "https://github.com/jokoagent/joko/pull/17";
+    const host = fixture = await OrchestratorE2eFixture.start({ scheduler: { now: () => clock, heartbeatLeaseMs: 20 * 60_000,
+      pullRequestProviders: authority => [{ capability: "code-host.pull-request", minimumTimeToLiveMs: 5_000,
+        supports: reference => reference.webUrl === url,
+        getPullRequest: async (reference, options) => {
+          const grant = authority.authorize(options.sessionOwnerId, reference);
+          if (!grant || !authority.isCurrent(grant, reference) || options.purpose !== "follow") throw new Error("Missing follow grant");
+          if (mergedAt === undefined) throw new Error("PR metadata unavailable");
+          return { state: "merged", draft: false, title: "Merged PR", headBranch: "feature", activity: { mergedAt } };
+        } }] } });
+    const { clients, connectionId } = await host.pair("Timed PR follower");
+    const { store, scheduler } = host.application;
+    const backendId = host.adapter().id, targetId = host.targetId();
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const request = createManualScheduleMutation({ backendId, targetId, sessionId, sessionMode: ScheduleSessionMode.BOUND,
+      text: "Check the merge.", execution: {
+        followPullRequest: schedulePullRequestRuleToProto({ url, change: "merged" }),
+        preRunHook: { command: 'joko-node -e "process.exit(0)"' }
+      } });
+    if (request.payload.case !== "createSchedule" || !request.payload.value.schedule) throw new Error("Missing schedule input.");
+    request.payload.value.schedule.recurrence = create(ScheduleRecurrenceSchema, { kind: { case: "interval", value: {
+      interval: { seconds: 300n }, anchorAt: { seconds: BigInt(Math.ceil(Date.now() / 1_000) + 60) }
+    } } });
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, request));
+    const history = async () => (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history;
+    const dueAt = store.getSchedule(scheduleId).nextRunAt!;
+    clock = dueAt + 1_000;
+    await scheduler.tick();
+    const advanced = store.getSchedule(scheduleId);
+    expect(advanced.nextRunAt).toBe(dueAt + 300_000);
+    expect(advanced.lastRunAt).toBeUndefined();
+    const skipped = await history();
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({ outcome: ScheduleRunOutcome.SKIPPED, zeroCost: true, sessionId: "",
+      pullRequestUrl: url, resultText: expect.stringMatching(/^\[PR_HOOK_STATUS_ONLY\].*did not run.*separate watcher.*"any"/u) });
+    expect(skipped[0]!.finishedAt).toBeDefined();
+    expect(skipped[0]!.readAt).toEqual(skipped[0]!.finishedAt);
+    expect(skipped[0]!.preRun).toBeUndefined();
+    expect(store.getScheduleRun(BigInt(skipped[0]!.triggerId)).detail).not.toHaveProperty("script");
+    expect(store.listRuns({ sessionId })).toHaveLength(0);
+
+    // Re-present the very same due occurrence at a later scan time.
+    clock += 1_000;
+    store.upsertSchedule({ ...advanced, nextRunAt: dueAt, expectedRevision: advanced.revision, now: clock });
+    await scheduler.tick();
+    expect(await history()).toEqual(skipped);
+    expect((await clients.scheduler.getSchedule({ scheduleId })).schedule?.lastTriggeredAt).toBeUndefined();
+    expect(host.adapter().sendCalls).toHaveLength(0);
+
+    // A real merge predates the status receipt but follows schedule creation.
+    mergedAt = dueAt - 1;
+    clock += 6_000;
+    await expect.poll(async () => (await history()).map(run => run.outcome), { timeout: 8_000 })
+      .toEqual([ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED]);
+    expect((await history())[0]).toMatchObject({ sessionId, pullRequestUrl: url, resultText: "",
+      preRun: { status: "passed", decision: "run", exitCode: 0 } });
+    expect(store.getSchedule(scheduleId)).toMatchObject({ lastRunAt: clock, nextRunAt: advanced.nextRunAt });
+    const dispatchedAt = clock;
+    clock = advanced.nextRunAt!;
+    await scheduler.tick();
+    expect((await history()).map(run => run.outcome)).toEqual([
+      ScheduleRunOutcome.SKIPPED, ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.SKIPPED
+    ]);
+    expect(store.getSchedule(scheduleId).lastRunAt).toBe(dispatchedAt);
+    expect(host.adapter().sendCalls).toHaveLength(1);
+  });
+
   it.each([
     ["merged", "any", "creation", -1, 0], ["merged", "any", "creation", 0, 0], ["merged", "any", "creation", 1, 1],
     ["merged", "any", "last run", -1, 0], ["merged", "any", "last run", 0, 0], ["merged", "any", "last run", 1, 1],
