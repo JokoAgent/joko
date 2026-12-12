@@ -276,7 +276,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         case "gitHead": result = await this.#gitHead(registration, transports, request?.signal); break;
         case "gitState": result = await this.#gitState(registration, transports); break;
         case "gitDiff": result = await this.#gitDiff(registration, transports, args[0] as readonly string[], args[1] as Record<string, unknown>); break;
-        case "gitReviewDiff": result = await this.#gitReviewDiff(registration, transports, args[0] as WorkspaceGitReviewDiffInput); break;
+        case "gitReviewDiff": result = await this.#gitReviewDiff(registration, transports, args[0] as WorkspaceGitReviewDiffInput, "review"); break;
         case "readGitDiffFile": result = await this.#readGitDiffFile(registration, transports, args[0] as RemoteGitDiffFileInput); break;
         case "readGitReviewFile": result = await this.#readGitReviewFile(registration, transports, args[0] as RemoteGitReviewFileInput); break;
         case "readGitDiffImage": result = await this.#readGitDiffImage(registration, transports, args[0] as RemoteGitImageInput); break;
@@ -915,8 +915,16 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
   async #gitReviewDiff(
     registration: WorkspaceRegistration,
     transports: RemoteTransports,
-    input: WorkspaceGitReviewDiffInput
+    input: WorkspaceGitReviewDiffInput,
+    entry: "review" | "preview" = "preview"
   ): Promise<WorkspaceGitDiff> {
+    // Only the initial comparison may choose HEAD. File and image reads must
+    // supply the immutable sourceRevision from that comparison.
+    const pinHead = input.source === "commit" && input.sourceRevision === "HEAD";
+    if (pinHead && (entry !== "review" || registration.trusted !== true
+      || input.expectedRepositoryRevision !== undefined || input.expectedMergeBaseRevision !== undefined)) {
+      throw new WorkspaceGitReviewError("Remote Review requires an immutable source revision.", "invalid");
+    }
     const processes = transports.processes;
     const diff = await this.#gitDiff(registration, transports, input.paths, { ignoreWhitespace: input.ignoreWhitespace });
     if (input.expectedRepositoryRevision !== undefined && input.expectedRepositoryRevision !== diff.repositoryRevision) {
@@ -928,12 +936,14 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
     const current = pushTarget === undefined ? diff : { ...diff, pushTarget };
     if (input.source === "unstaged") return { ...current, index: "", comparison: "" };
     if (input.source === "staged") return { ...current, workingTree: "", comparison: "" };
-    const source = input.sourceRevision;
+    const source = pinHead ? diff.headRevision : input.sourceRevision;
     if (source === undefined || !immutableRevision(source)) throw new WorkspaceGitReviewError("Remote Review source is invalid.", "invalid");
     if (input.source === "commit") {
+      if (pinHead) await assertPinnedReviewHead(registration, transports, source);
       const parents = (await runRemote(processes, "git", ["rev-list", "--parents", "-n", "1", source], registration.root, 20_000, 1024 * 1024)).stdout.trim().split(/\s+/u);
       const [commit, base] = parents;
-      if (commit === undefined || !immutableRevision(commit) || (base !== undefined && !immutableRevision(base))) {
+      if (commit === undefined || !immutableRevision(commit) || (base !== undefined && !immutableRevision(base))
+        || (pinHead && (commit !== source || (base !== undefined && base.length !== source.length)))) {
         throw new WorkspaceGitReviewError("Remote Review commit or first parent is invalid.", "unsupported");
       }
       const patchOptions = ["--no-ext-diff", "--no-textconv", "--find-renames", ...(input.ignoreWhitespace ? ["--ignore-all-space"] : [])];
@@ -942,6 +952,7 @@ export class RemoteWorkspaceService implements RemoteWorkspaceDelegate {
         ? ["diff-tree", "--root", "--no-commit-id", "-r", "-p", ...patchOptions, commit, ...pathArgs]
         : ["diff", ...patchOptions, base, commit, ...pathArgs];
       const comparison = (await runRemote(processes, "git", args, registration.root, 30_000, MAXIMUM_PROCESS_OUTPUT)).stdout;
+      if (pinHead) await assertPinnedReviewHead(registration, transports, source);
       return { ...current, index: "", workingTree: "", comparison, headRevision: source, ...(base === undefined ? {} : { baseRevision: base }), source: "commit", sourceRevision: source };
     }
     const mergeBase = (await runRemote(processes, "git", ["merge-base", "HEAD", source], registration.root, 20_000, 1024 * 1024)).stdout.trim();
@@ -1418,6 +1429,15 @@ function literalGitPathspec(value: string): string {
   const relativePath = canonicalRelative(value);
   if (relativePath === "") throw new WorkspaceGitReviewError("Remote Git file paths must be non-empty.", "invalid");
   return `:(top,literal)${relativePath}`;
+}
+
+async function assertPinnedReviewHead(registration: WorkspaceRegistration, transports: RemoteTransports, oid: string): Promise<void> {
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oid)) throw new WorkspaceGitReviewError("Remote HEAD is not a full commit ID.", "unsupported");
+  await requireRemoteGitRoot(registration, transports);
+  // Verify the exact pseudoref, not a tag or branch with the same spelling.
+  const head = await gitOptional(transports.processes, registration.root, ["show-ref", "--hash", "--verify", "HEAD"]);
+  transports.assertCurrent();
+  if (head !== oid) throw new WorkspaceGitReviewError("Remote HEAD changed during Review.", "stale");
 }
 
 async function requireRemoteGitRoot(registration: WorkspaceRegistration, transports: RemoteTransports, allowMissing = false, signal?: AbortSignal): Promise<boolean> {

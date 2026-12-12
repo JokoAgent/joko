@@ -441,6 +441,63 @@ it.each(["ssh", "device_peer"] as const)("reads the first-parent merge patch ove
   } finally { await f.close(); }
 });
 
+it.each(["ssh", "device_peer"] as const)("pins explicit HEAD only on the initial trusted %s commit Review", { timeout: 30_000 }, async kind => {
+  const f = await fixture({ ssh: kind === "ssh" });
+  try {
+    const path = "report[1].txt", image = "image.png";
+    await f.git("commit", "--allow-empty", "-m", "root");
+    const parent = await f.git("rev-parse", "HEAD");
+    await writeFile(join(f.root, path), "selected\n");
+    await writeFile(join(f.root, "report1.txt"), "not selected\n");
+    const bytes = Buffer.from([0, 7, 0, 0]);
+    await writeFile(join(f.root, image), bytes);
+    await f.git("add", "-A"); await f.git("commit", "-m", "reviewed");
+    const head = await f.git("rev-parse", "HEAD");
+    const input = { source: "commit", sourceRevision: "HEAD" } as const;
+    const review = await f.workspaces.gitReviewDiff("workspace", { ...input, paths: [path, image] });
+    expect(review).toMatchObject({ source: "commit", sourceRevision: head, headRevision: head, baseRevision: parent });
+    expect(review.comparison).toContain("+selected");
+    expect(review.comparison).not.toContain("+not selected");
+    expect(f.requests.map(gitArguments).find(args => args[0] === "rev-list")).toEqual(["rev-list", "--parents", "-n", "1", head]);
+    const fence = { ...input, expectedRepositoryRevision: review.repositoryRevision };
+    const pinned = { ...fence, sourceRevision: review.sourceRevision! };
+    await expect(f.workspaces.readGitReviewFile("workspace", { ...pinned, path })).resolves.toMatchObject({ text: "selected\n" });
+    expect((await f.workspaces.readGitDiffImage("workspace", { ...pinned, path: image })).newImage.bytes).toEqual(bytes);
+
+    await f.workspaces.register({ ...f.registration, id: "untrusted", trusted: false });
+    const invalid = { kind: "invalid" };
+    await expect(f.workspaces.gitReviewDiff("untrusted", input)).rejects.toMatchObject(invalid);
+    await expect(f.workspaces.gitReviewDiff("workspace", fence)).rejects.toMatchObject(invalid);
+    await expect(f.workspaces.gitReviewDiff("workspace", { ...input, expectedMergeBaseRevision: parent })).rejects.toMatchObject(invalid);
+    await expect(f.workspaces.readGitReviewFile("workspace", { ...fence, path })).rejects.toMatchObject(invalid);
+    await expect(f.workspaces.readGitDiffImage("workspace", { ...fence, path: image })).rejects.toMatchObject(invalid);
+    await expect(f.workspaces.gitReviewDiff("workspace", { ...input, sourceRevision: "HEAD^" })).rejects.toMatchObject(invalid);
+    expect(f.requests.every(request => request.executable === "git" && !request.args.includes("HEAD^"))).toBe(true);
+  } finally { await f.close(); }
+});
+
+it.each(["ssh", "device_peer"] as const)("discards the pinned %s comparison if HEAD moves during the first-parent read", { timeout: 30_000 }, async kind => {
+  let advance: (() => Promise<void>) | undefined;
+  const f = await fixture({ ssh: kind === "ssh", beforeProcess: async request => {
+    if (gitArguments(request)[0] === "rev-list") await advance?.();
+  } });
+  try {
+    await f.git("commit", "--allow-empty", "-m", "root");
+    await f.git("commit", "--allow-empty", "-m", "reviewed");
+    const head = await f.git("rev-parse", "HEAD");
+    await f.git("commit", "--allow-empty", "-m", "late");
+    const newer = await f.git("rev-parse", "HEAD");
+    await f.git("update-ref", "refs/heads/main", head, newer);
+    advance = async () => { await f.git("update-ref", "refs/heads/main", newer, head); };
+    const request = () => f.workspaces.gitReviewDiff("workspace", { source: "commit", sourceRevision: "HEAD" });
+    await expect(request()).rejects.toMatchObject({ kind: "stale" });
+    expect(await f.git("rev-parse", "HEAD")).toBe(newer);
+    expect(f.requests.map(gitArguments).find(args => args[0] === "rev-list")).toEqual(["rev-list", "--parents", "-n", "1", head]);
+    advance = async () => { f.retire(); };
+    await expect(request()).rejects.toThrow("Route retired.");
+  } finally { await f.close(); }
+});
+
 it("rejects the parent repository of a remote project before reading or changing Git content", { timeout: 30_000 }, async () => {
   const f = await fixture();
   try {
@@ -456,6 +513,7 @@ it("rejects the parent repository of a remote project before reading or changing
     for (const operation of [
       () => f.workspaces.gitState("child"),
       () => f.workspaces.gitReviewDiff("child", { source: "unstaged" }),
+      () => f.workspaces.gitReviewDiff("child", { source: "commit", sourceRevision: "HEAD" }),
       () => f.workspaces.readGitDiffFile("child", { path: "inside.txt", source: "workingTree", expectedRepositoryRevision: revision }),
       () => f.workspaces.applyGitDiff("child", { action: "revert", source: "unstaged", target: "file", path: "inside.txt", expectedRepositoryRevision: revision, confirmRevert: true }),
       () => f.workspaces.commitGitReview("child", { message: "Do not commit outside this project", includeUnstaged: true, expectedRepositoryRevision: revision }),
