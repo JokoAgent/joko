@@ -144,9 +144,41 @@ it("keeps both regional routes together and identifies each MiMo plan before sel
   expect(providerPresetMatches(providerPresets.find(preset => preset.id === "xiaomi-token-plan-sgp")!, "新加坡")).toBe(true);
 });
 
+it("requires each OpenCode Go seed's exact same-product inference interface for setup and discovery", () => {
+  const go = providerPresets.find(item => item.id === "opencode-go")!;
+  const endpoint = "https://opencode.ai/inference/go/openai/v1";
+  const ids = ["glm-5.4", "minimax-m4", "beam-contributor", "subq-savant-1.4-free"];
+  for (const backend of [claude, codex, pi]) {
+    const runtime = providerPresetRuntime(go, backend)!;
+    expect(runtime.endpoint).toBe(backend === claude ? "https://opencode.ai/zen/go" : "https://opencode.ai/zen/go/v1");
+    const seeds = runtime.models.filter(model => ids.includes(model.modelId));
+    expect(seeds.map(model => model.modelId)).toEqual(ids);
+    expect(seeds.filter(model => model.defaultVisible).map(model => model.modelId)).toEqual(["glm-5.4", "minimax-m4"]);
+    for (const model of seeds) {
+      const responses = model.modelId === "subq-savant-1.4-free";
+      expect(model.endpoint).toBe(endpoint);
+      expect(model.compatibility ?? runtime.compatibility).toBe(responses ? "openaiResponses" : "openaiCompletions");
+      expect(model.inputModalities).toEqual(responses || backend !== codex && model.modelId !== "beam-contributor" ? ["text", "image"] : ["text"]);
+      expect(discoveredProviderModelInterface(model.modelId, backend, runtime.endpoint)).toMatchObject({
+        providerId: go.id, baseUrl: endpoint, api: responses ? "openai-responses" : "openai-completions"
+      });
+      expect(discoveredProviderModelInterface(model.modelId, backend, "https://opencode.ai/zen/v1", go.id)).toBeUndefined();
+    }
+    const moved = updateProviderPresetEndpoint(go, runtime, backend, "https://relay.example.test/v1");
+    expect(moved.models.filter(model => ids.includes(model.modelId)).every(model =>
+      model.endpoint === undefined && model.compatibility === undefined)).toBe(true);
+  }
+  for (const limited of [
+    { ...claude, providerRuntimeSupport: { protocols: ["anthropic"], fields: ["modelEndpoint"] } },
+    { ...pi, providerRuntimeSupport: { protocols: pi.providerRuntimeSupport!.protocols, fields: ["modelCompatibility"] } }
+  ] satisfies BackendView[]) {
+    expect(providerPresetRuntime(go, limited)!.models.some(model => ids.includes(model.modelId))).toBe(false);
+  }
+});
+
 it("keeps provider defaults specific to the Backend and selects exact model interfaces within that origin", () => {
   expect(providerPresets.length).toBeGreaterThan(38);
-  expect(providerInterfaceProfiles).toHaveLength(88);
+  expect(providerInterfaceProfiles).toHaveLength(90);
   const router = providerPresets.find(item => item.id === "openrouter")!;
   expect(providerPresetRuntime(router, claude)).toMatchObject({ endpoint: "https://openrouter.ai/api", compatibility: "anthropic" });
   expect(providerPresetRuntime(router, codex)).toMatchObject({ endpoint: "https://openrouter.ai/api/v1", compatibility: "openaiResponses" });

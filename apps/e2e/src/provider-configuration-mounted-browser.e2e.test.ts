@@ -83,6 +83,47 @@ describe("mounted Provider configuration", () => {
     return { backendId, inspector, providers: fixture.application.providers!, add, errors };
   }
 
+  mountedIt("saves the OpenCode Go seeds on their own inference paths without changing an existing selection", { timeout: 90_000 }, async () => {
+    const id = "opencode-go", root = "https://opencode.ai/zen/go", key = "mounted-opencode-go-secret";
+    const { backendId, inspector, providers, add, errors } = await openClaudePresets("OpenCode Go", catalog =>
+      catalog.upsertConfiguration({
+        providerId: id, displayName: "Original Go selection", kind: "custom_endpoint", enabled: true, expectedVersion: 0n,
+        runtimes: [{ backendId: "claude-code", credentialBindings: {}, credentialOrigin: "",
+          provider: { id, catalogPresetId: id, keyless: true, baseUrl: root, api: "anthropic-messages",
+            models: [{ id: "glm-5.4", name: "My GLM", defaultVisible: false, contextWindow: 64_000 }] } }]
+      }));
+    const original = providers.resolveInferenceRoute(backendId, id, "glm-5.4");
+    expect(original).toMatchObject({ providerId: id, api: "anthropic-messages", baseUrl: root });
+    await add("OpenCode Go", key);
+    const settings = (await inspector.clients.settings.getSettings({})).settings!;
+    const saved = settings.providers.find(item => item.providerId === id + "-2")!;
+    const runtime = saved.runtimes.find(item => item.backendId === backendId)!;
+    expect(runtime).toMatchObject({ catalogPresetId: id, endpoint: root, modelsEndpoint: root + "/v1/models",
+      credentialOrigin: "https://opencode.ai", keyless: false });
+    const baseUrl = "https://opencode.ai/inference/go/openai/v1";
+    for (const [modelId, api, contextWindowTokens, maximumOutputTokens, defaultVisible, supportsImages] of [
+      ["glm-5.4", "openai-completions", 1_000_000n, 131_072n, true, true],
+      ["minimax-m4", "openai-completions", 1_000_000n, 262_144n, true, true],
+      ["beam-contributor", "openai-completions", 1_048_576n, 131_072n, false, false],
+      ["subq-savant-1.4-free", "openai-responses", 4_194_304n, 4_194_304n, false, true]
+    ] as const) {
+      expect(runtime.models.filter(row => row.modelId === modelId)).toMatchObject([
+        { endpoint: baseUrl, contextWindowTokens, maximumOutputTokens, defaultVisible }
+      ]);
+      const route = providers.resolveInferenceRoute(backendId, saved.providerId, modelId);
+      expect(route).toMatchObject({ backendId, providerId: saved.providerId, modelId, api, baseUrl, supportsImages, authorization: "Bearer " + key });
+      expect(route!.headers["x-api-key"]).toBeUndefined();
+    }
+    expect(providers.resolveInferenceRoute(backendId, saved.providerId, "minimax-m3")).toMatchObject({
+      api: "anthropic-messages", baseUrl: root, headers: { "x-api-key": key }
+    });
+    expect(settings.providers.find(item => item.providerId === id)?.runtimes).toMatchObject([
+      { backendId, models: [{ modelId: "glm-5.4", displayName: "My GLM", defaultVisible: false, contextWindowTokens: 64_000n }] }
+    ]);
+    expect(providers.resolveInferenceRoute(backendId, id, "glm-5.4")).toEqual(original);
+    expect(errors).toEqual([]);
+  });
+
   mountedIt("saves the LongCat image preset without replacing an existing 2.0 configuration", { timeout: 90_000 }, async () => {
     const baseUrl = "https://api.longcat.chat/anthropic";
     const { backendId, inspector, providers, add, errors } = await openClaudePresets("LongCat", catalog =>

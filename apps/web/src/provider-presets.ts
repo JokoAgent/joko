@@ -22,6 +22,7 @@ interface PresetModel extends PresetModelOptions {
   readonly name: string;
   readonly engines?: readonly string[];
   readonly defaultEnabled?: boolean;
+  readonly requiredInterfaceId?: string;
   readonly contextWindow?: number;
   readonly maxOutput?: number;
   readonly engineOverrides?: Partial<Record<PresetBackend, PresetModelOptions>>;
@@ -212,6 +213,9 @@ export function providerPresetRuntime(preset: ProviderPreset, backend: BackendVi
   if (runtime === undefined) return undefined;
   const { backendId, spec, compatibility, keyless } = runtime;
   const models = preset.models.filter(model => (model.engines === undefined || model.engines.includes(spec.modelSource ?? backendId))
+    // A seed with a required route cannot fall back to the provider's default protocol or path.
+    && (model.requiredInterfaceId === undefined
+      || discoveredProviderModelInterface(model.id, backend, spec.baseUrl, preset.id)?.id === model.requiredInterfaceId)
     && publicProviderModel(preset.id, model.id)?.status !== "retired");
   return {
     ...emptyProviderRuntime(backend),
