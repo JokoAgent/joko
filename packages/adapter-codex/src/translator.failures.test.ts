@@ -13,6 +13,7 @@ const failures: readonly [string, JsonValue, string][] = [
   ["invalid request", "badRequest", "INVALID_REQUEST"],
   ["context limit", "contextWindowExceeded", "CONTEXT_OVERFLOW"],
   ["content policy", "cyberPolicy", "CONTENT_POLICY"],
+  ["misalignment policy", "misalignmentPolicyViolation", "CONTENT_POLICY"],
   ["sandbox failure", "sandboxError", "SANDBOX_ERROR"],
   ["HTTP invalid request", { httpConnectionFailed: { httpStatusCode: 400 } }, "INVALID_REQUEST"],
   ["HTTP connection", { httpConnectionFailed: { httpStatusCode: null } }, "NETWORK_ERROR"],
@@ -151,7 +152,29 @@ describe("native failure signals at the public event boundary", () => {
     const serialized = JSON.stringify([notice, completed]);
     for (const text of ["sk-private-value", "private upstream", "private-token", "private/account", "private/project", "codexErrorInfo", "httpStatusCode"])
       expect(serialized).not.toContain(text);
+    if (code === "CONTENT_POLICY") {
+      expect(completed[0]).toMatchObject({ error: { retryable: false } });
+      expect(codexRejectedTurnKind(native)).toBeUndefined();
+      expect(serialized).not.toContain(String(codexErrorInfo));
+    }
     if (code !== "RATE_LIMITED") expect(notice[0]?.type === "error" && notice[0].error.code).not.toBe("RATE_LIMITED");
+  });
+
+  it.each<JsonValue>(["other", "misalignmentPolicyViolation ", { misalignmentPolicyViolation: {} },
+    { misalignmentPolicyViolation: {}, other: {} }])("does not infer misalignment refusal from text or an unrecognized variant %j", codexErrorInfo => {
+    const error = { codexErrorInfo, message: "misalignmentPolicyViolation", additionalDetails: "misalignmentPolicyViolation" };
+    const result = new CodexEventTranslator().translate("turn/completed", { threadId: "thread",
+      turn: { id: "turn", status: "failed", items: [], error } }, createTranslatorState("thread"));
+    expect(result).toMatchObject([{ type: "error", terminal: true, error: { code: "CODEX_TURN_FAILED" } },
+      { type: "done", outcome: "failed" }]);
+    expect(JSON.stringify(result)).not.toContain("misalignmentPolicyViolation");
+  });
+
+  it.each(["completed", "interrupted"])("ignores an earlier misalignment refusal on a %s turn", status => {
+    const error = { ...privateData, codexErrorInfo: "misalignmentPolicyViolation" };
+    const result = new CodexEventTranslator().translate("turn/completed", { threadId: "thread",
+      turn: { id: "turn", status, items: [], error } }, createTranslatorState("thread"));
+    expect(result).toEqual([{ type: "done", outcome: status === "completed" ? "completed" : "aborted" }]);
   });
 
   it.each<JsonValue>(["private usage diagnostic", { unauthorized: {}, usageLimitExceeded: {} }, { privateDiagnostic: { httpStatusCode: 401 } },
