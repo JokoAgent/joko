@@ -138,14 +138,23 @@ export function repairClaudeToolIds(input: readonly unknown[]): ReadonlySet<numb
   const streamPositions = new Map<string, number>();
   for (const [index, row] of rows.entries()) {
     if (!row) continue;
-    const child = identifier(row["task_id"]) ?? identifier(row["uuid"]);
+    const taskId = identifier(row["task_id"]);
+    const child = taskId ?? identifier(row["uuid"]);
     const scope = identifier(row["parent_tool_use_id"]);
+    let resolvedParent: string | undefined;
     for (const field of ["parent_tool_use_id", "tool_use_id"]) {
       const id = identifier(row[field]);
       if (!id) continue;
-      const key = child === undefined ? undefined : JSON.stringify([child, id]);
+      // Even without a task or row ID, identical scalar references in one
+      // record consume just one call. Stream blocks have their own cursor.
+      if (id === scope && resolvedParent !== undefined) {
+        update(index, row, field, resolvedParent);
+        continue;
+      }
+      const key = child === undefined ? undefined : JSON.stringify([taskId === undefined ? "uuid" : "task", child, id]);
       const linked = key === undefined ? undefined : linkedChildren.get(key);
       const value = linked ?? referenceCall(calls.get(id), id, index, scalarPositions) ?? isolatedId(id);
+      if (field === "parent_tool_use_id") resolvedParent = value;
       if (key) linkedChildren.set(key, value);
       update(index, row, field, value);
     }

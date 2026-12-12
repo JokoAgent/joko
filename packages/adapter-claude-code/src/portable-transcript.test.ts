@@ -101,6 +101,42 @@ describe("Claude portable transcript project ownership", () => {
     }
   });
 
+  it("keeps task IDs distinct from row UUIDs and consumes matching scalar tool references once per row on resume", async () => {
+    const f = await backupFixture();
+    try {
+      const shared = randomUUID();
+      const agent = { type: "tool_use", id: "Agent_1", name: "Agent", input: {} };
+      const frame = { type: "stream_event", parent_tool_use_id: "Agent_1", tool_use_id: "Agent_1", event: { type: "message_stop" } };
+      const raw = [
+        { type: "assistant", uuid: randomUUID(), message: { role: "assistant", content: [
+          agent, agent, agent, agent, { type: "tool_use", id: "Read_2", name: "Read", input: {} }
+        ] } },
+        { type: "task_started", task_id: shared, uuid: randomUUID(), tool_use_id: "Agent_1" },
+        { ...frame, uuid: shared },
+        { type: "task_progress", task_id: shared, uuid: randomUUID(), tool_use_id: "Agent_1" },
+        frame,
+        { ...frame, tool_use_id: "Read_2" }
+      ].map(row => JSON.stringify({ ...row, sessionId: f.source.sessionId }) + "\n").join("");
+      await writeFile(f.path, raw);
+      await repairClaudeStoredTranscript(f.source);
+      const repaired = await readFile(f.path, "utf8");
+      const lines = repaired.trimEnd().split("\n");
+      const assistant = JSON.parse(lines[0]!) as { message: { content: { id: string }[] } };
+      const ids = assistant.message.content.map(block => block.id);
+      expect(new Set(ids).size).toBe(5);
+      expect(ids.every(id => id.startsWith("toolu_joko_"))).toBe(true);
+      expect(lines.slice(1).map(line => JSON.parse(line) as unknown)).toMatchObject([
+        { task_id: shared, tool_use_id: ids[0] },
+        { uuid: shared, parent_tool_use_id: ids[1], tool_use_id: ids[1] },
+        { task_id: shared, tool_use_id: ids[0] },
+        { parent_tool_use_id: ids[2], tool_use_id: ids[2] },
+        { parent_tool_use_id: ids[3], tool_use_id: ids[4] }
+      ]);
+      await repairClaudeStoredTranscript(f.source);
+      expect(await readFile(f.path, "utf8")).toBe(repaired);
+    } finally { await rm(f.root, { recursive: true, force: true }); }
+  });
+
   it("maps repeated tool summary IDs to the latest preceding calls without borrowing later calls on resume", async () => {
     const f = await backupFixture();
     try {
