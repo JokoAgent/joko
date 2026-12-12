@@ -16,7 +16,7 @@ import { operationBodyHash, type OperationalStore } from "@joko/store";
 import { DocumentPathError, type DocumentPathAuthorizer } from "@joko/tool-document";
 
 import { ComputerToolBridgeProvider } from "./computer-tool-bridge.js";
-import { MAKER_MEMORY_PROVIDER_ID } from "./maker-memory.js";
+import { MAKER_MEMORY_PROVIDER_ID, MAKER_MEMORY_TOOLS, MakerMemoryBridgeProvider } from "./maker-memory.js";
 import type { CredentialManager } from "./credential-manager.js";
 import { McpAudioArtifacts } from "./mcp-audio-artifacts.js";
 import {
@@ -1405,6 +1405,8 @@ export class McpRouter {
         throw new Error("This tool requires the task owner.");
     };
     assertDelegated?.();
+    const privateMemoryResult = bridgeProvider instanceof MakerMemoryBridgeProvider && input.serverId === MAKER_MEMORY_PROVIDER_ID
+      && MAKER_MEMORY_TOOLS.some(tool => tool.serverId === input.serverId && tool.name === input.toolName);
     let appCapture: McpAppCapture | undefined;
     let modelTask: CreateTaskResult | undefined;
     try {
@@ -1647,7 +1649,8 @@ export class McpRouter {
           });
         }
       }
-      const projected = await this.#projectBridgeResult(result, input.serverId, input.toolName, hostImages, hostArtifacts, completeOutputOwner, computerResult);
+      const projected = await this.#projectBridgeResult(result, input.serverId, input.toolName, hostImages, hostArtifacts,
+        completeOutputOwner, { computerResult, privateMemoryResult });
       if (!projected.isError && projected.details?.["mcpStructuredContent"] !== undefined) {
         confirmMemoryRead?.(projected.details["mcpStructuredContent"]);
       }
@@ -1659,7 +1662,8 @@ export class McpRouter {
       return {
         content: [],
         isError: true,
-        error: this.#redactedError(error),
+        error: privateMemoryResult && error instanceof McpResultResourceExhaustedError
+          ? "Private memory result exceeds the response size limit." : this.#redactedError(error),
         ...(errorCode === undefined ? {} : { errorCode })
       };
     }
@@ -2601,9 +2605,9 @@ export class McpRouter {
     hostImages: readonly BridgeToolImageOutput[],
     hostArtifacts: readonly BridgeToolArtifactOutput[],
     completeOutputOwner: McpCompleteOutputOwner | undefined,
-    computerResult = false
+    projection: { readonly computerResult: boolean; readonly privateMemoryResult: boolean }
   ): Promise<McpBridgeCallResult> {
-    const normalized = this.#normalizeResult(result, "MCP bridge result", computerResult);
+    const normalized = this.#normalizeResult(result, "MCP bridge result", projection.computerResult);
     const hostDetails = {
       format: 1,
       truncated: false,
@@ -2635,6 +2639,9 @@ export class McpRouter {
       return response;
     }
 
+    // Permission to deliver a private result inline never permits publishing a
+    // downloadable copy or returning a preview that points to one.
+    if (projection.privateMemoryResult) throw new McpResultResourceExhaustedError();
     if (this.#resultArtifacts === undefined) throw new McpArtifactUnavailableError();
     const owner = normalized.value.isError ? undefined : completeOutputOwner;
     owner?.assertCurrent();

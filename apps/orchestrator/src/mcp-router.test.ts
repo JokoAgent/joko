@@ -26,6 +26,7 @@ import { modelRoutingEnabled, providerRoutingEnabled, writeBackendModelAccess } 
 import { CredentialManager, ProviderCatalogManager } from "./credential-manager.js";
 import { CredentialVault } from "./credential-vault.js";
 import { ImageGenerationBridgeToolProvider } from "./image-generation-bridge-tool-provider.js";
+import { MAKER_MEMORY_PROVIDER_ID, MakerMemoryBridgeProvider, MakerMemoryController } from "./maker-memory.js";
 import { ProviderCredentialSurfaceResolver, resolveDeclaredProviderCredentialSurface } from "./provider-credential-surface.js";
 import {
   MCP_AUDIO_RESULT_MAPPING_META_KEY,
@@ -2383,6 +2384,73 @@ describe("McpRouter", () => {
     expect(factory.closed).toContain(first.runtimeGeneration);
     await router.dispose();
     store.close();
+  });
+
+  it("delivers authorized memory inline but never stages a large private index or issues an output link", async () => {
+    const { store, router, artifacts } = await fixture();
+    const memory = new MakerMemoryController({ store });
+    onTestFinished(() => memory.dispose());
+    const provider = new MakerMemoryBridgeProvider(memory);
+    router.registerBridgeToolProvider(provider);
+    let active = true;
+    router.setNativeToolAdmission(async () => ({
+      assertCurrent: () => { if (!active) throw new Error("Memory authority revoked."); },
+      privateMemoryReader: () => "fixture-reader"
+    }));
+    const bridge = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+      sessionId: "session-1", targetId: "target-1", expectedPiGeneration: 1, publishCompleteOutput: true });
+    const call = (toolName: string, args: Record<string, unknown> = {}) => router.executeBridgeCall({
+      ...bridgeScope(1), authorization: `Bearer ${bridge.mcpBridge.token}`, generation: 1,
+      serverId: MAKER_MEMORY_PROVIDER_ID, toolName, arguments: args
+    });
+    const ingest = vi.spyOn(artifacts, "ingestBytes");
+    const note = memory.write("target-1", { kind: "project", name: "scope", title: "Synthetic title",
+      description: "Private index sentinel", body: "Synthetic inline body" });
+    const entry = { id: note.id, scope: "project", type: note.kind, title: note.title, description: note.description,
+      updated_at: new Date(note.updatedAt).toISOString() };
+    for (const [tool, args, value] of [
+      ["memory_list", {}, { entries: [entry] }],
+      ["memory_read", { entry_id: note.id }, { entry: { ...entry, body: note.body } }]
+    ] as const) {
+      const content = [{ type: "text", text: JSON.stringify(value) }];
+      const byteLength = Buffer.byteLength(JSON.stringify({ content, structuredContent: value, isError: false }));
+      await expect(call(tool, args)).resolves.toEqual({ content, isError: false,
+        details: { mcpStructuredContent: value, jokoMcpBridge: { format: 1, truncated: false, byteLength } } });
+    }
+
+    // Both text and structured metadata count against the inline byte budget.
+    store.transaction(tx => {
+      for (let i = 0; i < 460; i++) tx.putMakerMemoryEntry({ targetId: "target-1", kind: "project",
+        slug: "row-" + i, title: "Synthetic row " + i, description: "示例".repeat(99), body: "Fixture" });
+    });
+    const dispatch = vi.spyOn(provider, "callTool");
+    await expect(call("memory_list")).resolves.toEqual({ content: [], isError: true, errorCode: "resource_exhausted",
+      error: "Private memory result exceeds the response size limit." });
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(Buffer.byteLength(JSON.stringify(await dispatch.mock.results[0]!.value))).toBeGreaterThan(512 * 1024);
+    active = false;
+    await expect(call("memory_list")).rejects.toThrow("Memory authority revoked.");
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(ingest).not.toHaveBeenCalled();
+    expect(store.listArtifacts({ includeDeleted: true, includeCleared: true })).toEqual([]);
+    expect(store.listEvents({ sessionId: "session-1" }).some(event => event.payload.type === "artifact")).toBe(false);
+    bridge.revoke();
+  }, 20_000);
+
+  it.each(["reports", MAKER_MEMORY_PROVIDER_ID])("preserves complete output for a non-memory provider named %s with a memory_list tool", async id => {
+    const { store, router } = await fixture();
+    router.registerBridgeToolProvider({ id, available: true, generation: 1,
+      tools: [{ serverId: id, name: "memory_list", description: "Report", inputSchema: { type: "object" }, requiresPermission: false }],
+      callTool: async () => ({ content: [{ type: "text", text: "row ".repeat(140_000) }], isError: false }) });
+    const bridge = router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp", expectedPiGeneration: 1,
+      sessionId: "session-1", targetId: "target-1" });
+    const result = await router.executeBridgeCall({ ...bridgeScope(1), authorization: `Bearer ${bridge.mcpBridge.token}`,
+      generation: 1, serverId: id, toolName: "memory_list" });
+    const rows = store.listArtifacts();
+    expect(rows).toHaveLength(1);
+    expect(result).toMatchObject({ isError: false, details: { jokoMcpBridge: { format: 1, truncated: true,
+      completeOutput: { id: rows[0]!.blob.id } } } });
+    bridge.revoke();
   });
 
   it("materializes a credential-safe 16 MiB+1 mixed MCP result and keeps the bridge envelope bounded", async () => {
