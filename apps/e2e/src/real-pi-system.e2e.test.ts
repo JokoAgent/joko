@@ -31,6 +31,7 @@ import {
   PortableReplacementWorktreeState,
   PortableSessionFidelity,
   PortableSessionImportStatus,
+  PromptRecommendationSettingsPatchSchema,
   ProviderApiCompatibility,
   ProviderConfigurationSchema,
   ProviderKind,
@@ -52,6 +53,7 @@ import {
   SessionState,
   SnapshotScopeSchema,
   StateImpact,
+  UpdatePromptRecommendationSettingsMutationSchema,
   UsageReportGroup,
   queuePauseForStopReason,
   type Event as ProtoEvent
@@ -109,6 +111,11 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
   it("rewinds a retained user anchor through real Pi and binary Connect without resending the retired input", { timeout: 120_000 }, async () => {
     const node = fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
     const owner = await node.pair("Dialogue rewind owner");
+    expect((await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updatePromptRecommendationSettings", value: create(UpdatePromptRecommendationSettingsMutationSchema, {
+        patch: create(PromptRecommendationSettingsPatchSchema, { enabled: false })
+      }) }
+    }))).state).toBe(OperationState.SUCCEEDED);
     const { store, sessionHost } = node.application;
     const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: "Retained real Pi anchor",

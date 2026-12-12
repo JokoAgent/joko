@@ -17,6 +17,11 @@ mountedIt("confirms dialogue-only rewind of a retained real Pi row without alter
   let browser: Browser | undefined;
   try {
     const manager = await fixture.pair("Dialogue rewind browser setup");
+    expect((await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+      payload: { case: "updatePromptRecommendationSettings", value: create(UpdatePromptRecommendationSettingsMutationSchema, {
+        patch: create(PromptRecommendationSettingsPatchSchema, { enabled: false })
+      }) }
+    }))).state).toBe(OperationState.SUCCEEDED);
     const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: "Retained real Pi message",
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, effortId: "off"
