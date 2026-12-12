@@ -35,6 +35,8 @@ const MEMORY_SCAN_PAGE_SIZE = 1_000;
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 50;
 const MAX_READ_RECEIPTS = 512;
+const RECENT_MEMORY_LIMIT = 5;
+const RECENT_MEMORY_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const MEMORY_BODY_SOFT_BYTES = 2_048;
 const MEMORY_INDEX_SOFT_BYTES = 4_096;
 const MEMORY_REVIEW_CHARACTERS = 48_000;
@@ -427,6 +429,23 @@ export class MakerMemoryController {
       ? repository.peers.flatMap(id => this.#listTarget(id, kind, repository.key)) : [])];
   }
 
+  recentlySaved(entry: MakerMemoryEntry | PersonalMemoryEntry, repository?: RepositoryMemoryScope) {
+    // A write grant for a peer worktree does not imply a list grant there.
+    // Take only this Target's newest curated notes, with room for the new note.
+    if ("targetId" in entry && !repository) return [];
+    repository?.assertCurrent();
+    const candidates = "targetId" in entry
+      ? CURATED_KINDS.flatMap(kind => this.#store.listMakerMemoryEntries({
+        targetId: entry.targetId, kind, repositoryKey: repository?.key, includeTargetOnly: true, limit: RECENT_MEMORY_LIMIT + 1
+      }))
+      : this.personal.list();
+    const since = entry.updatedAt - RECENT_MEMORY_WINDOW_MS;
+    return candidates.filter(item => item.id !== entry.id && item.kind !== "digest"
+      && item.updatedAt >= since && item.updatedAt <= entry.updatedAt)
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .slice(0, RECENT_MEMORY_LIMIT).map(({ id, title }) => ({ id, title }));
+  }
+
   #listTarget(targetId: string, kind?: MakerMemoryKind, repositoryKey?: string, includeTargetOnly = false): MakerMemoryEntry[] {
     const entries: MakerMemoryEntry[] = [];
     for (;;) {
@@ -669,7 +688,7 @@ export const MAKER_MEMORY_TOOLS: readonly McpToolDescriptor[] = [
     limit: { type: "integer", minimum: 1, maximum: MAX_SEARCH_LIMIT, default: DEFAULT_SEARCH_LIMIT },
     type: { type: "string", enum: ["user", "feedback", "project", "reference", "digest"] }
   }, ["query"]), false),
-  tool("memory_write", "Create, update, or append a memory entry. New user entries default to personal memory when available. Other new entries default to this workspace. Updates follow the existing entry.", objectSchema({
+  tool("memory_write", "Create, update, or append a memory entry. New user entries default to personal memory when available. Other new entries default to this workspace. Updates follow the existing entry. On create, savedRecently may list up to five other titles from the last 24 hours in the same scope.", objectSchema({
     project: projectSelector,
     scope: memoryScope,
     type: { type: "string", enum: [...CURATED_KINDS] },
@@ -844,20 +863,28 @@ export class MakerMemoryBridgeProvider implements BridgeToolProvider {
         if (scope === undefined && updatingPersonal && this.#memory.hasEntry(targetId, fields.kind, fields.name, repository)) {
           throw new Error("This name exists in both memory scopes. Choose the scope to update.");
         }
-        if (personal && (scope === "user" || (mode === "create" ? fields.kind === "user" : updatingPersonal))) {
-          const entry = personal.write({ ...fields, mode });
+        const written = (entry: MakerMemoryEntry | PersonalMemoryEntry) => {
           const warningDetail = this.#memory.writeWarning(entry);
-          return privateResult({ entry: publicEntry(entry, false, "user"), ...(warningDetail === undefined ? {} : {
-            warning: warningDetail.kind, warningDetail
-          }) });
+          const project = "targetId" in entry;
+          let savedRecently: { id: string; title: string }[] = [];
+          if (mode === "create" && !home && !selected && context.localProductScope && context.assertCurrent
+            && (project ? context.repositoryMemory && entry.targetId === context.targetId : personal)) {
+            try {
+              context.assertCurrent();
+              if (context.canListRecentMemory?.()) savedRecently = this.#memory.recentlySaved(entry, project ? repository : undefined);
+            } catch { /* Optional metadata must not change the result of a committed write. */ }
+          }
+          return privateResult({ entry: publicEntry(entry, false, project ? "project" : "user"),
+            ...(savedRecently.length ? { savedRecently } : {}),
+            ...(warningDetail === undefined ? {} : { warning: warningDetail.kind, warningDetail }) });
+        };
+        if (personal && (scope === "user" || (mode === "create" ? fields.kind === "user" : updatingPersonal))) {
+          return written(personal.write({ ...fields, mode }));
         }
         const learningSave = context.partnerLearningSave;
         const entry = this.#memory.write(targetId, { ...fields, mode }, learningSave === undefined ? undefined : (store, saved, created) => learningSave.recordSaved(store,
           { kind: "memory", entryId: saved.id, title: saved.title, action: created ? "created" : "updated" }), repository);
-        const warningDetail = this.#memory.writeWarning(entry);
-        return privateResult({ entry: publicEntry(entry), ...(warningDetail === undefined ? {} : {
-          warning: warningDetail.kind, warningDetail
-        }) });
+        return written(entry);
       }
       case MEMORY_REVIEW_TOOL: {
         if (Object.keys(input).length !== 0) throw new Error("Memory review takes no arguments.");

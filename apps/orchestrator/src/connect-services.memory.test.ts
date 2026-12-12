@@ -123,10 +123,29 @@ describe("Connect Maker Memory owner and reset scopes", () => {
       expect(run.mock.calls[0]![1].user).toContain(preference.id);
       expect(store.listInteractions({ sessionId })).toHaveLength(1);
       expect(store.getOperation(original.id)).toMatchObject({ status: "completed", response: { suggestions: "Review the release checklist." } });
+      const save = async (name: string) => {
+        const reply = await router.executeBridgeCall({ authorization: `Bearer ${bridge.mcpBridge.token}`, requestId: randomUUID(),
+          sessionId, targetId, generation: 1, serverId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_write",
+          arguments: { name, type: "user", scope: "user", title: name, description: "Formatting", body: "Use bullets." } });
+        expect(reply).toMatchObject({ isError: false, details: { mcpStructuredContent: { entry: { title: name, scope: "user" } } } });
+        return reply.details?.["mcpStructuredContent"];
+      };
+      expect(await save("private-note")).toMatchObject({ savedRecently: [{ id: preference.id, title: preference.title }] });
+      for (const effect of [contract.PolicyEffect.ASK, contract.PolicyEffect.DENY]) {
+        store.setSetting("service", "orchestrator", "settings.policy", create(contract.PolicySettingsSchema, { rules: [{
+          policyRuleId: "list-rule", targetId, effect, subjectKind: contract.PolicySubjectKind.MCP,
+          toolProviderId: MAKER_MEMORY_PROVIDER_ID, toolName: "memory_list", ceiling: contract.PermissionRisk.CRITICAL, enabled: true
+        }] }));
+        expect(await save(`no-list-${effect}`)).not.toHaveProperty("savedRecently");
+      }
+      store.deleteSetting("service", "orchestrator", "settings.policy");
+      expect(store.listInteractions({ sessionId })).toHaveLength(1);
       const shares = new TaskShareStore(store);
       const share = shares.create({ sessionId, shareId: "read-audience", invitationSha256Hex: "1".repeat(64) });
+      expect(await save("shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       shares.end(share.shareId);
+      expect(await save("formerly-shared-note")).not.toHaveProperty("savedRecently");
       await expect(read()).resolves.toMatchObject(full);
       store.revokeConnection(connection.id);
       await expect(read()).rejects.toThrow(/invalid or revoked/u);

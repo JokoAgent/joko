@@ -375,6 +375,41 @@ describe("MakerMemoryController", () => {
     expect(Buffer.byteLength(prompt, "utf8")).toBeLessThan(12_000);
   });
 
+  it("limits create hints to five recent listable titles in the written scope without changing the write receipt", async () => {
+    const { memory, store, directory } = createFixture();
+    const bridge = new MakerMemoryBridgeProvider(memory);
+    const targetId = "target-a";
+    store.upsertTarget({ ...store.getTarget(targetId).descriptor, workspaceRoot: directory });
+    const context: BridgeToolCallContext = {
+      sessionId: "owner", generation: 1, targetId, localProductScope: true, personalMemory: true, repositoryMemory: true,
+      assertCurrent: () => {}, canListRecentMemory: () => true
+    };
+    const fields = { title: "Checklist", description: "Private description", body: "Private body" };
+    const write = async (name: string, extra: Record<string, unknown> = {}, access = context) =>
+      (await bridge.callTool("memory_write", { ...fields, type: "project", name, ...extra }, undefined, access)).structuredContent;
+    const now = Date.now();
+    store.putMakerMemoryEntry({ ...fields, targetId, kind: "project", slug: "old", updatedAt: now - 86_400_001 });
+    store.putMakerMemoryEntry({ ...fields, targetId, kind: "digest", slug: "digest", backendId: "memory-capable" });
+    store.putMakerMemoryEntry({ ...fields, targetId, kind: "reference", slug: "former-repository", repositoryKey: "sha256:" + "f".repeat(64) });
+    store.putMakerMemoryEntry({ ...fields, targetId: "target-b", kind: "user", slug: "other-project" });
+    memory.personal.write({ ...fields, kind: "user", name: "personal" });
+    expect(await write("first")).not.toHaveProperty("savedRecently");
+    const first = store.findMakerMemoryEntry(targetId, "project", "first")!;
+    const previous = Array.from({ length: 7 }, (_, index) => store.putMakerMemoryEntry({
+      ...fields, targetId, kind: index % 2 ? "feedback" : "reference", slug: `note-${index}`, title: `Note ${index}`,
+      updatedAt: now - (index + 1) * 1_000
+    }));
+    const created = await write("second", { body: "界".repeat(700) });
+    expect(created?.["warning"]).toBe("shard-size-exceeded");
+    expect(created?.["savedRecently"]).toEqual([first, ...previous.slice(0, 4)].map(({ id, title }) => ({ id, title })));
+    for (const mode of ["update", "append"]) expect(await write("second", { mode })).not.toHaveProperty("savedRecently");
+    const missing = await write("without-proof", {}, { ...context, canListRecentMemory: undefined });
+    expect(missing).not.toHaveProperty("savedRecently");
+    const unavailable = await write("unavailable", {}, { ...context, canListRecentMemory: () => { throw new Error("No proof"); } });
+    expect(unavailable).not.toHaveProperty("savedRecently");
+    expect(store.findMakerMemoryEntry(targetId, "project", "unavailable")?.body).toBe(fields.body);
+  });
+
   it("returns successful body-size warnings using the final UTF-8 append size and preserves the hard limit", async () => {
     const { memory } = createFixture();
     const bridge = new MakerMemoryBridgeProvider(memory);

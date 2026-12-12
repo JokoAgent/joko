@@ -282,6 +282,7 @@ export interface BridgeToolPolicyDeclaration {
 export interface NativeBridgeToolAdmission {
   readonly assertCurrent: () => void;
   readonly privateMemoryReader?: () => string | undefined;
+  readonly canListRecentMemory?: () => boolean;
   readonly personalMemory?: true;
   readonly repositoryMemory?: true;
   readonly workerMemoryHome?: string;
@@ -296,6 +297,7 @@ export interface NativeBridgeToolAdmission {
 
 /** Product scope authenticated from the durable Session binding, never from tool arguments. */
 export interface BridgeToolCallContext {
+  readonly canListRecentMemory?: NativeBridgeToolAdmission["canListRecentMemory"];
   /** Only a fully projected inline result can seed the private read cache. */
   readonly memoryReadReceipt?: {
     readonly reader: () => string | undefined;
@@ -1578,6 +1580,10 @@ export class McpRouter {
               ...(admission?.inputQueueItem === undefined ? {} : { inputQueueItem: admission.inputQueueItem }),
               ...(!input.hostedExecutor && grant.productScope !== undefined ? { localProductScope: true as const } : {}),
               ...(!input.hostedExecutor && grant.productScope !== undefined && admission?.personalMemory ? { personalMemory: true as const } : {}),
+              ...(!input.hostedExecutor && grant.productScope && admission?.canListRecentMemory
+                && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_write"
+                && grant.tools.some(tool => tool.serverId === input.serverId && tool.name === "memory_list")
+                ? { canListRecentMemory: admission.canListRecentMemory } : {}),
               ...(!input.hostedExecutor && grant.productScope && admission?.privateMemoryReader
                 && input.serverId === MAKER_MEMORY_PROVIDER_ID && input.toolName === "memory_read" ? {
                   memoryReadReceipt: {
