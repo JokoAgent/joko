@@ -217,6 +217,54 @@ describe("SchedulePullRequestWatcher CI jitter and draft filtering", () => {
     expect(f.dispatch).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["https://github.com/acme/repo/pull/42", "checks", false, 1],
+    ["https://github.com/acme/repo/pull/42", "any", false, 1],
+    ["https://github.com/acme/repo/pull/42", "review", false, 0],
+    ["https://github.com/acme/repo/pull/42", "checks", true, 0],
+    ["https://git.team.example/group/project/-/merge_requests/7", "checks", false, 0]
+  ] as const)("filters the first complete rollup for %s (%s, draft=%s)", async (url, change, draft, expected) => {
+    const unknown: CodeHostProviderResult = {
+      state: "open", draft, title: "Large PR", headBranch: "feat/x", activity: { headSha: "a".repeat(40) }
+    };
+    const known = { ...unknown, checks: { total: 128, passed: 120, failed: 1, pending: 4, skipped: 3 } };
+    const f = createFixture([unknown, known, unknown, known], { url, change });
+    for (const calls of [0, expected, expected, expected]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it("keeps a cold GitHub rollup and equivalent detail transitions quiet", async () => {
+    const headSha = "a".repeat(40);
+    const passing = prResult({ activity: { headSha }, checks: { total: 1, passed: 1, failed: 0, pending: 0, skipped: 0 } });
+    const failing = prResult({ activity: { headSha }, checks: { total: 1, passed: 0, failed: 1, pending: 0, skipped: 0 } });
+    const detailed = { ...passing, activity: { headSha, checks: ["check:completed:success"] } };
+    const f = createFixture([passing, detailed, passing, detailed, failing,
+      { ...failing, activity: { headSha, checks: ["check:completed:failure"] } }]);
+    for (const calls of [0, 0, 0, 0, 1, 1]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
+  it("waits for a verified GitHub rollup again after a push without a summary", async () => {
+    const unknown: CodeHostProviderResult = {
+      state: "open", draft: false, title: "PR", headBranch: "feat/x", activity: { headSha: "a".repeat(40) }
+    };
+    const pushed = { ...unknown, activity: { headSha: "b".repeat(40) } };
+    const checks = { total: 0, passed: 0, failed: 0, pending: 0, skipped: 0 };
+    const f = createFixture([unknown, { ...unknown, checks: { ...checks, total: 1 } }, { ...unknown, checks, activity: {} },
+      { ...unknown, checks }, pushed, { ...pushed, checks }], { url: "https://github.com/acme/repo/pull/42", change: "checks" });
+    for (const calls of [0, 0, 0, 1, 1, 2]) {
+      await f.pollOnce();
+      expect(f.dispatch).toHaveBeenCalledTimes(calls);
+      f.advance(65_000);
+    }
+  });
+
   it("uses the rollup for a large PR when individual checks are unavailable", async () => {
     const rollup = (failed: number, pending: number) => prResult({
       checks: { total: 150, passed: 150 - failed - pending, failed, pending, skipped: 0 },

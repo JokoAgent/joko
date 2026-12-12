@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   CodeHostProviderRetryableError, CodeHostProviderUnavailableError, CodeHostPullRequestNotFoundError,
-  parseCodeHostPullRequestReference,
+  boundedCodeHostChecks, parseCodeHostPullRequestReference,
   type CodeHostProvider, type CodeHostProviderResult, type CodeHostPullRequestReference,
   type CodeHostSessionAuthorization, type CodeHostSessionAuthorizationPort
 } from "@joko/code-host";
@@ -185,12 +185,16 @@ export class SchedulePullRequestWatcher {
         const current = observe(read.result, github);
         const previous: Observation | undefined = state?.baseline;
         const baseline = { ...previous, ...current };
-        // GitHub may omit mergeability while recomputing it. Only reuse
-        // known facts for the same head, never after a confirmed push.
-        if (github && previous?.headSha && current.headSha && previous.headSha !== current.headSha) {
+        // A missing GitHub summary is not a change. Never carry it across a push.
+        const githubPush = github && !!previous?.headSha && !!current.headSha && previous.headSha !== current.headSha;
+        if (githubPush) {
           if (current.mergeState === undefined) delete baseline.mergeState;
           if (current.hasConflicts === undefined) delete baseline.hasConflicts;
+          if (current.checkCounts === undefined) delete baseline.checkCounts;
         }
+        // A complete rollup supersedes older details. Reappearing details with
+        // the same totals must not wake the task a second time.
+        if (github && current.checks === undefined && (githubPush || current.checkCounts !== undefined)) delete baseline.checks;
         const followsGitLabState = watched.rule.change === "any" && watched.reference.webUrl.includes("/-/merge_requests/");
         const terminalAt = current.state === "merged" && (watched.rule.change === "merged" || watched.rule.change === "any")
           ? read.result.activity?.mergedAt
@@ -251,13 +255,15 @@ export class SchedulePullRequestWatcher {
 
 function observe(result: CodeHostProviderResult, github: boolean): Observation {
   const activity = result.activity;
-  const counts = result.checks;
+  const counts = github ? boundedCodeHostChecks(result.checks) : result.checks;
   const mergeState = github && activity?.mergeState?.toUpperCase() === "UNKNOWN" ? undefined : activity?.mergeState;
   return {
     state: result.state, draft: result.draft,
     ...(activity?.headSha === undefined ? {} : { headSha: activity.headSha }),
     ...(activity?.checks === undefined ? {} : { checks: JSON.stringify([...activity.checks].sort()) }),
-    ...(counts === undefined ? {} : { checkCounts: `${counts.total},${counts.failed},${counts.passed},${counts.pending},${counts.skipped}` }),
+    ...(counts === undefined || (github && !activity?.headSha) ? {} : {
+      checkCounts: `${counts.total},${counts.failed},${counts.passed},${counts.pending},${counts.skipped}`
+    }),
     ...(activity?.pipelineId === undefined ? {} : { pipelineId: activity.pipelineId }),
     ...(activity?.pipelineFinishedAt === undefined ? {} : { pipelineFinishedAt: activity.pipelineFinishedAt }),
     ...(activity?.pipelineStatus === undefined ? {} : { pipelineStatus: activity.pipelineStatus }),
@@ -290,7 +296,10 @@ function matchesChange(rule: SchedulePullRequestRule, previous: Observation, cur
   const changed = (key: keyof Observation) => previous[key] !== undefined && current[key] !== undefined && previous[key] !== current[key];
   const pipelineChanged = (["pipelineId", "pipelineFinishedAt", "pipelineStatus"] as const)
     .some(key => current[key] !== undefined && previous[key] !== current[key]);
-  const checkActivityChanged = (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
+  const compareRollups = github && current.checkCounts !== undefined && (previous.checks === undefined || current.checks === undefined);
+  const checkActivityChanged = compareRollups
+    ? previous.checkCounts !== current.checkCounts
+    : (current.checks !== undefined && previous.checks !== current.checks) || changed("checkCounts");
   const checksChanged = checkActivityChanged || pipelineChanged;
   const reviewDecisionChanged = current.reviewDecision !== undefined && previous.reviewDecision !== current.reviewDecision;
   const review = reviewDecisionChanged || changed("threads") || changed("reviewComments");
